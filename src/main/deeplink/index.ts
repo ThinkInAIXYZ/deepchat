@@ -161,7 +161,7 @@ export class DeeplinkService {
     }
 
     // Security: Validate and sanitize message content
-    msg = this.sanitizeMessageContent(decodeURIComponent(msg))
+    msg = this.sanitizeMessageContent(msg)
     if (!msg) {
       console.warn('Message content was rejected by security filters')
       return
@@ -170,12 +170,12 @@ export class DeeplinkService {
     // 如果有模型参数，尝试设置
     let modelId = params.get('model')
     if (modelId && modelId.trim() !== '') {
-      modelId = this.sanitizeStringParameter(decodeURIComponent(modelId))
+      modelId = this.sanitizeStringParameter(modelId)
     }
 
     let systemPrompt = params.get('system')
     if (systemPrompt && systemPrompt.trim() !== '') {
-      systemPrompt = this.sanitizeStringParameter(decodeURIComponent(systemPrompt))
+      systemPrompt = this.sanitizeStringParameter(systemPrompt)
     } else {
       systemPrompt = ''
     }
@@ -183,7 +183,7 @@ export class DeeplinkService {
     let mentions: string[] = []
     const mentionsParam = params.get('mentions')
     if (mentionsParam && mentionsParam.trim() !== '') {
-      mentions = decodeURIComponent(mentionsParam)
+      mentions = mentionsParam
         .split(',')
         .map((mention) => this.sanitizeStringParameter(mention.trim()))
         .filter((mention) => mention.length > 0)

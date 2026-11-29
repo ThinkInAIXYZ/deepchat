@@ -172,6 +172,49 @@ describe('DeeplinkService', () => {
     )
   })
 
+  it('decodes the start parameters once, so a literal percent sign survives', async () => {
+    const deeplinkService = await createDeeplinkService()
+    const chatWindow = {
+      id: 1,
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      show: vi.fn(),
+      focus: vi.fn(),
+      webContents: {
+        isLoadingMainFrame: () => false,
+        once: vi.fn()
+      }
+    }
+
+    presenterMock.windowPresenter.getAllWindows.mockReturnValue([chatWindow as any])
+    browserWindowFromIdMock.mockReturnValue(chatWindow)
+
+    const link = (params: Record<string, string>) =>
+      `deepchat://start?${new URLSearchParams(params).toString()}`
+    const start = (msg: string, system = '', mentions = '') => ({
+      msg,
+      modelId: null,
+      systemPrompt: system,
+      mentions: mentions ? mentions.split(',') : [],
+      autoSend: false
+    })
+
+    await deeplinkService.handleDeepLink(
+      `deepchat://start?msg=${encodeURIComponent('Is 100% of 50 enough?')}`
+    )
+    await deeplinkService.handleDeepLink(
+      `deepchat://start?msg=${encodeURIComponent('Type %41 literally')}&system=${encodeURIComponent('50% shorter')}&mentions=${encodeURIComponent('100%.md')}`
+    )
+    await deeplinkService.handleDeepLink(link({ msg: 'Unfinished 50%' }))
+
+    const sent = presenterMock.windowPresenter.sendToWindow.mock.calls.map((call) => call[2])
+    expect(sent).toEqual([
+      start('Is 100% of 50 enough?'),
+      start('Type %41 literally', '50% shorter', '100%.md'),
+      start('Unfinished 50%')
+    ])
+  })
+
   it('opens MCP imports in global settings with the server configuration', async () => {
     const deeplinkService = await createDeeplinkService()
     const payload = {
