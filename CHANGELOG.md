@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.1.5-beta.2 (2026-11-29)
+- Scheduled jobs can reuse an existing chat session instead of starting a new one for each run.
+- Added Debian packages for Linux x64 and ARM64 with support for older glibc versions. Some optional features still require newer system libraries.
+- Added JembatanAI, LLMTR, Rapid-MLX, and Straitly providers and a SpecStream MCP search preset. Increased the active memory directive limit to 128.
+- Chat now shows when a message could not be sent and lets you retry a failed first message. Fixed lost tool approval decisions and made MCP server switches independent per agent.
+- Chat search now matches the text displayed in the conversation. Markdown exports preserve nested code fences, and start links preserve literal percent signs.
+- Fixed link escaping in Telegram replies and preserved dollar signs in Feishu code blocks. Remote pairing codes now use cryptographically secure randomness.
+- 定时任务可复用已有会话，无需每次运行都创建新会话。
+- 新增 Linux x64 和 ARM64 的 Debian 安装包，兼容较旧版本的 glibc；部分可选功能仍需较新的系统库。
+- 新增 JembatanAI、LLMTR、Rapid-MLX、Straitly 服务商和 SpecStream MCP 搜索预设。生效的记忆指令上限提高到 128 条。
+- 消息发送失败时会显示提示，首条消息发送失败后可以重试。修复工具审批决定丢失的问题，各 Agent 的 MCP 服务开关现在相互独立。
+- 会话搜索与聊天中显示的文本一致。Markdown 导出保留嵌套代码围栏，启动链接保留原始百分号。
+- 修复 Telegram 回复中的链接转义，保留飞书代码块中的美元符号。远程配对码改用密码学安全的随机数生成。
+
 ## v1.1.5-beta.1 (2026-11-25)
 - Retired SQLite database encryption. The migration notice explains how the change affects chat history, stored provider API keys, and new backups. Users can quit before conversion. DeepChat keeps the original encrypted database as a recovery copy.
 - The built-in Agent now runs on the Rust-based Dim runtime. Tool activity appears at the end of the transcript, and pending questions can be resumed after reloading a chat.
