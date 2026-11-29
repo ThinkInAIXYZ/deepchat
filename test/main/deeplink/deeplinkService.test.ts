@@ -215,6 +215,34 @@ describe('DeeplinkService', () => {
     ])
   })
 
+  it('sanitizes a start parameter that is cut to 1000 characters', async () => {
+    const deeplinkService = await createDeeplinkService()
+    const chatWindow = {
+      id: 1,
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      show: vi.fn(),
+      focus: vi.fn(),
+      webContents: {
+        isLoadingMainFrame: () => false,
+        once: vi.fn()
+      }
+    }
+
+    presenterMock.windowPresenter.getAllWindows.mockReturnValue([chatWindow as any])
+    browserWindowFromIdMock.mockReturnValue(chatWindow)
+
+    const system = `<b>javascript:x</b>${'a'.repeat(1200)}`
+    await deeplinkService.handleDeepLink(
+      `deepchat://start?msg=hi&system=${encodeURIComponent(system)}`
+    )
+
+    const sent = presenterMock.windowPresenter.sendToWindow.mock.calls.map((call) => call[2])
+    expect(sent).toHaveLength(1)
+    expect(sent[0].systemPrompt).not.toMatch(/[<>]|javascript\s*:/i)
+    expect(sent[0].systemPrompt.length).toBeLessThanOrEqual(1000)
+  })
+
   it('opens MCP imports in global settings with the server configuration', async () => {
     const deeplinkService = await createDeeplinkService()
     const payload = {

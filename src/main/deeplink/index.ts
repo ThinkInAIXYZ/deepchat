@@ -706,12 +706,10 @@ export class DeeplinkService {
     }
 
     // 长度限制
-    if (param.length > 1000) {
-      return param.substring(0, 1000)
-    }
+    const value = param.length > 1000 ? param.substring(0, 1000) : param
 
     // 移除危险字符和序列
-    return param
+    return value
       .replace(/[<>]/g, '') // 移除尖括号
       .replace(/javascript\s*:/gi, '') // 移除javascript协议
       .replace(/vbscript\s*:/gi, '') // 移除vbscript协议
