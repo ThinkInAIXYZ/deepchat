@@ -1024,6 +1024,43 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Morse with OpenAI-compatible discovery and a text-generation check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'morse')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek/deepseek-v4.1-flash'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        data: [
+          { id: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
+          { id: 'z-ai/glm-5.3', label: 'GLM 5.3' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek/deepseek-v4.1-flash', providerId: 'morse' }),
+      expect.objectContaining({ id: 'z-ai/glm-5.3', providerId: 'morse' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://inference.trymorse.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves AtmoRouter through authenticated OpenAI-compatible model discovery', () => {
     expect(
       resolveAiSdkProviderDefinition(

@@ -515,6 +515,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/synap.svg" width="50" height="50" alt="Synap Icon"><br/>
       <a href="https://synap402.com/">Synap</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/morse.svg" width="50" height="50" alt="Morse Icon"><br/>
+      <a href="https://trymorse.ai/inference">Morse</a>
+    </td>
   </tr>
 
 </table>
