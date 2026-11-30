@@ -1022,6 +1022,25 @@ describe('basic API-key provider registrations', () => {
     })
   })
 
+  it('registers API Store as a disabled OpenAI-compatible profile checked with a chat request', () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'apistore')!
+    expect(defaults).toMatchObject({
+      name: 'API Store',
+      apiType: 'openai-completions',
+      baseUrl: 'https://api.apistore.cloud/v1',
+      enable: false
+    })
+    expect(resolveAiSdkProviderDefinition({ ...defaults, apiKey: 'test-key' })).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'claude-haiku-5-5'
+    })
+  })
+
   it('resolves TeamoRouter through authenticated OpenAI-compatible model discovery', () => {
     expect(
       resolveAiSdkProviderDefinition(

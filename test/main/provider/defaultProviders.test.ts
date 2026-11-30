@@ -475,6 +475,25 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes API Store as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'apistore',
+        name: 'API Store',
+        apiType: 'openai-completions',
+        baseUrl: 'https://api.apistore.cloud/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://apistore.cloud/',
+          apiKey: 'https://apistore.cloud/keys',
+          docs: 'https://apistore.cloud/docs',
+          models: 'https://apistore.cloud/models',
+          defaultBaseUrl: 'https://api.apistore.cloud/v1'
+        })
+      })
+    )
+  })
+
   it('includes TeamoRouter as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
