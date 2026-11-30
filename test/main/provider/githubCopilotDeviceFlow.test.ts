@@ -142,14 +142,19 @@ describe('GitHub Copilot token exchange', () => {
           {
             error_details: {
               code: 'not_authorized',
-              message: 'Denied oauth-token; Bearer session-secret; access_token="another-secret"'
+              message:
+                'Denied oauth-token (oauth%2dtoken); Bearer session-secret; access_token="another-secret"'
             },
             token: 'private-response-field'
           },
           {
             status: 403,
             statusText: 'Forbidden',
-            headers: { 'x-github-request-id': 'ABCD:1234', 'retry-after': '3' }
+            headers: {
+              'x-github-request-id': 'ABCD:1234',
+              'retry-after': '3',
+              'retry-after-ms': 'oauth%252Dtoken'
+            }
           }
         )
       )
@@ -165,6 +170,7 @@ describe('GitHub Copilot token exchange', () => {
     expect(String(failure)).toContain('code=not_authorized; request_id=ABCD:1234')
     for (const secret of [
       'oauth-token',
+      'oauth%2dtoken',
       'session-secret',
       'another-secret',
       'private-response-field'

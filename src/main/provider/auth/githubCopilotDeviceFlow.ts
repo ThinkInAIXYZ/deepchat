@@ -49,8 +49,7 @@ export async function createGitHubCopilotHttpError(
   secrets: string[]
 ): Promise<ProviderHttpError> {
   const body = await response.json().catch(() => null)
-  const sanitize = (value: unknown): string => {
-    if (typeof value !== 'string') return ''
+  const redact = (value: string): string => {
     let text = value
     for (const secret of secrets) {
       if (secret) text = text.replaceAll(secret, '[redacted]')
@@ -59,6 +58,18 @@ export async function createGitHubCopilotHttpError(
       .replace(/(?:gh[opusr]_|github_pat_)[A-Za-z0-9_]+/g, '[redacted]')
       .replace(/Bearer\s+[^\s"',}]+/gi, 'Bearer [redacted]')
       .replace(/(?:access_token|refresh_token|api_key)["\s:=]+[^"'\s,}]+/gi, '[redacted]')
+  }
+  const sanitize = (value: unknown): string => {
+    if (typeof value !== 'string') return ''
+    let decoded = value
+    for (let depth = 0; /%[a-f\d]{2}/i.test(decoded); depth++) {
+      if (depth === 3) return '[redacted]'
+      decoded = decoded.replace(/%([a-f\d]{2})/gi, (_, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16))
+      )
+      if (redact(decoded) !== decoded) return '[redacted]'
+    }
+    return redact(value)
       .replace(/[\r\n\0]/g, ' ')
       .slice(0, 500)
   }
@@ -75,10 +86,15 @@ export async function createGitHubCopilotHttpError(
     /^[A-Za-z0-9._:-]{1,128}$/.test(requestId) ? `request_id=${requestId}` : ''
   ].filter(Boolean)
   const description = phase === 'token' ? 'token exchange failed' : 'API error'
+  const headers = new Headers()
+  for (const name of ['retry-after', 'retry-after-ms', 'x-should-retry']) {
+    const value = response.headers.get(name)
+    if (value && sanitize(value) === value) headers.set(name, value)
+  }
   return createProviderHttpErrorFromResponse(
     `GitHub Copilot ${description}: ${response.status} ${sanitize(response.statusText)}` +
       (details.length ? ` - ${details.join('; ')}` : ''),
-    response,
+    { status: response.status, body: response.body, headers },
     `github_copilot_${phase}_http_error`
   )
 }

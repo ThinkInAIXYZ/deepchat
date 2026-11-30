@@ -155,7 +155,12 @@ describe('imageCache', () => {
 
     expect(axiosMock).toHaveBeenCalledOnce()
     expect(axiosMock).toHaveBeenCalledWith(
-      expect.objectContaining({ proxy: false, lookup: expect.any(Function) })
+      expect.objectContaining({
+        proxy: false,
+        httpAgent: false,
+        httpsAgent: false,
+        lookup: expect.any(Function)
+      })
     )
   })
 

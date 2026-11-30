@@ -52,11 +52,12 @@ function normalizePathForAccess(targetPath: string): string {
   }
 }
 
-function isPathInsideRoot(rootPath: string, targetPath: string): boolean {
+export function isPathInsideRoot(rootPath: string, targetPath: string): boolean {
   const relativePath = path.relative(rootPath, targetPath)
   return (
-    relativePath === '' ||
-    (!!relativePath && !relativePath.startsWith('..') && !path.isAbsolute(relativePath))
+    relativePath !== '..' &&
+    !relativePath.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relativePath)
   )
 }
 
@@ -195,7 +196,11 @@ export function resolveWorkspacePreviewRequest(requestUrl: string): string | nul
       return null
     }
 
-    return previewFilePath
+    try {
+      return fs.realpathSync(previewFilePath) === previewFilePath ? previewFilePath : null
+    } catch {
+      return null
+    }
   }
 
   const workspaceRoot = workspaceRegistry.getPathById(parsedUrl.hostname)
