@@ -11,6 +11,7 @@ import {
   type WatcherStatus,
   type WatchHandle
 } from '@/platform/fileWatcher'
+import { resolveWindowsLinkedFile } from './windowsLinkedFile'
 import { readDirectoryShallow } from './directoryReader'
 import { listFileOpenApps, openFileWithApp } from './openInApp'
 import { searchWorkspaceFiles } from './workspaceFileSearch'
@@ -127,7 +128,7 @@ const getGitWatchRoot = (metadataPaths: string[]): string | null => {
  * - `registerWorkspace` remains a pure security boundary; `watchWorkspace` controls watcher lifetime.
  */
 export class WorkspaceService implements WorkspaceServicePort {
-  private readonly allowedPaths = new Set<string>()
+  private readonly allowedPaths = new Map<string, string>()
   private readonly allowedExactPaths = new Set<string>()
   private readonly fileService: WorkspaceFilePort
   private readonly watcherService: IFileWatcherService
@@ -144,14 +145,18 @@ export class WorkspaceService implements WorkspaceServicePort {
 
   async registerWorkspace(workspacePath: string): Promise<void> {
     const normalized = path.resolve(workspacePath)
-    this.allowedPaths.add(normalized)
-    registerWorkspacePreviewRoot(normalized)
+    if (this.allowedPaths.has(normalized)) return
+    const root = this.normalizePathForAccess(normalized)
+    this.allowedPaths.set(normalized, root)
+    registerWorkspacePreviewRoot(root)
   }
 
   async unregisterWorkspace(workspacePath: string): Promise<void> {
     const normalized = path.resolve(workspacePath)
+    const root = this.allowedPaths.get(normalized)
     this.allowedPaths.delete(normalized)
-    unregisterWorkspacePreviewRoot(normalized)
+    if (root && !Array.from(this.allowedPaths.values()).includes(root))
+      unregisterWorkspacePreviewRoot(root)
   }
 
   async watchWorkspace(workspacePath: string): Promise<void> {
@@ -216,6 +221,8 @@ export class WorkspaceService implements WorkspaceServicePort {
     this.watchRuntimes.clear()
     await Promise.allSettled(runtimes.map((runtime) => this.disposeRuntime(runtime)))
 
+    for (const root of this.allowedPaths.values()) unregisterWorkspacePreviewRoot(root)
+    this.allowedPaths.clear()
     for (const exactPath of this.allowedExactPaths) {
       unregisterWorkspacePreviewFile(exactPath)
     }
@@ -507,26 +514,10 @@ export class WorkspaceService implements WorkspaceServicePort {
    */
   private isPathAllowed(targetPath: string): boolean {
     const normalizedTarget = this.normalizePathForAccess(targetPath)
-    const targetWithSep = normalizedTarget.endsWith(path.sep)
-      ? normalizedTarget
-      : `${normalizedTarget}${path.sep}`
-
-    if (this.allowedExactPaths.has(normalizedTarget)) {
-      return true
-    }
-
-    for (const workspace of this.allowedPaths) {
-      const normalizedWorkspace = this.normalizePathForAccess(workspace)
-      const workspaceWithSep = normalizedWorkspace.endsWith(path.sep)
-        ? normalizedWorkspace
-        : `${normalizedWorkspace}${path.sep}`
-
-      if (normalizedTarget === normalizedWorkspace || targetWithSep.startsWith(workspaceWithSep)) {
-        return true
-      }
-    }
-
-    return false
+    return (
+      this.allowedExactPaths.has(normalizedTarget) ||
+      this.getWorkspaceRootForPath(normalizedTarget) !== null
+    )
   }
 
   private normalizePathForAccess(targetPath: string): string {
@@ -537,17 +528,26 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
-  private getWorkspaceRootForPath(targetPath: string): string | null {
-    const normalizedTarget = this.normalizePathForAccess(targetPath)
-
-    for (const workspace of this.allowedPaths) {
-      const normalizedWorkspace = this.normalizePathForAccess(workspace)
-      if (isPathInsideRoot(normalizedWorkspace, normalizedTarget)) {
-        return normalizedWorkspace
-      }
+  private getWorkspaceRootForPath(resolvedPath: string): string | null {
+    for (const root of this.allowedPaths.values()) {
+      if (isPathInsideRoot(root, resolvedPath)) return root
     }
-
     return null
+  }
+
+  private resolveLinkedFilePath(candidatePath: string): string | null {
+    try {
+      const resolved =
+        process.platform === 'win32'
+          ? resolveWindowsLinkedFile(candidatePath, [
+              ...this.allowedPaths.keys(),
+              ...this.allowedPaths.values()
+            ])
+          : fs.realpathSync(candidatePath)
+      return resolved && fs.statSync(resolved).isFile() ? resolved : null
+    } catch {
+      return null
+    }
   }
 
   private toRelativeWorkspacePath(workspaceRoot: string, targetPath: string): string {
@@ -838,39 +838,16 @@ export class WorkspaceService implements WorkspaceServicePort {
     const candidatePath = this.resolveMarkdownLinkedPath(input)
     if (!candidatePath) return null
 
-    const requestedRoot = input.workspacePath && path.resolve(input.workspacePath)
-    const registeredRoot =
-      requestedRoot && this.allowedPaths.has(requestedRoot) ? requestedRoot : null
-    // Looking up an untrusted UNC path can contact its host before the picker opens.
-    if (
-      process.platform === 'win32' &&
-      candidatePath.startsWith('\\\\') &&
-      !(registeredRoot && isPathInsideRoot(registeredRoot, candidatePath))
-    )
-      return null
+    const resolvedPath = this.resolveLinkedFilePath(candidatePath)
+    if (!resolvedPath) return null
 
-    let resolvedPath: string
-    try {
-      resolvedPath = fs.realpathSync(candidatePath)
-      if (!fs.statSync(resolvedPath).isFile()) return null
-    } catch {
-      return null
-    }
-
-    const insideWorkspace =
-      registeredRoot && isPathInsideRoot(this.normalizePathForAccess(registeredRoot), resolvedPath)
-    if (!insideWorkspace && !this.allowedExactPaths.has(resolvedPath)) {
+    if (!this.getWorkspaceRootForPath(resolvedPath) && !this.allowedExactPaths.has(resolvedPath)) {
       const { canceled, filePaths } = await dialog.showOpenDialog({
         defaultPath: resolvedPath,
         properties: ['openFile']
       })
-      if (canceled || !filePaths[0]) return null
-      try {
-        if (fs.realpathSync(filePaths[0]) !== resolvedPath || !fs.statSync(resolvedPath).isFile())
-          return null
-      } catch {
+      if (canceled || !filePaths[0] || this.resolveLinkedFilePath(filePaths[0]) !== resolvedPath)
         return null
-      }
       this.allowedExactPaths.add(resolvedPath)
       registerWorkspacePreviewFile(resolvedPath)
     }

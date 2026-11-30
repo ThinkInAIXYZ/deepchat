@@ -29,12 +29,40 @@ export interface CommandPermissionCheckResult {
   reason: 'whitelist' | 'session' | 'permission' | 'invalid'
 }
 
-// Only complete, operand-free shell builtins can skip approval.
 const SAFE_COMMANDS: Record<CommandShellDialect, ReadonlySet<string>> = {
-  posix: new Set(['pwd']),
-  powershell: new Set(['pwd', 'get-location']),
-  cmd: new Set(['cd', 'ver'])
+  posix: new Set([
+    'ls',
+    'pwd',
+    'echo',
+    'cat',
+    'head',
+    'tail',
+    'wc',
+    'grep',
+    'diff',
+    'find',
+    'sort',
+    'uniq'
+  ]),
+  powershell: new Set([
+    'cat',
+    'compare-object',
+    'dir',
+    'echo',
+    'get-childitem',
+    'get-content',
+    'get-location',
+    'ls',
+    'measure-object',
+    'pwd',
+    'select-string',
+    'sort-object',
+    'write-output'
+  ]),
+  cmd: new Set(['cd', 'dir', 'echo', 'fc', 'find', 'findstr', 'type', 'ver', 'where'])
 }
+
+const GIT_BASH_COMMANDS_REQUIRING_APPROVAL = new Set(['diff', 'find', 'sort', 'uniq'])
 
 const POSIX_DESTRUCTIVE_PATTERN =
   /\brm\s+-rf\b|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;|\bchmod\s+777\s+\//
@@ -241,8 +269,51 @@ function extractBaseCommandValue(command: string): string {
   return tokens[index] ?? ''
 }
 
-function isImplicitlySafeCommand(command: string, dialect: CommandShellDialect): boolean {
-  return SAFE_COMMANDS[dialect].has(dialect === 'posix' ? command : command.toLowerCase())
+function isImplicitlySafeCommand(
+  command: string,
+  baseCommand: string,
+  dialect: CommandShellDialect,
+  profile: CommandShellProfile
+): boolean {
+  const normalizedBaseCommand = dialect === 'posix' ? baseCommand : baseCommand.toLowerCase()
+  if (!SAFE_COMMANDS[dialect].has(normalizedBaseCommand)) return false
+
+  if (profile !== 'git-bash') return true
+
+  // Bash expansion makes argument-level side-effect detection incomplete. Keep the new profile
+  // fail-closed while preserving the legacy POSIX policy unchanged.
+  return !(
+    GIT_BASH_COMMANDS_REQUIRING_APPROVAL.has(normalizedBaseCommand) ||
+    /^[A-Za-z_][A-Za-z0-9_]*=/.test(command.trim())
+  )
+}
+
+function extractCommandSignatureValue(command: string, dialect: CommandShellDialect): string {
+  const trimmed = command.trim()
+  if (hasShellControlSyntax(trimmed, dialect)) {
+    const digest = createHash('sha256').update(trimmed).digest('hex')
+    return `shell:${digest}`
+  }
+
+  const tokens = tokenizeCommand(trimmed)
+  if (tokens.length === 0) return ''
+
+  let index = 0
+  while (tokens[index] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) {
+    index += 1
+  }
+
+  const trimmedTokens = tokens.slice(index)
+  if (trimmedTokens.length === 0) return ''
+
+  const signatureTokens = [trimmedTokens[0]]
+  if (trimmedTokens.length >= 2) {
+    signatureTokens.push(trimmedTokens[1])
+  }
+  if (trimmedTokens.length >= 3 && trimmedTokens[1]?.startsWith('-')) {
+    signatureTokens.push(trimmedTokens[2])
+  }
+  return signatureTokens.join(' ')
 }
 
 export function namespaceCommandSignature(profile: CommandShellProfile, signature: string): string {
@@ -260,8 +331,10 @@ export function buildCommandPermissionSignature(
   command: string,
   commandShell: CommandShellIdentity
 ): string {
-  const digest = createHash('sha256').update(command).digest('hex')
-  return namespaceCommandSignature(commandShell.profile, `shell:${digest}`)
+  return namespaceCommandSignature(
+    commandShell.profile,
+    extractCommandSignatureValue(command, commandShell.dialect)
+  )
 }
 
 export class CommandPermissionRequiredError extends Error {
@@ -331,8 +404,8 @@ export class CommandPermissionService {
   ): CommandPermissionCheckResult {
     const trimmed = command.trim()
     const baseCommand = this.extractBaseCommand(trimmed)
-    const signature = buildCommandPermissionSignature(command, commandShell)
-    const risk = this.assessCommandRisk(trimmed, commandShell.dialect)
+    const signature = buildCommandPermissionSignature(trimmed, commandShell)
+    const risk = this.assessCommandRisk(trimmed, commandShell.dialect, commandShell.profile)
 
     if (!trimmed || !baseCommand) {
       return {
@@ -344,7 +417,10 @@ export class CommandPermissionService {
       }
     }
 
-    if (isImplicitlySafeCommand(command, commandShell.dialect)) {
+    if (
+      isImplicitlySafeCommand(trimmed, baseCommand, commandShell.dialect, commandShell.profile) &&
+      risk.level !== 'critical'
+    ) {
       return {
         allowed: true,
         signature,
@@ -373,7 +449,11 @@ export class CommandPermissionService {
     }
   }
 
-  private assessCommandRisk(command: string, dialect: CommandShellDialect): CommandRiskAssessment {
+  private assessCommandRisk(
+    command: string,
+    dialect: CommandShellDialect,
+    profile: CommandShellProfile
+  ): CommandRiskAssessment {
     if (!command.trim()) {
       return { level: 'critical', suggestion: SUGGESTION_KEYS.critical }
     }
@@ -390,7 +470,8 @@ export class CommandPermissionService {
       return { level: 'critical', suggestion: SUGGESTION_KEYS.critical }
     }
 
-    if (isImplicitlySafeCommand(command, dialect)) {
+    const baseCommand = this.extractBaseCommand(command)
+    if (isImplicitlySafeCommand(command, baseCommand, dialect, profile)) {
       return { level: 'low', suggestion: SUGGESTION_KEYS.low }
     }
 
@@ -415,7 +496,7 @@ export class CommandPermissionService {
   }
 
   buildCommandInfo(command: string, commandShell: CommandShellIdentity): CommandInfo {
-    const risk = this.assessCommandRisk(command.trim(), commandShell.dialect)
+    const risk = this.assessCommandRisk(command, commandShell.dialect, commandShell.profile)
     const signature = buildCommandPermissionSignature(command, commandShell)
     const baseCommand = this.extractBaseCommand(command)
     return {

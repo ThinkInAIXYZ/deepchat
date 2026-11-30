@@ -577,6 +577,18 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
     })
   })
 
+  it('opens an absolute link in a registered workspace without a session project directory', async () => {
+    const presenter = createWorkspaceService({ prepareFileCompletely: vi.fn() } as any)
+    await presenter.registerWorkspace(workspacePath)
+    const file = path.join(workspacePath, 'docs', 'root.md')
+    expect(
+      await presenter.resolveMarkdownLinkedFile({ workspacePath: null, href: file })
+    ).toMatchObject({
+      path: normalizeForAccess(file),
+      workspaceRoot: normalizeForAccess(workspacePath)
+    })
+  })
+
   it('grants an outside file only when the user selects that file', async () => {
     const prepareFileCompletely = vi.fn().mockResolvedValue({
       path: outsideFilePath,
