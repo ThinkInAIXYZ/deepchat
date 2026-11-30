@@ -847,6 +847,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'synap',
+    name: 'Synap',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://synap402.com/v1',
+    enable: false,
+    websites: {
+      official: 'https://synap402.com/',
+      apiKey: 'https://synap402.com/ai/account.html#keys',
+      docs: 'https://synap402.com/docs.html',
+      models: 'https://synap402.com/models.html'
+    }
+  },
+  {
     id: 'llmtr',
     name: 'LLMTR',
     apiType: 'openai-completions',

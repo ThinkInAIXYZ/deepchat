@@ -949,6 +949,25 @@ describe('basic API-key provider registrations', () => {
     })
   })
 
+  it('registers Synap as a disabled OpenAI-compatible profile checked with a chat request', () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'synap')!
+    expect(defaults).toMatchObject({
+      name: 'Synap',
+      apiType: 'openai-completions',
+      baseUrl: 'https://synap402.com/v1',
+      enable: false
+    })
+    expect(resolveAiSdkProviderDefinition({ ...defaults, apiKey: 'test-key' })).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'qwen3-coder-30b'
+    })
+  })
+
   it('resolves TeamoRouter through authenticated OpenAI-compatible model discovery', () => {
     expect(
       resolveAiSdkProviderDefinition(
