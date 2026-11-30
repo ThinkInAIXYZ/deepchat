@@ -903,6 +903,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'morse',
+    name: 'Morse',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://inference.trymorse.ai/v1',
+    enable: false,
+    websites: {
+      official: 'https://trymorse.ai/inference',
+      apiKey: 'https://console.trymorse.ai',
+      docs: 'https://trymorse.ai/inference/docs',
+      models: 'https://trymorse.ai/inference/models'
+    }
+  },
+  {
     id: 'obscurify',
     name: 'Obscurify.ai',
     apiType: 'openai-completions',

@@ -513,6 +513,25 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Morse as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'morse',
+        name: 'Morse',
+        apiType: 'openai-completions',
+        baseUrl: 'https://inference.trymorse.ai/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://trymorse.ai/inference',
+          apiKey: 'https://console.trymorse.ai',
+          docs: 'https://trymorse.ai/inference/docs',
+          models: 'https://trymorse.ai/inference/models',
+          defaultBaseUrl: 'https://inference.trymorse.ai/v1'
+        })
+      })
+    )
+  })
+
   it('includes AtmoRouter as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
