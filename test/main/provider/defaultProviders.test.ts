@@ -456,6 +456,25 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Synap as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'synap',
+        name: 'Synap',
+        apiType: 'openai-completions',
+        baseUrl: 'https://synap402.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://synap402.com/',
+          apiKey: 'https://synap402.com/ai/account.html#keys',
+          docs: 'https://synap402.com/docs.html',
+          models: 'https://synap402.com/models.html',
+          defaultBaseUrl: 'https://synap402.com/v1'
+        })
+      })
+    )
+  })
+
   it('includes TeamoRouter as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({

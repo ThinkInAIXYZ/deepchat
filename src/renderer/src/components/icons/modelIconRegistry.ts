@@ -66,6 +66,7 @@ import wiroIcon from '@/assets/llm-icons/wiro.svg?url'
 import cheapaimodelIcon from '@/assets/llm-icons/cheapaimodel.svg?url'
 import onomeoIcon from '@/assets/llm-icons/onomeo.svg?url'
 import jembatanaiIcon from '@/assets/llm-icons/jembatanai.svg?url'
+import synapIcon from '@/assets/llm-icons/synap.svg?url'
 import llmtrIcon from '@/assets/llm-icons/llmtr.svg?url'
 import teamorouterIcon from '@/assets/llm-icons/teamorouter.svg?url'
 import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
@@ -236,6 +237,7 @@ export const modelIcons = {
   cheapaimodel: cheapaimodelIcon,
   onomeo: onomeoIcon,
   jembatanai: jembatanaiIcon,
+  synap: synapIcon,
   llmtr: llmtrIcon,
   teamorouter: teamorouterIcon,
   straitly: straitlyIcon,

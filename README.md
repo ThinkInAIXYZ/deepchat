@@ -515,6 +515,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/jembatanai.svg" width="50" height="50" alt="JembatanAI Icon"><br/>
       <a href="https://jembatanai.com/en/">JembatanAI</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/synap.svg" width="50" height="50" alt="Synap Icon"><br/>
+      <a href="https://synap402.com/">Synap</a>
+    </td>
   </tr>
 
 </table>
