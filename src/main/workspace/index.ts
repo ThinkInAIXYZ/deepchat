@@ -3,7 +3,7 @@ import fs from 'fs'
 import { execFile } from 'child_process'
 import { fileURLToPath } from 'url'
 import { promisify } from 'util'
-import { shell } from 'electron'
+import { dialog, shell } from 'electron'
 import {
   createWatcherRequestId,
   type IFileWatcherService,
@@ -17,6 +17,7 @@ import { searchWorkspaceFiles } from './workspaceFileSearch'
 import {
   createWorkspacePreviewFileUrl,
   createWorkspacePreviewUrl,
+  isPathInsideRoot,
   registerWorkspacePreviewFile,
   registerWorkspacePreviewRoot,
   unregisterWorkspacePreviewFile,
@@ -541,11 +542,7 @@ export class WorkspaceService implements WorkspaceServicePort {
 
     for (const workspace of this.allowedPaths) {
       const normalizedWorkspace = this.normalizePathForAccess(workspace)
-      const relativePath = path.relative(normalizedWorkspace, normalizedTarget)
-      if (
-        normalizedTarget === normalizedWorkspace ||
-        (relativePath && !relativePath.startsWith('..') && !path.isAbsolute(relativePath))
-      ) {
+      if (isPathInsideRoot(normalizedWorkspace, normalizedTarget)) {
         return normalizedWorkspace
       }
     }
@@ -621,13 +618,6 @@ export class WorkspaceService implements WorkspaceServicePort {
     return createWorkspacePreviewFileUrl(filePath)
   }
 
-  private authorizeExactFile(filePath: string): string {
-    const normalizedFilePath = this.normalizePathForAccess(filePath)
-    this.allowedExactPaths.add(normalizedFilePath)
-    registerWorkspacePreviewFile(normalizedFilePath)
-    return normalizedFilePath
-  }
-
   private stripMarkdownLinkDecorators(href: string): string {
     const trimmedHref = href.trim()
     const queryIndex = trimmedHref.indexOf('?')
@@ -659,14 +649,14 @@ export class WorkspaceService implements WorkspaceServicePort {
 
     if (rawHref.startsWith('file://')) {
       try {
-        return this.normalizePathForAccess(fileURLToPath(rawHref))
+        return path.resolve(fileURLToPath(rawHref))
       } catch {
         return null
       }
     }
 
     if (this.isAbsoluteMarkdownPath(rawHref)) {
-      return this.normalizePathForAccess(rawHref)
+      return path.resolve(rawHref)
     }
 
     const sourceFilePath = input.sourceFilePath?.trim() || null
@@ -681,7 +671,7 @@ export class WorkspaceService implements WorkspaceServicePort {
       return null
     }
 
-    return this.normalizePathForAccess(path.resolve(baseDir, rawHref))
+    return path.resolve(baseDir, rawHref)
   }
 
   private async runGitCommand(workspacePath: string, args: string[]): Promise<string | null> {
@@ -845,31 +835,53 @@ export class WorkspaceService implements WorkspaceServicePort {
   async resolveMarkdownLinkedFile(
     input: ResolveMarkdownLinkedFileInput
   ): Promise<WorkspaceLinkedFileResolution | null> {
-    const resolvedPath = this.resolveMarkdownLinkedPath(input)
-    if (!resolvedPath) {
-      return null
-    }
+    const candidatePath = this.resolveMarkdownLinkedPath(input)
+    if (!candidatePath) return null
 
-    let stat: fs.Stats
+    const requestedRoot = input.workspacePath && path.resolve(input.workspacePath)
+    const registeredRoot =
+      requestedRoot && this.allowedPaths.has(requestedRoot) ? requestedRoot : null
+    // Looking up an untrusted UNC path can contact its host before the picker opens.
+    if (
+      process.platform === 'win32' &&
+      candidatePath.startsWith('\\\\') &&
+      !(registeredRoot && isPathInsideRoot(registeredRoot, candidatePath))
+    )
+      return null
+
+    let resolvedPath: string
     try {
-      stat = fs.statSync(resolvedPath)
+      resolvedPath = fs.realpathSync(candidatePath)
+      if (!fs.statSync(resolvedPath).isFile()) return null
     } catch {
       return null
     }
 
-    if (!stat.isFile()) {
-      return null
+    const insideWorkspace =
+      registeredRoot && isPathInsideRoot(this.normalizePathForAccess(registeredRoot), resolvedPath)
+    if (!insideWorkspace && !this.allowedExactPaths.has(resolvedPath)) {
+      const { canceled, filePaths } = await dialog.showOpenDialog({
+        defaultPath: resolvedPath,
+        properties: ['openFile']
+      })
+      if (canceled || !filePaths[0]) return null
+      try {
+        if (fs.realpathSync(filePaths[0]) !== resolvedPath || !fs.statSync(resolvedPath).isFile())
+          return null
+      } catch {
+        return null
+      }
+      this.allowedExactPaths.add(resolvedPath)
+      registerWorkspacePreviewFile(resolvedPath)
     }
 
-    const normalizedPath = this.authorizeExactFile(resolvedPath)
-    const workspaceRoot = this.getWorkspaceRootForPath(normalizedPath)
-
+    const workspaceRoot = this.getWorkspaceRootForPath(resolvedPath)
     return {
-      path: normalizedPath,
-      name: path.basename(normalizedPath),
+      path: resolvedPath,
+      name: path.basename(resolvedPath),
       relativePath: workspaceRoot
-        ? this.toRelativeWorkspacePath(workspaceRoot, normalizedPath)
-        : normalizedPath,
+        ? this.toRelativeWorkspacePath(workspaceRoot, resolvedPath)
+        : resolvedPath,
       workspaceRoot
     }
   }
@@ -897,6 +909,7 @@ export class WorkspaceService implements WorkspaceServicePort {
       )
       const normalizedPreparedPath = this.normalizePathForAccess(preparedFile.path)
       const workspaceRoot = this.getWorkspaceRootForPath(normalizedPreparedPath)
+      if (!workspaceRoot && !this.allowedExactPaths.has(normalizedPreparedPath)) return null
       const kind = this.resolvePreviewKind(preparedFile.mimeType, normalizedPreparedPath)
 
       return {

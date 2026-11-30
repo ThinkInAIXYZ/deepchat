@@ -61,6 +61,12 @@ describe('FileService Integration with FileValidationService', () => {
     fileService = new FileService(mockSettings, mockFileValidationService)
   })
 
+  it('rejects private-network URLs for both image actions before opening a dialog or writing the clipboard', async () => {
+    const image = { source: 'http://127.0.0.1/image.png' }
+    await expect(fileService.saveImage(image)).rejects.toThrow('non-public address')
+    await expect(fileService.copyImage(image)).rejects.toThrow('non-public address')
+  })
+
   describe('validateFileForKnowledgeBase', () => {
     it('should return validation result for supported file', async () => {
       const mockResult: FileValidationResult = {

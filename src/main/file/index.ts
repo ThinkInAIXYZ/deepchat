@@ -1,6 +1,11 @@
 import { materializeNativeMedia } from '@/platform/nativeMediaCache'
+import {
+  fetchRemoteFile,
+  MAX_CACHED_IMAGE_BYTES,
+  IMAGE_CACHE_TIMEOUT_MS
+} from '@/platform/imageCache'
 import logger from '@shared/logger'
-import { app, clipboard, dialog, nativeImage, net } from 'electron'
+import { app, clipboard, dialog, nativeImage } from 'electron'
 import fs from 'fs/promises'
 import path from 'path'
 
@@ -439,18 +444,16 @@ export class FileService implements FileServicePort {
     fallbackMimeType?: string
   ): Promise<ResolvedImageData> {
     const url = new URL(source)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      throw new Error('Unsupported image URL')
-    }
-
-    const response = await net.fetch(url.toString())
+    const response = await fetchRemoteFile(url.href, {
+      allowPrivateNetwork: false,
+      maxBytes: MAX_CACHED_IMAGE_BYTES,
+      timeoutMs: IMAGE_CACHE_TIMEOUT_MS
+    })
     if (!response.ok) {
       throw new Error(`Failed to download image: ${response.status}`)
     }
 
-    const responseMimeType = normalizeImageMimeType(
-      response.headers.get('content-type') ?? undefined
-    )
+    const responseMimeType = normalizeImageMimeType(response.mimeType)
     const mimeType =
       responseMimeType ||
       normalizeImageMimeType(fallbackMimeType) ||
@@ -461,7 +464,7 @@ export class FileService implements FileServicePort {
     }
 
     return {
-      data: Buffer.from(await response.arrayBuffer()),
+      data: response.data,
       mimeType
     }
   }

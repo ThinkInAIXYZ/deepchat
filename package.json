@@ -262,7 +262,7 @@
       "dompurify": "3.4.17",
       "fast-uri": "3.1.9",
       "gray-matter>js-yaml": "3.15.2",
-      "hono": "4.13.11",
+      "hono": "4.13.16",
       "js-yaml": "4.3.2",
       "mermaid>katex": "0.18.7",
       "node-gyp>undici": "6.29.1",
@@ -288,7 +288,10 @@
       "vue-demi"
     ],
     "patchedDependencies": {
-      "@electron/notarize@3.1.1": "patches/@electron__notarize@3.1.1.patch"
+      "@electron/notarize@3.1.1": "patches/@electron__notarize@3.1.1.patch",
+      "glob@10.5.0": "patches/glob@10.5.0.patch",
+      "minimatch@10.2.6": "patches/minimatch@10.2.6.patch",
+      "minimatch@9.0.9": "patches/minimatch@9.0.9.patch"
     }
   }
 }

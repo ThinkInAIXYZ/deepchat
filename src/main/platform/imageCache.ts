@@ -17,12 +17,12 @@ const IMGCACHE_URL_PREFIX = 'imgcache://'
 // into model/MCP input (oversized inline payloads are instead rejected at the tool boundary,
 // e.g. `cacheGeneratedImageData`). The asymmetry is deliberate: writes are cheap and bounded,
 // while reads must stay within provider input limits.
-const MAX_CACHED_IMAGE_BYTES = 32 * 1024 * 1024
+export const MAX_CACHED_IMAGE_BYTES = 32 * 1024 * 1024
 // Read side: how large a cached image may be when expanded back into a base64 data URL as model
 // or MCP tool input. Providers reject much smaller payloads; keep this tight independently of
 // the on-disk cache budget.
 const MAX_CACHED_IMAGE_INPUT_BYTES = 8 * 1024 * 1024
-const IMAGE_CACHE_TIMEOUT_MS = 10_000
+export const IMAGE_CACHE_TIMEOUT_MS = 10_000
 const MAX_IMAGE_REDIRECTS = 5
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 
@@ -177,6 +177,9 @@ export async function fetchRemoteFile(
         ? {}
         : {
             proxy: false,
+            // An existing socket in the global pool would skip our DNS lookup.
+            httpAgent: false,
+            httpsAgent: false,
             lookup: lookupPublicImageAddress as NonNullable<AxiosRequestConfig['lookup']>
           }),
       validateStatus: () => true

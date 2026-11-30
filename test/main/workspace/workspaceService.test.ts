@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { shell } from 'electron'
+import { dialog, shell } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEEPCHAT_EVENT_CHANNEL } from '../../../src/shared/contracts/channels'
 import { createDeepchatEventEnvelope } from '../../../src/shared/contracts/events'
@@ -14,6 +14,7 @@ const { sendToAllWindowsMock, execFileMock } = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  dialog: { showOpenDialog: vi.fn() },
   shell: {
     showItemInFolder: vi.fn(),
     openPath: vi.fn().mockResolvedValue('')
@@ -526,7 +527,7 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
     fs.writeFileSync(path.join(workspacePath, 'docs', 'guide.md'), '# Guide')
     fs.writeFileSync(path.join(workspacePath, 'docs', 'nested', 'child.md'), '# Child')
     fs.writeFileSync(path.join(workspacePath, 'docs', 'root.md'), '# Root')
-    outsideFilePath = path.join(path.dirname(workspacePath), 'outside.html')
+    outsideFilePath = workspacePath + '.html'
     fs.writeFileSync(outsideFilePath, '<html></html>')
   })
 
@@ -576,15 +577,15 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
     })
   })
 
-  it('authorizes files resolved outside the workspace for subsequent preview reads', async () => {
+  it('grants an outside file only when the user selects that file', async () => {
     const prepareFileCompletely = vi.fn().mockResolvedValue({
       path: outsideFilePath,
-      name: 'outside.html',
+      name: path.basename(outsideFilePath),
       mimeType: 'text/html',
       content: '<html></html>',
       thumbnail: '',
       metadata: {
-        fileName: 'outside.html',
+        fileName: path.basename(outsideFilePath),
         fileSize: 13,
         fileCreated: new Date('2024-01-01T00:00:00Z'),
         fileModified: new Date('2024-01-02T00:00:00Z')
@@ -597,22 +598,42 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
 
     await presenter.registerWorkspace(workspacePath)
 
-    const resolution = await presenter.resolveMarkdownLinkedFile({
-      workspacePath,
-      href: '../../outside.html',
-      sourceFilePath: path.join(workspacePath, 'docs', 'guide.md')
+    const link = { workspacePath, href: outsideFilePath }
+    const picker = vi.mocked(dialog.showOpenDialog)
+    picker.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    expect(await presenter.resolveMarkdownLinkedFile(link)).toBeNull()
+    picker.mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [path.join(workspacePath, 'docs', 'root.md')]
     })
+    expect(await presenter.resolveMarkdownLinkedFile(link)).toBeNull()
+    expect(await presenter.readFilePreview(outsideFilePath)).toBeNull()
+    expect(prepareFileCompletely).not.toHaveBeenCalled()
+
+    picker.mockResolvedValueOnce({ canceled: false, filePaths: [outsideFilePath] })
+    const resolution = await presenter.resolveMarkdownLinkedFile(link)
     const preview = await presenter.readFilePreview(outsideFilePath)
 
     expect(resolution).toEqual({
       path: normalizeForAccess(outsideFilePath),
-      name: 'outside.html',
+      name: path.basename(outsideFilePath),
       relativePath: normalizeForAccess(outsideFilePath),
       workspaceRoot: null
     })
     expect(preview?.path).toBe(normalizeForAccess(outsideFilePath))
     expect(preview?.previewUrl).toBe(createWorkspacePreviewFileUrl(outsideFilePath))
     expect(preview?.relativePath).toBe(normalizeForAccess(outsideFilePath))
+  })
+
+  it('revokes in-workspace link previews when the workspace closes', async () => {
+    const prepareFileCompletely = vi.fn()
+    const presenter = createWorkspaceService({ prepareFileCompletely } as any)
+    const file = path.join(workspacePath, 'docs', 'root.md')
+    await presenter.registerWorkspace(workspacePath)
+    expect(await presenter.resolveMarkdownLinkedFile({ workspacePath, href: file })).not.toBeNull()
+    await presenter.unregisterWorkspace(workspacePath)
+    expect(await presenter.readFilePreview(file)).toBeNull()
+    expect(prepareFileCompletely).not.toHaveBeenCalled()
   })
 
   it('supports file urls and absolute file paths', async () => {
