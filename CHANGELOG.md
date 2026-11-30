@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.5-beta.3 (2026-11-30)
+- Added Synap as a built-in model provider.
+- Opening a Markdown link to a local file outside your registered workspaces now requires selecting that file in the system file picker. Copying or saving remote images from chat now checks that the download stays on the public network.
+- GitHub Copilot sign-in errors now redact credentials that appear in URL-encoded form. Updated dependencies with security fixes.
+- 新增内置模型服务商 Synap。
+- 打开指向已注册工作区之外的本地文件的 Markdown 链接时，需在系统文件选择器中选中该文件。复制或保存聊天中的远程图片时，会检查下载请求及重定向是否均指向公网。
+- GitHub Copilot 登录错误信息现在会遮盖经过 URL 编码的凭据。更新依赖以修复安全问题。
+
 ## v1.1.5-beta.2 (2026-11-29)
 - Scheduled jobs can reuse an existing chat session instead of starting a new one for each run.
 - Added Debian packages for Linux x64 and ARM64 with support for older glibc versions. Some optional features still require newer system libraries.
