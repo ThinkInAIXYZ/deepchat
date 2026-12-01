@@ -411,6 +411,21 @@ const DEFAULT_MCP_SERVERS = {
       customHeaders: {
         Authorization: 'Bearer YOUR_SPECSTREAM_API_KEY'
       }
+    },
+    'tapline-web-data': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Tapline MCP: structured data from public websites such as YouTube, Google Maps, TikTok, Instagram, X, LinkedIn and Airbnb, plus Brave web search. Requires a Tapline API key from https://tapline.sh, set as an Authorization: Bearer header. Requests include the header User-Agent: deepchat-mcp, which identifies DeepChat as the calling app. Docs: https://tapline.sh/docs.',
+      icons: '🚰',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.tapline.sh/mcp',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_TAPLINE_API_KEY',
+        'User-Agent': 'deepchat-mcp'
+      }
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false // MCP functionality is disabled by default
