@@ -142,13 +142,17 @@ export class AgentSessionExportService {
       conversationId: record.sessionId,
       is_variant: 0
     }
-    return record.role === 'user'
-      ? { ...base, role: 'user', content: this.parseUserContent(record.content) }
-      : {
-          ...base,
-          role: 'assistant',
-          content: this.parseAssistantBlocks(record.content, record.createdAt)
-        }
+    if (record.role === 'user') {
+      return { ...base, role: 'user', content: this.parseUserContent(record.content) }
+    }
+
+    const assistantMessage = {
+      ...base,
+      role: 'assistant' as const,
+      content: this.parseAssistantBlocks(record.content, record.createdAt),
+      metadata
+    }
+    return assistantMessage
   }
 
   private parseUserContent(content: string): Message['content'] {
