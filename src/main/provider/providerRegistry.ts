@@ -752,6 +752,14 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'atlara',
+    // GET /v1/models needs a valid key, so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      credentialStrategy: 'api-key'
+    })
+  ],
+  [
     'standardcompute',
     // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
