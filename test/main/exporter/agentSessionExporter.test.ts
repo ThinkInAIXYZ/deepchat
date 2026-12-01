@@ -354,6 +354,12 @@ describe('AgentSessionExportService', () => {
       { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       { input: 0, output: 0, total: 0 }
     ],
+    ['a missing total', { inputTokens: 3, outputTokens: 4 }, { input: 3, output: 4, total: 7 }],
+    [
+      'an explicit zero total',
+      { inputTokens: 3, outputTokens: 4, totalTokens: 0 },
+      { input: 3, output: 4, total: 0 }
+    ],
     ['unknown counts', {}, undefined]
   ])('exports %s to Nowledge Mem', async (_, metadata, expected) => {
     const { service, messages } = createFixture()
