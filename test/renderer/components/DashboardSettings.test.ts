@@ -337,7 +337,18 @@ describe('DashboardSettings', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     vi.useRealTimers()
+  })
+
+  it('counts both calendar days across the spring daylight saving transition', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.setSystemTime(new Date(2026, 2, 9, 12))
+    const { wrapper } = await setup(
+      buildDashboard({ recordingStartedAt: new Date(2026, 2, 8, 12).getTime() })
+    )
+
+    expect(wrapper.get('[data-testid="nostalgia-rotating-value"]').text()).toBe('2 days')
   })
 
   it('renders the empty state when no stats are available', async () => {
