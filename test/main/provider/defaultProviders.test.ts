@@ -532,6 +532,25 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Atlara as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'atlara',
+        name: 'Atlara',
+        apiType: 'openai-completions',
+        baseUrl: 'https://api.atlara.ai/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://atlara.ai',
+          apiKey: 'https://cloud.atlara.ai',
+          docs: 'https://cloud.atlara.ai/docs',
+          models: 'https://api.atlara.ai/v1/model-catalogue',
+          defaultBaseUrl: 'https://api.atlara.ai/v1'
+        })
+      })
+    )
+  })
+
   it('includes AtmoRouter as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
