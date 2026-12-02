@@ -929,6 +929,39 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('discovers Infer models with the configured key', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'infer')!
+    expect(defaults).toMatchObject({
+      name: 'Infer',
+      enable: false,
+      apiType: 'openai-completions',
+      baseUrl: 'https://infer.flow7.org/v1'
+    })
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json({ data: [{ id: 'infer/claude-opus-5-5:low-cost' }] }))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'infer/claude-opus-5-5:low-cost', providerId: 'infer' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://infer.flow7.org/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves LLMTR through a chat check because the model catalog is public', () => {
     expect(
       resolveAiSdkProviderDefinition(

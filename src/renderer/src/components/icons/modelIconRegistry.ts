@@ -71,6 +71,7 @@ import llmtrIcon from '@/assets/llm-icons/llmtr.svg?url'
 import teamorouterIcon from '@/assets/llm-icons/teamorouter.svg?url'
 import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
+import inferIcon from '@/assets/llm-icons/infer.svg?url'
 import obscurifyIcon from '@/assets/llm-icons/obscurify.svg?url'
 import demonrouteColorIcon from '@/assets/llm-icons/demonroute.svg?url'
 import orcarouterColorIcon from '@/assets/llm-icons/orcarouter.svg?url'
@@ -279,6 +280,8 @@ export const modelIcons = {
   'astraflow-cn': astraflowIcon,
   astrlink: astrlinkIcon,
   magpie: magpieIcon,
+  // Last so `infer/<model>` ids keep their model-family icon and `inference*` names match earlier keys.
+  infer: inferIcon,
   default: defaultIcon
 } as const
 
@@ -339,6 +342,7 @@ const monoIconUrls = new Set<string>([
   worldrouterIcon,
   aigrowIcon,
   straitlyIcon,
+  inferIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,

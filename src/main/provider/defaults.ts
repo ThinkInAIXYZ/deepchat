@@ -917,6 +917,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'infer',
+    name: 'Infer',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://infer.flow7.org/v1',
+    enable: false,
+    websites: {
+      official: 'https://infer.flow7.org',
+      apiKey: 'https://infer.flow7.org/app#/keys',
+      docs: 'https://infer.flow7.org/docs',
+      models: 'https://infer.flow7.org/models'
+    }
+  },
+  {
     id: 'obscurify',
     name: 'Obscurify.ai',
     apiType: 'openai-completions',

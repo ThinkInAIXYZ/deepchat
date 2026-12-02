@@ -519,6 +519,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/morse.svg" width="50" height="50" alt="Morse Icon"><br/>
       <a href="https://trymorse.ai/inference">Morse</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/infer.svg" width="50" height="50" alt="Infer Icon"><br/>
+      <a href="https://infer.flow7.org">Infer</a>
+    </td>
   </tr>
 
 </table>
