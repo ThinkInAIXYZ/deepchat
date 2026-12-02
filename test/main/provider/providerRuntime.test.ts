@@ -244,29 +244,30 @@ describe('ProviderRuntime Integration Tests', () => {
     DEFAULT_PROVIDERS.filter(
       (provider) => resolveAiSdkProviderDefinition(provider)?.checkStrategy === 'generate-text'
     )
-  )(
-    'checks $id credentials through Native inference without constructing a Node provider',
-    async (provider) => {
-      const definition = resolveAiSdkProviderDefinition(provider)!
-      expect(definition.checkModelId).toBeTruthy()
-      mockProviderSettings.getProviderById = vi.fn().mockReturnValue({ ...provider, enable: true })
-      const admit = vi.fn().mockResolvedValue({ providerId: 'native', modelId: 'probe' })
-      const complete = vi.fn().mockResolvedValue({ text: 'ok', stopReason: 'end_turn' })
-      providerRuntime.setNativeModels(
-        new DimAuxiliaryModels({ models: { admit }, bridge: { complete } })
-      )
-      const construct = vi.spyOn(providerRuntime, 'getProviderInstance').mockImplementation(() => {
-        throw new Error('Node provider must not be constructed')
-      })
-      await expect(providerRuntime.check(provider.id)).resolves.toEqual({
-        isOk: true,
-        errorMsg: null
-      })
-      expect(admit).toHaveBeenCalledWith(provider.id, definition.checkModelId)
-      expect(complete).toHaveBeenCalledOnce()
-      expect(construct).not.toHaveBeenCalled()
-    }
-  )
+  )('checks $id credentials when the probe model is disabled for chat', async (provider) => {
+    const definition = resolveAiSdkProviderDefinition(provider)!
+    expect(definition.checkModelId).toBeTruthy()
+    const saved = { ...provider, enable: true }
+    mockProviderSettings.getProviderById = vi.fn().mockReturnValue(saved)
+    mockProviderSettings.getModelStatus = vi.fn().mockReturnValue(false)
+    const completeDraft = vi.fn().mockResolvedValue({ text: '', stopReason: 'max_tokens' })
+    providerRuntime.setNativeModels({ completeDraft } as never)
+    const construct = vi.spyOn(providerRuntime, 'getProviderInstance').mockImplementation(() => {
+      throw new Error('Node provider must not be constructed')
+    })
+    await expect(providerRuntime.check(provider.id)).resolves.toEqual({
+      isOk: true,
+      errorMsg: null
+    })
+    expect(completeDraft).toHaveBeenCalledWith(
+      saved,
+      definition.checkModelId,
+      'hi',
+      expect.any(AbortSignal)
+    )
+    expect(mockProviderSettings.enableModel).not.toHaveBeenCalled()
+    expect(construct).not.toHaveBeenCalled()
+  })
 
   it('checks a configured disabled provider without enabling it for chat', async () => {
     const saved = { ...mockProvider, enable: false }
@@ -287,7 +288,8 @@ describe('ProviderRuntime Integration Tests', () => {
   describe('Draft credential validation', () => {
     it.each([
       ['alibaba-token-plan-cn', 'openai-completions', 'deepseek-v4-flash'],
-      ['anthropic', 'anthropic', 'claude-sonnet-4-5-20250929']
+      ['anthropic', 'anthropic', 'claude-sonnet-4-5-20250929'],
+      ['gemini', 'gemini', 'gemini-3.8-flash']
     ])(
       'validates %s without background catalog writes or replacing the live instance',
       async (id, apiType, modelId) => {

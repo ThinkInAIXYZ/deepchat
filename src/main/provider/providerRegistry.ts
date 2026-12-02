@@ -459,7 +459,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'google',
-      checkModelId: 'gemini-2.0-flash',
+      checkModelId: 'gemini-3.8-flash',
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
