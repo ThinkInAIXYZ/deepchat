@@ -282,7 +282,6 @@ export const modelIcons = {
   'astraflow-cn': astraflowIcon,
   astrlink: astrlinkIcon,
   magpie: magpieIcon,
-  // Last so `infer/<model>` ids keep their model-family icon and `inference*` names match earlier keys.
   infer: inferIcon,
   default: defaultIcon
 } as const
@@ -305,7 +304,11 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     return cachedIconKey
   }
 
-  const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) => normalizedSource.includes(key))
+  const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
+    key === 'infer'
+      ? normalizedSource === 'infer' || normalizedSource.startsWith('infer/')
+      : normalizedSource.includes(key)
+  )
   if (matchedIconKey) {
     iconMatchCache.set(normalizedSource, matchedIconKey)
     return matchedIconKey

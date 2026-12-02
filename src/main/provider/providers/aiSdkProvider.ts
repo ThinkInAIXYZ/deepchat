@@ -380,6 +380,17 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // Infer lists image and video generation alongside its chat models.
+      if (
+        this.provider.id === 'infer' &&
+        model.relay &&
+        typeof model.relay === 'object' &&
+        'generation' in model.relay &&
+        model.relay.generation
+      ) {
+        continue
+      }
+
       models.push({
         id: model.id,
         name: model.id,

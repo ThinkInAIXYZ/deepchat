@@ -220,6 +220,11 @@ describe('ModelIcon', () => {
     expect(provider.get('img').attributes('src')).toBe(inferIcon)
     expect(provider.get('img').classes()).toContain('invert')
     expect(model.get('img').attributes('src')).toBe(claudeIcon)
+
+    await model.setProps({ modelId: 'inference-net/schematron-v2-small' })
+    expect(model.get('img').attributes('alt')).toBe('default')
+    await model.setProps({ modelId: 'infer/example:stable' })
+    expect(model.get('img').attributes('src')).toBe(inferIcon)
   })
 
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {

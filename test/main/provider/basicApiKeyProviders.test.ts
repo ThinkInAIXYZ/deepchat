@@ -944,9 +944,17 @@ describe('basic API-key provider registrations', () => {
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(Response.json({ data: [{ id: 'infer/claude-opus-5-5:low-cost' }] }))
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        data: [
+          { id: 'infer/claude-opus-5-5:low-cost', relay: { tier: 'low-cost' } },
+          {
+            id: 'infer/kling-3.0:stable',
+            relay: { tier: 'stable', generation: { unit: 'second', prices: {} } }
+          }
+        ]
+      })
+    )
     global.fetch = fetchMock
     const provider = new AiSdkProvider(config, createProviderSettings())
 
