@@ -337,7 +337,22 @@ describe('DashboardSettings', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     vi.useRealTimers()
+  })
+
+  it('counts both calendar days across the spring daylight saving transition', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    // 01:00 on the transition day is still EST. Noon that day is already EDT, so a
+    // noon/noon pair shares one offset and stays green when the worker never leaves UTC.
+    const startedAt = new Date(2026, 2, 8, 1)
+    const today = new Date(2026, 2, 9, 12)
+    expect(startedAt.getTimezoneOffset()).not.toBe(today.getTimezoneOffset())
+
+    vi.setSystemTime(today)
+    const { wrapper } = await setup(buildDashboard({ recordingStartedAt: startedAt.getTime() }))
+
+    expect(wrapper.get('[data-testid="nostalgia-rotating-value"]').text()).toBe('2 days')
   })
 
   it('renders the empty state when no stats are available', async () => {

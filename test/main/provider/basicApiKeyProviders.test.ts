@@ -1094,6 +1094,43 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Atlara with key-gated OpenAI-compatible discovery', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'atlara')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'DeepSeek-V4.1-Flash', object: 'model', owned_by: 'atlara' },
+          { id: 'moonshotai/kimi-k3.1-pro', object: 'model', owned_by: 'atlara' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    // Atlara ids mix plain names and vendor/model routes; both must survive discovery unchanged.
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'DeepSeek-V4.1-Flash', providerId: 'atlara' }),
+      expect.objectContaining({ id: 'moonshotai/kimi-k3.1-pro', providerId: 'atlara' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.atlara.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves AtmoRouter through authenticated OpenAI-compatible model discovery', () => {
     expect(
       resolveAiSdkProviderDefinition(

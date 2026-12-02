@@ -368,6 +368,26 @@ describe('McpSettings', () => {
     })
   })
 
+  it('adds the disabled Tapline MCP server with a key placeholder for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers['tapline-web-data']).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://api.tapline.sh/mcp',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_TAPLINE_API_KEY',
+        'User-Agent': 'deepchat-mcp'
+      },
+      enabled: false
+    })
+  })
+
   it('does not recreate the Apple built-in server after the user removed it', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

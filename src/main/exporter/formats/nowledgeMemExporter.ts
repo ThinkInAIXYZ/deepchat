@@ -218,10 +218,14 @@ function extractTokenMetadata(message: Message): {
       typeof messageMeta.outputTokens === 'number' ||
       typeof messageMeta.totalTokens === 'number'
     ) {
+      const input = messageMeta.inputTokens || 0
+      const output = messageMeta.outputTokens || 0
+      const recordedTotal = messageMeta.totalTokens
       result.tokens = {
-        input: messageMeta.inputTokens || 0,
-        output: messageMeta.outputTokens || 0,
-        total: messageMeta.totalTokens || 0
+        input,
+        output,
+        // Match usage stats: keep a recorded total, including 0; otherwise add the parts.
+        total: typeof recordedTotal === 'number' ? recordedTotal || 0 : input + output
       }
     }
     if (typeof messageMeta.generationTime === 'number') {

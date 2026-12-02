@@ -347,6 +347,35 @@ describe('AgentSessionExportService', () => {
     })
   })
 
+  it.each([
+    ['recorded counts', undefined, { input: 3, output: 4, total: 7 }],
+    [
+      'zero counts',
+      { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      { input: 0, output: 0, total: 0 }
+    ],
+    ['a missing total', { inputTokens: 3, outputTokens: 4 }, { input: 3, output: 4, total: 7 }],
+    [
+      'an explicit zero total',
+      { inputTokens: 3, outputTokens: 4, totalTokens: 0 },
+      { input: 3, output: 4, total: 0 }
+    ],
+    ['unknown counts', {}, undefined]
+  ])('exports %s to Nowledge Mem', async (_, metadata, expected) => {
+    const { service, messages } = createFixture()
+    if (metadata !== undefined) {
+      messages[0].metadata = JSON.stringify(metadata)
+    }
+
+    const result = await service.export('session-1', 'nowledge-mem')
+    const [, assistantMetadata] = JSON.parse(result.content).metadata.message_metadata
+    if (expected === undefined) {
+      expect(assistantMetadata).not.toHaveProperty('tokens')
+    } else {
+      expect(assistantMetadata.tokens).toEqual(expected)
+    }
+  })
+
   it.each(['markdown', 'html', 'txt', 'nowledge-mem'] as const)(
     'exports the exact sent OCR attachment snapshot in %s',
     async (format) => {

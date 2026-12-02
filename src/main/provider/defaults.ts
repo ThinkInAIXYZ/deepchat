@@ -917,6 +917,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'atlara',
+    name: 'Atlara',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.atlara.ai/v1',
+    enable: false,
+    websites: {
+      official: 'https://atlara.ai',
+      apiKey: 'https://cloud.atlara.ai',
+      docs: 'https://cloud.atlara.ai/docs',
+      models: 'https://api.atlara.ai/v1/model-catalogue'
+    }
+  },
+  {
     id: 'infer',
     name: 'Infer',
     apiType: 'openai-completions',

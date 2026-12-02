@@ -518,6 +518,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://trymorse.ai/inference">Morse</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/atlara.svg" width="50" height="50" alt="Atlara Icon"><br/>
+      <a href="https://atlara.ai">Atlara</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/infer.svg" width="50" height="50" alt="Infer Icon"><br/>
       <a href="https://infer.flow7.org">Infer</a>
     </td>
