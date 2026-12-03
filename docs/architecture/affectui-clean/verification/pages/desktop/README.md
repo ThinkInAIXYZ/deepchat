@@ -36,6 +36,9 @@ Electron captures use the macOS arm64 QA build and isolated test profiles. The c
 | [从 Git 安装技能 / Install skill from Git](skills-import-git.png) | Electron | 表单填写固定示例地址，未调用远端。 |
 | [从其他 Agent 导入技能 / Import skills from another agent](skills-import-from-agent.png) | Electron | 在隔离的用户目录中读取合成的 Codex 技能 `gallery-release-notes`。 |
 | [当前 Agent 的 MCP 设置 / Agent MCP settings](mcp.png) | Electron | 当前 Agent 的 MCP 页面，截图时 MCP 总开关为关闭状态。 |
+| [OCR 设置 / OCR settings](ocr.png) | Electron | 主窗口内置 OCR 设置入口。 |
+| [欢迎与供应商配置 / Welcome and provider setup](welcome.png) | Electron | 空配置下的欢迎页。 |
+| [首次设置引导 / Setup guide](welcome-guide.png) | Electron | 空配置下的首次设置引导。 |
 | [冷启动数据库解锁 · 浅色 / Cold-start database unlock · Light](../../hosts-electron-unlock-light.png) | Electron 原图 / original | 独立冷启动，空密码框，420 × 340。 |
 | [冷启动数据库解锁 · 深色 / Cold-start database unlock · Dark](../../hosts-electron-unlock-dark.png) | Electron 原图 / original | 独立冷启动，空密码框，420 × 340。 |
 | [启动恢复状态 / Startup recovery states](../../hosts-startup.webp) | Chrome + 合成 bridge | 生产启动 Vue 入口，使用合成 preload 事件展示启动、解锁失败与恢复。 |
