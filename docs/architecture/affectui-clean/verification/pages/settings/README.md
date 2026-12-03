@@ -34,6 +34,10 @@ These screenshots show the English settings window at 1280 × 900 in light mode.
 - [DeepChat Agents](deepchat-agents.webp)
 - [Create a DeepChat agent](agent-create.webp)
 - [ACP Agents](acp.webp)
+- [ACP · Manual agent](acp-manual-agent.webp) — ACP is enabled. The saved manual agent is disabled.
+- [Edit a manual ACP agent](acp-manual-editor.webp) — The saved agent uses the local no-op command `/usr/bin/true`.
+- [ACP · Shared MCP servers](acp-shared-mcp.webp) — The disabled `project-notes` stdio server is selected for sharing.
+- [ACP · Registry catalog](acp-registry.webp) — The catalog comes from the registry snapshot bundled with this build.
 
 ## Tools and automations
 
@@ -47,6 +51,7 @@ These screenshots show the English settings window at 1280 × 900 in light mode.
 - [Scheduled](scheduled-tasks.webp)
 - [Create a scheduled task](schedule-editor.webp)
 - [Plugins](plugins.webp)
+- [Saved scheduled task](schedule-detail.webp) — A saved weekly task with scheduling turned off.
 
 ## Remote channels
 
@@ -68,6 +73,8 @@ These screenshots show the English settings window at 1280 × 900 in light mode.
 - [Memory configuration](memory-configuration.webp)
 - [Memory · Diagnostics](memory-diagnostics.webp)
 - [Memory · Directives](memory-directives.webp)
+- [Memory · Persona](memory-persona.webp) — Persona evolution is enabled for the local Field Notes agent. Its version history is empty.
+- [Built-in knowledge base · Files](knowledge-files.webp) — An empty local database opened with the bundled DuckDB vector extension. No embeddings were requested.
 
 ## Data and application
 
@@ -81,6 +88,6 @@ These screenshots show the English settings window at 1280 × 900 in light mode.
 
 ## Route coverage
 
-The settings router registers 21 routes in this macOS release build. `/dashboard` redirects to the usage section of Overview. The gallery shows its scrolled dashboard view. `/debug` is registered in development builds. ACP registry browsing requires ACP to be enabled. Shared MCP settings require ACP and at least one installed or manual agent. ACP installed-agent details require an installed agent. The Memory Persona tab requires persona evolution to be enabled or existing persona history or drafts. The built-in knowledge file view requires a supported, configured local knowledge base. Scheduled-task details require a saved task.
+The settings router registers 21 routes in this macOS release build. `/dashboard` redirects to the usage section of Overview. The gallery shows its scrolled dashboard view. `/debug` is registered in development builds. The conditional screens above use local fixtures. The installed-agent detail page requires a registry agent installation. This profile contains only a manual ACP agent.
 
 The remote channels and data-sync forms use empty credentials. The screenshots show the configuration controls before a connection or transfer is started.
