@@ -451,7 +451,7 @@ export const buildResolvedCapabilitySnapshot = (
       supportsReasoning = true
       supportsReasoningEffort = getReasoningEffortOptions(reasoningPortrait).length > 0
       reasoningEffortDefault = getReasoningEffortDefault(reasoningPortrait)
-    } else if (!reasoningPortrait) {
+    } else {
       reasoningPortrait = { supported: false }
       thinkingBudgetRange = {}
       supportsReasoning = false
