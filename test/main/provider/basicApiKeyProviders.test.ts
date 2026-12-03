@@ -1061,6 +1061,46 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves UncensoredLabs with OpenAI-compatible discovery and a text-generation check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'uncensoredlabs')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek-v4.1-flash-fast'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        data: [
+          { id: 'deepseek-v4.1-flash-fast', name: 'DeepSeek V4.1 Flash Fast' },
+          { id: 'deepseek-v4.1-flash-1017-abliterated', name: 'DeepSeek V4.1 Flash 1017 Abliterated' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-fast', providerId: 'uncensoredlabs' }),
+      expect.objectContaining({
+        id: 'deepseek-v4.1-flash-1017-abliterated',
+        providerId: 'uncensoredlabs'
+      })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://uncensoredlabs.dev/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Atlara with key-gated OpenAI-compatible discovery', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'atlara')!
     expect(defaults).toBeDefined()
