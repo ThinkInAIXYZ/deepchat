@@ -2919,8 +2919,13 @@ describe('ChatStatusBar model and session panels', () => {
           .attributes('data-model-id')
       ).toBe(iconId)
     }
-    await (wrapper.vm as any).selectModel(providerId, modelIds[3])
+    const selectedOption = '[data-testid="model-option"][aria-pressed="true"]'
+    expect(wrapper.get(selectedOption).attributes('data-model-id')).toBe(modelIds[0])
+    await wrapper
+      .get(`[data-testid="model-option"][data-model-id="${modelIds[3]}"]`)
+      .trigger('click')
     await flushPromises()
+    expect(wrapper.get(selectedOption).attributes('data-model-id')).toBe(modelIds[3])
     expect(picker.get('.model-icon-stub').attributes('data-model-id')).toBe(providerId)
   })
 

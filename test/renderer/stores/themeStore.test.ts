@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { EffectScope } from 'vue'
+
+let scope: EffectScope
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -32,23 +35,16 @@ const setupStore = async () => {
   vi.doMock('pinia', () => ({
     defineStore: (_id: string, setup: () => unknown) => setup
   }))
-  vi.doMock('@vueuse/core', () => ({
-    useDark: () => ({ value: false }),
-    useToggle: (state: { value: boolean }) => (value: boolean) => {
-      state.value = value
-    }
-  }))
-  vi.doMock('vue', () => ({
-    ref: <T>(value: T) => ({ value }),
-    onScopeDispose: () => undefined
-  }))
   vi.doMock('../../../src/renderer/api/ConfigClient', () => ({
     createConfigClient: vi.fn(() => configClient)
   }))
 
+  const { effectScope, nextTick } = await import('vue')
   const { useThemeStore } = await import('@/stores/theme')
+  scope = effectScope()
   return {
-    store: useThemeStore() as ReturnType<typeof useThemeStore>,
+    store: scope.run(() => useThemeStore())!,
+    nextTick,
     configClient,
     snapshot,
     emitTheme: (payload: { theme: 'dark' | 'light' | 'system'; isDark: boolean }) => {
@@ -65,6 +61,8 @@ describe('theme store', () => {
     vi.clearAllMocks()
   })
 
+  afterEach(() => scope?.stop())
+
   it('registers listeners before the initial snapshot and does not let it overwrite newer events', async () => {
     const { store, configClient, snapshot, emitTheme, emitSystemTheme } = await setupStore()
 
@@ -80,6 +78,30 @@ describe('theme store', () => {
 
     expect(store.themeMode.value).toBe('light')
     expect(store.isDark.value).toBe(false)
+  })
+
+  it('follows the native theme even when a window has stale browser theme storage', async () => {
+    const { store, snapshot, emitTheme, emitSystemTheme, nextTick } = await setupStore()
+    snapshot.resolve({ theme: 'dark', isDark: true })
+    await store.initTheme()
+    emitTheme({ theme: 'system', isDark: false })
+    try {
+      emitSystemTheme({ isDark: true })
+      await nextTick()
+      localStorage.setItem('vueuse-color-scheme', 'light')
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'vueuse-color-scheme',
+          newValue: 'light',
+          storageArea: localStorage
+        })
+      )
+      await nextTick()
+      expect(store.themeMode.value).toBe('system')
+      expect(store.isDark.value).toBe(true)
+    } finally {
+      localStorage.removeItem('vueuse-color-scheme')
+    }
   })
 
   it('uses the user-theme event payload instead of a follow-up snapshot read', async () => {

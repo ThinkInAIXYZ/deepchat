@@ -25,7 +25,7 @@
         v-else-if="hasDiagnostics"
         class="flex flex-col flex-1 min-h-0 space-y-4 overflow-hidden"
       >
-        <div class="space-y-3 text-sm">
+        <div class="space-y-3 rounded-lg border bg-card px-3 py-2.5 text-sm">
           <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
             <Select v-if="requestOptions.length > 1" v-model="selectedRequestSeq">
               <SelectTrigger size="sm" class="w-32" :aria-label="t('traceDialog.requestSeq')">
@@ -92,7 +92,7 @@
           </TabsList>
 
           <div
-            class="shrink-0 flex items-center justify-between px-4 py-2 bg-muted border-x border-t"
+            class="shrink-0 flex items-center justify-between rounded-t-lg border-x border-t bg-muted px-3 py-1.5"
           >
             <span class="text-sm font-semibold">{{ activeTabLabel }}</span>
             <DcCopyButton

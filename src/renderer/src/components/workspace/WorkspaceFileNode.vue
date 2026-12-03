@@ -3,8 +3,10 @@
     <ContextMenu>
       <ContextMenuTrigger as-child>
         <button
-          class="flex w-full cursor-grab items-center gap-1.5 px-4 py-1 text-left text-xs transition hover:bg-muted/40 active:cursor-grabbing"
-          :style="{ paddingLeft: `${16 + depth * 12}px` }"
+          class="flex min-h-7 w-full cursor-grab items-center gap-1.5 px-4 py-1 text-start text-xs hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:cursor-grabbing"
+          :class="{ 'bg-sidebar-accent font-medium': node.path === selectedPath }"
+          :aria-current="node.path === selectedPath ? 'true' : undefined"
+          :style="{ paddingInlineStart: `${16 + depth * 12}px` }"
           type="button"
           :data-workspace-path="node.path"
           :aria-expanded="node.isDirectory ? Boolean(node.expanded) : undefined"
@@ -25,7 +27,7 @@
           <Icon :icon="iconName" class="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
 
           <!-- Name -->
-          <span class="truncate text-foreground/90 dark:text-white/80">
+          <span class="truncate text-foreground" :title="node.name">
             {{ node.name }}
           </span>
         </button>
@@ -55,6 +57,7 @@
         :key="child.path"
         :node="child"
         :depth="depth + 1"
+        :selected-path="selectedPath"
         @toggle="$emit('toggle', $event)"
         @append-path="$emit('append-path', $event)"
         @insert-path="$emit('insert-path', $event)"
@@ -81,6 +84,7 @@ import type { WorkspaceFileNode } from '@shared/types/workspace'
 const props = defineProps<{
   node: WorkspaceFileNode
   depth: number
+  selectedPath?: string | null
 }>()
 
 const emit = defineEmits<{

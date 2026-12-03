@@ -1,19 +1,30 @@
 <template>
-  <div class="space-y-2" :dir="langStore.dir">
+  <div class="space-y-2 p-2" :dir="langStore.dir">
     <Input
       v-model="keyword"
-      class="w-full rounded-b-none border-none border-b text-sm ring-0 focus-visible:ring-0"
+      :aria-label="t('model.search.placeholder')"
+      class="w-full text-sm"
       :placeholder="t('model.search.placeholder')"
     />
     <div class="flex max-h-64 flex-col overflow-y-auto">
-      <div v-for="provider in filteredProviders" :key="provider.id">
+      <p v-if="!filteredProviders.length" role="status" class="p-2 text-sm text-muted-foreground">
+        {{ t('chat.modelPicker.empty') }}
+      </p>
+      <div
+        v-for="provider in filteredProviders"
+        :key="provider.id"
+        role="group"
+        :aria-label="provider.name"
+      >
         <div class="px-2 text-xs text-muted-foreground">{{ provider.name }}</div>
         <div class="p-1">
-          <div
+          <button
             v-for="model in provider.models"
             :key="`${provider.id}-${model.id}`"
-            :class="{ 'bg-muted': isSelected(provider.id, model.id) }"
-            class="flex cursor-pointer flex-row items-center gap-1 rounded-md p-2 hover:bg-muted dark:hover:bg-accent"
+            type="button"
+            :aria-pressed="isSelected(provider.id, model.id)"
+            :title="model.name"
+            class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:bg-accent aria-pressed:text-accent-foreground"
             @click="handleModelSelect(provider.id, model)"
           >
             <ModelIcon
@@ -28,8 +39,14 @@
               :model-id="provider.id"
               :is-dark="themeStore.isDark"
             />
-            <span class="flex-1 truncate text-xs font-bold">{{ model.name }}</span>
-          </div>
+            <span class="flex-1 truncate text-sm">{{ model.name }}</span>
+            <Icon
+              v-if="isSelected(provider.id, model.id)"
+              icon="lucide:check"
+              class="size-4"
+              aria-hidden="true"
+            />
+          </button>
         </div>
       </div>
     </div>
@@ -39,6 +56,7 @@
 <script setup lang="ts">
 import { computed, ref, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Icon } from '@iconify/vue'
 import { Input } from '@shadcn/components/ui/input'
 import type { RENDERER_MODEL_META } from '@shared/types/provider'
 import { ModelType } from '@shared/model'

@@ -8,7 +8,7 @@
         ref="rootRef"
         data-testid="chat-message-assistant"
         :data-message-id="message.id"
-        class="flex flex-row pl-4 pt-5 pr-11 group gap-2 w-full justify-start assistant-message-item"
+        class="flex w-full flex-row justify-start gap-2 pt-5 pe-3 sm:pe-11 group assistant-message-item"
         @contextmenu.capture="handleContextMenuOpen"
       >
         <div class="shrink-0 w-5 h-5 flex items-center justify-center">
@@ -151,9 +151,9 @@
               data-testid="message-activity-indicator"
               aria-hidden="true"
             >
-              <span class="block h-1 w-10 rounded-full bg-black/10 dark:bg-white/10">
+              <span class="block h-1 w-10 rounded-full bg-muted">
                 <span
-                  class="message-activity-marker block h-full w-3 rounded-full bg-black/65 dark:bg-white/65"
+                  class="message-activity-marker block h-full w-3 rounded-full bg-muted-foreground"
                 />
               </span>
             </div>

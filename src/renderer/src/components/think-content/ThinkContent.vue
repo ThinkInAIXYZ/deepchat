@@ -1,8 +1,8 @@
 <template>
-  <div class="min-w-0 text-xs leading-4 text-foreground/60 flex flex-col">
+  <div class="min-w-0 text-xs leading-4 text-muted-foreground flex flex-col">
     <button
       type="button"
-      class="inline-flex max-w-full min-w-0 min-h-7 items-center gap-2 py-1 text-sm leading-5 select-none self-start rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 motion-reduce:transition-none"
+      class="inline-flex max-w-full min-w-0 min-h-7 items-center gap-2 py-1 text-sm leading-5 select-none self-start rounded-md px-1.5 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 motion-reduce:transition-none"
       :aria-expanded="expanded"
       :aria-controls="expanded ? contentId : undefined"
       @click="$emit('toggle')"
@@ -24,7 +24,7 @@
     >
       <div v-if="expanded" :id="contentId" class="grid grid-rows-[1fr]">
         <div class="min-h-0 min-w-0 overflow-clip">
-          <div class="flex min-w-0 flex-col gap-1.5 pl-6 pt-1.5">
+          <div class="flex min-w-0 flex-col gap-1.5 ms-3 border-s border-border ps-3 pt-1.5">
             <NodeRenderer
               v-if="sanitizedContent"
               class="think-prose w-full max-w-full"

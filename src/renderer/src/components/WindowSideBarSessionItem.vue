@@ -99,9 +99,11 @@ const startSessionReferenceDrag = (event: DragEvent) => {
 <template>
   <div
     data-testid="sidebar-session-item"
-    class="session-item no-drag flex w-full select-none items-center rounded-lg px-2.5 text-left transition-colors duration-150"
+    class="session-item no-drag flex w-full select-none items-center rounded-md border px-2.5 text-left transition-colors duration-150"
     :class="[
-      active ? 'bg-accent text-accent-foreground' : 'text-foreground/80 hover:bg-accent/50',
+      active
+        ? 'border-sidebar-border bg-card font-medium text-card-foreground shadow-[var(--dc-panel-shadow)]'
+        : 'border-transparent text-sidebar-foreground hover:bg-sidebar-accent',
       heroHidden && 'is-hero-hidden'
     ]"
     :data-pin-fx="pinFeedbackMode ?? undefined"
@@ -199,12 +201,9 @@ const startSessionReferenceDrag = (event: DragEvent) => {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  min-height: 2.25rem;
+  min-height: 2.125rem;
   --pin-inline-start: 0.45rem;
   --pin-text-shift: 1.95rem;
-  --action-border: color-mix(in srgb, var(--border) 82%, transparent);
-  --action-surface: color-mix(in srgb, var(--background) 84%, var(--accent) 16%);
-  --action-shadow: none;
 }
 
 .session-item.is-hero-hidden {
@@ -229,18 +228,7 @@ const startSessionReferenceDrag = (event: DragEvent) => {
   opacity: 0;
   pointer-events: none;
   transform: scale(0.97);
-  background:
-    linear-gradient(
-      128deg,
-      color-mix(in srgb, var(--primary) 20%, transparent) 0%,
-      transparent 46%,
-      color-mix(in srgb, var(--primary) 16%, white 8%) 100%
-    ),
-    radial-gradient(
-      circle at 14% 50%,
-      color-mix(in srgb, var(--primary) 18%, transparent) 0%,
-      transparent 72%
-    );
+  background: var(--sidebar-accent);
 }
 
 .session-item[data-pin-fx='pinning']::after {
@@ -268,11 +256,9 @@ const startSessionReferenceDrag = (event: DragEvent) => {
 }
 
 .session-action-button {
-  border: 1px solid var(--action-border);
-  background-color: var(--action-surface);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--foreground) 6%, transparent),
-    var(--action-shadow);
+  border: 1px solid var(--border);
+  background-color: var(--card);
+  box-shadow: var(--dc-button-shadow);
   transition:
     background-color 180ms ease,
     border-color 180ms ease,
@@ -281,8 +267,8 @@ const startSessionReferenceDrag = (event: DragEvent) => {
 }
 
 .session-action-button:hover {
-  background-color: color-mix(in srgb, var(--accent) 80%, var(--background) 20%);
-  border-color: color-mix(in srgb, var(--border) 64%, var(--foreground) 8%);
+  background-color: var(--accent);
+  border-color: var(--input);
 }
 
 .pin-button {
@@ -310,11 +296,7 @@ const startSessionReferenceDrag = (event: DragEvent) => {
   position: absolute;
   inset: 0.2rem;
   border-radius: 0.5rem;
-  background: radial-gradient(
-    circle at 50% 45%,
-    color-mix(in srgb, var(--primary) 78%, transparent) 0%,
-    transparent 72%
-  );
+  background: var(--sidebar-accent);
   opacity: 0;
   transform: scale(0.72);
   transition:
@@ -514,12 +496,10 @@ const startSessionReferenceDrag = (event: DragEvent) => {
   min-width: 2rem;
   height: 1.5rem;
   padding: 0 0.45rem;
-  border: 1px solid var(--action-border);
-  border-radius: 999px;
-  background-color: var(--action-surface);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--foreground) 6%, transparent),
-    var(--action-shadow);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background-color: var(--card);
+  box-shadow: var(--dc-button-shadow);
   color: var(--muted-foreground);
   font-size: 0.72rem;
   font-weight: 600;

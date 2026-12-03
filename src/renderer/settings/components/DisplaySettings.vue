@@ -26,7 +26,7 @@
             type="button"
             data-testid="theme-toggle"
             :data-theme-mode="option.value"
-            class="group relative flex w-full max-w-[180px] basis-[140px] flex-1 flex-col items-center text-left outline-none transition disabled:cursor-not-allowed disabled:opacity-80"
+            class="group relative flex w-full max-w-[180px] basis-[140px] flex-1 flex-col items-center rounded-lg text-start focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring transition-colors disabled:cursor-not-allowed disabled:opacity-80"
             :aria-pressed="themeMode === option.value"
             :disabled="isUpdatingTheme"
             @click="selectThemeMode(option.value)"
@@ -46,13 +46,15 @@
                 :key="previewMode"
                 aria-hidden="true"
                 class="flex min-w-0 flex-1 overflow-hidden rounded-sm border border-base-500/20"
-                :class="previewMode === 'dark' ? 'bg-base-950' : 'bg-base-50'"
+                :class="
+                  previewMode === 'dark' ? 'bg-base-950 text-base-50' : 'bg-base-50 text-base-950'
+                "
               >
                 <div
                   class="w-1/4 space-y-1 p-1.5"
                   :class="previewMode === 'dark' ? 'bg-base-800' : 'bg-base-200'"
                 >
-                  <div class="h-1 rounded-sm bg-primary/60" />
+                  <div class="h-1 rounded-sm bg-current opacity-60" />
                   <div class="h-1 rounded-sm bg-base-500/25" />
                   <div class="h-1 rounded-sm bg-base-500/25" />
                 </div>
@@ -62,7 +64,7 @@
                   <div
                     class="mt-auto flex h-4 items-end justify-end rounded-sm border border-base-500/30 p-0.5"
                   >
-                    <span class="size-2 rounded-sm bg-primary" />
+                    <span class="size-2 rounded-sm bg-current" />
                   </div>
                 </div>
               </div>
@@ -127,16 +129,16 @@
       />
 
       <!-- Font size settings -->
-      <div class="flex flex-col gap-3 px-2 py-2 sm:flex-row sm:items-center">
+      <div class="flex flex-wrap items-center gap-3 px-2 py-2">
         <span
-          class="flex items-center gap-2 text-sm font-medium min-w-0 flex-1"
+          class="flex min-w-fit flex-1 items-center gap-2 text-sm font-medium"
           :dir="languageStore.dir"
         >
-          <Icon icon="lucide:a-large-small" class="w-4 h-4 text-muted-foreground" />
-          <span class="truncate">{{ t('settings.display.fontSize') }}</span>
+          <Icon icon="lucide:a-large-small" class="size-4 shrink-0 text-muted-foreground" />
+          <span>{{ t('settings.display.fontSize') }}</span>
         </span>
         <ButtonGroup
-          class="ms-auto w-full max-w-[360px]"
+          class="w-full max-w-[22.5rem] flex-[1_1_22.5rem]"
           :aria-label="t('settings.display.fontSize')"
         >
           <DcButton

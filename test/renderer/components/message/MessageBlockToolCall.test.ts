@@ -892,7 +892,7 @@ describe('MessageBlockToolCall', () => {
     expect(paramsPanel).toContain('"command":"pnpm run dev"')
   })
 
-  it('exposes a running exec tool status through its accessible name', () => {
+  it('shows the running exec status in its trigger', () => {
     const wrapper = mount(MessageBlockToolCall, {
       props: {
         block: createBlock({
@@ -906,7 +906,7 @@ describe('MessageBlockToolCall', () => {
     })
 
     const trigger = wrapper.get('[data-testid="tool-call-trigger"]')
-    expect(trigger.get('.sr-only').text()).toBe('toolCall.response')
+    expect(trigger.get('[data-testid="tool-call-status"]').text()).toBe('toolCall.response')
     expect(trigger.text()).toContain('pnpm run dev')
   })
 

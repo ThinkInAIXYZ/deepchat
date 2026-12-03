@@ -2,7 +2,7 @@
   <div
     data-testid="chat-input-box"
     :class="[
-      'w-full overflow-hidden rounded-xl border border-input bg-card transition-colors focus-within:border-ring/60',
+      'w-full overflow-hidden rounded-xl border border-input bg-card shadow-[var(--dc-panel-shadow)] transition-colors focus-within:border-ring',
       props.maxWidthClass
     ]"
     @dragover="onDragOver"
@@ -26,7 +26,7 @@
     <div
       data-testid="chat-input-editor"
       :class="[
-        'chat-input-editor px-4 pt-4 pb-2 text-sm',
+        'chat-input-editor px-3.5 pt-3 pb-2 text-sm',
         editable ? '' : 'pointer-events-none opacity-80'
       ]"
       :aria-disabled="!editable"

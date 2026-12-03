@@ -37,7 +37,7 @@ const status = computed(() => props.submitStatus ?? form?.status.value ?? 'idle'
 </script>
 
 <template>
-  <div :class="cn('flex items-center justify-end gap-3', props.class)">
+  <div :class="cn('flex flex-wrap items-center justify-end gap-2', props.class)">
     <slot />
     <DcButton
       type="button"

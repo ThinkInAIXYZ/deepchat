@@ -5,17 +5,14 @@
       <span>{{ t('settings.common.defaultModel.title') }}</span>
     </div>
 
-    <div class="flex items-center gap-3 h-10">
-      <span class="text-sm font-medium shrink-0 min-w-[220px]">{{
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-1">
+      <span class="min-w-0 flex-[1_1_12rem] text-sm font-medium">{{
         t('settings.common.searchAssistantModel')
       }}</span>
-      <div class="ml-auto flex items-center gap-2">
+      <div class="min-w-0 flex-[1_1_14rem]">
         <Popover v-model:open="assistantModelSelectOpen">
           <PopoverTrigger as-child>
-            <DcButton
-              variant="outline"
-              class="h-8 w-[320px] justify-between text-sm border-border hover:bg-accent"
-            >
+            <DcButton variant="outline" class="h-8 w-full justify-between text-sm">
               <div class="flex items-center gap-2 min-w-0">
                 <ModelIcon
                   v-if="selectedAssistantModel"
@@ -30,10 +27,15 @@
               <ChevronDown class="h-4 w-4 opacity-50" />
             </DcButton>
           </PopoverTrigger>
-          <PopoverContent class="w-[320px] p-0" align="end">
+          <PopoverContent
+            class="w-80 max-w-[var(--reka-popover-content-available-width)] p-0"
+            align="end"
+          >
             <ModelSelect
               :exclude-providers="['acp']"
               :respect-chat-mode="false"
+              :selected-provider-id="selectedAssistantModel?.providerId"
+              :selected-model-id="selectedAssistantModel?.model.id"
               @update:model="handleAssistantModelSelect"
             />
           </PopoverContent>
@@ -41,17 +43,14 @@
       </div>
     </div>
 
-    <div class="flex items-center gap-3 h-10">
-      <span class="text-sm font-medium shrink-0 min-w-[220px]">{{
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-1">
+      <span class="min-w-0 flex-[1_1_12rem] text-sm font-medium">{{
         t('settings.common.defaultModel.chatModel')
       }}</span>
-      <div class="ml-auto flex items-center gap-2">
+      <div class="min-w-0 flex-[1_1_14rem]">
         <Popover v-model:open="chatModelSelectOpen">
           <PopoverTrigger as-child>
-            <DcButton
-              variant="outline"
-              class="h-8 w-[320px] justify-between text-sm border-border hover:bg-accent"
-            >
+            <DcButton variant="outline" class="h-8 w-full justify-between text-sm">
               <div class="flex items-center gap-2 min-w-0">
                 <ModelIcon
                   v-if="selectedChatModel"
@@ -66,10 +65,15 @@
               <ChevronDown class="h-4 w-4 opacity-50" />
             </DcButton>
           </PopoverTrigger>
-          <PopoverContent class="w-[320px] p-0" align="end">
+          <PopoverContent
+            class="w-80 max-w-[var(--reka-popover-content-available-width)] p-0"
+            align="end"
+          >
             <ModelSelect
               :exclude-providers="['acp']"
               :respect-chat-mode="false"
+              :selected-provider-id="selectedChatModel?.providerId"
+              :selected-model-id="selectedChatModel?.model.id"
               @update:model="handleChatModelSelect"
             />
           </PopoverContent>

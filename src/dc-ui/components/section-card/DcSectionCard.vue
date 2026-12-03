@@ -12,10 +12,17 @@ const props = defineProps<Props>()
 </script>
 
 <template>
-  <section :class="cn('rounded-xl border border-border bg-background px-5 py-4', props.class)">
+  <section
+    :class="
+      cn(
+        'rounded-xl border border-border bg-card px-5 py-4 text-card-foreground shadow-(--dc-panel-shadow)',
+        props.class
+      )
+    "
+  >
     <header
       v-if="title || $slots.header || $slots.actions"
-      class="mb-4 flex items-center justify-between gap-3"
+      class="mb-4 flex flex-wrap items-start justify-between gap-3"
     >
       <div class="min-w-0">
         <slot name="header">
@@ -25,7 +32,7 @@ const props = defineProps<Props>()
           </p>
         </slot>
       </div>
-      <div v-if="$slots.actions" class="flex shrink-0 items-center gap-2">
+      <div v-if="$slots.actions" class="flex flex-wrap items-center gap-2">
         <slot name="actions" />
       </div>
     </header>

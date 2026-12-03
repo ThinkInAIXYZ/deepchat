@@ -130,9 +130,10 @@ export class SyncImportRecovery {
     }
   }
 
-  static async recover(root: string): Promise<boolean> {
+  static async recover(root: string, onPending?: () => Promise<void>): Promise<boolean> {
     const file = path.join(root, journalName)
     if (!(await exists(file))) return false
+    await onPending?.()
     const info = await lstat(file)
     if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024)
       throw new Error('Invalid import recovery journal file')

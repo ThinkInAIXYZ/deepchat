@@ -112,7 +112,7 @@
                     </TooltipTrigger>
                     <TooltipContent
                       :collision-padding="8"
-                      class="max-w-[min(32rem,calc(100vw-1rem))] text-white [overflow-wrap:anywhere]"
+                      class="max-w-[min(32rem,calc(100vw-1rem))] [overflow-wrap:anywhere]"
                     >
                       {{ entry.value }}
                     </TooltipContent>
@@ -158,21 +158,23 @@
             align="start"
             class="z-72 w-[20rem] max-w-[calc(100vw-1rem)] overflow-hidden p-0"
           >
-            <div class="flex max-h-[28rem]">
+            <div class="flex max-h-[min(28rem,var(--reka-popover-content-available-height))]">
               <div class="flex w-full min-w-0 flex-col">
                 <div v-if="isModelOptionsReady" class="border-b px-2.5 py-2">
                   <Input
                     data-model-search-input="true"
                     v-model="modelSearchKeyword"
-                    class="h-7 border-0 bg-transparent px-3 text-xs shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+                    class="h-8 px-2 text-xs"
+                    :aria-label="t('model.search.placeholder')"
                     :placeholder="t('model.search.placeholder')"
                   />
                 </div>
 
-                <div class="dc-overscroll-contain max-h-[24rem] overflow-y-auto px-2 py-2">
+                <div class="dc-overscroll-contain min-h-0 max-h-[24rem] overflow-y-auto p-2">
                   <div
                     v-if="showModelOptionsLoading"
                     data-model-picker-state="loading"
+                    role="status"
                     class="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground"
                   >
                     <div class="flex items-center justify-center gap-2">
@@ -184,6 +186,7 @@
                   <div
                     v-else-if="hasModelOptionsError"
                     data-model-picker-state="error"
+                    role="alert"
                     class="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground"
                   >
                     <div>{{ t('model.error.loadFailed') }}</div>
@@ -200,6 +203,7 @@
 
                   <div
                     v-else-if="filteredModelGroups.length === 0"
+                    role="status"
                     class="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground"
                   >
                     {{ t('chat.modelPicker.empty') }}
@@ -228,12 +232,9 @@
                             data-testid="model-option"
                             :data-provider-id="group.providerId"
                             :data-model-id="model.id"
-                            :class="[
-                              'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs transition-colors',
-                              isModelSelected(group.providerId, model.id)
-                                ? 'bg-muted/60 text-foreground'
-                                : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-                            ]"
+                            :aria-pressed="isModelSelected(group.providerId, model.id)"
+                            :title="model.id"
+                            class="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-start text-xs text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:bg-accent aria-pressed:text-accent-foreground"
                             @click="handleModelQuickSelect(group.providerId, model.id)"
                           >
                             <ModelIcon
@@ -242,6 +243,12 @@
                               :is-dark="themeStore.isDark"
                             />
                             <span class="min-w-0 flex-1 truncate font-medium">{{ model.id }}</span>
+                            <Icon
+                              v-if="isModelSelected(group.providerId, model.id)"
+                              icon="lucide:check"
+                              class="size-4 shrink-0"
+                              aria-hidden="true"
+                            />
                           </button>
                         </div>
                       </div>
@@ -309,6 +316,7 @@
                     :key="option.value"
                     type="button"
                     :data-reasoning-effort="option.value"
+                    :aria-pressed="effectiveReasoningEffortValue === option.value"
                     :class="[
                       'flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs transition-colors',
                       effectiveReasoningEffortValue === option.value

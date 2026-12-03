@@ -21,10 +21,13 @@ describe('dark theme tokens', () => {
       styleCss.slice(darkStart, systemDarkStart),
       styleCss.slice(systemDarkStart, themeStart)
     ]) {
-      expect(block).toContain('--background: #191b1d;')
-      expect(block).toContain('--card: #24272a;')
-      expect(block).toContain('--popover: #24272a;')
-      expect(block).toContain('--muted-foreground: #a0a7b1;')
+      expect(block).toContain('color-scheme: dark;')
+      expect(block).toContain('--background: #1e1e20;')
+      expect(block).toContain('--card: var(--background);')
+      expect(block).toContain('--popover: var(--background);')
+      expect(block).toContain('--muted-foreground: #aaaab1;')
+      expect(block).toContain('--primary: #f6f6f7;')
+      expect(block).toContain('--primary-foreground: #18181a;')
       expect(block).toContain('--bg-window-background: var(--sidebar);')
     }
   })

@@ -1,17 +1,20 @@
 <template>
   <div data-testid="plugins-hub-page" class="flex h-full min-h-0 w-full flex-col bg-background">
-    <div class="shrink-0 border-b border-border/70 px-5 py-3">
+    <div class="shrink-0 border-b border-border bg-card px-5 py-3">
       <div class="flex min-w-0 items-center justify-between gap-3">
-        <nav class="flex min-w-0 items-center gap-1" :aria-label="t('routes.plugins')">
+        <nav
+          class="flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg bg-muted p-0.5"
+          :aria-label="t('routes.plugins')"
+        >
           <RouterLink
             v-for="tab in tabs"
             :key="tab.name"
             :to="{ name: tab.name }"
-            class="inline-flex h-8 items-center gap-2 rounded-lg px-3 text-sm transition-colors"
+            class="inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             :class="
               activeTab === tab.key
-                ? 'bg-muted text-foreground'
-                : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             "
           >
             <Icon :icon="tab.icon" class="size-4" />
