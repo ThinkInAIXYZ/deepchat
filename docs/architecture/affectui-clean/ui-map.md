@@ -14,6 +14,22 @@
 
 基础族中，32 项有 renderer 直接路径导入，`badge`、`sheet` 通过 Dc 封装接入，另 12 项列为“按需”。按需项仍有可操作样例，发现真实调用或迁移产生复用需求时再接入产品。引用计数以基线 `6e8b03c9c` 中包含目录导入的 renderer 源文件数为准。优先在 `dc-ui/button`（147）、`input` 和 `spinner`（各 63）、`dialog`（51）、`label`（43）、`dc-ui/badge`（36）、`select`（32）上验证共用令牌。
 
+## 实施核对
+
+46 个 shadcn 目录与 17 个 Dc 公共导出均有对应的原型样例。以 `6e8b03c9c` 为基线，按组件目录统计实际改动。
+
+| 范围 | 直接修改与共享实现 |
+| --- | --- |
+| 34 个已接入 shadcn 族 | 23 个直接修改。`accordion`、`alert`、`button-group`、`chart`、`collapsible`、`empty`、`form`、`label`、`separator`、`skeleton`、`spinner` 沿用原语、宿主或主题令牌。 |
+| 12 个按需 shadcn 族 | `combobox`、`hover-card`、`menubar`、`navigation-menu`、`toggle` 已在原语内调整样式。另 7 个沿用既有实现，如 `calendar` 复用按钮变体，`aspect-ratio` 将比例交给 Reka。这 12 个均无 renderer 或 Dc 直接导入。 |
+| 17 个 Dc 封装 | `badge`、`button`、`choice-group`、`form-actions`、`section-card`、`sheet-panel`、`status-pill` 有直接改动，`DcButton` 与基础 Button 共用变体。其余 10 个通过组合、主题或宿主接入，如 `DcToggleRow` 使用 Switch，`DcInlineError` 使用主题文字色，`DcToast` 的外观由通知宿主提供。[按钮变体](../../../src/dc-ui/components/button/props.ts) · [通知宿主](../../../src/renderer/services/notifications/ManagedNotificationToast.vue) |
+
+产品在既有 Vue、Reka 和 Tailwind 实现上按六个 Clean 参考调整外观，并采用原型的色值与阴影参数。按仓内差异、依赖与构建入口核对，未见产品复制需要新增随包署名的 affectUI 源码、CSS 或素材。原型从产品源码只取应用标识，使用锁文件中的 Vue 和 Markstream。桌面入口未导入原型，打包配置排除 `docs`。原型实际复制了 Tabler 图标路径，其 MIT 署名、全文及原型运行时依赖清单见[来源声明](./mock/NOTICE.md)。[原型入口](./mock/main.js) · [桌面打包配置](../../../electron-builder.yml)
+
+下图从左至右展示同一组生产 Vue 组件的浅色、暗色，以及 `390 × 480` 窄窗内长对话框滚动到底部后的 Apply 按钮。
+
+![共享控件在浅色、暗色下的外观，以及窄窗中可达的 Apply 按钮](./verification/shared-controls.webp)
+
 ## 基础组件族（46 项）
 
 下表各行的源码链接指向 `src/shadcn/components/ui` 的真实目录。首批为跨页面原语，随场景项在其消费者内联调。即使同名，基础原语与下节 Dc 封装也各有独立入口。

@@ -1,6 +1,6 @@
 # DeepChat 界面迁移 RFC · affectUI Clean
 
-**决策已确认。** DeepChat 以 affectUI 开源 Clean 组件的视觉语言设计下一版桌面界面。产品视觉验收以当前[交互原型](./mock/affectui.html)为准，产品行为以现有 Vue/Electron 实现为准。此轮交付设计和执行依据，产品迁移从[实施计划](./plan.md)的首个未完成切片开始。仓库盘点基线为 `6e8b03c9c`。
+**决策已确认。** DeepChat 以 affectUI 开源 Clean 组件的视觉语言设计下一版桌面界面。产品视觉验收以当前[交互原型](./mock/affectui.html)为准，产品行为以现有 Vue/Electron 实现为准。[实施计划](./plan.md)记录真实 Vue/Electron 界面的接入与验收。仓库盘点基线为 `6e8b03c9c`，截图和性能对照使用产品代码相同的设计提交 `3ba02a41a`。
 
 | 实施时要回答的问题 | 依据 |
 | --- | --- |
@@ -35,7 +35,8 @@ affectUI 固定在 `flohoeller/affectui@8578488f55a905fd9707ae38783ec2dfef5e2f3b
 | 次级背景、悬停、选中托盘 | `#f4f4f5` / `#252527`；`#eaeaec` / `#333337`；`#ebebed` / `#343438` | `--secondary`、`--muted`、菜单及侧栏的 `accent` 背景。会话导航选中项按原型呈独立卡面 |
 | 正文、辅助文字、选中前景 | `#18181a` / `#fafafa`；`#65656c` / `#aaaab1`；`#26262a` / `#e9e9ec` | `--foreground`、`--muted-foreground`、`--accent-foreground`；卡面、菜单和侧栏配对前景同步 |
 | 主动作底色与文字 | `#252526` 配 `#fcfcfc` / `#f6f6f7` 配 `#18181a` | `--primary`、`--primary-foreground` 及仍被调用的动作别名。仅给当前任务的主要动作高对比度填色 |
-| 轮廓与键盘焦点 | 边线 `#dedee1` / `#3d3d40`；焦点 `#737580` / `#b5b5bd` | `--border`、`--input`、`--sidebar-border`、`--ring`、`--sidebar-ring`；原型为 2px 焦点线、2px 外偏移 |
+| 卡片轮廓与键盘焦点 | 分隔线 `#dedee1` / `#3d3d40`，焦点 `#737580` / `#b5b5bd` | `--border`、`--sidebar-border`、`--ring`、`--sidebar-ring`。焦点线宽 2px，外偏移 2px。 |
+| 可编辑字段的边界 | 浅 `#898991` / 深 `#74747d` | `--input`。实测空字段与卡面同色时，原型分隔线只有 1.34:1 / 1.54:1。字段单独使用较深或较亮的细边，在卡面上达到 3.47:1 / 3.60:1。 |
 | 成功、待处理、错误 | `#287653` / `#85caa6`；`#93601c` / `#e3b36b`；`#b13c42` / `#fa9295` | 作为状态前景；通知仍使用配对的 `--dc-notification-*`。危险实心按钮单独检查其背景与文字对比，图表与代码保留分类色 |
 
 **尺寸与表面。** 默认控件圆角 6px，内容卡片 10px。常用工具行以 28–32px 为参考，设置输入约 32px，会话导航行约 34px。现有按钮 `xs/sm/default/lg/icon` 的层次和可点击区域继续有效。卡片、按钮、字段各取原型对应的短阴影；贴边分隔用细线，避免在每一行都叠卡片。正文使用产品字体与用户字号，原型基准为正文 14px、控件文字 13px；快捷键、路径、耗时和代码沿用等宽字体。引用链接要有文字之外可识别的交互提示。[原型外壳](./mock/shell.css) · [按钮接口与尺寸](../../../src/dc-ui/components/button/props.ts)
