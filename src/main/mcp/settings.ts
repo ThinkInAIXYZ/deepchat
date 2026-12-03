@@ -142,6 +142,16 @@ const DEFAULT_INMEMORY_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>>
     },
     disable: false
   },
+  contextSearch: {
+    args: [],
+    descriptions:
+      'Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search',
+    icons: '🔎',
+    type: 'inmemory' as MCPServerType,
+    command: 'contextSearch',
+    env: { apiKey: 'YOUR_CONTEXT_API_KEY' },
+    disable: false
+  },
   difyKnowledge: {
     args: [],
     descriptions: 'DeepChat内置Dify知识库检索服务',

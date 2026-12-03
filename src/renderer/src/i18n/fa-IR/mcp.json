@@ -154,6 +154,10 @@
       "desc": "رابط جستجوی بریو https://brave.com/search/api/",
       "name": "جستجوی بریو"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "desc": "خدمات جستجوی پایگاه دانش دیفای، میتواند محتوای پایگاه دانش دیفای را بازیابی کند",
       "name": "جستجوی پایگاه دانش دیفای"

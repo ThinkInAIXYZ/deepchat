@@ -193,6 +193,10 @@
       "desc": "Brave Wyszukaj API https://brave.com/search/api/",
       "name": "Wyszukiwanie Brave"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "desc": "Usługa wyszukiwania bazy wiedzy Dify, która może pobierać zawartość bazy wiedzy Dify",
       "name": "Przeszukiwanie bazy wiedzy Dify"

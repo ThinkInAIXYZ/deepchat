@@ -154,6 +154,10 @@
       "desc": "勇敢な検索API https://brave.com/search/api/",
       "name": "勇敢な検索"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Dify ナレッジベース検索",
       "desc": "Dify ナレッジベース検索サービス。Dify ナレッジベースのコンテンツを検索できます。"

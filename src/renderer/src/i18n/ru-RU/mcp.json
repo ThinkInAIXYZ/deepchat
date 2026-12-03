@@ -154,6 +154,10 @@
       "desc": "Храбрый поиск API https://brave.com/search/api/",
       "name": "Смелый поиск"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Поиск в базе знаний Dify",
       "desc": "Поисковая служба базы знаний Dify, может выполнять поиск по содержимому базы знаний Dify"

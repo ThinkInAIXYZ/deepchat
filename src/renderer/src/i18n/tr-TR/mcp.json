@@ -179,6 +179,10 @@
       "name": "Brave Ara",
       "desc": "Brave Arama API https://brave.com/search/api/"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Dify Bilgi Bankası Araması",
       "desc": "Dify Bilgi Bankası Arama Hizmeti, Dify Bilgi Bankasındaki içeriği alabilmektedir"

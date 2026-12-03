@@ -1873,6 +1873,10 @@ declare module 'vue-i18n' {
         name: string
         desc: string
       }
+      contextSearch: {
+        name: string
+        desc: string
+      }
       difyKnowledge: {
         name: string
         desc: string

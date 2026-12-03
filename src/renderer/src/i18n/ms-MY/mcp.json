@@ -179,6 +179,10 @@
       "name": "Carian Brave",
       "desc": "Brave carian API https://brave.com/search/api/"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Carian asas pengetahuan Dify",
       "desc": "Perkhidmatan carian pangkalan pengetahuan Dify boleh mencari kandungan dalam pangkalan pengetahuan Dify"

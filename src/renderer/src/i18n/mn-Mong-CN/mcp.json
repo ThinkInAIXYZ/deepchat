@@ -179,6 +179,10 @@
       "name": "Brave ᠡᠷᠢᠬᠦ",
       "desc": "Brave ᠶᠢ API https://brave.com/search/api/"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Dify ᠶᠢᠨ ᠮᠡᠳᠡᠯᠭᠡ ᠶᠢᠨ ᠰᠠᠭᠤᠷᠢᠨ ᠭᠠᠵᠠᠷ ᠢ ᠡᠷᠢᠵᠦ ᠭᠠᠷᠭᠠᠬᠤ ᠶᠢ ᠪᠠᠲᠤᠯᠠᠬᠤ",
       "desc": "Dify ᠤᠨ ᠮᠡᠳᠡᠯᠭᠡ ᠶᠢᠨ ᠰᠠᠭᠤᠷᠢᠨ ᠭᠠᠵᠠᠷ ᠢ ᠡᠷᠢᠵᠦ ᠭᠠᠷᠭᠠᠬᠤ᠂ ᠮᠡᠳᠡᠯᠭᠡ ᠶᠢᠨ ᠬᠥᠮᠥᠷᠭᠡ ᠶᠢᠨ ᠳᠣᠲᠣᠷᠠᠬᠢ ᠠᠭᠤᠯᠭ᠎ᠠ ᠶᠢ ᠡᠷᠢᠵᠦ Dify"

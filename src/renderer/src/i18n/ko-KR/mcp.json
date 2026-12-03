@@ -154,6 +154,10 @@
       "desc": "Brave 검색 API https://brave.com/search/api/",
       "name": "Brave 검색"
     },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Dify 지식 기반 검색",
       "desc": "Dify 지식 기반 검색 서비스, Dify 지식 기반의 콘텐츠를 검색할 수 있습니다."
