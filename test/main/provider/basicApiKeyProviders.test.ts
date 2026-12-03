@@ -1061,13 +1061,13 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
-  it('resolves UncensoredLabs with OpenAI-compatible discovery and a text-generation check', async () => {
+  it('resolves UncensoredLabs with live capability discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'uncensoredlabs')!
     expect(defaults).toBeDefined()
     const config = { ...defaults, apiKey: 'test-key' }
     expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
       runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
+      modelSource: 'uncensoredlabs',
       checkStrategy: 'generate-text',
       credentialStrategy: 'api-key',
       routeStrategy: 'none',
@@ -1076,9 +1076,29 @@ describe('basic API-key provider registrations', () => {
     })
     const fetchMock = vi.fn().mockImplementation(async () =>
       Response.json({
+        object: 'list',
         data: [
-          { id: 'deepseek-v4.1-flash-fast', name: 'DeepSeek V4.1 Flash Fast' },
-          { id: 'deepseek-v4.1-flash-1017-abliterated', name: 'DeepSeek V4.1 Flash 1017 Abliterated' }
+          {
+            id: 'deepseek-v4.1-flash-abliterated-fast',
+            owned_by: 'DeepSeek',
+            name: 'DeepSeek V4.1 Flash 1017 Fast Abliterated',
+            description: 'Abliterated model weights.',
+            context_length: 1048576,
+            max_output_tokens: 65536,
+            capabilities: ['text', 'streaming', 'tools', 'images'],
+            reasoning_efforts: ['none', 'low', 'high', 'max']
+          },
+          {
+            id: 'glm-5.3-abliterated',
+            owned_by: 'Zhipu AI',
+            name: 'GLM-5.3 Abliterated',
+            context_length: 1048576,
+            max_output_tokens: 131072,
+            capabilities: ['text', 'streaming', 'tools'],
+            reasoning_efforts: ['low', 'high', 'max']
+          },
+          { id: 'example/partial' },
+          { id: '  ' }
         ]
       })
     )
@@ -1086,11 +1106,43 @@ describe('basic API-key provider registrations', () => {
     const provider = new AiSdkProvider(config, createProviderSettings())
 
     await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
-      expect.objectContaining({ id: 'deepseek-v4.1-flash-fast', providerId: 'uncensoredlabs' }),
-      expect.objectContaining({
-        id: 'deepseek-v4.1-flash-1017-abliterated',
-        providerId: 'uncensoredlabs'
-      })
+      {
+        id: 'deepseek-v4.1-flash-abliterated-fast',
+        name: 'DeepSeek V4.1 Flash 1017 Fast Abliterated',
+        group: 'default',
+        providerId: 'uncensoredlabs',
+        isCustom: false,
+        type: 'chat',
+        contextLength: 1048576,
+        maxTokens: 65536,
+        vision: true,
+        functionCall: true,
+        reasoning: true,
+        description: 'Abliterated model weights.',
+        ownedBy: 'DeepSeek'
+      },
+      {
+        id: 'glm-5.3-abliterated',
+        name: 'GLM-5.3 Abliterated',
+        group: 'default',
+        providerId: 'uncensoredlabs',
+        isCustom: false,
+        type: 'chat',
+        contextLength: 1048576,
+        maxTokens: 131072,
+        vision: false,
+        functionCall: true,
+        reasoning: true,
+        ownedBy: 'Zhipu AI'
+      },
+      {
+        id: 'example/partial',
+        name: 'example/partial',
+        group: 'default',
+        providerId: 'uncensoredlabs',
+        isCustom: false,
+        type: 'chat'
+      }
     ])
     expect(fetchMock).toHaveBeenCalledWith(
       'https://uncensoredlabs.dev/v1/models',

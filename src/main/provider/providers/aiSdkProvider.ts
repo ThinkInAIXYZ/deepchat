@@ -825,6 +825,8 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchCloudgpuModels()
       case 'obscurify':
         return this.fetchObscurifyModels()
+      case 'uncensoredlabs':
+        return this.fetchUncensoredLabsModels()
       case 'wiro':
         return this.fetchWiroModels()
       case 'bedrock':
@@ -1347,6 +1349,65 @@ export class AiSdkProvider extends BaseLLMProvider {
         type: ModelType.Chat,
         ...(contextLength !== undefined ? { contextLength } : {}),
         ...(typeof model.tools === 'boolean' ? { functionCall: model.tools } : {})
+      })
+    }
+    return models
+  }
+
+  /**
+   * UncensoredLabs's `/v1/models` catalog lists chat models with their display name, limits,
+   * capability strings (`text`, `streaming`, `tools`, `images`), and supported `reasoning_efforts`.
+   * Fields left out by the catalog stay unset rather than being guessed.
+   */
+  private async fetchUncensoredLabsModels(): Promise<MODEL_META[]> {
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const models: MODEL_META[] = []
+    for (const model of records) {
+      const modelId = typeof model.id === 'string' ? model.id.trim() : ''
+      if (!modelId) {
+        continue
+      }
+      const displayName =
+        typeof model.name === 'string' && model.name.trim().length > 0 ? model.name.trim() : modelId
+      const contextLength = toPositiveFiniteNumber(model.context_length)
+      const maxTokens = toPositiveFiniteNumber(model.max_output_tokens)
+      const capabilities = Array.isArray(model.capabilities)
+        ? model.capabilities.filter((item): item is string => typeof item === 'string')
+        : undefined
+      const reasoningEfforts = Array.isArray(model.reasoning_efforts)
+        ? model.reasoning_efforts.filter((item): item is string => typeof item === 'string')
+        : undefined
+      const reasoning =
+        reasoningEfforts !== undefined
+          ? reasoningEfforts.some((effort) => {
+              const normalized = effort.trim().toLowerCase()
+              return normalized.length > 0 && normalized !== 'none'
+            })
+          : capabilities !== undefined && capabilities.includes('reasoning')
+            ? true
+            : undefined
+      models.push({
+        id: modelId,
+        name: displayName,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        type: ModelType.Chat,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(capabilities !== undefined
+          ? {
+              vision: capabilities.includes('images') || capabilities.includes('vision'),
+              functionCall: capabilities.includes('tools')
+            }
+          : {}),
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        ...(typeof model.description === 'string' && model.description.trim().length > 0
+          ? { description: model.description.trim() }
+          : {}),
+        ...(typeof model.owned_by === 'string' && model.owned_by.trim().length > 0
+          ? { ownedBy: model.owned_by.trim() }
+          : {})
       })
     }
     return models
