@@ -1098,6 +1098,43 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Lazu with public OpenAI-compatible discovery and chat-based credential check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      checkModelId: 'claude-haiku-5-5',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'claude-sonnet-5-5', object: 'model', owned_by: 'anthropic' },
+          { id: 'gpt-6.1-sol', object: 'model', owned_by: 'openai' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'claude-sonnet-5-5', providerId: 'lazu' }),
+      expect.objectContaining({ id: 'gpt-6.1-sol', providerId: 'lazu' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.lazu.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves AtmoRouter through authenticated OpenAI-compatible model discovery', () => {
     expect(
       resolveAiSdkProviderDefinition(

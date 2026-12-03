@@ -551,6 +551,25 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Lazu as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'lazu',
+        name: 'Lazu',
+        apiType: 'openai-completions',
+        baseUrl: 'https://api.lazu.ai/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://lazu.ai',
+          apiKey: 'https://lazu.ai/console/token',
+          docs: 'https://lazu.ai/docs',
+          models: 'https://lazu.ai/models',
+          defaultBaseUrl: 'https://api.lazu.ai/v1'
+        })
+      })
+    )
+  })
+
   it('includes AtmoRouter as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
