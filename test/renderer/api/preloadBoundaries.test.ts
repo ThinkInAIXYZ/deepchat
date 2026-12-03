@@ -306,35 +306,32 @@ describe('preload IPC boundaries', () => {
     unsubscribe()
   })
 
-  it('replays unlock, progress and recovery state received before Vue subscribes', async () => {
-    const { listeners } = installElectronPreloadMock()
-    await import('../../../src/preload/splash-preload')
-    const requestListener = (listeners.get(DATABASE_UNLOCK_REQUEST_CHANNEL) ?? [])[0]
-    const progressListener = (listeners.get(DATABASE_UNLOCK_PROGRESS_CHANNEL) ?? [])[0]
-    const recoveryListener = (listeners.get(DATABASE_RECOVERY_REQUEST_CHANNEL) ?? [])[0]
-    requestListener?.({}, validUnlockRequest)
-    progressListener?.({}, validUnlockProgress)
-    recoveryListener?.(
-      {},
-      { requestId: 'recovery-1', kind: 'true-corruption', preservedPath: '/tmp/db' }
-    )
+  it.each([
+    [DATABASE_UNLOCK_PROGRESS_CHANNEL, validUnlockProgress],
+    [DATABASE_UNLOCK_REQUEST_CHANNEL, validUnlockRequest],
+    [
+      DATABASE_RECOVERY_REQUEST_CHANNEL,
+      { requestId: 'recovery-1', kind: 'unreadable', preservedPath: '/tmp/db' }
+    ]
+  ] as const)(
+    'replays only the current %s panel when Vue mounts late',
+    async (channel, payload) => {
+      const { listeners } = installElectronPreloadMock()
+      await import('../../../src/preload/splash-preload')
 
-    const deepchatSplash = (window as Window & { deepchatSplash: any }).deepchatSplash
-    const request = vi.fn()
-    const progress = vi.fn()
-    const recovery = vi.fn()
-    deepchatSplash.onUnlockRequest(request)
-    deepchatSplash.onUnlockProgress(progress)
-    deepchatSplash.onRecoveryRequest(recovery)
+      // SplashWindow sends progress first, then the pending manual unlock or recovery request.
+      listeners.get(DATABASE_UNLOCK_PROGRESS_CHANNEL)![0]({}, validUnlockProgress)
+      listeners.get(channel)![0]({}, payload)
 
-    expect(request).toHaveBeenCalledExactlyOnceWith(validUnlockRequest)
-    expect(progress).toHaveBeenCalledExactlyOnceWith(validUnlockProgress)
-    expect(recovery).toHaveBeenCalledExactlyOnceWith({
-      requestId: 'recovery-1',
-      kind: 'true-corruption',
-      preservedPath: '/tmp/db'
-    })
-  })
+      const showPanel = vi.fn()
+      const splash = window.deepchatSplash
+      splash.onUnlockRequest((event) => showPanel(DATABASE_UNLOCK_REQUEST_CHANNEL, event))
+      splash.onUnlockProgress((event) => showPanel(DATABASE_UNLOCK_PROGRESS_CHANNEL, event))
+      splash.onRecoveryRequest((event) => showPanel(DATABASE_RECOVERY_REQUEST_CHANNEL, event))
+
+      expect(showPanel).toHaveBeenCalledExactlyOnceWith(channel, payload)
+    }
+  )
 
   it('exposes splash unlock APIs through scoped database-security channels', async () => {
     const { ipcRenderer, listeners } = installElectronPreloadMock()

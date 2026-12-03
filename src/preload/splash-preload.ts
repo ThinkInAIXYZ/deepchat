@@ -43,24 +43,25 @@ function onSplashChannel<TPayload>(
 }
 
 // The main process can send progress followed by an unlock or recovery request before Vue mounts.
-// Only the most recent state may be replayed, regardless of renderer subscription order.
+// Its last message determines the visible panel, regardless of renderer subscription order.
+let pendingStartupChannel: string | undefined
 function bufferUntilSubscribed<TPayload>(channel: string) {
   let pending: TPayload | undefined
-  let hasPending = false
   const stopBuffering = onSplashChannel<TPayload>(channel, (payload) => {
     pending = payload
-    hasPending = true
+    pendingStartupChannel = channel
   })
   return (listener: SplashListener<TPayload>) => {
     stopBuffering()
     const unsubscribe = onSplashChannel<TPayload>(channel, (payload) => {
+      pendingStartupChannel = undefined
       listener(payload)
     })
-    if (hasPending && pending !== undefined) {
+    if (pendingStartupChannel === channel && pending !== undefined) {
+      pendingStartupChannel = undefined
       listener(pending)
     }
     pending = undefined
-    hasPending = false
     return unsubscribe
   }
 }
