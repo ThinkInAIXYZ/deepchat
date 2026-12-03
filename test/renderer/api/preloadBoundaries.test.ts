@@ -227,7 +227,7 @@ describe('preload IPC boundaries', () => {
     expect(ipcRenderer.removeAllListeners).not.toHaveBeenCalled()
   })
 
-  it('backs plugin settings preload APIs with typed route bridge calls', async () => {
+  it('validates plugin settings route calls under the document CSP', async () => {
     const { ipcRenderer } = installElectronPreloadMock()
     const originalArgv = process.argv
     process.argv = [...originalArgv, '--deepchat-plugin-id=plugin-1']
@@ -246,13 +246,22 @@ describe('preload IPC boundaries', () => {
         }
       ).deepchatPlugin
 
-      await expect(deepchatPlugin.getStatus()).resolves.toMatchObject({
-        pluginId: 'plugin-1',
-        enabled: true
+      // Electron installs the document CSP after preload has initialized its route schemas.
+      const csp = vi.spyOn(globalThis, 'Function').mockImplementation(() => {
+        throw new EvalError('Code generation from strings disallowed for this context')
       })
-
-      await deepchatPlugin.enable()
-      await deepchatPlugin.invokeAction('refresh', { force: true })
+      try {
+        await expect(deepchatPlugin.getStatus()).resolves.toMatchObject({
+          pluginId: 'plugin-1',
+          enabled: true
+        })
+        await deepchatPlugin.enable()
+        await deepchatPlugin.invokeAction('refresh', { force: true })
+        await expect(deepchatPlugin.invokeAction('')).rejects.toThrow()
+        expect(ipcRenderer.invoke).toHaveBeenCalledTimes(3)
+      } finally {
+        csp.mockRestore()
+      }
 
       expect(deepchatPlugin.getPluginId()).toBe('plugin-1')
       expect(ipcRenderer.invoke).toHaveBeenCalledWith(
