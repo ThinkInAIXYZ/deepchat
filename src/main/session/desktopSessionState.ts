@@ -14,6 +14,7 @@ import {
   buildPersistedGenerationSettingsPatch,
   buildPersistedGenerationSettingsReplacement
 } from '@/agent/shared/generationSettings'
+import { resolveProviderModelRuntimeFacts } from '@/agent/shared/providerModelRuntimeFacts'
 
 export interface DesktopSessionStateOptions {
   database: SessionDatabase
@@ -30,12 +31,25 @@ export class DesktopSessionState implements SessionStatePort {
     config: Partial<SessionAgentContextUpdate> &
       Pick<SessionAgentContextUpdate, 'providerId' | 'modelId'>
   ): Promise<void> {
+    const capabilityContext = resolveProviderModelRuntimeFacts(
+      this.options.providerSettings,
+      config.providerId,
+      config.modelId
+    )
+    const requestedSettings = config.generationSettings ?? {}
     const settings = await sanitizeGenerationSettings(
       this.options.providerSettings,
       this.options.promptSettings,
       config.providerId,
       config.modelId,
-      config.generationSettings ?? {}
+      requestedSettings,
+      undefined,
+      capabilityContext
+    )
+    const persistedSettings = buildPersistedGenerationSettingsReplacement(
+      settings,
+      requestedSettings,
+      capabilityContext.capabilitySnapshot
     )
     this.options.database.getDatabase().transaction(() => {
       this.options.database.deepchatSessionsTable.create(
@@ -43,7 +57,7 @@ export class DesktopSessionState implements SessionStatePort {
         config.providerId,
         config.modelId,
         config.permissionMode ?? 'default',
-        settings
+        persistedSettings
       )
       if (config.projectDir !== undefined)
         this.options.database.newSessionsTable.update(sessionId, {
@@ -94,14 +108,28 @@ export class DesktopSessionState implements SessionStatePort {
     patch: Partial<SessionGenerationSettings>
   ): Promise<SessionGenerationSettings> {
     const row = this.require(sessionId)
-    const base = await this.getGenerationSettings(sessionId)
+    const capabilityContext = resolveProviderModelRuntimeFacts(
+      this.options.providerSettings,
+      row.provider_id,
+      row.model_id
+    )
+    const base = await resolveSessionGenerationSettings(
+      {
+        providerSettings: this.options.providerSettings,
+        promptSettings: this.options.promptSettings,
+        readPersisted: () => row
+      },
+      sessionId,
+      capabilityContext
+    )
     const settings = await sanitizeGenerationSettings(
       this.options.providerSettings,
       this.options.promptSettings,
       row.provider_id,
       row.model_id,
       patch,
-      base ?? undefined
+      base,
+      capabilityContext
     )
     // A slow settings lookup must not recreate a session or overwrite a concurrent model switch.
     const current = this.require(sessionId)
@@ -109,7 +137,7 @@ export class DesktopSessionState implements SessionStatePort {
       throw new Error('Session model changed while updating generation settings')
     this.options.database.deepchatSessionsTable.updateGenerationSettings(
       sessionId,
-      buildPersistedGenerationSettingsPatch(patch, settings)
+      buildPersistedGenerationSettingsPatch(patch, settings, capabilityContext.capabilitySnapshot)
     )
     return settings
   }
@@ -133,12 +161,25 @@ export class DesktopSessionState implements SessionStatePort {
     this.require(sessionId)
     if (this.options.database.dimSessionBindingsTable.get(sessionId)?.status === 'generating')
       throw new Error('Cannot move a session while it is generating')
+    const capabilityContext = resolveProviderModelRuntimeFacts(
+      this.options.providerSettings,
+      config.providerId,
+      config.modelId
+    )
+    const requestedSettings = config.generationSettings ?? {}
     const settings = await sanitizeGenerationSettings(
       this.options.providerSettings,
       this.options.promptSettings,
       config.providerId,
       config.modelId,
-      config.generationSettings ?? {}
+      requestedSettings,
+      undefined,
+      capabilityContext
+    )
+    const persistedSettings = buildPersistedGenerationSettingsReplacement(
+      settings,
+      requestedSettings,
+      capabilityContext.capabilitySnapshot
     )
     this.options.database.getDatabase().transaction(() => {
       this.require(sessionId)
@@ -155,7 +196,7 @@ export class DesktopSessionState implements SessionStatePort {
       )
       this.options.database.deepchatSessionsTable.updateGenerationSettings(
         sessionId,
-        buildPersistedGenerationSettingsReplacement(settings)
+        persistedSettings
       )
       if (config.projectDir !== undefined)
         this.options.database.newSessionsTable.update(sessionId, {

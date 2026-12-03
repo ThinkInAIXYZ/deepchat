@@ -1,4 +1,8 @@
-import type { PersistedSessionGenerationRow } from '@/session/data/contracts'
+import {
+  PERSISTED_REASONING_EFFORT_RESET,
+  type PersistedSessionGenerationRow,
+  type PersistedSessionGenerationSettings
+} from '@/session/data/contracts'
 import type { ProviderModelResolutionPort } from '@/provider/settings'
 import type { PromptSettingsPort } from '@/agent/promptSettings'
 import type { SessionGenerationSettings } from '@shared/types/agent-interface'
@@ -34,7 +38,23 @@ import {
   type ProviderModelRuntimeFacts
 } from './providerModelRuntimeFacts'
 
-export type { PersistedSessionGenerationRow } from '@/session/data/contracts'
+export {
+  PERSISTED_REASONING_EFFORT_RESET,
+  type PersistedSessionGenerationRow,
+  type PersistedSessionGenerationSettings
+} from '@/session/data/contracts'
+
+function supportsExplicitReasoningEffortReset(
+  snapshot: ResolvedModelCapabilitySnapshot | undefined
+): boolean {
+  return Boolean(
+    snapshot &&
+    snapshot.supportsReasoningEffort &&
+    !snapshot.reasoningPortrait?.budgetExclusiveWithEffort &&
+    normalizeReasoningEffort(snapshot.reasoningPortrait, snapshot.reasoningEffortDefault) ===
+      undefined
+  )
+}
 
 function normalizeTopP(value: unknown): number | undefined {
   const numeric = parseFiniteNumericValue(value)
@@ -68,13 +88,6 @@ export function mapPersistedGenerationPatch(
     // Persisted null means no session override, not a new model-level default.
     patch.thinkingBudget = undefined
     patch.reasoningEffort = undefined
-  } else if (
-    snapshot.supportsReasoningEffort &&
-    normalizeReasoningEffort(snapshot.reasoningPortrait, snapshot.reasoningEffortDefault) ===
-      undefined
-  ) {
-    // Persisted null means no session override, not a new model-level default.
-    patch.reasoningEffort = undefined
   }
 
   if (sessionRow.system_prompt !== null) {
@@ -98,7 +111,14 @@ export function mapPersistedGenerationPatch(
   if (sessionRow.thinking_budget !== null) {
     patch.thinkingBudget = normalizeLegacyThinkingBudgetValue(sessionRow.thinking_budget)
   }
-  if (sessionRow.reasoning_effort !== null) {
+  if (sessionRow.reasoning_effort === PERSISTED_REASONING_EFFORT_RESET) {
+    // Explicit "Use default" reset overrides any model-level saved default across reloads,
+    // while NULL preserves model-default inheritance for untouched chats.
+    patch.reasoningEffort = undefined
+  } else if (
+    sessionRow.reasoning_effort !== null &&
+    isReasoningEffort(sessionRow.reasoning_effort)
+  ) {
     patch.reasoningEffort = sessionRow.reasoning_effort
   }
   if (sessionRow.reasoning_visibility !== null) {
@@ -132,9 +152,10 @@ export function mapPersistedGenerationPatch(
 
 export function buildPersistedGenerationSettingsPatch(
   requestedPatch: Partial<SessionGenerationSettings>,
-  sanitized: SessionGenerationSettings
-): Partial<SessionGenerationSettings> {
-  const patch: Partial<SessionGenerationSettings> = {}
+  sanitized: SessionGenerationSettings,
+  capabilitySnapshot?: ResolvedModelCapabilitySnapshot
+): PersistedSessionGenerationSettings {
+  const patch: PersistedSessionGenerationSettings = {}
 
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'systemPrompt')) {
     patch.systemPrompt = sanitized.systemPrompt
@@ -154,13 +175,26 @@ export function buildPersistedGenerationSettingsPatch(
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'timeout')) {
     patch.timeout = sanitized.timeout
   }
-  if (
-    Object.prototype.hasOwnProperty.call(requestedPatch, 'thinkingBudget') ||
-    Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningEffort')
-  ) {
-    // Sanitization can clear the counterpart; persist the pair atomically.
-    patch.thinkingBudget = sanitized.thinkingBudget
-    patch.reasoningEffort = sanitized.reasoningEffort
+  const hasThinkingBudget = Object.prototype.hasOwnProperty.call(requestedPatch, 'thinkingBudget')
+  const hasReasoningEffort = Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningEffort')
+  if (hasThinkingBudget || hasReasoningEffort) {
+    // Sanitization can clear the counterpart for budgetExclusiveWithEffort; persist the pair atomically.
+    const persistPair =
+      !capabilitySnapshot ||
+      Boolean(capabilitySnapshot.reasoningPortrait?.budgetExclusiveWithEffort)
+    if (hasThinkingBudget || persistPair) {
+      patch.thinkingBudget = sanitized.thinkingBudget
+    }
+    if (hasReasoningEffort || persistPair) {
+      const explicitEffortReset =
+        hasReasoningEffort &&
+        requestedPatch.reasoningEffort === undefined &&
+        sanitized.reasoningEffort === undefined &&
+        supportsExplicitReasoningEffortReset(capabilitySnapshot)
+      patch.reasoningEffort = explicitEffortReset
+        ? PERSISTED_REASONING_EFFORT_RESET
+        : sanitized.reasoningEffort
+    }
   }
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningVisibility')) {
     patch.reasoningVisibility = sanitized.reasoningVisibility
@@ -179,8 +213,17 @@ export function buildPersistedGenerationSettingsPatch(
 }
 
 export function buildPersistedGenerationSettingsReplacement(
-  settings: SessionGenerationSettings
-): Partial<SessionGenerationSettings> {
+  settings: SessionGenerationSettings,
+  requestedPatch?: Partial<SessionGenerationSettings>,
+  capabilitySnapshot?: ResolvedModelCapabilitySnapshot
+): PersistedSessionGenerationSettings {
+  const explicitEffortReset = Boolean(
+    requestedPatch &&
+    Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningEffort') &&
+    requestedPatch.reasoningEffort === undefined &&
+    settings.reasoningEffort === undefined &&
+    supportsExplicitReasoningEffortReset(capabilitySnapshot)
+  )
   return {
     systemPrompt: settings.systemPrompt,
     temperature: settings.temperature,
@@ -189,7 +232,9 @@ export function buildPersistedGenerationSettingsReplacement(
     maxTokens: settings.maxTokens,
     timeout: settings.timeout,
     thinkingBudget: settings.thinkingBudget,
-    reasoningEffort: settings.reasoningEffort,
+    reasoningEffort: explicitEffortReset
+      ? PERSISTED_REASONING_EFFORT_RESET
+      : settings.reasoningEffort,
     reasoningVisibility: settings.reasoningVisibility,
     verbosity: settings.verbosity,
     imageGeneration: settings.imageGeneration,

@@ -786,4 +786,25 @@ describe('capability identity resolution', () => {
       catalogMatched: false
     })
   })
+
+  it('applies a none-only discovered reasoningEffortOptions override even when a catalog portrait exists', () => {
+    const gptOssIdentity = resolveCapabilityIdentity({
+      providerId: 'new-api',
+      modelId: 'gpt-oss-120b',
+      endpointType: 'openai'
+    })
+    expect(buildResolvedCapabilitySnapshot(gptOssIdentity).supportsReasoning).toBe(true)
+
+    expect(
+      buildResolvedCapabilitySnapshot(gptOssIdentity, {
+        reasoningEffortOptions: ['none']
+      })
+    ).toMatchObject({
+      supportsReasoning: false,
+      supportsReasoningEffort: false,
+      reasoningEffortDefault: undefined,
+      thinkingBudgetRange: {},
+      reasoningPortrait: { supported: false }
+    })
+  })
 })
