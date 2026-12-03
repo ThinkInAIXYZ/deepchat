@@ -93,15 +93,24 @@
             <span class="truncate">{{ t('settings.common.language') }}</span>
           </span>
           <div class="ml-auto w-auto">
-            <Select v-model="selectedLanguage">
+            <Select
+              v-model="selectedLanguage"
+              :dir="languageStore.dir === 'rtl' ? 'rtl' : 'ltr'"
+              @update:open="languageMenuReady = true"
+            >
               <SelectTrigger
                 data-testid="language-select"
                 :aria-label="t('settings.common.language')"
                 class="h-8!"
+                @focus="languageMenuReady = true"
               >
-                <SelectValue :placeholder="t('settings.common.languageSelect')" />
+                <SelectValue>{{
+                  selectedLanguage === 'system'
+                    ? t('common.languageSystem')
+                    : LOCALE_DISPLAY_NAMES[selectedLanguage]
+                }}</SelectValue>
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent v-if="languageMenuReady">
                 <SelectItem
                   v-for="lang in languageOptions"
                   :key="lang.value"
@@ -225,7 +234,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@shadcn/components/ui/select'
-import { ref, onMounted, watch, computed } from 'vue'
+import { ref, computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { DcToggleRow } from '@dc-ui/components/toggle-row'
 import { DcSectionCard } from '@dc-ui/components/section-card'
@@ -257,16 +266,16 @@ const { t } = useI18n()
 const { themeMode } = storeToRefs(themeStore)
 
 // --- Language Settings ---
-const selectedLanguage = ref<RequestedLocale>('system')
-const languageOptions = [
+// Mount options on focus for keyboard typeahead, or on open for pointer and touch.
+const languageMenuReady = ref(false)
+const selectedLanguage = computed({
+  get: () => languageStore.language,
+  set: (language: RequestedLocale) => void languageStore.updateLanguage(language)
+})
+const languageOptions = computed(() => [
   { value: 'system', label: t('common.languageSystem') || 'System' },
   ...SUPPORTED_LOCALES.map((value) => ({ value, label: LOCALE_DISPLAY_NAMES[value] }))
-]
-
-watch(selectedLanguage, async (newValue) => {
-  console.log('selectedLanguage', newValue)
-  await languageStore.updateLanguage(newValue)
-})
+])
 
 // --- Theme Settings ---
 const themeOptions = computed(() => [
@@ -337,8 +346,4 @@ const handleNotificationsChange = (value: boolean) => {
 const handleFloatingButtonChange = (value: boolean) => {
   floatingButtonStore.setFloatingButtonEnabled(value)
 }
-
-onMounted(async () => {
-  selectedLanguage.value = languageStore.language
-})
 </script>

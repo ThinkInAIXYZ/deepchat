@@ -673,7 +673,15 @@ const handleClick = async (setting: SettingsNavigationItem) => {
 
   pendingRouteName.value = setting.name
   try {
-    const failure = await router.push(setting.path)
+    const defaultProvider =
+      setting.name === 'settings-provider' && isProviderStoreInitialized()
+        ? providerStore.configuredProviders.find((provider) => provider.id !== 'acp')
+        : undefined
+    const failure = await router.push(
+      defaultProvider
+        ? { name: setting.name, params: { providerId: defaultProvider.id } }
+        : setting.path
+    )
     if (!failure) {
       await nextTick()
       settingsContent.value?.focus()
