@@ -688,3 +688,44 @@ export async function resolveSessionGenerationSettings(
   )
   return { ...sanitized }
 }
+
+export async function resolveForkSessionGenerationSettings(
+  dependencies: {
+    providerSettings: ProviderModelResolutionPort
+    promptSettings: PromptSettingsPort
+    readPersisted(): PersistedSessionGenerationRow | undefined
+  },
+  sessionId: string
+): Promise<Partial<SessionGenerationSettings> | null> {
+  const dbSession = dependencies.readPersisted()
+  if (!dbSession) {
+    return null
+  }
+
+  const providerModelFacts = resolveProviderModelRuntimeFacts(
+    dependencies.providerSettings,
+    dbSession.provider_id,
+    dbSession.model_id
+  )
+  const settings = await resolveSessionGenerationSettings(
+    {
+      providerSettings: dependencies.providerSettings,
+      promptSettings: dependencies.promptSettings,
+      readPersisted: () => dbSession
+    },
+    sessionId,
+    providerModelFacts
+  )
+  const copyReasoningEffort =
+    settings.reasoningEffort !== undefined ||
+    dbSession.reasoning_effort === PERSISTED_REASONING_EFFORT_RESET ||
+    Boolean(providerModelFacts.capabilitySnapshot.reasoningPortrait?.budgetExclusiveWithEffort)
+
+  return {
+    ...settings,
+    // Copy explicit overrides and cleared states, while keeping untouched NULL
+    // reasoning_effort rows inheriting future model-level defaults.
+    thinkingBudget: settings.thinkingBudget,
+    ...(copyReasoningEffort ? { reasoningEffort: settings.reasoningEffort } : {})
+  }
+}

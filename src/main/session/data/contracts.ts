@@ -61,6 +61,7 @@ export interface SessionStatePort {
   getPermissionMode(sessionId: string): Promise<PermissionMode>
   setPermissionMode(sessionId: string, mode: PermissionMode): Promise<void>
   getGenerationSettings(sessionId: string): Promise<SessionGenerationSettings | null>
+  getForkGenerationSettings?(sessionId: string): Promise<Partial<SessionGenerationSettings> | null>
   updateGenerationSettings(
     sessionId: string,
     settings: Partial<SessionGenerationSettings>

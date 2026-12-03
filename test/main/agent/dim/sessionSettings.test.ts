@@ -520,4 +520,84 @@ it('preserves model-setting inheritance for untouched Groq gpt-oss-20b chats whi
   ).toBe('high')
   await fixture.sessionSettings.prepare(untouchedBinding)
   expect(fixture.latestConfigureConfig()).toMatchObject({ reasoning: { effort: 'high' } })
+
+  // Verify fork-settings resolution omits reasoningEffort for untouched NULL sessions and
+  // explicitly includes reasoningEffort: undefined for explicitly reset sessions.
+  fixture.modelConfig.reasoningEffort = undefined
+  const untouchedForkSettings =
+    await fixture.sessionSettings.getForkGenerationSettings('untouched-groq')
+  expect(untouchedForkSettings).not.toBeNull()
+  expect(untouchedForkSettings).not.toHaveProperty('reasoningEffort')
+
+  const resetForkSettings = await fixture.sessionSettings.getForkGenerationSettings('reset-groq')
+  expect(resetForkSettings).not.toBeNull()
+  expect(resetForkSettings).toHaveProperty('reasoningEffort', undefined)
+})
+
+it('preserves absent reasoningEffort when forking budgetExclusiveWithEffort sessions', async () => {
+  const database = dimDatabase()
+  databases.push(database)
+  const providerId = 'dashscope'
+  const modelId = 'qwen3.8-max'
+  const modelConfig = {
+    contextLength: 128000,
+    maxTokens: 4096,
+    timeout: 60000,
+    temperature: 0.7,
+    topP: 0.9,
+    functionCall: true,
+    vision: false,
+    reasoning: true,
+    reasoningEffort: 'low'
+  } as ModelConfig
+  const settings = {
+    getModelConfig: () => modelConfig,
+    getCapabilitySnapshot: () =>
+      ({
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        supportsReasoningEffort: true,
+        identity: { providerId },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'passthrough' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        thinkingBudgetRange: { min: 0, max: 262144 },
+        reasoningEffortDefault: 'xhigh',
+        reasoningPortrait: {
+          mode: 'effort',
+          supported: true,
+          effort: 'xhigh',
+          effortOptions: ['none', 'low', 'medium', 'xhigh'],
+          budgetExclusiveWithEffort: true,
+          budget: { min: 0, max: 262144 }
+        }
+      }) as ReturnType<ProviderSettingsPort['getCapabilitySnapshot']>
+  }
+  const state = new DesktopSessionState({
+    database: database.data,
+    providerSettings: settings,
+    promptSettings: { getDefaultSystemPrompt: async () => 'fixture prompt' }
+  })
+
+  await state.initSession('budget-source', {
+    providerId,
+    modelId,
+    generationSettings: { thinkingBudget: 4096 }
+  })
+  const forkSettings = await state.getForkGenerationSettings('budget-source')
+  expect(forkSettings).toMatchObject({ thinkingBudget: 4096 })
+  expect(forkSettings).toHaveProperty('reasoningEffort', undefined)
+
+  await state.initSession('budget-fork', {
+    providerId,
+    modelId,
+    generationSettings: forkSettings ?? undefined
+  })
+  expect(await state.getGenerationSettings('budget-fork')).toMatchObject({
+    thinkingBudget: 4096
+  })
+  expect((await state.getGenerationSettings('budget-fork'))?.reasoningEffort).toBeUndefined()
 })

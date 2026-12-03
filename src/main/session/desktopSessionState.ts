@@ -10,6 +10,7 @@ import type {
 } from '@shared/types/agent-interface'
 import {
   resolveSessionGenerationSettings,
+  resolveForkSessionGenerationSettings,
   sanitizeGenerationSettings,
   buildPersistedGenerationSettingsPatch,
   buildPersistedGenerationSettingsReplacement
@@ -95,6 +96,18 @@ export class DesktopSessionState implements SessionStatePort {
   async getGenerationSettings(sessionId: string): Promise<SessionGenerationSettings | null> {
     if (!this.options.database.deepchatSessionsTable.get(sessionId)) return null
     return resolveSessionGenerationSettings(
+      {
+        providerSettings: this.options.providerSettings,
+        promptSettings: this.options.promptSettings,
+        readPersisted: () => this.options.database.deepchatSessionsTable.get(sessionId)
+      },
+      sessionId
+    )
+  }
+  async getForkGenerationSettings(
+    sessionId: string
+  ): Promise<Partial<SessionGenerationSettings> | null> {
+    return resolveForkSessionGenerationSettings(
       {
         providerSettings: this.options.providerSettings,
         promptSettings: this.options.promptSettings,
