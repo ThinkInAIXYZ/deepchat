@@ -68,6 +68,13 @@ export function mapPersistedGenerationPatch(
     // Persisted null means no session override, not a new model-level default.
     patch.thinkingBudget = undefined
     patch.reasoningEffort = undefined
+  } else if (
+    snapshot.supportsReasoningEffort &&
+    normalizeReasoningEffort(snapshot.reasoningPortrait, snapshot.reasoningEffortDefault) ===
+      undefined
+  ) {
+    // Persisted null means no session override, not a new model-level default.
+    patch.reasoningEffort = undefined
   }
 
   if (sessionRow.system_prompt !== null) {

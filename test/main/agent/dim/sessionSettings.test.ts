@@ -239,3 +239,141 @@ it('preserves creation model when provider is disabled and tolerates missing pro
   fixture.nativeConfigure.mockRejectedValueOnce(new Error('host unavailable'))
   await expect(fixture.sessionSettings.creation('session')).rejects.toThrow('host unavailable')
 })
+
+it('keeps cleared reasoning effort unset across reload and runtime when model effort is saved', async () => {
+  const database = dimDatabase()
+  databases.push(database)
+  const providerId = 'uncensoredlabs'
+  const modelId = 'deepseek-v4.1-flash-abliterated-fast'
+  const provider: LLM_PROVIDER = {
+    id: providerId,
+    name: 'UncensoredLabs',
+    apiType: 'uncensoredlabs',
+    baseUrl: 'https://api.uncensoredlabs.dev/v1',
+    apiKey: 'fixture-key',
+    enable: true
+  }
+  const modelConfig = {
+    contextLength: 128000,
+    maxTokens: 4096,
+    timeout: 60000,
+    temperature: 0.7,
+    topP: 0.9,
+    functionCall: true,
+    vision: false,
+    reasoning: true,
+    reasoningEffort: 'high'
+  } as ModelConfig
+  const settings = {
+    getProviderById: (id: string) => (id === providerId ? provider : undefined),
+    getModelStatus: () => true,
+    getModelConfig: () => modelConfig,
+    getProviderModelRouteMetadata: () => undefined,
+    getCapabilitySnapshot: () =>
+      ({
+        supportsAudioInput: false,
+        supportsReasoning: true,
+        supportsReasoningEffort: true,
+        identity: { providerId },
+        mediaSettings: { image: false, video: false },
+        requestPolicy: {
+          temperature: { mode: 'passthrough' },
+          topP: { mode: 'passthrough' },
+          reasoning: { mode: 'passthrough' }
+        },
+        thinkingBudgetRange: {},
+        reasoningEffortDefault: undefined,
+        reasoningPortrait: {
+          mode: 'effort',
+          supported: true,
+          effortOptions: ['none', 'low', 'high', 'max']
+        }
+      }) as ReturnType<ProviderSettingsPort['getCapabilitySnapshot']>
+  }
+  const nativeConfigure = vi.fn(async () => ({ providerId, modelId }))
+  const controlsCall = vi.fn(async (operation: string) => {
+    if (operation === 'agent') return profile
+    if (operation === 'native_settings') return { providerId, modelId }
+    if (operation === 'permission')
+      return {
+        version: 1,
+        policy: { preset: 'workspace-write', allowedTools: [], disallowedTools: [] }
+      }
+    return { outcome: 'applied' }
+  })
+  const catalog = new DimModelCatalog({
+    settings,
+    models: { configure: nativeConfigure },
+    grants: database.data.dimProviderGrantsTable,
+    credential: async () => provider.apiKey
+  })
+  const state = new DesktopSessionState({
+    database: database.data,
+    providerSettings: settings,
+    promptSettings: { getDefaultSystemPrompt: async () => 'fixture prompt' }
+  })
+  const sessionSettings = new DimSessionSettings({
+    state,
+    database: database.data,
+    profiles: { ensure: vi.fn(async () => profile.agentId) } as never,
+    models: catalog,
+    controls: { call: controlsCall } as never,
+    identity: async () => ({ name: 'Fixture', description: '', cwd: 'C:\\fixture' }),
+    configurationChanged: async () => {}
+  })
+
+  const latestConfigureConfig = () => {
+    const call = [...controlsCall.mock.calls]
+      .reverse()
+      .find(([operation]) => operation === 'native_configure')
+    expect(call).toBeDefined()
+    return (call![2] as { config: Record<string, unknown> }).config
+  }
+
+  // Opening a chat with High saved in model settings starts with high.
+  await sessionSettings.initSession('session', { providerId, modelId })
+  expect((await sessionSettings.getGenerationSettings('session'))?.reasoningEffort).toBe('high')
+  const binding = database.data.dimSessionBindingsTable.bind('session', 'native-session')
+  await sessionSettings.prepare(binding)
+  expect(latestConfigureConfig()).toMatchObject({ reasoning: { effort: 'high' } })
+
+  // Choosing None explicitly sends none.
+  const noneSettings = await sessionSettings.updateGenerationSettings('session', {
+    reasoningEffort: 'none'
+  })
+  expect(noneSettings.reasoningEffort).toBe('none')
+  expect((await sessionSettings.getGenerationSettings('session'))?.reasoningEffort).toBe('none')
+  await sessionSettings.prepare(binding)
+  expect(latestConfigureConfig()).toMatchObject({ reasoning: { effort: 'none' } })
+
+  // Choosing Use default clears the chat override, stays unset after reading the session back,
+  // and omits reasoning.effort in the runtime parameter builder.
+  const resetSettings = await sessionSettings.updateGenerationSettings('session', {
+    reasoningEffort: undefined
+  })
+  expect(resetSettings.reasoningEffort).toBeUndefined()
+  expect(
+    database.sqlite
+      .prepare('SELECT reasoning_effort AS value FROM deepchat_sessions WHERE id = ?')
+      .get('session')?.value
+  ).toBeNull()
+  expect((await sessionSettings.getGenerationSettings('session'))?.reasoningEffort).toBeUndefined()
+  await sessionSettings.prepare(binding)
+  expect(latestConfigureConfig()).not.toHaveProperty('reasoning')
+
+  // A fresh session created with an explicit draft clear also stays unset after reload.
+  await sessionSettings.initSession('cleared-draft-session', {
+    providerId,
+    modelId,
+    generationSettings: { reasoningEffort: undefined }
+  })
+  expect(
+    (await sessionSettings.getGenerationSettings('cleared-draft-session'))?.reasoningEffort
+  ).toBeUndefined()
+  const draftBinding = database.data.dimSessionBindingsTable.bind(
+    'cleared-draft-session',
+    'native-draft-session'
+  )
+  await sessionSettings.prepare(draftBinding)
+  expect(latestConfigureConfig()).not.toHaveProperty('reasoning')
+})
