@@ -252,7 +252,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'none',
-      checkModelId: 'claude-sonnet-4-5-20250929',
+      checkModelId: 'claude-sonnet-5-5',
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16

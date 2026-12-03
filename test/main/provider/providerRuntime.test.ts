@@ -288,7 +288,7 @@ describe('ProviderRuntime Integration Tests', () => {
   describe('Draft credential validation', () => {
     it.each([
       ['alibaba-token-plan-cn', 'openai-completions', 'deepseek-v4-flash'],
-      ['anthropic', 'anthropic', 'claude-sonnet-4-5-20250929'],
+      ['anthropic', 'anthropic', 'claude-sonnet-5-5'],
       ['gemini', 'gemini', 'gemini-3.8-flash']
     ])(
       'validates %s without background catalog writes or replacing the live instance',
