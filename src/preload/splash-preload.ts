@@ -42,6 +42,29 @@ function onSplashChannel<TPayload>(
   }
 }
 
+// The main process can send progress followed by an unlock or recovery request before Vue mounts.
+// Only the most recent state may be replayed, regardless of renderer subscription order.
+function bufferUntilSubscribed<TPayload>(channel: string) {
+  let pending: TPayload | undefined
+  let hasPending = false
+  const stopBuffering = onSplashChannel<TPayload>(channel, (payload) => {
+    pending = payload
+    hasPending = true
+  })
+  return (listener: SplashListener<TPayload>) => {
+    stopBuffering()
+    const unsubscribe = onSplashChannel<TPayload>(channel, (payload) => {
+      listener(payload)
+    })
+    if (hasPending && pending !== undefined) {
+      listener(pending)
+    }
+    pending = undefined
+    hasPending = false
+    return unsubscribe
+  }
+}
+
 const bridge = createBridge(ipcRenderer)
 let latestDebugMode: SplashDebugMode | null = null
 
@@ -52,12 +75,15 @@ ipcRenderer.on(SPLASH_DEBUG_MODE_CHANNEL, (_event: IpcRendererEvent, mode: Splas
 const splashApi = Object.freeze({
   onUpdate: (listener: SplashListener<SplashUpdatePayload>) =>
     onSplashChannel('splash-update', listener),
-  onUnlockRequest: (listener: SplashListener<DatabaseUnlockRequestPayload>) =>
-    onSplashChannel(DATABASE_UNLOCK_REQUEST_CHANNEL, listener),
-  onUnlockProgress: (listener: SplashListener<DatabaseUnlockProgressPayload>) =>
-    onSplashChannel(DATABASE_UNLOCK_PROGRESS_CHANNEL, listener),
-  onRecoveryRequest: (listener: SplashListener<DatabaseRecoveryRequestPayload>) =>
-    onSplashChannel(DATABASE_RECOVERY_REQUEST_CHANNEL, listener),
+  onUnlockRequest: bufferUntilSubscribed<DatabaseUnlockRequestPayload>(
+    DATABASE_UNLOCK_REQUEST_CHANNEL
+  ),
+  onUnlockProgress: bufferUntilSubscribed<DatabaseUnlockProgressPayload>(
+    DATABASE_UNLOCK_PROGRESS_CHANNEL
+  ),
+  onRecoveryRequest: bufferUntilSubscribed<DatabaseRecoveryRequestPayload>(
+    DATABASE_RECOVERY_REQUEST_CHANNEL
+  ),
   onDebugMode: (listener: SplashListener<SplashDebugMode>) => {
     const unsubscribe = onSplashChannel(SPLASH_DEBUG_MODE_CHANNEL, listener)
     if (latestDebugMode) {
