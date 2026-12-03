@@ -11,6 +11,7 @@ import {
   type NewApiEndpointType
 } from '@shared/model'
 import type { ResolvedCapabilityIdentity } from '@shared/types/model-capabilities'
+import { isReasoningEffort } from '@shared/types/model-db'
 import type {
   AWS_BEDROCK_PROVIDER,
   KeyStatus,
@@ -1374,15 +1375,19 @@ export class AiSdkProvider extends BaseLLMProvider {
       const capabilities = Array.isArray(model.capabilities)
         ? model.capabilities.filter((item): item is string => typeof item === 'string')
         : undefined
-      const reasoningEfforts = Array.isArray(model.reasoning_efforts)
-        ? model.reasoning_efforts.filter((item): item is string => typeof item === 'string')
+      const rawReasoningEfforts = Array.isArray(model.reasoning_efforts)
+        ? model.reasoning_efforts
+            .filter((item): item is string => typeof item === 'string')
+            .map((effort) => effort.trim().toLowerCase())
+            .filter((effort) => effort.length > 0)
         : undefined
+      const reasoningEffortOptions =
+        rawReasoningEfforts !== undefined
+          ? Array.from(new Set(rawReasoningEfforts.filter(isReasoningEffort)))
+          : undefined
       const reasoning =
-        reasoningEfforts !== undefined
-          ? reasoningEfforts.some((effort) => {
-              const normalized = effort.trim().toLowerCase()
-              return normalized.length > 0 && normalized !== 'none'
-            })
+        rawReasoningEfforts !== undefined
+          ? rawReasoningEfforts.some((effort) => effort !== 'none')
           : capabilities !== undefined && capabilities.includes('reasoning')
             ? true
             : undefined
@@ -1402,6 +1407,9 @@ export class AiSdkProvider extends BaseLLMProvider {
             }
           : {}),
         ...(reasoning !== undefined ? { reasoning } : {}),
+        ...(reasoningEffortOptions && reasoningEffortOptions.length > 0
+          ? { reasoningEffortOptions }
+          : {}),
         ...(typeof model.description === 'string' && model.description.trim().length > 0
           ? { description: model.description.trim() }
           : {}),

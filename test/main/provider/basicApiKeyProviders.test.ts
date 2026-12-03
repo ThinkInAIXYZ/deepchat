@@ -1,23 +1,33 @@
 import type { ProviderSettingsPort } from '@/provider/settings'
+import { getReasoningEffortOptions } from '@shared/types/model-db'
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PROVIDERS } from '../../../src/main/provider/defaults'
 import { resolveAiSdkProviderDefinition } from '../../../src/main/provider/providerRegistry'
 import { AiSdkProvider } from '../../../src/main/provider/providers/aiSdkProvider'
+import { ProviderSettings } from '../../../src/main/provider/settings'
 
 const { mockGetProvider } = vi.hoisted(() => ({ mockGetProvider: vi.fn() }))
 
 const originalFetch = global.fetch
 
-vi.mock('electron', () => ({
-  app: {
-    getName: vi.fn(() => 'DeepChat'),
-    getVersion: vi.fn(() => '0.0.0-test'),
-    getPath: vi.fn(() => '/mock/path'),
-    isReady: vi.fn(() => true),
-    on: vi.fn()
+vi.mock('electron', () => {
+  const electronMock = {
+    app: {
+      getName: vi.fn(() => 'DeepChat'),
+      getVersion: vi.fn(() => '0.0.0-test'),
+      getPath: vi.fn(() => '/mock/path'),
+      isReady: vi.fn(() => true),
+      on: vi.fn()
+    },
+    ipcMain: {
+      on: vi.fn(),
+      handle: vi.fn(),
+      removeHandler: vi.fn()
+    }
   }
-}))
+  return { ...electronMock, default: electronMock }
+})
 
 vi.mock('@shared/logger', () => ({
   default: {
@@ -1105,7 +1115,8 @@ describe('basic API-key provider registrations', () => {
     global.fetch = fetchMock as unknown as typeof fetch
     const provider = new AiSdkProvider(config, createProviderSettings())
 
-    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+    const discoveredModels = await provider.fetchModels({ suppressErrors: false })
+    expect(discoveredModels).toEqual([
       {
         id: 'deepseek-v4.1-flash-abliterated-fast',
         name: 'DeepSeek V4.1 Flash 1017 Fast Abliterated',
@@ -1118,6 +1129,7 @@ describe('basic API-key provider registrations', () => {
         vision: true,
         functionCall: true,
         reasoning: true,
+        reasoningEffortOptions: ['none', 'low', 'high', 'max'],
         description: 'Abliterated model weights.',
         ownedBy: 'DeepSeek'
       },
@@ -1133,6 +1145,7 @@ describe('basic API-key provider registrations', () => {
         vision: false,
         functionCall: true,
         reasoning: true,
+        reasoningEffortOptions: ['low', 'high', 'max'],
         ownedBy: 'Zhipu AI'
       },
       {
@@ -1144,6 +1157,47 @@ describe('basic API-key provider registrations', () => {
         type: 'chat'
       }
     ])
+    const providerSettings = Object.assign(Object.create(ProviderSettings.prototype), {
+      providerHelper: {
+        getProviderById: (providerId: string) =>
+          providerId === 'uncensoredlabs' ? config : undefined
+      },
+      providerModelHelper: {
+        getProviderModel: (providerId: string, modelId: string) =>
+          providerId === 'uncensoredlabs'
+            ? discoveredModels.find((model) => model.id === modelId)
+            : undefined,
+        resolveProviderModelRouteMetadata: (
+          _providerId: string,
+          model: { ownedBy?: string; type?: string }
+        ) => ({
+          ownedBy: model.ownedBy,
+          type: model.type
+        })
+      },
+      getModelRouteConfig: () => ({})
+    }) as InstanceType<typeof ProviderSettings>
+
+    const deepSeekSnapshot = providerSettings.getCapabilitySnapshot({
+      providerId: 'uncensoredlabs',
+      modelId: 'deepseek-v4.1-flash-abliterated-fast'
+    })
+    expect(deepSeekSnapshot.supportsReasoning).toBe(true)
+    expect(deepSeekSnapshot.supportsReasoningEffort).toBe(true)
+    expect(getReasoningEffortOptions(deepSeekSnapshot.reasoningPortrait)).toEqual([
+      'none',
+      'low',
+      'high',
+      'max'
+    ])
+
+    const glmSnapshot = providerSettings.getCapabilitySnapshot({
+      providerId: 'uncensoredlabs',
+      modelId: 'glm-5.3-abliterated'
+    })
+    expect(glmSnapshot.supportsReasoning).toBe(true)
+    expect(glmSnapshot.supportsReasoningEffort).toBe(true)
+    expect(getReasoningEffortOptions(glmSnapshot.reasoningPortrait)).toEqual(['low', 'high', 'max'])
     expect(fetchMock).toHaveBeenCalledWith(
       'https://uncensoredlabs.dev/v1/models',
       expect.objectContaining({

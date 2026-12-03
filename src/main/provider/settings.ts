@@ -566,12 +566,13 @@ export class ProviderSettings implements ProviderSettingsPort {
     const routeConfig = isApimart
       ? {}
       : (resolvedModelConfig ?? this.getModelRouteConfig(modelId, providerId))
+    const providerFacts = this.providerModelHelper?.getProviderModel?.(providerId, modelId)
     const route = this.resolveCapabilityRouteWithProvider(
       providerId,
       modelId,
       isApimart ? undefined : input.routeOverride,
       routeConfig,
-      undefined,
+      providerFacts,
       provider
     )
     const identity = this.resolveCapabilityIdentityFromRoute(providerId, modelId, route, provider)
@@ -591,6 +592,7 @@ export class ProviderSettings implements ProviderSettingsPort {
 
     const snapshot = buildResolvedCapabilitySnapshot(identity, {
       reasoningEnabled,
+      reasoningEffortOptions: providerFacts?.reasoningEffortOptions,
       mediaSettings: resolveMediaSettingsCapabilities(
         transport?.providerKind,
         modelId,

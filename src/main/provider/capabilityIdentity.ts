@@ -12,6 +12,13 @@ import type {
   ResolvedCapabilityIdentity,
   ResolvedModelCapabilitySnapshot
 } from '@shared/types/model-capabilities'
+import {
+  getReasoningEffortDefault,
+  getReasoningEffortOptions,
+  isReasoningEffort,
+  type ReasoningEffort,
+  type ReasoningPortrait
+} from '@shared/types/model-db'
 import { modelCapabilities, type CapabilityModelMatch } from './modelCapabilities'
 import {
   resolveCapabilityAwareRequestParameterPolicy,
@@ -399,13 +406,59 @@ export const resolveCapabilityIdentity = (
 export const buildResolvedCapabilitySnapshot = (
   identity: ResolvedCapabilityIdentity,
   options: Pick<CapabilitySnapshotQuery, 'reasoningEnabled'> &
-    Partial<Pick<ResolvedModelCapabilitySnapshot, 'mediaSettings'>> = {}
+    Partial<Pick<ResolvedModelCapabilitySnapshot, 'mediaSettings'>> & {
+      reasoningEffortOptions?: readonly ReasoningEffort[]
+    } = {}
 ): ResolvedModelCapabilitySnapshot => {
   const catalogModelId = identity.catalogModelId ?? identity.requestModelId
   const catalog = modelCapabilities.getCatalogCapabilitySnapshot(
     identity.providerId,
     catalogModelId
   )
+  const discoveredEffortOptions = options.reasoningEffortOptions
+    ? Array.from(new Set(options.reasoningEffortOptions.filter(isReasoningEffort)))
+    : []
+  let reasoningPortrait: ReasoningPortrait | null = catalog.reasoningPortrait
+  let thinkingBudgetRange = catalog.thinkingBudgetRange
+  let supportsReasoning = catalog.supportsReasoning
+  let supportsReasoningEffort = catalog.supportsReasoningEffort
+  let reasoningEffortDefault = catalog.reasoningEffortDefault
+
+  if (discoveredEffortOptions.length > 0) {
+    const supportsDiscoveredReasoning = discoveredEffortOptions.some((effort) => effort !== 'none')
+    if (supportsDiscoveredReasoning) {
+      const existingEffort = catalog.reasoningPortrait?.effort
+      const effort =
+        existingEffort && discoveredEffortOptions.includes(existingEffort)
+          ? existingEffort
+          : undefined
+      const {
+        budget: _budget,
+        budgetExclusiveWithEffort: _budgetExclusiveWithEffort,
+        level: _level,
+        levelOptions: _levelOptions,
+        effort: _effort,
+        ...basePortrait
+      } = catalog.reasoningPortrait ?? {}
+      reasoningPortrait = {
+        ...basePortrait,
+        supported: true,
+        mode: 'effort',
+        effortOptions: discoveredEffortOptions,
+        ...(effort ? { effort } : {})
+      }
+      thinkingBudgetRange = {}
+      supportsReasoning = true
+      supportsReasoningEffort = getReasoningEffortOptions(reasoningPortrait).length > 0
+      reasoningEffortDefault = getReasoningEffortDefault(reasoningPortrait)
+    } else if (!reasoningPortrait) {
+      reasoningPortrait = { supported: false }
+      thinkingBudgetRange = {}
+      supportsReasoning = false
+      supportsReasoningEffort = false
+      reasoningEffortDefault = undefined
+    }
+  }
   const baseRequestPolicy = resolveModelRequestPolicy(
     identity.providerId,
     identity.requestModelId,
@@ -439,15 +492,15 @@ export const buildResolvedCapabilitySnapshot = (
     ...(catalog.defaultToolMode ? { defaultToolMode: catalog.defaultToolMode } : {}),
     requestPolicy,
     supportsAudioInput: catalog.supportsAudioInput,
-    supportsReasoning: catalog.supportsReasoning,
-    reasoningPortrait: catalog.reasoningPortrait,
-    thinkingBudgetRange: catalog.thinkingBudgetRange,
+    supportsReasoning,
+    reasoningPortrait,
+    thinkingBudgetRange,
     supportsSearch: catalog.supportsSearch,
     searchDefaults: catalog.searchDefaults,
     temperatureCapability: catalog.temperatureCapability,
     supportsTemperatureControl: catalog.temperatureCapability !== false,
-    supportsReasoningEffort: catalog.supportsReasoningEffort,
-    reasoningEffortDefault: catalog.reasoningEffortDefault,
+    supportsReasoningEffort,
+    reasoningEffortDefault,
     supportsVerbosity: catalog.supportsVerbosity,
     verbosityDefault: catalog.verbosityDefault
   }
