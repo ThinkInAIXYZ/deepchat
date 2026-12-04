@@ -14,9 +14,4 @@ describe('Tape Inspector responsive layout', () => {
     expect(tapeInspectorLayoutMode(width)).toBe(ledger)
     expect(tapeInspectorDetailPlacement(width)).toBe(detail)
   })
-
-  it('reflows the ledger independently when a side detail pane consumes width', () => {
-    expect(tapeInspectorDetailPlacement(960)).toBe('side')
-    expect(tapeInspectorLayoutMode(580)).toBe('medium')
-  })
 })

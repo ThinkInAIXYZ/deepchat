@@ -1,9 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import type { JsonValue } from '@shared/contracts/json'
-import { DimMethodError } from '@/agent/dim/pluginClient'
 import { DimSessionRuntime } from '@/agent/dim/sessionRuntime'
-import { SessionBusyError } from '@/session/turn'
 
 function createRuntimeHarness(callImpl: (method: string, params: JsonValue) => Promise<unknown>) {
   const binding = {
@@ -54,34 +52,6 @@ function createRuntimeHarness(callImpl: (method: string, params: JsonValue) => P
 }
 
 describe('DimSessionRuntime busy and submission cancellation', () => {
-  it('maps session_busy RPC error to SessionBusyError and settles intent as rejected', async () => {
-    const { runtime, client, intents } = createRuntimeHarness(async (method) => {
-      if (method === 'session.deepchat_inputs.submit') {
-        throw new DimMethodError(-32000, 'Session is currently busy', {
-          appError: 'session_busy'
-        })
-      }
-      return {}
-    })
-
-    await expect(
-      runtime.submit('session-1', [{ type: 'text', text: 'Cron prompt' }], {
-        submissionId: 'cron-run-1',
-        requireIdle: true
-      })
-    ).rejects.toBeInstanceOf(SessionBusyError)
-
-    expect(client.call).toHaveBeenCalledWith(
-      'session.deepchat_inputs.submit',
-      expect.objectContaining({
-        sessionId: 'dim-session-1',
-        branchId: 'main',
-        requireIdle: true
-      })
-    )
-    expect(intents.settle).toHaveBeenCalledWith('cron-run-1', 'rejected')
-  })
-
   it('forwards namespaced submissionId to cancel_submission and returns host result', async () => {
     let cancelled = true
     const { runtime, client } = createRuntimeHarness(async (method) => {

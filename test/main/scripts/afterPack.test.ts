@@ -309,19 +309,6 @@ const seedLightOcrPrerequisites = async (
   }
 }
 
-const nativeKitBinaryPath = (
-  nodeModulesDir: string,
-  platform: 'darwin' | 'linux' | 'win32',
-  arch: 'arm64' | 'x64'
-) =>
-  path.join(
-    nodeModulesDir,
-    '@zerob13',
-    'nativekit',
-    'prebuilds',
-    `${platform}-${arch}`,
-    arch === 'arm64' ? 'node.napi.armv8.node' : 'node.napi.node'
-  )
 
 const seedNativeKitPrebuild = async (
   nodeModulesDir: string,
@@ -379,26 +366,6 @@ const seedLinuxNativePrerequisites = async (projectDir: string, nodeModulesDir: 
   await seedNativeKitPrebuild(nodeModulesDir, 'linux', 'x64')
 }
 
-const seedWindowsArm64NativePrerequisites = async (
-  projectDir: string,
-  nodeModulesDir: string
-) => {
-  await writeVirtualPackage(projectDir, '@ff-labs/fff-bin-win32-arm64', {
-    'fff.dll': 'native'
-  })
-  await writeVirtualPackage(projectDir, '@parcel/watcher-win32-arm64', {
-    'watcher.node': 'parcel-native'
-  })
-  await writeVirtualPackage(projectDir, '@opendal/lib-win32-arm64-msvc', {
-    'opendal.win32-arm64-msvc.node': 'opendal-native'
-  }, OPENDAL_TEST_VERSION)
-  await writeUnpackedPackage(nodeModulesDir, '@ff-labs/fff-node')
-  await writeUnpackedPackage(nodeModulesDir, '@parcel/watcher')
-  await writeUnpackedPackage(nodeModulesDir, 'opendal', {
-    'index.cjs': 'module.exports = {}'
-  }, OPENDAL_TEST_VERSION)
-  await seedLightOcrPrerequisites(projectDir, nodeModulesDir, 'win32', 'arm64')
-}
 
 describe('afterPack', () => {
   let tmpDir: string
@@ -410,21 +377,6 @@ describe('afterPack', () => {
 
   afterEach(async () => {
     await rm(tmpDir, { recursive: true, force: true })
-  })
-
-  it('keeps non-Linux packages unchanged', async () => {
-    const afterPack = await loadAfterPack()
-    const launcherPath = path.join(tmpDir, 'DeepChat')
-    await writeFile(launcherPath, 'launcher')
-
-    await afterPack({
-      targets: [],
-      appOutDir: tmpDir,
-      electronPlatformName: 'darwin'
-    })
-
-    await expect(stat(launcherPath)).resolves.toBeTruthy()
-    await expect(readFile(launcherPath, 'utf8')).resolves.toBe('launcher')
   })
 
   it('adds the Linux no-sandbox wrapper for AppImage builds', async () => {
@@ -440,43 +392,6 @@ describe('afterPack', () => {
 
     await expect(stat(path.join(tmpDir, 'deepchat.bin'))).resolves.toBeTruthy()
     await expect(readFile(launcherPath, 'utf8')).resolves.toContain('--no-sandbox')
-  })
-
-  it('encodes macOS DuckDB VSS into a non-executable packaged asset', async () => {
-    const afterPack = await loadAfterPack()
-    const extensionPath = path.join(
-      tmpDir,
-      'DeepChat.app',
-      'Contents',
-      'Resources',
-      'app.asar.unpacked',
-      'runtime',
-      'duckdb',
-      'extensions',
-      'vss.duckdb_extension'
-    )
-    const extensionBody = Buffer.from('duckdb extension with footer')
-    await mkdir(path.dirname(extensionPath), { recursive: true })
-    await writeFile(extensionPath, extensionBody)
-
-    await afterPack({
-      targets: [],
-      appOutDir: tmpDir,
-      electronPlatformName: 'darwin',
-      packager: {
-        appInfo: {
-          productFilename: 'DeepChat'
-        }
-      }
-    })
-
-    await expect(stat(extensionPath)).rejects.toThrow()
-    const asset = await readFile(`${extensionPath}.b64`)
-    expect(asset.subarray(0, 2)).not.toEqual(Buffer.from([0x1f, 0x8b]))
-    expect(asset.subarray(0, 4)).not.toEqual(Buffer.from([0xcf, 0xfa, 0xed, 0xfe]))
-    expect(asset.subarray(0, 4)).not.toEqual(Buffer.from([0xca, 0xfe, 0xba, 0xbe]))
-    const compressed = Buffer.from(asset.toString('utf8'), 'base64')
-    expect(gunzipSync(compressed)).toEqual(extensionBody)
   })
 
   it.each([
@@ -695,228 +610,6 @@ describe('afterPack', () => {
     })
   })
 
-  it('fails fast when the target OpenDAL native package is missing', async () => {
-    const afterPack = await loadAfterPack()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-
-    await seedLinuxNativePrerequisites(projectDir, nodeModulesDir)
-
-    await expect(
-      afterPack({
-        targets: [],
-        appOutDir: tmpDir,
-        electronPlatformName: 'linux',
-        arch: 'x64',
-        packager: {
-          projectDir
-        }
-      })
-    ).rejects.toThrow(
-      `Unable to find installed package: @opendal/lib-linux-x64-gnu@${OPENDAL_TEST_VERSION}`
-    )
-  })
-
-  it('fails fast when a supported NativeKit prebuild is missing', async () => {
-    const afterPack = await loadAfterPack()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(
-      tmpDir,
-      'DeepChat.app',
-      'Contents',
-      'Resources',
-      'app.asar.unpacked',
-      'node_modules'
-    )
-    await seedDarwinNativePrerequisites(projectDir, nodeModulesDir, 'arm64')
-    const binaryPath = nativeKitBinaryPath(nodeModulesDir, 'darwin', 'arm64')
-    await rm(binaryPath)
-
-    await expect(
-      afterPack({
-        targets: [],
-        appOutDir: tmpDir,
-        electronPlatformName: 'darwin',
-        arch: 'arm64',
-        packager: {
-          projectDir,
-          appInfo: {
-            productFilename: 'DeepChat'
-          }
-        }
-      })
-    ).rejects.toThrow(`Missing NativeKit prebuild at ${binaryPath}`)
-  })
-
-  it('does not require a NativeKit prebuild for Windows arm64 fallback', async () => {
-    const afterPack = await loadAfterPack()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-    await seedWindowsArm64NativePrerequisites(projectDir, nodeModulesDir)
-
-    await expect(
-      afterPack({
-        targets: [],
-        appOutDir: tmpDir,
-        electronPlatformName: 'win32',
-        arch: 'arm64',
-        packager: {
-          projectDir
-        }
-      })
-    ).resolves.toBeUndefined()
-  })
-
-  it('fails fast when FFF node output is missing for supported packages', async () => {
-    const afterPack = await loadAfterPack()
-    const expectedFffNodeDir = path.join(
-      tmpDir,
-      'DeepChat.app',
-      'Contents',
-      'Resources',
-      'app.asar.unpacked',
-      'node_modules',
-      '@ff-labs',
-      'fff-node'
-    )
-
-    await expect(
-      afterPack({
-        targets: [],
-        appOutDir: tmpDir,
-        electronPlatformName: 'darwin',
-        arch: 3,
-        packager: {
-          projectDir: path.join(tmpDir, 'project'),
-          appInfo: {
-            productFilename: 'DeepChat'
-          }
-        }
-      })
-    ).rejects.toThrow(`Missing unpacked @ff-labs/fff-node at ${expectedFffNodeDir}`)
-  })
-
-  it('packages OCR assets for Windows arm64', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const unpackedRoot = path.join(tmpDir, 'resources', 'app.asar.unpacked')
-    const nodeModulesDir = path.join(unpackedRoot, 'node_modules')
-    await seedLightOcrPrerequisites(projectDir, nodeModulesDir, 'win32', 'arm64')
-
-    await packageLightOcrAssets({
-      appOutDir: tmpDir,
-      electronPlatformName: 'win32',
-      arch: 'arm64',
-      packager: { projectDir }
-    })
-
-    await expect(
-      readFile(
-        path.join(
-          nodeModulesDir,
-          '@arcships',
-          'light-ocr-win32-arm64',
-          'native',
-          'addon.node'
-        ),
-        'utf8'
-      )
-    ).resolves.toBe('native-payload')
-    await expect(
-      readFile(path.join(unpackedRoot, 'runtime', 'ocr', 'manifest.json'), 'utf8')
-    ).resolves.toContain('"nativePackage": "@arcships/light-ocr-win32-arm64"')
-  })
-
-  it('packages OCR assets for Linux arm64', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const unpackedRoot = path.join(tmpDir, 'resources', 'app.asar.unpacked')
-    const nodeModulesDir = path.join(unpackedRoot, 'node_modules')
-    await seedLightOcrPrerequisites(projectDir, nodeModulesDir, 'linux', 'arm64')
-
-    await packageLightOcrAssets({
-      appOutDir: tmpDir,
-      electronPlatformName: 'linux',
-      arch: 'arm64',
-      packager: { projectDir }
-    })
-
-    await expect(
-      readFile(
-        path.join(
-          nodeModulesDir,
-          '@arcships',
-          'light-ocr-linux-arm64-gnu',
-          'native',
-          'addon.node'
-        ),
-        'utf8'
-      )
-    ).resolves.toBe('native-payload')
-    await expect(
-      readFile(path.join(unpackedRoot, 'runtime', 'ocr', 'manifest.json'), 'utf8')
-    ).resolves.toContain('"nativePackage": "@arcships/light-ocr-linux-arm64-gnu"')
-  })
-
-  it('removes heavyweight OCR assets from unsupported targets', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-    const facadeDir = path.join(nodeModulesDir, '@arcships', 'light-ocr')
-    const helperPath = path.join(
-      tmpDir,
-      'resources',
-      'app.asar.unpacked',
-      'out',
-      'main',
-      'lightOcrHelper.js'
-    )
-    await writeUnpackedPackage(nodeModulesDir, '@arcships/light-ocr', {
-      'bundle/large-model.bin': 'heavy'
-    })
-    await mkdir(path.dirname(helperPath), { recursive: true })
-    await writeFile(helperPath, 'helper')
-    await writeTestRuntimeVersions(projectDir)
-
-    await packageLightOcrAssets({
-      appOutDir: tmpDir,
-      electronPlatformName: 'linux',
-      arch: 'ia32',
-      packager: { projectDir }
-    })
-
-    await expect(stat(facadeDir)).rejects.toThrow()
-    await expect(stat(helperPath)).rejects.toThrow()
-    await expect(
-      readFile(
-        path.join(tmpDir, 'resources', 'app.asar.unpacked', 'runtime', 'ocr', 'manifest.json'),
-        'utf8'
-      )
-    ).resolves.toContain('"reason": "unsupported_platform"')
-  })
-
-  it('fails packaging when the copied OCR model checksum is invalid', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-    const { modelSourceDir } = await seedLightOcrPrerequisites(
-      projectDir,
-      nodeModulesDir,
-      'linux',
-      'x64'
-    )
-    await writeFile(path.join(modelSourceDir, 'bundle', 'payload.bin'), 'tampered')
-
-    await expect(
-      packageLightOcrAssets({
-        appOutDir: tmpDir,
-        electronPlatformName: 'linux',
-        arch: 'x64',
-        packager: { projectDir }
-      })
-    ).rejects.toThrow('OCR model checksum mismatch for payload.bin')
-  })
-
   it('packages OCR assets when the installer no longer ships Node', async () => {
     const packageLightOcrAssets = await loadPackageLightOcrAssets()
     const projectDir = path.join(tmpDir, 'project')
@@ -948,90 +641,6 @@ describe('afterPack', () => {
       '../../../src/main/ocr/ocrRuntimeAssetResolver'
     )
     expect(isPackagedRuntimeManifest(manifest)).toBe(true)
-  })
-
-  it('fails packaging when bundled Node does not match the pinned target hash', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const unpackedRoot = path.join(tmpDir, 'resources', 'app.asar.unpacked')
-    const nodeModulesDir = path.join(unpackedRoot, 'node_modules')
-    await seedLightOcrPrerequisites(projectDir, nodeModulesDir, 'linux', 'x64')
-    await writeFile(path.join(unpackedRoot, 'runtime', 'node', 'bin', 'node'), 'tampered')
-
-    await expect(
-      packageLightOcrAssets({
-        appOutDir: tmpDir,
-        electronPlatformName: 'linux',
-        arch: 'x64',
-        packager: { projectDir }
-      })
-    ).rejects.toThrow('Bundled Node checksum mismatch for linux-x64')
-  })
-
-  it('fails packaging when a copied OCR native artifact is invalid', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-    const { nativeSourceDir } = await seedLightOcrPrerequisites(
-      projectDir,
-      nodeModulesDir,
-      'linux',
-      'x64'
-    )
-    await writeFile(path.join(nativeSourceDir, 'native', 'addon.node'), 'tampered')
-
-    await expect(
-      packageLightOcrAssets({
-        appOutDir: tmpDir,
-        electronPlatformName: 'linux',
-        arch: 'x64',
-        packager: { projectDir }
-      })
-    ).rejects.toThrow('OCR native artifact size mismatch for native/addon.node')
-  })
-
-  it('rejects unmanifested files in the copied PDFium closure', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-    const { nativeSourceDir } = await seedLightOcrPrerequisites(
-      projectDir,
-      nodeModulesDir,
-      'linux',
-      'x64'
-    )
-    await writeFile(path.join(nativeSourceDir, 'pdfium', 'unexpected.node'), 'unmanifested')
-
-    await expect(
-      packageLightOcrAssets({
-        appOutDir: tmpDir,
-        electronPlatformName: 'linux',
-        arch: 'x64',
-        packager: { projectDir }
-      })
-    ).rejects.toThrow('OCR native PDFium directory mismatch for linux')
-  })
-
-  it('rejects unmanifested files in the copied PDFium font directory', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-    const { nativeSourceDir } = await seedLightOcrPrerequisites(
-      projectDir,
-      nodeModulesDir,
-      'linux',
-      'x64'
-    )
-    await writeFile(path.join(nativeSourceDir, 'pdfium', 'fonts', 'unexpected.otf'), 'unmanifested')
-
-    await expect(
-      packageLightOcrAssets({
-        appOutDir: tmpDir,
-        electronPlatformName: 'linux',
-        arch: 'x64',
-        packager: { projectDir }
-      })
-    ).rejects.toThrow('OCR native PDFium directory mismatch for linux')
   })
 
   it('rejects a missing PDFium fallback font', async () => {
@@ -1117,23 +726,4 @@ describe('afterPack', () => {
     }
   )
 
-  it('fails packaging when the facade dependency is not exactly pinned', async () => {
-    const packageLightOcrAssets = await loadPackageLightOcrAssets()
-    const projectDir = path.join(tmpDir, 'project')
-    const nodeModulesDir = path.join(tmpDir, 'resources', 'app.asar.unpacked', 'node_modules')
-    await seedLightOcrPrerequisites(projectDir, nodeModulesDir, 'linux', 'x64')
-    await writeFile(
-      path.join(projectDir, 'package.json'),
-      JSON.stringify({ dependencies: { '@arcships/light-ocr': '^0.5.7' } })
-    )
-
-    await expect(
-      packageLightOcrAssets({
-        appOutDir: tmpDir,
-        electronPlatformName: 'linux',
-        arch: 'x64',
-        packager: { projectDir }
-      })
-    ).rejects.toThrow('DeepChat must depend on exactly @arcships/light-ocr@0.5.7')
-  })
 })

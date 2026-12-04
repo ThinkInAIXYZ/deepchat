@@ -179,6 +179,10 @@
       "name": "Brave འཚོལ་ཞིབ།",
       "desc": "Brave འཚོལ་བཤེར་API https://brave.com/search/api/"
     },
+    "contextSearch": {
+      "name": "Context.dev འཚོལ་ཞིབ།",
+      "desc": "Context.dev འཚོལ་བཤེར་API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Dify ཤེས་བྱའི་གཞི་གྲངས་འཚོལ་ཞིབ།",
       "desc": "Dify ཤེས་བྱའི་མཛོད་འཚོལ་བཤེར་ཞབས་ཞུར་Dify ཤེས་བྱའི་བང་མཛོད་ནང་ནང་དོན་འཚོལ་བཤེར་བྱས་ཆོག།"

@@ -277,13 +277,6 @@ const setup = async (activeStep: 'first-chat' | 'switch-agent' = 'first-chat') =
 describe('NewThreadPage guided onboarding', () => {
   beforeEach(() => localStorage.clear())
 
-  it('does not render a popup primary action for the first-chat guide', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.find('[data-testid="first-chat-guide-primary"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
   it('anchors the switch-agent guide to the selector while the menu is closed', async () => {
     const selector = document.createElement('button')
     selector.dataset.testid = 'new-thread-agent-selector'

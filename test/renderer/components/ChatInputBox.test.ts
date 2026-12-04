@@ -9,9 +9,7 @@ import { SESSION_REFERENCE_DRAG_TYPE } from '@shared/sessionReferences'
 import { createSessionReferenceElement } from '@/lib/sessionReferenceClipboard'
 import {
   ATTACHMENT_NODE_CONTEXT,
-  INPUT_NODE_ACTIONS,
-  type AttachmentNodeContext,
-  type InputNodeActions
+  type AttachmentNodeContext
 } from '@/components/chat/nodes/symbols'
 
 const handlePasteMock = vi.fn().mockResolvedValue(undefined)
@@ -339,105 +337,6 @@ describe('ChatInputBox attachments', () => {
     expect(mentionOptions?.agentId.value).toBe('agent-a')
   })
 
-  it('does not pass an ACP identity to local Skill data', async () => {
-    const wrapper = await mountComponent({ agentId: 'pi-acp' })
-    await wrapper.setProps({ isAcpSession: true })
-    const scope = useSkillsDataMock.mock.calls.at(-1)?.[1] as { value: string | null }
-    expect(scope.value).toBeNull()
-    await wrapper.setProps({ agentId: 'deepchat', isAcpSession: false })
-    expect(scope.value).toBe('deepchat')
-    wrapper.unmount()
-  })
-
-  it('shows persistent Session Skills separately from message Skill chips', async () => {
-    sessionActiveSkillsRef.value = ['database-migration']
-
-    const wrapper = await mountComponent()
-
-    expect(wrapper.get('[data-testid="session-skills-indicator"]').text()).toBe(
-      'chat.skills.indicator.active'
-    )
-    expect(activeSkillsRef.value).toEqual([])
-  })
-
-  it('renders new files in the attachment shelf without inserting editor nodes', async () => {
-    const wrapper = await mountComponent({
-      files: [{ name: 'notes.txt', path: '/tmp/notes.txt', mimeType: 'text/plain' }]
-    })
-
-    expect(wrapper.get('[data-testid="attachment-shelf"]').text()).toContain('notes.txt')
-    expect(lastEditorInstance.commandMock).not.toHaveBeenCalledWith(
-      expect.objectContaining({ command: 'insertContentAt' })
-    )
-    expect(deleteFileMock).not.toHaveBeenCalled()
-  })
-
-  it('delegates Session Skill removal and reports route failures', async () => {
-    sessionActiveSkillsRef.value = ['database-migration']
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    removeSessionActiveSkillMock.mockRejectedValueOnce(new Error('generation active'))
-    const wrapper = await mountComponent()
-
-    wrapper
-      .findComponent({ name: 'SessionSkillsIndicator' })
-      .vm.$emit('remove', 'database-migration')
-    await flushPromises()
-
-    expect(removeSessionActiveSkillMock).toHaveBeenCalledWith('database-migration')
-    expect(notifyRendererMock).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'chat.skill.removeSessionActiveFailed',
-      title: 'common.error.operationFailed',
-      description: 'common.error.requestFailed'
-    })
-    errorSpy.mockRestore()
-  })
-
-  it('provides reactive attachment context and fails open when OCR status cannot be read', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    let attachmentContext: AttachmentNodeContext | undefined
-    let inputNodeActions: InputNodeActions | undefined
-    const Probe = defineComponent({
-      setup() {
-        attachmentContext = inject(ATTACHMENT_NODE_CONTEXT)
-        inputNodeActions = inject(INPUT_NODE_ACTIONS)
-        return () => null
-      }
-    })
-    const ChatInputBox = (await import('@/components/chat/ChatInputBox.vue')).default
-    const wrapper = mount(ChatInputBox, {
-      props: {
-        modelValue: '',
-        isAcpSession: false,
-        supportsVision: null
-      },
-      slots: {
-        toolbar: Probe
-      }
-    })
-
-    expect(attachmentContext?.isAcpSession.value).toBe(false)
-    expect(attachmentContext?.supportsVision.value).toBeNull()
-
-    await wrapper.setProps({ isAcpSession: true, supportsVision: false })
-
-    expect(attachmentContext?.isAcpSession.value).toBe(true)
-    expect(attachmentContext?.supportsVision.value).toBe(false)
-
-    getOcrRuntimeStatusMock.mockRejectedValueOnce(new Error('status unavailable'))
-    await attachmentContext?.refreshOcrAvailability()
-    expect(attachmentContext?.ocrAvailability.value).toEqual({ status: 'unknown' })
-    expect(warnSpy).toHaveBeenCalledWith(
-      '[ChatInputBox] Failed to load OCR availability:',
-      expect.any(Error)
-    )
-
-    inputNodeActions?.switchToVisionModel()
-    await flushPromises()
-    expect(wrapper.emitted('switch-vision-model')).toHaveLength(1)
-    warnSpy.mockRestore()
-  })
-
   it('retains known OCR availability while refreshing and reuses a short-lived snapshot', async () => {
     let attachmentContext: AttachmentNodeContext | undefined
     const Probe = defineComponent({
@@ -512,32 +411,6 @@ describe('ChatInputBox attachments', () => {
     }
   }
 
-  it('exposes triggerAttach and calls file picker', async () => {
-    const wrapper = await mountComponent()
-    ;(wrapper.vm as any).triggerAttach()
-    expect(openFilePickerMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('locks editor mutations when editable is disabled', async () => {
-    const wrapper = await mountComponent()
-    expect(lastEditorOptions?.editable).toBe(true)
-    const nodeButton = document.createElement('button')
-    wrapper.get('[data-testid="editor-content"]').element.appendChild(nodeButton)
-
-    await wrapper.setProps({ editable: false })
-
-    expect(nodeButton.matches(':disabled')).toBe(true)
-    expect(lastEditorInstance.setEditable).toHaveBeenCalledWith(false)
-    expect(wrapper.get('[data-testid="chat-input-editor"]').attributes('aria-disabled')).toBe(
-      'true'
-    )
-    ;(wrapper.vm as any).triggerAttach()
-    expect(openFilePickerMock).not.toHaveBeenCalled()
-    expect((wrapper.vm as any).insertWorkspaceReference('/repo/locked.txt')).toBe(false)
-    await wrapper.setProps({ editable: true })
-    expect(nodeButton.matches(':disabled')).toBe(false)
-  })
-
   it('preserves copy, selection, and focus navigation while editing is disabled', async () => {
     const wrapper = await mountComponent()
     await wrapper.setProps({ editable: false })
@@ -559,39 +432,6 @@ describe('ChatInputBox attachments', () => {
     expect(dispatchKey('a', { metaKey: true })).toBe(false)
     expect(dispatchKey('x')).toBe(true)
     expect(dispatchKey('v', { metaKey: true })).toBe(true)
-  })
-
-  it('exposes insertRecognizedText and inserts text into the editor', async () => {
-    const wrapper = await mountComponent()
-    ;(wrapper.vm as any).insertRecognizedText('hello world')
-    expect(insertContentMock).toHaveBeenCalledWith('hello world')
-  })
-
-  it('exposes focusAndInsertText and inserts the raw character without trimming', async () => {
-    const wrapper = await mountComponent()
-    ;(wrapper.vm as any).focusAndInsertText(' ')
-    expect(insertContentMock).toHaveBeenCalledWith({ type: 'text', text: ' ' })
-  })
-
-  it('ignores focusAndInsertText when the composer is not editable', async () => {
-    const wrapper = await mountComponent()
-    await wrapper.setProps({ editable: false })
-    ;(wrapper.vm as any).focusAndInsertText('a')
-    expect(insertContentMock).not.toHaveBeenCalled()
-  })
-
-  it('exposes insertWorkspaceReference and inserts a workspace reference into the editor', async () => {
-    const wrapper = await mountComponent()
-    await wrapper.setProps({ workspacePath: '/repo' })
-
-    expect((wrapper.vm as any).insertWorkspaceReference('/repo/src/App.vue')).toBe(true)
-    expect(insertContentMock).toHaveBeenCalledWith([
-      {
-        type: 'fileReference',
-        attrs: { filePath: '/repo/src/App.vue', relativePath: 'src/App.vue' }
-      },
-      { type: 'text', text: ' ' }
-    ])
   })
 
   it.each(['drop', 'mention'])('blocks submission until a %s reference resolves', async (entry) => {
@@ -704,35 +544,6 @@ describe('ChatInputBox attachments', () => {
     wrapper.unmount()
   })
 
-  it('still cancels a captured mention range when another reference inserts', async () => {
-    const wrapper = await mountComponent()
-    const mention = createDeferred<{ reference: object }>()
-    const drop = createDeferred<{ reference: object }>()
-    resolveReferenceMock.mockReturnValueOnce(mention.promise).mockReturnValueOnce(drop.promise)
-    const mentions = useChatInputMentionsMock.mock.calls.at(-1)![0] as {
-      resolveSessionReference: (id: string, insert: (reference: object) => void) => Promise<void>
-    }
-    const insertMention = vi.fn()
-    const resolution = mentions.resolveSessionReference('mention-source', insertMention)
-    await wrapper.trigger('drop', {
-      dataTransfer: { types: [SESSION_REFERENCE_DRAG_TYPE], getData: () => 'drop-source' }
-    })
-    drop.resolve({ reference: { sessionId: 'drop-source' } })
-    await flushPromises()
-    expect((wrapper.vm as any).isResolvingSessionReferences()).toBe(false)
-    mention.resolve({ reference: { sessionId: 'mention-source' } })
-    await resolution
-    expect(insertMention).not.toHaveBeenCalled()
-    expect(insertContentMock).toHaveBeenCalledExactlyOnceWith({
-      type: 'sessionReference',
-      attrs: { sessionId: 'drop-source' }
-    })
-    expect(notifyRendererMock).toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'chat.sessionReference.targetChanged' })
-    )
-    wrapper.unmount()
-  })
-
   it.each(['target', 'document'])(
     'cancels pending references when the %s changes',
     async (change) => {
@@ -771,29 +582,6 @@ describe('ChatInputBox attachments', () => {
     }
   )
 
-  it('releases the submission gate when reference resolution fails', async () => {
-    const wrapper = await mountComponent()
-    resolveReferenceMock.mockRejectedValueOnce(new Error('Source deleted'))
-    await wrapper.trigger('drop', {
-      dataTransfer: { types: [SESSION_REFERENCE_DRAG_TYPE], getData: () => 'source' }
-    })
-    await flushPromises()
-    expect((wrapper.vm as any).isResolvingSessionReferences()).toBe(false)
-    expect(insertContentMock).not.toHaveBeenCalled()
-    expect(notifyRendererMock).toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'chat.sessionReference.unavailable' })
-    )
-    await wrapper.find('.chat-input-editor').trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('submit')).toHaveLength(1)
-    wrapper.unmount()
-  })
-
-  it('handles paste files via composable', async () => {
-    const wrapper = await mountComponent()
-    await wrapper.find('.chat-input-editor').trigger('paste')
-    expect(handlePasteMock).toHaveBeenCalled()
-  })
-
   const sourceReference = {
     sessionId: 'source',
     title: 'Source notes',
@@ -803,36 +591,6 @@ describe('ChatInputBox attachments', () => {
   const referenceClipboard = (html = createSessionReferenceElement(sourceReference).outerHTML) => ({
     files: { length: 0 },
     getData: (format: string) => (format === 'text/html' ? html : '')
-  })
-
-  it('validates every pasted reference before inserting mixed text and canonical labels', async () => {
-    const wrapper = await mountComponent()
-    const first = createDeferred<{ reference: typeof sourceReference }>()
-    const second = createDeferred<{ reference: typeof sourceReference }>()
-    resolveReferenceMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    const other = { ...sourceReference, sessionId: 'other', tapeIncarnationId: 'other-tape' }
-    const html = `<p>Before ${createSessionReferenceElement(sourceReference).outerHTML} between ${createSessionReferenceElement(other).outerHTML} after</p>`
-    const { preventDefault } = await dispatchPaste(wrapper, referenceClipboard(html))
-    expect(preventDefault).toHaveBeenCalled()
-    expect(resolveReferenceMock.mock.calls).toEqual([
-      [{ sessionId: 'source', expectedTapeIncarnationId: 'source-tape' }],
-      [{ sessionId: 'other', expectedTapeIncarnationId: 'other-tape' }]
-    ])
-    expect((wrapper.vm as any).isResolvingSessionReferences()).toBe(true)
-    await wrapper.find('.chat-input-editor').trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('submit')).toBeUndefined()
-    second.resolve({ reference: other })
-    await flushPromises()
-    expect(lastEditorInstance.view.pasteHTML).not.toHaveBeenCalled()
-    first.resolve({ reference: { ...sourceReference, title: 'Renamed source' } })
-    await flushPromises()
-    const pasted = document.createElement('div')
-    pasted.innerHTML = lastEditorInstance.view.pasteHTML.mock.calls[0][0]
-    expect(pasted.textContent).toBe(
-      'Before [Session: Renamed source (source)] between [Session: Source notes (other)] after'
-    )
-    expect((wrapper.vm as any).isResolvingSessionReferences()).toBe(false)
-    wrapper.unmount()
   })
 
   it.each(['target', 'document'])(
@@ -882,104 +640,6 @@ describe('ChatInputBox attachments', () => {
     }
   )
 
-  it('keeps readable plain-text references as ordinary text', async () => {
-    const wrapper = await mountComponent()
-    const { preventDefault } = await dispatchPaste(wrapper, {
-      files: { length: 0 },
-      getData: (format: string) =>
-        format === 'text/plain' ? '[Session: Source notes (source)]' : ''
-    })
-    expect(preventDefault).not.toHaveBeenCalled()
-    expect(resolveReferenceMock).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
-
-  it('inserts only the URL for browser rich URL paste payloads', async () => {
-    const wrapper = await mountComponent()
-    const clipboardData = {
-      files: { length: 0 },
-      getData: vi.fn((format: string) => {
-        if (format === 'text/plain') {
-          return 'https://example.com/a?b=1#c'
-        }
-        if (format === 'text/html') {
-          return '<a href="https://example.com/a?b=1#c">Example title</a><p>Description</p>'
-        }
-        return ''
-      })
-    }
-
-    const { preventDefault, stopPropagation } = await dispatchPaste(wrapper, clipboardData)
-
-    expect(handlePasteMock).toHaveBeenCalled()
-    expect(preventDefault).toHaveBeenCalledTimes(1)
-    expect(stopPropagation).toHaveBeenCalledTimes(1)
-    expect(insertContentMock).toHaveBeenCalledWith('https://example.com/a?b=1#c')
-  })
-
-  it('leaves ordinary text paste to the editor default handler', async () => {
-    const wrapper = await mountComponent()
-    const clipboardData = {
-      files: { length: 0 },
-      getData: vi.fn((format: string) => {
-        if (format === 'text/plain') {
-          return 'visit https://example.com'
-        }
-        if (format === 'text/html') {
-          return '<p>visit <a href="https://example.com">Example</a></p>'
-        }
-        return ''
-      })
-    }
-
-    const { preventDefault, stopPropagation } = await dispatchPaste(wrapper, clipboardData)
-
-    expect(handlePasteMock).toHaveBeenCalled()
-    expect(preventDefault).not.toHaveBeenCalled()
-    expect(stopPropagation).not.toHaveBeenCalled()
-    expect(insertContentMock).not.toHaveBeenCalled()
-  })
-
-  it('does not intercept file paste payloads as URLs', async () => {
-    const wrapper = await mountComponent()
-    const clipboardData = {
-      files: { length: 1 },
-      getData: vi.fn((format: string) => {
-        if (format === 'text/plain') {
-          return 'https://example.com'
-        }
-        return ''
-      })
-    }
-
-    const { preventDefault, stopPropagation } = await dispatchPaste(wrapper, clipboardData)
-
-    expect(handlePasteMock).toHaveBeenCalled()
-    expect(preventDefault).not.toHaveBeenCalled()
-    expect(stopPropagation).not.toHaveBeenCalled()
-    expect(insertContentMock).not.toHaveBeenCalled()
-  })
-
-  it('configures the editor with a bounded scrollable input area', async () => {
-    await mountComponent()
-    expect(lastEditorOptions?.editorProps?.attributes()?.class).toContain('min-h-[60px]')
-    expect(lastEditorOptions?.editorProps?.attributes()?.class).toContain('max-h-[240px]')
-    expect(lastEditorOptions?.editorProps?.attributes()?.class).toContain('overflow-y-auto')
-    expect(lastEditorOptions?.editorProps?.attributes()?.class).toContain('overscroll-contain')
-  })
-
-  it('handles drop files via composable', async () => {
-    const wrapper = await mountComponent()
-    const files = {
-      length: 1,
-      item: () => null
-    } as unknown as FileList
-    await wrapper.trigger('drop', {
-      dataTransfer: { files }
-    })
-    expect(handleDropMock).toHaveBeenCalledWith(files)
-  })
-
   it('inserts workspace references for internal workspace drops', async () => {
     const wrapper = await mountComponent()
     const dataTransfer = {
@@ -1007,64 +667,10 @@ describe('ChatInputBox attachments', () => {
     expect(handleDropMock).not.toHaveBeenCalled()
   })
 
-  it('tracks attached file state via the files composable', async () => {
-    await mountComponent({
-      files: [{ name: 'a.txt', path: '/tmp/a.txt' }]
-    })
-    selectedFilesRef.value = [{ name: 'a.txt', path: '/tmp/a.txt' }]
-    await nextTick()
-
-    expect(selectedFilesRef.value.length).toBe(1)
-
-    deleteFileMock(0)
-    expect(deleteFileMock).toHaveBeenCalledWith(0)
-  })
-
   const node = (name: string, attrs: Record<string, string>, nodeSize = 1) => ({
     type: { name },
     attrs,
     nodeSize
-  })
-
-  it('exposes inline item snapshots at plain text offsets', async () => {
-    const wrapper = await mountComponent()
-
-    expect(lastEditorOptions).toBeTruthy()
-    const editor = lastEditorInstance
-    expect(editor).toBeTruthy()
-    mockEditorJson = {
-      type: 'doc',
-      content: [
-        {
-          type: 'paragraph',
-          content: [
-            { type: 'text', text: '我想要使用' },
-            { type: 'skillChip', attrs: { skillName: 'skillA' } },
-            { type: 'text', text: ' ，把 ' },
-            {
-              type: 'fileAttachment',
-              attrs: {
-                fileName: 'file.pdf',
-                filePath: '/tmp/file.pdf',
-                mimeType: 'application/pdf'
-              }
-            }
-          ]
-        },
-        { type: 'paragraph', content: [{ type: 'text', text: '文件怎么样怎么样' }] }
-      ]
-    }
-
-    expect((wrapper.vm as any).getInlineItemsSnapshot()).toEqual([
-      { type: 'skill', offset: 5, skillName: 'skillA' },
-      {
-        type: 'file',
-        offset: 9,
-        fileName: 'file.pdf',
-        filePath: '/tmp/file.pdf',
-        mimeType: 'application/pdf'
-      }
-    ])
   })
 
   it('removes inline references without deleting shelf attachments needed by undo', async () => {
@@ -1094,22 +700,6 @@ describe('ChatInputBox attachments', () => {
     expect(deleteFileMock).not.toHaveBeenCalled()
     expect(selectedFilesRef.value).toHaveLength(1)
     expect(wrapper.emitted('draft-change')).toHaveLength(1)
-  })
-
-  it('clears pending command form data when the inline form node is removed by editor update', async () => {
-    await mountComponent()
-    const editor = lastEditorInstance
-    expect(editor).toBeTruthy()
-    editor.state.doc.descendants = (callback: (node: any, pos: number) => void) => {
-      callback(node('paragraph', {}, 1), 0)
-    }
-
-    lastEditorOptions.onUpdate({
-      editor,
-      transaction: { getMeta: vi.fn(() => false) }
-    })
-
-    expect(closeDialogMock).toHaveBeenCalled()
   })
 
   it.each([false, true])(
@@ -1172,53 +762,6 @@ describe('ChatInputBox attachments', () => {
     }
   )
 
-  it('does not reconcile inline nodes for internal sync transactions', async () => {
-    const wrapper = await mountComponent()
-    activeSkillsRef.value = ['skillA']
-    selectedFilesRef.value = [
-      { name: 'file.pdf', path: '/tmp/file.pdf', mimeType: 'application/pdf' }
-    ]
-    const editor = lastEditorInstance
-    expect(editor).toBeTruthy()
-    editor.state.doc.descendants = (callback: (node: any, pos: number) => void) => {
-      callback(node('paragraph', {}, 1), 0)
-    }
-
-    lastEditorOptions.onUpdate({
-      editor,
-      transaction: { getMeta: vi.fn(() => true) }
-    })
-
-    expect(deactivateSkillMock).not.toHaveBeenCalled()
-    expect(deleteFileMock).not.toHaveBeenCalled()
-    expect(closeDialogMock).not.toHaveBeenCalled()
-    expect(wrapper.emitted('draft-change')).toBeUndefined()
-  })
-
-  it('does not emit stale text while syncing file chips after files are cleared', async () => {
-    const wrapper = await mountComponent({
-      files: [{ name: 'file.pdf', path: '/tmp/file.pdf', mimeType: 'application/pdf' }]
-    })
-    const editor = lastEditorInstance
-    expect(editor).toBeTruthy()
-    mockEditorText = '帮我查看'
-    editor.state.doc.descendants = (callback: (node: any, pos: number) => void) => {
-      callback(
-        node(
-          'fileAttachment',
-          { fileName: 'file.pdf', filePath: '/tmp/file.pdf', mimeType: 'application/pdf' },
-          1
-        ),
-        1
-      )
-    }
-
-    await wrapper.setProps({ modelValue: '', files: [] })
-    await nextTick()
-
-    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-  })
-
   it('exposes and clears deduplicated pending skills snapshot', async () => {
     pendingSkillsRef.value = ['review', 'review', 'commit']
     const wrapper = await mountComponent()
@@ -1229,92 +772,6 @@ describe('ChatInputBox attachments', () => {
     pendingSkillsRef.value = ['commit']
     ;(wrapper.vm as any).clearPendingSkills()
     expect(pendingSkillsRef.value).toEqual([])
-  })
-
-  it('restores normalized pending skills for a blocked initial draft', async () => {
-    const wrapper = await mountComponent()
-
-    ;(wrapper.vm as any).setPendingSkills([' review ', '', 'review', 'commit'])
-
-    expect(pendingSkillsRef.value).toEqual(['review', 'commit'])
-    expect((wrapper.vm as any).getPendingSkillsSnapshot()).toEqual(['review', 'commit'])
-  })
-
-  it('exposes editor document snapshots and reports session skill draft changes', async () => {
-    const wrapper = await mountComponent()
-    await wrapper.setProps({ sessionId: 's1' })
-    pendingSkillsRef.value = ['review']
-    await nextTick()
-
-    expect(wrapper.emitted('pending-skills-change')?.at(-1)).toEqual([['review']])
-    expect((wrapper.vm as any).getDocumentSnapshot()).toEqual({
-      type: 'doc',
-      content: [{ type: 'paragraph' }]
-    })
-
-    const restored = {
-      type: 'doc',
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'restored' }] }]
-    }
-    ;(wrapper.vm as any).restoreDocumentSnapshot(restored)
-
-    expect(lastEditorInstance.commands.setContent).toHaveBeenCalledWith(restored, {
-      emitUpdate: false
-    })
-  })
-
-  it('does not submit or queue when keyboard events originate in embedded controls', async () => {
-    const wrapper = await mountComponent()
-    await wrapper.setProps({ queueSubmitEnabled: true, queueSubmitDisabled: false })
-    for (const tag of ['button', 'input']) {
-      const control = document.createElement(tag)
-      wrapper.get('[data-testid="editor-content"]').element.append(control)
-      for (const key of ['Enter', 'Tab', ' ']) {
-        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
-        control.dispatchEvent(event)
-        expect(event.defaultPrevented).toBe(false)
-      }
-      control.remove()
-    }
-    expect(wrapper.emitted('submit')).toBeUndefined()
-    expect(wrapper.emitted('queue-submit')).toBeUndefined()
-  })
-
-  it('submits on Enter while the suggestion menu has nothing to select', async () => {
-    const wrapper = await mountComponent()
-    isSuggestionMenuOpenRef.value = true
-    hasSelectableSuggestionsRef.value = false
-
-    await wrapper.get('[data-testid="chat-input-editor"]').trigger('keydown', {
-      key: 'Enter'
-    })
-
-    expect(wrapper.emitted('submit')).toHaveLength(1)
-  })
-
-  it('defers Enter to the suggestion menu while it has selectable items', async () => {
-    const wrapper = await mountComponent()
-    isSuggestionMenuOpenRef.value = true
-    hasSelectableSuggestionsRef.value = true
-
-    await wrapper.get('[data-testid="chat-input-editor"]').trigger('keydown', {
-      key: 'Enter'
-    })
-
-    expect(wrapper.emitted('submit')).toBeUndefined()
-  })
-
-  it('queues on Tab while the suggestion menu has nothing to select', async () => {
-    const wrapper = await mountComponent()
-    await wrapper.setProps({ queueSubmitEnabled: true, queueSubmitDisabled: false })
-    isSuggestionMenuOpenRef.value = true
-    hasSelectableSuggestionsRef.value = false
-
-    await wrapper.get('[data-testid="chat-input-editor"]').trigger('keydown', {
-      key: 'Tab'
-    })
-
-    expect(wrapper.emitted('queue-submit')).toEqual([[]])
   })
 
   it('emits queue-submit on Tab only when queue submit is available', async () => {

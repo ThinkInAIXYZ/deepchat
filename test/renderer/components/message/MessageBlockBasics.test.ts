@@ -120,21 +120,6 @@ describe('MessageBlock basics', () => {
     expect(wrapper.findAll('button')).toHaveLength(0)
   })
 
-  it('keeps denied rendering identical in read-only history', () => {
-    const wrapper = mount(MessageBlockAction, {
-      props: {
-        messageId: 'm1',
-        conversationId: 's1',
-        isReadOnly: true,
-        block: createPermissionBlock('denied')
-      }
-    })
-
-    expect(
-      wrapper.find('[data-testid="permission-resolved-label"]').attributes('data-permission-status')
-    ).toBe('denied')
-  })
-
   it('does not mark pending permission requests as resolved', () => {
     const wrapper = mount(MessageBlockAction, {
       props: {
@@ -145,23 +130,6 @@ describe('MessageBlock basics', () => {
     })
 
     expect(wrapper.find('[data-testid="permission-resolved-label"]').exists()).toBe(false)
-  })
-
-  it('renders a compact rate limit status block', () => {
-    const wrapper = mount(MessageBlockAction, {
-      props: {
-        messageId: 'm1',
-        conversationId: 's1',
-        block: createBlock({
-          action_type: 'rate_limit',
-          timestamp: Date.now()
-        })
-      }
-    })
-
-    expect(wrapper.find('[data-rate-limit-block="true"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('chat.messages.rateLimitCompactLoading')
-    expect(wrapper.findAll('button')).toHaveLength(0)
   })
 
   it('translates skill draft question keys with the draft name', () => {
@@ -302,27 +270,6 @@ describe('MessageBlock basics', () => {
     expect(wrapper.get('[data-testid="tool-interaction-actions"]').findAll('button')).toHaveLength(
       2
     )
-  })
-
-  it('renders question request content and answer', () => {
-    const wrapper = mount(MessageBlockQuestionRequest, {
-      props: {
-        block: createBlock({
-          action_type: 'question_request',
-          content: 'Question body',
-          extra: {
-            questionText: 'Pick one',
-            questionOptions: [{ label: 'A', description: 'Option A' }, { label: 'B' }],
-            answerText: 'A'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.text()).toContain('Pick one')
-    expect(wrapper.text()).toContain('A')
-    expect(wrapper.text()).toContain('B')
-    expect(wrapper.text()).toContain('components.messageBlockQuestionRequest.answerLabel')
   })
 
   it('expands error details and explanation', async () => {

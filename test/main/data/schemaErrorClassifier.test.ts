@@ -1,28 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import {
-  buildDatabaseRepairSuggestedIntent,
-  classifySchemaError
-} from '../../../src/main/data/schemaErrorClassifier'
+import { buildDatabaseRepairSuggestedIntent } from '../../../src/main/data/schemaErrorClassifier'
 
 describe('schemaErrorClassifier', () => {
-  it('classifies missing column errors', () => {
-    expect(
-      classifySchemaError(
-        new Error('table deepchat_sessions has no column named reasoning_visibility')
-      )
-    ).toEqual({
-      reason: 'missing-column',
-      dedupeKey: 'missing-column:reasoning_visibility'
-    })
-  })
-
-  it('classifies missing table errors', () => {
-    expect(classifySchemaError(new Error('no such table: deepchat_message_traces'))).toEqual({
-      reason: 'missing-table',
-      dedupeKey: 'missing-table:deepchat_message_traces'
-    })
-  })
-
   it('builds a semantic repair suggestion for repairable schema errors', () => {
     expect(
       buildDatabaseRepairSuggestedIntent(

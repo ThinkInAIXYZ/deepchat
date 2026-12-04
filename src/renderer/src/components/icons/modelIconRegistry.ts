@@ -72,7 +72,9 @@ import teamorouterIcon from '@/assets/llm-icons/teamorouter.svg?url'
 import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
+import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
 import uncensoredlabsIcon from '@/assets/llm-icons/uncensoredlabs.svg?url'
+import inferIcon from '@/assets/llm-icons/infer.svg?url'
 import obscurifyIcon from '@/assets/llm-icons/obscurify.svg?url'
 import demonrouteColorIcon from '@/assets/llm-icons/demonroute.svg?url'
 import orcarouterColorIcon from '@/assets/llm-icons/orcarouter.svg?url'
@@ -246,6 +248,7 @@ export const modelIcons = {
   straitly: straitlyIcon,
   morse: morseIcon,
   atlara: atlaraIcon,
+  lazu: lazuIcon,
   uncensoredlabs: uncensoredlabsIcon,
   obscurify: obscurifyIcon,
   demonroute: demonrouteColorIcon,
@@ -283,6 +286,7 @@ export const modelIcons = {
   'astraflow-cn': astraflowIcon,
   astrlink: astrlinkIcon,
   magpie: magpieIcon,
+  infer: inferIcon,
   default: defaultIcon
 } as const
 
@@ -304,7 +308,11 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     return cachedIconKey
   }
 
-  const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) => normalizedSource.includes(key))
+  const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
+    key === 'infer'
+      ? normalizedSource === 'infer' || normalizedSource.startsWith('infer/')
+      : normalizedSource.includes(key)
+  )
   if (matchedIconKey) {
     iconMatchCache.set(normalizedSource, matchedIconKey)
     return matchedIconKey
@@ -340,9 +348,11 @@ const monoIconUrls = new Set<string>([
   wiroIcon,
   xxapiIcon,
   llmbuzzIcon,
+  inferIcon,
   worldrouterIcon,
   aigrowIcon,
   straitlyIcon,
+  lazuIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,

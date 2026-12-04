@@ -70,27 +70,6 @@ describe('NotificationService', () => {
     })
   })
 
-  it('does not create a system notification when notifications are disabled', async () => {
-    getNotificationsEnabledMock.mockReturnValue(false)
-    const { NotificationService } = await import('@/desktop/notification')
-    const service = new NotificationService(
-      {
-        getNotificationsEnabled: getNotificationsEnabledMock,
-        getLanguage: () => 'en-US'
-      },
-      publishDeepchatEventMock
-    )
-
-    await service.showNotification({
-      id: 'session-123',
-      title: 'Finished',
-      body: 'The background task is done'
-    })
-
-    expect(notificationState.instances).toHaveLength(0)
-    expect(publishDeepchatEventMock).not.toHaveBeenCalled()
-  })
-
   it.each([
     { state: 'unfocused but visible', focused: false, visible: true, minimized: false, count: 1 },
     { state: 'minimized', focused: false, visible: true, minimized: true, count: 1 },

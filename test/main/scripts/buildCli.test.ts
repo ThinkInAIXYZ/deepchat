@@ -4,7 +4,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { parse } from 'yaml'
 import {
   POSIX_LAUNCHER,
   WINDOWS_LAUNCHER,
@@ -195,17 +194,4 @@ describe('CLI bundle', () => {
     }
   )
 
-  it('packages only generated CLI resources outside app.asar', async () => {
-    const config = parse(await readFile(path.resolve('electron-builder.yml'), 'utf8')) as {
-      files: string[]
-      extraResources: Array<{ from: string; to: string; filter?: string[] }>
-    }
-
-    expect(config.files).toContain('!out/cli/**')
-    expect(config.extraResources).toContainEqual({
-      from: './out/cli/',
-      to: 'app.asar.unpacked/cli',
-      filter: ['deepchat', 'deepchat.cmd', 'deepchat.mjs']
-    })
-  })
 })

@@ -381,6 +381,18 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // Infer documents Responses tool continuation for GPT. Other families use different reasoning records.
+      if (
+        this.provider.id === 'infer' &&
+        (!/^infer\/gpt-\d/i.test(model.id) ||
+          (model.relay &&
+            typeof model.relay === 'object' &&
+            'generation' in model.relay &&
+            model.relay.generation))
+      ) {
+        continue
+      }
+
       models.push({
         id: model.id,
         name: model.id,
@@ -826,6 +838,8 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchCloudgpuModels()
       case 'obscurify':
         return this.fetchObscurifyModels()
+      case 'lazu':
+        return this.fetchLazuModels()
       case 'uncensoredlabs':
         return this.fetchUncensoredLabsModels()
       case 'wiro':
@@ -1558,6 +1572,47 @@ export class AiSdkProvider extends BaseLLMProvider {
           type: ModelType.Chat
         } satisfies MODEL_META
       })
+  }
+
+  private async fetchLazuModels(): Promise<MODEL_META[]> {
+    // Unlike /v1/models, the scoped catalog requires a key even for an empty model list.
+    const baseUrl = (this.provider.baseUrl || 'https://api.lazu.ai/v1').replace(/\/+$/, '')
+    const catalog = await this.requestProviderJson<{
+      data?: Array<{
+        id: string
+        owned_by?: string
+        supported_endpoint_types?: string[]
+        modality?: { output?: string[] }
+      }>
+    }>(
+      baseUrl.replace(/\/v1$/, '') + '/api/models/catalog',
+      { method: 'GET' },
+      this.getModelFetchTimeout()
+    )
+    if (!Array.isArray(catalog?.data)) throw new Error('Invalid Lazu model catalog')
+    const models: MODEL_META[] = []
+    for (const model of catalog.data) {
+      if (
+        !model?.id ||
+        typeof model.id !== 'string' ||
+        !Array.isArray(model.supported_endpoint_types)
+      )
+        continue
+      const endpoints = model.supported_endpoint_types
+      const embedding = endpoints.includes('embeddings')
+      if (!embedding && !(endpoints.includes('openai') && model.modality?.output?.includes('text')))
+        continue
+      models.push({
+        id: model.id,
+        name: model.id,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        ownedBy: model.owned_by,
+        type: embedding ? ModelType.Embedding : ModelType.Chat
+      })
+    }
+    return models
   }
 
   private async fetchNewApiModels(): Promise<MODEL_META[]> {

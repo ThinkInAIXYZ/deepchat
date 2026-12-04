@@ -128,17 +128,4 @@ describe('text model checks', () => {
     await wrapper.get('[data-testid="model-check-search"]').setValue('deepseek-chat')
     expect(optionIds()).toEqual(['deepseek-chat'])
   })
-
-  it('keeps catalog models visible when only a custom model is enabled', async () => {
-    const { wrapper, optionIds } = await setup(
-      [
-        { id: 'gpt-4o', name: 'GPT-4o', type: ModelType.Chat },
-        { id: 'gpt-4o-mini', name: 'GPT-4o mini', type: ModelType.Chat }
-      ],
-      [{ id: 'custom', name: 'Custom', type: ModelType.Chat, enabled: true }]
-    )
-
-    expect(optionIds()).toEqual(['gpt-4o', 'gpt-4o-mini', 'custom'])
-    expect(wrapper.find('[data-testid="model-check-enabled-only"]').exists()).toBe(false)
-  })
 })

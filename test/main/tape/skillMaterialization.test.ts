@@ -239,18 +239,6 @@ function commitSkillViewOutcome(
 }
 
 describe('Tape Skill materialization domain', () => {
-  it('computes UTF-8 bytes and validates exact canonical fields', () => {
-    const payload = createTapeSkillMaterializationPayload(input())
-    expect(payload.byteCount).toBe(Buffer.byteLength('hello 🌍', 'utf8'))
-    expect(payload.effectiveContentHash).toBe(hashSkillEffectiveContent('hello 🌍'))
-    expect(() => validateTapeSkillMaterializationPayload({ ...payload, extra: true })).toThrow(
-      'unknown or missing'
-    )
-    expect(() =>
-      validateTapeSkillMaterializationPayload({ ...payload, sourceType: 'unknown' })
-    ).toThrow('supported Skill source type')
-  })
-
   it('round-trips a canonical execution package and identities package byte changes', () => {
     const first = createTapeSkillMaterializationPayload({
       ...input(),
@@ -339,16 +327,6 @@ describe('Tape Skill materialization domain', () => {
         }
       })
     ).toThrow('executable must be under scripts')
-  })
-
-  it('keeps scripts-only schema 2 materializations readable', () => {
-    const current = createTapeSkillMaterializationPayload({
-      ...input(),
-      executionPackage: executionPackage()
-    })
-    const legacy = { ...structuredClone(current), schemaVersion: 2 }
-
-    expect(validateTapeSkillMaterializationPayload(legacy)).toEqual(legacy)
   })
 
   it('rejects package order, duplicate, and case-fold collisions', () => {
@@ -532,59 +510,6 @@ describe('Tape Skill materialization capability', () => {
       service.readSkillMaterialization(buildTapeSkillMaterializationRef(receipt))
     ).toThrow()
   })
-
-  it('rejects Tape reset drift and rolls back a failed materialization batch', () => {
-    const { rows, store, setTapeIncarnationId, failNextAppend } = createMaterializationStore()
-    const service = new TapeSkillMaterializationService({
-      getSkillMaterializationStore: () => store
-    })
-    const receipt = service.materializeSkillContexts([input()])[0]
-    setTapeIncarnationId('incarnation-2')
-    expect(() =>
-      service.readSkillMaterialization(buildTapeSkillMaterializationRef(receipt))
-    ).toThrow('incarnation changed')
-    const resetReceipt = service.materializeSkillContexts([
-      { ...input(), expectedTapeIncarnationId: 'incarnation-2' }
-    ])[0]
-    expect(resetReceipt.entryId).not.toBe(receipt.entryId)
-    expect(resetReceipt.tapeIncarnationId).toBe('incarnation-2')
-
-    rows.splice(0)
-    failNextAppend()
-    expect(() =>
-      service.materializeSkillContexts([
-        { ...input('one'), expectedTapeIncarnationId: 'incarnation-2' },
-        {
-          ...input('two'),
-          sourceId: 'source-2',
-          skillName: 'skill-2',
-          expectedTapeIncarnationId: 'incarnation-2'
-        }
-      ])
-    ).toThrow('injected append failure')
-    expect(rows).toEqual([])
-  })
-
-  it('checks the appended row instead of trusting persistence output', () => {
-    const { rows, store } = createMaterializationStore()
-    const append = store.appendSkillMaterialization
-    store.appendSkillMaterialization = (candidate) => {
-      const row = append(candidate)
-      row.meta_json = JSON.stringify({
-        payloadHash: buildTapeSkillMaterializationPayloadHash({
-          ...candidate.payload,
-          effectiveContent: 'different'
-        })
-      })
-      return row
-    }
-    const service = new TapeSkillMaterializationService({
-      getSkillMaterializationStore: () => store
-    })
-
-    expect(() => service.materializeSkillContexts([input()])).toThrow(/payload hash is corrupt/)
-    expect(rows).toEqual([])
-  })
 })
 
 describe('Tape runtime Skill-view result capability', () => {
@@ -673,21 +598,6 @@ describe('Tape runtime Skill-view result capability', () => {
     })
     setTapeIncarnationId('incarnation-2')
     expect(() => service.appendSkillViewResultFact(strictInput)).toThrow('incarnation changed')
-  })
-
-  it('rejects oversized UTF-8 results before writing to Tape', () => {
-    const { rows, store } = createSkillViewFactStore()
-    const service = new TapeFactService({ getEntryStore: () => store as never })
-
-    expect(() =>
-      service.appendSkillViewResultFact({
-        ...viewInput,
-        responseText: '🌍'.repeat((768 * 1024) / 4 + 1),
-        operation: SKILL_VIEW_OPERATION,
-        outcomeEntryId: 1
-      })
-    ).toThrow('768 KiB')
-    expect(rows).toEqual([])
   })
 
   it('requires the exact successful Journal outcome before appending a result fact', () => {

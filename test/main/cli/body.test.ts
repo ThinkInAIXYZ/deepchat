@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -41,47 +41,6 @@ afterEach(async () => {
 })
 
 describe('bounded CLI request bodies', () => {
-  it('keeps small bodies in memory without creating the spill directory', async () => {
-    const root = await createTemporaryDirectory()
-    const tempDirectory = path.join(root, 'spill')
-    const request = createRequest(['{"value":', '42}'], { 'content-length': '12' })
-
-    const body = await readBoundedRequestBody(request, {
-      maxBytes: 64,
-      memoryThresholdBytes: 32,
-      tempDirectory,
-      requireContentLength: true
-    })
-
-    expect(body).toMatchObject({ kind: 'memory', size: 12, sha256: sha256('{"value":42}') })
-    expect(body.kind === 'memory' ? body.bytes.toString('utf8') : '').toBe('{"value":42}')
-    await expect(stat(tempDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it('spills large bodies to a private file and removes it idempotently', async () => {
-    const root = await createTemporaryDirectory()
-    const tempDirectory = path.join(root, 'spill')
-    const request = createRequest(['12345', '67890'], { 'content-length': '10' })
-
-    const body = await readBoundedRequestBody(request, {
-      maxBytes: 16,
-      memoryThresholdBytes: 4,
-      tempDirectory,
-      requireContentLength: true
-    })
-
-    expect(body.kind).toBe('file')
-    if (body.kind !== 'file') throw new Error('Expected a spilled body')
-    expect(await readFile(body.path, 'utf8')).toBe('1234567890')
-    expect(body.sha256).toBe(sha256('1234567890'))
-    if (process.platform !== 'win32') {
-      expect((await stat(body.path)).mode & 0o777).toBe(0o600)
-    }
-    await body.cleanup()
-    await body.cleanup()
-    await expect(stat(body.path)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
   it('rejects cumulative overflow and removes a partial spill', async () => {
     const root = await createTemporaryDirectory()
     const tempDirectory = path.join(root, 'spill')

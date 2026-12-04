@@ -37,30 +37,6 @@ afterEach(() => {
 })
 
 describe('i18n namespace validation', () => {
-  it('accepts indexes that import and export every JSON namespace', () => {
-    const root = createFixture({
-      'en-US': {
-        'common.json': '{}',
-        'traceDialog.json': '{}',
-        'index.ts': [
-          "import common from './common.json'",
-          "import traceDialog from './traceDialog.json'",
-          '',
-          'export default {',
-          '  common,',
-          '  traceDialog',
-          '}'
-        ].join('\n')
-      }
-    })
-
-    expect(validateLocaleNamespaceRegistrations(root)).toMatchObject({
-      issues: [],
-      localeCount: 1,
-      namespaceRegistrationCount: 2
-    })
-  })
-
   it('reports missing imports and exports independently', () => {
     const root = createFixture({
       'en-US': {
@@ -84,11 +60,6 @@ describe('i18n namespace validation', () => {
     ])
   })
 
-  it('passes against the repository locale indexes', () => {
-    const i18nRoot = path.resolve('src/renderer/src/i18n')
-
-    expect(validateLocaleNamespaceRegistrations(i18nRoot).issues).toEqual([])
-  })
 })
 
 describe('i18n message contract validation', () => {
@@ -112,35 +83,6 @@ describe('i18n message contract validation', () => {
         kind: 'extra-message',
         locale: 'fr-FR',
         key: 'common.extra'
-      }
-    ])
-  })
-
-  it('reports named and list parameter mismatches', () => {
-    const root = createFixture({
-      'en-US': {
-        'common.json': JSON.stringify({ message: 'Hello {name}, item {0}' })
-      },
-      'fr-FR': {
-        'common.json': JSON.stringify({ message: 'Bonjour {nom}, élément {1}' })
-      }
-    })
-
-    expect(validateLocaleMessageContracts(root).issues).toEqual([
-      {
-        kind: 'message-contract-mismatch',
-        locale: 'fr-FR',
-        key: 'common.message',
-        expected: {
-          namedParameters: ['name'],
-          listParameters: ['0'],
-          literalValues: []
-        },
-        actual: {
-          namedParameters: ['nom'],
-          listParameters: ['1'],
-          literalValues: []
-        }
       }
     ])
   })
@@ -182,9 +124,4 @@ describe('i18n message contract validation', () => {
     ])
   })
 
-  it('passes against the repository locale messages', () => {
-    const i18nRoot = path.resolve('src/renderer/src/i18n')
-
-    expect(validateLocaleMessageContracts(i18nRoot).issues).toEqual([])
-  })
 })

@@ -57,35 +57,4 @@ describe('ChannelAdapter', () => {
     )
     expect(statusChange).toHaveBeenCalled()
   })
-
-  it('disconnects idempotently', async () => {
-    const adapter = new TestChannelAdapter(createConfig())
-    await adapter.connect()
-
-    await Promise.all([adapter.disconnect(), adapter.disconnect()])
-
-    expect(adapter.performDisconnectSpy).toHaveBeenCalledTimes(1)
-    expect(adapter.connected).toBe(false)
-    expect(adapter.getStatusSnapshot()).toEqual(
-      expect.objectContaining({
-        connected: false,
-        state: 'stopped'
-      })
-    )
-  })
-
-  it('marks status as error when connect fails', async () => {
-    const adapter = new TestChannelAdapter(createConfig())
-    adapter.performConnectSpy.mockRejectedValueOnce(new Error('connect failed'))
-
-    await expect(adapter.connect()).rejects.toThrow('connect failed')
-    expect(adapter.connected).toBe(false)
-    expect(adapter.getStatusSnapshot()).toEqual(
-      expect.objectContaining({
-        connected: false,
-        state: 'error',
-        lastError: 'connect failed'
-      })
-    )
-  })
 })

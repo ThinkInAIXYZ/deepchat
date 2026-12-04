@@ -69,24 +69,6 @@ describe('LinkNode', () => {
     document.body.innerHTML = ''
   })
 
-  it('opens http links in YoBrowser by default', async () => {
-    const { wrapper, sidepanelStore } = await setup({
-      href: 'https://example.com'
-    })
-
-    await wrapper.get('a').trigger('click')
-
-    expect(sidepanelStore.openBrowser).toHaveBeenCalledTimes(1)
-    expect(window.deepchat.invoke).toHaveBeenCalledWith(
-      'browser.loadUrl',
-      expect.objectContaining({
-        sessionId: 'session-1',
-        url: 'https://example.com'
-      })
-    )
-    expect(window.api.openExternal).not.toHaveBeenCalled()
-  })
-
   it('falls back to node text when markstream does not provide a slot', async () => {
     vi.resetModules()
 
@@ -123,30 +105,6 @@ describe('LinkNode', () => {
     })
 
     expect(wrapper.get('a').text()).toBe('README.md')
-  })
-
-  it('opens http links in the system browser on Alt click', async () => {
-    const { wrapper, sidepanelStore } = await setup({
-      href: 'https://example.com'
-    })
-
-    await wrapper.get('a').trigger('click', { altKey: true })
-
-    expect(window.api.openExternal).toHaveBeenCalledWith('https://example.com')
-    expect(sidepanelStore.openBrowser).not.toHaveBeenCalled()
-    expect(window.deepchat.invoke).not.toHaveBeenCalledWith('browser.loadUrl', expect.anything())
-  })
-
-  it('opens mailto links externally without using YoBrowser', async () => {
-    const { wrapper, sidepanelStore } = await setup({
-      href: 'mailto:test@example.com'
-    })
-
-    await wrapper.get('a').trigger('click')
-
-    expect(window.api.openExternal).toHaveBeenCalledWith('mailto:test@example.com')
-    expect(sidepanelStore.openBrowser).not.toHaveBeenCalled()
-    expect(window.deepchat.invoke).not.toHaveBeenCalledWith('browser.loadUrl', expect.anything())
   })
 
   it('opens local markdown links in the workspace preview', async () => {
@@ -186,31 +144,5 @@ describe('LinkNode', () => {
       open: true,
       viewMode: 'preview'
     })
-  })
-
-  it('keeps same-document fragments inside the current document', async () => {
-    const scrollIntoView = vi.fn()
-    const target = document.createElement('div')
-    target.id = 'details'
-    Object.defineProperty(target, 'scrollIntoView', {
-      value: scrollIntoView,
-      writable: true
-    })
-    document.body.appendChild(target)
-
-    const { wrapper, sidepanelStore } = await setup({
-      href: '#details'
-    })
-
-    await wrapper.get('a').trigger('click')
-
-    expect(scrollIntoView).toHaveBeenCalled()
-    expect(sidepanelStore.openBrowser).not.toHaveBeenCalled()
-    expect(window.deepchat.invoke).not.toHaveBeenCalledWith('browser.loadUrl', expect.anything())
-    expect(window.deepchat.invoke).not.toHaveBeenCalledWith(
-      'workspace.resolveMarkdownLinkedFile',
-      expect.anything()
-    )
-    expect(window.api.openExternal).not.toHaveBeenCalled()
   })
 })

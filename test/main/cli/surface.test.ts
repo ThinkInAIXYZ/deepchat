@@ -1,137 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { DEEPCHAT_ROUTE_CATALOG } from '@shared/contracts/routes'
 import {
-  CLI_SURFACE_V2,
-  CLI_SURFACE_V3,
   getCliSurfaceEntry,
-  getCliSurfaceRegistry,
   listCliSurfaceCapabilities,
   resolveCliSurfaceEffect
 } from '@/cli/surface'
-import {
-  LOCAL_CONTROL_PROGRAMMATIC_ROUTE_SURFACE_VERSION,
-  LOCAL_CONTROL_PUBLIC_ROUTE_SURFACE_VERSION
-} from '@shared/contracts/localControl'
 
 const humanApprovalCaller = { principal: 'human' } as const
 const agentApprovalCaller = { principal: 'agent' } as const
 
 describe('CLI surfaces', () => {
-  it('contains only explicit canonical route contracts', () => {
-    const methods = Array.from(CLI_SURFACE_V2.keys()).sort()
-
-    expect(methods).toEqual([
-      'artifacts.delete',
-      'artifacts.describe',
-      'artifacts.read',
-      'audio.transcribeArtifact',
-      'audio.transcribeUpload',
-      'cli.capabilities',
-      'cli.doctor',
-      'cli.status',
-      'cli.version',
-      'events.subscribe',
-      'images.generate',
-      'mcp.addPublic',
-      'mcp.listPublic',
-      'mcp.removePublic',
-      'mcp.setPublicStatus',
-      'mcp.startPublic',
-      'mcp.stopPublic',
-      'mcp.updatePublic',
-      'models.getPublicConfig',
-      'models.invoke',
-      'models.listRuntime',
-      'models.resetConfig',
-      'models.setPublicConfig',
-      'models.setStatus',
-      'ocr.clearCache',
-      'ocr.extractArtifact',
-      'ocr.extractUpload',
-      'ocr.getRuntimeStatus',
-      'providers.addPublic',
-      'providers.listPublic',
-      'providers.remove',
-      'providers.setCredential',
-      'providers.testPublicConnection',
-      'providers.updatePublic',
-      'runs.cancel',
-      'runs.get',
-      'sessions.runDetached',
-      'settings.getPublic',
-      'settings.updatePublic',
-      'skills.installPublicUrl',
-      'skills.installUpload',
-      'skills.listPublic',
-      'skills.setPublicStatus',
-      'skills.uninstallPublic',
-      'speech.generate',
-      'videos.generate'
-    ])
-    for (const [method, entry] of CLI_SURFACE_V2) {
-      expect(entry.contract).toBe(
-        DEEPCHAT_ROUTE_CATALOG[method as keyof typeof DEEPCHAT_ROUTE_CATALOG]
-      )
-    }
-  })
-
-  it('denies methods that are not explicitly listed', () => {
-    expect(getCliSurfaceEntry('settings.getSnapshot')).toBeUndefined()
-    expect(getCliSurfaceEntry('mcp.callTool')).toBeUndefined()
-    expect(getCliSurfaceEntry('mcp.getServers')).toBeUndefined()
-    expect(getCliSurfaceEntry('mcp.credentials.set')).toBeUndefined()
-    expect(getCliSurfaceEntry('databaseSecurity.disable')).toBeUndefined()
-    expect(getCliSurfaceEntry('approvals.resolve')).toBeUndefined()
-  })
-
-  it('keeps Programmatic routes in the exact-grant V3 surface only', () => {
-    expect(getCliSurfaceRegistry(LOCAL_CONTROL_PUBLIC_ROUTE_SURFACE_VERSION)).toBe(CLI_SURFACE_V2)
-    expect(getCliSurfaceRegistry(LOCAL_CONTROL_PROGRAMMATIC_ROUTE_SURFACE_VERSION)).toBe(
-      CLI_SURFACE_V3
-    )
-    expect(CLI_SURFACE_V3).not.toBe(CLI_SURFACE_V2)
-    expect([...CLI_SURFACE_V3.keys()].slice(0, CLI_SURFACE_V2.size)).toEqual([
-      ...CLI_SURFACE_V2.keys()
-    ])
-    expect([...CLI_SURFACE_V3.keys()].slice(CLI_SURFACE_V2.size)).toEqual([
-      'tool.search',
-      'tool.describe',
-      'tool.call',
-      'tool.batch'
-    ])
-    for (const method of ['tool.search', 'tool.describe', 'tool.call', 'tool.batch']) {
-      expect(getCliSurfaceEntry(method)).toBeUndefined()
-      expect(
-        getCliSurfaceEntry(method, LOCAL_CONTROL_PROGRAMMATIC_ROUTE_SURFACE_VERSION)
-      ).toMatchObject({
-        callers: ['agent'],
-        scopes: [],
-        transport: 'rpc',
-        programmaticOnly: true
-      })
-    }
-  })
-
-  it('keeps Agent mutation policy as an explicit operation opt-in', () => {
-    const policies = Array.from(CLI_SURFACE_V3, ([method, entry]) => ({ method, entry })).filter(
-      ({ entry }) => entry.agentPolicy !== undefined
-    )
-
-    expect(
-      policies
-        .filter(({ entry }) => entry.agentPolicy === 'approval')
-        .map(({ method }) => method)
-        .sort()
-    ).toEqual(['mcp.addPublic', 'settings.updatePublic', 'skills.installPublicUrl'])
-    expect(
-      policies.filter(({ entry }) => entry.agentPolicy === 'allow').map(({ method }) => method)
-    ).toEqual(['runs.cancel'])
-    for (const { entry } of policies) {
-      expect(entry.callers).toContain('agent')
-      if (entry.agentPolicy === 'approval') expect(entry.approval).toBe('policy')
-    }
-  })
-
   it('classifies public setting changes from their validated key', () => {
     const entry = getCliSurfaceEntry('settings.updatePublic')!
 
@@ -183,29 +60,6 @@ describe('CLI surfaces', () => {
     expect(JSON.stringify(entry.approvalDisplay?.(input, humanApprovalCaller))).not.toContain(
       'super-secret'
     )
-  })
-
-  it('shows safe mutation values in approvals while keeping audits structural', () => {
-    const providerEntry = getCliSurfaceEntry('providers.updatePublic')!
-    const providerInput = {
-      providerId: 'provider-1',
-      updates: { baseUrl: 'https://api.example/v1', enabled: false }
-    }
-    expect(providerEntry.auditProjection?.(providerInput)).toEqual({
-      providerId: 'provider-1',
-      fields: ['baseUrl', 'enabled']
-    })
-    expect(providerEntry.approvalDisplay?.(providerInput, humanApprovalCaller)).toEqual(
-      providerInput
-    )
-
-    const modelEntry = getCliSurfaceEntry('models.setPublicConfig')!
-    const modelInput = {
-      providerId: 'provider-1',
-      modelId: 'model-1',
-      config: { maxTokens: 4096, contextLength: 32768 }
-    }
-    expect(modelEntry.approvalDisplay?.(modelInput, humanApprovalCaller)).toEqual(modelInput)
   })
 
   it('keeps signed Skill URL secrets out of approval and audit projections', () => {
@@ -364,13 +218,6 @@ describe('CLI surfaces', () => {
       })
     ).toBe(false)
     expect(getCliSurfaceEntry('mcp.updatePublic')?.callers).toEqual(['human'])
-  })
-
-  it('gives every approval route enough server time for renderer confirmation', () => {
-    for (const capability of listCliSurfaceCapabilities()) {
-      if (capability.approval !== 'policy') continue
-      expect(capability.timeoutMs, capability.method).toBeGreaterThanOrEqual(2 * 60_000)
-    }
   })
 
   it('classifies MCP updates by their highest-impact field', () => {

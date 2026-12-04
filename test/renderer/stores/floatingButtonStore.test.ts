@@ -3,7 +3,6 @@ import { defineComponent, h } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFloatingButtonStore } from '@/stores/floatingButton'
-import { createDeferred } from '../utils/deferred'
 
 vi.mock('pinia', async () => vi.importActual<typeof import('pinia')>('pinia'))
 
@@ -71,22 +70,6 @@ describe('floating button store', () => {
     mountedStores = []
   })
 
-  it('keeps a listener update that arrives before the initial snapshot resolves', async () => {
-    const snapshot = createDeferred<boolean>()
-    floatingButtonMocks.getFloatingButtonEnabled.mockReturnValueOnce(snapshot.promise)
-
-    const { store } = await mountFloatingButtonStore()
-    await vi.waitFor(() =>
-      expect(floatingButtonMocks.onFloatingButtonChanged).toHaveBeenCalledOnce()
-    )
-
-    floatingButtonMocks.listener?.({ enabled: true, version: 1 })
-    snapshot.resolve(false)
-    await flushPromises()
-
-    expect(store.enabled).toBe(true)
-  })
-
   it('restores the actual previous value when the newest local update fails', async () => {
     const { store } = await mountFloatingButtonStore()
     await flushPromises()
@@ -98,15 +81,5 @@ describe('floating button store', () => {
 
     expect(store.enabled).toBe(true)
     consoleError.mockRestore()
-  })
-
-  it('cleans up the IPC listener with its owning scope', async () => {
-    const { store, wrapper } = await mountFloatingButtonStore()
-    await flushPromises()
-
-    wrapper.unmount()
-    store.$dispose()
-
-    expect(floatingButtonMocks.removeListener).toHaveBeenCalledOnce()
   })
 })

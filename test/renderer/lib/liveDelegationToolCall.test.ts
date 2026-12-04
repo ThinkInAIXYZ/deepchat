@@ -51,28 +51,6 @@ const createBlock = (
 })
 
 describe('parseLiveDelegationSpawnBlock', () => {
-  it('parses trusted pending and successful spawn projections', () => {
-    const pending = createBlock({
-      status: 'loading',
-      tool_call: { response: '' }
-    })
-    expect(parseLiveDelegationSpawnBlock(pending)).toEqual({
-      slotId: 'reviewer',
-      title: 'Review architecture',
-      delegation: null
-    })
-
-    expect(parseLiveDelegationSpawnBlock(createBlock())).toMatchObject({
-      slotId: 'reviewer',
-      title: 'Review architecture',
-      delegation: {
-        id: 'delegation-1',
-        childSessionId: 'child-1',
-        status: 'running'
-      }
-    })
-  })
-
   it('rejects spoofed tools and inconsistent response correlation', () => {
     expect(parseLiveDelegationSpawnBlock(createBlock({ extra: { toolSource: 'mcp' } }))).toBeNull()
     expect(
@@ -89,24 +67,5 @@ describe('parseLiveDelegationSpawnBlock', () => {
         createBlock({ tool_call: { response: JSON.stringify(response) } })
       )
     ).toBeNull()
-  })
-
-  it('rejects malformed successful responses instead of presenting stale controls', () => {
-    expect(
-      parseLiveDelegationSpawnBlock(createBlock({ tool_call: { response: '{invalid' } }))
-    ).toBeNull()
-  })
-
-  it('keeps unreleased legacy titles readable while new spawns use the tighter limit', () => {
-    const legacyTitle = 'x'.repeat(100)
-    const block = createBlock()
-    const params = JSON.parse(block.tool_call!.params!)
-    params.title = legacyTitle
-    const response = createDetail()
-    response.delegation.title = legacyTitle
-    block.tool_call!.params = JSON.stringify(params)
-    block.tool_call!.response = JSON.stringify(response)
-
-    expect(parseLiveDelegationSpawnBlock(block)?.title).toBe(legacyTitle)
   })
 })

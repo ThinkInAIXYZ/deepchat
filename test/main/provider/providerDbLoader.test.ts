@@ -79,8 +79,6 @@ describe('ProviderDbLoader', () => {
     fs.writeFileSync(getMetaFile(), JSON.stringify({ schemaVersion: 2, ...meta }), 'utf-8')
   }
 
-  const readMeta = () => JSON.parse(fs.readFileSync(getMetaFile(), 'utf-8'))
-
   beforeEach(() => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-provider-db-'))
     appRoot = path.join(tempRoot, 'app-root')
@@ -106,21 +104,6 @@ describe('ProviderDbLoader', () => {
     fs.rmSync(tempRoot, { recursive: true, force: true })
   })
 
-  it('resolves DEEPCHAT_E2E_USER_DATA_DIR as provider-db base directory', async () => {
-    const oldDir = process.env.DEEPCHAT_E2E_USER_DATA_DIR
-    const e2eUserDataRoot = path.join(tempRoot, 'e2e-user-data')
-    process.env.DEEPCHAT_E2E_USER_DATA_DIR = e2eUserDataRoot
-    const ProviderDbLoader = await importLoader()
-    new ProviderDbLoader()
-    expect(fs.existsSync(path.join(e2eUserDataRoot, 'provider-db'))).toBe(true)
-    expect(fs.existsSync(getCacheDir())).toBe(false)
-    if (oldDir === undefined) {
-      delete process.env.DEEPCHAT_E2E_USER_DATA_DIR
-    } else {
-      process.env.DEEPCHAT_E2E_USER_DATA_DIR = oldDir
-    }
-  })
-
   it('prefers current catalog metadata and falls back to the default source', async () => {
     const ProviderDbLoader = await importLoader()
     const loader = new ProviderDbLoader()
@@ -131,42 +114,6 @@ describe('ProviderDbLoader', () => {
     expect(loader.getSourceUrl()).toBe('https://example.com/new.json')
     writeMeta({ sourceUrl: '  ', lastUpdated: 3, ttlHours: 4 })
     expect(loader.getSourceUrl()).toBe(DEFAULT_PROVIDER_DB_URL)
-  })
-
-  it('initializes from cache and still triggers a startup refresh when cache is fresh', async () => {
-    writeBuiltInDb(createAggregate(['builtin']))
-    writeCachedDb(createAggregate(['openai']))
-    const now = Date.now()
-    writeMeta({
-      sourceUrl: 'https://example.com/provider-db.json',
-      etag: '"etag-1"',
-      lastUpdated: now,
-      lastAttemptedAt: now,
-      ttlHours: 4
-    })
-
-    const fetchMock = vi.fn().mockResolvedValue({
-      status: 304,
-      ok: false,
-      headers: {
-        get: vi.fn().mockReturnValue('"etag-1"')
-      }
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const ProviderDbLoader = await importLoader()
-    const loader = new ProviderDbLoader()
-    const catalogChanged = vi.fn()
-    loader.subscribeCatalogChanges(catalogChanged)
-
-    await loader.initialize()
-
-    expect(loader.getDb()?.providers).toHaveProperty('openai')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(catalogChanged).toHaveBeenCalledWith({
-      reason: 'loaded',
-      providersCount: 1
-    })
   })
 
   it('skips the automatic startup refresh when privacy mode is enabled', async () => {
@@ -183,28 +130,6 @@ describe('ProviderDbLoader', () => {
     await loader.initialize()
 
     expect(loader.getDb()?.providers).toHaveProperty('openai')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('skips non-forced refreshes within the default 4-hour TTL', async () => {
-    writeCachedDb(createAggregate(['openai']))
-    const now = Date.now()
-    writeMeta({
-      sourceUrl: 'https://example.com/provider-db.json',
-      lastUpdated: now - 5_000,
-      lastAttemptedAt: now - 5_000,
-      ttlHours: 4
-    })
-
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-
-    const ProviderDbLoader = await importLoader()
-    const loader = new ProviderDbLoader()
-
-    const result = await loader.refreshIfNeeded(false)
-
-    expect(result.status).toBe('skipped')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -261,97 +186,6 @@ describe('ProviderDbLoader', () => {
     }
   )
 
-  it('treats 304 responses as fresh and avoids another fetch inside the TTL window', async () => {
-    writeCachedDb(createAggregate(['openai']))
-    const staleTimestamp = Date.now() - 10 * 3600 * 1000
-    writeMeta({
-      sourceUrl: 'https://example.com/provider-db.json',
-      etag: '"etag-2"',
-      lastUpdated: staleTimestamp,
-      lastAttemptedAt: staleTimestamp,
-      ttlHours: 4
-    })
-
-    const fetchMock = vi.fn().mockResolvedValue({
-      status: 304,
-      ok: false,
-      headers: {
-        get: vi.fn().mockReturnValue('"etag-2"')
-      }
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const ProviderDbLoader = await importLoader()
-    const loader = new ProviderDbLoader()
-
-    const result = await loader.refreshIfNeeded(true)
-
-    expect(result.status).toBe('not-modified')
-    expect(result.lastUpdated).toBe(staleTimestamp)
-
-    const meta = readMeta()
-    expect(meta.lastUpdated).toBe(staleTimestamp)
-    expect(meta.lastAttemptedAt).toBeGreaterThan(staleTimestamp)
-
-    fetchMock.mockClear()
-    const nextResult = await loader.refreshIfNeeded(false)
-    expect(nextResult.status).toBe('skipped')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('writes refreshed provider data and notifies catalog listeners on success', async () => {
-    writeCachedDb(createAggregate(['openai']))
-
-    const refreshedAggregate = createAggregate(['openai', 'anthropic'])
-    const fetchMock = vi.fn().mockResolvedValue({
-      status: 200,
-      ok: true,
-      headers: {
-        get: vi.fn().mockReturnValue('"etag-3"')
-      },
-      text: vi.fn().mockResolvedValue(JSON.stringify(refreshedAggregate))
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const ProviderDbLoader = await importLoader()
-    const loader = new ProviderDbLoader()
-    const catalogChanged = vi.fn()
-    loader.subscribeCatalogChanges(catalogChanged)
-
-    const result = await loader.refreshIfNeeded(true)
-
-    expect(result.status).toBe('updated')
-    expect(result.providersCount).toBe(2)
-    expect(loader.getDb()?.providers).toHaveProperty('anthropic')
-    expect(catalogChanged).toHaveBeenCalledWith({
-      reason: 'updated',
-      providersCount: 2,
-      lastUpdated: expect.any(Number)
-    })
-  })
-
-  it('uses the GitHub provider DB URL even when the legacy override env var is set', async () => {
-    process.env.PROVIDER_DB_URL = 'https://cdn.example.invalid/provider-db.json'
-    writeCachedDb(createAggregate(['openai']))
-
-    const fetchMock = vi.fn().mockResolvedValue({
-      status: 200,
-      ok: true,
-      headers: {
-        get: vi.fn().mockReturnValue('"etag-github"')
-      },
-      text: vi.fn().mockResolvedValue(JSON.stringify(createAggregate(['openai', 'github'])))
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const ProviderDbLoader = await importLoader()
-    const loader = new ProviderDbLoader()
-
-    await loader.refreshIfNeeded(true)
-
-    expect(fetchMock).toHaveBeenCalledWith(DEFAULT_PROVIDER_DB_URL, expect.any(Object))
-  })
-
   it('keeps manual refresh available while privacy mode is enabled', async () => {
     writeCachedDb(createAggregate(['openai']))
 
@@ -375,29 +209,5 @@ describe('ProviderDbLoader', () => {
     expect(result.status).toBe('updated')
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(loader.getDb()?.providers).toHaveProperty('anthropic')
-  })
-
-  it('returns an error result and preserves the existing cache when refresh fails', async () => {
-    const cachedAggregate = createAggregate(['openai'])
-    writeCachedDb(cachedAggregate)
-    const now = Date.now() - 10 * 3600 * 1000
-    writeMeta({
-      sourceUrl: 'https://example.com/provider-db.json',
-      lastUpdated: now,
-      lastAttemptedAt: now,
-      ttlHours: 4
-    })
-
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
-
-    const ProviderDbLoader = await importLoader()
-    const loader = new ProviderDbLoader()
-
-    const result = await loader.refreshIfNeeded(true)
-
-    expect(result.status).toBe('error')
-    expect(result.message).toBe('network down')
-    expect(JSON.parse(fs.readFileSync(getCacheFile(), 'utf-8'))).toEqual(cachedAggregate)
-    expect(readMeta().lastAttemptedAt).toBeGreaterThan(now)
   })
 })

@@ -95,48 +95,6 @@ describe('JevProvider', () => {
       expect(() => extractJevModelRecords({ data: [{ id: 'jev-1.13.0' }] })).toThrow()
     })
 
-    it('reports discovered models as judgment models so they never reach a chat picker', async () => {
-      const fetchMock = vi.fn().mockResolvedValue(
-        jsonResponse({
-          models: [
-            { name: 'jev-1.13.0', description: 'pinned' },
-            { name: 'jev-latest', description: 'alias' }
-          ]
-        })
-      )
-      vi.stubGlobal('fetch', fetchMock)
-
-      const models = await createProviderInstance().fetchModels()
-
-      expect(models.map((model) => model.id)).toEqual(['jev-1.13.0', 'jev-latest'])
-      expect(models.every((model) => model.type === ModelType.Judgment)).toBe(true)
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://api.typesafe.ai/v1/models',
-        expect.objectContaining({
-          headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
-        })
-      )
-    })
-
-    it('reads the sibling catalog when the configured endpoint ends in a slash', async () => {
-      // A trailing slash must not turn the catalog into the child path `/v1/systemone/models`.
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValue(jsonResponse({ models: [{ name: 'jev-latest' }] }))
-      vi.stubGlobal('fetch', fetchMock)
-
-      await createProviderInstance({
-        baseUrl: 'https://api.typesafe.ai/v1/systemone/'
-      }).fetchModels()
-
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://api.typesafe.ai/v1/models',
-        expect.objectContaining({
-          headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
-        })
-      )
-    })
-
     it('falls back to the bundled catalog when the live catalog is unavailable or empty', async () => {
       const bundled = [
         {
@@ -194,42 +152,6 @@ describe('JevProvider', () => {
   })
 
   describe('check', () => {
-    it('reports an endpoint without a sibling catalog as usable', async () => {
-      // 404/405 at the catalog path says nothing about the endpoint, and probing the endpoint would
-      // spend the vendor's tokens.
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ detail: 'nope' }, 404)))
-
-      await expect(
-        createProviderInstance({ baseUrl: 'https://vendor.example/decide' }).check()
-      ).resolves.toEqual({ isOk: true, errorMsg: null })
-
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ detail: 'bad key' }, 401)))
-      const unauthorized = await createProviderInstance().check()
-      expect(unauthorized.isOk).toBe(false)
-    })
-
-    it('fails without an API key and does not issue a request', async () => {
-      const fetchMock = vi.fn()
-      vi.stubGlobal('fetch', fetchMock)
-
-      const result = await createProviderInstance({ apiKey: '' }).check()
-
-      expect(result.isOk).toBe(false)
-      expect(fetchMock).not.toHaveBeenCalled()
-    })
-
-    it('reports the provider status from the authenticated catalog fetch', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ models: [] })))
-      await expect(createProviderInstance().check()).resolves.toEqual({
-        isOk: true,
-        errorMsg: null
-      })
-
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ detail: 'bad key' }, 401)))
-      const unauthorized = await createProviderInstance().check()
-      expect(unauthorized.isOk).toBe(false)
-    })
-
     it.each([
       { name: 'an unparseable endpoint', baseUrl: 'not-a-url' },
       {

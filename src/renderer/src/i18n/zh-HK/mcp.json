@@ -154,6 +154,10 @@
       "desc": "Brave搜索 API https://brave.com/search/api/",
       "name": "Brave搜索"
     },
+    "contextSearch": {
+      "name": "Context.dev 搜尋",
+      "desc": "Context.dev 網頁搜尋 API https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "name": "Dify知識庫檢索",
       "desc": "Dify知識庫檢索服務，可以檢索Dify知識庫中的內容"

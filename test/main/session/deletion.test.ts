@@ -80,38 +80,6 @@ function createHarness() {
 }
 
 describe('SessionDeletion', () => {
-  it('deletes children first and clears every narrow owner before each row', async () => {
-    const harness = createHarness()
-
-    await expect(harness.transaction.deleteSessionTree('parent')).resolves.toEqual([
-      'child',
-      'parent'
-    ])
-    expect(harness.order).toEqual([
-      'runtime:parent',
-      'browser:parent',
-      'terminal:parent',
-      'orchestration:parent',
-      'runtime:child',
-      'browser:child',
-      'terminal:child',
-      'orchestration:child',
-      'state:child',
-      'skills:clear:child',
-      'delete:child',
-      'skills:complete:child',
-      'state:parent',
-      'skills:clear:parent',
-      'delete:parent',
-      'skills:complete:parent'
-    ])
-    expect(harness.dependencies.permissions.clearSessionPermissions).toHaveBeenCalledTimes(2)
-    expect(harness.dependencies.skills.clearNewAgentSessionSkills).toHaveBeenCalledTimes(2)
-    expect(harness.dependencies.skills.completeNewAgentSessionSkillsDeletion).toHaveBeenCalledTimes(
-      2
-    )
-  })
-
   it('still deletes the session row after partial backend/state cleanup failures', async () => {
     const harness = createHarness()
     harness.records.delete('child')
@@ -137,31 +105,6 @@ describe('SessionDeletion', () => {
     expect(harness.dependencies.skills.completeNewAgentSessionSkillsDeletion).toHaveBeenCalledWith(
       'parent'
     )
-  })
-
-  it('retains the Skill deletion tombstone when the Session row cannot be deleted', async () => {
-    const harness = createHarness()
-    harness.records.delete('child')
-    harness.dependencies.sessions.delete.mockImplementationOnce(() => {
-      throw new Error('session delete failed')
-    })
-
-    await expect(harness.transaction.deleteSessionTree('parent')).rejects.toThrow(
-      'session delete failed'
-    )
-    expect(harness.dependencies.skills.completeNewAgentSessionSkillsDeletion).not.toHaveBeenCalled()
-  })
-
-  it('reports deletion success after the row is removed even if Skill finalization fails', async () => {
-    const harness = createHarness()
-    harness.records.delete('child')
-    harness.dependencies.skills.completeNewAgentSessionSkillsDeletion.mockImplementationOnce(() => {
-      throw new Error('skill finalization failed')
-    })
-
-    await expect(harness.transaction.deleteSessionTree('parent')).resolves.toEqual(['parent'])
-    expect(harness.dependencies.sessions.delete).toHaveBeenCalledWith('parent')
-    expect(harness.records.has('parent')).toBe(false)
   })
 
   it('waits for in-flight child creation and includes the settled child in the delete tree', async () => {

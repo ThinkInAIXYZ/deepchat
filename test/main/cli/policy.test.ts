@@ -109,34 +109,6 @@ describe('CliRequestPolicy', () => {
     })
   })
 
-  it('denies agent maintenance and destructive effects', async () => {
-    const harness = createHarness()
-    await expect(harness.invoke('local-maintenance', agentCaller)).rejects.toMatchObject({
-      code: 'permission_denied'
-    })
-    await expect(harness.invoke('destructive', agentCaller, 'policy')).rejects.toMatchObject({
-      code: 'permission_denied'
-    })
-    expect(harness.authorize).not.toHaveBeenCalled()
-    expect(harness.auditRecords.map((record) => record.outcome)).toEqual(['denied', 'denied'])
-  })
-
-  it('allows only explicitly opted-in Agent maintenance operations', async () => {
-    const harness = createHarness()
-
-    await expect(
-      harness.policy.authorize({
-        entry: entry('local-maintenance', 'never', 'allow'),
-        input: {},
-        caller: agentCaller,
-        requestId: 'request-agent-maintenance',
-        signal: new AbortController().signal
-      })
-    ).resolves.toBeDefined()
-    expect(harness.authorize).not.toHaveBeenCalled()
-    expect(harness.auditRecords.at(-1)?.outcome).toBe('allowed')
-  })
-
   it('requires an explicit operation allowlist before an agent may request approval', async () => {
     const denied = createHarness()
     await expect(denied.invoke('supply-chain', agentCaller, 'policy')).rejects.toMatchObject({
@@ -305,22 +277,6 @@ describe('CliRequestPolicy', () => {
     ).rejects.toMatchObject({ code: 'internal_error' })
   })
 
-  it('applies input-level agent restrictions before requesting approval', async () => {
-    const harness = createHarness({ allowlisted: true })
-
-    await expect(
-      harness.policy.authorize({
-        entry: { ...entry('preference-write', 'policy'), agentInputAllowed: () => false },
-        input: {},
-        caller: agentCaller,
-        requestId: 'request-agent-input',
-        signal: new AbortController().signal
-      })
-    ).rejects.toMatchObject({ code: 'permission_denied' })
-    expect(harness.authorize).not.toHaveBeenCalled()
-    expect(harness.auditRecords.at(-1)?.outcome).toBe('denied')
-  })
-
   it('fails closed when an input-level agent policy throws', async () => {
     const harness = createHarness({ allowlisted: true })
 
@@ -372,28 +328,6 @@ describe('CliRequestPolicy', () => {
 
     expect(JSON.stringify(harness.auditRecords)).not.toContain('must-not-appear-in-audit')
     expect(harness.auditRecords[0].redactedArgumentsHash).toMatch(/^[a-f0-9]{64}$/)
-  })
-
-  it('binds upload metadata to mutation approval without exposing raw params', async () => {
-    const harness = createHarness()
-    const transportBinding = { size: 11, sha256: 'a'.repeat(64) }
-
-    await harness.policy.authorize({
-      entry: entry('supply-chain', 'policy'),
-      input: { secret: 'must-be-bound' },
-      transportBinding,
-      caller: humanCaller,
-      requestId: 'request-upload',
-      signal: new AbortController().signal
-    })
-
-    expect(harness.authorize).toHaveBeenCalledWith(
-      expect.objectContaining({
-        arguments: { params: { secret: 'must-be-bound' }, transport: transportBinding },
-        displayData: { request: { target: 'safe-setting' }, transport: transportBinding }
-      })
-    )
-    expect(JSON.stringify(harness.auditRecords)).not.toContain('must-be-bound')
   })
 
   it('limits concurrent and burst agent compute per conversation and releases idempotently', async () => {

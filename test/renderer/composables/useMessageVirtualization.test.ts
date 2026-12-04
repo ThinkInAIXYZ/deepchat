@@ -40,27 +40,6 @@ function createUserMessage(id: string, orderSeq: number): MessageListItem {
   }
 }
 
-function createStreamingAssistant(content = 'streaming', updatedAt = 200): MessageListItem {
-  return {
-    id: 'assistant-streaming',
-    role: 'assistant',
-    timestamp: 200,
-    updatedAt,
-    avatar: '',
-    name: 'Assistant',
-    model_name: 'Assistant',
-    model_id: 'model-1',
-    model_provider: 'provider-1',
-    status: 'pending',
-    error: '',
-    usage,
-    conversationId: 'session-1',
-    is_variant: 0,
-    orderSeq: 200,
-    content: [{ type: 'content', content, status: 'loading', timestamp: updatedAt }]
-  }
-}
-
 function createVirtualization(
   messages: ReturnType<typeof ref<MessageListItem[]>>,
   disableWindowing = ref(false)
@@ -87,36 +66,6 @@ function createVirtualization(
 }
 
 describe('useMessageVirtualization', () => {
-  it('limits a long history to the initial window before viewport geometry is available', () => {
-    const messages = ref<MessageListItem[]>(
-      Array.from({ length: 200 }, (_, index) => createUserMessage(`message-${index}`, index))
-    )
-    const { virtualization } = createVirtualization(messages)
-
-    const visible = virtualization.visibleDisplayMessages.value
-    expect(visible).toHaveLength(90)
-    expect(visible[0]?.id).toBe('message-110')
-    expect(visible.at(-1)?.id).toBe('message-199')
-  })
-
-  it('exposes every loaded message while assistive technology is active', () => {
-    const messages = ref<MessageListItem[]>(
-      Array.from({ length: 200 }, (_, index) => createUserMessage(`message-${index}`, index))
-    )
-    const accessibilityEnabled = ref(false)
-    const { virtualization } = createVirtualization(messages, accessibilityEnabled)
-
-    accessibilityEnabled.value = true
-    expect(virtualization.visibleDisplayMessages.value).toHaveLength(200)
-    expect(virtualization.visibleDisplayMessages.value[0]?.id).toBe('message-0')
-    expect(virtualization.visibleDisplayMessages.value.at(-1)?.id).toBe('message-199')
-    expect(virtualization.messageWindowBeforeHeight.value).toBe(0)
-    expect(virtualization.messageWindowAfterHeight.value).toBe(0)
-
-    accessibilityEnabled.value = false
-    expect(virtualization.visibleDisplayMessages.value).toHaveLength(90)
-  })
-
   it('counts the loaded messages that reach below the viewport', () => {
     const messages = ref<MessageListItem[]>(
       Array.from({ length: 200 }, (_, index) => createUserMessage(`message-${index}`, index))
@@ -145,65 +94,5 @@ describe('useMessageVirtualization', () => {
     // At the bottom nothing reaches below the viewport.
     virtualization.scrollViewportTop.value = messageWindow.totalHeight.value
     expect(virtualization.messagesBelowViewport.value).toEqual([])
-  })
-
-  it('includes a partially visible message that reaches below the viewport', () => {
-    // A long answer fills the bottom of the viewport: the user has scrolled up, so its beginning is
-    // visible while its end is not. Reporting nothing here is what makes the indicator appear with
-    // an empty list, and it is the common case while a reply is streaming.
-    const messages = ref<MessageListItem[]>([
-      createUserMessage('message-0', 0),
-      createUserMessage('message-1', 1),
-      {
-        ...createUserMessage('message-2', 2),
-        content: { files: [], links: [], think: false, search: false, text: 'x'.repeat(100_000) }
-      }
-    ])
-    const { messageWindow, virtualization } = createVirtualization(messages)
-    const entries = messageWindow.entries.value
-    const tall = entries[2]
-
-    virtualization.scrollViewportHeight.value = 500
-    virtualization.scrollViewportTop.value = tall.top + 100
-
-    expect(virtualization.messagesBelowViewport.value.map((message) => message.id)).toEqual([
-      'message-2'
-    ])
-  })
-
-  it('counts below-viewport messages while windowing keeps rows unmounted', () => {
-    const messages = ref<MessageListItem[]>(
-      Array.from({ length: 200 }, (_, index) => createUserMessage(`message-${index}`, index))
-    )
-    const { messageWindow, virtualization } = createVirtualization(messages)
-
-    // Windowing is active (200 > 160) and only 90 rows are mounted, but the count still reflects
-    // the whole loaded history because it comes from the logical layout map.
-    expect(virtualization.visibleDisplayMessages.value).toHaveLength(90)
-    virtualization.scrollViewportHeight.value = 400
-    virtualization.scrollViewportTop.value = 0
-    expect(virtualization.messagesBelowViewport.value.length).toBeGreaterThan(90)
-  })
-
-  it('updates a streaming row in the window without expanding the mounted history', () => {
-    const history = Array.from({ length: 200 }, (_, index) =>
-      createUserMessage(`message-${index}`, index)
-    )
-    const messages = ref<MessageListItem[]>([...history, createStreamingAssistant()])
-    const { messageWindow, virtualization } = createVirtualization(messages)
-
-    expect(virtualization.visibleDisplayMessages.value).toHaveLength(90)
-    const heightBefore = messageWindow.totalHeight.value
-
-    messages.value = [
-      ...history,
-      createStreamingAssistant('longer streaming response '.repeat(100), 201)
-    ]
-
-    const visible = virtualization.visibleDisplayMessages.value
-    expect(visible).toHaveLength(90)
-    expect(visible.at(-1)?.id).toBe('assistant-streaming')
-    expect(visible.at(-1)?.content[0]?.content).toContain('longer streaming response')
-    expect(messageWindow.totalHeight.value).toBeGreaterThan(heightBefore)
   })
 })

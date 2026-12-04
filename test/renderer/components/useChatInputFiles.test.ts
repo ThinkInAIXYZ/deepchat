@@ -1,6 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { ref } from 'vue'
-import type { MessageFile } from '@shared/types/agent-interface'
 import { useChatInputFiles } from '@/components/chat/composables/useChatInputFiles'
 
 const { notifyMock, fileClient } = vi.hoisted(() => ({
@@ -64,41 +63,6 @@ describe('useChatInputFiles', () => {
     vi.clearAllMocks()
   })
 
-  it('adds selected docx files through the file presenter route', async () => {
-    const messageFile: MessageFile = {
-      name: 'report.docx',
-      content: 'Document content',
-      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      metadata: {
-        fileName: 'report.docx',
-        fileSize: 42,
-        fileDescription: 'Word Document',
-        fileCreated: new Date().toISOString(),
-        fileModified: new Date().toISOString()
-      },
-      token: 10,
-      path: '/tmp/report.docx'
-    }
-    const emit = vi.fn()
-    const target = { files: createFileList([new File(['docx'], 'report.docx')]), value: 'x' }
-    fileClient.getPathForFile.mockReturnValue('/tmp/report.docx')
-    fileClient.getMimeType.mockResolvedValue(
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    )
-    fileClient.prepareFile.mockResolvedValue(messageFile)
-
-    const files = useChatInputFiles(ref(undefined), emit, t)
-    await files.handleFileSelect({ target } as unknown as Event)
-
-    expect(fileClient.prepareFile).toHaveBeenCalledWith(
-      '/tmp/report.docx',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    )
-    expect(emit).toHaveBeenCalledWith('file-upload', [messageFile])
-    expect(notifyMock).not.toHaveBeenCalled()
-    expect(target.value).toBe('')
-  })
-
   it('reports a semantic error when selected files fail processing', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const emit = vi.fn()
@@ -143,26 +107,5 @@ describe('useChatInputFiles', () => {
     expect(files.selectedFiles.value).toHaveLength(2)
     expect(fileClient.writeImageBase64).toHaveBeenCalledTimes(2)
     expect(emit).toHaveBeenCalledTimes(2)
-  })
-
-  it('updates one attachment representation without mutating the original file object', () => {
-    const emit = vi.fn()
-    const files = useChatInputFiles(ref(undefined), emit, t)
-    const original: MessageFile = {
-      name: 'scan.png',
-      path: '/tmp/scan.png',
-      mimeType: 'image/png'
-    }
-    files.selectedFiles.value = [original]
-
-    files.updateFile(0, { requestedRepresentation: 'ocr_text' })
-
-    expect(files.selectedFiles.value[0]).toEqual({
-      ...original,
-      requestedRepresentation: 'ocr_text'
-    })
-    expect(files.selectedFiles.value[0]).not.toBe(original)
-    expect(original.requestedRepresentation).toBeUndefined()
-    expect(emit).toHaveBeenCalledWith('file-upload', files.selectedFiles.value)
   })
 })

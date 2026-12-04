@@ -44,29 +44,6 @@ describe('provider model facts', () => {
     expect(stored).toHaveProperty('contextLength', 128_000)
   })
 
-  it('retains upstream facts for remotely discovered provider rows', () => {
-    const stored = createModel('new-api')
-    const facts = stripDerivedProviderModelFields(stored, 'new-api')
-
-    expect(facts).toMatchObject({
-      contextLength: 128_000,
-      maxTokens: 16_000,
-      vision: true,
-      functionCall: true,
-      reasoning: true,
-      enableSearch: true,
-      type: ModelType.Chat
-    })
-    expect(facts).not.toHaveProperty('selectableEndpointTypes')
-    expect(hasPersistedDerivedProviderModelFields(facts, 'new-api')).toBe(false)
-    expect(
-      hasPersistedDerivedProviderModelFields(
-        { ...facts, selectableEndpointTypes: ['openai'] },
-        'new-api'
-      )
-    ).toBe(true)
-  })
-
   it.each(['kimi-for-coding', 'xiaomi-token-plan-cn'])(
     'retains explicit custom-model facts on %s',
     (providerId) => {

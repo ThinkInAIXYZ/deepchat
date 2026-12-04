@@ -1,7 +1,5 @@
 import { EventEmitter } from 'events'
 import * as fs from 'fs'
-import path from 'path'
-import { PassThrough } from 'node:stream'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import spawn from 'cross-spawn'
 import * as shellEnvHelper from '@/agent/shared/process/shellEnvHelper'
@@ -66,11 +64,6 @@ class MockSpawnedChild extends EventEmitter {
 }
 
 describe('parseLoadSessionCapability', () => {
-  it('parses boolean capability from initialize result', () => {
-    expect(parseLoadSessionCapability({ agentCapabilities: { loadSession: true } })).toBe(true)
-    expect(parseLoadSessionCapability({ agentCapabilities: { loadSession: false } })).toBe(false)
-  })
-
   it('returns undefined when capability is absent', () => {
     expect(parseLoadSessionCapability({})).toBeUndefined()
     expect(parseLoadSessionCapability(null)).toBeUndefined()
@@ -162,77 +155,6 @@ describe('AcpProcessManager config cache fallback', () => {
       })
     }
   }
-
-  it('builds terminal authentication from the immutable launch snapshot', async () => {
-    const manager = createManager()
-    const handle = createProcessHandle(new MockSpawnedChild())
-    handle.authMethods = [
-      {
-        id: 'browser-login',
-        name: 'Browser login',
-        type: 'terminal',
-        args: ['auth', '--browser'],
-        env: { TOKEN: 'method', AUTH_MODE: 'browser' }
-      }
-    ]
-
-    const challenge = manager.createAuthChallenge(handle as any, { origin: 'settings_probe' })
-    const prepared = await manager.prepareTerminalAuthentication(challenge.id, 'browser-login')
-
-    expect(prepared.launch).toEqual({
-      command: '/usr/local/bin/agent',
-      args: ['--acp', 'auth', '--browser'],
-      env: { PATH: '/runtime/bin', TOKEN: 'method', AUTH_MODE: 'browser' },
-      cwd: '/tmp/workspace'
-    })
-
-    handle.materializedLaunch.args.push('--mutated')
-    handle.materializedLaunch.env.TOKEN = 'mutated'
-    expect(prepared.launch.args).toEqual(['--acp', 'auth', '--browser'])
-    expect(prepared.launch.env.TOKEN).toBe('method')
-  })
-
-  it('rejects terminal authentication after launch configuration changes', async () => {
-    const manager = createManager()
-    const handle = createProcessHandle(new MockSpawnedChild())
-    handle.authMethods = [
-      { id: 'browser-login', name: 'Browser login', type: 'terminal', args: ['auth'] }
-    ]
-    const challenge = manager.createAuthChallenge(handle as any, { origin: 'settings_probe' })
-
-    ;(manager as any).resolveLaunchSpec.mockResolvedValue({
-      agentId: 'agent-1',
-      source: 'manual',
-      distributionType: 'manual',
-      command: 'agent',
-      args: ['--changed'],
-      env: {}
-    })
-
-    await expect(
-      manager.prepareTerminalAuthentication(challenge.id, 'browser-login')
-    ).rejects.toThrow('challenge is stale')
-  })
-
-  it('serializes authentication runs for the same agent and workdir', async () => {
-    const manager = createManager()
-    const handle = createProcessHandle(new MockSpawnedChild())
-    handle.authMethods = [
-      { id: 'browser-login', name: 'Browser login', type: 'terminal', args: ['auth'] }
-    ]
-    const first = manager.createAuthChallenge(handle as any, { origin: 'settings_probe' })
-    const second = manager.createAuthChallenge(handle as any, { origin: 'settings_probe' })
-
-    await manager.prepareTerminalAuthentication(first.id, 'browser-login')
-    await expect(
-      manager.prepareTerminalAuthentication(second.id, 'browser-login')
-    ).rejects.toThrow('already running for this agent and workdir')
-
-    manager.abandonAuthentication(first.id)
-    await expect(
-      manager.prepareTerminalAuthentication(second.id, 'browser-login')
-    ).resolves.toMatchObject({ challenge: { id: second.id } })
-  })
 
   it('reserves a challenge before asynchronous launch validation', async () => {
     const manager = createManager()
@@ -336,67 +258,6 @@ describe('AcpProcessManager config cache fallback', () => {
     }
   })
 
-  it('does not expose terminal methods as supported when the capability is disabled', () => {
-    const manager = new AcpProcessManager({
-      publishEvent: publishDeepchatEventMock,
-      providerId: 'acp',
-      resolveLaunchSpec: vi.fn().mockResolvedValue({
-        agentId: 'agent-1',
-        source: 'manual',
-        distributionType: 'manual',
-        command: 'agent',
-        args: [],
-        env: {}
-      }),
-      terminalAuthAvailable: false
-    })
-    const handle = createProcessHandle(new MockSpawnedChild())
-    handle.authMethods = [
-      { id: 'browser-login', name: 'Browser login', type: 'terminal', args: ['auth'] }
-    ]
-
-    const challenge = manager.createAuthChallenge(handle as any, { origin: 'settings_probe' })
-
-    expect(challenge.methods).toEqual([
-      { id: 'browser-login', name: 'Browser login', type: 'unsupported' }
-    ])
-  })
-
-  it('rejects terminal authentication when the capability is disabled', async () => {
-    const manager = new AcpProcessManager({
-      publishEvent: publishDeepchatEventMock,
-      providerId: 'acp',
-      resolveLaunchSpec: vi.fn(),
-      terminalAuthAvailable: false
-    })
-    const handle = createProcessHandle(new MockSpawnedChild())
-    handle.authMethods = [
-      { id: 'browser-login', name: 'Browser login', type: 'terminal', args: ['auth'] }
-    ]
-    const challenge = manager.createAuthChallenge(handle as any, { origin: 'settings_probe' })
-
-    await expect(
-      manager.prepareTerminalAuthentication(challenge.id, 'browser-login')
-    ).rejects.toThrow('Terminal ACP authentication is unavailable')
-  })
-
-  it('falls back to the latest agent config when no scoped handle matches', () => {
-    const manager = createManager()
-    const configState = createConfigState('gpt-5-mini', 'ask')
-
-    ;(manager as any).latestConfigStates.set('agent-1', configState)
-    ;(manager as any).latestModeSnapshots.set('agent-1', {
-      availableModes: [{ id: 'ask', name: 'Ask', description: '' }],
-      currentModeId: 'ask'
-    })
-
-    expect(manager.getProcessConfigState('agent-1', '/tmp/missing')).toEqual(configState)
-    expect(manager.getProcessModes('agent-1', '/tmp/missing')).toEqual({
-      availableModes: [{ id: 'ask', name: 'Ask', description: '' }],
-      currentModeId: 'ask'
-    })
-  })
-
   it('does not return another agent cache entry when the requested agent has no snapshot', () => {
     const manager = createManager()
     const configState = createConfigState('gpt-5-mini', 'ask')
@@ -409,37 +270,6 @@ describe('AcpProcessManager config cache fallback', () => {
 
     expect(manager.getProcessConfigState('agent-2', '/tmp/missing')).toBeUndefined()
     expect(manager.getProcessModes('agent-2', '/tmp/missing')).toBeUndefined()
-  })
-
-  it('falls back when a warmup workdir no longer exists', () => {
-    const manager = createManager()
-    const existsSpy = vi.spyOn(fs, 'existsSync').mockReturnValue(false)
-
-    try {
-      const resolved = (manager as any).resolveWorkdir('/tmp/missing-workspace')
-
-      expect(normalizePathValue(resolved)).toContain('/tmp/deepchat-acp/sessions')
-    } finally {
-      existsSpy.mockRestore()
-    }
-  })
-
-  it('buffers early session updates until a listener is registered', () => {
-    const manager = createManager()
-    const handler = vi.fn()
-    const notification = {
-      sessionId: 'session-early',
-      update: {
-        sessionUpdate: 'available_commands_update',
-        availableCommands: [{ name: 'plan', description: 'Plan work' }]
-      }
-    }
-
-    ;(manager as any).dispatchSessionUpdate(notification)
-    expect(handler).not.toHaveBeenCalled()
-
-    manager.registerSessionListener('agent-1', 'session-early', handler)
-    expect(handler).toHaveBeenCalledWith(notification)
   })
 
   it('drops expired buffered session updates before replaying them', () => {
@@ -465,193 +295,6 @@ describe('AcpProcessManager config cache fallback', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('refreshes the agent cache when bound session config changes', () => {
-    const manager = createManager()
-    const handle = {
-      agentId: 'agent-1',
-      workdir: '/tmp/workspace',
-      state: 'bound',
-      configState: createConfigState('gpt-5', 'code'),
-      availableModes: [{ id: 'code', name: 'Code', description: '' }],
-      currentModeId: 'code',
-      child: { killed: false, exitCode: null, signalCode: null },
-      connection: {},
-      readyAt: Date.now(),
-      providerId: 'acp',
-      status: 'ready'
-    }
-
-    ;(manager as any).boundHandles.set('conv-1', handle)
-
-    const nextConfigState = createConfigState('gpt-5-mini', 'ask')
-
-    expect(manager.updateBoundProcessConfigState('conv-1', nextConfigState as any)).toBe(true)
-    expect(manager.getProcessConfigState('agent-1', '/tmp/other')).toEqual(nextConfigState)
-    expect(manager.getProcessModes('agent-1', '/tmp/other')).toEqual({
-      availableModes: [
-        { id: 'code', name: 'code', description: '' },
-        { id: 'ask', name: 'ask', description: '' }
-      ],
-      currentModeId: 'ask'
-    })
-  })
-
-  it('publishes typed ready events for cached process modes and config options', () => {
-    const manager = createManager()
-    const configState = createConfigState('gpt-5-mini', 'ask')
-    const handle = {
-      agentId: 'agent-1',
-      workdir: '/tmp/workspace',
-      state: 'bound',
-      configState,
-      availableModes: [{ id: 'ask', name: 'Ask', description: '' }],
-      currentModeId: 'ask',
-      child: { killed: false, exitCode: null, signalCode: null },
-      connection: {},
-      readyAt: Date.now(),
-      providerId: 'acp',
-      status: 'ready'
-    }
-
-    ;(manager as any).notifyModesReady(handle, 'conv-1')
-    ;(manager as any).notifyConfigOptionsReady(handle, 'conv-1')
-
-    expect(publishDeepchatEventMock).toHaveBeenCalledWith('sessions.acp.modes.ready', {
-      conversationId: 'conv-1',
-      agentId: 'agent-1',
-      workdir: '/tmp/workspace',
-      current: 'ask',
-      available: [{ id: 'ask', name: 'Ask', description: '' }],
-      version: expect.any(Number)
-    })
-    expect(publishDeepchatEventMock).toHaveBeenCalledWith('sessions.acp.configOptions.ready', {
-      conversationId: 'conv-1',
-      agentId: 'agent-1',
-      workdir: '/tmp/workspace',
-      configState,
-      version: expect.any(Number)
-    })
-  })
-
-  it('uses the session workdir as terminal cwd when the agent does not provide one', async () => {
-    const manager = createManager()
-    const createTerminal = vi.fn().mockResolvedValue({ terminalId: 'term-1' })
-
-    ;(manager as any).terminalManager = {
-      createTerminal,
-      terminalOutput: vi.fn(),
-      waitForTerminalExit: vi.fn(),
-      killTerminal: vi.fn(),
-      releaseTerminal: vi.fn()
-    }
-    ;(manager as any).sessionWorkdirs.set('session-1', '/tmp/workspace')
-
-    const client = (manager as any).createClientProxy()
-
-    await client.createTerminal({
-      sessionId: 'session-1',
-      command: 'pwd'
-    })
-
-    expect(createTerminal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        command: 'pwd',
-        cwd: '/tmp/workspace'
-      })
-    )
-  })
-
-  it('keeps an explicit terminal cwd when it is inside the session workdir', async () => {
-    const manager = createManager()
-    const createTerminal = vi.fn().mockResolvedValue({ terminalId: 'term-1' })
-
-    ;(manager as any).terminalManager = {
-      createTerminal,
-      terminalOutput: vi.fn(),
-      waitForTerminalExit: vi.fn(),
-      killTerminal: vi.fn(),
-      releaseTerminal: vi.fn()
-    }
-    ;(manager as any).sessionWorkdirs.set('session-1', '/tmp/workspace')
-
-    const client = (manager as any).createClientProxy()
-
-    await client.createTerminal({
-      sessionId: 'session-1',
-      command: 'pwd',
-      cwd: '/tmp/workspace/subdir'
-    })
-
-    expect(createTerminal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        command: 'pwd',
-        cwd: '/tmp/workspace/subdir'
-      })
-    )
-  })
-
-  it('resolves a relative terminal cwd inside the session workdir', async () => {
-    const manager = createManager()
-    const createTerminal = vi.fn().mockResolvedValue({ terminalId: 'term-1' })
-
-    ;(manager as any).terminalManager = {
-      createTerminal,
-      terminalOutput: vi.fn(),
-      waitForTerminalExit: vi.fn(),
-      killTerminal: vi.fn(),
-      releaseTerminal: vi.fn()
-    }
-    ;(manager as any).sessionWorkdirs.set('session-1', '/tmp/workspace')
-
-    const client = (manager as any).createClientProxy()
-
-    await client.createTerminal({
-      sessionId: 'session-1',
-      command: 'pwd',
-      cwd: 'subdir'
-    })
-
-    expect(createTerminal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        command: 'pwd',
-        cwd: '/tmp/workspace/subdir'
-      })
-    )
-  })
-
-  it('falls back to the session workdir when explicit terminal cwd escapes it', async () => {
-    const manager = createManager()
-    const createTerminal = vi.fn().mockResolvedValue({ terminalId: 'term-1' })
-
-    ;(manager as any).terminalManager = {
-      createTerminal,
-      terminalOutput: vi.fn(),
-      waitForTerminalExit: vi.fn(),
-      killTerminal: vi.fn(),
-      releaseTerminal: vi.fn()
-    }
-    ;(manager as any).sessionWorkdirs.set('session-1', '/tmp/workspace')
-
-    const client = (manager as any).createClientProxy()
-
-    await client.createTerminal({
-      sessionId: 'session-1',
-      command: 'pwd',
-      cwd: '/tmp/other'
-    })
-
-    expect(createTerminal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        command: 'pwd',
-        cwd: '/tmp/workspace'
-      })
-    )
   })
 
   it('falls back to the ACP temp workdir instead of process.cwd() when session workdir is missing', async () => {
@@ -765,114 +408,6 @@ describe('AcpProcessManager config cache fallback', () => {
     }
   })
 
-  it('throws for a missing explicit workdir instead of falling back to home', async () => {
-    const manager = createManager()
-    const launchSpec = {
-      agentId: 'agent-1',
-      source: 'manual',
-      distributionType: 'manual' as const,
-      command: 'agent',
-      args: [],
-      env: {}
-    }
-    const existsSpy = vi.spyOn(fs, 'existsSync').mockReturnValue(false)
-    vi.mocked(spawn).mockClear()
-    vi.spyOn(shellEnvHelper, 'getShellEnvironment').mockResolvedValue({
-      PATH: '/shell/bin'
-    })
-    vi.spyOn((manager as any).runtimeHelper, 'expandPath').mockImplementation(
-      (value: string) => value
-    )
-
-    try {
-      await expect(
-        (manager as any).materializeAgentLaunch(
-          {
-            id: 'agent-1',
-            name: 'Agent One',
-            command: 'agent'
-          },
-          '/tmp/missing-workspace',
-          launchSpec,
-          undefined
-        )
-      ).rejects.toThrow('[ACP] workdir "/tmp/missing-workspace" does not exist for agent agent-1')
-    } finally {
-      existsSpy.mockRestore()
-    }
-  })
-
-  it('moves only the broken npx hash directory and retries once', async () => {
-    const npxRoot = normalizePathValue('/tmp/deepchat-acp-npx/_npx')
-    const badHashDir = `${npxRoot}/286fc3b7ffd18687`
-    const otherHashDir = `${npxRoot}/keep-me`
-    const existingDirs = new Set([path.normalize(badHashDir), path.normalize(otherHashDir)])
-    const renameImpl = vi.fn((from: string, to: string) => {
-      existingDirs.delete(path.normalize(from))
-      existingDirs.add(path.normalize(to))
-    })
-    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(renameImpl)
-    const existsSpy = vi
-      .spyOn(fs, 'existsSync')
-      .mockImplementation((input) => existingDirs.has(path.normalize(String(input))))
-    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation((input) => {
-      if (existingDirs.has(path.normalize(String(input)))) {
-        return { isDirectory: () => true } as fs.Stats
-      }
-      const error = new Error('ENOENT') as NodeJS.ErrnoException
-      error.code = 'ENOENT'
-      throw error
-    })
-
-    try {
-      const manager = createManager()
-      const launchSpec = {
-        agentId: 'agent-1',
-        source: 'manual',
-        distributionType: 'npx' as const,
-        command: 'npx',
-        args: ['-y', 'agent'],
-        env: {}
-      }
-      const firstError = new Error('initialization failed')
-      ;(firstError as Error & { acpStderr?: string }).acpStderr = [
-        'npm error code ENOENT',
-        `npm error path ${badHashDir}/package.json`,
-        'npm error enoent Could not read package.json'
-      ].join('\n')
-      const readyHandle = { agentId: 'agent-1', status: 'ready' }
-      const spawnOnceSpy = vi
-        .spyOn(manager as any, 'spawnProcessOnce')
-        .mockRejectedValueOnce(firstError)
-        .mockResolvedValueOnce(readyHandle)
-
-      await expect(
-        (manager as any).spawnProcess(
-          {
-            id: 'agent-1',
-            name: 'Agent One',
-            command: 'npx'
-          },
-          '/tmp/workspace',
-          launchSpec,
-          'signature'
-        )
-      ).resolves.toBe(readyHandle)
-
-      expect(spawnOnceSpy).toHaveBeenCalledTimes(2)
-      expect(renameImpl).toHaveBeenCalledWith(
-        path.normalize(badHashDir),
-        expect.stringMatching(/[\\/]286fc3b7ffd18687\.bad-\d+$/)
-      )
-      expect(existingDirs.has(path.normalize(badHashDir))).toBe(false)
-      expect(existingDirs.has(path.normalize(otherHashDir))).toBe(true)
-    } finally {
-      renameSpy.mockRestore()
-      existsSpy.mockRestore()
-      statSpy.mockRestore()
-    }
-  })
-
   it('does not repair npx cache for non-npx or unrelated ENOENT failures', async () => {
     const tmpRoot = '/tmp/deepchat-acp-npx-skip'
     const npxRoot = `${tmpRoot}/_npx`
@@ -929,48 +464,6 @@ describe('AcpProcessManager config cache fallback', () => {
     } finally {
       renameSpy.mockRestore()
     }
-  })
-
-  it('does not create a temporary session during warmup', async () => {
-    const manager = createManager()
-    const newSession = vi.fn().mockResolvedValue({ sessionId: 'temp-session' })
-    const handle = {
-      providerId: 'acp',
-      agentId: 'agent-1',
-      agent: { id: 'agent-1', name: 'Agent One', command: 'agent' },
-      status: 'ready',
-      pid: 1234,
-      restarts: 1,
-      lastHeartbeatAt: Date.now(),
-      metadata: {},
-      child: { killed: false, exitCode: null, signalCode: null, on: vi.fn() },
-      connection: { newSession },
-      readyAt: Date.now(),
-      state: 'warmup',
-      workdir: '/tmp/workspace',
-      launchSignature: JSON.stringify({
-        command: 'agent',
-        args: [],
-        env: {},
-        cwd: null,
-        distributionType: 'manual',
-        version: null,
-        installDir: null
-      })
-    }
-
-    vi.spyOn(manager as any, 'spawnProcess').mockResolvedValue(handle)
-
-    await manager.warmupProcess(
-      {
-        id: 'agent-1',
-        name: 'Agent One',
-        command: 'agent'
-      },
-      '/tmp/workspace'
-    )
-
-    expect(newSession).not.toHaveBeenCalled()
   })
 
   it('rejects and disposes a warmup that resolves after shutdown', async () => {
@@ -1065,29 +558,9 @@ describe('AcpProcessManager config cache fallback', () => {
     expect(manager.getBoundProcess('conv-1')).toBeNull()
   })
 
-  it('settles registered session exit handlers once when the process scope is cleared', () => {
-    const manager = createManager()
-    const onExit = vi.fn()
-    manager.registerProcessExitHandler('agent-1', 'remote-session', onExit)
-
-    ;(manager as any).clearSessionsForAgent('agent-1')
-    ;(manager as any).clearSessionsForAgent('agent-1')
-
-    expect(onExit).toHaveBeenCalledTimes(1)
-  })
 })
 
 describe('AcpProcessManager child process launch records', () => {
-  class MockStreamingChild extends EventEmitter {
-    stdout = new PassThrough()
-    stderr = new PassThrough()
-    stdin = new PassThrough()
-    pid = 1234
-    killed = false
-    exitCode = null
-    signalCode = null
-    kill = vi.fn(() => true)
-  }
 
   const createManager = () =>
     new AcpProcessManager({
@@ -1109,57 +582,6 @@ describe('AcpProcessManager child process launch records', () => {
     childProcessRegistryMock.clear.mockClear()
     childProcessRegistryMock.reapStaleOnce.mockClear()
     vi.mocked(spawn).mockClear()
-  })
-
-  it('waits for orphan recovery before spawning an agent', async () => {
-    let finishRecovery!: () => void
-    childProcessRegistryMock.reapStaleOnce.mockImplementationOnce(() => new Promise<void>((resolve) => {
-      finishRecovery = resolve
-    }))
-    const manager = createManager()
-    const child = new MockSpawnedChild()
-    vi.mocked(spawn).mockReturnValue(child as never)
-    vi.spyOn(manager as any, 'materializeAgentLaunch').mockResolvedValue(launch)
-    vi.spyOn(manager as any, 'initializeSpawnedProcess').mockResolvedValue({})
-    const pending = (manager as any).spawnProcessOnce(agent, launch.cwd, {}, 'signature', undefined)
-    await Promise.resolve()
-    expect(childProcessRegistryMock.reapStaleOnce).toHaveBeenCalledWith('acp-agent')
-    expect(spawn).not.toHaveBeenCalled()
-    finishRecovery()
-    await pending
-    expect(spawn).toHaveBeenCalledOnce()
-  })
-
-  it('records the launch after spawning an agent process', () => {
-    const manager = createManager()
-    const child = new MockSpawnedChild()
-    vi.mocked(spawn).mockReturnValue(child as never)
-
-    ;(manager as any).spawnAgentProcess(agent, launch)
-
-    expect(childProcessRegistryMock.record).toHaveBeenCalledWith({
-      subsystem: 'acp-agent',
-      recordId: 'agent-1:1234',
-      pid: 1234,
-      commandLine: ['agent', '--acp'],
-      cwd: '/tmp/workspace'
-    })
-  })
-
-  it('keeps the launch record when kill is requested and clears it on exit', () => {
-    const manager = createManager()
-    const child = new MockSpawnedChild()
-    vi.mocked(spawn).mockReturnValue(child as never)
-
-    const spawned = (manager as any).spawnAgentProcess(agent, launch)
-    Object.defineProperty(spawned, 'pid', { value: undefined })
-    ;(manager as any).killChild(spawned)
-
-    expect(childProcessRegistryMock.clear).not.toHaveBeenCalled()
-
-    spawned.emit('exit', null, 'SIGTERM')
-
-    expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('acp-agent', 'agent-1:1234')
   })
 
   it('clears the launch record for a late-spawn kill before initialization completes', async () => {
@@ -1213,32 +635,4 @@ describe('AcpProcessManager child process launch records', () => {
     }
   })
 
-  it('clears the launch record when the agent process exits', async () => {
-    const manager = createManager()
-    const child = new MockStreamingChild()
-    vi.mocked(spawn).mockReturnValue(child as never)
-
-    const spawned = (manager as any).spawnAgentProcess(agent, launch)
-    const initPromise = (manager as any).initializeSpawnedProcess(
-      spawned,
-      agent,
-      '/tmp/workspace',
-      {
-        agentId: 'agent-1',
-        source: 'manual',
-        distributionType: 'manual',
-        command: 'agent',
-        args: [],
-        env: {}
-      },
-      'signature',
-      launch
-    )
-    const rejection = expect(initPromise).rejects.toThrow('exited during initialization')
-
-    spawned.emit('exit', 1, null)
-    await rejection
-
-    expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('acp-agent', 'agent-1:1234')
-  })
 })

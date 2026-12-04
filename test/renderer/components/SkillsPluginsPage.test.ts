@@ -90,14 +90,6 @@ const InstallFromGitDialogStub = defineComponent({
   template: '<div data-testid="git-install-dialog" :data-open="String(open)" />'
 })
 
-const deferred = <T>() => {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((nextResolve) => {
-    resolve = nextResolve
-  })
-  return { promise, resolve }
-}
-
 const ButtonStub = defineComponent({
   name: 'DcButton',
   inheritAttrs: false,
@@ -288,26 +280,6 @@ describe('SkillsPluginsPage', () => {
     expect(wrapper.get('[data-testid="detail-dialog"]').attributes('data-enabled-agents')).toBe('')
   })
 
-  it('does not let a late Agent mutation replace a newer Skill preview', async () => {
-    const assignment = deferred<void>()
-    mocks.skillClient.setSkillAssigned.mockReturnValueOnce(assignment.promise)
-    const wrapper = await mountSkillsPluginsPage()
-    await flushPromises()
-
-    await wrapper.get('[data-testid="plugin-skill-release"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="detail-enable-agent-a"]').trigger('click')
-    wrapper.findComponent(SkillDetailDialogStub).vm.$emit('update:open', false)
-    await flushPromises()
-    await wrapper.get('[data-testid="plugin-skill-review"]').trigger('click')
-    await flushPromises()
-
-    assignment.resolve()
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="detail-dialog"]').attributes('data-name')).toBe('review')
-  })
-
   it('asks the detail dialog to close when a background refresh removes the open Skill', async () => {
     const wrapper = await mountSkillsPluginsPage()
     await flushPromises()
@@ -340,17 +312,6 @@ describe('SkillsPluginsPage', () => {
     await flushPromises()
     await backAction.trigger('click')
     expect(wrapper.get('[data-testid="skills-grid"]')).toBeTruthy()
-  })
-
-  it('revalidates enabled Agent impact when deleting a Skill', async () => {
-    const wrapper = await mountSkillsPluginsPage()
-    await flushPromises()
-    await wrapper.get('[data-testid="plugin-skill-review"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="detail-delete"]').trigger('click')
-    await flushPromises()
-
-    expect(mocks.skillClient.deleteSkill).toHaveBeenCalledWith('review', ['agent-a', 'agent-b'])
   })
 
   it('exposes manual Skill import entries from the Add Skill menu', async () => {

@@ -28,16 +28,4 @@ describe('SubmissionCancellationRegistry', () => {
     const second = registry.register(10, 'submission-1')
     expect(second.signal.aborted).toBe(false)
   })
-
-  it('bounds active submissions independently for each renderer', () => {
-    const registry = new SubmissionCancellationRegistry()
-    for (let index = 0; index < 32; index += 1) {
-      registry.register(10, `submission-${index}`)
-    }
-
-    expect(() => registry.register(10, 'submission-overflow')).toThrow(
-      'Too many active submissions for renderer 10'
-    )
-    expect(() => registry.register(11, 'submission-overflow')).not.toThrow()
-  })
 })

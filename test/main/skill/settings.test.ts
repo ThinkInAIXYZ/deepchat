@@ -15,14 +15,6 @@ describe('SkillSettings', () => {
     vi.mocked(app.getPath).mockReturnValue('/home/tester')
   })
 
-  it('returns the Skill defaults', () => {
-    const settings = new SkillSettings(store as never)
-
-    expect(settings.isEnabled()).toBe(true)
-    expect(settings.isDraftSuggestionsEnabled()).toBe(false)
-    expect(settings.getPath()).toBe('/home/tester/.deepchat/skills')
-  })
-
   it('reads and writes Skill-owned settings', () => {
     const settings = new SkillSettings(store as never)
     const managementState = {

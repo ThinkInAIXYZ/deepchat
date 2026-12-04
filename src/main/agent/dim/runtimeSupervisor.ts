@@ -424,6 +424,7 @@ export class DimRuntimeSupervisor {
         subsystem: 'dim-host',
         recordId: address,
         pid: child.pid,
+        child,
         commandLine: [executable, ...args]
       })
     try {

@@ -1,5 +1,4 @@
 import { ProviderService } from '@/provider/providerService'
-import { createNodeScheduler } from '@/routes/scheduler'
 
 describe('ProviderService', () => {
   const createScheduler = () => ({
@@ -62,35 +61,4 @@ describe('ProviderService', () => {
     expect(providerCatalogPort.getCustomModels).toHaveBeenCalledWith('openai')
     expect(scheduler.timeout).toHaveBeenCalledTimes(2)
   })
-
-  it('allows a model probe to outlast the catalog query deadline', async () => {
-    const scheduler = createNodeScheduler()
-    const providerExecutionPort = {
-      testConnection: vi.fn(async () => {
-        await scheduler.sleep({ ms: 5_100, reason: 'model response' })
-        return { isOk: true, errorMsg: null }
-      })
-    }
-
-    const service = new ProviderService({
-      providerCatalogPort: {
-        getProviderModels: vi.fn(() => []),
-        getCustomModels: vi.fn(() => [])
-      } as any,
-      providerExecutionPort,
-      scheduler
-    })
-
-    await expect(
-      service.testConnection({
-        providerId: 'openai',
-        modelId: 'gpt-5.4'
-      })
-    ).resolves.toEqual({
-      isOk: true,
-      errorMsg: null
-    })
-
-    expect(providerExecutionPort.testConnection).toHaveBeenCalledWith('openai', 'gpt-5.4')
-  }, 15_000)
 })

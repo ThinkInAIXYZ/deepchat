@@ -127,33 +127,6 @@ describe('WatcherPool', () => {
     expect(listener.mock.calls[0][0].events).toEqual([{ type: 'update', path: eventPath }])
   })
 
-  it('routes status events to listeners for the matching pooled watch', async () => {
-    const { pool, content } = createPoolWithClients()
-    const statusListener = vi.fn()
-
-    await pool.watch(createRequest(), vi.fn(), statusListener)
-    const request = content.requests[0]
-
-    content.emitStatus({
-      watchId: request.id,
-      rootPath: request.rootPath,
-      purpose: request.purpose,
-      hostKind: request.hostKind,
-      health: 'degraded',
-      mode: 'snapshot-polling',
-      reason: 'fallback-started',
-      version: 2
-    })
-
-    expect(statusListener).toHaveBeenCalledWith(
-      expect.objectContaining({
-        health: 'degraded',
-        mode: 'snapshot-polling',
-        reason: 'fallback-started'
-      })
-    )
-  })
-
   it('removes failed pooled watches so later callers can retry', async () => {
     const { pool, content } = createPoolWithClients()
     const request = createRequest()

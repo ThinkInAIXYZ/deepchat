@@ -1,4 +1,4 @@
-import { spawn } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
 import { createHash } from 'crypto'
 import fs from 'fs'
 import os from 'os'
@@ -86,7 +86,8 @@ async function runAndCapture(
       const child = spawn(command, args, {
         stdio: ['ignore', 'pipe', 'ignore'],
         env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-        timeout: 5000,
+        // A cold PowerShell/CIM query on Windows ARM64 can take more than five seconds.
+        timeout: process.platform === 'win32' ? 15_000 : 5_000,
         killSignal: 'SIGKILL',
         ...(process.platform === 'win32' ? { windowsHide: true } : {})
       })
@@ -238,6 +239,7 @@ export class ChildProcessRegistry {
     subsystem: ChildProcessSubsystem
     recordId: string
     pid: number
+    child?: ChildProcess
     commandLine: string[]
     cwd?: string
   }): Promise<void> {
@@ -260,17 +262,25 @@ export class ChildProcessRegistry {
       this.pendingRecords.set(key, record)
       this.writeRecord(record)
       const observed = await this.observe(entry.pid)
-      // An exit or a newer launch may have cleared/replaced this record while ps ran.
+      // An exit or newer launch may have replaced this record during the OS query.
       if (
-        this.pendingRecords.get(key) === record &&
-        observed.alive &&
-        typeof observed.startedAtMs === 'number' &&
-        Number.isFinite(observed.startedAtMs) &&
-        observed.startedAtMs <= record.recordedAt
+        this.pendingRecords.get(key) !== record ||
+        !observed.alive ||
+        typeof observed.startedAtMs !== 'number' ||
+        !Number.isFinite(observed.startedAtMs)
       ) {
-        record.startedAtMs = observed.startedAtMs
-        this.writeRecord(record)
+        return
       }
+      if (process.platform === 'win32' && entry.child) {
+        // Windows reserves the PID while Node holds the original process handle.
+        // Its creation time can be a few milliseconds ahead of the JS wall clock.
+        const { pid, exitCode, signalCode } = entry.child
+        if (pid !== entry.pid || exitCode !== null || signalCode !== null) return
+      } else if (observed.startedAtMs > record.recordedAt) {
+        return
+      }
+      record.startedAtMs = observed.startedAtMs
+      this.writeRecord(record)
     } catch (error) {
       this.log(`[ChildProcessRegistry] Failed to record launch ${entry.recordId}:`, error)
     } finally {

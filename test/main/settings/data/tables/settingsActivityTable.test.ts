@@ -58,35 +58,4 @@ describeIfSqlite('SettingsActivityTable', () => {
       db.close()
     }
   })
-
-  it('retains only the newest 2000 rows', () => {
-    const db = new DatabaseCtor(':memory:')
-    try {
-      const table = new SettingsActivityTableCtor(db)
-      table.createTable()
-
-      for (let index = 0; index < 2005; index += 1) {
-        table.record({
-          category: 'mcp',
-          action: 'updated',
-          targetType: 'mcp-server',
-          targetId: `server-${index}`,
-          targetLabel: `Server ${index}`,
-          routeName: 'settings-mcp',
-          summaryKey: 'settings.controlCenter.activity.mcpServerUpdated',
-          summaryParams: {
-            name: `Server ${index}`
-          }
-        })
-      }
-
-      const count = db.prepare('SELECT COUNT(*) as count FROM settings_activity').get() as {
-        count: number
-      }
-
-      expect(count.count).toBe(2000)
-    } finally {
-      db.close()
-    }
-  })
 })

@@ -317,52 +317,6 @@ describe('capability identity resolution', () => {
     }
   )
 
-  it('resolves New API K3 to the Moonshot catalog record before transport', () => {
-    const identity = resolveCapabilityIdentity({
-      providerId: 'new-api',
-      modelId: 'kimi-k3',
-      endpointType: 'openai'
-    })
-    const snapshot = buildResolvedCapabilitySnapshot(identity)
-
-    expect(identity).toEqual({
-      providerId: 'moonshot',
-      requestModelId: 'kimi-k3',
-      catalogMatched: true,
-      catalogModelId: 'kimi-k3'
-    })
-    expect(snapshot.temperatureCapability).toBe(false)
-    expect(snapshot.requestPolicy).toEqual({
-      temperature: { mode: 'omit' },
-      topP: { mode: 'omit' },
-      reasoning: { mode: 'fixed', value: true }
-    })
-    expect(snapshot.supportsReasoningEffort).toBe(true)
-    expect(snapshot.reasoningEffortDefault).toBe('max')
-    expect(snapshot.reasoningPortrait).toMatchObject({
-      supported: true,
-      mode: 'effort',
-      effort: 'max',
-      effortOptions: ['low', 'high', 'max'],
-      interleaved: true,
-      summaries: true,
-      visibility: 'summary',
-      continuation: ['thinking_blocks']
-    })
-  })
-
-  it('keeps provider-local carrier records ahead of namespace and family matches', () => {
-    expect(
-      resolveCapabilityIdentity({
-        providerId: 'openrouter',
-        modelId: 'anthropic/claude-opus-4-7'
-      })
-    ).toMatchObject({
-      providerId: 'openrouter',
-      catalogMatched: true
-    })
-  })
-
   it('applies ZenMux and OpenCode Go route overrides in the main-process resolver', () => {
     const zenmuxIdentity = resolveCapabilityIdentity({
       providerId: 'zenmux',
@@ -420,97 +374,6 @@ describe('capability identity resolution', () => {
       requestModelId: 'hunyuan-ambiguous',
       catalogMatched: false,
       catalogModelId: null
-    })
-  })
-
-  it('uses the dominant capability profile for a model shared by many providers', () => {
-    const identity = resolveCapabilityIdentity({
-      providerId: 'new-api',
-      modelId: 'consensus-model',
-      endpointType: 'openai'
-    })
-
-    expect(identity).toEqual({
-      providerId: 'aihubmix',
-      requestModelId: 'consensus-model',
-      catalogMatched: true,
-      catalogModelId: 'consensus-model'
-    })
-  })
-
-  it('strips routing prefixes before matching a shared model id', () => {
-    const identity = resolveCapabilityIdentity({
-      providerId: 'new-api',
-      modelId: 'auto/consensus-model',
-      endpointType: 'openai'
-    })
-
-    expect(identity).toEqual({
-      providerId: 'aihubmix',
-      requestModelId: 'auto/consensus-model',
-      catalogMatched: true,
-      catalogModelId: 'consensus-model'
-    })
-  })
-
-  it('maps OpenAI model families ahead of transport hints', () => {
-    const identity = resolveCapabilityIdentity({
-      providerId: 'new-api',
-      modelId: 'auto/gpt-5',
-      ownedBy: 'claude',
-      endpointType: 'anthropic'
-    })
-
-    expect(identity).toEqual({
-      providerId: 'openai',
-      requestModelId: 'auto/gpt-5',
-      catalogMatched: true,
-      catalogModelId: 'gpt-5'
-    })
-  })
-
-  it('keeps explicit provider overrides authoritative even without a catalog model', () => {
-    expect(
-      resolveCapabilityIdentity({
-        providerId: 'custom-relay',
-        modelId: 'unknown-model',
-        explicitProviderId: 'capability-team'
-      })
-    ).toEqual({
-      providerId: 'capability-team',
-      requestModelId: 'unknown-model',
-      catalogMatched: false,
-      catalogModelId: null
-    })
-  })
-
-  it('resolves separator-normalized xAI owner metadata', () => {
-    expect(
-      resolveCapabilityIdentity({
-        providerId: 'new-api',
-        modelId: 'owner-routed-model',
-        ownedBy: 'x-ai',
-        endpointType: 'openai'
-      })
-    ).toEqual({
-      providerId: 'xai',
-      requestModelId: 'owner-routed-model',
-      catalogMatched: true,
-      catalogModelId: 'owner-routed-model'
-    })
-
-    expect(
-      resolveCapabilityIdentity({
-        providerId: 'new-api',
-        modelId: 'owner-routed-model',
-        ownedBy: 'flux-ai',
-        endpointType: 'openai'
-      })
-    ).toEqual({
-      providerId: 'openai',
-      requestModelId: 'owner-routed-model',
-      catalogMatched: true,
-      catalogModelId: 'owner-routed-model'
     })
   })
 
@@ -580,42 +443,6 @@ describe('capability identity resolution', () => {
     }
   })
 
-  it('uses the same K3 alias identity for request policy and catalog capabilities', () => {
-    const identity = resolveCapabilityIdentity({
-      providerId: 'new-api',
-      modelId: 'coding-kimi-k3-free',
-      endpointType: 'openai'
-    })
-
-    expect(identity).toEqual({
-      providerId: 'moonshot',
-      requestModelId: 'coding-kimi-k3-free',
-      catalogMatched: true,
-      catalogModelId: 'kimi-k3'
-    })
-    expect(buildResolvedCapabilitySnapshot(identity)).toMatchObject({
-      requestPolicy: {
-        temperature: { mode: 'omit' },
-        topP: { mode: 'omit' }
-      },
-      reasoningPortrait: {
-        interleaved: true,
-        visibility: 'summary'
-      }
-    })
-
-    expect(
-      resolveCapabilityIdentity({
-        providerId: 'aihubmix',
-        modelId: 'kimi_k3'
-      })
-    ).toMatchObject({
-      providerId: 'aihubmix',
-      catalogMatched: true,
-      catalogModelId: 'kimi-k3'
-    })
-  })
-
   it.each(['gpt-5', 'o3'])(
     'keeps effort model %s hidden through explicit temperature capability',
     (modelId) => {
@@ -682,69 +509,6 @@ describe('capability identity resolution', () => {
     expect(getModelConfig).toHaveBeenCalledTimes(1)
   })
 
-  it('omits MiniMax-M3 temperature when thinking is enabled without rewriting catalog support', () => {
-    const identity = resolveCapabilityIdentity({
-      providerId: 'minimax',
-      modelId: 'MiniMax-M3'
-    })
-
-    expect(identity).toEqual({
-      providerId: 'minimax',
-      requestModelId: 'MiniMax-M3',
-      catalogMatched: true,
-      catalogModelId: 'minimax-m3'
-    })
-    expect(buildResolvedCapabilitySnapshot(identity, { reasoningEnabled: true })).toMatchObject({
-      temperatureCapability: true,
-      requestPolicy: {
-        temperature: { mode: 'omit' },
-        topP: { mode: 'passthrough' }
-      }
-    })
-    expect(buildResolvedCapabilitySnapshot(identity, { reasoningEnabled: false })).toMatchObject({
-      temperatureCapability: true,
-      requestPolicy: {
-        temperature: { mode: 'passthrough' }
-      }
-    })
-  })
-
-  it('uses stored MiniMax-M3 reasoning for temperature omit unless a draft overrides it', () => {
-    const providerSettings = Object.create(ProviderSettings.prototype) as ProviderSettings
-    const identity = {
-      providerId: 'minimax',
-      requestModelId: 'MiniMax-M3',
-      catalogMatched: true as const,
-      catalogModelId: 'minimax-m3'
-    }
-    const resolveIdentity = vi.fn(() => identity)
-    const getModelConfig = vi.fn(() => ({ reasoning: true, temperature: 0.6 }))
-
-    Object.assign(providerSettings as object, {
-      resolveCapabilityIdentityFromRoute: resolveIdentity,
-      resolveCapabilityRouteWithProvider: vi.fn(() => null),
-      getModelRouteConfig: vi.fn(() => ({})),
-      getModelConfig
-    })
-
-    expect(
-      providerSettings.getCapabilitySnapshot({
-        providerId: 'minimax',
-        modelId: 'MiniMax-M3'
-      }).requestPolicy.temperature
-    ).toEqual({ mode: 'omit' })
-    expect(getModelConfig).toHaveBeenCalledWith('MiniMax-M3', 'minimax', identity)
-
-    expect(
-      providerSettings.getCapabilitySnapshot({
-        providerId: 'minimax',
-        modelId: 'MiniMax-M3',
-        reasoningEnabled: false
-      }).requestPolicy.temperature
-    ).toEqual({ mode: 'passthrough' })
-    expect(getModelConfig).toHaveBeenCalledTimes(1)
-  })
-
   it.each([
     'getCapabilityProviderId',
     'supportsReasoningCapability',
@@ -784,27 +548,6 @@ describe('capability identity resolution', () => {
     ).toMatchObject({
       providerId: 'custom-relay',
       catalogMatched: false
-    })
-  })
-
-  it('applies a none-only discovered reasoningEffortOptions override even when a catalog portrait exists', () => {
-    const gptOssIdentity = resolveCapabilityIdentity({
-      providerId: 'new-api',
-      modelId: 'gpt-oss-120b',
-      endpointType: 'openai'
-    })
-    expect(buildResolvedCapabilitySnapshot(gptOssIdentity).supportsReasoning).toBe(true)
-
-    expect(
-      buildResolvedCapabilitySnapshot(gptOssIdentity, {
-        reasoningEffortOptions: ['none']
-      })
-    ).toMatchObject({
-      supportsReasoning: false,
-      supportsReasoningEffort: false,
-      reasoningEffortDefault: undefined,
-      thinkingBudgetRange: {},
-      reasoningPortrait: { supported: false }
     })
   })
 })

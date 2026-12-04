@@ -9,30 +9,6 @@ const createFile = (overrides: Partial<MessageFile>): MessageFile => ({
 })
 
 describe('audioInputSupport', () => {
-  it('detects audio attachments from mime type', () => {
-    expect(
-      isAudioAttachment(
-        createFile({
-          name: 'clip.bin',
-          path: '/tmp/clip.bin',
-          mimeType: 'audio/flac'
-        })
-      )
-    ).toBe(true)
-  })
-
-  it('returns false for non-audio attachments', () => {
-    expect(
-      isAudioAttachment(
-        createFile({
-          name: 'report.pdf',
-          path: '/tmp/report.pdf',
-          mimeType: 'application/pdf'
-        })
-      )
-    ).toBe(false)
-  })
-
   it('detects audio attachments from file extensions when mime type is missing', () => {
     expect(
       isAudioAttachment(

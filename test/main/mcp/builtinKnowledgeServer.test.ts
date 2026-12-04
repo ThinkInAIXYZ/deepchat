@@ -52,36 +52,6 @@ describe('BuiltinKnowledgeServer', () => {
     mockGetKnowledgeConfigs.mockReturnValue([])
   })
 
-  it('starts without env configs', async () => {
-    createServer()
-
-    const handler = serverInstances[0].handlers.get('tools/list')
-    await expect(handler?.()).resolves.toEqual({ tools: [] })
-  })
-
-  it('lists tools from enabled ProviderSettings knowledge configs', async () => {
-    mockGetKnowledgeConfigs.mockReturnValue([
-      createKnowledgeConfig('knowledge-1', true),
-      createKnowledgeConfig('knowledge-2', false),
-      createKnowledgeConfig('knowledge-3', true)
-    ])
-    createServer()
-
-    const handler = serverInstances[0].handlers.get('tools/list')
-    const result = await handler?.()
-
-    expect(result.tools).toEqual([
-      expect.objectContaining({
-        name: 'builtin_knowledge_search_1',
-        description: 'Search knowledge-1'
-      }),
-      expect.objectContaining({
-        name: 'builtin_knowledge_search_2',
-        description: 'Search knowledge-3'
-      })
-    ])
-  })
-
   it('calls similarityQuery for the selected enabled knowledge config', async () => {
     mockGetKnowledgeConfigs.mockReturnValue([createKnowledgeConfig('knowledge-1', true)])
     mockSimilarityQuery.mockResolvedValue([

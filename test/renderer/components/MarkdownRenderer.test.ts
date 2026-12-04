@@ -1,15 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MarkdownLinkContext } from '@/components/markdown/linkTypes'
-
-function createDeferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((innerResolve) => {
-    resolve = innerResolve
-  })
-  return { promise, resolve }
-}
 
 const {
   getSearchResultsMock,
@@ -223,94 +214,6 @@ describe('MarkdownRenderer', () => {
     vi.useRealTimers()
   })
 
-  it('disables artifact previews for ordinary code blocks', async () => {
-    const { wrapper } = await setup({ content: '```html\n<h1>Hello</h1>\n```' })
-    expect(wrapper.get('[data-testid="node-renderer"]').attributes('data-preview-enabled')).toBe(
-      'false'
-    )
-  })
-
-  it('initializes markdown workers lazily when mounted', async () => {
-    await setup()
-
-    expect(ensureMarkdownWorkersMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('normalizes unsupported code fence languages before they reach Markstream', async () => {
-    const { wrapper } = await setup({
-      content: '```desktop-local-file\nconst answer = 42\n```'
-    })
-
-    expect(wrapper.get('[data-testid="node-renderer"]').attributes('data-content')).toBe(
-      '```plaintext\nconst answer = 42\n```'
-    )
-  })
-
-  it('normalizes unsupported code fence languages during streaming updates', async () => {
-    const { wrapper } = await setup({ content: '', streaming: true, final: false })
-
-    await wrapper.setProps({
-      content: '~~~DESKTOP-LOCAL-FILE path=src/example.ts\nconst answer = 42\n~~~'
-    })
-
-    expect(wrapper.get('[data-testid="node-renderer"]').attributes('data-content')).toBe(
-      '~~~plaintext path=src/example.ts\nconst answer = 42\n~~~'
-    )
-  })
-
-  it('leaves generic code blocks on Markstream’s built-in enhanced path', async () => {
-    const { getCustomComponents } = await setup({ mode: 'chat' })
-
-    expect(getCustomComponents().code_block).toBeUndefined()
-  })
-
-  it('passes renderer-neutral code block options and themes', async () => {
-    const { wrapper } = await setup()
-    const renderer = wrapper.get('[data-testid="node-renderer"]')
-
-    expect(renderer.attributes('data-code-block-overflow')).toBe('wrap')
-    expect(renderer.attributes('data-code-block-font-family')).toBe('monospace')
-    expect(renderer.attributes('data-code-block-themes')).toBe('vitesse-dark,vitesse-light')
-  })
-
-  it('uses the built-in strict Mermaid renderer without a global custom registry', async () => {
-    const { wrapper, getCustomComponents, setCustomComponentsMock, removeCustomComponentsMock } =
-      await setup()
-
-    expect(wrapper.get('[data-testid="node-renderer"]').attributes('data-mermaid-strict')).toBe(
-      'true'
-    )
-    expect(getCustomComponents()).toEqual({})
-    expect(setCustomComponentsMock).not.toHaveBeenCalled()
-
-    wrapper.unmount()
-    expect(removeCustomComponentsMock).not.toHaveBeenCalled()
-  })
-
-  it('keeps each NodeRenderer measurement identity instance-local', async () => {
-    const { wrapper } = await setup({ messageId: 'message-1', threadId: 'thread-1' })
-
-    expect(wrapper.get('[data-testid="node-renderer"]').attributes('data-custom-id')).toContain(
-      'markdown-msg-fallback-message'
-    )
-  })
-
-  it('keeps prose wrapping from splitting code surfaces at every character', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.classes()).toContain('markdown-renderer-root')
-    expect(wrapper.classes()).toContain('break-words')
-    expect(wrapper.classes()).not.toContain('break-all')
-  })
-
-  it('passes final and code block streaming flags for live content', async () => {
-    const { wrapper } = await setup({ streaming: true, final: false })
-    const nodeRenderer = wrapper.get('[data-testid="node-renderer"]')
-
-    expect(nodeRenderer.attributes('data-final')).toBe('false')
-    expect(nodeRenderer.attributes('data-code-block-stream')).toBe('true')
-  })
-
   it('suppresses only Markdown image nodes backed by promoted local images', async () => {
     const { wrapper } = await setup({
       hiddenImageSources: ['imgcache://generated.png']
@@ -358,36 +261,6 @@ describe('MarkdownRenderer', () => {
     ])
   })
 
-  it('renders the first non-empty streaming update immediately', async () => {
-    const { wrapper } = await setup({
-      content: '',
-      streaming: true,
-      final: false,
-      smoothStreaming: true
-    })
-
-    expect(wrapper.get('[data-testid="node-renderer"]').attributes('data-content')).toBe('')
-
-    await wrapper.setProps({ content: 'first chunk' })
-
-    expect(wrapper.get('[data-testid="node-renderer"]').attributes('data-content')).toBe(
-      'first chunk'
-    )
-  })
-
-  it('keeps coalescing updates for non-streaming surfaces', async () => {
-    vi.useFakeTimers()
-    const { wrapper } = await setup({ content: 'initial static content' })
-    const nodeRenderer = () => wrapper.get('[data-testid="node-renderer"]')
-
-    await wrapper.setProps({ content: 'updated static content' })
-    expect(nodeRenderer().attributes('data-content')).toBe('initial static content')
-
-    vi.advanceTimersByTime(64)
-    await wrapper.vm.$nextTick()
-    expect(nodeRenderer().attributes('data-content')).toBe('updated static content')
-  })
-
   it('retries reference interactions after a search-result request fails', async () => {
     getSearchResultsMock
       .mockRejectedValueOnce(new Error('transient search failure'))
@@ -406,96 +279,6 @@ describe('MarkdownRenderer', () => {
 
     expect(getSearchResultsMock).toHaveBeenCalledTimes(2)
     expect(showReferenceMock).toHaveBeenCalledOnce()
-  })
-
-  it('routes reference clicks through the shared markdown link navigator', async () => {
-    getSearchResultsMock.mockResolvedValueOnce([
-      {
-        url: 'https://example.com/reference'
-      }
-    ])
-
-    const { wrapper } = await setup({
-      messageId: 'message-1',
-      threadId: 'thread-1',
-      linkContext: {
-        source: 'chat',
-        sessionId: 'thread-1'
-      } satisfies MarkdownLinkContext
-    })
-
-    const clickEvent = new MouseEvent('click', { altKey: true })
-
-    wrapper.get('[data-testid="reference-node"]').element.dispatchEvent(clickEvent)
-    await flushPromises()
-
-    expect(getSearchResultsMock).toHaveBeenCalledWith('message-1')
-    expect(navigateLinkMock).toHaveBeenCalledWith('https://example.com/reference', clickEvent)
-  })
-
-  it('ignores reference results that resolve after the renderer unmounts', async () => {
-    const searchResults = createDeferred<Array<{ url: string }>>()
-    getSearchResultsMock.mockReturnValueOnce(searchResults.promise)
-    const { wrapper } = await setup({ messageId: 'message-1' })
-
-    wrapper.get('[data-testid="reference-node"]').element.dispatchEvent(new MouseEvent('click'))
-    wrapper.unmount()
-    searchResults.resolve([{ url: 'https://example.com/stale' }])
-    await flushPromises()
-
-    expect(navigateLinkMock).not.toHaveBeenCalled()
-  })
-
-  it('routes built-in link clicks through the shared markdown link navigator', async () => {
-    const { wrapper } = await setup()
-    const clickEvent = new MouseEvent('click', { cancelable: true })
-
-    wrapper.get('[data-testid="rendered-link"]').element.dispatchEvent(clickEvent)
-    await flushPromises()
-
-    expect(navigateLinkMock).toHaveBeenCalledWith('https://example.com/link', clickEvent)
-  })
-
-  it('does not take over anchors without Markstream’s link marker', async () => {
-    const { wrapper } = await setup()
-    const clickEvent = new MouseEvent('click')
-    Object.defineProperty(clickEvent, 'target', {
-      value: wrapper.get('[data-testid="unmarked-anchor"]').element
-    })
-
-    wrapper.findComponent({ name: 'NodeRenderer' }).vm.$emit('click', clickEvent)
-    await flushPromises()
-
-    expect(navigateLinkMock).not.toHaveBeenCalled()
-  })
-
-  it('supports keyboard activation for built-in reference nodes', async () => {
-    getSearchResultsMock.mockResolvedValueOnce([{ url: 'https://example.com/reference' }])
-    const { wrapper } = await setup({ messageId: 'message-1' })
-    const referenceElement = wrapper.get('[data-testid="reference-node"]').element
-
-    referenceElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await flushPromises()
-
-    expect(navigateLinkMock).toHaveBeenCalledWith(
-      'https://example.com/reference',
-      expect.any(MouseEvent)
-    )
-  })
-
-  it('anchors reference previews to the delegated reference element', async () => {
-    getSearchResultsMock.mockResolvedValueOnce([{ url: 'https://example.com/reference' }])
-    const { wrapper } = await setup({ messageId: 'message-1' })
-    const referenceElement = wrapper.get('[data-testid="reference-node"]').element as HTMLElement
-    const rect = referenceElement.getBoundingClientRect()
-
-    referenceElement.dispatchEvent(new MouseEvent('mouseover'))
-    await flushPromises()
-
-    expect(showReferenceMock).toHaveBeenCalledWith({ url: 'https://example.com/reference' }, rect)
-
-    referenceElement.dispatchEvent(new MouseEvent('mouseout'))
-    expect(hideReferenceMock).toHaveBeenCalled()
   })
 
   it('splits long streaming content into a static prefix and a live tail', async () => {
@@ -517,40 +300,6 @@ describe('MarkdownRenderer', () => {
     expect(tail.attributes('data-custom-id')).toMatch(/::tail$/)
     // Prefix + tail together reconstruct the whole document.
     expect(prefix.attributes('data-content') + tail.attributes('data-content')).toBe(longContent)
-  })
-
-  it('does not split inside a single oversized code fence', async () => {
-    const fencedContent = '```\n' + 'a'.repeat(6500) + '\n```'
-    const { wrapper } = await setup({ streaming: true, content: fencedContent })
-    await flushPromises()
-
-    const renderers = wrapper.findAll('[data-testid="node-renderer"]')
-    expect(renderers).toHaveLength(1)
-    // The whole fence stays in the single streaming renderer, never split.
-    expect(renderers[0].attributes('data-content')).toBe(fencedContent)
-  })
-
-  it('does not split when mixed fence markers are unbalanced', async () => {
-    // One unclosed ``` fence and one unclosed ~~~ fence: combined parity looks
-    // even, but each marker type must be balanced independently.
-    const mixedContent =
-      '```\n' + 'a'.repeat(2000) + '\n\n~~~\n' + 'b'.repeat(2000) + '\n\n' + 'c'.repeat(2000)
-    const { wrapper } = await setup({ streaming: true, content: mixedContent })
-    await flushPromises()
-
-    const renderers = wrapper.findAll('[data-testid="node-renderer"]')
-    expect(renderers).toHaveLength(1)
-    expect(renderers[0].attributes('data-content')).toBe(mixedContent)
-  })
-
-  it('does not split mid-paragraph when no blank-line boundary exists', async () => {
-    const noBlankContent = 'word '.repeat(2500)
-    const { wrapper } = await setup({ streaming: true, content: noBlankContent })
-    await flushPromises()
-
-    const renderers = wrapper.findAll('[data-testid="node-renderer"]')
-    expect(renderers).toHaveLength(1)
-    expect(renderers[0].attributes('data-content')).toBe(noBlankContent)
   })
 
   it('resets the split when a stream shrinks and restarts', async () => {

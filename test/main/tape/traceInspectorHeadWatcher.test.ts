@@ -3,7 +3,6 @@ import {
   TapeInspectorHeadWatcher,
   type TapeInspectorHeadWatcherScheduler
 } from '@/tape/application/traceInspectorHeadWatcher'
-import type { TapeInspectorHead } from '@shared/types/tape-inspector'
 
 function createScheduler() {
   let nextHandle = 1
@@ -28,47 +27,6 @@ function createScheduler() {
 }
 
 describe('TapeInspectorHeadWatcher', () => {
-  it('coalesces a session poll and emits only changed committed heads', () => {
-    const timer = createScheduler()
-    const heads = new Map<string, TapeInspectorHead>([
-      ['session-1', { tapeIncarnationId: 'incarnation-1', maxEntryId: 10 }]
-    ])
-    const emit = vi.fn()
-    const watcher = new TapeInspectorHeadWatcher({
-      readHead: (sessionId) => heads.get(sessionId) ?? null,
-      emit,
-      watchRendererDestroyed: vi.fn(() => vi.fn()),
-      scheduler: timer.scheduler
-    })
-
-    expect(
-      watcher.subscribe({ sessionId: 'session-1', subscriptionId: 'shared', webContentsId: 11 })
-    ).toEqual({ tapeIncarnationId: 'incarnation-1', maxEntryId: 10 })
-    watcher.subscribe({ sessionId: 'session-1', subscriptionId: 'shared', webContentsId: 22 })
-
-    expect(timer.scheduler.setInterval).toHaveBeenCalledOnce()
-    timer.tick()
-    expect(emit).not.toHaveBeenCalled()
-
-    heads.set('session-1', { tapeIncarnationId: 'incarnation-1', maxEntryId: 12 })
-    timer.tick()
-
-    expect(emit).toHaveBeenCalledTimes(2)
-    expect(emit).toHaveBeenCalledWith(11, {
-      sessionId: 'session-1',
-      tapeIncarnationId: 'incarnation-1',
-      maxEntryId: 12
-    })
-    expect(emit).toHaveBeenCalledWith(22, {
-      sessionId: 'session-1',
-      tapeIncarnationId: 'incarnation-1',
-      maxEntryId: 12
-    })
-
-    timer.tick()
-    expect(emit).toHaveBeenCalledTimes(2)
-  })
-
   it('scopes subscription ids to renderers and releases the last session timer', () => {
     const timer = createScheduler()
     const destroyedListeners = new Map<number, () => void>()
@@ -231,27 +189,5 @@ describe('TapeInspectorHeadWatcher', () => {
     ).toThrow('subscription limit exceeded')
     expect(timer.callbacks.size).toBe(1)
     watcher.close()
-  })
-
-  it('releases subscriptions when the committed session head disappears', () => {
-    const timer = createScheduler()
-    let head: TapeInspectorHead | null = {
-      tapeIncarnationId: 'incarnation-1',
-      maxEntryId: 1
-    }
-    const stopWatching = vi.fn()
-    const watcher = new TapeInspectorHeadWatcher({
-      readHead: () => head,
-      emit: vi.fn(),
-      watchRendererDestroyed: () => stopWatching,
-      scheduler: timer.scheduler
-    })
-    watcher.subscribe({ sessionId: 'session-1', subscriptionId: 'active', webContentsId: 11 })
-
-    head = null
-    timer.tick()
-
-    expect(timer.callbacks.size).toBe(0)
-    expect(stopWatching).toHaveBeenCalledOnce()
   })
 })

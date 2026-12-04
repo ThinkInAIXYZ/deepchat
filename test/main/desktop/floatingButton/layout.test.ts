@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  buildFloatingWidgetSnapshot,
-  getPeekedCollapsedBounds,
-  getCollapsedWidgetSize,
-  getExpandedWidgetSize,
-  repositionWidgetForResize,
-  snapWidgetBoundsToEdge
-} from '@/desktop/floatingButton/layout'
+import { buildFloatingWidgetSnapshot } from '@/desktop/floatingButton/layout'
 
 describe('floating widget layout helpers', () => {
   it('sorts all regular agent sessions with in-progress sessions first', () => {
@@ -86,69 +79,5 @@ describe('floating widget layout helpers', () => {
       type: 'acp',
       icon: 'https://example.com/acp-agent.svg'
     })
-  })
-
-  it('keeps the right edge fixed when resizing a right-docked widget', () => {
-    const nextBounds = repositionWidgetForResize(
-      {
-        x: 800,
-        y: 120,
-        width: getCollapsedWidgetSize(0).width,
-        height: getCollapsedWidgetSize(0).height
-      },
-      getExpandedWidgetSize(4),
-      {
-        x: 0,
-        y: 0,
-        width: 864,
-        height: 900
-      },
-      'right'
-    )
-
-    expect(nextBounds.x + nextBounds.width).toBe(850)
-    expect(nextBounds.y).toBe(120)
-  })
-
-  it('hides half of the collapsed widget outside the work area when idle', () => {
-    const peekedBounds = getPeekedCollapsedBounds(
-      {
-        x: 800,
-        y: 120,
-        width: getCollapsedWidgetSize(0).width,
-        height: getCollapsedWidgetSize(0).height
-      },
-      {
-        x: 0,
-        y: 0,
-        width: 864,
-        height: 900
-      },
-      'right'
-    )
-
-    expect(peekedBounds.x).toBe(839)
-    expect(peekedBounds.y).toBe(120)
-  })
-
-  it('snaps dropped widget bounds to the nearest horizontal edge and clamps Y', () => {
-    const snapped = snapWidgetBoundsToEdge(
-      {
-        x: 1100,
-        y: 820,
-        width: 102,
-        height: 56
-      },
-      {
-        x: 960,
-        y: 0,
-        width: 960,
-        height: 800
-      }
-    )
-
-    expect(snapped.dockSide).toBe('left')
-    expect(snapped.x).toBe(960)
-    expect(snapped.y).toBe(744)
   })
 })

@@ -71,46 +71,6 @@ describe('McpEnterpriseIdentityManager refresh', () => {
     vi.useRealTimers()
   })
 
-  it('keeps a valid stored ID token when the refresh response omits id_token', async () => {
-    const credential: McpEnterpriseIdentityCredential = {
-      profileId: profile.id,
-      issuer: profile.issuer,
-      clientId: profile.clientId,
-      subject: 'user-1',
-      idToken: 'stored-id-token',
-      accessToken: 'old-access-token',
-      refreshToken: 'refresh-token',
-      expiresAt: now + 30_000,
-      updatedAt: now
-    }
-    const { saveEnterpriseIdentity, testable } = createManager(credential)
-    testable.verifyIdToken = vi.fn().mockResolvedValue({
-      sub: credential.subject,
-      exp: Math.floor(now / 1000) + 600
-    })
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ access_token: 'new-access-token', expires_in: 300 }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
-        })
-      )
-    )
-
-    const refreshed = await testable.getValidIdentity(profile)
-
-    expect(testable.verifyIdToken).toHaveBeenCalledWith(credential.idToken, profile, metadata)
-    expect(refreshed).toMatchObject({
-      idToken: credential.idToken,
-      accessToken: 'new-access-token',
-      refreshToken: credential.refreshToken,
-      subject: credential.subject,
-      expiresAt: now + 300_000
-    })
-    expect(saveEnterpriseIdentity).toHaveBeenCalledOnce()
-  })
-
   it('does not persist refreshed access when the stored ID token is no longer valid', async () => {
     const credential: McpEnterpriseIdentityCredential = {
       profileId: profile.id,

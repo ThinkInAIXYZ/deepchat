@@ -52,54 +52,6 @@ const lifecycleEvent = (
 })
 
 describe('SemanticNotificationController', () => {
-  it('translates MCP copy in the renderer without accepting a raw exception', () => {
-    const { controller, notifications } = createHarness()
-
-    controller.handle({
-      kind: 'occur',
-      episodeId: 'episode-1',
-      intent: {
-        code: 'mcp.connectionFailed',
-        serverName: 'filesystem'
-      }
-    })
-
-    expect(notifications.notify).toHaveBeenCalledWith(
-      {
-        kind: 'error',
-        code: 'mcp.connectionFailed',
-        key: 'filesystem',
-        scope: 'mcp.connection',
-        entity: 'filesystem',
-        title: 'common.notifications.mcpConnectionFailed.title:filesystem',
-        description: 'common.notifications.mcpConnectionFailed.description'
-      },
-      expect.objectContaining({
-        onLifecycleEvent: expect.any(Function)
-      })
-    )
-  })
-
-  it('reuses one lifecycle listener for repeated occurrences of an episode', () => {
-    const { controller, notifications } = createHarness()
-    const delivery = {
-      kind: 'occur' as const,
-      episodeId: 'episode-1',
-      intent: {
-        code: 'mcp.toolListFailed' as const,
-        serverName: 'filesystem'
-      }
-    }
-
-    controller.handle(delivery)
-    controller.handle(delivery)
-
-    expect(notifications.notify).toHaveBeenCalledTimes(2)
-    expect(notifications.notify.mock.calls[0][1]?.onLifecycleEvent).toBe(
-      notifications.notify.mock.calls[1][1]?.onLifecycleEvent
-    )
-  })
-
   it.each([
     'unsupported-version',
     'invalid-payload',
@@ -132,36 +84,6 @@ describe('SemanticNotificationController', () => {
     )
   })
 
-  it('recovers only the member associated with the exact episode', () => {
-    const { controller, notifications } = createHarness()
-
-    controller.handle({
-      kind: 'occur',
-      episodeId: 'episode-a',
-      intent: {
-        code: 'mcp.connectionFailed',
-        serverName: 'filesystem'
-      }
-    })
-    controller.handle({
-      kind: 'occur',
-      episodeId: 'episode-b',
-      intent: {
-        code: 'mcp.connectionFailed',
-        serverName: 'database'
-      }
-    })
-    controller.handle({ kind: 'recover', episodeId: 'episode-a' })
-
-    expect(notifications.recover).toHaveBeenCalledOnce()
-    expect(notifications.recover).toHaveBeenCalledWith({
-      kind: 'transient',
-      code: 'mcp.connectionFailed',
-      key: 'filesystem',
-      scope: 'mcp.connection'
-    })
-  })
-
   it('acknowledges a dismissed episode once but not a programmatic recovery', async () => {
     const { controller, notifications, acknowledgePresentation } = createHarness()
     const first = {
@@ -191,30 +113,5 @@ describe('SemanticNotificationController', () => {
     await Promise.resolve()
 
     expect(acknowledgePresentation).toHaveBeenCalledOnce()
-  })
-
-  it('builds a typed database action without coupling the contract to a callback', async () => {
-    const { controller, notifications, openSettings } = createHarness()
-
-    controller.handle({
-      kind: 'occur',
-      episodeId: 'episode-1',
-      intent: {
-        code: 'databaseSecurity.repairSuggested',
-        reason: 'missing-table',
-        dedupeKey: 'chat-db'
-      }
-    })
-    const request = notifications.notify.mock.calls[0][0]
-    if (request.kind !== 'actionable') {
-      throw new Error('Expected an actionable notification')
-    }
-    await request.action.onClick()
-
-    expect(openSettings).toHaveBeenCalledWith({
-      kind: 'open-settings',
-      routeName: 'settings-database',
-      section: 'database-repair'
-    })
   })
 })

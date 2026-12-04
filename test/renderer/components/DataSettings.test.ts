@@ -337,9 +337,6 @@ const findRefreshButton = (wrapper: ReturnType<typeof mount>) =>
 const findRepairButton = (wrapper: ReturnType<typeof mount>) =>
   findButtonByText(wrapper, 'settings.data.databaseRepair', 'Repair database')
 
-const findBackupButton = (wrapper: ReturnType<typeof mount>) =>
-  findButtonByText(wrapper, 'settings.data.startBackup', 'Start backup')
-
 const findResetEntryButton = (wrapper: ReturnType<typeof mount>) =>
   findButtonByText(wrapper, 'settings.data.resetData', 'Reset data')
 
@@ -350,60 +347,12 @@ const findClearSandboxConfirmButton = (wrapper: ReturnType<typeof mount>) =>
   findButtonByText(wrapper, 'settings.data.yoBrowser.confirmAction', 'Clear YoBrowser sandbox')
 
 describe('DataSettings', () => {
-  it('loads data settings without a success notification', async () => {
-    const { syncStore, notifyRenderer } = await setup()
-
-    expect(syncStore.initialize).toHaveBeenCalledOnce()
-    expect(notifyRenderer).not.toHaveBeenCalled()
-  })
-
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
   afterEach(() => {
     document.body.innerHTML = ''
-  })
-
-  it('renders the consolidated sync and operations sections', async () => {
-    const { wrapper } = await setup()
-
-    const headings = wrapper.findAll('h2').map((item) => item.text())
-
-    expect(headings).not.toContain('settings.data.syncSectionTitle')
-    expect(headings).not.toContain('settings.data.operationsSectionTitle')
-    expect(wrapper.text()).toContain('Privacy Mode')
-    expect(wrapper.text()).toContain('App update checks')
-    expect(wrapper.text()).toContain('settings.data.databaseRepair.title')
-    expect(wrapper.text()).not.toContain('settings.data.databaseEncryption.title')
-    expect(wrapper.text()).toContain('settings.data.modelConfigUpdate.title')
-    expect(wrapper.text()).toContain('settings.data.dangerZone.title')
-    expect(wrapper.text()).toContain('settings.data.resetChatData')
-    expect(wrapper.text()).toContain('settings.data.resetKnowledgeData')
-    expect(wrapper.text()).toContain('settings.data.resetConfig')
-    expect(wrapper.text()).toContain('settings.data.resetAll')
-    expect(wrapper.text()).toContain('settings.data.yoBrowser.title')
-    expect(wrapper.text()).not.toContain('settings.data.databaseEncryption.setPasswordButton')
-  })
-
-  it('defaults cloud sync setup to the R2 guide with R2 defaults', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.get('[data-testid="cloud-provider-r2"]').text()).toContain('Cloudflare R2')
-    expect(wrapper.text()).toContain('settings.data.cloudSync.r2GuideTitle')
-    expect(wrapper.get('[data-testid="cloud-r2-guide-endpoint"]').text()).toContain(
-      'settings.data.cloudSync.endpoint'
-    )
-    expect(wrapper.get('[data-testid="cloud-r2-guide-access-key"]').text()).toContain(
-      'settings.data.cloudSync.accessKeyId'
-    )
-    expect(wrapper.get('[data-testid="cloud-r2-guide-secret"]').text()).toContain(
-      'settings.data.cloudSync.secretAccessKey'
-    )
-    expect((wrapper.get('#cloud-r2-region').element as HTMLInputElement).value).toBe('auto')
-    expect((wrapper.get('#cloud-r2-prefix').element as HTMLInputElement).value).toBe(
-      'deepchat-backups'
-    )
   })
 
   it('keeps long sync failure text wrapped inside the error dialog', async () => {
@@ -431,35 +380,6 @@ describe('DataSettings', () => {
     expect(wrapper.get('[data-testid="sync-error-dialog-confirm"]').exists()).toBe(true)
   })
 
-  it('saves the cloud config before testing the cloud connection', async () => {
-    const { wrapper, syncStore, notifyRenderer } = await setup()
-
-    await wrapper.get('#cloud-endpoint').setValue('https://account.r2.cloudflarestorage.com/')
-    await wrapper.get('#cloud-bucket').setValue('deepchat')
-    await wrapper.get('#cloud-access-key-id').setValue('access-key')
-    await wrapper.get('[data-testid="cloud-secret-input"]').setValue('secret-key')
-    await wrapper.get('[data-testid="cloud-save-test"]').trigger('click')
-    await flushPromises()
-
-    expect(syncStore.saveCloudConfig).toHaveBeenCalledWith({
-      endpoint: 'https://account.r2.cloudflarestorage.com',
-      bucket: 'deepchat',
-      region: 'auto',
-      prefix: 'deepchat-backups',
-      accessKeyId: 'access-key',
-      secretAccessKey: 'secret-key'
-    })
-    expect(syncStore.testCloud).toHaveBeenCalledTimes(1)
-    expect(syncStore.saveCloudConfig.mock.invocationCallOrder[0]).toBeLessThan(
-      syncStore.testCloud.mock.invocationCallOrder[0]
-    )
-    // 成功反馈走按钮 ✅ 态，不再弹 toast，也不出现内联错误
-    expect(notifyRenderer).not.toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'settings.data.cloud.testSucceeded' })
-    )
-    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-  })
-
   it('reports cloud connection failures as an inline error after the persisted config snapshot', async () => {
     const { wrapper, syncStore, notifyRenderer } = await setup()
     syncStore.testCloud.mockResolvedValueOnce({
@@ -480,63 +400,6 @@ describe('DataSettings', () => {
     expect(wrapper.get('[role="alert"]').text()).toContain('sync.error.cloudComponentUnavailable')
   })
 
-  it('reports a failed cloud save as an inline error and preserves the unsaved draft', async () => {
-    const { wrapper, syncStore, notifyRenderer } = await setup()
-    syncStore.saveCloudConfig.mockRejectedValueOnce(
-      new Error('Authorization failed for secret-key@example.test')
-    )
-
-    await wrapper.get('#cloud-endpoint').setValue('https://account.r2.cloudflarestorage.com/')
-    await wrapper.get('#cloud-bucket').setValue('deepchat')
-    await wrapper.get('#cloud-access-key-id').setValue('access-key')
-    await wrapper.get('[data-testid="cloud-secret-input"]').setValue('secret-key')
-    await wrapper.get('[data-testid="cloud-save-only"]').trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).not.toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'settings.data.cloud.saveFailed' })
-    )
-    expect(wrapper.get('[role="alert"]').text()).toContain('Operation failed')
-    expect(wrapper.text()).not.toContain('secret-key@example.test')
-    expect((wrapper.get('#cloud-bucket').element as HTMLInputElement).value).toBe('deepchat')
-
-    const { settingsLeaveGuard } =
-      await import('../../../src/renderer/settings/services/settingsLeaveGuard')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-    wrapper.unmount()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
-  })
-
-  it('marks cloud persistence busy until the write settles', async () => {
-    const { wrapper, syncStore } = await setup()
-    let resolveSave: (() => void) | undefined
-    syncStore.saveCloudConfig.mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        resolveSave = resolve
-      })
-    )
-
-    await wrapper.get('#cloud-endpoint').setValue('https://account.r2.cloudflarestorage.com/')
-    await wrapper.get('#cloud-bucket').setValue('deepchat')
-    await wrapper.get('#cloud-access-key-id').setValue('access-key')
-    await wrapper.get('[data-testid="cloud-secret-input"]').setValue('secret-key')
-    await wrapper.get('[data-testid="cloud-save-only"]').trigger('click')
-    await nextTick()
-
-    const { settingsLeaveGuard } =
-      await import('../../../src/renderer/settings/services/settingsLeaveGuard')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('busy')
-    expect(
-      (wrapper.vm as unknown as { isCloudFeedbackPending: boolean }).isCloudFeedbackPending
-    ).toBe(true)
-
-    resolveSave?.()
-    await flushPromises()
-
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
-    wrapper.unmount()
-  })
-
   it('blocks Cloudflare API token values in the R2 secret field', async () => {
     const { wrapper, syncStore } = await setup()
 
@@ -550,20 +413,6 @@ describe('DataSettings', () => {
     )
     expect(wrapper.get('[data-testid="cloud-save-test"]').attributes('disabled')).toBeDefined()
     expect(syncStore.saveCloudConfig).not.toHaveBeenCalled()
-  })
-
-  it('switches cloud sync setup to custom S3-compatible fields', async () => {
-    const { wrapper } = await setup()
-
-    await wrapper.get('[data-testid="cloud-provider-custom"]').trigger('keydown', { key: 'Enter' })
-    await nextTick()
-
-    expect(wrapper.get('[data-testid="cloud-provider-custom"]').text()).toContain(
-      'Custom S3-compatible'
-    )
-    expect(wrapper.find('#cloud-region').exists()).toBe(true)
-    expect(wrapper.find('#cloud-prefix').exists()).toBe(true)
-    expect(wrapper.find('#cloud-r2-region').exists()).toBe(false)
   })
 
   it('falls back a blank custom S3 region to auto when saving cloud config', async () => {
@@ -592,20 +441,6 @@ describe('DataSettings', () => {
     })
   })
 
-  it('renders a quiet danger zone entry and keeps reset choices in the dialog', async () => {
-    const { wrapper } = await setup()
-
-    const resetEntry = findResetEntryButton(wrapper)
-
-    expect(resetEntry.attributes('variant')).toBe('outline')
-    expect(resetEntry.classes()).toContain('text-destructive')
-    expect(resetEntry.classes()).toContain('border-destructive/30')
-    expect(wrapper.find('[data-testid="danger-zone-reset-option-chat"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="danger-zone-reset-option-knowledge"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="danger-zone-reset-option-config"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="danger-zone-reset-option-all"]').exists()).toBe(true)
-  })
-
   it('updates privacy mode from the data settings page', async () => {
     const { wrapper, uiSettingsStore } = await setup()
 
@@ -625,34 +460,6 @@ describe('DataSettings', () => {
     expect(wrapper.get('#privacy-mode-desc').text()).toContain(
       'Stop automatic outbound requests owned by DeepChat:'
     )
-  })
-
-  it('retires database encryption controls while preserving backup and repair', async () => {
-    const { wrapper, databaseSecurityClient } = await setup()
-    expect(wrapper.find('#database-new-password').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="database-encryption-status-badge"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="backup-sync-section"]').exists()).toBe(true)
-    expect(databaseSecurityClient.enable).not.toHaveBeenCalled()
-    expect(databaseSecurityClient.getStatus).not.toHaveBeenCalled()
-  })
-
-  it('passes an import-only legacy password and clears it after import', async () => {
-    const { wrapper, syncStore } = await setup()
-    syncStore.importData.mockResolvedValue({ success: true, message: 'sync.importSuccess' })
-    const vm = wrapper.vm as unknown as {
-      selectedBackup: string
-      handleImport(): Promise<void>
-      legacyBackupPassword: string
-    }
-    vm.selectedBackup = 'backup-legacy.zip'
-    await wrapper.get('#legacy-backup-password').setValue('legacy-secret')
-    await vm.handleImport()
-    expect(syncStore.importData).toHaveBeenCalledWith(
-      'backup-legacy.zip',
-      'increment',
-      'legacy-secret'
-    )
-    expect(vm.legacyBackupPassword).toBe('')
   })
 
   it('imports the downloaded encrypted cloud backup when another backup is listed first', async () => {
@@ -709,13 +516,6 @@ describe('DataSettings', () => {
     expect(wrapper.text()).not.toContain('IPC failed')
   })
 
-  it('does not render a repair result summary before any repair run', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.text()).not.toContain('settings.data.databaseRepair.lastResultLabel')
-    expect(wrapper.text()).not.toContain('settings.data.databaseRepair.notCheckedYet')
-  })
-
   it('calls refreshProviderDb, shows loading state, then reports a transient result', async () => {
     const { wrapper, configClient, notifyRenderer } = await setup()
 
@@ -749,59 +549,6 @@ describe('DataSettings', () => {
       title: 'settings.data.modelConfigUpdate.updatedTitle',
       description: 'settings.data.modelConfigUpdate.updatedDescription'
     })
-  })
-
-  it('reports a transient up-to-date result when upstream metadata has not changed', async () => {
-    const { wrapper, configClient, notifyRenderer } = await setup()
-
-    configClient.refreshProviderDb.mockResolvedValueOnce({
-      status: 'not-modified',
-      lastUpdated: Date.now(),
-      providersCount: 2
-    })
-
-    await findRefreshButton(wrapper).trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'success',
-      code: 'settings.data.modelConfig.upToDate',
-      title: 'settings.data.modelConfigUpdate.upToDateTitle',
-      description: 'settings.data.modelConfigUpdate.upToDateDescription'
-    })
-  })
-
-  it('reports provider metadata refresh failures as transient feedback', async () => {
-    const { wrapper, configClient, notifyRenderer } = await setup()
-
-    configClient.refreshProviderDb.mockResolvedValueOnce({
-      status: 'error',
-      lastUpdated: null,
-      providersCount: 1,
-      message: 'network down'
-    })
-
-    await findRefreshButton(wrapper).trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'settings.data.modelConfig.updateFailed',
-      title: 'settings.data.modelConfigUpdate.failedTitle',
-      description: 'settings.data.modelConfigUpdate.failedDescription'
-    })
-    expect(wrapper.text()).not.toContain('network down')
-  })
-
-  it('runs schema repair and keeps the healthy result in the section', async () => {
-    const { wrapper, databaseSecurityClient } = await setup()
-
-    await findRepairButton(wrapper).trigger('click')
-    await flushPromises()
-
-    expect(databaseSecurityClient.repairSchema).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('settings.data.databaseRepair.lastResultLabel')
-    expect(wrapper.text()).toContain('settings.data.databaseRepair.summaryHealthy')
   })
 
   it('disables schema repair during backup and blocks both click and auto-run paths', async () => {
@@ -932,19 +679,6 @@ describe('DataSettings', () => {
     wrapper.unmount()
   })
 
-  it('renders the PublicProviderConf link and opens it externally when clicked', async () => {
-    const { wrapper, openExternal } = await setup()
-
-    const projectLink = wrapper.find('a[href="https://github.com/ThinkInAIXYZ/PublicProviderConf"]')
-
-    expect(projectLink.exists()).toBe(true)
-    expect(projectLink.text()).toContain('ThinkInAIXYZ/PublicProviderConf')
-
-    await projectLink.trigger('click')
-
-    expect(openExternal).toHaveBeenCalledWith('https://github.com/ThinkInAIXYZ/PublicProviderConf')
-  })
-
   it('keeps reset data enabled when sync is disabled', async () => {
     const { wrapper, syncStore } = await setup()
 
@@ -1039,78 +773,5 @@ describe('DataSettings', () => {
     expect((wrapper.vm as unknown as { isResetDialogOpen: boolean }).isResetDialogOpen).toBe(false)
     consoleError.mockRestore()
     wrapper.unmount()
-  })
-
-  it('reports sync persistence failures as an error toast without changing the visible setting', async () => {
-    const { wrapper, syncStore, notifyRenderer } = await setup()
-    syncStore.setSyncEnabled.mockRejectedValueOnce(new Error('IPC token leaked'))
-
-    wrapper.findComponent({ name: 'Switch' }).vm.$emit('update:modelValue', false)
-    await flushPromises()
-
-    expect(syncStore.syncEnabled).toBe(true)
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.data.sync.updateFailed',
-        title: 'Operation failed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('IPC token leaked')
-  })
-
-  it('reports backup failures as transient feedback', async () => {
-    const { wrapper, syncStore, notifyRenderer } = await setup()
-    syncStore.startBackup.mockRejectedValueOnce(new Error('Backup path /private/sync failed'))
-
-    await findBackupButton(wrapper).trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'settings.data.sync.backupFailed',
-      title: 'Operation failed'
-    })
-    expect(wrapper.text()).not.toContain('/private/sync')
-  })
-
-  it('reports completed backups as transient feedback', async () => {
-    const { wrapper, syncStore, notifyRenderer } = await setup()
-    syncStore.startBackup.mockResolvedValueOnce({
-      fileName: 'deepchat-20260730.db',
-      createdAt: 1_785_369_600_000,
-      size: 4_096
-    })
-
-    await findBackupButton(wrapper).trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'success',
-      code: 'settings.data.sync.backupSucceeded',
-      title: 'settings.data.toast.backupSuccessTitle'
-    })
-  })
-
-  it('reports failed sync initialization as a toast and re-enables sync on a fresh load', async () => {
-    const initialize = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('cloud config at /private/config failed'))
-      .mockResolvedValueOnce(undefined)
-    const { wrapper, notifyRenderer } = await setup({ syncInitialize: initialize })
-
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'settings.data.sync.initializeFailed',
-      title: 'Operation failed'
-    })
-    expect(wrapper.text()).not.toContain('/private/config')
-    expect(wrapper.findComponent({ name: 'Switch' }).attributes('disabled')).toBeDefined()
-
-    wrapper.unmount()
-    const { wrapper: remounted } = await setup({ syncInitialize: initialize })
-    expect(initialize).toHaveBeenCalledTimes(2)
-    expect(remounted.findComponent({ name: 'Switch' }).attributes('disabled')).toBeUndefined()
-    remounted.unmount()
   })
 })

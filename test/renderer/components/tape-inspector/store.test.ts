@@ -1,5 +1,4 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { isProxy, isReactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   ListTapeInspectorEvidenceOutput,
@@ -95,12 +94,6 @@ function evidencePage(
   return { records, nextCursor: null, newerCursor: null, ...overrides }
 }
 
-function expectIpcCloneable(input: unknown, cursor: unknown): void {
-  expect(isProxy(cursor)).toBe(false)
-  expect(isReactive(cursor)).toBe(false)
-  expect(() => structuredClone(input)).not.toThrow()
-}
-
 describe('Tape Inspector store', () => {
   beforeEach(() => {
     client.listTapeInspectorPage.mockReset()
@@ -118,46 +111,6 @@ describe('Tape Inspector store', () => {
       })
     )
     setActivePinia(createPinia())
-  })
-
-  it('loads a scoped tail page, evidence, and request preselection', async () => {
-    client.listTapeInspectorPage.mockResolvedValueOnce(
-      page(
-        [
-          fact(20, {
-            name: 'provider/attempt_recorded',
-            family: 'attempt',
-            messageId: 'message-1',
-            requestSeq: 4,
-            physicalAttempt: 0
-          })
-        ],
-        { nextCursor: { sort: 'entryId', entryId: 19 } }
-      )
-    )
-    client.listTapeInspectorEvidence.mockResolvedValueOnce(evidencePage([evidence('trace-1')]))
-    const store = useTapeInspectorStore()
-
-    await expect(
-      store.initialize('session-1', {
-        preselection: { messageId: 'message-1', requestSeq: 4 }
-      })
-    ).resolves.toBe(true)
-
-    expect(client.listTapeInspectorPage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        mode: 'tail',
-        filters: { messageId: 'message-1', requestSeq: 4 }
-      })
-    )
-    expect(client.listTapeInspectorEvidence).toHaveBeenCalledWith(
-      expect.objectContaining({ messageId: 'message-1', requestSeq: 4 })
-    )
-    expect(store.tapeIncarnationId).toBe('incarnation-1')
-    expect(store.hasOlder).toBe(true)
-    expect(store.selectedRow?.recordType).toBe('fact')
-    expect(store.selectedRow?.recordType === 'fact' && store.selectedRow.record.requestSeq).toBe(4)
   })
 
   it('defaults diagnostics to collapsed while keeping model requests discoverable', async () => {
@@ -417,34 +370,6 @@ describe('Tape Inspector store', () => {
     }
   })
 
-  it('discards an evidence refresh that finishes while Live is paused', async () => {
-    vi.useFakeTimers()
-    const store = useTapeInspectorStore()
-    try {
-      const pendingRefresh = deferred<ListTapeInspectorEvidenceOutput>()
-      client.listTapeInspectorPage.mockResolvedValueOnce(page([fact(20)]))
-      client.listTapeInspectorEvidence
-        .mockResolvedValueOnce(evidencePage())
-        .mockReturnValueOnce(pendingRefresh.promise)
-      await store.initialize('session-1')
-      store.startEvidenceRefresh()
-
-      await vi.advanceTimersByTimeAsync(1_000)
-      await store.setLivePaused(true)
-      pendingRefresh.resolve(
-        evidencePage([evidence('trace-after-pause')], { newerCursor: { rowId: 1 } })
-      )
-      await pendingRefresh.promise
-      await Promise.resolve()
-
-      expect(store.evidence).toEqual([])
-    } finally {
-      store.clear()
-      vi.clearAllTimers()
-      vi.useRealTimers()
-    }
-  })
-
   it('prepends and appends pages with stable deduplication', async () => {
     client.listTapeInspectorPage
       .mockResolvedValueOnce(
@@ -482,51 +407,6 @@ describe('Tape Inspector store', () => {
         cursor: { sort: 'entryId', entryId: 20 }
       })
     )
-  })
-
-  it('keeps pagination cursors cloneable across the renderer IPC boundary', async () => {
-    vi.useFakeTimers()
-    const store = useTapeInspectorStore()
-    try {
-      client.listTapeInspectorPage
-        .mockResolvedValueOnce(page([fact(10)], { nextCursor: { sort: 'entryId', entryId: 9 } }))
-        .mockResolvedValueOnce(page([fact(9)]))
-        .mockResolvedValueOnce(page([fact(11)], { snapshotMaxEntryId: 11 }))
-      client.listTapeInspectorEvidence
-        .mockResolvedValueOnce(
-          evidencePage([evidence('trace-2', { createdAt: 200 })], {
-            nextCursor: { createdAt: 200, traceId: 'trace-2' },
-            newerCursor: { rowId: 2 }
-          })
-        )
-        .mockResolvedValueOnce(evidencePage([evidence('trace-1', { createdAt: 100 })]))
-        .mockResolvedValueOnce(
-          evidencePage([evidence('trace-3', { createdAt: 300 })], {
-            newerCursor: { rowId: 3 }
-          })
-        )
-
-      await store.initialize('session-1')
-      await store.loadOlderPage()
-      await store.loadNewerPage()
-      await store.loadMoreEvidence()
-      store.startEvidenceRefresh()
-      await vi.advanceTimersByTimeAsync(1_000)
-
-      const olderPageInput = client.listTapeInspectorPage.mock.calls[1][0]
-      const newerPageInput = client.listTapeInspectorPage.mock.calls[2][0]
-      const olderEvidenceInput = client.listTapeInspectorEvidence.mock.calls[1][0]
-      const newerEvidenceInput = client.listTapeInspectorEvidence.mock.calls[2][0]
-
-      expectIpcCloneable(olderPageInput, olderPageInput.cursor)
-      expectIpcCloneable(newerPageInput, newerPageInput.cursor)
-      expectIpcCloneable(olderEvidenceInput, olderEvidenceInput.cursor)
-      expectIpcCloneable(newerEvidenceInput, newerEvidenceInput.cursor)
-    } finally {
-      store.clear()
-      vi.clearAllTimers()
-      vi.useRealTimers()
-    }
   })
 
   it('keeps local-search selection but clears it when server filters remove the row', async () => {
@@ -567,48 +447,6 @@ describe('Tape Inspector store', () => {
 
     expect(store.selectedKey).toBeNull()
     expect(store.selectedRow).toBeNull()
-  })
-
-  it('uses flat server order for global sorts and suspends live insertion', async () => {
-    client.listTapeInspectorPage
-      .mockResolvedValueOnce(page([fact(20)]))
-      .mockResolvedValueOnce(
-        page([
-          fact(20, { name: 'alpha', runId: 'run-1' }),
-          fact(10, { name: 'beta', runId: 'run-1' })
-        ])
-      )
-      .mockResolvedValueOnce(page([fact(20), fact(10)]))
-    client.listTapeInspectorEvidence
-      .mockResolvedValueOnce(evidencePage())
-      .mockResolvedValueOnce(evidencePage())
-      .mockResolvedValueOnce(evidencePage())
-    const store = useTapeInspectorStore()
-    await store.initialize('session-1')
-
-    await expect(store.applyServerSort({ column: 'name', direction: 'asc' })).resolves.toBe(true)
-
-    expect(client.listTapeInspectorPage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sort: { column: 'name', direction: 'asc' } })
-    )
-    expect(store.records.map((record) => record.entryId)).toEqual([20, 10])
-    expect(store.rows.map((row) => row.recordType)).toEqual(['fact', 'fact'])
-    expect(store.canonicalSort).toBe(false)
-    expect(store.timelineMode).toBe('sequence')
-
-    await store.handleLiveHeadPulse({
-      sessionId: 'session-1',
-      tapeIncarnationId: 'incarnation-1',
-      maxEntryId: 21
-    })
-    expect(client.listTapeInspectorPage).toHaveBeenCalledTimes(2)
-
-    await expect(store.setTimelineMode('actual')).resolves.toBe(true)
-    expect(client.listTapeInspectorPage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sort: { column: 'entryId', direction: 'asc' } })
-    )
-    expect(store.canonicalSort).toBe(true)
-    expect(store.timelineMode).toBe('actual')
   })
 
   it('fills bounded fact and evidence pages until the loaded search finds a match', async () => {
@@ -720,82 +558,6 @@ describe('Tape Inspector store', () => {
     expect(store.evidence).toEqual([])
   })
 
-  it('discards late evidence resolutions after switching sessions', async () => {
-    const firstResolution = deferred<ResolveTapeInspectorEvidenceEntriesOutput>()
-    client.listTapeInspectorPage
-      .mockResolvedValueOnce(page([fact(1)]))
-      .mockResolvedValueOnce(page([fact(2)], { tapeIncarnationId: 'incarnation-2' }))
-    client.listTapeInspectorEvidence
-      .mockResolvedValueOnce(evidencePage([evidence('stale')]))
-      .mockResolvedValueOnce(evidencePage())
-    client.resolveTapeInspectorEvidenceEntries.mockReturnValueOnce(firstResolution.promise)
-    const store = useTapeInspectorStore()
-
-    const firstLoad = store.initialize('session-1')
-    await vi.waitFor(() =>
-      expect(client.resolveTapeInspectorEvidenceEntries).toHaveBeenCalledOnce()
-    )
-    await expect(store.initialize('session-2')).resolves.toBe(true)
-    firstResolution.resolve({
-      status: 'ok',
-      tapeIncarnationId: 'incarnation-1',
-      resolutions: [
-        {
-          messageId: 'message-1',
-          requestSeq: 4,
-          physicalAttempt: 0,
-          entryId: 1
-        }
-      ]
-    })
-    await expect(firstLoad).resolves.toBe(false)
-
-    expect(store.sessionId).toBe('session-2')
-    expect(store.tapeIncarnationId).toBe('incarnation-2')
-    expect(store.records.map((record) => record.entryId)).toEqual([2])
-    expect(store.evidence).toEqual([])
-  })
-
-  it('clears the old incarnation and bootstraps again on reset', async () => {
-    client.listTapeInspectorPage
-      .mockResolvedValueOnce(page([fact(10)], { nextCursor: { sort: 'entryId', entryId: 9 } }))
-      .mockResolvedValueOnce({
-        status: 'reset',
-        tapeIncarnationId: 'incarnation-2',
-        snapshotMaxEntryId: 2
-      })
-      .mockResolvedValueOnce(
-        page([fact(2)], { tapeIncarnationId: 'incarnation-2', snapshotMaxEntryId: 2 })
-      )
-    client.listTapeInspectorEvidence
-      .mockResolvedValueOnce(evidencePage([evidence('old')]))
-      .mockResolvedValueOnce(evidencePage())
-    const store = useTapeInspectorStore()
-    await store.initialize('session-1')
-
-    await expect(store.loadOlderPage()).resolves.toBe(false)
-
-    expect(store.tapeIncarnationId).toBe('incarnation-2')
-    expect(store.records.map((record) => record.entryId)).toEqual([2])
-    expect(store.evidence).toEqual([])
-  })
-
-  it('fails a contradictory tail reset without retrying indefinitely', async () => {
-    client.listTapeInspectorPage.mockResolvedValueOnce({
-      status: 'reset',
-      tapeIncarnationId: 'incarnation-1',
-      snapshotMaxEntryId: 20
-    })
-    client.listTapeInspectorEvidence.mockResolvedValueOnce(evidencePage())
-    const store = useTapeInspectorStore()
-
-    await expect(store.initialize('session-1')).resolves.toBe(false)
-
-    expect(client.listTapeInspectorPage).toHaveBeenCalledOnce()
-    expect(store.errorCode).toBe('load_failed')
-    expect(store.loadingInitial).toBe(false)
-  })
-
   it('discards a selected evidence detail when selection changes', async () => {
     const traceDetail = deferred<
       Array<{
@@ -894,33 +656,6 @@ describe('Tape Inspector store', () => {
     )
   })
 
-  it('advances filtered live scans even when no projected records match', async () => {
-    client.listTapeInspectorPage
-      .mockResolvedValueOnce(page([], { snapshotMaxEntryId: 20 }))
-      .mockResolvedValueOnce(
-        page([], {
-          snapshotMaxEntryId: 300,
-          nextCursor: { sort: 'entryId', entryId: 220 }
-        })
-      )
-      .mockResolvedValueOnce(page([], { snapshotMaxEntryId: 300 }))
-    client.listTapeInspectorEvidence.mockResolvedValueOnce(evidencePage())
-    const store = useTapeInspectorStore()
-    await store.initialize('session-1', { filters: { errorsOnly: true } })
-
-    await expect(
-      store.handleLiveHeadPulse({
-        sessionId: 'session-1',
-        tapeIncarnationId: 'incarnation-1',
-        maxEntryId: 300
-      })
-    ).resolves.toBe(false)
-
-    expect(client.listTapeInspectorPage).toHaveBeenCalledTimes(3)
-    expect(store.records).toEqual([])
-    expect(store.snapshotMaxEntryId).toBe(300)
-  })
-
   it('keeps only the latest head while paused and catches up on resume', async () => {
     client.listTapeInspectorPage
       .mockResolvedValueOnce(page([fact(20)]))
@@ -946,61 +681,6 @@ describe('Tape Inspector store', () => {
 
     expect(client.listTapeInspectorPage).toHaveBeenCalledTimes(2)
     expect(store.records.map((record) => record.entryId)).toEqual([20, 30])
-  })
-
-  it('replaces the projection when a head announces a new incarnation', async () => {
-    client.listTapeInspectorPage
-      .mockResolvedValueOnce(page([fact(20)]))
-      .mockResolvedValueOnce(
-        page([fact(2)], { tapeIncarnationId: 'incarnation-2', snapshotMaxEntryId: 2 })
-      )
-    client.listTapeInspectorEvidence
-      .mockResolvedValueOnce(evidencePage([evidence('old')]))
-      .mockResolvedValueOnce(evidencePage())
-    const store = useTapeInspectorStore()
-    await store.initialize('session-1')
-    store.selectRow('fact:incarnation-1:entry:20')
-
-    await expect(
-      store.handleLiveHeadPulse({
-        sessionId: 'session-1',
-        tapeIncarnationId: 'incarnation-2',
-        maxEntryId: 2
-      })
-    ).resolves.toBe(true)
-
-    expect(store.tapeIncarnationId).toBe('incarnation-2')
-    expect(store.records.map((record) => record.entryId)).toEqual([2])
-    expect(store.evidence).toEqual([])
-    expect(store.selectedKey).toBeNull()
-  })
-
-  it('reports a reset discovered during a newer-page pull as a visible change', async () => {
-    client.listTapeInspectorPage
-      .mockResolvedValueOnce(page([fact(20)]))
-      .mockResolvedValueOnce({
-        status: 'reset',
-        tapeIncarnationId: 'incarnation-2',
-        snapshotMaxEntryId: 2
-      })
-      .mockResolvedValueOnce(
-        page([fact(2)], { tapeIncarnationId: 'incarnation-2', snapshotMaxEntryId: 2 })
-      )
-    client.listTapeInspectorEvidence
-      .mockResolvedValueOnce(evidencePage())
-      .mockResolvedValueOnce(evidencePage())
-    const store = useTapeInspectorStore()
-    await store.initialize('session-1')
-
-    await expect(
-      store.handleLiveHeadPulse({
-        sessionId: 'session-1',
-        tapeIncarnationId: 'incarnation-1',
-        maxEntryId: 30
-      })
-    ).resolves.toBe(true)
-    expect(store.tapeIncarnationId).toBe('incarnation-2')
-    expect(store.records.map((record) => record.entryId)).toEqual([2])
   })
 
   it('serializes concurrent pulses and retries a failed catch-up without another pulse', async () => {

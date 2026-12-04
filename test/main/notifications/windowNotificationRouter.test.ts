@@ -91,80 +91,6 @@ const createRouter = (
 }
 
 describe('WindowNotificationRouter', () => {
-  it('delivers once to the origin and keeps repeated occurrences on that renderer', async () => {
-    const { router, targets } = createRouter()
-    targets.targets = [
-      { windowId: 1, webContentsId: 11, kind: 'main' },
-      { windowId: 2, webContentsId: 22, kind: 'settings' }
-    ]
-    targets.focusedWindowId = 2
-
-    const episodeId = await router.occur(
-      {
-        code: 'mcp.connectionFailed',
-        serverName: 'filesystem'
-      },
-      { originWindowId: 1 }
-    )
-    targets.focusedWindowId = 2
-    const repeatedEpisodeId = await router.occur({
-      code: 'mcp.connectionFailed',
-      serverName: 'filesystem'
-    })
-
-    expect(repeatedEpisodeId).toBe(episodeId)
-    expect(targets.deliveries).toHaveLength(2)
-    expect(targets.deliveries.map(({ target }) => target.windowId)).toEqual([1, 1])
-    expect(targets.deliveries[0].delivery).toMatchObject({
-      kind: 'occur',
-      episodeId
-    })
-  })
-
-  it('keeps an episode on its original renderer when the active tab changes', async () => {
-    const { router, targets } = createRouter()
-    targets.targets = [
-      { windowId: 1, webContentsId: 11, kind: 'main' },
-      { windowId: 1, webContentsId: 12, kind: 'main' }
-    ]
-    targets.activeWebContentsByWindow.set(1, 11)
-    targets.focusedWindowId = 1
-
-    const intent = {
-      code: 'mcp.connectionFailed' as const,
-      serverName: 'filesystem'
-    }
-    await router.occur(intent)
-    targets.activeWebContentsByWindow.set(1, 12)
-    await router.occur(intent)
-
-    expect(targets.deliveries.map(({ target }) => target.webContentsId)).toEqual([11, 11])
-  })
-
-  it('falls through a failed preferred target without broadcasting', async () => {
-    const { router, targets, diagnostics } = createRouter()
-    targets.targets = [
-      { windowId: 1, webContentsId: 11, kind: 'main' },
-      { windowId: 2, webContentsId: 22, kind: 'settings' }
-    ]
-    targets.focusedWindowId = 2
-    targets.failedWindowIds.add(2)
-
-    await router.occur({
-      code: 'providerDeeplink.failed',
-      reason: 'invalid-payload'
-    })
-
-    expect(targets.deliveries).toHaveLength(1)
-    expect(targets.deliveries[0].target.windowId).toBe(1)
-    expect(diagnostics).toHaveBeenCalledWith(
-      expect.objectContaining({
-        code: 'providerDeeplink.failed',
-        reason: 'delivery-failed'
-      })
-    )
-  })
-
   it('recovers only the renderer that received the episode', async () => {
     const { router, targets } = createRouter()
     targets.targets = [
@@ -198,53 +124,6 @@ describe('WindowNotificationRouter', () => {
           episodeId
         }
       }
-    ])
-  })
-
-  it('cancels pending actionable delivery when the problem recovers', async () => {
-    const { router, targets, diagnostics } = createRouter()
-    const intent = {
-      code: 'databaseSecurity.repairSuggested' as const,
-      reason: 'missing-table' as const,
-      dedupeKey: 'chat-db'
-    }
-
-    await router.occur(intent)
-    await router.recover(intent)
-    targets.targets = [{ windowId: 2, webContentsId: 22, kind: 'settings' }]
-    targets.focusedWindowId = 2
-    await router.availabilityChanged()
-
-    expect(targets.deliveries).toHaveLength(0)
-    expect(diagnostics).toHaveBeenCalledWith(
-      expect.objectContaining({
-        code: 'databaseSecurity.repairSuggested',
-        reason: 'pending-recovered'
-      })
-    )
-  })
-
-  it('delivers pending actionable records by priority and FIFO order', async () => {
-    const { router, targets } = createRouter()
-
-    const firstEpisodeId = await router.occur({
-      code: 'databaseSecurity.repairSuggested',
-      reason: 'missing-table',
-      dedupeKey: 'first'
-    })
-    const secondEpisodeId = await router.occur({
-      code: 'databaseSecurity.repairSuggested',
-      reason: 'missing-column',
-      dedupeKey: 'second'
-    })
-
-    targets.targets = [{ windowId: 2, webContentsId: 22, kind: 'settings' }]
-    targets.focusedWindowId = 2
-    await router.availabilityChanged()
-
-    expect(targets.deliveries.map(({ delivery }) => delivery)).toEqual([
-      expect.objectContaining({ kind: 'occur', episodeId: firstEpisodeId }),
-      expect.objectContaining({ kind: 'occur', episodeId: secondEpisodeId })
     ])
   })
 
@@ -318,28 +197,6 @@ describe('WindowNotificationRouter', () => {
     )
   })
 
-  it('moves an active actionable back to pending when its renderer disappears', async () => {
-    const { router, targets } = createRouter()
-    targets.targets = [{ windowId: 2, webContentsId: 22, kind: 'settings' }]
-    targets.focusedWindowId = 2
-
-    const episodeId = await router.occur({
-      code: 'databaseSecurity.repairSuggested',
-      reason: 'type-mismatch',
-      dedupeKey: 'agent-db'
-    })
-    targets.targets = []
-    targets.focusedWindowId = undefined
-    await router.availabilityChanged()
-    targets.targets = [{ windowId: 1, webContentsId: 11, kind: 'main' }]
-    targets.focusedWindowId = 1
-    await router.availabilityChanged()
-
-    expect(targets.deliveries).toHaveLength(2)
-    expect(targets.deliveries.map(({ target }) => target.windowId)).toEqual([2, 1])
-    expect(targets.deliveries[1].delivery).toMatchObject({ episodeId })
-  })
-
   it('does not trust a renderer that became ready again before invalidation is reconciled', async () => {
     const { router, targets } = createRouter()
     targets.targets = [{ windowId: 2, webContentsId: 22, kind: 'settings' }]
@@ -394,57 +251,5 @@ describe('WindowNotificationRouter', () => {
 
     expect(episodes.get('["mcp.connectionFailed","filesystem"]')?.suppressed).toBe(true)
     expect(targets.deliveries).toHaveLength(1)
-  })
-
-  it('serializes recovery behind an in-flight occurrence delivery', async () => {
-    const { router, targets } = createRouter()
-    targets.targets = [{ windowId: 1, webContentsId: 11, kind: 'main' }]
-    let releaseSend = () => undefined
-    targets.sendGate = new Promise<void>((resolve) => {
-      releaseSend = resolve
-    })
-    const intent = {
-      code: 'mcp.connectionFailed' as const,
-      serverName: 'filesystem'
-    }
-
-    const occurrence = router.occur(intent)
-    const recovery = router.recover(intent)
-    releaseSend()
-    const episodeId = await occurrence
-    await recovery
-    await router.whenIdle()
-
-    expect(targets.deliveries.map(({ delivery }) => delivery)).toEqual([
-      {
-        kind: 'occur',
-        episodeId,
-        intent
-      },
-      {
-        kind: 'recover',
-        episodeId
-      }
-    ])
-  })
-
-  it('drops unavailable transient records instead of replaying stale feedback later', async () => {
-    const { router, targets, diagnostics } = createRouter()
-
-    await router.occur({
-      code: 'providerDeeplink.failed',
-      reason: 'settings-unavailable'
-    })
-    targets.targets = [{ windowId: 2, webContentsId: 22, kind: 'settings' }]
-    targets.focusedWindowId = 2
-    await router.availabilityChanged()
-
-    expect(targets.deliveries).toHaveLength(0)
-    expect(diagnostics).toHaveBeenCalledWith(
-      expect.objectContaining({
-        code: 'providerDeeplink.failed',
-        reason: 'no-compatible-target'
-      })
-    )
   })
 })

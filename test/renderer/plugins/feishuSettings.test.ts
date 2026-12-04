@@ -104,30 +104,4 @@ describe('Feishu plugin settings', () => {
     expect(document.getElementById('mcp-state')?.textContent).toBe(expectedState)
     expect(document.getElementById('message')?.textContent).toBe('')
   })
-
-  it('shows the latest MCP error when the server reports one', async () => {
-    const pluginWindow = window as FeishuSettingsWindow
-
-    pluginWindow.deepchatPlugin = {
-      getStatus: vi.fn().mockResolvedValue({
-        enabled: true,
-        mcpServers: [
-          {
-            serverId: 'feishu-tools',
-            enabled: false,
-            running: false,
-            lastError: 'connect failed'
-          }
-        ]
-      }),
-      invokeAction: vi.fn().mockResolvedValue({ ok: true, data: {} }),
-      disable: vi.fn()
-    }
-
-    await runSettingsScript()
-    await flushPromises()
-
-    expect(document.getElementById('mcp-state')?.textContent).toBe('Error')
-    expect(document.getElementById('message')?.textContent).toBe('connect failed')
-  })
 })

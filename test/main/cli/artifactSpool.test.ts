@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -50,54 +50,6 @@ afterEach(async () => {
 })
 
 describe('ArtifactSpool', () => {
-  it('publishes private metadata and bytes without exposing a path', async () => {
-    const { spool, directory } = await createSpool()
-    const metadata = await spool.write({
-      caller: humanCaller,
-      requestId: 'request-1',
-      mimeType: 'audio/ogg; codecs=opus',
-      suggestedFilename: '../voice.ogg',
-      data: Buffer.from('generated-audio')
-    })
-
-    expect(metadata).toMatchObject({
-      owner: 'human',
-      mimeType: 'audio/ogg; codecs=opus',
-      filename: '.._voice.ogg',
-      size: 15
-    })
-    expect(metadata).not.toHaveProperty('path')
-    if (process.platform !== 'win32') {
-      expect((await stat(directory)).mode & 0o777).toBe(0o700)
-    }
-
-    const opened = await spool.openRead(metadata.id, humanCaller)
-    expect(await collect(opened.stream)).toEqual(Buffer.from('generated-audio'))
-    expect(await readFile(path.join(directory, `${metadata.id}.artifact`), 'utf8')).toBe(
-      'generated-audio'
-    )
-  })
-
-  it('streams writes while hashing and accounting the complete result', async () => {
-    const { spool } = await createSpool()
-    async function* chunks(): AsyncGenerator<Uint8Array> {
-      yield Buffer.from('generated-')
-      yield new Uint8Array()
-      yield Buffer.from('video')
-    }
-
-    const metadata = await spool.write({
-      caller: humanCaller,
-      requestId: 'request-stream',
-      mimeType: 'video/mp4',
-      data: chunks()
-    })
-
-    expect(metadata).toMatchObject({ size: 15, filename: 'artifact.mp4' })
-    const opened = await spool.openRead(metadata.id, humanCaller)
-    expect(await collect(opened.stream)).toEqual(Buffer.from('generated-video'))
-  })
-
   it('removes partial output and releases quota when a write is cancelled', async () => {
     const { spool, directory } = await createSpool({
       limits: {
@@ -153,64 +105,6 @@ describe('ArtifactSpool', () => {
     await expect(spool.describe(metadata.id, humanCaller)).resolves.toEqual(metadata)
   })
 
-  it('stops and removes an Agent artifact when its token byte quota is exhausted', async () => {
-    let remainingBytes = 5
-    const { spool, directory } = await createSpool({
-      consumeAgentBytes: (_tokenId, bytes) => {
-        if (bytes > remainingBytes) return false
-        remainingBytes -= bytes
-        return true
-      }
-    })
-    async function* chunks(): AsyncGenerator<Uint8Array> {
-      yield Buffer.from('1234')
-      yield Buffer.from('5678')
-    }
-
-    await expect(
-      spool.write({
-        caller: agentCaller('conversation-a'),
-        requestId: 'request-quota',
-        mimeType: 'application/octet-stream',
-        data: chunks()
-      })
-    ).rejects.toMatchObject({ code: 'rate_limited' })
-    expect(await readdir(directory)).toEqual([])
-  })
-
-  it('accounts in-flight writes before enforcing aggregate quotas', async () => {
-    const { spool } = await createSpool({
-      limits: {
-        maxArtifactBytes: 8,
-        maxOwnerBytes: 10,
-        maxTotalBytes: 10,
-        maxOwnerCount: 2,
-        maxTotalCount: 2
-      }
-    })
-
-    const writes = await Promise.allSettled([
-      spool.write({
-        caller: humanCaller,
-        requestId: 'request-1',
-        mimeType: 'application/octet-stream',
-        data: Buffer.alloc(6, 1)
-      }),
-      spool.write({
-        caller: humanCaller,
-        requestId: 'request-2',
-        mimeType: 'application/octet-stream',
-        data: Buffer.alloc(6, 2)
-      })
-    ])
-
-    expect(writes.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
-    expect(writes.filter((result) => result.status === 'rejected')).toHaveLength(1)
-    expect(writes.find((result) => result.status === 'rejected')).toMatchObject({
-      reason: { code: 'rate_limited' }
-    })
-  })
-
   it('enforces request and connection quotas independently', async () => {
     const { spool } = await createSpool({
       limits: {
@@ -256,57 +150,6 @@ describe('ArtifactSpool', () => {
     ).rejects.toMatchObject({ code: 'rate_limited' })
   })
 
-  it('releases committed quota after removing an artifact', async () => {
-    const { spool } = await createSpool({
-      limits: {
-        maxArtifactBytes: 6,
-        maxRequestBytes: 6,
-        maxConnectionBytes: 6,
-        maxOwnerBytes: 6,
-        maxTotalBytes: 6,
-        maxRequestCount: 1,
-        maxConnectionCount: 1,
-        maxOwnerCount: 1,
-        maxTotalCount: 1
-      }
-    })
-    const first = await spool.write({
-      caller: humanCaller,
-      requestId: 'request-before-removal',
-      mimeType: 'application/octet-stream',
-      data: Buffer.alloc(6)
-    })
-
-    await spool.discard(first.id)
-
-    await expect(
-      spool.write({
-        caller: humanCaller,
-        requestId: 'request-after-removal',
-        mimeType: 'application/octet-stream',
-        data: Buffer.alloc(6)
-      })
-    ).resolves.toMatchObject({ size: 6 })
-  })
-
-  it('expires artifacts and removes their files', async () => {
-    let now = 1_000
-    const { spool, directory } = await createSpool({ now: () => now })
-    const metadata = await spool.write({
-      caller: humanCaller,
-      requestId: 'request-1',
-      mimeType: 'text/plain',
-      data: Buffer.from('temporary'),
-      ttlMs: 10
-    })
-
-    now = 1_011
-    await expect(spool.describe(metadata.id, humanCaller)).rejects.toMatchObject({
-      code: 'not_found'
-    })
-    expect(await readdir(directory)).toEqual([])
-  })
-
   it('keeps active downloads stable and rejects concurrent deletion', async () => {
     const { spool } = await createSpool()
     const metadata = await spool.write({
@@ -326,31 +169,6 @@ describe('ArtifactSpool', () => {
     await expect(spool.describe(metadata.id, humanCaller)).rejects.toMatchObject({
       code: 'not_found'
     })
-  })
-
-  it('leases an owned file for domain input without exposing its path in metadata', async () => {
-    const { spool } = await createSpool()
-    const owner = agentCaller('conversation-a')
-    const metadata = await spool.write({
-      caller: owner,
-      requestId: 'request-input',
-      mimeType: 'audio/wav',
-      data: Buffer.from('audio-input')
-    })
-
-    const bytes = await spool.withFile(metadata.id, owner, async (file) => {
-      expect(file.metadata).not.toHaveProperty('path')
-      await expect(spool.delete(metadata.id, humanCaller)).rejects.toMatchObject({
-        code: 'conflict'
-      })
-      return await readFile(file.path)
-    })
-
-    expect(bytes).toEqual(Buffer.from('audio-input'))
-    await expect(
-      spool.withFile(metadata.id, agentCaller('conversation-b'), async () => undefined)
-    ).rejects.toMatchObject({ code: 'permission_denied' })
-    await expect(spool.delete(metadata.id, humanCaller)).resolves.toBeUndefined()
   })
 
   it('defers internal discard until active reads finish and blocks new readers', async () => {

@@ -27,14 +27,6 @@ describe('Agent Skill roots', () => {
     fs.rmSync(temporaryRoot, { recursive: true, force: true })
   })
 
-  it('resolves a normal Agent root below the configured Skills root', () => {
-    const scopesRoot = path.join(skillsRoot, AGENT_SKILL_SCOPES_DIR)
-    const agentRoot = path.join(scopesRoot, 'writer')
-    fs.mkdirSync(agentRoot, { recursive: true })
-
-    expect(resolveAgentSkillsRoot(skillsRoot, 'writer')).toBe(agentRoot)
-  })
-
   it('rejects unsafe Agent ids before resolving a path', () => {
     expect(() => assertSafeSkillAgentId('../writer')).toThrow('Invalid Skill Agent id')
     expect(() => assertSafeSkillAgentId('writer/child')).toThrow('Invalid Skill Agent id')

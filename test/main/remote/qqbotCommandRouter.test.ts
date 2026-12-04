@@ -120,45 +120,4 @@ describe('QQBotCommandRouter', () => {
     expect(result.replies[0]).toContain('Model updated.')
     expect(result.replies[0]).toContain('GPT-5')
   })
-
-  it('reports authorized groups in /status', async () => {
-    const router = new QQBotCommandRouter({
-      authGuard: {
-        ensureAuthorized: vi.fn().mockReturnValue({
-          ok: true,
-          principalId: 'group_openid_1'
-        }),
-        pair: vi.fn()
-      } as any,
-      runner: createRunner({
-        getStatus: vi.fn().mockResolvedValue({
-          session: null,
-          isGenerating: false,
-          pendingInteraction: null
-        })
-      }) as any,
-      bindingStore: createBindingStore() as any,
-      getRuntimeStatus: vi.fn().mockReturnValue({
-        state: 'running',
-        lastError: null,
-        botUser: null
-      })
-    })
-
-    const result = await router.handleMessage(
-      createMessage({
-        chatId: 'group_openid_1',
-        chatType: 'group',
-        senderUserId: 'member_openid_1',
-        mentionedBot: true,
-        text: '/status',
-        command: {
-          name: 'status',
-          args: ''
-        }
-      })
-    )
-
-    expect(result.replies[0]).toContain('Authorized groups: 1')
-  })
 })

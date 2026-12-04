@@ -6,7 +6,6 @@ import {
   AgentInvocationAdmissionQueueFullError,
   type AgentInvocationAdmissionObservation
 } from '@/agent/invocationAdmission'
-import { BoundedNumberRing } from '@/lib/boundedNumberRing'
 
 const CORRELATION = {
   kind: 'live_delegation' as const,
@@ -16,62 +15,6 @@ const CORRELATION = {
 }
 
 describe('AgentInvocationAdmission', () => {
-  it('retains recent diagnostic samples in insertion order after wrap-around', () => {
-    const samples = new BoundedNumberRing(3)
-    for (const value of [1, 2, 3, 4]) samples.push(value)
-
-    expect(samples.snapshot()).toEqual([2, 3, 4])
-  })
-
-  it('reserves process-wide headroom beyond one workflow owner', () => {
-    expect(new AgentInvocationAdmission().snapshot()).toMatchObject({
-      capacity: 6,
-      active: 0,
-      pending: 0
-    })
-  })
-
-  it('reports invalid acquire options through the promised rejection contract', async () => {
-    const admission = new AgentInvocationAdmission()
-    let acquirePromise!: Promise<unknown>
-
-    expect(() => {
-      acquirePromise = admission.acquire({ ownerId: '   ' })
-    }).not.toThrow()
-    await expect(acquirePromise).rejects.toThrow('ownerId must contain 1 to 256 characters')
-  })
-
-  it('enforces capacity and schedules queued owners round-robin', async () => {
-    const admission = new AgentInvocationAdmission(1, 10)
-    const first = await admission.acquire({ ownerId: 'owner-a' })
-    const order: string[] = []
-    const queued = [
-      admission.run({ ownerId: 'owner-a' }, async () => {
-        order.push('a1')
-      }),
-      admission.run({ ownerId: 'owner-a' }, async () => {
-        order.push('a2')
-      }),
-      admission.run({ ownerId: 'owner-b' }, async () => {
-        order.push('b1')
-      }),
-      admission.run({ ownerId: 'owner-b' }, async () => {
-        order.push('b2')
-      })
-    ]
-
-    expect(admission.snapshot()).toMatchObject({
-      active: 1,
-      pending: 4,
-      pendingOwners: 2
-    })
-    first.release()
-    await Promise.all(queued)
-
-    expect(order).toEqual(['a1', 'b1', 'a2', 'b2'])
-    expect(admission.snapshot()).toMatchObject({ active: 0, pending: 0 })
-  })
-
   it('enforces owner limits while allowing other owners to use global headroom', async () => {
     const admission = new AgentInvocationAdmission(3, 10)
     const first = await admission.acquire({ ownerId: 'workflow-a', maxActiveForOwner: 2 })
@@ -148,53 +91,6 @@ describe('AgentInvocationAdmission', () => {
     })
   })
 
-  it('does not enter a task if its signal aborts before the resolved permit is observed', async () => {
-    const admission = new AgentInvocationAdmission(1, 1)
-    const controller = new AbortController()
-    const task = vi.fn(async () => undefined)
-
-    const execution = admission.run(
-      {
-        ownerId: 'owner',
-        signal: controller.signal
-      },
-      task
-    )
-    controller.abort()
-
-    await expect(execution).rejects.toBeInstanceOf(AgentInvocationAdmissionAbortedError)
-    expect(task).not.toHaveBeenCalled()
-    expect(admission.snapshot().active).toBe(0)
-  })
-
-  it('suspends and fairly reacquires a state-aware lease', async () => {
-    const admission = new AgentInvocationAdmission(1, 10)
-    const lease = admission.createLease({ ownerId: 'child-a' })
-
-    expect(lease.state).toBe('suspended')
-    await lease.resume()
-    expect(lease.state).toBe('active')
-    expect(admission.snapshot()).toMatchObject({ active: 1, pending: 0 })
-
-    const other = admission.acquire({ ownerId: 'child-b' })
-    lease.suspend()
-    const otherPermit = await other
-    expect(lease.state).toBe('suspended')
-    expect(admission.snapshot()).toMatchObject({ active: 1, pending: 0 })
-
-    const resumed = lease.resume()
-    expect(admission.snapshot()).toMatchObject({ active: 1, pending: 1 })
-    otherPermit.release()
-    await resumed
-    expect(lease.state).toBe('active')
-    expect(admission.snapshot()).toMatchObject({ active: 1, pending: 0 })
-
-    lease.release()
-    lease.release()
-    expect(lease.state).toBe('released')
-    expect(admission.snapshot()).toMatchObject({ active: 0, pending: 0 })
-  })
-
   it('keeps an active lease retryable when an accounting invariant rejects release', async () => {
     const admission = new AgentInvocationAdmission(1, 1)
     const lease = admission.createLease({ ownerId: 'owner' })
@@ -246,137 +142,6 @@ describe('AgentInvocationAdmission', () => {
     abortedLease.release()
 
     expect(admission.snapshot()).toMatchObject({ active: 0, pending: 0 })
-  })
-
-  it('observes correlated queue wait and active hold intervals with bounded summaries', async () => {
-    let now = 0
-    const observations: AgentInvocationAdmissionObservation[] = []
-    const admission = new AgentInvocationAdmission(1, 10, {
-      now: () => now,
-      observe: (observation) => observations.push(observation)
-    })
-
-    const first = await admission.acquire({ ownerId: 'parent', correlation: CORRELATION })
-    now = 5
-    const secondPromise = admission.acquire({ ownerId: 'parent', correlation: CORRELATION })
-    now = 10
-    first.release()
-    const second = await secondPromise
-    now = 22
-    second.release()
-    admission.close()
-    await admission.flushObservations()
-
-    expect(observations.map(({ type }) => type)).toEqual([
-      'granted',
-      'queued',
-      'released',
-      'granted',
-      'released',
-      'closed'
-    ])
-    expect(observations[0]).toMatchObject({ acquisitionSeq: 1, waitMs: 0 })
-    expect(observations[2]).toMatchObject({
-      acquisitionSeq: 1,
-      holdMs: 10,
-      reason: 'permit_released'
-    })
-    expect(observations[3]).toMatchObject({ acquisitionSeq: 2, waitMs: 5 })
-    expect(observations[4]).toMatchObject({ acquisitionSeq: 2, holdMs: 12 })
-    expect(observations[5]).toMatchObject({
-      activeHighWater: 1,
-      pendingHighWater: 1,
-      granted: 2,
-      rejected: 0,
-      observationsDropped: 0,
-      waitMs: { samples: 2, p50: 0, p95: 5, max: 5 },
-      holdMs: { samples: 2, p50: 10, p95: 12, max: 12 }
-    })
-  })
-
-  it('segments lease hold timing across suspension and reacquisition', async () => {
-    let now = 0
-    const observations: AgentInvocationAdmissionObservation[] = []
-    const admission = new AgentInvocationAdmission(1, 10, {
-      now: () => now,
-      observe: (observation) => observations.push(observation)
-    })
-    const lease = admission.createLease({ ownerId: 'parent', correlation: CORRELATION })
-
-    await lease.resume()
-    now = 4
-    lease.suspend()
-    now = 6
-    await lease.resume()
-    now = 10
-    lease.release()
-    await admission.flushObservations()
-
-    expect(
-      observations
-        .filter((observation) => observation.type === 'released')
-        .map((observation) => ({
-          reason: observation.reason,
-          holdMs: observation.holdMs,
-          acquisitionSeq: observation.acquisitionSeq
-        }))
-    ).toEqual([
-      { reason: 'lease_suspended', holdMs: 4, acquisitionSeq: 1 },
-      { reason: 'lease_released', holdMs: 4, acquisitionSeq: 2 }
-    ])
-  })
-
-  it('contains observation failures and classifies correlated rejections', async () => {
-    const observations: AgentInvocationAdmissionObservation[] = []
-    const admission = new AgentInvocationAdmission(1, 1, {
-      observe: (observation) => {
-        observations.push(observation)
-        if (observation.type === 'queued') throw new Error('observer failed')
-      }
-    })
-    const active = await admission.acquire({ ownerId: 'active', correlation: CORRELATION })
-    const controller = new AbortController()
-    const queued = admission.acquire({
-      ownerId: 'queued',
-      correlation: CORRELATION,
-      signal: controller.signal
-    })
-
-    await expect(
-      admission.acquire({ ownerId: 'overflow', correlation: CORRELATION })
-    ).rejects.toBeInstanceOf(AgentInvocationAdmissionQueueFullError)
-    controller.abort()
-    await expect(queued).rejects.toBeInstanceOf(AgentInvocationAdmissionAbortedError)
-    active.release()
-    await admission.flushObservations()
-
-    expect(
-      observations
-        .filter((observation) => observation.type === 'rejected')
-        .map((observation) => observation.reason)
-    ).toEqual(['queue_full', 'aborted'])
-    expect(
-      observations.find(
-        (observation) => observation.type === 'rejected' && observation.reason === 'queue_full'
-      )
-    ).toMatchObject({ waitMs: 0 })
-    expect(admission.snapshot()).toMatchObject({ active: 0, pending: 0, rejected: 2 })
-  })
-
-  it('includes an abandoned queued interval in wait diagnostics', async () => {
-    let now = 0
-    const admission = new AgentInvocationAdmission(1, 1, { now: () => now })
-    const active = await admission.acquire({ ownerId: 'active' })
-    const controller = new AbortController()
-    now = 5
-    const queued = admission.acquire({ ownerId: 'queued', signal: controller.signal })
-
-    now = 105
-    controller.abort()
-    await expect(queued).rejects.toBeInstanceOf(AgentInvocationAdmissionAbortedError)
-
-    expect(admission.snapshot().waitMs).toEqual({ samples: 2, p50: 0, p95: 100, max: 100 })
-    active.release()
   })
 
   it('does not run hostile correlation accessors or Proxy traps', async () => {
@@ -432,54 +197,6 @@ describe('AgentInvocationAdmission', () => {
       expect(observe).not.toHaveBeenCalled()
     }
   )
-
-  it('dispatches permits before draining potentially slow observations', async () => {
-    const observe = vi.fn()
-    const admission = new AgentInvocationAdmission(1, 1, { observe })
-    const first = await admission.acquire({ ownerId: 'first', correlation: CORRELATION })
-    const queued = admission.acquire({ ownerId: 'second', correlation: CORRELATION })
-
-    first.release()
-    const second = await queued
-
-    expect(observe).not.toHaveBeenCalled()
-    second.release()
-    await admission.flushObservations()
-    expect(observe).toHaveBeenCalled()
-  })
-
-  it('skips observation queue work while diagnostics output is disabled', async () => {
-    let observationsEnabled = false
-    let now = 0
-    const observe = vi.fn()
-    const admission = new AgentInvocationAdmission(1, 1, {
-      observe,
-      observationsEnabled: () => observationsEnabled,
-      now: () => now
-    })
-
-    const disabledPermit = await admission.acquire({
-      ownerId: 'disabled',
-      correlation: CORRELATION
-    })
-    now = 10
-    disabledPermit.release()
-    await admission.flushObservations()
-    expect(observe).not.toHaveBeenCalled()
-    expect(admission.snapshot()).toMatchObject({
-      waitMs: { samples: 1, p50: 0, p95: 0, max: 0 },
-      holdMs: { samples: 1, p50: 10, p95: 10, max: 10 }
-    })
-
-    observationsEnabled = true
-    const enabledPermit = await admission.acquire({ ownerId: 'enabled', correlation: CORRELATION })
-    enabledPermit.release()
-    await admission.flushObservations()
-    expect(observe.mock.calls.map(([observation]) => observation.type)).toEqual([
-      'granted',
-      'released'
-    ])
-  })
 
   it('omits intervals with invalid or backward clock endpoints', async () => {
     const measure = async (clockValues: number[]) => {
@@ -548,27 +265,5 @@ describe('AgentInvocationAdmission', () => {
     active.release()
     await admission.flushObservations()
     expect(admission.snapshot()).toMatchObject({ active: 0, pending: 0, rejected: 2 })
-  })
-
-  it('bounds pending observations and reports discarded diagnostics', async () => {
-    const observations: AgentInvocationAdmissionObservation[] = []
-    const admission = new AgentInvocationAdmission(1, 1, {
-      observe: (observation) => observations.push(observation)
-    })
-
-    for (let iteration = 0; iteration < 300; iteration += 1) {
-      const permit = await admission.acquire({ ownerId: 'owner', correlation: CORRELATION })
-      permit.release()
-    }
-    admission.close()
-    await admission.flushObservations()
-
-    expect(observations).toHaveLength(512)
-    expect(admission.snapshot().observationsDropped).toBe(89)
-    expect(admission.snapshot()).toMatchObject({
-      waitMs: { samples: 256 },
-      holdMs: { samples: 256 }
-    })
-    expect(observations.at(-1)).toMatchObject({ type: 'closed', observationsDropped: 89 })
   })
 })

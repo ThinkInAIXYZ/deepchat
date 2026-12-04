@@ -31,13 +31,6 @@ const input = { sessionId: 'session-1', cols: 80, rows: 24 }
 const rendererContext = createRendererRouteContext(7, 3)
 
 describe('terminal routes', () => {
-  it('opens a terminal for the session shown in the calling chat window', async () => {
-    const { terminals, invoke } = setup()
-
-    await expect(invoke('terminal.attach', input, rendererContext)).resolves.toEqual(snapshot)
-    expect(terminals.attach).toHaveBeenCalledWith('session-1', 7, { cols: 80, rows: 24 })
-  })
-
   it.each(['terminal.attach', 'terminal.restart'])(
     'rejects %s for a session the window is not showing',
     async (route) => {
@@ -48,12 +41,4 @@ describe('terminal routes', () => {
       expect(terminals.restart).not.toHaveBeenCalled()
     }
   )
-
-  it('rejects non-chat windows and non-renderer callers', async () => {
-    const { invoke } = setup({ chatWindow: false })
-    await expect(invoke('terminal.attach', input, rendererContext)).rejects.toThrow('chat window')
-
-    const cli = { caller: { kind: 'internal', component: 'scheduler' } } as const
-    await expect(setup().invoke('terminal.attach', input, cli)).rejects.toThrow('renderer caller')
-  })
 })

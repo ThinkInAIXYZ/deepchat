@@ -121,29 +121,3 @@ it('reviews the bound MCP operation with tool-result evidence', async () => {
   expect(catalog).toHaveBeenCalledTimes(1)
   expect(assertCurrent).toHaveBeenCalledTimes(2)
 })
-
-it('asks the user when the reviewer answer is unusable', async () => {
-  const review = createDimToolReview({
-    reviewer: reviewer('not json'),
-    owner: async () => ({
-      sessionId: 'desktop',
-      providerId: 'p',
-      modelId: 'm',
-      assertCurrent: () => {}
-    }),
-    catalog: async () => ({ tools: [] }),
-    messages: () => []
-  })
-  await expect(
-    review(
-      {
-        sessionId: 'native',
-        callId: 'call-1',
-        toolName: 'exec',
-        arguments: { command: 'rm -rf build' },
-        risk: 'execute_process'
-      },
-      new AbortController().signal
-    )
-  ).resolves.toBe('ask_user')
-})

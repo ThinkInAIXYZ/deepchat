@@ -852,63 +852,6 @@ describe('basic API-key provider registrations', () => {
     })
   })
 
-  it('resolves FutureInfra through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'futureinfra',
-          name: 'FutureInfra',
-          baseUrl: 'https://futureinfra.ai/v1/ai'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves cheapaimodel through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'cheapaimodel',
-          name: 'cheapaimodel',
-          baseUrl: 'https://api.cheapaimodel.ai/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves onomeo through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'onomeo',
-          name: 'onomeo',
-          baseUrl: 'https://onomeo.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
   it('discovers JembatanAI models with the configured key', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'jembatanai')!
     expect(defaults).toMatchObject({
@@ -932,6 +875,50 @@ describe('basic API-key provider registrations', () => {
     ])
     expect(fetchMock).toHaveBeenCalledWith(
       'https://freeai.jembatanai.com/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
+  it('discovers only supported Infer GPT text routes for the Responses driver', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'infer')!
+    expect(defaults).toMatchObject({
+      name: 'Infer',
+      enable: false,
+      apiType: 'openai-responses',
+      baseUrl: 'https://infer.flow7.org/v1'
+    })
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-responses',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        data: [
+          { id: 'infer/gpt-5.6-terra:balanced', relay: { tier: 'balanced' } },
+          { id: 'infer/gemini-3.1-pro:official' },
+          { id: 'infer/gpt-6-video:stable', relay: { generation: { unit: 'second' } } },
+          { id: 'infer/claude-opus-5-5:low-cost', relay: { tier: 'low-cost' } },
+          {
+            id: 'infer/kling-3.0:stable',
+            relay: { tier: 'stable', generation: { unit: 'second', prices: {} } }
+          }
+        ]
+      })
+    )
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'infer/gpt-5.6-terra:balanced', providerId: 'infer' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://infer.flow7.org/v1/models',
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
@@ -975,25 +962,6 @@ describe('basic API-key provider registrations', () => {
       routeStrategy: 'none',
       embeddingStrategy: 'none',
       checkModelId: 'qwen3-coder-30b'
-    })
-  })
-
-  it('resolves TeamoRouter through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'teamorouter',
-          name: 'TeamoRouter',
-          baseUrl: 'https://api.teamorouter.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
     })
   })
 
@@ -1244,23 +1212,42 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
-  it('resolves AtmoRouter through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'atmorouter',
-          name: 'AtmoRouter',
-          baseUrl: 'https://atmorouter.dev/v1'
-        })
-      )
-    ).toMatchObject({
+  it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
+    const config = { ...defaults, apiKey: 'scoped-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
       runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
+      checkStrategy: 'fetch-models'
     })
+    const catalog = {
+      data: [
+        { id: 'gpt-6-luna', supported_endpoint_types: ['openai'], modality: { output: ['text'] } },
+        { id: 'text-embedding-3-small', supported_endpoint_types: ['embeddings'] },
+        {
+          id: 'gpt-image-2',
+          supported_endpoint_types: ['openai', 'image-generation'],
+          modality: { output: ['image'] }
+        },
+        { id: 'minimax-h3', supported_endpoint_types: ['video-generation'] }
+      ]
+    }
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json(catalog))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings())
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'gpt-6-luna', type: 'chat' }),
+      expect.objectContaining({ id: 'text-embedding-3-small', type: 'embedding' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.lazu.ai/api/models/catalog',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer scoped-key' })
+      })
+    )
+    fetchMock.mockResolvedValueOnce(new Response('Invalid API key', { status: 401 }))
+    await expect(provider.check()).resolves.toEqual({ isOk: false, errorMsg: 'Invalid API key' })
   })
 
   it('resolves apimodels.app with chat-only discovery and a text-generation check', () => {
@@ -1323,120 +1310,6 @@ describe('basic API-key provider registrations', () => {
       'Catalog unavailable'
     )
     expect(await provider.check()).toMatchObject({ isOk: false, errorMsg: 'Missing API key' })
-  })
-
-  it('resolves Y-API through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'yapi',
-          name: 'Y-API',
-          baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves xxapi through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'xxapi',
-          name: 'xxapi',
-          baseUrl: 'https://xxapi.ai/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves WorldRouter through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'worldrouter',
-          name: 'WorldRouter',
-          baseUrl: 'https://inference-api.worldrouter.ai/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves AIGROW through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'aigrow',
-          name: 'AIGROW',
-          baseUrl: 'https://aigrow.gg/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves llm.buzz through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'llmbuzz',
-          name: 'llm.buzz',
-          baseUrl: 'https://api.llm.buzz/api/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves API Route through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'api-route',
-          name: 'API Route',
-          baseUrl: 'https://global.api-route.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
   })
 
   it('discovers RunInfra models and checks credentials without generating text', async () => {

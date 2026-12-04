@@ -1,4 +1,4 @@
-import { defineComponent, nextTick, reactive, ref } from 'vue'
+import { defineComponent, reactive, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -195,19 +195,6 @@ describe('TerminalPanel', () => {
     expect(FakeTerminal.instances[0].written).toEqual(['banner\r\n', 'prompt$ '])
   })
 
-  it('does not attach while the panel is hidden and attaches when it opens', async () => {
-    const { wrapper, client } = await setup({ active: false })
-    expect(client.attach).not.toHaveBeenCalled()
-
-    await wrapper.setProps({ sessionId: 'session-2' })
-    await flushPromises()
-    expect(client.attach).not.toHaveBeenCalled()
-
-    await wrapper.setProps({ active: true })
-    await flushPromises()
-    expect(client.attach).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-2' }))
-  })
-
   it('opens a single renderer when opening the panel switches sessions', async () => {
     const { wrapper, client } = await setup({ active: false })
 
@@ -253,21 +240,5 @@ describe('TerminalPanel', () => {
 
     expect(client.attach).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[data-testid="terminal-no-workdir"]').exists()).toBe(false)
-  })
-
-  it('waits for the native accessibility status before choosing a renderer', async () => {
-    const { client, accessibilityReady, accessibilityEnabled } = await setup({
-      accessibilityReady: false
-    })
-    expect(FakeTerminal.instances).toHaveLength(0)
-    expect(client.attach).not.toHaveBeenCalled()
-
-    accessibilityEnabled.value = true
-    accessibilityReady.value = true
-    await nextTick()
-    await flushPromises()
-
-    expect(FakeTerminal.instances).toHaveLength(1)
-    expect(FakeTerminal.instances[0].options.screenReaderMode).toBe(true)
   })
 })

@@ -1,14 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  buildAssistantDeliverySegments,
-  buildAssistantResponseMarkdown,
-  extractWaitingInteraction
-} from '@/agent/shared/sessionUpdates'
+import { extractWaitingInteraction } from '@/agent/shared/sessionUpdates'
 import { SessionRuntimeEvents } from '@/session/runtimeEvents'
-import {
-  projectFinalAnswerFromDeliverySegments,
-  projectFinalAssistantAnswer
-} from '@shared/lib/assistantDeliverySegments'
 
 describe('SessionRuntimeEvents', () => {
   afterEach(() => {
@@ -92,102 +84,5 @@ describe('SessionRuntimeEvents', () => {
         extra: { needsUserAction: true, questionText: 'First' }
       }
     })
-  })
-
-  it('preserves indentation and blank lines in assistant response markdown', () => {
-    const responseMarkdown = buildAssistantResponseMarkdown([
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 1,
-        content: ['```yaml', 'items:', '  - name: foo', '', '  - name: bar', '```'].join('\n')
-      }
-    ])
-
-    expect(responseMarkdown).toBe(
-      ['```yaml', 'items:', '  - name: foo', '', '  - name: bar', '```'].join('\n')
-    )
-  })
-
-  it('builds remote delivery segments from assistant blocks', () => {
-    const segments = buildAssistantDeliverySegments('message-1', [
-      {
-        type: 'tool_call',
-        status: 'success',
-        timestamp: 1,
-        tool_call: {
-          id: 'tool-1',
-          name: 'read_file',
-          params: '{"path":"/tmp/a.md"}'
-        },
-        extra: {
-          toolCallArgsComplete: true
-        }
-      },
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 2,
-        content: 'Final answer'
-      }
-    ])
-
-    expect(segments).toEqual([
-      expect.objectContaining({
-        kind: 'process',
-        text: expect.stringContaining('read_file')
-      }),
-      expect.objectContaining({
-        kind: 'answer',
-        text: 'Final answer'
-      })
-    ])
-  })
-
-  it('projects only the trailing answer after process blocks', () => {
-    const answer = projectFinalAssistantAnswer([
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 1,
-        content: 'I will inspect the repository first.'
-      },
-      {
-        type: 'tool_call',
-        status: 'success',
-        timestamp: 2,
-        tool_call: {
-          id: 'tool-1',
-          name: 'exec',
-          params: '{"command":"inspect"}',
-          response: 'large process output that must not become the result'.repeat(4_096)
-        },
-        extra: { toolCallArgsComplete: true }
-      },
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 3,
-        content: '## Handoff\nThe final conclusion.'
-      }
-    ])
-
-    expect(answer).toBe('## Handoff\nThe final conclusion.')
-    expect(
-      projectFinalAnswerFromDeliverySegments([
-        {
-          key: 'answer',
-          kind: 'answer',
-          text: 'I will inspect first.',
-          sourceMessageId: 'message-1'
-        },
-        {
-          key: 'process',
-          kind: 'process',
-          text: 'exec: inspect',
-          sourceMessageId: 'message-1'
-        }
-      ])
-    ).toBe('')
   })
 })

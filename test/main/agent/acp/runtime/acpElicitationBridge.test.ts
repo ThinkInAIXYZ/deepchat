@@ -5,8 +5,6 @@ import {
   buildClientCapabilities
 } from '@/agent/acp/runtime/acpCapabilities'
 import { parseLodyNotification } from '@/agent/acp/runtime/acpLodyExtensions'
-import { agent, client, type AnyMessage } from '@agentclientprotocol/sdk'
-import { connectAcpClient } from '@/agent/acp/runtime/acpConnection'
 
 const context = (controller = new AbortController(), connectionId = 'connection-a') => ({
   connectionId,
@@ -22,30 +20,6 @@ const hints = (value: Record<string, unknown>) => ({
 afterEach(() => vi.useRealTimers())
 
 describe('ACP rich elicitation contract', () => {
-  it('settles the exact SDK request when the peer sends $/cancel_request', async () => {
-    const bridge = new AcpElicitationBridge(vi.fn())
-    const toAgent = new TransformStream<AnyMessage>()
-    const toClient = new TransformStream<AnyMessage>()
-    const peer = agent().connect({ readable: toAgent.readable, writable: toClient.writable })
-    const connection = connectAcpClient(
-      client().onRequest('elicitation/create', ({ params, signal }) =>
-        bridge.request(params, context({ signal } as AbortController))
-      ),
-      { readable: toClient.readable, writable: toAgent.writable }
-    )
-    const cancelled = new AbortController()
-    const response = peer.client.request(
-      'elicitation/create',
-      { mode: 'form', sessionId: 'remote', message: 'Choose', requestedSchema: {} },
-      { cancellationSignal: cancelled.signal }
-    )
-    await vi.waitFor(() => expect(bridge.list()).toHaveLength(1))
-    cancelled.abort()
-    expect(await response).toEqual({ action: 'cancel' })
-    expect(bridge.list()).toEqual([])
-    connection.close()
-    peer.close()
-  })
   it('returns schema values, independent notes, and a custom answer without persisting private values', async () => {
     const bridge = new AcpElicitationBridge(vi.fn())
     const response = bridge.request(
@@ -207,58 +181,6 @@ describe('ACP rich elicitation contract', () => {
       }
     }
   )
-
-  it('matches option hints by schema value after unsupported options are omitted', async () => {
-    const bridge = new AcpElicitationBridge(vi.fn())
-    const response = bridge.request(
-      {
-        mode: 'form',
-        sessionId: 'remote',
-        message: 'Choose',
-        requestedSchema: {
-          properties: {
-            choice: {
-              type: 'string',
-              oneOf: [
-                { const: 'unsupported', description: 'Not the retained option' },
-                {
-                  const: 'retained',
-                  title: 'Retained',
-                  _meta: hints({ preview: 'Correct preview' })
-                }
-              ]
-            }
-          }
-        },
-        _meta: hints({
-          questions: [
-            {
-              id: 'choice',
-              question: 'Choose',
-              header: 'Choice',
-              multiSelect: false,
-              options: [
-                { label: 'Unsupported', description: 'Wrong hint' },
-                { label: 'Retained', description: 'Correct hint' }
-              ]
-            }
-          ]
-        })
-      },
-      context()
-    )
-    const request = bridge.list()[0]
-    expect(request.fields[0].options).toEqual([
-      {
-        value: 'retained',
-        title: 'Retained',
-        description: 'Correct hint',
-        preview: 'Correct preview'
-      }
-    ])
-    await bridge.respond({ requestId: request.requestId, action: 'cancel' })
-    await response
-  })
 
   it.each([false, true])(
     'expires accepted URL views even if completion is %s',

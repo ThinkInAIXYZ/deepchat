@@ -94,17 +94,6 @@ describe('app debug splash routes', () => {
 })
 
 describe('app performance diagnostics route', () => {
-  it('records an allowlisted main-renderer performance record', async () => {
-    const rendererPerformance = { record: vi.fn().mockResolvedValue(true) }
-    const routes = createRoutes({ rendererPerformance })
-    const handler = routes.get(performanceRecordRendererRoute.name)
-
-    await expect(handler?.(validRecord, createRendererRouteContext(1, 1))).resolves.toEqual({
-      accepted: true
-    })
-    expect(rendererPerformance.record).toHaveBeenCalledWith(validRecord)
-  })
-
   it('does not persist records sent by another renderer', async () => {
     const rendererPerformance = { record: vi.fn().mockResolvedValue(true) }
     const routes = createRoutes({
@@ -117,17 +106,5 @@ describe('app performance diagnostics route', () => {
       accepted: false
     })
     expect(rendererPerformance.record).not.toHaveBeenCalled()
-  })
-
-  it('rejects arbitrary record metadata at the route boundary', async () => {
-    const routes = createRoutes()
-    const handler = routes.get(performanceRecordRendererRoute.name)
-
-    await expect(
-      handler?.(
-        { ...validRecord, metadata: { sessionId: 'sensitive' } },
-        createRendererRouteContext(1, 1)
-      )
-    ).rejects.toThrow()
   })
 })

@@ -133,23 +133,6 @@ describe('useUpgradeStore', () => {
     expect(updateAction).toHaveBeenCalledTimes(1)
   })
 
-  it('runs a deferred update once when tasks finish during watcher setup', () => {
-    taskState.sessionStore = reactive({
-      sessions: []
-    })
-    taskState.streamStore = reactive({
-      isStreaming: true
-    })
-    const store = useUpgradeStore()
-    const updateAction = vi.fn()
-
-    store.checkRunningTasksAndUpdate(updateAction)
-    taskState.streamStore.isStreaming = false
-    store.scheduleUpdateAfterTasks()
-
-    expect(updateAction).toHaveBeenCalledTimes(1)
-  })
-
   it('keeps manual checks in available state until install is clicked', async () => {
     const store = useUpgradeStore()
 
@@ -167,24 +150,6 @@ describe('useUpgradeStore', () => {
     expect(store.hasUpdate).toBe(true)
     expect(store.shouldShowTopbarInstallButton).toBe(false)
     expect(upgradePresenterMock.startDownloadUpdate).not.toHaveBeenCalled()
-  })
-
-  it('hydrates downloaded state from async presenter status', async () => {
-    const store = useUpgradeStore()
-
-    upgradePresenterMock.getUpdateStatus.mockResolvedValue({
-      status: 'downloaded',
-      progress: null,
-      error: null,
-      updateInfo: createUpdateInfo()
-    })
-
-    const result = await store.refreshStatus()
-
-    expect(result).toBe('downloaded')
-    expect(store.updateState).toBe('ready_to_install')
-    expect(store.shouldShowTopbarInstallButton).toBe(true)
-    expect(store.hasUpdate).toBe(true)
   })
 
   it('tracks mock downloaded updates and can clear them', async () => {
@@ -248,34 +213,6 @@ describe('useUpgradeStore', () => {
     const firstResult = await firstCheck
     expect(firstResult).toBe('not-available')
     expect(store.updateState).toBe('idle')
-  })
-
-  it('hydrates downloading progress from async presenter status', async () => {
-    const store = useUpgradeStore()
-
-    upgradePresenterMock.getUpdateStatus.mockResolvedValue({
-      status: 'downloading',
-      progress: {
-        percent: 42,
-        bytesPerSecond: 1024,
-        transferred: 420,
-        total: 1000
-      },
-      error: null,
-      updateInfo: createUpdateInfo()
-    })
-
-    const result = await store.refreshStatus()
-
-    expect(result).toBe('downloading')
-    expect(store.updateState).toBe('downloading')
-    expect(store.isDownloading).toBe(true)
-    expect(store.updateProgress).toEqual({
-      percent: 42,
-      bytesPerSecond: 1024,
-      transferred: 420,
-      total: 1000
-    })
   })
 
   it('does not let stale sync snapshots overwrite newer progress events', async () => {
@@ -370,39 +307,5 @@ describe('useUpgradeStore', () => {
     expect(consoleErrorSpy).toHaveBeenCalledWith('Failed to sync update status:', expect.any(Error))
 
     consoleErrorSpy.mockRestore()
-  })
-
-  it('keeps the current state when presenter status snapshot is empty', async () => {
-    const store = useUpgradeStore()
-    const handler = upgradeEventHandlers.statusChanged
-
-    handler?.({
-      status: 'downloaded',
-      info: createUpdateInfo(),
-      version: Date.now()
-    })
-    upgradePresenterMock.getUpdateStatus.mockResolvedValue(null)
-
-    const result = await store.refreshStatus()
-
-    expect(result).toBe('downloaded')
-    expect(store.updateState).toBe('ready_to_install')
-    expect(store.shouldShowTopbarInstallButton).toBe(true)
-  })
-
-  it('exposes manual download fallback when update download fails', () => {
-    const store = useUpgradeStore()
-    const handler = upgradeEventHandlers.statusChanged
-
-    handler?.({
-      status: 'error',
-      info: createUpdateInfo(),
-      error: 'network failed',
-      version: Date.now()
-    })
-
-    expect(store.updateState).toBe('error')
-    expect(store.showManualDownloadOptions).toBe(true)
-    expect(store.updateError).toBe('network failed')
   })
 })

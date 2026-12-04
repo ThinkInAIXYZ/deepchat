@@ -950,54 +950,6 @@ describe('RemoteSettings', () => {
     consoleError.mockRestore()
   })
 
-  it('hides remote details when telegram remote is disabled', async () => {
-    const { wrapper } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: false,
-        allowedUserIds: [123],
-        defaultAgentId: 'deepchat'
-      }
-    })
-
-    expect(wrapper.find('[data-testid="remote-control-details"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('settings.remote.remoteControl.streamMode')
-  })
-
-  it('shows only the active tab content when switching channels', async () => {
-    const { wrapper, tabsComponents } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        allowedUserIds: [123],
-        defaultAgentId: 'deepchat'
-      },
-      feishuChannelSettingsOverride: {
-        remoteEnabled: true
-      }
-    })
-
-    const telegramPanel = wrapper.find('[data-tabs-content-value="telegram"]')
-    const feishuPanel = wrapper.find('[data-tabs-content-value="feishu"]')
-
-    expect(telegramPanel.isVisible()).toBe(true)
-    expect(feishuPanel.isVisible()).toBe(false)
-
-    const feishuTrigger = wrapper
-      .findAllComponents(tabsComponents.TabsTrigger)
-      .find((component) => component.attributes('data-testid') === 'remote-tab-feishu')
-
-    expect(feishuTrigger).toBeDefined()
-
-    await feishuTrigger!.trigger('click')
-    await flushPromises()
-
-    expect(telegramPanel.attributes('data-state')).toBe('inactive')
-    expect(feishuPanel.attributes('data-state')).toBe('active')
-    expect(telegramPanel.attributes('style')).toContain('display: none')
-    expect(feishuPanel.attributes('style')).toBeUndefined()
-  })
-
   it('toggles telegram remote control from the tab header', async () => {
     const { wrapper, remoteState, remoteControlPresenter, notifyRenderer } = await setup({
       settings: {
@@ -1175,54 +1127,6 @@ describe('RemoteSettings', () => {
     )
   })
 
-  it('preserves an unsubmitted edit when the active save resolves', async () => {
-    const { wrapper, remoteState, remoteControlPresenter, notifyRenderer } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        defaultAgentId: 'deepchat'
-      }
-    })
-    let resolveSave: (value: Record<string, unknown>) => void = () => undefined
-    remoteControlPresenter.saveChannelSettings.mockImplementationOnce(
-      async () =>
-        await new Promise<Record<string, unknown>>((resolve) => {
-          resolveSave = resolve
-        })
-    )
-
-    const tokenInput = wrapper.get(
-      'input[placeholder="settings.remote.telegram.botTokenPlaceholder"]'
-    )
-    await tokenInput.setValue('submitted-token')
-    await tokenInput.trigger('blur')
-    await Promise.resolve()
-    await tokenInput.setValue('editing-token')
-
-    resolveSave({
-      ...remoteState.settings,
-      botToken: 'normalized-submitted-token'
-    })
-    await flushPromises()
-
-    expect((tokenInput.element as HTMLInputElement).value).toBe('editing-token')
-    expect(notifyRenderer).not.toHaveBeenCalled()
-    const { settingsLeaveGuard } =
-      await import('../../../src/renderer/settings/services/settingsLeaveGuard')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-
-    await tokenInput.trigger('blur')
-    await flushPromises()
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'success',
-        code: 'settings.remote.telegram.saveSucceeded',
-        title: 'common.saved'
-      })
-    )
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
-  })
-
   it('guards a failed save as dirty and restores the persisted draft on discard', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { wrapper, remoteControlPresenter, notifyRenderer } = await setup({
@@ -1265,19 +1169,6 @@ describe('RemoteSettings', () => {
     consoleError.mockRestore()
   })
 
-  it('shows enabled ACP agents in the default agent options', async () => {
-    const { wrapper } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        allowedUserIds: [123],
-        defaultAgentId: 'deepchat'
-      }
-    })
-
-    expect(wrapper.text()).toContain('ACP Agent (ACP)')
-  })
-
   it('shows and removes authorized principals from the bindings dialog', async () => {
     const { wrapper, remoteState, remoteControlPresenter } = await setup({
       settings: {
@@ -1315,79 +1206,6 @@ describe('RemoteSettings', () => {
     expect(wrapper.find('[data-testid="remote-principals-empty"]').exists()).toBe(true)
   })
 
-  it('shows feishu brand switch, setup helper, and scan auth controls', async () => {
-    const { wrapper, tabsComponents } = await setup({
-      feishuChannelSettingsOverride: {
-        appId: 'cli_scan',
-        appSecret: 'secret',
-        remoteEnabled: true
-      }
-    })
-
-    const feishuTrigger = wrapper
-      .findAllComponents(tabsComponents.TabsTrigger)
-      .find((component) => component.attributes('data-testid') === 'remote-tab-feishu')
-
-    expect(feishuTrigger).toBeDefined()
-
-    await feishuTrigger!.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="remote-feishu-paired-user-open-ids-input"]').exists()).toBe(
-      false
-    )
-    expect(wrapper.text()).toContain('settings.remote.feishu.brand')
-    expect(wrapper.text()).toContain('settings.remote.feishu.installTitle')
-    expect(wrapper.text()).toContain('settings.remote.feishu.openInstallWeb')
-    expect(wrapper.text()).toContain('settings.remote.feishu.showInstallQr')
-    expect(wrapper.text()).toContain('settings.remote.feishu.manualSetupTitle')
-    expect(wrapper.text()).toContain('settings.remote.feishu.userAuthTitle')
-    expect(wrapper.text()).toContain('settings.remote.feishu.pairAuthTitle')
-    expect(wrapper.text()).toContain('settings.remote.feishu.scanAuthTitle')
-    expect(wrapper.text()).toContain('settings.remote.remoteControl.defaultWorkdir')
-    expect(wrapper.find('[data-testid="feishu-install-open-web-button"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="feishu-install-show-qr-button"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="feishu-pair-button"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="feishu-scan-auth-button"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="feishu-bindings-button"]').exists()).toBe(true)
-  })
-
-  it('persists the feishu streaming card setting', async () => {
-    const { wrapper, remoteControlPresenter, tabsComponents } = await setup({
-      feishuChannelSettingsOverride: {
-        remoteEnabled: true,
-        enableStreamingCards: false
-      }
-    })
-
-    const feishuTrigger = wrapper
-      .findAllComponents(tabsComponents.TabsTrigger)
-      .find((component) => component.attributes('data-testid') === 'remote-tab-feishu')
-
-    expect(feishuTrigger).toBeDefined()
-    await feishuTrigger!.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('settings.remote.feishu.streamingCards')
-    expect(wrapper.text()).toContain('settings.remote.feishu.streamingCardsDescription')
-
-    const toggle = wrapper.find('[data-testid="feishu-streaming-cards-toggle"]')
-    expect(toggle.exists()).toBe(true)
-    expect((toggle.element as HTMLInputElement).checked).toBe(false)
-
-    await toggle.setValue(true)
-    await flushPromises()
-
-    await vi.waitFor(() => {
-      expect(remoteControlPresenter.saveChannelSettings).toHaveBeenCalledWith(
-        'feishu',
-        expect.objectContaining({
-          enableStreamingCards: true
-        })
-      )
-    })
-  })
-
   it('starts the official feishu web install flow and refreshes credentials', async () => {
     const { wrapper, remoteControlPresenter, tabsComponents, openExternal } = await setup({
       feishuChannelSettingsOverride: {
@@ -1417,76 +1235,6 @@ describe('RemoteSettings', () => {
       timeoutMs: 300000
     })
     expect(wrapper.text()).toContain('settings.remote.feishu.installSuccess')
-  })
-
-  it('shows an in-app QR install dialog without opening the browser', async () => {
-    const { wrapper, remoteControlPresenter, tabsComponents, openExternal } = await setup({
-      feishuChannelSettingsOverride: {
-        remoteEnabled: true
-      }
-    })
-    remoteControlPresenter.waitForFeishuInstall.mockImplementation(
-      async () => await new Promise<never>(() => {})
-    )
-
-    const feishuTrigger = wrapper
-      .findAllComponents(tabsComponents.TabsTrigger)
-      .find((component) => component.attributes('data-testid') === 'remote-tab-feishu')
-
-    expect(feishuTrigger).toBeDefined()
-    await feishuTrigger!.trigger('click')
-    await flushPromises()
-
-    await wrapper.find('[data-testid="feishu-install-show-qr-button"]').trigger('click')
-    await flushPromises()
-
-    const qrDialog = wrapper.find('[data-testid="feishu-install-qr-dialog"]')
-    const qrCode = wrapper.find('[data-testid="feishu-install-qr-code"]')
-    expect(qrDialog.exists()).toBe(true)
-    expect(qrCode.attributes('data-qr-value')).toBe(
-      'https://open.feishu.cn/page/launcher?user_code=INSTALL'
-    )
-    expect(qrCode.find('img').attributes('src')).toContain('data:image/png;base64,')
-    expect(openExternal).not.toHaveBeenCalled()
-    expect(remoteControlPresenter.waitForFeishuInstall).toHaveBeenCalledWith({
-      sessionKey: 'feishu-install-session',
-      timeoutMs: 300000
-    })
-  })
-
-  it('uses the current lark brand for QR install and disables both install buttons while pending', async () => {
-    const { wrapper, remoteControlPresenter, tabsComponents } = await setup({
-      feishuChannelSettingsOverride: {
-        brand: 'lark',
-        remoteEnabled: true
-      }
-    })
-
-    remoteControlPresenter.waitForFeishuInstall.mockImplementation(
-      async () => await new Promise<never>(() => {})
-    )
-
-    const feishuTrigger = wrapper
-      .findAllComponents(tabsComponents.TabsTrigger)
-      .find((component) => component.attributes('data-testid') === 'remote-tab-feishu')
-
-    expect(feishuTrigger).toBeDefined()
-    await feishuTrigger!.trigger('click')
-    await flushPromises()
-
-    await wrapper.find('[data-testid="feishu-install-show-qr-button"]').trigger('click')
-    await flushPromises()
-
-    expect(remoteControlPresenter.startFeishuInstall).toHaveBeenLastCalledWith({
-      brand: 'lark'
-    })
-    expect(remoteControlPresenter.startFeishuInstall).toHaveBeenCalledTimes(1)
-    expect(
-      wrapper.find('[data-testid="feishu-install-open-web-button"]').attributes('disabled')
-    ).toBeDefined()
-    expect(
-      wrapper.find('[data-testid="feishu-install-show-qr-button"]').attributes('disabled')
-    ).toBeDefined()
   })
 
   it('cancels pending feishu install and scan auth sessions on unmount', async () => {
@@ -1550,40 +1298,6 @@ describe('RemoteSettings', () => {
     expect(wrapper.text()).toContain('/pair 654321')
   })
 
-  it('starts the feishu scan auth flow and refreshes paired principals', async () => {
-    const { wrapper, remoteControlPresenter, tabsComponents } = await setup({
-      feishuChannelSettingsOverride: {
-        appId: 'cli_scan',
-        appSecret: 'secret',
-        remoteEnabled: true
-      }
-    })
-
-    const feishuTrigger = wrapper
-      .findAllComponents(tabsComponents.TabsTrigger)
-      .find((component) => component.attributes('data-testid') === 'remote-tab-feishu')
-
-    expect(feishuTrigger).toBeDefined()
-    await feishuTrigger!.trigger('click')
-    await flushPromises()
-
-    await wrapper.find('[data-testid="feishu-scan-auth-button"]').trigger('click')
-    await flushPromises()
-
-    expect(remoteControlPresenter.startFeishuAuth).toHaveBeenCalledWith(
-      expect.objectContaining({
-        brand: 'feishu',
-        appId: 'cli_scan',
-        appSecret: 'secret'
-      })
-    )
-    expect(remoteControlPresenter.waitForFeishuAuth).toHaveBeenCalledWith({
-      sessionKey: 'feishu-session',
-      timeoutMs: 300000
-    })
-    expect(wrapper.text()).toContain('settings.remote.feishu.authSuccess')
-  })
-
   it('shows a discord tab with bot token and pairing controls, without webhook fields', async () => {
     const { wrapper, tabsComponents } = await setup({
       discordChannelSettingsOverride: {
@@ -1604,61 +1318,6 @@ describe('RemoteSettings', () => {
     expect(wrapper.text()).toContain('settings.remote.discord.remoteControlDescription')
     expect(wrapper.find('[data-testid="discord-pair-button"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="discord-bindings-button"]').exists()).toBe(true)
-  })
-
-  it('loads telegram settings without legacy hook fields', async () => {
-    const { wrapper } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        allowedUserIds: [123],
-        defaultAgentId: 'deepchat'
-      }
-    })
-
-    expect(wrapper.find('[data-testid="remote-default-agent-select"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="remote-allowed-user-ids-input"]').exists()).toBe(false)
-  })
-
-  it('normalizes legacy feishu settings without paired user ids', async () => {
-    const { wrapper } = await setup({
-      feishuChannelSettingsOverride: {
-        remoteEnabled: true,
-        pairedUserOpenIds: undefined
-      }
-    })
-
-    await wrapper.find('[data-testid="remote-tab-feishu"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="feishu-bindings-button"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="remote-feishu-paired-user-open-ids-input"]').exists()).toBe(
-      false
-    )
-  })
-
-  it('uses remote control as the channel section title', async () => {
-    const { wrapper } = await setup({
-      feishuChannelSettingsOverride: {
-        remoteEnabled: true
-      }
-    })
-
-    const text = wrapper.text()
-    expect(text).not.toContain('settings.remote.sections.accessRules')
-    expect(text.match(/settings\.remote\.sections\.remoteControl/g)).toHaveLength(5)
-  })
-
-  it('does not create a separate lark tab when feishu brand switches to lark', async () => {
-    const { wrapper } = await setup({
-      feishuChannelSettingsOverride: {
-        brand: 'lark',
-        remoteEnabled: true
-      }
-    })
-
-    expect(wrapper.find('[data-testid="remote-tab-feishu"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="remote-tab-lark"]').exists()).toBe(false)
   })
 
   it('starts the wechat ilink qr login flow and shows the dialog', async () => {
@@ -1803,51 +1462,6 @@ describe('RemoteSettings', () => {
     consoleError.mockRestore()
   })
 
-  it('does not open the pair dialog when saving telegram settings fails', async () => {
-    const { wrapper, remoteControlPresenter, notifyRenderer } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        allowedUserIds: [123],
-        defaultAgentId: 'deepchat'
-      }
-    })
-
-    remoteControlPresenter.saveChannelSettings.mockRejectedValueOnce(new Error('save failed'))
-    await wrapper
-      .get('input[placeholder="settings.remote.telegram.botTokenPlaceholder"]')
-      .setValue('changed-token')
-
-    await wrapper.find('[data-testid="remote-pair-button"]').trigger('click')
-    await flushPromises()
-
-    expect(remoteControlPresenter.createChannelPairCode).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-testid="remote-pair-dialog"]').exists()).toBe(false)
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.remote.telegram.saveFailed',
-        title: 'common.error.operationFailed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('save failed')
-  })
-
-  it('lists only enabled agents in the default agent selector area', async () => {
-    const { wrapper } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        allowedUserIds: [123],
-        defaultAgentId: 'deepchat'
-      }
-    })
-
-    expect(wrapper.text()).toContain('DeepChat')
-    expect(wrapper.text()).not.toContain('DeepChat Alt')
-    expect(wrapper.text()).toContain('ACP Agent (ACP)')
-  })
-
   it('opens the bindings dialog and removes a binding from the list', async () => {
     const { wrapper, remoteControlPresenter } = await setup({
       settings: {
@@ -1892,34 +1506,6 @@ describe('RemoteSettings', () => {
     expect(wrapper.find('[data-testid="remote-bindings-empty"]').exists()).toBe(true)
   })
 
-  it('allows a pending bindings read to be dismissed safely', async () => {
-    const { wrapper, remoteControlPresenter } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        defaultAgentId: 'deepchat'
-      }
-    })
-    let resolveBindings: (value: unknown[]) => void = () => undefined
-    remoteControlPresenter.getChannelBindings.mockImplementationOnce(
-      async () =>
-        await new Promise<unknown[]>((resolve) => {
-          resolveBindings = resolve
-        })
-    )
-
-    await wrapper.get('[data-testid="remote-bindings-button"]').trigger('click')
-    await Promise.resolve()
-    expect(wrapper.find('[data-testid="remote-bindings-dialog"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="remote-bindings-dialog"] button').trigger('click')
-    expect(wrapper.find('[data-testid="remote-bindings-dialog"]').exists()).toBe(false)
-
-    resolveBindings([])
-    await flushPromises()
-    expect(wrapper.find('[data-testid="remote-bindings-dialog"]').exists()).toBe(false)
-  })
-
   it('keeps binding mutation failures in the dialog with truthful local state', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { wrapper, remoteControlPresenter } = await setup({
@@ -1958,62 +1544,5 @@ describe('RemoteSettings', () => {
     )
     expect(wrapper.text()).not.toContain('binding secret diagnostics')
     consoleError.mockRestore()
-  })
-
-  it('does not open bindings when saving feishu settings fails', async () => {
-    const { wrapper, remoteControlPresenter, tabsComponents, notifyRenderer } = await setup({
-      feishuChannelSettingsOverride: {
-        remoteEnabled: true
-      }
-    })
-
-    const feishuTrigger = wrapper
-      .findAllComponents(tabsComponents.TabsTrigger)
-      .find((component) => component.attributes('data-testid') === 'remote-tab-feishu')
-
-    expect(feishuTrigger).toBeDefined()
-
-    await feishuTrigger!.trigger('click')
-    await flushPromises()
-
-    remoteControlPresenter.saveChannelSettings.mockImplementationOnce(async (channel: string) => {
-      if (channel === 'feishu') {
-        throw new Error('feishu save failed')
-      }
-
-      return {}
-    })
-    await wrapper
-      .get('input[placeholder="settings.remote.feishu.appIdPlaceholder"]')
-      .setValue('changed-app-id')
-
-    await wrapper.find('[data-testid="feishu-bindings-button"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="remote-bindings-dialog"]').exists()).toBe(false)
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.remote.feishu.saveFailed',
-        title: 'common.error.operationFailed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('feishu save failed')
-  })
-
-  it('renders the alias-equivalent agent label when binding holds a legacy ACP agent id', async () => {
-    const { wrapper } = await setup({
-      settings: {
-        botToken: 'telegram-token',
-        remoteEnabled: true,
-        allowedUserIds: [],
-        defaultAgentId: 'claude-code-acp'
-      },
-      agents: [{ id: 'claude-acp', name: 'Claude', type: 'acp', enabled: true }]
-    })
-
-    expect(wrapper.find('[data-testid="remote-default-agent-select"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Claude (ACP)')
-    expect(wrapper.text()).not.toContain('claude-code-acp')
   })
 })

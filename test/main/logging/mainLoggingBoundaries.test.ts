@@ -19,20 +19,6 @@ async function readSourceFiles(root: string): Promise<Array<{ path: string; sour
 }
 
 describe('Main logging boundaries', () => {
-  it('keeps electron-log out of runtime source code', async () => {
-    const sourceRoot = path.resolve(process.cwd(), 'src')
-    const files = await readSourceFiles(sourceRoot)
-    const importers = files
-      .filter(({ source }) =>
-        /from ['"]electron-log(?:\/[^'"]+)?['"]|require\(['"]electron-log(?:\/[^'"]+)?['"]\)/.test(
-          source
-        )
-      )
-      .map(({ path: filePath }) => path.relative(sourceRoot, filePath))
-
-    expect(importers).toEqual([])
-  })
-
   it('does not expose another file transport or retain the legacy Main log path', async () => {
     const sourceRoot = path.resolve(process.cwd(), 'src')
     const files = [

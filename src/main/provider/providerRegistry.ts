@@ -15,6 +15,7 @@ export type AiSdkModelSourceStrategy =
   | 'runcrate'
   | 'cloudgpu'
   | 'obscurify'
+  | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
   | 'apimart'
@@ -760,6 +761,14 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'lazu',
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'lazu',
+      credentialStrategy: 'api-key'
+    })
+  ],
+  [
     'uncensoredlabs',
     // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
@@ -772,6 +781,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
+    })
+  ],
+  [
+    'infer',
+    createDefinition({
+      ...OPENAI_BASE,
+      runtimeKind: 'openai-responses',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [

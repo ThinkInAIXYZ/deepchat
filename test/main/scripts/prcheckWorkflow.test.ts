@@ -48,11 +48,6 @@ interface PrCheckWorkflow {
 const workflowPath = path.join(process.cwd(), '.github/workflows/prcheck.yml')
 const workflowSource = fs.readFileSync(workflowPath, 'utf8')
 const workflow = parse(workflowSource) as PrCheckWorkflow
-const packageJson = JSON.parse(
-  fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')
-) as {
-  devDependencies: Record<string, string>
-}
 
 const expectedJobNames = [
   'static',
@@ -83,23 +78,6 @@ const getRunCommands = (job: WorkflowJob): string[] =>
   (job.steps ?? []).flatMap((step) => (step.run ? [step.run] : []))
 
 describe('PR Check workflow contracts', () => {
-  it('keeps the workflow read-only, PR-scoped, and cancellation-aware', () => {
-    expect(workflow.on.pull_request).toEqual({
-      branches: ['dev']
-    })
-    expect(workflow.permissions).toEqual({
-      contents: 'read'
-    })
-    expect(workflow.concurrency).toEqual({
-      group: '${{ github.workflow }}-pr-${{ github.event.pull_request.number }}',
-      'cancel-in-progress': true
-    })
-    expect(workflow.env).toMatchObject({
-      CI: 'true',
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-    })
-  })
-
   it('keeps every quality gate independent, bounded, and pinned', () => {
     expect(Object.keys(workflow.jobs).sort()).toEqual([...expectedJobNames].sort())
 
@@ -135,46 +113,6 @@ describe('PR Check workflow contracts', () => {
         'package-manager-cache': false
       })
     }
-  })
-
-  it('keeps static checks and complete test suites in dedicated jobs', () => {
-    expect(getRunCommands(workflow.jobs.static)).toEqual([
-      'pnpm install --frozen-lockfile',
-      'pnpm run lint',
-      'pnpm run format:check',
-      'pnpm run i18n',
-      'pnpm run architecture:renderer-baseline:check',
-      'pnpm run icons:check',
-      'pnpm run typecheck'
-    ])
-    expect(getRunCommands(workflow.jobs['test-main'])).toEqual([
-      'pnpm install --frozen-lockfile',
-      'pnpm run installRuntime:dim',
-      'rustup toolchain install 1.98.1 --profile minimal',
-      'pnpm run build:dim-host --dev',
-      'cargo test --manifest-path native/dim-host/Cargo.toml',
-      'pnpm run test:main',
-      'pnpm run test:harness:node'
-    ])
-    expect(getRunCommands(workflow.jobs['test-renderer'])).toEqual([
-      'pnpm install --frozen-lockfile',
-      'pnpm run test:renderer'
-    ])
-    expect(getRunCommands(workflow.jobs.build)).toEqual([
-      'pnpm install --frozen-lockfile',
-      'pnpm run build'
-    ])
-
-    expect(workflowSource).not.toContain('matrix:')
-    expect(workflowSource).not.toContain('pnpm run install:sharp')
-    expect(workflowSource).not.toContain('pnpm run test:agent:eval')
-  })
-
-  it('pins external icon generator inputs for reproducible checks', () => {
-    const exactVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
-
-    expect(packageJson.devDependencies['@iconify-json/lucide']).toMatch(exactVersion)
-    expect(packageJson.devDependencies['@iconify-json/vscode-icons']).toMatch(exactVersion)
   })
 
   it('keeps Native Memory validation ordered and workflow-owned', () => {

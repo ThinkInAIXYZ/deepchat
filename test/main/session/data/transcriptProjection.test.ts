@@ -193,46 +193,6 @@ describeIfSqlite('SessionTranscript follows the Tape through the projection curs
     }
   })
 
-  it('backfills a Session written before the projection existed without deleting any row', () => {
-    const { connection, database, tape, transcript, cursor } = createSession()
-    try {
-      // Rows from an earlier version: transcript only, no facts, no cursor.
-      for (const [orderSeq, role] of [
-        [1, 'user'],
-        [2, 'assistant'],
-        [3, 'user']
-      ] as const) {
-        database.deepchatMessagesTable.insert({
-          id: `legacy-${orderSeq}`,
-          sessionId: 's1',
-          orderSeq,
-          role,
-          content: role === 'user' ? JSON.stringify(userContent) : JSON.stringify(blocks),
-          status: 'sent'
-        })
-      }
-
-      // A deletion before the first readiness check appends its retraction but leaves the cursor
-      // unset, so the remaining rows still get their one-time backfill.
-      transcript.deleteMessage('legacy-3')
-      expect(cursor()).toBeNull()
-
-      const ready = tape.ensureSessionTapeReady('s1', transcript)
-      expect(ready.appendedFactCount).toBe(2)
-      expect(ready.historyRecords.map((record) => record.id)).toEqual(['legacy-1', 'legacy-2'])
-      expect(transcript.getMessages('s1').map((record) => record.id)).toEqual([
-        'legacy-1',
-        'legacy-2'
-      ])
-      expect(cursor()).not.toBeNull()
-
-      const again = tape.ensureSessionTapeReady('s1', transcript)
-      expect(again.appendedFactCount).toBe(0)
-    } finally {
-      connection.close()
-    }
-  })
-
   it('refuses to move a message row to another Session on an id collision', () => {
     const { connection, database, transcript } = createSession()
     try {

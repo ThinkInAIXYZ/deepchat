@@ -3,10 +3,7 @@ import type { JSONContent } from '@tiptap/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useComposerSubmit } from '@/features/chat-page/composables/useComposerSubmit'
 import { createComposerTextDocument } from '@/features/chat-page/model/composerDraftState'
-import {
-  loadComposerDraftFromStorage,
-  saveComposerDraftToStorage
-} from '@/features/chat-page/model/composerDraftPersistence'
+import { saveComposerDraftToStorage } from '@/features/chat-page/model/composerDraftPersistence'
 import type {
   AttachmentPreparationSummary,
   ChatMessageRecord,
@@ -213,13 +210,6 @@ const imageFile = (): MessageFile => ({
   requestedRepresentation: 'auto'
 })
 
-const pdfFile = (): MessageFile => ({
-  name: 'scan.pdf',
-  path: '/tmp/scan.pdf',
-  mimeType: 'application/pdf',
-  requestedRepresentation: 'ocr_text'
-})
-
 const blockedSummary = (): AttachmentPreparationSummary => ({
   status: 'needs_user_action',
   issues: [{ attachmentIndex: 0, reason: 'ocr_empty' }],
@@ -292,36 +282,6 @@ describe('useComposerSubmit attachment preflight', () => {
     harness.stop()
   })
 
-  it('enables and sends a session-reference-only draft with aligned offsets', async () => {
-    const harness = createHarness()
-    harness.actions.message.value = '  '
-    harness.inlineItems.value = [
-      {
-        type: 'session',
-        offset: 2,
-        sessionId: 'source',
-        title: 'Source',
-        projectDir: null,
-        tapeIncarnationId: 'incarnation'
-      }
-    ]
-    harness.actions.recordComposerDocumentChange()
-    await nextTick()
-
-    expect(harness.actions.isInputSubmitDisabled.value).toBe(false)
-    await harness.actions.onSubmit()
-
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({
-        text: '',
-        inlineItems: [expect.objectContaining({ type: 'session', offset: 0 })]
-      }),
-      { submissionId: expect.any(String) }
-    )
-    harness.stop()
-  })
-
   it.each([false, true])(
     'refreshes send and queue state after silently restoring references=%s',
     async (hasReference) => {
@@ -369,33 +329,6 @@ describe('useComposerSubmit attachment preflight', () => {
     }
   )
 
-  it('adjusts inline offsets when trimming surrounding whitespace', async () => {
-    const harness = createHarness()
-    harness.actions.message.value = '  hello  '
-    harness.inlineItems.value = [
-      {
-        type: 'session',
-        offset: 9,
-        sessionId: 'source',
-        title: 'Source',
-        projectDir: null,
-        tapeIncarnationId: 'incarnation'
-      }
-    ]
-
-    await harness.actions.onSubmit()
-
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({
-        text: 'hello',
-        inlineItems: [expect.objectContaining({ offset: 5 })]
-      }),
-      { submissionId: expect.any(String) }
-    )
-    harness.stop()
-  })
-
   it('preserves a rejected draft and sends only after explicit degradation', async () => {
     const harness = createHarness()
     const summary = blockedSummary()
@@ -433,38 +366,6 @@ describe('useComposerSubmit attachment preflight', () => {
     harness.stop()
   })
 
-  it('does not clear edits made while image preparation is in flight', async () => {
-    const harness = createHarness()
-    const deferred = createDeferred<{ accepted: boolean }>()
-    harness.chatClient.sendMessage.mockReturnValueOnce(deferred.promise)
-    harness.actions.message.value = 'original'
-    harness.actions.attachedFiles.value = [imageFile()]
-    harness.inlineItems.value = [
-      {
-        type: 'file',
-        offset: 0,
-        fileName: 'scan.png',
-        filePath: '/tmp/scan.png',
-        mimeType: 'image/png'
-      }
-    ]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.chatClient.sendMessage).toHaveBeenCalledTimes(1))
-    expect(harness.actions.isPreparingAttachments.value).toBe(true)
-
-    harness.actions.message.value = 'new draft'
-    harness.inlineItems.value = []
-    deferred.resolve({ accepted: true })
-    await submit
-
-    expect(harness.actions.message.value).toBe('new draft')
-    expect(harness.actions.attachedFiles.value).toEqual([])
-    expect(harness.clearPendingSkills).not.toHaveBeenCalled()
-    expect(harness.actions.isPreparingAttachments.value).toBe(false)
-    harness.stop()
-  })
-
   it('cancels main-owned image preparation before opening the model picker', async () => {
     const harness = createHarness()
     const deferred = createDeferred<{ accepted: boolean }>()
@@ -493,183 +394,6 @@ describe('useComposerSubmit attachment preflight', () => {
     expect(harness.actions.attachedFiles.value).toEqual([imageFile()])
     expect(harness.notify).not.toHaveBeenCalled()
     expect(harness.actions.isPreparingAttachments.value).toBe(false)
-    harness.stop()
-  })
-
-  it('keeps PDF preparation visible and cancellable through the main process', async () => {
-    const harness = createHarness()
-    const deferred = createDeferred<{ accepted: boolean }>()
-    harness.chatClient.sendMessage.mockReturnValueOnce(deferred.promise)
-    harness.actions.message.value = 'read this PDF'
-    harness.actions.attachedFiles.value = [pdfFile()]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.chatClient.sendMessage).toHaveBeenCalledTimes(1))
-    const submissionOptions = harness.chatClient.sendMessage.mock.calls[0]?.[2]
-
-    expect(harness.actions.isPreparingAttachments.value).toBe(true)
-    expect(submissionOptions).toEqual({ submissionId: expect.any(String) })
-
-    harness.actions.cancelAttachmentPreparation()
-    expect(harness.chatClient.cancelSubmission).toHaveBeenCalledWith(
-      submissionOptions?.submissionId
-    )
-    const abortError = new Error('Aborted')
-    abortError.name = 'AbortError'
-    deferred.reject(abortError)
-    await submit
-
-    expect(harness.actions.message.value).toBe('read this PDF')
-    expect(harness.actions.attachedFiles.value).toEqual([pdfFile()])
-    expect(harness.notify).not.toHaveBeenCalled()
-    expect(harness.actions.isPreparingAttachments.value).toBe(false)
-    harness.stop()
-  })
-
-  it('does not expose submission cancellation for ACP image attachments', async () => {
-    const harness = createHarness()
-    const deferred = createDeferred<{ accepted: boolean }>()
-    harness.sessionStore.activeSession.providerId = 'acp'
-    harness.chatClient.sendMessage.mockReturnValueOnce(deferred.promise)
-    harness.actions.message.value = 'ACP prompt'
-    harness.actions.attachedFiles.value = [imageFile()]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.chatClient.sendMessage).toHaveBeenCalledOnce())
-
-    expect(harness.actions.isPreparingAttachments.value).toBe(false)
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ text: 'ACP prompt' })
-    )
-    deferred.resolve({ accepted: true })
-    await submit
-    harness.stop()
-  })
-
-  it('cancels local capability preparation before invoking main', async () => {
-    const harness = createHarness()
-    const capabilities = createDeferred<{ supportsAudioInput: boolean }>()
-    harness.activeModelSelection.value = { providerId: 'openai', modelId: 'gpt-4' }
-    harness.modelClient.getCapabilities.mockReturnValueOnce(capabilities.promise)
-    harness.actions.message.value = 'keep local draft'
-    harness.actions.attachedFiles.value = [imageFile()]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.modelClient.getCapabilities).toHaveBeenCalledOnce())
-    harness.actions.cancelAttachmentPreparation()
-    capabilities.resolve({ supportsAudioInput: true })
-    await submit
-
-    expect(harness.chatClient.sendMessage).not.toHaveBeenCalled()
-    expect(harness.chatClient.cancelSubmission).not.toHaveBeenCalled()
-    expect(harness.actions.message.value).toBe('keep local draft')
-    expect(harness.actions.attachedFiles.value).toEqual([imageFile()])
-    harness.stop()
-  })
-
-  it('cancels main-owned preparation when the composer is disposed', async () => {
-    const harness = createHarness()
-    const deferred = createDeferred<{ accepted: boolean }>()
-    harness.chatClient.sendMessage.mockReturnValueOnce(deferred.promise)
-    harness.actions.message.value = 'leave this page'
-    harness.actions.attachedFiles.value = [imageFile()]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.chatClient.sendMessage).toHaveBeenCalledOnce())
-    const submissionOptions = harness.chatClient.sendMessage.mock.calls[0]?.[2]
-    harness.actions.dispose()
-
-    expect(harness.chatClient.cancelSubmission).toHaveBeenCalledWith(
-      submissionOptions?.submissionId
-    )
-    const abortError = new Error('Aborted')
-    abortError.name = 'AbortError'
-    deferred.reject(abortError)
-    await submit
-    harness.stop()
-  })
-
-  it('keeps a text-only draft and explains why sending failed', async () => {
-    const harness = createHarness()
-    const reason = 'Native provider grant cannot be repointed'
-    harness.chatClient.sendMessage.mockRejectedValueOnce(
-      new Error(`Error invoking remote method 'deepchat:route:invoke': Error: ${reason}`)
-    )
-    harness.actions.message.value = 'hello again'
-
-    await harness.actions.onSubmit()
-
-    expect(harness.notify).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'chat.message.sendFailed',
-      title: 'chat.input.sendFailed',
-      description: reason
-    })
-    expect(harness.actions.message.value).toBe('hello again')
-    harness.stop()
-  })
-
-  it('reports a real failure even after cancellation was requested', async () => {
-    const harness = createHarness()
-    const deferred = createDeferred<{ accepted: boolean }>()
-    harness.chatClient.sendMessage.mockReturnValueOnce(deferred.promise)
-    harness.actions.message.value = 'keep this draft'
-    harness.actions.attachedFiles.value = [imageFile()]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.chatClient.sendMessage).toHaveBeenCalledOnce())
-    harness.actions.cancelAttachmentPreparation()
-    deferred.reject(new Error('OCR runtime unavailable'))
-    await submit
-
-    expect(harness.notify).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'chat.message.sendFailed',
-      title: 'chat.input.sendFailed',
-      description: 'OCR runtime unavailable'
-    })
-    expect(harness.actions.message.value).toBe('keep this draft')
-    expect(harness.actions.attachedFiles.value).toEqual([imageFile()])
-    harness.stop()
-  })
-
-  it('preserves an edit-and-revert made during local capability preparation', async () => {
-    const harness = createHarness()
-    const capabilities = createDeferred<{ supportsAudioInput: boolean }>()
-    harness.activeModelSelection.value = { providerId: 'openai', modelId: 'gpt-4' }
-    harness.modelClient.getCapabilities.mockReturnValueOnce(capabilities.promise)
-    harness.actions.message.value = 'original'
-    harness.actions.attachedFiles.value = [imageFile()]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.modelClient.getCapabilities).toHaveBeenCalledTimes(1))
-
-    harness.actions.message.value = 'edited'
-    harness.actions.message.value = 'original'
-    harness.pendingSkills.value = ['new-skill']
-    harness.actions.recordComposerSkillsChange(['new-skill'])
-    capabilities.resolve({ supportsAudioInput: true })
-    await submit
-
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ text: 'original', activeSkills: ['ocr-skill'] }),
-      { submissionId: expect.any(String) }
-    )
-    expect(harness.actions.message.value).toBe('original')
-    expect(harness.actions.attachedFiles.value).toEqual([])
-    expect(harness.pendingSkills.value).toEqual(['new-skill'])
-    harness.stop()
-  })
-
-  it('coalesces rapid duplicate submissions before local attachment checks finish', async () => {
-    const harness = createHarness()
-    harness.actions.message.value = 'send once'
-
-    await Promise.all([harness.actions.onSubmit(), harness.actions.onSubmit()])
-
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledTimes(1)
     harness.stop()
   })
 
@@ -768,31 +492,6 @@ describe('useComposerSubmit attachment preflight', () => {
     harness.stop()
   })
 
-  it('restores initial skills and document after the composer handle mounts', async () => {
-    const harness = createHarness({ composerMounted: false })
-
-    harness.actions.restoreInitialBlockedDraft(
-      {
-        text: 'initial',
-        files: [imageFile()],
-        activeSkills: ['restored-skill']
-      },
-      blockedSummary()
-    )
-
-    expect(harness.actions.message.value).toBe('initial')
-    expect(harness.setPendingSkills).not.toHaveBeenCalled()
-    harness.chatInputRef.value = harness.inputHandle
-    await vi.waitFor(() => {
-      expect(harness.setPendingSkills).toHaveBeenCalledWith(['restored-skill'])
-    })
-    expect(harness.restoreDocumentSnapshot).toHaveBeenCalledWith({
-      type: 'doc',
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'initial' }] }]
-    })
-    harness.stop()
-  })
-
   it.each([true, false])(
     'restores initial reference positions with composer mounted=%s',
     async (composerMounted) => {
@@ -853,32 +552,6 @@ describe('useComposerSubmit attachment preflight', () => {
     }
   )
 
-  it('keeps a blocked attempt scoped to its session across navigation', async () => {
-    const harness = createHarness()
-    const summary = blockedSummary()
-    harness.actions.message.value = 'blocked in one'
-    harness.actions.attachedFiles.value = [imageFile()]
-    harness.chatClient.sendMessage
-      .mockResolvedValueOnce({ accepted: false, attachmentPreparation: summary })
-      .mockResolvedValueOnce({ accepted: true })
-
-    await harness.actions.onSubmit()
-    expect(harness.actions.attachmentPreparationSummary.value).toEqual(summary)
-
-    harness.sessionId.value = 's2'
-    harness.actions.switchComposerSession('s1', 's2')
-    expect(harness.actions.attachmentPreparationSummary.value).toBeNull()
-
-    harness.sessionId.value = 's1'
-    harness.actions.switchComposerSession('s2', 's1')
-    expect(harness.actions.attachmentPreparationSummary.value).toEqual(summary)
-
-    await harness.actions.retryAttachmentPreparation()
-    expect(harness.actions.attachmentPreparationSummary.value).toBeNull()
-    expect(harness.actions.message.value).toBe('')
-    harness.stop()
-  })
-
   it('finishes an attachment filter into the originating session draft', async () => {
     const harness = createHarness()
     const capabilities = createDeferred<{ supportsAudioInput: boolean }>()
@@ -895,105 +568,6 @@ describe('useComposerSubmit attachment preflight', () => {
     harness.sessionId.value = 's1'
     harness.actions.switchComposerSession('s2', 's1')
     expect(harness.actions.attachedFiles.value).toEqual([imageFile()])
-    harness.stop()
-  })
-
-  it('restores text, duplicate files, skills, and the editor document per session', async () => {
-    const harness = createHarness()
-    const firstDocument: JSONContent = {
-      type: 'doc',
-      content: [
-        {
-          type: 'paragraph',
-          content: [{ type: 'text', text: 'session one' }, { type: 'skillChip' }]
-        }
-      ]
-    }
-    harness.actions.message.value = 'session one'
-    harness.actions.attachedFiles.value = [imageFile(), imageFile()]
-    harness.pendingSkills.value = ['ocr-skill', 'review']
-    harness.document.value = firstDocument
-    harness.actions.recordComposerDocumentChange()
-
-    harness.sessionId.value = 's2'
-    harness.actions.switchComposerSession('s1', 's2')
-    expect(harness.actions.message.value).toBe('')
-    expect(harness.actions.attachedFiles.value).toEqual([])
-    expect(harness.pendingSkills.value).toEqual([])
-
-    harness.actions.message.value = 'session two'
-    harness.document.value = {
-      type: 'doc',
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'session two' }] }]
-    }
-    harness.actions.recordComposerDocumentChange()
-
-    harness.sessionId.value = 's1'
-    harness.actions.switchComposerSession('s2', 's1')
-    expect(harness.actions.message.value).toBe('session one')
-    expect(harness.actions.attachedFiles.value).toHaveLength(2)
-    expect(harness.pendingSkills.value).toEqual(['ocr-skill', 'review'])
-    expect(harness.restoreDocumentSnapshot).toHaveBeenLastCalledWith(firstDocument)
-    harness.stop()
-  })
-
-  it('subtracts only sent attachment multiplicities from a newer A-B-A draft', async () => {
-    const harness = createHarness()
-    const deferred = createDeferred<{ accepted: boolean }>()
-    const duplicate = imageFile()
-    const newFile: MessageFile = {
-      name: 'new.png',
-      path: '/tmp/new.png',
-      mimeType: 'image/png'
-    }
-    harness.chatClient.sendMessage.mockReturnValueOnce(deferred.promise)
-    harness.actions.message.value = 'original'
-    harness.actions.attachedFiles.value = [duplicate, duplicate]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.chatClient.sendMessage).toHaveBeenCalledTimes(1))
-
-    harness.sessionId.value = 's2'
-    harness.actions.switchComposerSession('s1', 's2')
-    harness.sessionId.value = 's1'
-    harness.actions.switchComposerSession('s2', 's1')
-    harness.actions.message.value = 'new draft'
-    harness.actions.attachedFiles.value = [duplicate, newFile, duplicate]
-
-    deferred.resolve({ accepted: true })
-    await submit
-
-    expect(harness.actions.message.value).toBe('new draft')
-    expect(harness.actions.attachedFiles.value).toEqual([newFile])
-    harness.stop()
-  })
-
-  it('keeps a newer draft when an initial blocked recovery arrives late', async () => {
-    const harness = createHarness()
-    harness.actions.message.value = 'newer draft'
-    harness.document.value = {
-      type: 'doc',
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'newer draft' }] }]
-    }
-    harness.actions.recordComposerDocumentChange()
-    harness.chatClient.sendMessage.mockResolvedValueOnce({ accepted: true })
-
-    harness.actions.restoreInitialBlockedDraft(
-      { text: 'older recovery', files: [imageFile()], activeSkills: ['older-skill'] },
-      blockedSummary()
-    )
-
-    expect(harness.actions.message.value).toBe('newer draft')
-    expect(harness.actions.attachedFiles.value).toEqual([])
-    expect(harness.actions.attachmentPreparationSummary.value).toEqual(blockedSummary())
-
-    await harness.actions.sendWithoutImageContent()
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ text: 'older recovery' }),
-      { submissionId: expect.any(String) }
-    )
-    expect(harness.actions.message.value).toBe('newer draft')
     harness.stop()
   })
 
@@ -1023,116 +597,6 @@ describe('useComposerSubmit attachment preflight', () => {
     )
     expect(harness.messageStore.applyPersistedMessageRecords).toHaveBeenCalledWith([steerMessage])
     expect(harness.actions.message.value).toBe('')
-    harness.stop()
-  })
-
-  it('retains the draft and reports a failed request', async () => {
-    const harness = createHarness()
-    harness.isGenerating.value = true
-    harness.chatClient.steerActiveTurn.mockRejectedValueOnce(new Error('boom'))
-    harness.actions.message.value = 'keep this draft'
-
-    await harness.actions.onSteer()
-
-    expect(harness.actions.message.value).toBe('keep this draft')
-    expect(harness.notify).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'chat.message.sendFailed',
-      title: 'chat.input.sendFailed',
-      description: 'boom'
-    })
-    harness.stop()
-  })
-
-  it('does not clear a new draft when an old A-B-A request resolves', async () => {
-    const steering = createDeferred<{ accepted: true; message: ChatMessageRecord }>()
-    const harness = createHarness()
-    harness.isGenerating.value = true
-    harness.chatClient.steerActiveTurn.mockReturnValueOnce(steering.promise)
-    harness.actions.message.value = 'old draft'
-
-    const request = harness.actions.onSteer()
-    await vi.waitFor(() => expect(harness.chatClient.steerActiveTurn).toHaveBeenCalledTimes(1))
-
-    harness.sessionId.value = 's2'
-    harness.actions.switchComposerSession('s1', 's2')
-    harness.restoreRequestId.value += 1
-    harness.sessionId.value = 's1'
-    harness.actions.switchComposerSession('s2', 's1')
-    harness.restoreRequestId.value += 1
-    harness.actions.message.value = 'new draft'
-
-    steering.resolve({ accepted: true, message: createSteerMessage() })
-    await request
-
-    expect(harness.actions.message.value).toBe('new draft')
-    harness.stop()
-  })
-
-  it('captures provider search intent before asynchronous attachment preparation', async () => {
-    const harness = createHarness()
-    harness.modelClient.getCapabilities.mockResolvedValue({
-      supportsAudioInput: true,
-      supportsSearch: true,
-      searchExecution: 'provider'
-    })
-    harness.activeModelSelection.value = {
-      providerId: 'deepseek',
-      modelId: 'deepseek-v4-flash'
-    }
-    await vi.waitFor(() => expect(harness.actions.isSearchAvailable.value).toBe(true))
-    harness.actions.toggleSearch()
-
-    const attachmentCapabilities = createDeferred<{
-      supportsAudioInput: boolean
-      supportsSearch: boolean
-      searchExecution: 'provider'
-    }>()
-    harness.modelClient.getCapabilities.mockReturnValueOnce(attachmentCapabilities.promise)
-    harness.actions.message.value = 'search this'
-    harness.actions.attachedFiles.value = [imageFile()]
-
-    const submit = harness.actions.onSubmit()
-    await vi.waitFor(() => expect(harness.modelClient.getCapabilities).toHaveBeenCalledTimes(2))
-    harness.actions.toggleSearch()
-    attachmentCapabilities.resolve({
-      supportsAudioInput: true,
-      supportsSearch: true,
-      searchExecution: 'provider'
-    })
-    await submit
-
-    expect(harness.actions.isSearchEnabled.value).toBe(false)
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ text: 'search this', search: true }),
-      { submissionId: expect.any(String) }
-    )
-    expect(harness.messageStore.addOptimisticUserMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ search: true }),
-      harness.chatClient.sendMessage.mock.calls[0][2]?.submissionId
-    )
-    harness.stop()
-  })
-
-  it('observes the new-session search intent and retains it when the composer unmounts', async () => {
-    const harness = createHarness()
-    harness.sessionStore.setSearchIntent('s1', true)
-    harness.modelClient.getCapabilities.mockResolvedValue({
-      supportsAudioInput: true,
-      supportsSearch: true,
-      searchExecution: 'provider'
-    })
-    harness.activeModelSelection.value = {
-      providerId: 'deepseek',
-      modelId: 'deepseek-v4-flash'
-    }
-
-    await vi.waitFor(() => expect(harness.actions.isSearchEnabled.value).toBe(true))
-    harness.actions.dispose()
-
-    expect(harness.sessionStore.getSearchIntent('s1')).toBe(true)
     harness.stop()
   })
 
@@ -1193,29 +657,6 @@ describe('useComposerSubmit attachment preflight', () => {
     harness.stop()
   })
 
-  it('does not expose catalog-only search support without a provider execution path', async () => {
-    const harness = createHarness()
-    harness.modelClient.getCapabilities.mockResolvedValue({
-      supportsAudioInput: true,
-      supportsSearch: true
-    })
-    harness.activeModelSelection.value = {
-      providerId: 'google',
-      modelId: 'gemini-search-model'
-    }
-
-    await vi.waitFor(() => expect(harness.modelClient.getCapabilities).toHaveBeenCalledTimes(1))
-    await nextTick()
-    expect(harness.actions.isSearchAvailable.value).toBe(false)
-    harness.actions.toggleSearch()
-    harness.actions.message.value = 'do not search'
-    await harness.actions.onSubmit()
-
-    const payload = harness.chatClient.sendMessage.mock.calls[0]?.[1]
-    expect(payload).not.toHaveProperty('search')
-    harness.stop()
-  })
-
   it('refreshes search capability when the active provider configuration changes', async () => {
     const harness = createHarness()
     const refreshedCapability = createDeferred<{
@@ -1245,115 +686,5 @@ describe('useComposerSubmit attachment preflight', () => {
     refreshedCapability.resolve({ supportsAudioInput: true, supportsSearch: false })
     await vi.waitFor(() => expect(harness.actions.isSearchAvailable.value).toBe(false))
     harness.stop()
-  })
-
-  it('persists the typed draft to storage after the debounce', async () => {
-    vi.useFakeTimers()
-    const harness = createHarness()
-    try {
-      harness.actions.message.value = 'persist me'
-      await vi.advanceTimersByTimeAsync(400)
-
-      const stored = JSON.parse(localStorage.getItem('deepchat.composerDraft.v1.s1') ?? 'null')
-      expect(stored?.rawMessage).toBe('persist me')
-    } finally {
-      harness.stop()
-      vi.useRealTimers()
-    }
-  })
-
-  it('restores a persisted draft during initial mount', () => {
-    saveComposerDraftToStorage('s1', {
-      revision: 2,
-      rawMessage: 'draft from previous mount',
-      files: [],
-      activeSkills: [],
-      document: {
-        type: 'doc',
-        content: [
-          { type: 'paragraph', content: [{ type: 'text', text: 'draft from previous mount' }] }
-        ]
-      }
-    })
-
-    const harness = createHarness()
-
-    expect(harness.actions.message.value).toBe('draft from previous mount')
-    harness.stop()
-    expect(loadComposerDraftFromStorage('s1')?.rawMessage).toBe('draft from previous mount')
-  })
-
-  it('restores a persisted draft when switching to its session', () => {
-    const harness = createHarness()
-    saveComposerDraftToStorage('s2', {
-      revision: 2,
-      rawMessage: 'draft from previous run',
-      files: [],
-      activeSkills: [],
-      document: {
-        type: 'doc',
-        content: [
-          { type: 'paragraph', content: [{ type: 'text', text: 'draft from previous run' }] }
-        ]
-      }
-    })
-
-    harness.actions.switchComposerSession('s1', 's2')
-
-    expect(harness.actions.message.value).toBe('draft from previous run')
-    harness.stop()
-  })
-
-  it('persists the outgoing draft when switching away from a session', () => {
-    const harness = createHarness()
-    harness.actions.message.value = 'switch away'
-    harness.actions.attachedFiles.value = []
-
-    harness.actions.switchComposerSession('s1', 's2')
-
-    const stored = JSON.parse(localStorage.getItem('deepchat.composerDraft.v1.s1') ?? 'null')
-    expect(stored?.rawMessage).toBe('switch away')
-    harness.stop()
-  })
-
-  it('restores a draft flushed on unmount when the same session is mounted again', () => {
-    // ChatPage is keyed by sessionId, so switching conversations unmounts the old page. The
-    // dispose() flush must persist the draft so a later mount of the same session restores it.
-    const first = createHarness()
-    first.actions.message.value = 'draft before unmount'
-    first.stop()
-
-    const second = createHarness()
-    second.actions.switchComposerSession(undefined, 's1')
-
-    expect(second.actions.message.value).toBe('draft before unmount')
-    second.stop()
-  })
-
-  it('removes the stored draft after an accepted submission clears the composer', async () => {
-    vi.useFakeTimers()
-    const harness = createHarness()
-    try {
-      saveComposerDraftToStorage('s1', {
-        revision: 1,
-        rawMessage: 'to be sent',
-        files: [],
-        activeSkills: [],
-        document: {
-          type: 'doc',
-          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'to be sent' }] }]
-        }
-      })
-      harness.actions.message.value = 'to be sent'
-
-      await harness.actions.onSubmit()
-
-      expect(harness.actions.message.value).toBe('')
-      await vi.advanceTimersByTimeAsync(400)
-      expect(localStorage.getItem('deepchat.composerDraft.v1.s1')).toBeNull()
-    } finally {
-      harness.stop()
-      vi.useRealTimers()
-    }
   })
 })

@@ -294,6 +294,7 @@ if (waitCurrent !== waitOriginal && waitCurrent !== waitExpected)
 if (waitCurrent !== waitExpected) await writeFile(path.join(directory, waitFile), waitExpected)
 const agentLoopFile = 'crates/dim-agent-capabilities/src/agent_loop.rs'
 const inputQueueFile = 'crates/dim-agent-capabilities/src/input_queue.rs'
+const codeModeFile = 'crates/dim-codemode/src/branch.rs'
 git([
   'diff',
   '--exit-code',
@@ -319,7 +320,8 @@ git([
   `:!${usageFile}`,
   `:!${waitFile}`,
   `:!${agentLoopFile}`,
-  `:!${inputQueueFile}`
+  `:!${inputQueueFile}`,
+  `:!${codeModeFile}`
 ])
 if (current !== expected) await writeFile(path.join(directory, filename), expected)
 // Add an explicit host-value replacement to the builder's assembly API. It changes no
@@ -940,6 +942,47 @@ if (inputQueueCurrent !== inputQueueOriginal && inputQueueCurrent !== inputQueue
 if (inputQueueCurrent !== inputQueueExpected)
   await writeFile(path.join(directory, inputQueueFile), inputQueueExpected)
 
+const codeModeOriginal = git(['show', `HEAD:${codeModeFile}`]) + '\n'
+const codeModeBefore = `            let _program = self.runs.acquire_program(&cancel).await?;
+            run_program(
+                self.executor.clone(),
+                self.config.clone(),
+                outer_call_id,
+                code,
+                context,
+                cancel,
+            )
+            .await`
+if (codeModeOriginal.split(codeModeBefore).length !== 2)
+  throw new Error('Native Code Mode runner seam changed')
+const codeModeExpected = codeModeOriginal.replace(
+  codeModeBefore,
+  `            let permit = self.runs.acquire_program(&cancel).await?;
+            let worker_cancel = cancel.child_token();
+            let _cancel_on_drop = worker_cancel.clone().drop_guard();
+            let program = run_program(
+                self.executor.clone(),
+                self.config.clone(),
+                outer_call_id,
+                code,
+                context,
+                worker_cancel,
+            );
+            // Synchronous QuickJS evaluation must leave the host free to deliver events and stop.
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                runtime.block_on(program)
+            })
+            .await
+            .map_err(|error| HostError::failed(format!("Code Mode worker failed: {error}")))?`
+)
+const codeModeCurrent = await readFile(path.join(directory, codeModeFile), 'utf8')
+if (codeModeCurrent !== codeModeOriginal && codeModeCurrent !== codeModeExpected)
+  throw new Error('Pinned native Code Mode runner has unexpected changes')
+if (codeModeCurrent !== codeModeExpected)
+  await writeFile(path.join(directory, codeModeFile), codeModeExpected)
+
 export const nativeSource = {
   sourceRevision: lock.sourceCommit,
   storeFormat: Number(
@@ -965,6 +1008,7 @@ export const nativeSource = {
     ...endpointPatches,
     { path: waitFile, sha256: digest(waitExpected) },
     { path: agentLoopFile, sha256: digest(agentLoopExpected) },
-    { path: inputQueueFile, sha256: digest(inputQueueExpected) }
+    { path: inputQueueFile, sha256: digest(inputQueueExpected) },
+    { path: codeModeFile, sha256: digest(codeModeExpected) }
   ]
 }

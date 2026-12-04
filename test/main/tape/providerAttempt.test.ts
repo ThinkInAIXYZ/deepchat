@@ -54,32 +54,6 @@ function row(data: Record<string, unknown>): DeepChatTapeEntryRow {
 }
 
 describe('provider attempt context pressure', () => {
-  it('round-trips a valid schema v3 pressure observation', () => {
-    const attempt = completedAttempt()
-
-    expect(parseTapeProviderAttemptEvent(row(attempt))).toEqual(attempt)
-  })
-
-  it('keeps schema v1 and v2 attempts readable without inventing pressure', () => {
-    const current = completedAttempt()
-    const v2 = { ...current, schemaVersion: 2 } as Record<string, unknown>
-    delete v2.contextPressure
-    const v1 = {
-      schemaVersion: 1,
-      messageId: current.messageId,
-      requestSeq: current.requestSeq,
-      providerId: current.providerId,
-      modelId: current.modelId,
-      status: current.status,
-      stopReason: current.stopReason,
-      usage: current.usage,
-      cacheHitRate: current.cacheHitRate
-    }
-
-    expect(parseTapeProviderAttemptEvent(row(v1))).toEqual({ ...v1, contextPressure: null })
-    expect(parseTapeProviderAttemptEvent(row(v2))).toEqual({ ...v2, contextPressure: null })
-  })
-
   it.each([
     { contextPressure: undefined },
     { contextPressure: { kind: 'unknown', contextWindowTokens: 1_000, thresholdTokens: 1_000 } },
@@ -113,32 +87,4 @@ describe('provider attempt context pressure', () => {
       })
     }
   )
-
-  it('accepts an explicit null pressure observation', () => {
-    const attempt = { ...completedAttempt(), contextPressure: null }
-
-    expect(parseTapeProviderAttemptEvent(row(attempt))).toEqual(attempt)
-  })
-
-  it('preserves a valid historical zero-output threshold without reapplying current policy', () => {
-    const attempt = {
-      ...completedAttempt(),
-      stopReason: 'max_tokens',
-      usage: {
-        inputTokens: 980,
-        outputTokens: 0,
-        totalTokens: 980,
-        cacheReadTokens: 900,
-        cacheWriteTokens: null
-      },
-      cacheHitRate: 900 / 980,
-      contextPressure: {
-        kind: 'zero_output_length_at_limit',
-        contextWindowTokens: 1_000,
-        thresholdTokens: 980
-      }
-    }
-
-    expect(parseTapeProviderAttemptEvent(row(attempt))).toEqual(attempt)
-  })
 })

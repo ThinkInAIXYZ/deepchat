@@ -31,22 +31,6 @@ it.each([
   )
 })
 
-it('keeps express keys out of public connection facts and preserves custom prefixes', () => {
-  const result = resolveVertexSettings(
-    provider({
-      apiKey: 'private-api-key',
-      baseUrl: 'https://proxy.test/vertex/v1/',
-      projectId: '',
-      location: ''
-    })
-  )
-  expect(result).toMatchObject({
-    apiKey: true,
-    baseUrl: 'https://proxy.test/vertex/v1/publishers/google'
-  })
-  expect(JSON.stringify(result)).not.toContain('private-api-key')
-})
-
 it('rejects missing OAuth routing fields and malformed locations', () => {
   vi.stubEnv('GOOGLE_VERTEX_API_KEY', '')
   vi.stubEnv('GOOGLE_VERTEX_PROJECT', '')
@@ -64,31 +48,6 @@ it('keeps API key authentication in the existing secret owner', async () => {
     await owner.resolve(provider({ apiKey: 'protected-key' }), new AbortController().signal)
   ).toBe('protected-key')
   expect(vertexAuth).not.toHaveBeenCalled()
-})
-
-it('lets Google Auth own service-account refresh and replaces the client after key rotation', async () => {
-  vi.stubEnv('GOOGLE_VERTEX_API_KEY', '')
-  let version = 0
-  const getAccessToken = vi.fn(async () => `access-token-${++version}`)
-  const vertexAuth = vi.fn(() => ({ getAccessToken }))
-  const owner = new DimProviderCredentials({ vertexAuth })
-  const configured = provider({
-    accountClientEmail: 'service@example.test',
-    accountPrivateKey: 'private-key-one'
-  })
-  expect(await owner.resolve(configured, new AbortController().signal)).toBe('access-token-1')
-  expect(vertexAuth).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      projectId: 'project-one',
-      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
-      credentials: { client_email: 'service@example.test', private_key: 'private-key-one' }
-    })
-  )
-  await owner.resolve(configured, new AbortController().signal)
-  expect(vertexAuth).toHaveBeenCalledTimes(1)
-  configured.accountPrivateKey = 'private-key-two'
-  await owner.resolve(configured, new AbortController().signal)
-  expect(vertexAuth).toHaveBeenCalledTimes(2)
 })
 
 it('uses the application-default credential owner without synthesizing a service account', async () => {

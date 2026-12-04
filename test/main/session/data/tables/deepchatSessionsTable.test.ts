@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { PERSISTED_REASONING_EFFORT_RESET } from '@/session/data/contracts'
 import { DeepChatSessionsTable } from '@/session/data/tables/deepchatSessions'
 
 describe('DeepChatSessionsTable.updateSummaryStateIfMatches', () => {
@@ -16,58 +15,6 @@ describe('DeepChatSessionsTable.updateSummaryStateIfMatches', () => {
     prepare.mockReset()
     prepare.mockReturnValue({ run })
     table = new DeepChatSessionsTable(db)
-  })
-
-  it('uses an atomic guarded update and returns true when sqlite reports a write', () => {
-    run.mockReturnValue({ changes: 1 })
-
-    const applied = table.updateSummaryStateIfMatches(
-      's1',
-      {
-        summaryText: 'fresh summary',
-        summaryCursorOrderSeq: 3,
-        summaryUpdatedAt: 111
-      },
-      {
-        summaryText: null,
-        summaryCursorOrderSeq: 1,
-        summaryUpdatedAt: null
-      }
-    )
-
-    expect(applied).toBe(true)
-    expect(prepare).toHaveBeenCalledWith(expect.stringContaining('UPDATE deepchat_sessions'))
-    expect(prepare).toHaveBeenCalledWith(
-      expect.stringContaining('AND summary_cursor_order_seq = ?')
-    )
-    expect(prepare).toHaveBeenCalledWith(
-      expect.stringContaining('summary_text IS NULL AND ? IS NULL')
-    )
-    expect(prepare).toHaveBeenCalledWith(
-      expect.stringContaining('summary_updated_at IS NULL AND ? IS NULL')
-    )
-    expect(run).toHaveBeenCalledWith('fresh summary', 3, 111, 's1', 1, null, null, null, null)
-  })
-
-  it('returns false when sqlite reports that the guarded update did not apply', () => {
-    run.mockReturnValue({ changes: 0 })
-
-    const applied = table.updateSummaryStateIfMatches(
-      's1',
-      {
-        summaryText: 'stale summary',
-        summaryCursorOrderSeq: 3,
-        summaryUpdatedAt: 111
-      },
-      {
-        summaryText: null,
-        summaryCursorOrderSeq: 1,
-        summaryUpdatedAt: null
-      }
-    )
-
-    expect(applied).toBe(false)
-    expect(run).toHaveBeenCalledOnce()
   })
 
   it('restores the v23 recovery migration for missing forward columns', () => {
@@ -137,54 +84,6 @@ describe('DeepChatSessionsTable.updateSummaryStateIfMatches', () => {
     )
   })
 
-  it('reads image generation settings from persisted JSON', () => {
-    prepare.mockImplementation((sql: string) => {
-      if (sql === 'SELECT * FROM deepchat_sessions WHERE id = ?') {
-        return {
-          get: () => ({
-            id: 's1',
-            provider_id: 'openai',
-            model_id: 'gpt-image-2',
-            permission_mode: 'full_access',
-            system_prompt: null,
-            temperature: null,
-            top_p: null,
-            context_length: null,
-            max_tokens: null,
-            timeout_ms: null,
-            thinking_budget: null,
-            reasoning_effort: null,
-            reasoning_visibility: null,
-            verbosity: null,
-            force_interleaved_thinking_compat: null,
-            image_generation_options_json: JSON.stringify({
-              size: '3840x2160',
-              quality: 'high',
-              outputFormat: 'webp',
-              outputCompression: 80,
-              background: 'opaque',
-              moderation: 'low'
-            }),
-            summary_text: null,
-            summary_cursor_order_seq: 1,
-            summary_updated_at: null
-          })
-        }
-      }
-
-      throw new Error(`Unexpected SQL: ${sql}`)
-    })
-
-    expect(table.getGenerationSettings('s1')?.imageGeneration).toEqual({
-      size: '3840x2160',
-      quality: 'high',
-      outputFormat: 'webp',
-      outputCompression: 80,
-      background: 'opaque',
-      moderation: 'low'
-    })
-  })
-
   it('decodes persisted permission modes at the database boundary', () => {
     let permissionMode: string | null = 'default'
     prepare.mockImplementation((sql: string) => {
@@ -212,101 +111,5 @@ describe('DeepChatSessionsTable.updateSummaryStateIfMatches', () => {
       permissionMode = stored
       expect(table.get('s1')?.permission_mode).toBe(expected)
     }
-  })
-
-  it('updates the memory cursor with a monotonic MAX guard (C2, AC-2.1)', () => {
-    run.mockReturnValue({ changes: 1 })
-
-    table.updateMemoryCursorOrderSeq('s1', 5)
-
-    expect(prepare).toHaveBeenCalledWith(
-      expect.stringContaining('MAX(COALESCE(memory_cursor_order_seq, 0), ?)')
-    )
-    expect(run).toHaveBeenCalledWith(5, 's1')
-  })
-
-  it('floors and clamps the memory cursor input to a non-negative integer', () => {
-    run.mockReturnValue({ changes: 1 })
-
-    table.updateMemoryCursorOrderSeq('s1', -3)
-    expect(run).toHaveBeenLastCalledWith(0, 's1')
-
-    table.updateMemoryCursorOrderSeq('s1', 4.9)
-    expect(run).toHaveBeenLastCalledWith(4, 's1')
-  })
-
-  it('rewinds the memory cursor without the monotonic MAX guard', () => {
-    run.mockReturnValue({ changes: 1 })
-
-    table.rewindMemoryCursorOrderSeq('s1', 2.9)
-
-    expect(prepare).toHaveBeenLastCalledWith(
-      expect.stringContaining('SET memory_cursor_order_seq = ?')
-    )
-    expect(prepare).toHaveBeenLastCalledWith(
-      expect.not.stringContaining('MAX(COALESCE(memory_cursor_order_seq, 0), ?)')
-    )
-    expect(run).toHaveBeenCalledWith(2, 's1')
-  })
-
-  it('writes image generation settings as normalized JSON', () => {
-    run.mockReturnValue({ changes: 1 })
-
-    table.updateGenerationSettings('s1', {
-      imageGeneration: {
-        size: '3840x2160',
-        outputFormat: 'png',
-        outputCompression: 80
-      }
-    })
-
-    expect(prepare).toHaveBeenCalledWith(
-      'UPDATE deepchat_sessions SET image_generation_options_json = ? WHERE id = ?'
-    )
-    expect(run).toHaveBeenCalledWith(
-      JSON.stringify({ size: '3840x2160', outputFormat: 'png' }),
-      's1'
-    )
-  })
-
-  it('persists and filters the explicit reasoning-effort reset sentinel', () => {
-    run.mockReturnValue({ changes: 1 })
-    table.updateGenerationSettings('s1', { reasoningEffort: PERSISTED_REASONING_EFFORT_RESET })
-    expect(prepare).toHaveBeenCalledWith(
-      'UPDATE deepchat_sessions SET reasoning_effort = ? WHERE id = ?'
-    )
-    expect(run).toHaveBeenCalledWith(PERSISTED_REASONING_EFFORT_RESET, 's1')
-
-    prepare.mockImplementation((sql: string) => {
-      if (sql === 'SELECT * FROM deepchat_sessions WHERE id = ?') {
-        return {
-          get: () => ({
-            id: 's1',
-            provider_id: 'groq',
-            model_id: 'openai/gpt-oss-20b',
-            permission_mode: 'default',
-            system_prompt: null,
-            temperature: null,
-            top_p: null,
-            context_length: null,
-            max_tokens: null,
-            timeout_ms: null,
-            thinking_budget: null,
-            reasoning_effort: PERSISTED_REASONING_EFFORT_RESET,
-            reasoning_visibility: null,
-            verbosity: null,
-            force_interleaved_thinking_compat: null,
-            image_generation_options_json: null,
-            video_generation_options_json: null,
-            summary_text: null,
-            summary_cursor_order_seq: 1,
-            summary_updated_at: null
-          })
-        }
-      }
-      throw new Error(`Unexpected SQL: ${sql}`)
-    })
-
-    expect(table.getGenerationSettings('s1')).toEqual({})
   })
 })

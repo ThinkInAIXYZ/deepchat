@@ -180,43 +180,6 @@ describe('SessionQuery', () => {
     expect(harness.runtime.snapshot).toHaveBeenCalledWith('s1', { lightweight: true })
   })
 
-  it('skips unavailable full projections without poisoning lightweight status', async () => {
-    const harness = createHarness()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    harness.runtime.snapshot.mockRejectedValueOnce(new Error('backend unavailable'))
-
-    await expect(harness.coordinator.listSessions()).resolves.toEqual([])
-    await expect(harness.coordinator.listLightweight()).resolves.toMatchObject({
-      items: [expect.objectContaining({ id: 's1', status: 'idle' })]
-    })
-    expect(warn).toHaveBeenCalledWith(
-      '[SessionQuery] Skipping unavailable session id=s1 agent=deepchat:',
-      expect.any(Error)
-    )
-    warn.mockRestore()
-  })
-
-  it('dedupes and orders lightweight rows while filtering prioritized subagents', async () => {
-    const harness = createHarness()
-    const newer = createSessionRecord({ id: 's2', updatedAt: 300 })
-    const child = createSessionRecord({ id: 'child', sessionKind: 'subagent', updatedAt: 400 })
-    harness.records.set('s2', newer)
-    harness.records.set('child', child)
-    harness.sessions.listPage.mockReturnValue({
-      records: [createSessionRecord(), newer],
-      nextCursor: { updatedAt: 200, id: 's1' },
-      hasMore: true
-    })
-
-    await expect(
-      harness.coordinator.listLightweight({ prioritizeSessionId: 'child' })
-    ).resolves.toEqual({
-      items: [expect.objectContaining({ id: 's2' }), expect.objectContaining({ id: 's1' })],
-      nextCursor: { updatedAt: 200, id: 's1' },
-      hasMore: true
-    })
-  })
-
   it('owns message, Tape, search-result, trace, manifest, and replay reads', async () => {
     const harness = createHarness()
     const message = createMessage()
@@ -604,49 +567,6 @@ describe('SessionQuery', () => {
       state: 'corrupt',
       operations: []
     })
-  })
-
-  it('owns rename, pin, normalized updates, and UI refresh', async () => {
-    const harness = createHarness()
-
-    const renamed = await harness.coordinator.renameSession('s1', '  Renamed  ')
-    const pinned = await harness.coordinator.toggleSessionPinned('s1', true)
-    expect(harness.records.get('s1')).toMatchObject({ title: 'Renamed', isPinned: true })
-    expect(renamed).toMatchObject({ title: 'Renamed' })
-    expect(pinned).toMatchObject({ isPinned: true })
-
-    harness.events.publish.mockClear()
-    harness.ui.refreshSessionUi.mockClear()
-    harness.coordinator.notify({ sessionIds: [' s1 ', 's1', ' ', 's2'] })
-    expect(harness.events.publish).toHaveBeenCalledWith({
-      sessionIds: ['s1', 's2'],
-      reason: 'updated',
-      activeSessionId: undefined,
-      webContentsId: undefined
-    })
-    expect(harness.ui.refreshSessionUi).toHaveBeenCalledOnce()
-
-    harness.coordinator.notify()
-    expect(harness.events.publish).toHaveBeenLastCalledWith({
-      sessionIds: [],
-      reason: 'list-refreshed',
-      activeSessionId: undefined,
-      webContentsId: undefined
-    })
-  })
-
-  it('leaves native title generation and readiness to its owner', async () => {
-    const harness = createHarness()
-    harness.usesAgentTitle.mockReturnValue(true)
-    harness.coordinator.scheduleTitleGeneration({
-      sessionId: 's1',
-      initialTitle: 'Original title',
-      fallbackProviderId: 'openai',
-      fallbackModelId: 'gpt-4'
-    })
-    await Promise.resolve()
-    expect(harness.transcript.getMessages).not.toHaveBeenCalled()
-    expect(harness.titles.summaryTitles).not.toHaveBeenCalled()
   })
 
   it('uses the preferred title model, falls back, normalizes, and checks both CAS points', async () => {

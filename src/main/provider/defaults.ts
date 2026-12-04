@@ -931,6 +931,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'lazu',
+    name: 'Lazu',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.lazu.ai/v1',
+    enable: false,
+    websites: {
+      official: 'https://lazu.ai',
+      apiKey: 'https://lazu.ai/console/token',
+      docs: 'https://lazu.ai/docs',
+      models: 'https://lazu.ai/models'
+    }
+  },
+  {
     id: 'uncensoredlabs',
     name: 'UncensoredLabs',
     apiType: 'openai-completions',
@@ -942,6 +956,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
       apiKey: 'https://uncensoredlabs.dev/dashboard/keys',
       docs: 'https://uncensoredlabs.dev/docs',
       models: 'https://uncensoredlabs.dev/models'
+    }
+  },
+  {
+    id: 'infer',
+    name: 'Infer',
+    apiType: 'openai-responses',
+    apiKey: '',
+    baseUrl: 'https://infer.flow7.org/v1',
+    enable: false,
+    websites: {
+      official: 'https://infer.flow7.org',
+      apiKey: 'https://infer.flow7.org/app#/keys',
+      docs: 'https://infer.flow7.org/docs',
+      models: 'https://infer.flow7.org/models'
     }
   },
   {

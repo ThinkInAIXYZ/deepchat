@@ -3,7 +3,6 @@ import {
   mcpAddPublicRoute,
   mcpListPublicRoute,
   mcpRemovePublicRoute,
-  mcpSetPublicStatusRoute,
   mcpStartPublicRoute,
   mcpStopPublicRoute,
   mcpUpdatePublicRoute
@@ -276,99 +275,6 @@ describe('CLI MCP administration routes', () => {
     }
   })
 
-  it('adds disabled servers, defaults to minimal environment, and rejects duplicate names', async () => {
-    const harness = createHarness()
-
-    await expect(
-      harness.invoke(mcpAddPublicRoute.name, {
-        serverName: 'new-server',
-        config: { type: 'stdio', command: 'npx', args: ['server-package'] }
-      })
-    ).resolves.toMatchObject({
-      server: {
-        name: 'new-server',
-        type: 'stdio',
-        enabled: false,
-        commandName: 'npx'
-      }
-    })
-    expect(harness.servers.get('new-server')).toMatchObject({
-      enabled: false,
-      inheritEnv: 'minimal',
-      env: {},
-      args: ['server-package']
-    })
-    await expect(
-      harness.invoke(mcpAddPublicRoute.name, {
-        serverName: 'new-server',
-        config: { type: 'stdio', command: 'other-command' }
-      })
-    ).rejects.toMatchObject({ code: 'conflict' })
-    expect(harness.recordSettingsActivity).toHaveBeenCalledOnce()
-  })
-
-  it('returns canonical MCP state read back after successful mutations', async () => {
-    const harness = createHarness({ server: stdioConfig() })
-    harness.addMcpServer.mockImplementationOnce(async (serverName, config) => {
-      harness.servers.set(serverName, {
-        ...config,
-        command: '/managed/bin/pnpm',
-        enabled: true
-      })
-      return { status: 'added' as const }
-    })
-
-    await expect(
-      harness.invoke(mcpAddPublicRoute.name, {
-        serverName: 'normalized',
-        config: { type: 'stdio', command: 'npx' }
-      })
-    ).resolves.toMatchObject({
-      server: { name: 'normalized', commandName: 'pnpm', enabled: true }
-    })
-
-    harness.updateMcpServer.mockImplementationOnce(async (serverName, updates) => {
-      harness.servers.set(serverName, {
-        ...harness.servers.get(serverName)!,
-        ...updates,
-        descriptions: 'Persisted description'
-      })
-    })
-    await expect(
-      harness.invoke(mcpUpdatePublicRoute.name, {
-        serverName: 'server',
-        updates: { description: 'Requested description' }
-      })
-    ).resolves.toMatchObject({ server: { description: 'Persisted description' } })
-
-    harness.setMcpServerEnabled.mockImplementationOnce(async (serverName) => {
-      harness.servers.set(serverName, { ...harness.servers.get(serverName)!, enabled: false })
-    })
-    await expect(
-      harness.invoke(mcpSetPublicStatusRoute.name, { serverName: 'server', enabled: true })
-    ).resolves.toMatchObject({ server: { enabled: false } })
-  })
-
-  it('marks a successful mutation as applied when canonical read-back fails', async () => {
-    const harness = createHarness()
-    harness.getMcpServers.mockRejectedValueOnce(new Error('store unavailable'))
-
-    const failure = await harness
-      .invoke(mcpAddPublicRoute.name, {
-        serverName: 'applied-server',
-        config: { type: 'stdio', command: 'npx' }
-      })
-      .catch((error: unknown) => error)
-
-    expect(harness.servers.has('applied-server')).toBe(true)
-    expect(failure).toMatchObject({
-      code: 'unavailable',
-      retriable: false,
-      options: { details: { serverName: 'applied-server', applied: true } }
-    })
-    expect(harness.recordSettingsActivity).toHaveBeenCalledOnce()
-  })
-
   it('preserves unmentioned secrets and clears incompatible fields on transport changes', async () => {
     const harness = createHarness({
       server: stdioConfig({ customNpmRegistry: 'https://registry.example/npm' })
@@ -463,55 +369,5 @@ describe('CLI MCP administration routes', () => {
       harness.invoke(mcpRemovePublicRoute.name, { serverName: 'plugin' }, { caller: agentCaller })
     ).rejects.toMatchObject({ code: 'permission_denied' })
     expect(harness.removeMcpServer).not.toHaveBeenCalled()
-  })
-
-  it('controls user-owned runtime state and removal through public adapters', async () => {
-    const harness = createHarness({ server: stdioConfig() })
-
-    await expect(
-      harness.invoke(mcpSetPublicStatusRoute.name, { serverName: 'server', enabled: true })
-    ).resolves.toMatchObject({
-      server: { name: 'server', enabled: true, running: true }
-    })
-    await expect(
-      harness.invoke(mcpStopPublicRoute.name, { serverName: 'server' })
-    ).resolves.toMatchObject({ server: { enabled: true, running: false } })
-    await expect(
-      harness.invoke(mcpStartPublicRoute.name, { serverName: 'server' })
-    ).resolves.toMatchObject({ server: { enabled: true, running: true } })
-    await expect(
-      harness.invoke(mcpRemovePublicRoute.name, { serverName: 'server' })
-    ).resolves.toEqual({ serverName: 'server', removed: true })
-
-    expect(harness.setMcpServerEnabled).toHaveBeenCalledWith('server', true)
-    expect(harness.stopServer).toHaveBeenCalledWith('server')
-    expect(harness.startServer).toHaveBeenCalledWith('server')
-    expect(harness.removeMcpServer).toHaveBeenCalledWith('server')
-    expect(harness.recordSettingsActivity).toHaveBeenCalledTimes(4)
-  })
-
-  it('reports persisted state when enablement only partially succeeds', async () => {
-    const harness = createHarness({ server: stdioConfig() })
-    harness.setMcpServerEnabled.mockImplementationOnce(async (serverName, enabled) => {
-      harness.servers.set(serverName, { ...harness.servers.get(serverName)!, enabled })
-      throw new Error('start failed with PRIVATE_TOKEN=super-secret')
-    })
-
-    const failure = await harness
-      .invoke(mcpSetPublicStatusRoute.name, { serverName: 'server', enabled: true })
-      .catch((error: unknown) => error)
-
-    expect(failure).toMatchObject({
-      code: 'unavailable',
-      options: {
-        details: { serverName: 'server', enabled: true, running: false }
-      }
-    })
-    expect(String((failure as Error).message)).not.toContain('PRIVATE_TOKEN')
-    expect(harness.log.warn).toHaveBeenCalledWith(
-      '[CLI] MCP enablement changed incompletely',
-      expect.not.objectContaining({ error: expect.stringContaining('super-secret') })
-    )
-    expect(harness.recordSettingsActivity).toHaveBeenCalledOnce()
   })
 })

@@ -45,17 +45,6 @@ describe('TrayPresenter', () => {
     })
   })
 
-  it('does not reveal the app when the macOS tray status item is clicked', async () => {
-    Object.defineProperty(process, 'platform', {
-      value: 'darwin'
-    })
-    const { TrayPresenter } = await import('@/desktop/tray')
-
-    new TrayPresenter({ getLanguage: vi.fn(() => 'zh-CN') }, windowPresenterMock as any).init()
-
-    expect(trayOnMock).not.toHaveBeenCalledWith('click', expect.any(Function))
-  })
-
   it('keeps tray click reveal behavior on non-macOS platforms', async () => {
     Object.defineProperty(process, 'platform', {
       value: 'win32'

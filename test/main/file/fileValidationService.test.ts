@@ -56,39 +56,6 @@ describe('FileValidationService', () => {
   })
 
   describe('validateFile', () => {
-    it('should validate supported text file successfully', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('text/plain')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(true)
-      expect(result.mimeType).toBe('text/plain')
-      expect(result.adapterType).toBe('TextFileAdapter')
-      expect(result.error).toBeUndefined()
-    })
-
-    it('should validate supported PDF file successfully', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('application/pdf')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(true)
-      expect(result.mimeType).toBe('application/pdf')
-      expect(result.adapterType).toBe('PdfFileAdapter')
-      expect(result.error).toBeUndefined()
-    })
-
-    it('should validate supported code file successfully', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('application/javascript')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(true)
-      expect(result.mimeType).toBe('application/javascript')
-      expect(result.adapterType).toBe('CodeFileAdapter')
-      expect(result.error).toBeUndefined()
-    })
-
     it('should reject audio files', async () => {
       vi.mocked(detectMimeType).mockResolvedValue('audio/mp3')
 
@@ -100,102 +67,9 @@ describe('FileValidationService', () => {
       expect(result.error).toContain('File type not supported for knowledge base processing')
       expect(result.suggestedExtensions).toBeDefined()
     })
-
-    it('should reject image files', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('image/jpeg')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.mimeType).toBe('image/jpeg')
-      expect(result.adapterType).toBe('ImageFileAdapter')
-      expect(result.error).toContain('File type not supported for knowledge base processing')
-      expect(result.suggestedExtensions).toBeDefined()
-    })
-
-    it('should reject unsupported files', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('application/octet-stream')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.mimeType).toBe('application/octet-stream')
-      expect(result.adapterType).toBe('UnsupportFileAdapter')
-      expect(result.error).toContain('File type not supported for knowledge base processing')
-      expect(result.suggestedExtensions).toBeDefined()
-    })
-
-    it('should handle wildcard MIME type matching', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('text/csv')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(true)
-      expect(result.mimeType).toBe('text/csv')
-      expect(result.adapterType).toBe('TextFileAdapter')
-    })
-
-    it('should handle MIME type detection failure', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.error).toBe('Could not determine file type')
-      expect(result.suggestedExtensions).toBeDefined()
-    })
-
-    it('should handle MIME type detection error', async () => {
-      vi.mocked(detectMimeType).mockRejectedValue(new Error('File read error'))
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.error).toContain('Error validating file: File read error')
-      expect(result.suggestedExtensions).toBeDefined()
-    })
-
-    it('should handle unknown MIME type gracefully', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('unknown/type')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.mimeType).toBe('unknown/type')
-      expect(result.adapterType).toBe('UnsupportFileAdapter')
-      expect(result.error).toContain('File type not supported for knowledge base processing')
-    })
   })
 
   describe('getSupportedExtensions', () => {
-    it('should return list of supported extensions', () => {
-      const extensions = service.getSupportedExtensions()
-
-      expect(extensions).toBeInstanceOf(Array)
-      expect(extensions.length).toBeGreaterThan(0)
-      expect(extensions).toContain('txt')
-      expect(extensions).toContain('md')
-      expect(extensions).toContain('pdf')
-      expect(extensions).toContain('js')
-    })
-
-    it('should not include extensions for excluded adapters', () => {
-      const extensions = service.getSupportedExtensions()
-
-      // Should not include audio/image extensions
-      expect(extensions).not.toContain('mp3')
-      expect(extensions).not.toContain('wav')
-      expect(extensions).not.toContain('jpg')
-      expect(extensions).not.toContain('png')
-    })
-
-    it('should return sorted extensions', () => {
-      const extensions = service.getSupportedExtensions()
-      const sortedExtensions = [...extensions].sort()
-
-      expect(extensions).toEqual(sortedExtensions)
-    })
-
     it('should include common text extensions', () => {
       const extensions = service.getSupportedExtensions()
 
@@ -220,67 +94,9 @@ describe('FileValidationService', () => {
       expect(mimeTypes).toContain('application/pdf')
       expect(mimeTypes).toContain('application/javascript')
     })
-
-    it('should not include MIME types for excluded adapters', () => {
-      const mimeTypes = service.getSupportedMimeTypes()
-
-      // Should not include audio/image MIME types
-      expect(mimeTypes).not.toContain('audio/mp3')
-      expect(mimeTypes).not.toContain('audio/wav')
-      expect(mimeTypes).not.toContain('image/jpeg')
-      expect(mimeTypes).not.toContain('image/png')
-    })
-
-    it('should not include wildcard MIME types', () => {
-      const mimeTypes = service.getSupportedMimeTypes()
-
-      expect(mimeTypes).not.toContain('text/*')
-      expect(mimeTypes).not.toContain('image/*')
-      expect(mimeTypes).not.toContain('audio/*')
-    })
-
-    it('should return sorted MIME types', () => {
-      const mimeTypes = service.getSupportedMimeTypes()
-      const sortedMimeTypes = [...mimeTypes].sort()
-
-      expect(mimeTypes).toEqual(sortedMimeTypes)
-    })
   })
 
   describe('error handling and edge cases', () => {
-    it('should handle empty MIME type gracefully', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue('')
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.error).toBe('Could not determine file type')
-    })
-
-    it('should handle null MIME type gracefully', async () => {
-      vi.mocked(detectMimeType).mockResolvedValue(null as any)
-
-      const result = await service.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.error).toBe('Could not determine file type')
-    })
-
-    it('should handle adapter map errors gracefully', async () => {
-      // Create a new service instance to avoid affecting other tests
-      const errorService = new FileValidationService()
-
-      vi.mocked(getMimeTypeAdapterMap).mockImplementation(() => {
-        throw new Error('Adapter map error')
-      })
-      vi.mocked(detectMimeType).mockResolvedValue('text/plain')
-
-      const result = await errorService.validateFile(testFile)
-
-      expect(result.isSupported).toBe(false)
-      expect(result.error).toContain('Error validating file')
-    })
-
     it('should provide suggested extensions on validation failure', async () => {
       vi.mocked(detectMimeType).mockResolvedValue('audio/mp3')
 

@@ -91,6 +91,10 @@
     {
       "path": "crates/dim-agent-capabilities/src/input_queue.rs",
       "sha256": "6d20ba799ef67a32b9d093dc6d829778bf388fbc66038e5a08f6a2237ff3e3f4"
+    },
+    {
+      "path": "crates/dim-codemode/src/branch.rs",
+      "sha256": "874fb86bf2a777a719f064398f71dfbf2e4ffa32f4f7443d1885627f0c418718"
     }
   ]
 }

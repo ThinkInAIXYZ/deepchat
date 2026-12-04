@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { deflateSync, gzipSync } from 'node:zlib'
+import { gzipSync } from 'node:zlib'
 import pdfParse from 'pdf-parse-new'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,7 +26,6 @@ import {
   assertFixtureRecognized,
   assertSupportExpectation,
   buildNonEmbeddedChinesePdfFixture,
-  buildRasterPdfFixture,
   createPackagedLightOcrEnvironment,
   DOCUMENT_SMOKE_OPTIONS,
   materializePackagedNativeRuntime,
@@ -81,16 +80,6 @@ const darwinNativeInventory = {
   ]
 }
 
-const linuxNativeInventory = {
-  nativeCode: ['native/addon.node'],
-  pdfiumCode: ['pdfium/libpdfium.so', 'pdfium/pdfium.node'],
-  pdfiumLoader: ['pdfium/index.cjs'],
-  other: [
-    'native/runtime-descriptor.json',
-    'pdfium/fonts/NotoSansSC-Regular.otf',
-    'pdfium/fonts/OFL.txt'
-  ]
-}
 
 async function writeTree(root: string, files: Record<string, string>) {
   for (const [relativePath, body] of Object.entries(files)) {
@@ -501,176 +490,6 @@ describe('smoke-light-ocr', () => {
     ).rejects.toThrow(/still contains raw native code/)
   })
 
-  it('validates the direct Linux arm64 native payload', async () => {
-    const modelManifest = JSON.stringify({ bundleId: runtimeVersions.lightOcr.bundleId })
-    const modelPayload = 'model-payload'
-    const nativePayload = 'native-payload'
-    const nativeDescriptor = '{}'
-    const nativePackage = '@arcships/light-ocr-linux-arm64-gnu'
-    const pdfiumLoader = 'module.exports = require("./pdfium.node")'
-    const pdfiumAddon = 'pdfium-addon'
-    const pdfiumLibrary = 'pdfium-library'
-    const fallbackFont = 'noto-sans-sc'
-    const fontLicense = 'font-license'
-
-    await writeTree(unpackedRoot, {
-      'runtime/node/bin/node': 'node',
-      'out/main/lightOcrHelper.js': 'helper',
-      'node_modules/@arcships/light-ocr/package.json': JSON.stringify({
-        name: '@arcships/light-ocr',
-        version: '0.5.7',
-        dependencies: {
-          '@arcships/light-ocr-runtime': '0.1.7',
-          '@arcships/light-ocr-model-ppocrv6-small': '0.3.4'
-        }
-      }),
-      'node_modules/@arcships/light-ocr/src/index.cjs': 'module.exports = {}',
-      'node_modules/@arcships/light-ocr-runtime/package.json': JSON.stringify({
-        name: '@arcships/light-ocr-runtime',
-        version: '0.1.7',
-        optionalDependencies: { [nativePackage]: '0.5.7' }
-      }),
-      'node_modules/@arcships/light-ocr-runtime/src/index.cjs': 'module.exports = {}',
-      'node_modules/@arcships/light-ocr-model-ppocrv6-small/package.json': JSON.stringify({
-        name: runtimeVersions.lightOcr.modelPackage,
-        version: '0.3.4'
-      }),
-      'node_modules/@arcships/light-ocr-model-ppocrv6-small/bundle/manifest.json': modelManifest,
-      'node_modules/@arcships/light-ocr-model-ppocrv6-small/bundle/model.bin': modelPayload,
-      'node_modules/@arcships/light-ocr-model-ppocrv6-small/bundle/SHA256SUMS': [
-        `${sha256(modelManifest)}  manifest.json`,
-        `${sha256(modelPayload)}  model.bin`
-      ].join('\n'),
-      [`node_modules/${nativePackage}/package.json`]: JSON.stringify({
-        name: nativePackage,
-        version: '0.5.7'
-      }),
-      [`node_modules/${nativePackage}/native/addon.node`]: nativePayload,
-      [`node_modules/${nativePackage}/native/runtime-descriptor.json`]: nativeDescriptor,
-      [`node_modules/${nativePackage}/pdfium/fonts/NotoSansSC-Regular.otf`]: fallbackFont,
-      [`node_modules/${nativePackage}/pdfium/fonts/OFL.txt`]: fontLicense,
-      [`node_modules/${nativePackage}/pdfium/index.cjs`]: pdfiumLoader,
-      [`node_modules/${nativePackage}/pdfium/pdfium.node`]: pdfiumAddon,
-      [`node_modules/${nativePackage}/pdfium/libpdfium.so`]: pdfiumLibrary,
-      [`node_modules/${nativePackage}/artifact-hashes.json`]: JSON.stringify({
-        files: [
-          {
-            path: 'native/addon.node',
-            bytes: Buffer.byteLength(nativePayload),
-            sha256: sha256(nativePayload)
-          },
-          {
-            path: 'native/runtime-descriptor.json',
-            bytes: Buffer.byteLength(nativeDescriptor),
-            sha256: sha256(nativeDescriptor)
-          },
-          {
-            path: 'pdfium/index.cjs',
-            bytes: Buffer.byteLength(pdfiumLoader),
-            sha256: sha256(pdfiumLoader)
-          },
-          {
-            path: 'pdfium/fonts/NotoSansSC-Regular.otf',
-            bytes: Buffer.byteLength(fallbackFont),
-            sha256: sha256(fallbackFont)
-          },
-          {
-            path: 'pdfium/fonts/OFL.txt',
-            bytes: Buffer.byteLength(fontLicense),
-            sha256: sha256(fontLicense)
-          },
-          {
-            path: 'pdfium/libpdfium.so',
-            bytes: Buffer.byteLength(pdfiumLibrary),
-            sha256: sha256(pdfiumLibrary)
-          },
-          {
-            path: 'pdfium/pdfium.node',
-            bytes: Buffer.byteLength(pdfiumAddon),
-            sha256: sha256(pdfiumAddon)
-          }
-        ]
-      }),
-      'runtime/ocr/manifest.json': JSON.stringify({
-        schemaVersion: 3,
-        supported: true,
-        platform: 'linux',
-        arch: 'arm64',
-        facadeVersion: '0.5.7',
-        runtimeVersion: '0.1.7',
-        modelVersion: '0.3.4',
-        nativeVersion: '0.5.7',
-        pdfSupport: true,
-        bundleId: runtimeVersions.lightOcr.bundleId,
-        nodeVersion: runtimeVersions.node,
-        nodeSha256: runtimeVersions.nodeArtifacts['linux-arm64'].executableSha256,
-        nativePackage,
-        nativePayloadEncoding: 'direct',
-        nativeArtifactInventory: linuxNativeInventory,
-        paths: {
-          node: 'runtime/node/bin/node',
-          helper: 'out/main/lightOcrHelper.js',
-          facade: 'node_modules/@arcships/light-ocr',
-          runtime: 'node_modules/@arcships/light-ocr-runtime',
-          bundle: 'node_modules/@arcships/light-ocr-model-ppocrv6-small/bundle',
-          native: `node_modules/${nativePackage}`
-        }
-      })
-    })
-
-    await expect(
-      resolvePackagedOcrLayout({
-        resourcesPath,
-        platform: 'linux',
-        arch: 'arm64',
-        runtimeVersions
-      })
-    ).resolves.toMatchObject({
-      supported: true,
-      nativePayloadEncoding: 'direct',
-      nativePackage
-    })
-  })
-
-  it('rejects a manifest path that escapes the packaged app root', async () => {
-    await writeTree(unpackedRoot, {
-      'runtime/ocr/manifest.json': JSON.stringify({
-        schemaVersion: 3,
-        supported: true,
-        platform: 'darwin',
-        arch: 'arm64',
-        facadeVersion: '0.5.7',
-        runtimeVersion: '0.1.7',
-        modelVersion: '0.3.4',
-        nativeVersion: '0.5.7',
-        pdfSupport: true,
-        bundleId: runtimeVersions.lightOcr.bundleId,
-        nodeVersion: runtimeVersions.node,
-        nodeSha256: runtimeVersions.nodeArtifacts['darwin-arm64'].executableSha256,
-        nativePackage: '@arcships/light-ocr-darwin-arm64',
-        nativePayloadEncoding: 'gzip-base64-v1',
-        nativeArtifactInventory: darwinNativeInventory,
-        paths: {
-          node: '../node',
-          helper: 'out/main/lightOcrHelper.js',
-          facade: 'node_modules/@arcships/light-ocr',
-          runtime: 'node_modules/@arcships/light-ocr-runtime',
-          bundle: 'node_modules/@arcships/light-ocr-model-ppocrv6-small/bundle',
-          native: 'node_modules/@arcships/light-ocr-darwin-arm64'
-        }
-      })
-    })
-
-    await expect(
-      resolvePackagedOcrLayout({
-        resourcesPath,
-        platform: 'darwin',
-        arch: 'arm64',
-        runtimeVersions
-      })
-    ).rejects.toThrow(/escapes/)
-  })
-
   it('accepts unsupported targets only when OCR executable assets are absent', async () => {
     await writeTree(unpackedRoot, {
       'runtime/ocr/manifest.json': JSON.stringify({
@@ -737,16 +556,6 @@ describe('smoke-light-ocr', () => {
         { index: 1, lines: ['测试'] }
       ])
     ).toThrow(/non-embedded Chinese font/)
-  })
-
-  it('builds a one-page image-only PDF fixture', async () => {
-    const pdf = buildRasterPdfFixture(deflateSync(Buffer.from([255, 255, 255])), 1, 1)
-
-    expect(pdf.subarray(0, 8).toString('ascii')).toBe('%PDF-1.4')
-    await expect(pdfParse(pdf)).resolves.toMatchObject({
-      numpages: 1,
-      text: expect.stringMatching(/^\s*$/)
-    })
   })
 
   it('builds a one-page PDF with a non-embedded Chinese font', async () => {

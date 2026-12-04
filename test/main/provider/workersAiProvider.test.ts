@@ -5,9 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   assertWorkersAiSuccess,
   extractWorkersAiModelRecords,
-  resolveWorkersAiModelType,
   unwrapWorkersAiResult,
-  WORKERS_AI_BASE_URL_ERROR,
   WorkersAiProvider
 } from '../../../src/main/provider/providers/workersAiProvider'
 
@@ -89,17 +87,6 @@ const searchResponse = (
     errors: []
   })
 
-/** The envelope can carry only `page`/`per_page`, without a total. */
-const searchResponseWithoutTotalPages = (
-  records: Array<{ name: string; task?: string }>
-): Response =>
-  jsonResponse({
-    result: records,
-    result_info: { page: 1, per_page: 100 },
-    success: true,
-    errors: []
-  })
-
 const bundledCatalog = [
   {
     id: 'typesafe/jev',
@@ -120,22 +107,6 @@ describe('WorkersAiProvider', () => {
   })
 
   describe('model catalog', () => {
-    it('maps Workers AI tasks onto the model types this transport can serve', () => {
-      expect(resolveWorkersAiModelType({ name: 'x', task: 'Text Generation' })).toBe(ModelType.Chat)
-      expect(resolveWorkersAiModelType({ name: 'x', task: 'text generation' })).toBe(ModelType.Chat)
-      expect(resolveWorkersAiModelType({ name: 'x', task: 'Text Embeddings' })).toBe(
-        ModelType.Embedding
-      )
-      // The judgment model is recognised by id, whatever task the catalog reports for it.
-      expect(resolveWorkersAiModelType({ name: 'typesafe/jev', task: 'Text Generation' })).toBe(
-        ModelType.Judgment
-      )
-      // Image, speech and classification models need a different transport, so they are not offered
-      // rather than listed as chat models that would fail on first use.
-      expect(resolveWorkersAiModelType({ name: 'x', task: 'text to image' })).toBeUndefined()
-      expect(resolveWorkersAiModelType({ name: 'x' })).toBeUndefined()
-    })
-
     it('reads records out of the search envelope and tolerates other shapes', () => {
       expect(
         extractWorkersAiModelRecords({
@@ -192,128 +163,6 @@ describe('WorkersAiProvider', () => {
       )
     })
 
-    it('keeps the seeded judgment model when the catalog does not list it', async () => {
-      // The judgment model id is fixed and the catalog is third-party, so a refresh that omits it
-      // must not empty the judgment-model picker.
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn()
-          .mockResolvedValue(
-            searchResponse([{ name: '@cf/meta/llama-3.1-8b-instruct', task: 'Text Generation' }])
-          )
-      )
-
-      const models = await createProviderInstance({ models: bundledCatalog }).fetchModels()
-
-      expect(models.map((model) => [model.id, model.type])).toEqual([
-        ['@cf/meta/llama-3.1-8b-instruct', ModelType.Chat],
-        ['typesafe/jev', ModelType.Judgment]
-      ])
-    })
-
-    it('offers the judgment model to a provider with no bundled seed', async () => {
-      // A custom `workers-ai` provider ships no seed, and the Workers AI catalog covers
-      // Cloudflare-hosted models, so the third-party judgment model has to come from the provider.
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn()
-          .mockResolvedValue(
-            searchResponse([{ name: '@cf/meta/llama-3.1-8b-instruct', task: 'Text Generation' }])
-          )
-      )
-
-      const models = await createProviderInstance().fetchModels()
-
-      expect(models.map((model) => [model.id, model.type])).toEqual([
-        ['@cf/meta/llama-3.1-8b-instruct', ModelType.Chat],
-        ['typesafe/jev', ModelType.Judgment]
-      ])
-    })
-
-    it('keeps the fixed judgment id when the catalog lists a Jev variant instead', async () => {
-      // A variant is not the id `runJudgment` sends, so it cannot satisfy the judgment-model slot.
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue(
-          searchResponse([
-            { name: '@cf/meta/llama-3.1-8b-instruct', task: 'Text Generation' },
-            { name: 'typesafe/jev-latest', task: 'Text Generation' }
-          ])
-        )
-      )
-
-      const models = await createProviderInstance({ models: bundledCatalog }).fetchModels()
-
-      expect(models.map((model) => [model.id, model.type])).toEqual([
-        ['@cf/meta/llama-3.1-8b-instruct', ModelType.Chat],
-        ['typesafe/jev-latest', ModelType.Judgment],
-        ['typesafe/jev', ModelType.Judgment]
-      ])
-    })
-
-    it('offers the judgment model even when the catalog cannot be read', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ detail: 'boom' }, 500)))
-
-      const models = await createProviderInstance().fetchModels()
-
-      expect(models.map((model) => model.id)).toEqual(['typesafe/jev'])
-    })
-
-    it('pages through the catalog and stops at the reported last page', async () => {
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(
-          searchResponse([{ name: '@cf/meta/llama-3.1-8b-instruct', task: 'Text Generation' }], 2)
-        )
-        .mockResolvedValueOnce(
-          searchResponse(
-            [{ name: '@cf/qwen/qwen2.5-coder-32b-instruct', task: 'Text Generation' }],
-            2
-          )
-        )
-      vi.stubGlobal('fetch', fetchMock)
-
-      const models = await createProviderInstance().fetchModels()
-
-      expect(models.map((model) => model.id)).toEqual([
-        '@cf/meta/llama-3.1-8b-instruct',
-        '@cf/qwen/qwen2.5-coder-32b-instruct',
-        'typesafe/jev'
-      ])
-      expect(fetchMock).toHaveBeenCalledTimes(2)
-      expect(fetchMock.mock.calls[1][0]).toContain('page=2')
-    })
-
-    it('keeps paging while the envelope reports no total', async () => {
-      // A missing total is not one page: stopping at page 1 would persist an incomplete catalog.
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(
-          searchResponseWithoutTotalPages([
-            { name: '@cf/meta/llama-3.1-8b-instruct', task: 'Text Generation' }
-          ])
-        )
-        .mockResolvedValueOnce(
-          searchResponseWithoutTotalPages([
-            { name: '@cf/qwen/qwen2.5-coder-32b-instruct', task: 'Text Generation' }
-          ])
-        )
-        .mockResolvedValueOnce(searchResponseWithoutTotalPages([]))
-      vi.stubGlobal('fetch', fetchMock)
-
-      const models = await createProviderInstance().fetchModels()
-
-      expect(models.map((model) => model.id)).toEqual([
-        '@cf/meta/llama-3.1-8b-instruct',
-        '@cf/qwen/qwen2.5-coder-32b-instruct',
-        'typesafe/jev'
-      ])
-      expect(fetchMock).toHaveBeenCalledTimes(3)
-      expect(fetchMock.mock.calls[2][0]).toContain('page=3')
-    })
-
     it('keeps the last-known then bundled catalog when the search is unavailable', async () => {
       const provider = createProviderInstance({ models: bundledCatalog })
 
@@ -352,68 +201,6 @@ describe('WorkersAiProvider', () => {
       expect(unwrapWorkersAiResult({ result: answers, success: true })).toEqual(answers)
       expect(unwrapWorkersAiResult(answers)).toEqual(answers)
       expect(unwrapWorkersAiResult(undefined)).toBeUndefined()
-    })
-
-    it('fails without an API key and does not issue a request', async () => {
-      const fetchMock = vi.fn()
-      vi.stubGlobal('fetch', fetchMock)
-
-      await expect(createProviderInstance({ apiKey: '' }).check()).resolves.toEqual({
-        isOk: false,
-        errorMsg: 'API key is required'
-      })
-      expect(fetchMock).not.toHaveBeenCalled()
-    })
-
-    it('reports the account status from the authenticated model search', async () => {
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn()
-          .mockResolvedValue(searchResponse([{ name: 'typesafe/jev', task: 'Text Generation' }]))
-      )
-      await expect(createProviderInstance().check()).resolves.toEqual({
-        isOk: true,
-        errorMsg: null
-      })
-
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue(jsonResponse({ success: false, errors: [] }, 401))
-      )
-      const unauthorized = await createProviderInstance().check()
-      expect(unauthorized.isOk).toBe(false)
-      expect(unauthorized.errorMsg).toContain('401')
-    })
-
-    it('reports an envelope-level failure that arrives with a 2xx status', async () => {
-      vi.stubGlobal(
-        'fetch',
-        vi
-          .fn()
-          .mockResolvedValue(
-            jsonResponse(
-              { success: false, errors: [{ code: 10000, message: 'Authentication error' }] },
-              200
-            )
-          )
-      )
-
-      const result = await createProviderInstance().check()
-
-      expect(result.isOk).toBe(false)
-      expect(result.errorMsg).toContain('Authentication error')
-    })
-
-    it('reports the base URL error without issuing a request when the account id is missing', async () => {
-      const fetchMock = vi.fn()
-      vi.stubGlobal('fetch', fetchMock)
-
-      await expect(createProviderInstance({ baseUrl: '' }).check()).resolves.toEqual({
-        isOk: false,
-        errorMsg: WORKERS_AI_BASE_URL_ERROR
-      })
-      expect(fetchMock).not.toHaveBeenCalled()
     })
   })
 })

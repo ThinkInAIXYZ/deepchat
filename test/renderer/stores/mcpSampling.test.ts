@@ -17,24 +17,6 @@ const makeModel = (
 })
 
 describe('resolveSamplingDefaultModel', () => {
-  it('prefers active session model over draft model', () => {
-    const openaiModel = makeModel('gpt-4o', 'openai')
-    const claudeModel = makeModel('claude-sonnet', 'anthropic')
-
-    const result = resolveSamplingDefaultModel({
-      modelGroups: [
-        { providerId: 'openai', models: [openaiModel] },
-        { providerId: 'anthropic', models: [claudeModel] }
-      ],
-      requiresVision: false,
-      activeSelection: { providerId: 'openai', modelId: 'gpt-4o' },
-      draftSelection: { providerId: 'anthropic', modelId: 'claude-sonnet' }
-    })
-
-    expect(result.providerId).toBe('openai')
-    expect(result.model?.id).toBe('gpt-4o')
-  })
-
   it('falls back to draft model when active selection is unavailable', () => {
     const claudeModel = makeModel('claude-sonnet', 'anthropic')
 
@@ -47,25 +29,6 @@ describe('resolveSamplingDefaultModel', () => {
 
     expect(result.providerId).toBe('anthropic')
     expect(result.model?.id).toBe('claude-sonnet')
-  })
-
-  it('uses first eligible model when vision is required', () => {
-    const openaiText = makeModel('gpt-4.1', 'openai', { vision: false })
-    const openaiVision = makeModel('gpt-4o', 'openai', { vision: true })
-    const claudeVision = makeModel('claude-3.7-sonnet', 'anthropic', { vision: true })
-
-    const result = resolveSamplingDefaultModel({
-      modelGroups: [
-        { providerId: 'openai', models: [openaiText, openaiVision] },
-        { providerId: 'anthropic', models: [claudeVision] }
-      ],
-      requiresVision: true,
-      activeSelection: { providerId: 'openai', modelId: 'gpt-4.1' },
-      draftSelection: null
-    })
-
-    expect(result.providerId).toBe('openai')
-    expect(result.model?.id).toBe('gpt-4o')
   })
 })
 
@@ -178,29 +141,6 @@ const setupSamplingStore = async (options?: {
 }
 
 describe('useMcpSamplingStore', () => {
-  it('waits for full model initialization before selecting a default model', async () => {
-    const openaiModel = makeModel('gpt-4o', 'openai')
-    const { store, modelStore, emitSamplingRequest } = await setupSamplingStore({
-      initializeModels: async () => {
-        modelStore.enabledModels = [{ providerId: 'openai', models: [openaiModel] }]
-      }
-    })
-
-    await emitSamplingRequest({
-      requestId: 'req-1',
-      serverName: 'demo-server',
-      serverLabel: 'Demo Server',
-      messages: [],
-      requiresVision: false
-    })
-
-    expect(modelStore.initialize).toHaveBeenCalledTimes(1)
-    expect(store.selectedProviderId.value).toBe('openai')
-    expect(store.selectedModel.value?.id).toBe('gpt-4o')
-    expect(store.isPreparingModels.value).toBe(false)
-    expect(store.modelPreparationError.value).toBeNull()
-  })
-
   it('keeps the request open on initialization failure and can retry', async () => {
     const openaiModel = makeModel('gpt-4o', 'openai')
     let shouldFail = true

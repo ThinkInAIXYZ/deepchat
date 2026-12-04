@@ -89,8 +89,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const records = path.join(profile, 'child-processes', 'dim-host')
       const [recordFile] = await readdir(records)
       const file = path.join(records, recordFile)
+      // Allow the Windows identity query to finish and persist the host creation time.
       await expect
-        .poll(async () => JSON.parse(await readFile(file, 'utf8')).startedAtMs)
+        .poll(async () => JSON.parse(await readFile(file, 'utf8')).startedAtMs, { timeout: 20_000 })
         .toBeTypeOf('number')
       const record = JSON.parse(await readFile(file, 'utf8'))
       // Simulate a dead desktop owner while keeping the separately spawned host alive.

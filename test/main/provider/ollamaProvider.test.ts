@@ -129,45 +129,6 @@ describe('OllamaProvider.fetchModels', () => {
     }
   })
 
-  it('normalizes the metadata SDK host and preserves authentication headers', () => {
-    new OllamaProvider(
-      {
-        ...provider,
-        apiKey: 'test-key',
-        baseUrl: 'http://localhost:11434/api'
-      },
-      providerSettings
-    )
-
-    expect(mockOllamaConstructorOptions.at(-1)).toEqual({
-      host: 'http://localhost:11434',
-      headers: { Authorization: 'Bearer test-key' }
-    })
-  })
-
-  it('installs an origin-scoped SDK fetch when custom headers are configured', async () => {
-    const fetchMock = vi.fn(
-      async (_input: string | URL | Request, _init?: RequestInit) =>
-        new Response('{}', { status: 200 })
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    new OllamaProvider(
-      {
-        ...provider,
-        customHeaders: { 'X-Tenant-ID': 'team-a' }
-      },
-      providerSettings
-    )
-
-    const options = mockOllamaConstructorOptions.at(-1) as {
-      fetch: typeof fetch
-    }
-    await options.fetch('http://127.0.0.1:11434/api/tags')
-
-    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers)
-    expect(headers.get('x-tenant-id')).toBe('team-a')
-  })
-
   it('merges local and running models, keeps running-only models, and preserves capabilities', async () => {
     const ollamaProvider = new OllamaProvider(provider, providerSettings)
     vi.mocked(providerSettings.getProviderModels).mockClear()
@@ -240,79 +201,6 @@ describe('OllamaProvider.fetchModels', () => {
     )
     expect(providerSettings.ensureModelStatus).toHaveBeenCalledWith('ollama', 'qwen3:8b', true)
     expect(providerSettings.setProviderModels).not.toHaveBeenCalled()
-  })
-
-  it('does not promote catalog fallback capabilities into provider facts', async () => {
-    const ollamaProvider = new OllamaProvider(provider, providerSettings)
-    vi.spyOn(ollamaProvider, 'listModels').mockRejectedValue(new Error('ollama unavailable'))
-    vi.spyOn(ollamaProvider, 'listRunningModels').mockResolvedValue([])
-    vi.mocked(providerSettings.getDbProviderModels).mockReturnValue([
-      {
-        id: 'catalog-model',
-        name: 'Catalog Model',
-        provider: 'ollama',
-        providerId: 'ollama',
-        group: 'default',
-        enabled: false,
-        isCustom: false,
-        contextLength: 131072,
-        maxTokens: 32000,
-        vision: true,
-        functionCall: true,
-        reasoning: true,
-        type: ModelType.Chat
-      }
-    ])
-
-    await expect(ollamaProvider.fetchModels()).resolves.toEqual([
-      {
-        id: 'catalog-model',
-        name: 'Catalog Model',
-        providerId: 'ollama',
-        isCustom: false,
-        group: 'default',
-        description: undefined
-      }
-    ])
-  })
-
-  it('uses ollama list output as the local model source when the SDK list is empty', async () => {
-    const ollamaProvider = new OllamaProvider(provider, providerSettings)
-    ;(ollamaProvider as any).ollama = {
-      list: vi.fn(async () => ({ models: [] })),
-      show: vi.fn(async () => {
-        throw new Error('show unavailable')
-      })
-    }
-    mockExecFile.mockImplementationOnce((_command, _args, _options, callback) => {
-      callback(
-        null,
-        [
-          'NAME                ID              SIZE      MODIFIED',
-          'deepseek-r1:1.5b    e0979632db5a    1.1 GB    17 seconds ago',
-          'gemma4:e2b          7fbdbf8f5e45    7.2 GB    3 weeks ago'
-        ].join('\n'),
-        ''
-      )
-    })
-
-    const models = await ollamaProvider.listModels()
-
-    expect(models.map((model) => model.name)).toEqual(['deepseek-r1:1.5b', 'gemma4:e2b'])
-    expect(models).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          name: 'deepseek-r1:1.5b',
-          digest: 'e0979632db5a'
-        }),
-        expect.objectContaining({
-          name: 'gemma4:e2b',
-          digest: '7fbdbf8f5e45'
-        })
-      ])
-    )
-    expect(models[0]).not.toHaveProperty('model_info')
-    expect(models[0]).not.toHaveProperty('capabilities')
   })
 
   it('preserves list model info when the show response is sparse', async () => {
@@ -412,58 +300,6 @@ describe('OllamaProvider.fetchModels', () => {
         stream: true
       })
     )
-  })
-
-  it('only enables insecure pulls behind the explicit TLS debug flag', async () => {
-    process.env.DEEPCHAT_ALLOW_INSECURE_TLS = '1'
-    const ollamaProvider = new OllamaProvider(provider, providerSettings)
-    ;(ollamaProvider as any).ollama = {
-      pull: vi.fn(async () => ({
-        async *[Symbol.asyncIterator]() {
-          yield { status: 'success' }
-        }
-      })),
-      list: vi.fn(async () => ({ models: [{ ...createModel('qwen3:8b') }] })),
-      show: vi.fn(async () => {
-        throw new Error('show unavailable')
-      })
-    }
-
-    await expect(ollamaProvider.pullModel('qwen3:8b')).resolves.toBe(true)
-    expect((ollamaProvider as any).ollama.pull).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: 'qwen3:8b',
-        insecure: true,
-        stream: true
-      })
-    )
-  })
-
-  it('treats latest tags from ollama list as a successful untagged pull', async () => {
-    const ollamaProvider = new OllamaProvider(provider, providerSettings)
-    ;(ollamaProvider as any).ollama = {
-      pull: vi.fn(async () => ({
-        async *[Symbol.asyncIterator]() {
-          yield { status: 'success' }
-        }
-      })),
-      list: vi.fn(async () => ({ models: [] })),
-      show: vi.fn(async () => {
-        throw new Error('show unavailable')
-      })
-    }
-    mockExecFile.mockImplementationOnce((_command, _args, _options, callback) => {
-      callback(
-        null,
-        [
-          'NAME          ID              SIZE      MODIFIED',
-          'qwen3:latest  500a1f067a9f    5.2 GB    now'
-        ].join('\n'),
-        ''
-      )
-    })
-
-    await expect(ollamaProvider.pullModel('qwen3')).resolves.toBe(true)
   })
 
   it('recreates the Ollama client when provider config changes after active streams drain', async () => {

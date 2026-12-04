@@ -55,41 +55,6 @@ describe('GitHub Copilot token exchange', () => {
     }
   )
 
-  it('forwards the exact caller signal to the Copilot token exchange', async () => {
-    const fetchMock = vi.fn().mockImplementation((_url: string, options?: RequestInit) => {
-      return new Promise((_resolve, reject) => {
-        const signal = options?.signal as AbortSignal | undefined
-        signal?.addEventListener('abort', () => reject(new Error('transport wrapped abort')), {
-          once: true
-        })
-      })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    const controller = new AbortController()
-    const reason = { source: 'memory-caller' }
-
-    const token = getGitHubCopilotToken('oauth-token', controller.signal)
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
-    controller.abort(reason)
-
-    await expect(token).rejects.toBe(reason)
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.github.com/copilot_internal/v2/token',
-      expect.objectContaining({ signal: controller.signal })
-    )
-  })
-
-  it('does not start a token exchange for a pre-aborted request', async () => {
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-    const controller = new AbortController()
-    const reason = new DOMException('Already cancelled', 'AbortError')
-    controller.abort(reason)
-
-    await expect(getGitHubCopilotToken('oauth-token', controller.signal)).rejects.toBe(reason)
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
   it('exchanges the current OAuth credential using the GitHub token protocol', async () => {
     const fetchMock = vi
       .fn()

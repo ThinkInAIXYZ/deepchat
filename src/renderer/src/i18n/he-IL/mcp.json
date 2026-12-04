@@ -193,6 +193,10 @@
       "desc": "Brave Search API https://brave.com/search/api/",
       "name": "Brave Search"
     },
+    "contextSearch": {
+      "name": "חיפוש ב־Context.dev",
+      "desc": "ממשק החיפוש של Context.dev https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "desc": "שירות חיפוש בסיס ידע של Dify, המסוגל לאחזר תוכן מתוך Dify Knowledge Base",
       "name": "חיפוש בסיס ידע Dify"

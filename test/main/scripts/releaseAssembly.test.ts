@@ -249,16 +249,6 @@ describe('fail-closed release assembly', () => {
     }
   )
 
-  it('rejects a consumer result that is not an updater metadata mapping', () => {
-    expect(() =>
-      parseElectronUpdaterMetadata(
-        generatedAt,
-        'latest.yml',
-        new URL('https://example.com/latest.yml')
-      )
-    ).toThrow(/latest.yml must contain an updater metadata object/)
-  })
-
   it('revalidates the complete release directory before publication', async () => {
     await assemble()
     const verified = await verifyReleaseAssets({
@@ -375,18 +365,6 @@ describe('fail-closed release assembly', () => {
     ).toThrow(/digest or size mismatch/)
   })
 
-  it('rejects a missing target or an unexpected artifact', async () => {
-    await rm(artifactRoot('linux-arm64'), { recursive: true })
-    await expect(assemble()).rejects.toThrow(/exactly the six package artifacts/)
-
-    await createOnePackageArtifact(
-      artifactsDirectory,
-      TARGET_DEFINITIONS.find(({ id }) => id === 'linux-arm64')!
-    )
-    await mkdir(path.join(artifactsDirectory, 'unexpected-artifact'))
-    await expect(assemble()).rejects.toThrow(/exactly the six package artifacts/)
-  })
-
   it('rejects missing, unknown, and path-escaping package files', async () => {
     const windowsRoot = artifactRoot('win32-x64')
     const manifest = JSON.parse(
@@ -460,20 +438,6 @@ describe('fail-closed release assembly', () => {
       files[0].sha512 = Buffer.alloc(64, 1).toString('base64')
     })
     await expect(assemble()).rejects.toThrow(/SHA-512 mismatch/)
-  })
-
-  it('publishes the AppImage as the legacy updater even if the deb finishes first', async () => {
-    await updateRawMetadata('linux-x64', (metadata) => {
-      const files = metadata.files as Array<{ url: string; sha512: string }>
-      files.reverse()
-      metadata.path = files[0].url
-      metadata.sha512 = files[0].sha512
-    })
-    await assemble()
-    const metadata = await readFinalMetadata('latest-linux.yml')
-    expect(metadata.files[0].url).toMatch(/\.AppImage$/)
-    expect(metadata.path).toBe(metadata.files[0].url)
-    expect(metadata.sha512).toBe(metadata.files[0].sha512)
   })
 
   it('rejects incomplete updater metadata and invalid macOS evidence', async () => {

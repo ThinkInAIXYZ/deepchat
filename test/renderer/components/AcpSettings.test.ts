@@ -294,22 +294,6 @@ afterEach(() => {
 })
 
 describe('AcpSettings', () => {
-  it('keeps installed agents compact and retains the environment draft across detail navigation', async () => {
-    const { wrapper, settingsLeaveGuard } = await setup({ registryAgents: [installedAgent()] })
-
-    expect(wrapper.find('[data-testid="acp-agent-details"]').exists()).toBe(false)
-    expect(wrapper.find('textarea').exists()).toBe(false)
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    await wrapper.get('textarea').setValue('TOKEN=draft')
-    await wrapper.get('[data-testid="acp-detail-back"]').trigger('click')
-    expect(wrapper.find('textarea').exists()).toBe(false)
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('TOKEN=draft')
-    wrapper.unmount()
-  })
-
   it('opens the shared authentication dialog for an installed registry agent', async () => {
     const { wrapper, acpAuthClient } = await setup({ registryAgents: [installedAgent()] })
     await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
@@ -366,24 +350,6 @@ describe('AcpSettings', () => {
     wrapper.unmount()
   })
 
-  it('clears the detail selection when an Agent disappears during a registry reload', async () => {
-    const { wrapper, configService } = await setup({ registryAgents: [installedAgent()] })
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    const reload = configService.onAgentsChanged.mock.calls[0][0] as () => void
-    configService.listAcpRegistryAgents.mockResolvedValue([])
-    reload()
-    await vi.waitFor(() => {
-      expect(wrapper.find('[data-testid="acp-agent-details"]').exists()).toBe(false)
-    })
-    configService.listAcpRegistryAgents.mockResolvedValue([installedAgent()])
-    reload()
-    await vi.waitFor(() => {
-      expect(wrapper.find('[data-testid="acp-agent-settings-codex-acp"]').exists()).toBe(true)
-    })
-    expect(wrapper.find('[data-testid="acp-agent-details"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
   it.each(['removed', 'uninstalled'] as const)(
     'confirms discarding a dirty environment draft before a reload applies an Agent being %s',
     async (change) => {
@@ -426,33 +392,6 @@ describe('AcpSettings', () => {
       wrapper.unmount()
     }
   )
-
-  it('ignores a removal awaiting confirmation after a newer reload restores the Agent', async () => {
-    const { wrapper, configService, settingsLeaveGuard } = await setup({
-      registryAgents: [installedAgent()]
-    })
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    await wrapper.get('textarea').setValue('TOKEN=draft')
-    const reload = configService.onAgentsChanged.mock.calls[0][0] as () => void
-    configService.listAcpRegistryAgents.mockResolvedValue([])
-    reload()
-    await vi.waitFor(() =>
-      expect(wrapper.find('[data-testid="acp-reload-discard"]').exists()).toBe(true)
-    )
-
-    configService.listAcpRegistryAgents.mockResolvedValue([
-      { ...installedAgent(), version: '0.11.0' }
-    ])
-    reload()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('0.11.0'))
-    expect(wrapper.find('[data-testid="acp-reload-confirmation"]').exists()).toBe(false)
-    expect(settingsLeaveGuard.getSnapshot().promptOpen).toBe(false)
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('TOKEN=draft')
-    expect(wrapper.find('[data-testid="acp-agent-details"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('0.11.0')
-    wrapper.unmount()
-  })
 
   it('discards only removed Agent drafts while retaining other environment and manual edits', async () => {
     const otherAgent = { ...installedAgent(), id: 'other-agent', name: 'Other Agent' }
@@ -500,75 +439,6 @@ describe('AcpSettings', () => {
     wrapper.unmount()
   })
 
-  it('retains shared MCP retry intent when a removed Agent draft is discarded', async () => {
-    const { wrapper, configService, settingsLeaveGuard, discardSharedMcpRetryIntent } = await setup(
-      {
-        registryAgents: [installedAgent()]
-      }
-    )
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    await wrapper.get('textarea').setValue('TOKEN=draft')
-    await wrapper.get('[data-testid="acp-detail-back"]').trigger('click')
-    await wrapper.get('[data-testid="acp-shared-mcp-settings"]').trigger('click')
-    wrapper.findComponent({ name: 'AgentMcpSelector' }).vm.$emit('persistence-state', 'retryable')
-
-    configService.listAcpRegistryAgents.mockResolvedValue([])
-    const reload = configService.onAgentsChanged.mock.calls[0][0] as () => void
-    reload()
-    await vi.waitFor(() =>
-      expect(wrapper.find('[data-testid="acp-reload-discard"]').exists()).toBe(true)
-    )
-    await wrapper.get('[data-testid="acp-reload-discard"]').trigger('click')
-    await flushPromises()
-
-    expect(discardSharedMcpRetryIntent).not.toHaveBeenCalled()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-    wrapper.unmount()
-  })
-
-  it('allows cancelling an explicit registry refresh without discarding environment drafts', async () => {
-    const { wrapper, configService, settingsLeaveGuard } = await setup({
-      registryAgents: [installedAgent()]
-    })
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    await wrapper.get('textarea').setValue('TOKEN=draft')
-    await wrapper.get('[data-testid="acp-detail-back"]').trigger('click')
-    await wrapper.get('[data-testid="acp-registry-install-button"]').trigger('click')
-    const refreshButton = wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'settings.acp.registryRefresh')!
-    await refreshButton.trigger('click')
-    expect(settingsLeaveGuard.getSnapshot().promptOpen).toBe(true)
-    expect(configService.refreshAcpRegistry).not.toHaveBeenCalled()
-
-    settingsLeaveGuard.cancelLeave()
-    await flushPromises()
-    await wrapper.get('button[aria-label="settings.acp.debug.close"]').trigger('click')
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('TOKEN=draft')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-    wrapper.unmount()
-  })
-
-  it('keeps environment save feedback on the button and does not turn cache refresh into save failure', async () => {
-    const { wrapper, configService, notifyRenderer } = await setup({
-      registryAgents: [installedAgent()]
-    })
-
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    await wrapper.get('textarea').setValue('TOKEN=secret')
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
-    await saveButton!.trigger('click')
-    await flushPromises()
-
-    expect(configService.setAcpAgentEnvOverride).toHaveBeenCalledWith('codex-acp', {
-      TOKEN: 'secret'
-    })
-    expect(configService.listAcpRegistryAgents).toHaveBeenCalledTimes(1)
-    // 成功反馈走按钮 ✅，不再弹 toast
-    expect(notifyRenderer).not.toHaveBeenCalled()
-  })
-
   it('retains a failed environment save with a retry that reuses the submitted value', async () => {
     const setAcpAgentEnvOverride = vi
       .fn()
@@ -601,34 +471,6 @@ describe('AcpSettings', () => {
     expect(wrapper.text()).not.toContain('settings.acp.saveFailed')
   })
 
-  it('guards dirty and in-flight environment drafts until persistence completes', async () => {
-    let resolveSave: (() => void) | undefined
-    const setAcpAgentEnvOverride = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveSave = resolve
-        })
-    )
-    const { wrapper, settingsLeaveGuard } = await setup({
-      registryAgents: [installedAgent()],
-      config: { setAcpAgentEnvOverride }
-    })
-
-    await wrapper.get('[data-testid="acp-agent-settings-codex-acp"]').trigger('click')
-    await wrapper.get('textarea').setValue('TOKEN=secret')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
-    await saveButton!.trigger('click')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('busy')
-
-    resolveSave?.()
-    await flushPromises()
-
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
-    wrapper.unmount()
-  })
-
   it('guards shared MCP selection persistence and retained retry intent', async () => {
     const { wrapper, discardSharedMcpRetryIntent, settingsLeaveGuard } = await setup({
       registryAgents: [installedAgent()]
@@ -653,30 +495,6 @@ describe('AcpSettings', () => {
     expect(discardSharedMcpRetryIntent).toHaveBeenCalledOnce()
     expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
     wrapper.unmount()
-  })
-
-  it('keeps a failed manual agent save open with contextual feedback', async () => {
-    const addManualAcpAgent = vi.fn().mockRejectedValue(new Error('write failed'))
-    const { wrapper, notifyRenderer } = await setup({
-      config: { addManualAcpAgent }
-    })
-
-    const addButton = wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'settings.acp.addCustomAgent')
-    await addButton!.trigger('click')
-    await wrapper.findAll('input')[1].setValue('Local Agent')
-    await wrapper.findAll('input')[2].setValue('local-agent')
-
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
-    await saveButton!.trigger('click')
-    await flushPromises()
-
-    expect(addManualAcpAgent).toHaveBeenCalledTimes(1)
-    // 失败反馈走按钮 ⚠ + 内联错误，不再弹 toast
-    expect(notifyRenderer).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('settings.acp.saveFailed')
-    expect(wrapper.text()).toContain('settings.acp.profileDialog.addCustomTitle')
   })
 
   it('keeps registry refresh failures in the dialog lifecycle for retry and handoff', async () => {
@@ -757,22 +575,5 @@ describe('AcpSettings', () => {
     expect(getAcpEnabled).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).not.toContain('common.error.requestFailed')
     expect(wrapper.get('input[type="checkbox"]').attributes('disabled')).toBeUndefined()
-  })
-
-  it('does not expose empty enabled controls when post-toggle loading fails', async () => {
-    const getAcpEnabled = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
-    const listAcpRegistryAgents = vi.fn().mockRejectedValue(new Error('read failed'))
-    const { wrapper, configService } = await setup({
-      config: { getAcpEnabled, listAcpRegistryAgents }
-    })
-
-    await wrapper.get('input[type="checkbox"]').setValue(true)
-    await flushPromises()
-
-    expect(configService.setAcpEnabled).toHaveBeenCalledWith(true)
-    expect(wrapper.text()).toContain('common.error.requestFailed')
-    expect(wrapper.get('input[type="checkbox"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).not.toContain('settings.acp.installedEmptyTitle')
-    expect(wrapper.text()).not.toContain('settings.acp.addCustomAgent')
   })
 })

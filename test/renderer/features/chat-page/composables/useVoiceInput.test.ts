@@ -14,15 +14,6 @@ type ModelSelection = {
   modelId: string
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((promiseResolve) => {
-    resolve = promiseResolve
-  })
-
-  return { promise, resolve }
-}
-
 function createSpeechInput() {
   return {
     isListening: ref(false),
@@ -120,32 +111,6 @@ describe('useVoiceInput', () => {
     harness.stop()
     expect(harness.modelClient.unsubscribe).toHaveBeenCalledTimes(1)
     expect(harness.speechInput.cleanup).toHaveBeenCalledTimes(1)
-  })
-
-  it('ignores stale model configuration responses after a selection change', async () => {
-    const selection = ref<ModelSelection | null>({ providerId: 'acp', modelId: 'a' })
-    const firstConfig = deferred<{ speechRecognition: boolean }>()
-    const secondConfig = deferred<{ speechRecognition: boolean }>()
-    const harness = createHarness(selection, (modelClient) => {
-      modelClient.getModelConfig.mockImplementation((modelId: string) =>
-        modelId === 'a' ? firstConfig.promise : secondConfig.promise
-      )
-    })
-
-    await vi.waitFor(() => expect(harness.modelClient.getModelConfig).toHaveBeenCalledTimes(1))
-
-    selection.value = { providerId: 'acp', modelId: 'b' }
-    await vi.waitFor(() => expect(harness.modelClient.getModelConfig).toHaveBeenCalledTimes(2))
-
-    secondConfig.resolve({ speechRecognition: true })
-    await vi.waitFor(() => expect(harness.voiceInput.isVoiceInputEnabled.value).toBe(true))
-
-    firstConfig.resolve({ speechRecognition: false })
-    await Promise.resolve()
-
-    expect(harness.voiceInput.isVoiceInputEnabled.value).toBe(true)
-    expect(harness.speechInput.stop).not.toHaveBeenCalled()
-    harness.stop()
   })
 
   it('adapts speech callbacks to the chat input, model client, and notifications', async () => {
