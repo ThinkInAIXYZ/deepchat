@@ -1244,6 +1244,44 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
+    const config = { ...defaults, apiKey: 'scoped-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      checkStrategy: 'fetch-models'
+    })
+    const catalog = {
+      data: [
+        { id: 'gpt-6-luna', supported_endpoint_types: ['openai'], modality: { output: ['text'] } },
+        { id: 'text-embedding-3-small', supported_endpoint_types: ['embeddings'] },
+        {
+          id: 'gpt-image-2',
+          supported_endpoint_types: ['openai', 'image-generation'],
+          modality: { output: ['image'] }
+        },
+        { id: 'minimax-h3', supported_endpoint_types: ['video-generation'] }
+      ]
+    }
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json(catalog))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings())
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'gpt-6-luna', type: 'chat' }),
+      expect.objectContaining({ id: 'text-embedding-3-small', type: 'embedding' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.lazu.ai/api/models/catalog',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer scoped-key' })
+      })
+    )
+    fetchMock.mockResolvedValueOnce(new Response('Invalid API key', { status: 401 }))
+    await expect(provider.check()).resolves.toEqual({ isOk: false, errorMsg: 'Invalid API key' })
+  })
+
   it('resolves AtmoRouter through authenticated OpenAI-compatible model discovery', () => {
     expect(
       resolveAiSdkProviderDefinition(

@@ -72,6 +72,7 @@ import teamorouterIcon from '@/assets/llm-icons/teamorouter.svg?url'
 import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
+import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
 import uncensoredlabsIcon from '@/assets/llm-icons/uncensoredlabs.svg?url'
 import obscurifyIcon from '@/assets/llm-icons/obscurify.svg?url'
 import demonrouteColorIcon from '@/assets/llm-icons/demonroute.svg?url'
@@ -246,6 +247,7 @@ export const modelIcons = {
   straitly: straitlyIcon,
   morse: morseIcon,
   atlara: atlaraIcon,
+  lazu: lazuIcon,
   uncensoredlabs: uncensoredlabsIcon,
   obscurify: obscurifyIcon,
   demonroute: demonrouteColorIcon,
@@ -343,6 +345,7 @@ const monoIconUrls = new Set<string>([
   worldrouterIcon,
   aigrowIcon,
   straitlyIcon,
+  lazuIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,

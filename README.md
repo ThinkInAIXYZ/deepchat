@@ -528,6 +528,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://atlara.ai">Atlara</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/lazu.svg" width="50" height="50" alt="Lazu Icon"><br/>
+      <a href="https://lazu.ai">Lazu</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/uncensoredlabs.svg" width="50" height="50" alt="UncensoredLabs Icon"><br/>
       <a href="https://uncensoredlabs.dev">UncensoredLabs</a>
     </td>

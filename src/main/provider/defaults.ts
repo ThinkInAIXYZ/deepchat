@@ -931,6 +931,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'lazu',
+    name: 'Lazu',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.lazu.ai/v1',
+    enable: false,
+    websites: {
+      official: 'https://lazu.ai',
+      apiKey: 'https://lazu.ai/console/token',
+      docs: 'https://lazu.ai/docs',
+      models: 'https://lazu.ai/models'
+    }
+  },
+  {
     id: 'uncensoredlabs',
     name: 'UncensoredLabs',
     apiType: 'openai-completions',
