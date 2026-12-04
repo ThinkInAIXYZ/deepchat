@@ -439,6 +439,7 @@ export const ProviderModelSummarySchema = z.object({
   vision: z.boolean().optional(),
   functionCall: z.boolean().optional(),
   reasoning: z.boolean().optional(),
+  reasoningEffortOptions: z.array(ReasoningEffortSchema).optional(),
   enableSearch: z.boolean().optional(),
   type: z.enum(ModelType).optional(),
   contextLength: z.number().int().optional(),

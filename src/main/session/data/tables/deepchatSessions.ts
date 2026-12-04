@@ -5,7 +5,6 @@ import {
   isReasoningEffort,
   isReasoningVisibility,
   isVerbosity,
-  type ReasoningEffort,
   type ReasoningVisibility
 } from '@shared/types/model-db'
 import {
@@ -16,6 +15,7 @@ import {
   normalizeVideoGenerationOptions,
   type VideoGenerationOptions
 } from '@shared/videoGenerationSettings'
+import type { PersistedReasoningEffort } from '../contracts'
 
 type DeepChatSessionGenerationSettings = Pick<
   SessionGenerationSettings,
@@ -33,6 +33,13 @@ type DeepChatSessionGenerationSettings = Pick<
   | 'videoGeneration'
 >
 
+type PersistedDeepChatSessionGenerationSettings = Omit<
+  Partial<DeepChatSessionGenerationSettings>,
+  'reasoningEffort'
+> & {
+  reasoningEffort?: PersistedReasoningEffort
+}
+
 export interface DeepChatSessionRow {
   id: string
   provider_id: string
@@ -45,7 +52,7 @@ export interface DeepChatSessionRow {
   max_tokens: number | null
   timeout_ms: number | null
   thinking_budget: number | null
-  reasoning_effort: ReasoningEffort | null
+  reasoning_effort: PersistedReasoningEffort | null
   reasoning_visibility: ReasoningVisibility | null
   verbosity: 'low' | 'medium' | 'high' | null
   force_interleaved_thinking_compat: number | null
@@ -314,7 +321,7 @@ export class DeepChatSessionsTable extends BaseTable {
     providerId: string,
     modelId: string,
     permissionMode: PermissionMode,
-    generationSettings?: Partial<DeepChatSessionGenerationSettings>
+    generationSettings?: PersistedDeepChatSessionGenerationSettings
   ): void {
     this.db
       .prepare(
@@ -436,7 +443,7 @@ export class DeepChatSessionsTable extends BaseTable {
       .run(providerId, modelId, id)
   }
 
-  updateGenerationSettings(id: string, settings: Partial<DeepChatSessionGenerationSettings>): void {
+  updateGenerationSettings(id: string, settings: PersistedDeepChatSessionGenerationSettings): void {
     const updates: string[] = []
     const params: unknown[] = []
 

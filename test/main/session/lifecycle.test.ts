@@ -6,11 +6,18 @@ import type {
   SessionRecord,
   SessionWithState
 } from '@shared/types/agent-interface'
+import type { LLM_PROVIDER, ModelConfig } from '@shared/types/provider'
+import type { ProviderSettingsPort } from '@/provider/settings'
+import { PERSISTED_REASONING_EFFORT_RESET } from '@/session/data/contracts'
+import { DesktopSessionState } from '@/session/desktopSessionState'
 import { SessionLifecycle, type SessionLifecycleDependencies } from '@/session/lifecycle'
 import { SessionDeletionGate } from '@/session/deletionGate'
 import { SessionAssignment } from '@/session/assignment'
+import { DimModelCatalog } from '@/agent/dim/modelCatalog'
+import { DimSessionSettings } from '@/agent/dim/sessionSettings'
 import { AcpAuthenticationRequiredError } from '@/agent/acp/runtime/acpAuthentication'
 import type { ToolModeOverride } from '@shared/toolMode'
+import { dimDatabase } from '../agent/dim/fixtures/database'
 
 const createRecord = (overrides: Partial<SessionRecord> = {}): SessionRecord => ({
   id: 'existing',
@@ -283,6 +290,7 @@ function createHarness(initialSessions: SessionRecord[] = []) {
 
   return {
     coordinator: new SessionLifecycle(dependencies),
+    dependencies,
     rendererDestroyed,
     records,
     order,
@@ -1382,6 +1390,167 @@ describe('SessionLifecycle', () => {
       disabledAgentTools: ['cronjob', 'custom-tool'],
       orchestrationPolicy: 'proactive'
     })
+  })
+
+  it('preserves untouched reasoning-effort inheritance and explicit reset across forks', async () => {
+    const database = dimDatabase()
+    try {
+      const providerId = 'groq'
+      const modelId = 'openai/gpt-oss-20b'
+      const provider: LLM_PROVIDER = {
+        id: providerId,
+        name: 'Groq',
+        apiType: 'groq',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        apiKey: 'fixture-key',
+        enable: true
+      }
+      const modelConfig = {
+        contextLength: 131072,
+        maxTokens: 65536,
+        timeout: 60000,
+        temperature: 0.7,
+        topP: 0.9,
+        functionCall: true,
+        vision: false,
+        reasoning: true
+      } as ModelConfig
+      const settingsPort = {
+        getProviderById: (id: string) => (id === providerId ? provider : undefined),
+        getModelStatus: () => true,
+        getModelConfig: () => modelConfig,
+        getProviderModelRouteMetadata: () => undefined,
+        getCapabilitySnapshot: () =>
+          ({
+            supportsAudioInput: false,
+            supportsReasoning: true,
+            supportsReasoningEffort: true,
+            identity: { providerId },
+            mediaSettings: { image: false, video: false },
+            requestPolicy: {
+              temperature: { mode: 'passthrough' },
+              topP: { mode: 'passthrough' },
+              reasoning: { mode: 'passthrough' }
+            },
+            thinkingBudgetRange: {},
+            reasoningEffortDefault: undefined,
+            reasoningPortrait: {
+              mode: 'effort',
+              supported: true,
+              defaultEnabled: true,
+              effortOptions: ['low', 'medium', 'high']
+            }
+          }) as ReturnType<ProviderSettingsPort['getCapabilitySnapshot']>
+      }
+      const controlsCall = vi.fn(async (operation: string) => {
+        if (operation === 'agent') return { agentId: 'fixture-agent' }
+        if (operation === 'native_settings') return { providerId, modelId }
+        if (operation === 'permission') {
+          return {
+            version: 1,
+            policy: { preset: 'workspace-write', allowedTools: [], disallowedTools: [] }
+          }
+        }
+        return { outcome: 'applied' }
+      })
+      const catalog = new DimModelCatalog({
+        settings: settingsPort,
+        models: { configure: vi.fn(async () => ({ providerId, modelId })) },
+        grants: database.data.dimProviderGrantsTable,
+        credential: async () => provider.apiKey
+      })
+      const state = new DesktopSessionState({
+        database: database.data,
+        providerSettings: settingsPort,
+        promptSettings: { getDefaultSystemPrompt: async () => 'fixture prompt' }
+      })
+      const sessionSettings = new DimSessionSettings({
+        state,
+        database: database.data,
+        profiles: { ensure: vi.fn(async () => 'fixture-agent') } as never,
+        models: catalog,
+        controls: { call: controlsCall } as never,
+        identity: async () => ({ name: 'Fixture', description: '', cwd: '/repo' }),
+        configurationChanged: async () => {}
+      })
+
+      const harness = createHarness([
+        createRecord({ id: 'untouched-source', title: 'Untouched' }),
+        createRecord({ id: 'reset-source', title: 'Reset' })
+      ])
+      const lifecycle = new SessionLifecycle({
+        ...(harness.dependencies as SessionLifecycleDependencies),
+        runtime: {
+          resolveSession: (sessionId) => ({
+            kind: 'deepchat',
+            initialize: (config) => sessionSettings.initSession(sessionId, config),
+            isInitialized: async () => (await state.getSessionState(sessionId)) !== null,
+            snapshot: () => state.getSessionState(sessionId),
+            getGenerationSettings: () => sessionSettings.getGenerationSettings(sessionId),
+            getForkGenerationSettings: () => sessionSettings.getForkGenerationSettings(sessionId),
+            setPermissionMode: (mode) => sessionSettings.setPermissionMode(sessionId, mode),
+            close: () => state.destroySession(sessionId)
+          })
+        }
+      })
+
+      const persistedEffort = (sessionId: string) =>
+        database.sqlite
+          .prepare('SELECT reasoning_effort AS value FROM deepchat_sessions WHERE id = ?')
+          .get(sessionId)?.value
+
+      const latestConfigureConfig = () => {
+        const call = [...controlsCall.mock.calls]
+          .reverse()
+          .find(([operation]) => operation === 'native_configure')
+        expect(call).toBeDefined()
+        return (call![2] as { config: Record<string, unknown> }).config
+      }
+
+      // Start both chats while Groq openai/gpt-oss-20b reasoning effort is unset.
+      await sessionSettings.initSession('untouched-source', { providerId, modelId })
+      await sessionSettings.initSession('reset-source', { providerId, modelId })
+      await sessionSettings.updateGenerationSettings('reset-source', {
+        reasoningEffort: undefined
+      })
+      expect(persistedEffort('untouched-source')).toBeNull()
+      expect(persistedEffort('reset-source')).toBe(PERSISTED_REASONING_EFFORT_RESET)
+
+      // Fork once from the untouched chat and once from the explicitly reset chat.
+      const untouchedFork = await lifecycle.forkSession('untouched-source', 'message-1')
+      const resetFork = await lifecycle.forkSession('reset-source', 'message-1')
+      expect(persistedEffort(untouchedFork.id)).toBeNull()
+      expect(persistedEffort(resetFork.id)).toBe(PERSISTED_REASONING_EFFORT_RESET)
+
+      // Chained forks also preserve the distinction before model settings change.
+      const untouchedSecondFork = await lifecycle.forkSession(untouchedFork.id, 'message-1')
+      const resetSecondFork = await lifecycle.forkSession(resetFork.id, 'message-1')
+      expect(persistedEffort(untouchedSecondFork.id)).toBeNull()
+      expect(persistedEffort(resetSecondFork.id)).toBe(PERSISTED_REASONING_EFFORT_RESET)
+
+      // Save High in model settings, then reopen originals and forks.
+      modelConfig.reasoningEffort = 'high'
+
+      for (const sessionId of ['untouched-source', untouchedFork.id, untouchedSecondFork.id]) {
+        expect((await sessionSettings.getGenerationSettings(sessionId))?.reasoningEffort).toBe(
+          'high'
+        )
+        const binding = database.data.dimSessionBindingsTable.bind(sessionId, `native-${sessionId}`)
+        await sessionSettings.prepare(binding)
+        expect(latestConfigureConfig()).toMatchObject({ reasoning: { effort: 'high' } })
+      }
+
+      for (const sessionId of ['reset-source', resetFork.id, resetSecondFork.id]) {
+        expect(
+          (await sessionSettings.getGenerationSettings(sessionId))?.reasoningEffort
+        ).toBeUndefined()
+        const binding = database.data.dimSessionBindingsTable.bind(sessionId, `native-${sessionId}`)
+        await sessionSettings.prepare(binding)
+        expect(latestConfigureConfig()).not.toHaveProperty('reasoning')
+      }
+    } finally {
+      database.sqlite.close()
+    }
   })
 
   it('delegates tree deletion and publishes the transaction result in order', async () => {
