@@ -986,6 +986,22 @@ describe('ProviderSettings provider DB model mapping', () => {
     storeStates.clear()
   })
 
+  it('keeps unadvertised Infer routes out of the selectable catalog', async () => {
+    vi.doMock('../../../src/main/provider/providerDbLoader', () => ({
+      providerDbLoader: {
+        subscribeCatalogChanges: vi.fn(),
+        getDb: () => ({
+          providers: { infer: { id: 'infer', models: [{ id: 'infer/claude-opus-5-5:low-cost' }] } }
+        })
+      }
+    }))
+    const { ProviderSettings } = await import('../../../src/main/provider/settings')
+    const presenter = Object.create(ProviderSettings.prototype) as InstanceType<
+      typeof ProviderSettings
+    >
+    expect(presenter.getDbProviderModels('infer')).toEqual([])
+  })
+
   it('preserves embedding and rerank types from provider DB models', async () => {
     vi.doMock('../../../src/main/provider/providerDbLoader', () => ({
       providerDbLoader: {
