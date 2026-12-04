@@ -824,14 +824,19 @@ export class ProviderRuntime
   ): Promise<{ isOk: boolean; errorMsg: string | null }> {
     try {
       const configured = this.providerSettings.getProviderById(providerId)
-      if (configured && configured.apiType !== 'acp' && !modelId) {
+      const isProviderCheck = !modelId
+      if (configured && configured.apiType !== 'acp' && isProviderCheck) {
         const definition = resolveAiSdkProviderDefinition(configured)
         if (definition?.checkStrategy === 'generate-text') modelId = definition.checkModelId
       }
       // Explicit model tests follow the same native inference boundary as production calls.
       if (modelId) {
         try {
-          if (configured && configured.apiType !== 'acp' && !configured.enable) {
+          if (
+            configured &&
+            configured.apiType !== 'acp' &&
+            (isProviderCheck || !configured.enable)
+          ) {
             await this.requireNativeModels().completeDraft(
               configured,
               modelId,

@@ -1,4 +1,5 @@
 import type {
+  PersistedSessionGenerationSettings,
   SessionSettingsPort,
   SessionSummaryState,
   ReconstructionAnchorPromptState,
@@ -146,7 +147,7 @@ export class SessionSettingsStore implements SessionSettingsPort {
     providerId: string,
     modelId: string,
     permissionMode: PermissionMode,
-    generationSettings?: Partial<SessionGenerationSettings>
+    generationSettings?: PersistedSessionGenerationSettings
   ): void {
     this.database.deepchatSessionsTable.create(
       id,
@@ -219,7 +220,7 @@ export class SessionSettingsStore implements SessionSettingsPort {
     return this.database.deepchatSessionsTable.getGenerationSettings(id)
   }
 
-  updateGenerationSettings(id: string, settings: Partial<SessionGenerationSettings>): void {
+  updateGenerationSettings(id: string, settings: PersistedSessionGenerationSettings): void {
     this.database.deepchatSessionsTable.updateGenerationSettings(id, settings)
   }
 
@@ -227,7 +228,7 @@ export class SessionSettingsStore implements SessionSettingsPort {
     id: string,
     providerId: string,
     modelId: string,
-    generationSettings: Partial<SessionGenerationSettings>,
+    generationSettings: PersistedSessionGenerationSettings,
     permissionMode?: PermissionMode
   ): void {
     const update = (): void => {

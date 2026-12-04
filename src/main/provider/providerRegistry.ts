@@ -15,6 +15,7 @@ export type AiSdkModelSourceStrategy =
   | 'runcrate'
   | 'cloudgpu'
   | 'obscurify'
+  | 'uncensoredlabs'
   | 'wiro'
   | 'apimart'
   | 'chatgpt'
@@ -459,7 +460,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'google',
-      checkModelId: 'gemini-2.0-flash',
+      checkModelId: 'gemini-3.8-flash',
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
@@ -757,6 +758,21 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       credentialStrategy: 'api-key'
+    })
+  ],
+  [
+    'uncensoredlabs',
+    // The public /v1/models catalog answers without a key, so check with a chat request.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'uncensoredlabs',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek-v4.1-flash-fast',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
     })
   ],
   [

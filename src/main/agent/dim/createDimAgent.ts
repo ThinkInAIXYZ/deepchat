@@ -251,6 +251,7 @@ export function createDimAgent(options: DimAgentOptions) {
       getPermissionMode: (id) => settings.getPermissionMode(id),
       setPermissionMode: (id, mode) => settings.setPermissionMode(id, mode),
       getGenerationSettings: (id) => settings.getGenerationSettings(id),
+      getForkGenerationSettings: (id) => settings.getForkGenerationSettings(id),
       updateGenerationSettings: (id, patch) => settings.updateGenerationSettings(id, patch),
       setSessionProjectDir: (id, directory) => settings.setSessionProjectDir(id, directory),
       setSessionAgentContext: (id, config) => settings.setSessionAgentContext(id, config),

@@ -931,6 +931,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'uncensoredlabs',
+    name: 'UncensoredLabs',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://uncensoredlabs.dev/v1',
+    enable: false,
+    websites: {
+      official: 'https://uncensoredlabs.dev',
+      apiKey: 'https://uncensoredlabs.dev/dashboard/keys',
+      docs: 'https://uncensoredlabs.dev/docs',
+      models: 'https://uncensoredlabs.dev/models'
+    }
+  },
+  {
     id: 'infer',
     name: 'Infer',
     apiType: 'openai-completions',
