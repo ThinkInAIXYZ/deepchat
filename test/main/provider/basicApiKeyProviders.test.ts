@@ -1244,41 +1244,42 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
-  it('resolves Lazu with public OpenAI-compatible discovery and chat-based credential check', async () => {
+  it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
-    expect(defaults).toBeDefined()
-    const config = { ...defaults, apiKey: 'test-key' }
+    const config = { ...defaults, apiKey: 'scoped-key' }
     expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
       runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'generate-text',
-      credentialStrategy: 'api-key',
-      checkModelId: 'claude-haiku-5-5',
-      routeStrategy: 'none'
+      checkStrategy: 'fetch-models'
     })
-    const fetchMock = vi.fn().mockImplementation(async () =>
-      Response.json({
-        object: 'list',
-        data: [
-          { id: 'claude-sonnet-5-5', object: 'model', owned_by: 'anthropic' },
-          { id: 'gpt-6.1-sol', object: 'model', owned_by: 'openai' }
-        ]
-      })
-    )
-    global.fetch = fetchMock as unknown as typeof fetch
+    const catalog = {
+      data: [
+        { id: 'gpt-6-luna', supported_endpoint_types: ['openai'], modality: { output: ['text'] } },
+        { id: 'text-embedding-3-small', supported_endpoint_types: ['embeddings'] },
+        {
+          id: 'gpt-image-2',
+          supported_endpoint_types: ['openai', 'image-generation'],
+          modality: { output: ['image'] }
+        },
+        { id: 'minimax-h3', supported_endpoint_types: ['video-generation'] }
+      ]
+    }
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json(catalog))
+    global.fetch = fetchMock
     const provider = new AiSdkProvider(config, createProviderSettings())
-
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
     await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
-      expect.objectContaining({ id: 'claude-sonnet-5-5', providerId: 'lazu' }),
-      expect.objectContaining({ id: 'gpt-6.1-sol', providerId: 'lazu' })
+      expect.objectContaining({ id: 'gpt-6-luna', type: 'chat' }),
+      expect.objectContaining({ id: 'text-embedding-3-small', type: 'embedding' })
     ])
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.lazu.ai/v1/models',
+      'https://api.lazu.ai/api/models/catalog',
       expect.objectContaining({
         method: 'GET',
-        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+        headers: expect.objectContaining({ Authorization: 'Bearer scoped-key' })
       })
     )
+    fetchMock.mockResolvedValueOnce(new Response('Invalid API key', { status: 401 }))
+    await expect(provider.check()).resolves.toEqual({ isOk: false, errorMsg: 'Invalid API key' })
   })
 
   it('resolves AtmoRouter through authenticated OpenAI-compatible model discovery', () => {

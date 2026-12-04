@@ -345,6 +345,7 @@ const monoIconUrls = new Set<string>([
   worldrouterIcon,
   aigrowIcon,
   straitlyIcon,
+  lazuIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,

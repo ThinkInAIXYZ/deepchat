@@ -15,6 +15,7 @@ export type AiSdkModelSourceStrategy =
   | 'runcrate'
   | 'cloudgpu'
   | 'obscurify'
+  | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
   | 'apimart'
@@ -761,15 +762,10 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'lazu',
-    // GET /v1/models is public without a key, so verify credentials with a minimal chat request.
     createDefinition({
       ...OPENAI_BASE,
-      checkStrategy: 'generate-text',
-      credentialStrategy: 'api-key',
-      checkModelId: 'claude-haiku-5-5',
-      checkPrompt: 'Hello',
-      checkTemperature: 0.2,
-      checkMaxTokens: 16
+      modelSource: 'lazu',
+      credentialStrategy: 'api-key'
     })
   ],
   [
