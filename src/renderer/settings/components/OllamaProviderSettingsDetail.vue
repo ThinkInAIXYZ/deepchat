@@ -180,11 +180,8 @@
                   :enabled="model.enabled"
                   :vision="model.vision"
                   :function-call="model.functionCall"
-                  :explicit-function-call="model.explicitFunctionCall"
                   :reasoning="model.reasoning"
                   :enable-search="model.enableSearch"
-                  :supported-endpoint-types="model.meta?.supportedEndpointTypes"
-                  :endpoint-type="model.meta?.endpointType"
                   :hide-enable-toggle="true"
                   @enabled-change="handleModelEnabledChange(model.name, $event)"
                   @config-changed="refreshModels"
@@ -428,7 +425,6 @@ const providerModelMetas = computed<RENDERER_MODEL_META[]>(() => {
       maxTokens: model.maxTokens ?? 2048,
       vision: model.vision ?? false,
       functionCall: model.functionCall ?? false,
-      explicitFunctionCall: (model as RENDERER_MODEL_META).explicitFunctionCall,
       reasoning: model.reasoning ?? false,
       enableSearch: (model as RENDERER_MODEL_META).enableSearch ?? false,
       type: (model.type ?? ModelType.Chat) as ModelType,
@@ -481,7 +477,6 @@ const effectiveLocalModels = computed<OllamaModel[]>(() => {
         maxTokens: model.maxTokens ?? 2048,
         vision: model.vision ?? false,
         functionCall: model.functionCall ?? false,
-        explicitFunctionCall: (model as RENDERER_MODEL_META).explicitFunctionCall,
         reasoning: model.reasoning ?? false,
         enableSearch: (model as RENDERER_MODEL_META).enableSearch ?? false,
         type: (model.type ?? ModelType.Chat) as ModelType,
@@ -543,8 +538,6 @@ const displayLocalModels = computed(() => {
       enabled: meta?.enabled ?? true,
       vision: meta?.vision ?? capabilitySet.has('vision'),
       functionCall: meta?.functionCall ?? capabilitySet.has('tools'),
-      explicitFunctionCall:
-        meta?.explicitFunctionCall ?? (capabilitySet.has('tools') ? true : undefined),
       reasoning: meta?.reasoning ?? capabilitySet.has('thinking'),
       enableSearch: meta?.enableSearch ?? false,
       type: resolvedType
@@ -587,8 +580,6 @@ const displayLocalModels = computed(() => {
         enabled: meta?.enabled ?? true,
         vision: meta?.vision ?? capabilitySet.has('vision'),
         functionCall: meta?.functionCall ?? capabilitySet.has('tools'),
-        explicitFunctionCall:
-          meta?.explicitFunctionCall ?? (capabilitySet.has('tools') ? true : undefined),
         reasoning: meta?.reasoning ?? capabilitySet.has('thinking'),
         enableSearch: meta?.enableSearch ?? false,
         type: resolvedType

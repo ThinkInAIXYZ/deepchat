@@ -888,7 +888,6 @@
     "unavailable": "Belum ada lagi"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Keupayaan Agent yang lemah: hanya menyokong panggilan alat legacy fallback",
     "capability": {
       "vision": "Keupayaan penglihatan",
       "functionCall": "Keupayaan panggilan fungsi",
