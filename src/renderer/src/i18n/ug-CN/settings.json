@@ -888,7 +888,6 @@
     "unavailable": "نۆۋەتتە يوق"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Agent ئىقتىدارى ئاجىز: پەقەت قورال چاقىرىشنى legacy fallback قوللايدۇ",
     "capability": {
       "vision": "كۆرۈش ئىقتىدارى",
       "functionCall": "فۇنكسىيە چاقىرىش ئىقتىدارى",

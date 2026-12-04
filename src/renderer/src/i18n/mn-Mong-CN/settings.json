@@ -888,7 +888,6 @@
     "unavailable": "ᠦᠭᠡᠢ"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Agent ᠴᠢᠳᠠᠪᠤᠷᠢ ᠪᠠᠭᠤᠷᠠᠢ᠄ ᠵᠦᠪᠬᠡᠨ legacy fallback ᠪᠠᠭᠠᠵᠢ ᠬᠡᠷᠡᠭᠯᠡᠬᠦ ᠶᠢ ᠳᠡᠮᠵᠢᠨ᠎ᠡ",
     "capability": {
       "vision": "ᠬᠠᠷᠠᠭ᠎ᠠ ᠴᠢᠳᠠᠪᠤᠷᠢ",
       "functionCall": "ᠴᠢᠳᠠᠮᠵᠢ ᠶᠢᠨ ᠳᠠᠭᠤᠳᠠᠯᠭ᠎ᠠ ᠶᠢᠨ ᠴᠢᠳᠠᠪᠤᠷᠢ",

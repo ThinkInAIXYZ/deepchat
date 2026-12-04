@@ -87,6 +87,9 @@ export interface DeepChatAgentBackendPort {
   getPermissionMode(sessionId: AppSessionId): Promise<PermissionMode>
   setPermissionMode(sessionId: AppSessionId, mode: PermissionMode): Promise<void>
   getGenerationSettings(sessionId: AppSessionId): Promise<SessionGenerationSettings | null>
+  getForkGenerationSettings?(
+    sessionId: AppSessionId
+  ): Promise<Partial<SessionGenerationSettings> | null>
   updateGenerationSettings(
     sessionId: AppSessionId,
     settings: Partial<SessionGenerationSettings>
@@ -187,6 +190,9 @@ export function createDeepChatAgentBackend(
         getPermissionMode: () => port.getPermissionMode(sessionId),
         setPermissionMode: (mode) => port.setPermissionMode(sessionId, mode),
         getGenerationSettings: () => port.getGenerationSettings(sessionId),
+        ...(port.getForkGenerationSettings
+          ? { getForkGenerationSettings: () => port.getForkGenerationSettings!(sessionId) }
+          : {}),
         updateGenerationSettings: (settings) => port.updateGenerationSettings(sessionId, settings),
         setProjectDir: (projectDir) => port.setSessionProjectDir(sessionId, projectDir)
       },

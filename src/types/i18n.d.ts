@@ -3142,7 +3142,6 @@ declare module 'vue-i18n' {
       unavailable: string
     }
     modelConfigItem: {
-      chatFallbackWarning: string
       capability: {
         vision: string
         functionCall: string

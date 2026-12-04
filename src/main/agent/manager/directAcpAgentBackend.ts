@@ -203,6 +203,11 @@ export const createDirectAcpAgentBackend = (
         getPermissionMode: () => sessionState.getPermissionMode(sessionId),
         setPermissionMode: (mode) => sessionState.setPermissionMode(sessionId, mode),
         getGenerationSettings: () => sessionState.getGenerationSettings(sessionId),
+        ...(sessionState.getForkGenerationSettings
+          ? {
+              getForkGenerationSettings: () => sessionState.getForkGenerationSettings!(sessionId)
+            }
+          : {}),
         updateGenerationSettings: (settings) =>
           sessionState.updateGenerationSettings(sessionId, settings),
         async setProjectDir(projectDir) {

@@ -888,7 +888,6 @@
     "unavailable": "N/A"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Zayıf Agent özelliği: yalnızca eski geri dönüş aracı çağrılarını destekler",
     "capability": {
       "vision": "Görsel yetenek",
       "functionCall": "Fonksiyon çağırma yeteneği",

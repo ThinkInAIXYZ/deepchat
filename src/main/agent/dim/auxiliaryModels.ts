@@ -83,7 +83,7 @@ export class DimAuxiliaryModels {
         providerId: provider.id,
         modelId,
         messages: [{ role: 'user', content: prompt }],
-        parameters: { temperature: 0.2, maxTokens: 16 },
+        parameters: { maxTokens: 16 },
         signal
       })
     })

@@ -276,18 +276,6 @@ export function resolveNewApiSelectableEndpointTypes(
   return appendMissingNewApiEndpointTypes(supportedChatEndpointTypes, NEW_API_CHAT_ENDPOINT_TYPES)
 }
 
-function hasNewApiRouteHints(route: NewApiRouteMeta | null | undefined): boolean {
-  return (
-    Boolean(route?.endpointType && isNewApiEndpointType(route.endpointType)) ||
-    Boolean(route?.supportedEndpointTypes?.some(isNewApiEndpointType))
-  )
-}
-
-export const hasNativeToolCapability = (
-  route: Pick<NewApiRouteMeta, 'endpointType' | 'supportedEndpointTypes'> | null | undefined,
-  functionCall?: boolean | null
-): boolean => Boolean(functionCall) || hasNewApiRouteHints(route)
-
 export function isClaudeFamilyModelId(modelId: string | undefined): boolean {
   return normalizeModelId(modelId).includes('claude')
 }

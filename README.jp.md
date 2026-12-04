@@ -521,6 +521,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/atlara.svg" width="50" height="50" alt="Atlara Icon"><br/>
       <a href="https://atlara.ai">Atlara</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/uncensoredlabs.svg" width="50" height="50" alt="UncensoredLabs Icon"><br/>
+      <a href="https://uncensoredlabs.dev">UncensoredLabs</a>
+    </td>
   </tr>
 
 </table>

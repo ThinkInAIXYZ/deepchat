@@ -23,12 +23,9 @@
           :is-custom-model="false"
           :vision="item.vision"
           :function-call="item.functionCall"
-          :explicit-function-call="item.explicitFunctionCall"
           :reasoning="item.reasoning"
           :enable-search="item.enableSearch"
           :type="item.typeValue ?? ModelType.Chat"
-          :supported-endpoint-types="item.supportedEndpointTypes"
-          :endpoint-type="item.endpointType"
           @enabled-change="handleVirtualModelEnabledChange(item, $event)"
           @config-changed="emitConfigChanged"
         />
@@ -247,7 +244,6 @@
             model.functionCall,
             model.reasoning,
             model.enableSearch,
-            String(model.explicitFunctionCall ?? ''),
             model.endpointType,
             Array.isArray(model.supportedEndpointTypes)
               ? model.supportedEndpointTypes.join(',')
@@ -260,12 +256,9 @@
           :is-custom-model="true"
           :vision="model.vision"
           :function-call="model.functionCall"
-          :explicit-function-call="model.explicitFunctionCall"
           :reasoning="model.reasoning"
           :enable-search="model.enableSearch"
           :type="model.type ?? ModelType.Chat"
-          :supported-endpoint-types="model.supportedEndpointTypes"
-          :endpoint-type="model.endpointType"
           @enabled-change="handleCustomModelEnabledChange(model, $event)"
           @delete-model="handleDeleteCustomModel(model)"
           @config-changed="emitConfigChanged"
@@ -706,7 +699,6 @@ type VirtualModelListItem =
       enabled: boolean
       vision: boolean
       functionCall: boolean
-      explicitFunctionCall: RENDERER_MODEL_META['explicitFunctionCall']
       reasoning: boolean
       enableSearch: boolean
       typeValue: ModelType
@@ -757,7 +749,6 @@ const createModelItem = (model: RENDERER_MODEL_META) =>
     enabled: model.enabled ?? false,
     vision: model.vision ?? false,
     functionCall: model.functionCall ?? false,
-    explicitFunctionCall: model.explicitFunctionCall,
     reasoning: model.reasoning ?? false,
     enableSearch: model.enableSearch ?? false,
     typeValue: model.type ?? ModelType.Chat,
@@ -886,7 +877,6 @@ const toRendererModel = (item: VirtualModelItem): RENDERER_MODEL_META => ({
   isCustom: item.isCustom,
   vision: item.vision,
   functionCall: item.functionCall,
-  explicitFunctionCall: item.explicitFunctionCall,
   reasoning: item.reasoning,
   enableSearch: item.enableSearch,
   type: item.typeValue,
