@@ -18,6 +18,7 @@ export type AiSdkModelSourceStrategy =
   | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
+  | 'apistore'
   | 'apimart'
   | 'chatgpt'
   | 'opencode-go'
@@ -373,6 +374,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
+      modelSource: 'apistore',
       checkStrategy: 'generate-text',
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none',

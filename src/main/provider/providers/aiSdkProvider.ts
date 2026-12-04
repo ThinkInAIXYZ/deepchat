@@ -844,6 +844,8 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchUncensoredLabsModels()
       case 'wiro':
         return this.fetchWiroModels()
+      case 'apistore':
+        return this.fetchApiStoreModels()
       case 'bedrock':
         return this.fetchBedrockModels()
       case 'new-api':
@@ -1471,6 +1473,39 @@ export class AiSdkProvider extends BaseLLMProvider {
         ...(typeof capabilities.function_tools === 'boolean'
           ? { functionCall: capabilities.function_tools }
           : {}),
+        ...(typeof model.owned_by === 'string' && model.owned_by.trim()
+          ? { ownedBy: model.owned_by.trim() }
+          : {})
+      })
+    }
+    return models
+  }
+
+  /**
+   * API Store's `/v1/models` catalog mixes chat, image and video models and marks each record
+   * with `kind`. Only `kind: 'chat'` records are served on Chat Completions, so only those are
+   * listed. Chat records publish the context length and the output limit, which are kept; a value
+   * the catalog leaves out is not guessed.
+   */
+  private async fetchApiStoreModels(): Promise<MODEL_META[]> {
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const models: MODEL_META[] = []
+    for (const model of records) {
+      const modelId = typeof model.id === 'string' ? model.id.trim() : ''
+      if (!modelId || model.kind !== 'chat') {
+        continue
+      }
+      const contextLength = toPositiveFiniteNumber(model.context_length)
+      const maxTokens = toPositiveFiniteNumber(model.max_output_tokens)
+      models.push({
+        id: modelId,
+        name: modelId,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        type: ModelType.Chat,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
         ...(typeof model.owned_by === 'string' && model.owned_by.trim()
           ? { ownedBy: model.owned_by.trim() }
           : {})
