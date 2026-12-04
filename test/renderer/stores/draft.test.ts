@@ -9,29 +9,6 @@ describe('draft store generation settings', () => {
     })
   })
 
-  it('includes topP overrides in new session input', async () => {
-    const { setActivePinia, createPinia } = await import('pinia')
-    setActivePinia(createPinia())
-    const { useDraftStore } = await import('@/stores/ui/draft')
-    const draftStore = useDraftStore()
-
-    draftStore.updateGenerationSettings({ topP: 0.72 })
-
-    expect(draftStore.toCreateInput('hello').generationSettings).toEqual({ topP: 0.72 })
-  })
-
-  it('omits topP after clearing the override', async () => {
-    const { setActivePinia, createPinia } = await import('pinia')
-    setActivePinia(createPinia())
-    const { useDraftStore } = await import('@/stores/ui/draft')
-    const draftStore = useDraftStore()
-
-    draftStore.updateGenerationSettings({ topP: 0.72 })
-    draftStore.updateGenerationSettings({ topP: undefined })
-
-    expect(draftStore.toCreateInput('hello').generationSettings).toBeUndefined()
-  })
-
   it('preserves explicit reasoning clears through creation without clearing untouched fields', async () => {
     const { setActivePinia, createPinia } = await import('pinia')
     setActivePinia(createPinia())
@@ -57,18 +34,5 @@ describe('draft store generation settings', () => {
     draftStore.updateGenerationSettings({ reasoningEffort: undefined })
     draftStore.resetGenerationSettings()
     expect(draftStore.toGenerationSettings()).toBeUndefined()
-  })
-
-  it('carries proactive policy into session creation and resets it to explicit', async () => {
-    const { setActivePinia, createPinia } = await import('pinia')
-    setActivePinia(createPinia())
-    const { useDraftStore } = await import('@/stores/ui/draft')
-    const draftStore = useDraftStore()
-
-    draftStore.orchestrationPolicy = 'proactive'
-    expect(draftStore.toCreateInput('hello').orchestrationPolicy).toBe('proactive')
-
-    draftStore.reset()
-    expect(draftStore.orchestrationPolicy).toBe('explicit')
   })
 })

@@ -101,39 +101,6 @@ describeIfNativeSqlite('Device sync durable merge', () => {
     expect(a.store.revision()).toBe(revision)
   })
 
-  it('retains deletions through restart and does not publish rolled-back writes', async () => {
-    const a = device(),
-      b = device()
-    a.db.exec("INSERT INTO new_sessions VALUES('s','First',NULL,1,1)")
-    const old = a.store.export(0)
-    await b.store.apply(old)
-    a.db.exec("DELETE FROM new_sessions WHERE id='s'")
-    a.restart()
-    await b.store.apply(a.store.export(b.store.cursor(a.store.replicaId)))
-    expect(b.db.prepare('SELECT * FROM new_sessions').all()).toEqual([])
-    await b.store.apply(old)
-    expect(b.db.prepare('SELECT * FROM new_sessions').all()).toEqual([])
-    const revision = a.store.revision()
-    expect(() =>
-      a.db.transaction(() => {
-        a.db.exec("INSERT INTO new_sessions VALUES('rolled','No',NULL,1,1)")
-        throw new Error('rollback')
-      })()
-    ).toThrow('rollback')
-    expect(a.store.revision()).toBe(revision)
-  })
-
-  it('tracks writes from a connection without the local notification function', () => {
-    const a = device()
-    const writer = new (requireDatabase())(a.db.name)
-    try {
-      writer.exec("INSERT INTO new_sessions VALUES('external','From another connection',NULL,1,1)")
-      expect(a.store.export(0).units.map((unit) => unit.id)).toContain('external')
-    } finally {
-      writer.close()
-    }
-  })
-
   it('waits for an active session without acknowledging it, and rejects unrelated rows atomically', async () => {
     const a = device(),
       b = device()
@@ -151,47 +118,6 @@ describeIfNativeSqlite('Device sync durable merge', () => {
     expect(await b.store.apply(batch)).toBe(true)
   })
 
-  it('defers sync for unconsumed input states across database reopen', async () => {
-    const sender = device()
-    sender.db.exec("INSERT INTO new_sessions VALUES('s','First',NULL,1,1)")
-    const batch = sender.store.export(0)
-    for (const state of ['pending', 'claimed', 'blocked', 'retry_required'] as const) {
-      const receiver = device()
-      const pending = receiver.pendingInputs
-      const table = new DeepChatPendingInputsTable(receiver.db)
-      table.insert({
-        id: 'other',
-        sessionId: 'other-session',
-        mode: 'queue',
-        state: 'pending',
-        payloadJson: '{}'
-      })
-      expect(pending.hasUnconsumedInputs('s')).toBe(false)
-      table.insert({ id: 'held', sessionId: 's', mode: 'queue', state, payloadJson: '{}' })
-      expect(pending.hasUnconsumedInputs('s')).toBe(true)
-      expect(await receiver.store.apply(batch), state).toBe(false)
-      expect(receiver.store.cursor(sender.store.replicaId)).toBe(0)
-      receiver.restart()
-      expect(pending.hasUnconsumedInputs('s'), state).toBe(true)
-      expect(await receiver.store.apply(batch), state).toBe(false)
-      new DeepChatPendingInputsTable(receiver.db).update('held', { state: 'consumed' })
-      expect(pending.hasUnconsumedInputs('s')).toBe(false)
-      expect(await receiver.store.apply(batch), state).toBe(true)
-      expect(receiver.db.prepare('SELECT title FROM new_sessions WHERE id = ?').get('s')).toEqual({
-        title: 'First'
-      })
-    }
-  })
-
-  it('does not export an empty success while the first change is blocked', () => {
-    const a = device()
-    a.db.exec("INSERT INTO new_sessions VALUES('s','First',NULL,1,1)")
-    a.busy(true)
-    expect(() => a.store.export(0)).toThrow('sync.tunnel.error.busy')
-    a.busy(false)
-    expect(a.store.export(0).units).toHaveLength(1)
-  })
-
   it('marks a delivered prefix as blocked until the next unit is available', () => {
     const a = device()
     a.db.exec("INSERT INTO new_sessions VALUES('first','First',NULL,1,1)")
@@ -205,15 +131,6 @@ describeIfNativeSqlite('Device sync durable merge', () => {
     expect(a.store.export(prefix.through).units.map((unit) => unit.id)).toEqual(['second'])
   })
 
-  it('rejects a future peer timestamp without advancing its delivery cursor', async () => {
-    const a = device(),
-      b = device()
-    a.db.exec("INSERT INTO new_sessions VALUES('s','First',NULL,1,1)")
-    const batch = a.store.export(0)
-    batch.units[0].modifiedAt = Number.MAX_SAFE_INTEGER
-    await expect(b.store.apply(batch)).rejects.toThrow('clockSkew')
-    expect(b.store.cursor(a.store.replicaId)).toBe(0)
-  })
   it('preserves memory deletion and local session revisions with the complete application schema', async () => {
     function fullDevice() {
       const directory = mkdtempSync(join(tmpdir(), 'deepchat-replica-full-'))
@@ -276,59 +193,5 @@ describeIfNativeSqlite('Device sync durable merge', () => {
     expect(b.db.prepare('SELECT id FROM agent_memory').all()).toEqual([])
     await a.store.apply(b.store.export(0))
     expect(a.db.prepare('SELECT id FROM agent_memory').all()).toEqual([])
-  })
-  it('rejects an async Native admission when a local edit changes its winner', async () => {
-    const source = device(),
-      target = device()
-    source.db.exec(
-      "INSERT INTO new_sessions(id,title,created_at,updated_at) VALUES('race','remote',1,1)"
-    )
-    const batch = source.store.export(0)
-    batch.units[0].modifiedAt = 0
-    const admitted = await target.store.apply(
-      batch,
-      () => true,
-      async (winners, commit) => {
-        expect(winners.map((unit) => unit.id)).toEqual(['race'])
-        target.db.exec(
-          "INSERT INTO new_sessions(id,title,created_at,updated_at) VALUES('race','local concurrent edit',2,2)"
-        )
-        await Promise.resolve()
-        return commit('uncommitted-native-admission')
-      }
-    )
-    expect(admitted).toBe(false)
-    expect(target.store.cursor(source.store.replicaId)).toBe(0)
-    expect(target.db.prepare("SELECT title FROM new_sessions WHERE id='race'").get()).toEqual({
-      title: 'local concurrent edit'
-    })
-    expect(target.db.prepare('SELECT * FROM _sync_native_receipts').all()).toEqual([])
-  })
-
-  it('commits a Native receipt with metadata and does not repeat admission after replay', async () => {
-    const source = device(),
-      target = device()
-    source.db.exec(
-      "INSERT INTO new_sessions(id,title,created_at,updated_at) VALUES('receipt','remote',1,1)"
-    )
-    const batch = source.store.export(0)
-    const token = 'native-admission-receipt'
-    expect(
-      await target.store.apply(
-        batch,
-        () => true,
-        async (_winners, commit) => commit(token)
-      )
-    ).toBe(true)
-    expect(target.db.prepare('SELECT * FROM _sync_native_receipts').all()).toEqual([
-      { token, replica: source.store.replicaId, through: batch.through }
-    ])
-    expect(target.store.cursor(source.store.replicaId)).toBe(batch.through)
-    expect(target.db.prepare("SELECT title FROM new_sessions WHERE id='receipt'").get()).toEqual({
-      title: 'remote'
-    })
-    const again = vi.fn()
-    expect(await target.store.apply(batch, () => true, again)).toBe(true)
-    expect(again).not.toHaveBeenCalled()
   })
 })

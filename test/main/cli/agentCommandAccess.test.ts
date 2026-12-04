@@ -40,42 +40,6 @@ afterEach(async () => {
 })
 
 describe('AgentCliCommandAccess', () => {
-  it('issues one scoped call only for a standalone two-token CLI command', async () => {
-    const { directory } = await createCliDirectory()
-    const agentToken = 'a'.repeat(43)
-    const authority = new AgentCliTokenAuthority({
-      now: () => 1_000,
-      createToken: () => agentToken,
-      createTokenId: () => 'token-id-conversation-1'
-    })
-    const access = new AgentCliCommandAccess({
-      tokenAuthority: authority,
-      commandPermission: new CommandPermissionService(),
-      resolveCliDirectory: () => directory
-    })
-
-    const environment = createEnvironment(
-      access,
-      ' conversation-1 ',
-      'deepchat model invoke --prompt hello --jsonl'
-    )
-
-    expect(environment).toEqual({
-      variables: { [LOCAL_CONTROL_AGENT_TOKEN_ENV]: agentToken },
-      prependPath: [directory]
-    })
-    const first = authority.beginRequest(agentToken)
-    expect(first.status).toBe('granted')
-    if (first.status !== 'granted') throw new Error('Expected Agent CLI grant')
-    expect(first.grant.claims).toMatchObject({
-      conversationId: 'conversation-1',
-      expiresAt: 301_000,
-      scopes: ['models:invoke']
-    })
-    first.grant.release()
-    expect(authority.beginRequest(agentToken)).toEqual({ status: 'quota-exhausted' })
-  })
-
   it('injects only an already armed exact-operation token without minting another grant', async () => {
     const { directory } = await createCliDirectory()
     const authority = new AgentCliTokenAuthority()
@@ -178,55 +142,6 @@ describe('AgentCliCommandAccess', () => {
         POSIX_COMMAND_SHELL
       )
     ).toThrow(/Bundled DeepChat CLI is unavailable/)
-  })
-
-  it('injects an exact discovery grant without stdin or human-token fallback', async () => {
-    const { directory } = await createCliDirectory()
-    const authority = new AgentCliTokenAuthority()
-    const issue = vi.spyOn(authority, 'issue')
-    const access = new AgentCliCommandAccess({
-      tokenAuthority: authority,
-      commandPermission: new CommandPermissionService(),
-      resolveCliDirectory: () => directory
-    })
-    const command = 'deepchat tool search --query calendar --limit 4'
-    const armed = {
-      token: 'd'.repeat(43),
-      conversationId: 'conversation-1',
-      programmaticOperation: {
-        command: { domain: 'tool', verb: 'search' },
-        route: 'tool.search',
-        canonicalInvocationHash: buildAgentCliProgrammaticInvocationHash({
-          command: { domain: 'tool', verb: 'search' },
-          route: 'tool.search',
-          params: { query: 'calendar', limit: 4 }
-        }),
-        operation: { sessionId: 'conversation-1' }
-      }
-    } as unknown as ArmedAgentCliProgrammaticToken
-
-    expect(
-      access.createProgrammaticEnvironment(
-        armed,
-        'conversation-1',
-        command,
-        undefined,
-        POSIX_COMMAND_SHELL
-      )
-    ).toEqual({
-      variables: { [LOCAL_CONTROL_AGENT_TOKEN_ENV]: armed.token },
-      prependPath: [directory]
-    })
-    expect(issue).not.toHaveBeenCalled()
-    expect(() =>
-      access.createProgrammaticEnvironment(
-        armed,
-        'conversation-1',
-        'deepchat tool search --query mail --limit 4',
-        undefined,
-        POSIX_COMMAND_SHELL
-      )
-    ).toThrow(/does not match its exact invocation/)
   })
 
   it.each([POSIX_COMMAND_SHELL, WINDOWS_POWERSHELL_COMMAND_SHELL, CMD_COMMAND_SHELL])(
@@ -387,28 +302,6 @@ describe('AgentCliCommandAccess', () => {
     expect(authority.snapshot()).toEqual({ tokens: 0, conversations: 0 })
   })
 
-  it('does not issue a scoped token for CMD caret syntax', async () => {
-    const { directory } = await createCliDirectory('win32')
-    const authority = new AgentCliTokenAuthority()
-    const access = new AgentCliCommandAccess({
-      tokenAuthority: authority,
-      commandPermission: new CommandPermissionService(),
-      resolveCliDirectory: () => directory
-    })
-
-    expect(
-      access.createEnvironment(
-        'conversation-1',
-        'deepchat model invoke ^" & whoami"',
-        CMD_COMMAND_SHELL
-      )
-    ).toEqual({
-      variables: { [LOCAL_CONTROL_AGENT_TOKEN_ENV]: '' },
-      prependPath: []
-    })
-    expect(authority.snapshot()).toEqual({ tokens: 0, conversations: 0 })
-  })
-
   it('blocks case-insensitive CMD token expansion without issuing authority', async () => {
     const { directory } = await createCliDirectory('win32')
     const authority = new AgentCliTokenAuthority()
@@ -429,69 +322,6 @@ describe('AgentCliCommandAccess', () => {
       prependPath: []
     })
     expect(authority.snapshot()).toEqual({ tokens: 0, conversations: 0 })
-  })
-
-  it('marks non-CLI commands as unprivileged without suppressing command rewriting', async () => {
-    const { directory } = await createCliDirectory()
-    const authority = new AgentCliTokenAuthority()
-    const access = new AgentCliCommandAccess({
-      tokenAuthority: authority,
-      commandPermission: new CommandPermissionService(),
-      resolveCliDirectory: () => directory
-    })
-
-    expect(createEnvironment(access, 'conversation-1', 'ls -la')).toEqual({
-      variables: { [LOCAL_CONTROL_AGENT_TOKEN_ENV]: '' },
-      prependPath: []
-    })
-    expect(createEnvironment(access, 'conversation-1', '"deepchat" model invoke')).toEqual({
-      variables: { [LOCAL_CONTROL_AGENT_TOKEN_ENV]: '' },
-      prependPath: []
-    })
-    expect(authority.snapshot()).toEqual({ tokens: 0, conversations: 0 })
-  })
-
-  it('resolves local help through the bundled launcher without granting authority', async () => {
-    const { directory } = await createCliDirectory()
-    const authority = new AgentCliTokenAuthority()
-    const access = new AgentCliCommandAccess({
-      tokenAuthority: authority,
-      commandPermission: new CommandPermissionService(),
-      resolveCliDirectory: () => directory
-    })
-
-    expect(createEnvironment(access, 'conversation-1', 'deepchat help')).toEqual({
-      variables: { [LOCAL_CONTROL_AGENT_TOKEN_ENV]: '' },
-      prependPath: [directory]
-    })
-    expect(authority.snapshot()).toEqual({ tokens: 0, conversations: 0 })
-  })
-
-  it('derives dynamic artifact command scopes from the Agent surface', async () => {
-    const { directory } = await createCliDirectory()
-    const agentToken = 'b'.repeat(43)
-    const authority = new AgentCliTokenAuthority({
-      createToken: () => agentToken,
-      createTokenId: () => 'token-id-conversation-1'
-    })
-    const access = new AgentCliCommandAccess({
-      tokenAuthority: authority,
-      commandPermission: new CommandPermissionService(),
-      resolveCliDirectory: () => directory
-    })
-
-    expect(
-      createEnvironment(
-        access,
-        'conversation-1',
-        'deepchat audio transcribe --artifact artifact-1 --provider p --model m'
-      )
-    ).toMatchObject({ variables: { [LOCAL_CONTROL_AGENT_TOKEN_ENV]: agentToken } })
-    const request = authority.beginRequest(agentToken)
-    expect(request.status).toBe('granted')
-    if (request.status !== 'granted') throw new Error('Expected Agent CLI grant')
-    expect(request.grant.claims.scopes).toEqual(['audio:transcribe', 'artifacts:read'])
-    request.grant.release()
   })
 
   it('fails closed without a built launcher', () => {

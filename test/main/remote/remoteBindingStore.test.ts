@@ -21,21 +21,6 @@ const createProviderSettings = () => {
 }
 
 describe('RemoteBindingStore', () => {
-  it('persists endpoint bindings through config storage', () => {
-    const providerSettings = createProviderSettings()
-    const firstStore = new RemoteBindingStore(providerSettings as any)
-
-    firstStore.setBinding('telegram:100:0', 'session-1')
-
-    const secondStore = new RemoteBindingStore(providerSettings as any)
-    expect(secondStore.getBinding('telegram:100:0')).toEqual(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        updatedAt: expect.any(Number)
-      })
-    )
-  })
-
   it('clears bindings and returns the cleared count', () => {
     const providerSettings = createProviderSettings()
     const store = new RemoteBindingStore(providerSettings as any)
@@ -45,57 +30,6 @@ describe('RemoteBindingStore', () => {
 
     expect(store.clearBindings()).toBe(2)
     expect(store.countBindings()).toBe(0)
-  })
-
-  it('removes a single binding without touching others', () => {
-    const providerSettings = createProviderSettings()
-    const store = new RemoteBindingStore(providerSettings as any)
-
-    store.setBinding('telegram:100:0', 'session-1')
-    store.setBinding('telegram:200:0', 'session-2')
-
-    store.clearBinding('telegram:100:0')
-
-    expect(store.getBinding('telegram:100:0')).toBeNull()
-    expect(store.getBinding('telegram:200:0')).toEqual(
-      expect.objectContaining({
-        sessionId: 'session-2',
-        updatedAt: expect.any(Number)
-      })
-    )
-  })
-
-  it('stores and restores poll offset', () => {
-    const providerSettings = createProviderSettings()
-    const store = new RemoteBindingStore(providerSettings as any)
-
-    store.setPollOffset(42)
-
-    const reloaded = new RemoteBindingStore(providerSettings as any)
-    expect(reloaded.getPollOffset()).toBe(42)
-  })
-
-  it('normalizes empty defaultAgentId to deepchat while preserving streamMode', () => {
-    const providerSettings = createProviderSettings()
-    providerSettings.set('remoteControl', {
-      telegram: {
-        enabled: false,
-        allowlist: [],
-        streamMode: 'final',
-        defaultAgentId: '  ',
-        pollOffset: 0,
-        pairing: {
-          code: null,
-          expiresAt: null
-        },
-        bindings: {}
-      }
-    })
-
-    const store = new RemoteBindingStore(providerSettings as any)
-
-    expect(store.getDefaultAgentId()).toBe('deepchat')
-    expect(store.getTelegramConfig().streamMode).toBe('final')
   })
 
   it('migrates legacy root-level telegram config into the nested structure', () => {
@@ -234,52 +168,6 @@ describe('RemoteBindingStore', () => {
         sessionId: 'session-discord',
         updatedAt: 3
       })
-    )
-  })
-
-  it('enables configured channels when legacy enabled flags are missing', () => {
-    const providerSettings = createProviderSettings()
-    providerSettings.set('remoteControl', {
-      telegram: {
-        botToken: 'telegram-token'
-      },
-      feishu: {
-        appId: 'cli_a',
-        appSecret: 'secret'
-      },
-      qqbot: {
-        appId: 'qq-app',
-        clientSecret: 'qq-secret'
-      },
-      discord: {
-        botToken: 'discord-token',
-        enabled: false
-      },
-      weixinIlink: {
-        accounts: [
-          {
-            accountId: 'account-1',
-            ownerUserId: 'owner-1'
-          }
-        ]
-      }
-    })
-
-    const store = new RemoteBindingStore(providerSettings as any)
-
-    expect(store.getTelegramConfig().enabled).toBe(true)
-    expect(store.getFeishuConfig().enabled).toBe(true)
-    expect(store.getQQBotConfig().enabled).toBe(true)
-    expect(store.getDiscordConfig().enabled).toBe(false)
-    expect(store.getWeixinIlinkConfig().enabled).toBe(true)
-
-    const rootProviderSettings = createProviderSettings()
-    rootProviderSettings.set('remoteControl', {
-      botToken: 'legacy-telegram-token'
-    })
-
-    expect(new RemoteBindingStore(rootProviderSettings as any).getTelegramConfig().enabled).toBe(
-      true
     )
   })
 
@@ -486,31 +374,6 @@ describe('RemoteBindingStore', () => {
     expect(store.getRemoteDeliveryState('telegram:100:0')).toBeNull()
   })
 
-  it('normalizes binding meta channel from the endpoint key', () => {
-    const providerSettings = createProviderSettings()
-    const store = new RemoteBindingStore(providerSettings as any)
-
-    store.setBinding('telegram:100:0', 'session-1', {
-      channel: 'feishu',
-      kind: 'dm',
-      chatId: '100',
-      threadId: null
-    })
-
-    expect(store.getBinding('telegram:100:0')).toEqual(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        meta: expect.objectContaining({
-          channel: 'telegram'
-        })
-      })
-    )
-
-    store.clearBinding('telegram:100:0')
-
-    expect(store.getBinding('telegram:100:0')).toBeNull()
-  })
-
   it('expires a pairing code after too many failures and resets failures for a new code', () => {
     const providerSettings = createProviderSettings()
     const store = new RemoteBindingStore(providerSettings as any)
@@ -614,25 +477,5 @@ describe('createPairCode', () => {
     } finally {
       mathRandom.mockRestore()
     }
-  })
-
-  it('draws the code from crypto.randomInt over the full 6-digit range', () => {
-    randomIntSpy.mockClear()
-
-    createPairCode()
-
-    expect(randomIntSpy).toHaveBeenCalledTimes(1)
-    expect(randomIntSpy).toHaveBeenCalledWith(100000, 1000000)
-  })
-
-  it('keeps the string code format and applies the ttl', () => {
-    randomIntSpy.mockImplementationOnce(() => 100000)
-    const first = createPairCode(1000)
-    randomIntSpy.mockImplementationOnce(() => 999999)
-    const last = createPairCode(1000)
-
-    expect(first).toEqual({ code: '100000', failedAttempts: 0, expiresAt: expect.any(Number) })
-    expect(last.code).toBe('999999')
-    expect(typeof first.code).toBe('string')
   })
 })

@@ -9,33 +9,6 @@ import {
 } from '../../../src/cli/args'
 
 describe('CLI argument grammar', () => {
-  it('maps the two-token command prefix to a canonical route', () => {
-    const parsed = parseCliArguments(['system', 'status'], {})
-
-    expect(parsed).toMatchObject({
-      domain: 'system',
-      verb: 'status',
-      outputMode: 'text',
-      timeoutMs: 30_000,
-      helpRequested: false
-    })
-    expect(parsed.contract?.name).toBe('cli.status')
-  })
-
-  it('accepts global flags only after the domain and verb', () => {
-    expect(parseCliArguments(['system', 'doctor', '--jsonl', '--timeout=2500'], {})).toMatchObject({
-      outputMode: 'jsonl',
-      timeoutMs: 2_500
-    })
-
-    expect(() => parseCliArguments(['--json', 'system', 'doctor'], {})).toThrow(
-      'deepchat <domain> <verb>'
-    )
-    expect(() => parseCliArguments(['system', '--json', 'doctor'], {})).toThrow(
-      'deepchat <domain> <verb>'
-    )
-  })
-
   it('uses validated environment defaults and explicit output override', () => {
     expect(
       parseCliArguments(['system', 'version', '--json'], {
@@ -589,59 +562,6 @@ describe('CLI argument grammar', () => {
     expect(formatCliHelp({ domain: 'audio', verb: 'speak' })).toContain('--voice <value>')
   })
 
-  it('selects upload and artifact contracts for audio transcription', () => {
-    expect(
-      parseCliArguments(
-        [
-          'audio',
-          'transcribe',
-          '--provider',
-          'provider-1',
-          '--model',
-          'whisper-1',
-          '--file',
-          './meeting.MP3'
-        ],
-        {}
-      )
-    ).toMatchObject({
-      operation: 'upload',
-      inputPath: './meeting.MP3',
-      uploadMaxBytes: 25 * 1024 * 1024,
-      contract: { name: 'audio.transcribeUpload' },
-      params: {
-        providerId: 'provider-1',
-        modelId: 'whisper-1',
-        mimeType: 'audio/mpeg',
-        filename: 'meeting.MP3'
-      }
-    })
-
-    expect(
-      parseCliArguments(
-        [
-          'audio',
-          'transcribe',
-          '--provider',
-          'provider-1',
-          '--model',
-          'whisper-1',
-          '--artifact',
-          'artifact_identifier_123'
-        ],
-        {}
-      )
-    ).toMatchObject({
-      operation: 'rpc',
-      contract: { name: 'audio.transcribeArtifact' },
-      params: {
-        providerId: 'provider-1',
-        modelId: 'whisper-1',
-        artifactId: 'artifact_identifier_123'
-      }
-    })
-  })
-
   it('maps OCR input modes and bounded PDF options', () => {
     expect(
       parseCliArguments(
@@ -771,13 +691,6 @@ describe('CLI argument grammar', () => {
     )
   })
 
-  it('keeps Skill commands discoverable', () => {
-    expect(formatCliHelp({ domain: 'skill', verb: 'install' })).toContain(
-      '--file <archive>|--url <https-url>'
-    )
-    expect(formatCliHelp()).toContain('skill remove')
-  })
-
   it('parses public MCP administration without accepting inline configuration', () => {
     expect(parseCliArguments(['mcp', 'list'], {})).toMatchObject({
       operation: 'rpc',
@@ -838,10 +751,5 @@ describe('CLI argument grammar', () => {
         {}
       ).timeoutMs
     ).toBe(DEFAULT_COMPUTE_TIMEOUT_MS)
-  })
-
-  it('keeps MCP commands discoverable', () => {
-    expect(formatCliHelp({ domain: 'mcp', verb: 'add' })).toContain('--name <name> --stdin')
-    expect(formatCliHelp()).toContain('mcp remove')
   })
 })

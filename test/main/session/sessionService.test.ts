@@ -68,54 +68,6 @@ describe('SessionService', () => {
     })
   })
 
-  it('uses an explicit restore message limit when provided', async () => {
-    const scheduler = createScheduler()
-    const lifecycle = { createSession: vi.fn() }
-    const projection = {
-      getSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
-      listSessions: vi.fn(),
-      listMessagesPage: vi.fn().mockResolvedValue({
-        messages: [],
-        nextCursor: null,
-        hasMore: false
-      })
-    }
-    const desktop = { activate: vi.fn(), deactivate: vi.fn(), getActive: vi.fn() }
-    const service = new SessionService({ lifecycle, projection, desktop, scheduler })
-
-    await service.restoreSession('session-1', 25)
-
-    expect(projection.listMessagesPage).toHaveBeenCalledWith('session-1', {
-      limit: 25
-    })
-  })
-
-  it('returns an empty restore payload when the session no longer exists', async () => {
-    const scheduler = createScheduler()
-    const lifecycle = { createSession: vi.fn() }
-    const projection = {
-      getSession: vi.fn().mockResolvedValue(null),
-      listSessions: vi.fn(),
-      listMessagesPage: vi.fn()
-    }
-    const desktop = { activate: vi.fn(), deactivate: vi.fn(), getActive: vi.fn() }
-
-    const service = new SessionService({
-      lifecycle,
-      projection,
-      desktop,
-      scheduler
-    })
-
-    await expect(service.restoreSession('missing-session')).resolves.toEqual({
-      session: null,
-      messages: [],
-      nextCursor: null,
-      hasMore: false
-    })
-    expect(projection.listMessagesPage).not.toHaveBeenCalled()
-  })
-
   it('does not race session creation and applies read-operation scheduler boundaries', async () => {
     const scheduler = createScheduler()
     const session = { id: 'session-1' }

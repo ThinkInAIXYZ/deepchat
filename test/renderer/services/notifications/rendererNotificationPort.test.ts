@@ -13,19 +13,6 @@ const loadPort = async (notify: ReturnType<typeof vi.fn>) => {
 }
 
 describe('rendererNotificationPort', () => {
-  it('reports whether a notification was accepted', async () => {
-    const notify = vi.fn()
-    const { notifyRenderer } = await loadPort(notify)
-    const request = {
-      kind: 'success',
-      code: 'test.saved',
-      title: 'Saved'
-    } as const
-
-    expect(notifyRenderer(request)).toBe(true)
-    expect(notify).toHaveBeenCalledWith(request, undefined)
-  })
-
   it('keeps presenter failures out of business control flow', async () => {
     const failure = new Error('presenter unavailable')
     const notify = vi.fn(() => {

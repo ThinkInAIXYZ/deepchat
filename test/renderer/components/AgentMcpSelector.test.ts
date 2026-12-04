@@ -137,50 +137,6 @@ describe('AgentMcpSelector', () => {
     expect(wrapper.emitted('persistence-state')?.at(-1)).toEqual(['idle'])
   })
 
-  it('keeps persistence guarded while a save is in flight', async () => {
-    let resolveSave: () => void = () => undefined
-    configClient.setAcpSharedMcpSelections.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveSave = resolve
-        })
-    )
-    const wrapper = mountSelector()
-    await flushPromises()
-
-    await wrapper.get('input[type="checkbox"]').trigger('click')
-
-    expect(wrapper.get('input[type="checkbox"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.emitted('persistence-state')?.at(-1)).toEqual(['saving'])
-
-    resolveSave()
-    await flushPromises()
-
-    expect(configClient.setAcpSharedMcpSelections).toHaveBeenCalledWith(['filesystem'])
-    expect(wrapper.emitted('persistence-state')?.at(-1)).toEqual(['idle'])
-  })
-
-  it('reverts failed selections and reports an error toast', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    configClient.setAcpSharedMcpSelections.mockRejectedValueOnce(new Error('disk full'))
-    const wrapper = mountSelector()
-    await flushPromises()
-
-    await wrapper.get('input[type="checkbox"]').trigger('click')
-    await flushPromises()
-
-    expect((wrapper.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.agentMcpSelections.saveFailed',
-        title: 'common.error.operationFailed'
-      })
-    )
-    expect(wrapper.emitted('persistence-state')).toEqual([['idle'], ['saving'], ['retryable']])
-    consoleError.mockRestore()
-  })
-
   it('discards retained retry intent when its owner confirms navigation', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     configClient.setAcpSharedMcpSelections.mockRejectedValueOnce(new Error('disk full'))

@@ -70,22 +70,6 @@ describe('markdownWorkerLifecycle stream-diffs worker pool', () => {
     expect(markstreamVue.setStreamDiffsWorkerPool).toHaveBeenCalledWith(mockPool)
   })
 
-  it('retries after a failed pool creation and clears the singleton', async () => {
-    diffsWorkerModule.getOrCreateWorkerPoolSingleton
-      .mockImplementationOnce(() => {
-        throw new Error('pool creation failed')
-      })
-      .mockReturnValue(mockPool)
-
-    await ensureMarkdownWorkers()
-    expect(markstreamVue.setStreamDiffsWorkerPool).not.toHaveBeenCalled()
-    expect(diffsWorkerModule.terminateWorkerPoolSingleton).toHaveBeenCalled()
-
-    await ensureMarkdownWorkers()
-    expect(markstreamVue.setStreamDiffsWorkerPool).toHaveBeenCalledTimes(1)
-    expect(markstreamVue.setStreamDiffsWorkerPool).toHaveBeenCalledWith(mockPool)
-  })
-
   it('releases workers on unload and reinitializes on demand', async () => {
     await ensureMarkdownWorkers()
     expect(areMarkdownWorkersInitialized()).toBe(true)

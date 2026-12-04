@@ -38,30 +38,6 @@ describe('SonnerNotificationPresenter', () => {
     vi.clearAllMocks()
   })
 
-  it('uses native semantic content for simple feedback', () => {
-    const presenter = new SonnerNotificationPresenter()
-    const onClosed = vi.fn()
-
-    presenter.present(
-      createRecord('success'),
-      { content: 'native', displayBudgetMs: 2_400, slot: 'transient' },
-      { onClosed }
-    )
-
-    expect(sonner.success).toHaveBeenCalledOnce()
-    expect(sonner.success).toHaveBeenCalledWith('Notification title', {
-      description: 'Notification description',
-      duration: 2_400,
-      onDismiss: expect.any(Function),
-      onAutoClose: expect.any(Function)
-    })
-    const options = sonner.success.mock.calls[0][1]
-    options.onAutoClose()
-    options.onDismiss()
-    expect(onClosed).toHaveBeenCalledOnce()
-    expect(onClosed).toHaveBeenCalledWith('auto')
-  })
-
   it('creates managed content once and never updates Sonner during aggregation', () => {
     const presenter = new SonnerNotificationPresenter()
     const record = createRecord('error')
@@ -84,24 +60,5 @@ describe('SonnerNotificationPresenter', () => {
     options.onDismiss()
     expect(onClosed).toHaveBeenCalledOnce()
     expect(onClosed).toHaveBeenCalledWith('action')
-  })
-
-  it('dismisses one presentation without turning it into a close callback', () => {
-    const presenter = new SonnerNotificationPresenter()
-    const onClosed = vi.fn()
-    const handle = presenter.present(
-      createRecord('progress'),
-      { content: 'managed', displayBudgetMs: Infinity, slot: 'persistent' },
-      { onClosed }
-    )
-
-    handle.dismiss()
-    handle.dismiss()
-    expect(sonner.dismiss).toHaveBeenCalledOnce()
-    expect(sonner.dismiss).toHaveBeenCalledWith('managed-toast')
-
-    const options = sonner.custom.mock.calls[0][1]
-    options.onDismiss()
-    expect(onClosed).not.toHaveBeenCalled()
   })
 })

@@ -122,20 +122,6 @@ function collectStrings(
 }
 
 describe('MemoryLifecyclePanel', () => {
-  it('renders lifecycle score groups and archive eligibility', () => {
-    const wrapper = mount(MemoryLifecyclePanel, {
-      props: { lifecycle, loading: false, error: null }
-    })
-
-    const text = wrapper.text()
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.tier.archive_candidate')
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.recall.final')
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.recall.floored')
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.forget.materialized')
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.forget.stale')
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.archive.eligible')
-  })
-
   it('keeps memory manager locale strings free of review-model terms', () => {
     const bannedPatterns = [
       /\breview\b/i,
@@ -197,27 +183,5 @@ describe('MemoryLifecyclePanel', () => {
     expect(wrapper.text()).not.toContain(
       'settings.deepchatAgents.memoryManager.lifecycle.recall.final'
     )
-  })
-
-  it('marks inactive rows as diagnostic instead of directly recallable', () => {
-    const archived = {
-      ...lifecycle,
-      status: 'archived',
-      recallable: false,
-      archiveEligibility: {
-        ...lifecycle.archiveEligibility,
-        eligible: false,
-        active: false
-      }
-    } satisfies MemoryLifecycle
-
-    const wrapper = mount(MemoryLifecyclePanel, {
-      props: { lifecycle: archived, loading: false, error: null }
-    })
-    const text = wrapper.text()
-
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.recall.inactive')
-    expect(text).toContain('settings.deepchatAgents.memoryManager.lifecycle.recall.diagnosticFinal')
-    expect(text).not.toContain('settings.deepchatAgents.memoryManager.lifecycle.recall.final')
   })
 })

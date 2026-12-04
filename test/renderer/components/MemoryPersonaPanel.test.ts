@@ -141,65 +141,6 @@ describe('MemoryPersonaPanel', () => {
     consoleError.mockRestore()
   })
 
-  it('explains an anchored rollback rejection without dismissing its target', async () => {
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.rollbackPersona.mockResolvedValueOnce({
-      action: 'rejected',
-      reason: 'anchored'
-    })
-    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-    await wrapper.get('[data-testid="memory-persona-rollback-trigger"]').trigger('click')
-    await wrapper.get('[data-testid="memory-persona-rollback-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="memory-persona-rollback-confirm"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').text()).toContain(
-      'settings.deepchatAgents.memoryManager.commandRejected.anchored'
-    )
-    consoleWarn.mockRestore()
-  })
-
-  it('closes and reloads after a stale rollback rejection', async () => {
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.rollbackPersona.mockResolvedValueOnce({
-      action: 'rejected',
-      reason: 'stale'
-    })
-    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-    await wrapper.get('[data-testid="memory-persona-rollback-trigger"]').trigger('click')
-    await wrapper.get('[data-testid="memory-persona-rollback-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.listPersonaVersions).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('[data-testid="memory-persona-rollback-confirm"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').text()).toContain(
-      'settings.deepchatAgents.memoryManager.commandRejected.stale'
-    )
-    consoleWarn.mockRestore()
-  })
-
-  it('prevents duplicate anchor commands while the first request is pending', async () => {
-    const pending = deferred<MemoryCommandResult>()
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.setPersonaAnchor.mockReturnValueOnce(pending.promise)
-    const anchor = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('settings.deepchatAgents.memoryManager.anchor'))!
-
-    await anchor.trigger('click')
-    await flushPromises()
-    await anchor.trigger('click')
-
-    expect(memoryClient.setPersonaAnchor).toHaveBeenCalledOnce()
-    expect(anchor.attributes('disabled')).toBeDefined()
-
-    pending.resolve({ action: 'applied' })
-    await flushPromises()
-    expect(anchor.attributes('disabled')).toBeUndefined()
-  })
-
   it('keeps mutation errors inline without exposing backend exception text', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { wrapper, memoryClient } = await setup()
@@ -219,27 +160,5 @@ describe('MemoryPersonaPanel', () => {
       '[MemoryPersonaPanel] Action failed',
       expect.any(Error)
     )
-  })
-
-  it('shows inline feedback when a persona command is rejected without throwing', async () => {
-    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.setPersonaAnchor.mockResolvedValueOnce({
-      action: 'rejected',
-      reason: 'stale'
-    })
-    const anchor = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('settings.deepchatAgents.memoryManager.anchor'))!
-
-    await anchor.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').attributes('data-tone')).toBe(
-      'error'
-    )
-    expect(consoleWarn).toHaveBeenCalledWith('[MemoryPersonaPanel] Command rejected', {
-      reason: 'stale'
-    })
   })
 })

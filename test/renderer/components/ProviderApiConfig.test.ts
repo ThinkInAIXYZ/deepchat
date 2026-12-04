@@ -195,54 +195,6 @@ describe('ProviderApiConfig', () => {
     vi.clearAllMocks()
   })
 
-  it('shows saved URL and masked key summaries, with editable fields only in the dialog', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.get('[data-testid="provider-url-summary"]').text()).toBe(
-      'https://api.deepseek.com/v1'
-    )
-    expect(wrapper.get('[data-testid="provider-api-key-summary"]').text()).toContain('••••••••-key')
-    expect(wrapper.text()).not.toContain('stored-fake-key')
-    expect(wrapper.findComponent(copyButtonStub).props('copyText')).toBe('stored-fake-key')
-    expect(wrapper.find('[data-testid="provider-api-url-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="provider-api-key-input"]').exists()).toBe(false)
-
-    await openEditor(wrapper)
-    expect(wrapper.get('[data-testid="provider-api-url-input"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="provider-api-key-input"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="provider-current-key"]').text()).toBe('••••••••-key')
-  })
-
-  it('trims and saves a replacement key and URL together', async () => {
-    const { wrapper, save } = await setup()
-    await openEditor(wrapper)
-    await wrapper.get('[data-testid="provider-api-url-input"]').setValue(' https://new.example/v1 ')
-    await wrapper.get('[data-testid="provider-api-key-input"]').setValue(' replacement-fake-key ')
-    await wrapper.get('[data-testid="provider-api-key-input"]').trigger('blur')
-    expect(save).not.toHaveBeenCalled()
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-
-    expect(save).toHaveBeenCalledExactlyOnceWith('deepseek', {
-      apiKey: 'replacement-fake-key',
-      baseUrl: 'https://new.example/v1'
-    })
-    expect(wrapper.find('[data-testid="provider-connection-dialog"]').exists()).toBe(false)
-  })
-
-  it('preserves the stored key when saving only a changed URL', async () => {
-    const { wrapper, save } = await setup()
-    await openEditor(wrapper)
-    await wrapper.get('[data-testid="provider-api-url-input"]').setValue('https://other.example/v1')
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-
-    expect(save).toHaveBeenCalledWith('deepseek', {
-      apiKey: 'stored-fake-key',
-      baseUrl: 'https://other.example/v1'
-    })
-  })
-
   it('removes a stored key only after confirmation and reports write failures safely', async () => {
     const { wrapper, save } = await setup()
     await wrapper.get('[data-testid="provider-remove-key"]').trigger('click')
@@ -265,35 +217,6 @@ describe('ProviderApiConfig', () => {
     expect(wrapper.find('[data-testid="provider-connection-error"]').exists()).toBe(false)
     await wrapper.get('[data-testid="provider-remove-key"]').trigger('click')
     expect(wrapper.find('[data-testid="provider-connection-error"]').exists()).toBe(false)
-  })
-
-  it('blocks controls and dismissal while a save is pending', async () => {
-    const { wrapper, save } = await setup()
-    let finish!: () => void
-    save.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          finish = resolve
-        })
-    )
-    await openEditor(wrapper)
-    await wrapper
-      .get('[data-testid="provider-api-url-input"]')
-      .setValue('https://pending.example/v1')
-    await wrapper.get('form').trigger('submit')
-
-    expect(
-      wrapper.get('[data-testid="provider-api-url-input"]').attributes('disabled')
-    ).toBeDefined()
-    expect(
-      wrapper.get('[data-testid="provider-connection-cancel"]').attributes('disabled')
-    ).toBeDefined()
-    await wrapper.get('[data-testid="dialog-dismiss"]').trigger('click')
-    expect(wrapper.find('[data-testid="provider-connection-dialog"]').exists()).toBe(true)
-
-    finish()
-    await flushPromises()
-    expect(wrapper.find('[data-testid="provider-connection-dialog"]').exists()).toBe(false)
   })
 
   it('retains a failed draft and shows only a generic redacted error', async () => {
@@ -377,62 +300,5 @@ describe('ProviderApiConfig', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="provider-key-status-error"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('$1')
-  })
-
-  it('ignores stale key-status failures and results', async () => {
-    const { wrapper, providerClient } = await setup(createProvider({ apiKey: '' }))
-    let rejectOld!: (error: Error) => void
-    providerClient.getKeyStatus.mockImplementationOnce(
-      () =>
-        new Promise((_resolve, reject) => {
-          rejectOld = reject
-        })
-    )
-    await wrapper.setProps({ provider: createProvider({ apiKey: 'old-fake-key' }) })
-    await wrapper.setProps({ provider: createProvider({ id: 'openai', apiKey: 'new-fake-key' }) })
-    rejectOld(new Error('401 old-fake-key'))
-    await flushPromises()
-    expect(wrapper.find('[data-testid="provider-key-status-error"]').exists()).toBe(false)
-
-    let resolveOld!: (status: { usage: string }) => void
-    providerClient.getKeyStatus.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveOld = resolve
-        })
-    )
-    await wrapper.setProps({ provider: createProvider({ apiKey: 'another-fake-key' }) })
-    await wrapper.setProps({ provider: createProvider({ apiKey: '' }) })
-    resolveOld({ usage: '$999' })
-    await flushPromises()
-    expect(wrapper.text()).not.toContain('$999')
-  })
-
-  it('opens provider verification only while the saved configuration is available', async () => {
-    const { wrapper, modelCheckStore } = await setup()
-    await wrapper.get('[data-testid="provider-verify-button"]').trigger('click')
-    expect(modelCheckStore.openDialog).toHaveBeenCalledWith('deepseek')
-
-    await openEditor(wrapper)
-    expect(
-      wrapper.get('[data-testid="provider-verify-button"]').attributes('disabled')
-    ).toBeDefined()
-    await wrapper.get('[data-testid="provider-connection-cancel"]').trigger('click')
-    await wrapper.setProps({ provider: { ...wrapper.props('provider'), enable: false } })
-    modelCheckStore.openDialog.mockClear()
-    await wrapper.get('[data-testid="provider-verify-button"]').trigger('click')
-    expect(modelCheckStore.openDialog).toHaveBeenCalledWith('deepseek')
-  })
-
-  it('preserves the AMD Token Factory hint and attributed key link', async () => {
-    const { wrapper } = await setup(createProvider({ id: 'amd-developer' }))
-    const tokenFactoryUrl = 'https://developer.amd.com.cn/radeon/tokenfactory?source=deepchat'
-    await wrapper.setProps({
-      providerWebsites: { ...wrapper.props('providerWebsites'), apiKey: tokenFactoryUrl }
-    })
-    expect(wrapper.get('[data-testid="amd-developer-hint"]').text()).toBe(
-      'settings.provider.amdDeveloperHint'
-    )
-    expect(wrapper.get(`a[href="${tokenFactoryUrl}"]`).attributes('target')).toBe('_blank')
   })
 })

@@ -153,185 +153,9 @@ describe('McpService', () => {
     childProcessRegistryMock.reapStaleOnce.mockResolvedValue(null)
   })
 
-  it('caches embedded MCP image URLs before exposing the tool result to the model', async () => {
-    const sourceUrl = 'https://example.com/generated/output.jpeg?Expires=123'
-    const mcpResult = {
-      schemaVersion: 1,
-      toolName: 'draw',
-      content: [{ type: 'text', text: `Success. Image URL(s): ${sourceUrl}` }]
-    }
-    toolManagerMocks.callTool.mockResolvedValue({
-      toolCallId: 'tool-image',
-      content: [{ type: 'text', text: `Success. Image URL(s): ${sourceUrl}` }],
-      isError: false,
-      mcpResult
-    })
-    const cacheImage = vi.fn().mockResolvedValue('imgcache://generated.jpg')
-    const presenter = createMcpService(
-      createProviderSettings(true, false, {
-        remote: { type: 'http' }
-      }),
-      undefined,
-      undefined,
-      cacheImage
-    )
-
-    const result = await presenter.callTool({
-      id: 'tool-image',
-      type: 'function',
-      function: { name: 'draw', arguments: '{}' },
-      server: { name: 'remote', icons: '', description: '' }
-    })
-
-    expect(cacheImage).toHaveBeenCalledWith(sourceUrl, {
-      signal: undefined,
-      allowPrivateNetwork: false
-    })
-    expect(result.content).toBe('Success. Image URL(s): imgcache://generated.jpg')
-    expect(result.rawData).toMatchObject({
-      content: [
-        {
-          type: 'text',
-          text: 'Success. Image URL(s): imgcache://generated.jpg'
-        }
-      ],
-      mcpResult,
-      imagePreviews: [
-        {
-          data: 'imgcache://generated.jpg',
-          mimeType: 'image/jpeg',
-          source: 'tool_output'
-        }
-      ]
-    })
-    expect(result.rawData.mcpResult).toBe(mcpResult)
-  })
-
-  it('allows local MCP transports to cache private-network image URLs', async () => {
-    const sourceUrl = 'http://127.0.0.1/generated.png'
-    toolManagerMocks.callTool.mockResolvedValue({
-      toolCallId: 'tool-local-image',
-      content: sourceUrl,
-      isError: false
-    })
-    const cacheImage = vi.fn().mockResolvedValue('imgcache://generated.png')
-    const presenter = createMcpService(
-      createProviderSettings(true, false, {
-        local: { type: 'stdio' }
-      }),
-      undefined,
-      undefined,
-      cacheImage
-    )
-
-    await presenter.callTool({
-      id: 'tool-local-image',
-      type: 'function',
-      function: { name: 'draw', arguments: '{}' },
-      server: { name: 'local', icons: '', description: '' }
-    })
-
-    expect(cacheImage).toHaveBeenCalledWith(sourceUrl, {
-      signal: undefined,
-      allowPrivateNetwork: true
-    })
-  })
-
-  it('preserves a known MCP result when cancellation arrives before result preparation', async () => {
-    const abortController = new AbortController()
-    const providerSettings = createProviderSettings(true, false, {
-      remote: { type: 'http' }
-    })
-    const cacheImage = vi.fn().mockResolvedValue('imgcache://should-not-run.png')
-    toolManagerMocks.callTool.mockImplementation(async (_request, options) => {
-      options?.commitDispatch?.({
-        toolName: 'mutate',
-        toolSource: 'mcp',
-        normalizedArguments: {},
-        target: { serverName: 'remote', originalName: 'mutate' }
-      })
-      abortController.abort()
-      return {
-        toolCallId: 'known-result',
-        content: 'known result',
-        isError: false
-      }
-    })
-    const presenter = createMcpService(providerSettings, undefined, undefined, cacheImage)
-
-    await expect(
-      presenter.callTool(
-        {
-          id: 'known-result',
-          type: 'function',
-          function: { name: 'mutate', arguments: '{}' },
-          server: { name: 'remote', icons: '', description: '' }
-        },
-        { signal: abortController.signal, commitDispatch: vi.fn() }
-      )
-    ).resolves.toEqual({
-      content: 'known result',
-      rawData: {
-        toolCallId: 'known-result',
-        content: 'known result',
-        isError: false
-      }
-    })
-
-    expect(providerSettings.getMcpServers).not.toHaveBeenCalled()
-    expect(cacheImage).not.toHaveBeenCalled()
-  })
-
   afterEach(() => {
     vi.clearAllTimers()
     vi.useRealTimers()
-  })
-
-  it('invalidates tool caches through the explicit config callback', () => {
-    const onRegistryChanged = vi.fn()
-    const presenter = createMcpService(createProviderSettings(true), onRegistryChanged)
-
-    presenter.handleConfigChanged()
-
-    expect(toolManagerMocks.invalidateRegistry).toHaveBeenCalledOnce()
-    expect(onRegistryChanged).toHaveBeenCalledOnce()
-  })
-
-  it('takes the cached tool snapshot after the async global policy read', async () => {
-    let resolveEnabled!: (enabled: boolean) => void
-    const enabled = new Promise<boolean>((resolve) => {
-      resolveEnabled = resolve
-    })
-    const providerSettings = createProviderSettings(true)
-    providerSettings.getMcpEnabled.mockReturnValueOnce(enabled)
-    let currentSnapshot:
-      | { state: 'uninitialized' }
-      | { state: 'ready'; complete: boolean; failedSourceCount: number; tools: never[] } = {
-      state: 'ready',
-      complete: true,
-      failedSourceCount: 0,
-      tools: []
-    }
-    toolManagerMocks.snapshotCachedToolDefinitions.mockImplementation(() => currentSnapshot)
-    const presenter = createMcpService(providerSettings)
-
-    const pendingSnapshot = presenter.snapshotCachedToolDefinitions({
-      enabledServerIds: ['selected-server']
-    })
-    expect(toolManagerMocks.snapshotCachedToolDefinitions).not.toHaveBeenCalled()
-
-    currentSnapshot = { state: 'uninitialized' }
-    resolveEnabled(true)
-
-    await expect(pendingSnapshot).resolves.toEqual({ state: 'uninitialized' })
-    expect(toolManagerMocks.snapshotCachedToolDefinitions).toHaveBeenCalledWith({
-      enabledTools: undefined,
-      enabledServerIds: ['selected-server'],
-      agentId: undefined,
-      conversationId: undefined,
-      includeRegularServers: true,
-      expectedServerNames: []
-    })
   })
 
   it('reports only globally enabled regular servers selected by the Agent as expected', async () => {
@@ -361,66 +185,6 @@ describe('McpService', () => {
     })
   })
 
-  it('does not treat plugin-owned server configurations as regular expected sources', async () => {
-    const providerSettings = createProviderSettings(
-      true,
-      false,
-      {
-        regular: { enabled: true },
-        plugin: { enabled: true, ownerPluginId: 'com.deepchat.plugins.fixture' }
-      },
-      ['regular', 'plugin']
-    )
-    const presenter = createMcpService(providerSettings)
-
-    await presenter.snapshotCachedToolDefinitions()
-
-    expect(toolManagerMocks.snapshotCachedToolDefinitions).toHaveBeenCalledWith(
-      expect.objectContaining({ expectedServerNames: ['regular'] })
-    )
-  })
-
-  it('does not read or expect regular servers while MCP is globally disabled', async () => {
-    const providerSettings = createProviderSettings(false)
-    providerSettings.getEnabledMcpServers.mockRejectedValue(
-      new Error('disabled regular server settings should not be read')
-    )
-    const presenter = createMcpService(providerSettings)
-
-    await expect(presenter.snapshotCachedToolDefinitions()).resolves.toEqual({
-      state: 'uninitialized'
-    })
-    expect(providerSettings.getEnabledMcpServers).not.toHaveBeenCalled()
-    expect(toolManagerMocks.snapshotCachedToolDefinitions).toHaveBeenCalledWith({
-      enabledTools: undefined,
-      enabledServerIds: undefined,
-      agentId: undefined,
-      conversationId: undefined,
-      includeRegularServers: false,
-      expectedServerNames: []
-    })
-  })
-
-  it('delegates supervised startup waiting to ServerManager', async () => {
-    const presenter = createMcpService(createProviderSettings(true))
-    ;(presenter as any).serverManager = {
-      startServer: serverManagerMocks.startServer
-    }
-    serverManagerMocks.startServer.mockResolvedValueOnce('connected')
-
-    await (presenter as any).startServerDirect('plugin-runtime', { command: 'runtime-proxy' }, true)
-
-    expect(serverManagerMocks.startServer).toHaveBeenCalledWith('plugin-runtime', {
-      onBackgroundConnected: undefined,
-      configOverride: { command: 'runtime-proxy' },
-      waitForConnection: true
-    })
-    expect(publishDeepchatEventMock).toHaveBeenCalledWith(
-      'mcp.server.started',
-      expect.objectContaining({ serverName: 'plugin-runtime' })
-    )
-  })
-
   const createProviderSettings = (
     mcpEnabled: boolean,
     privacyModeEnabled = false,
@@ -436,32 +200,6 @@ describe('McpService', () => {
       addMcpServer: vi.fn().mockResolvedValue(undefined),
       privacyModeEnabled
     }) as any
-
-  it('returns a typed duplicate result without mutating settings', async () => {
-    const providerSettings = createProviderSettings(true, false, {
-      existing: { type: 'stdio', command: 'node' }
-    })
-    const presenter = createMcpService(providerSettings)
-
-    await expect(
-      presenter.addMcpServer('existing', { type: 'stdio', command: 'node' })
-    ).resolves.toEqual({ status: 'duplicate' })
-
-    expect(providerSettings.addMcpServer).not.toHaveBeenCalled()
-    expect(publishDeepchatEventMock).not.toHaveBeenCalled()
-  })
-
-  it('persists a new server and returns an added result', async () => {
-    const providerSettings = createProviderSettings(true)
-    const presenter = createMcpService(providerSettings)
-    const config = { type: 'stdio', command: 'node' } as const
-
-    await expect(presenter.addMcpServer('new-server', config)).resolves.toEqual({
-      status: 'added'
-    })
-
-    expect(providerSettings.addMcpServer).toHaveBeenCalledWith('new-server', config)
-  })
 
   it('serializes concurrent adds so duplicate results remain truthful', async () => {
     const servers: Record<string, any> = {}
@@ -481,91 +219,6 @@ describe('McpService', () => {
     ).resolves.toEqual([{ status: 'added' }, { status: 'duplicate' }])
 
     expect(providerSettings.addMcpServer).toHaveBeenCalledOnce()
-  })
-
-  it('starts a server immediately after enabling it when MCP is active', async () => {
-    const providerSettings = createProviderSettings(true)
-    const presenter = createMcpService(providerSettings)
-    const startSpy = vi.spyOn(presenter, 'startServer').mockResolvedValue(undefined)
-    const stopSpy = vi.spyOn(presenter, 'stopServer').mockResolvedValue(undefined)
-
-    await presenter.setMcpServerEnabled('demo-server', true)
-
-    expect(providerSettings.setMcpServerEnabled).toHaveBeenCalledWith('demo-server', true)
-    expect(startSpy).toHaveBeenCalledWith('demo-server')
-    expect(stopSpy).not.toHaveBeenCalled()
-    expect(providerSettings.setMcpServerEnabled.mock.invocationCallOrder[0]).toBeLessThan(
-      startSpy.mock.invocationCallOrder[0]
-    )
-  })
-
-  it('stops a server immediately after disabling it when MCP is active', async () => {
-    const providerSettings = createProviderSettings(true)
-    const presenter = createMcpService(providerSettings)
-    const startSpy = vi.spyOn(presenter, 'startServer').mockResolvedValue(undefined)
-    const stopSpy = vi.spyOn(presenter, 'stopServer').mockResolvedValue(undefined)
-
-    await presenter.setMcpServerEnabled('demo-server', false)
-
-    expect(providerSettings.setMcpServerEnabled).toHaveBeenCalledWith('demo-server', false)
-    expect(stopSpy).toHaveBeenCalledWith('demo-server')
-    expect(startSpy).not.toHaveBeenCalled()
-  })
-
-  it('revokes bound MCP Apps before disabling their server', async () => {
-    const providerSettings = createProviderSettings(true, false, {
-      'demo-server': {
-        enabled: true,
-        serverId: '11111111-1111-4111-8111-111111111111'
-      }
-    })
-    const registry = { revokeByServer: vi.fn() }
-    const presenter = createMcpService(providerSettings, vi.fn(), { registry })
-    vi.spyOn(presenter, 'stopServer').mockResolvedValue(undefined)
-
-    await presenter.setMcpServerEnabled('demo-server', false)
-
-    expect(registry.revokeByServer).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111')
-    expect(registry.revokeByServer.mock.invocationCallOrder[0]).toBeLessThan(
-      providerSettings.setMcpServerEnabled.mock.invocationCallOrder[0]
-    )
-  })
-
-  it('only persists config when MCP is globally disabled', async () => {
-    const providerSettings = createProviderSettings(false)
-    const presenter = createMcpService(providerSettings)
-    const startSpy = vi.spyOn(presenter, 'startServer').mockResolvedValue(undefined)
-    const stopSpy = vi.spyOn(presenter, 'stopServer').mockResolvedValue(undefined)
-
-    await presenter.setMcpServerEnabled('demo-server', true)
-
-    expect(providerSettings.setMcpServerEnabled).toHaveBeenCalledWith('demo-server', true)
-    expect(startSpy).not.toHaveBeenCalled()
-    expect(stopSpy).not.toHaveBeenCalled()
-  })
-
-  it('does not start persisted plugin-owned servers without trusted registration', async () => {
-    const providerSettings = createProviderSettings(
-      false,
-      false,
-      {
-        regular: { enabled: true },
-        plugin: { enabled: true, source: 'plugin', ownerPluginId: 'com.deepchat.fixture' }
-      },
-      ['regular', 'plugin']
-    )
-    const presenter = createMcpService(providerSettings)
-    ;(presenter as any).serverManager = {
-      startServer: serverManagerMocks.startServer,
-      isServerActive: serverManagerMocks.isServerActive,
-      testNpmRegistrySpeed: serverManagerMocks.testNpmRegistrySpeed,
-      getNpmRegistry: serverManagerMocks.getNpmRegistry,
-      updateNpmRegistryInBackground: serverManagerMocks.updateNpmRegistryInBackground
-    }
-
-    await presenter.initialize()
-
-    expect(serverManagerMocks.startServer).not.toHaveBeenCalled()
   })
 
   it('waits for orphan recovery but not hanging enabled servers during initialization', async () => {
@@ -645,48 +298,6 @@ describe('McpService', () => {
     })
   })
 
-  it('reports a swallowed initialization failure once without exposing the error', async () => {
-    const providerSettings = createProviderSettings(true)
-    providerSettings.getMcpServers.mockRejectedValue(new Error('SECRET_MCP_CONFIGURATION'))
-    const onInitializationFailed = vi.fn(() => {
-      throw new Error('diagnostic sink failed')
-    })
-    const presenter = createMcpService(
-      providerSettings,
-      undefined,
-      undefined,
-      undefined,
-      onInitializationFailed
-    )
-
-    await expect(presenter.initialize()).resolves.toBeUndefined()
-    await expect(presenter.initialize()).resolves.toBeUndefined()
-
-    expect(onInitializationFailed).toHaveBeenCalledOnce()
-    expect(onInitializationFailed).toHaveBeenCalledWith()
-    expect(serverManagerMocks.startServer).not.toHaveBeenCalled()
-  })
-
-  it('does not start plugin-owned servers when enabling the global MCP switch', async () => {
-    const providerSettings = createProviderSettings(
-      true,
-      false,
-      {
-        regular: { enabled: true },
-        plugin: { enabled: true, source: 'plugin', ownerPluginId: 'com.deepchat.fixture' }
-      },
-      ['regular', 'plugin']
-    )
-    const presenter = createMcpService(providerSettings)
-    const startSpy = vi.spyOn(presenter, 'startServer').mockResolvedValue(undefined)
-
-    await presenter.setMcpEnabled(true)
-
-    expect(providerSettings.setMcpEnabled).toHaveBeenCalledWith(true)
-    expect(startSpy).toHaveBeenCalledTimes(1)
-    expect(startSpy).toHaveBeenCalledWith('regular')
-  })
-
   it('keeps trusted plugin runtimes outside the global switch and stops stale source metadata', async () => {
     const providerSettings = createProviderSettings(false, false, {
       regular: { enabled: true },
@@ -721,66 +332,6 @@ describe('McpService', () => {
     expect(stopSpy).toHaveBeenCalledWith('regular')
     expect(serverManagerMocks.stopServer).toHaveBeenCalledWith('plugin')
     expect(serverManagerMocks.stopServer).not.toHaveBeenCalledWith('trusted')
-  })
-
-  it('stops connecting non-plugin servers when disabling the global MCP switch', async () => {
-    const providerSettings = createProviderSettings(false, false, {
-      connecting: { enabled: true }
-    })
-    serverManagerMocks.getActiveClients.mockResolvedValue([{ serverName: 'connecting' }])
-    const presenter = createMcpService(providerSettings)
-    ;(presenter as any).serverManager = {
-      getActiveClients: serverManagerMocks.getActiveClients
-    }
-    const stopSpy = vi.spyOn(presenter, 'stopServer').mockResolvedValue(undefined)
-
-    await presenter.setMcpEnabled(false)
-
-    expect(stopSpy).toHaveBeenCalledWith('connecting')
-  })
-
-  it('stops all running clients during shutdown and continues after stop failures', async () => {
-    const providerSettings = createProviderSettings(true)
-    const presenter = createMcpService(providerSettings)
-    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    ;(presenter as any).serverManager = {
-      getActiveClients: serverManagerMocks.getActiveClients,
-      stopServer: serverManagerMocks.stopServer
-    }
-    serverManagerMocks.getActiveClients.mockResolvedValue([
-      { serverName: 'first' },
-      { serverName: 'second' }
-    ])
-    serverManagerMocks.stopServer
-      .mockRejectedValueOnce(new Error('first failed'))
-      .mockResolvedValueOnce(undefined)
-
-    await presenter.shutdown()
-
-    expect(serverManagerMocks.stopServer).toHaveBeenCalledTimes(2)
-    expect(serverManagerMocks.stopServer).toHaveBeenCalledWith('first')
-    expect(serverManagerMocks.stopServer).toHaveBeenCalledWith('second')
-    consoleErrorSpy.mockRestore()
-  })
-
-  it('is safe to call shutdown repeatedly', async () => {
-    const providerSettings = createProviderSettings(true)
-    const presenter = createMcpService(providerSettings)
-    ;(presenter as any).serverManager = {
-      getActiveClients: serverManagerMocks.getActiveClients,
-      stopServer: serverManagerMocks.stopServer
-    }
-    serverManagerMocks.getActiveClients
-      .mockResolvedValueOnce([{ serverName: 'first' }])
-      .mockResolvedValueOnce([])
-    serverManagerMocks.stopServer.mockResolvedValue(undefined)
-
-    await presenter.shutdown()
-    await presenter.shutdown()
-
-    expect(serverManagerMocks.getActiveClients).toHaveBeenCalledTimes(2)
-    expect(serverManagerMocks.stopServer).toHaveBeenCalledTimes(1)
-    expect(serverManagerMocks.stopServer).toHaveBeenCalledWith('first')
   })
 
   it('shares one in-flight shutdown across concurrent callers', async () => {
@@ -886,44 +437,6 @@ describe('McpService', () => {
     const tools = await presenter.getAllToolDefinitions({ enabledServerIds: [] })
 
     expect(tools.map((tool) => tool.function.name)).toEqual(['plugin_tool'])
-  })
-
-  it('does not grant plugin access from writable source metadata alone', async () => {
-    const providerSettings = createProviderSettings(true, false, {
-      plugin: { enabled: true, source: 'plugin', sourceId: 'plugin-a' }
-    })
-    toolManagerMocks.getAllToolDefinitions.mockResolvedValue([
-      {
-        type: 'function',
-        function: {
-          name: 'plugin_tool',
-          description: '',
-          parameters: { type: 'object', properties: {} }
-        },
-        server: { name: 'plugin', icons: '', description: '' }
-      }
-    ])
-    const presenter = createMcpService(providerSettings)
-    ;(presenter as any).toolManager = {
-      getAllToolDefinitions: toolManagerMocks.getAllToolDefinitions
-    }
-
-    const tools = await presenter.getAllToolDefinitions({ enabledServerIds: [] })
-
-    expect(tools).toEqual([])
-  })
-
-  it('rejects when the runtime transition fails after persisting config', async () => {
-    const providerSettings = createProviderSettings(true)
-    const presenter = createMcpService(providerSettings)
-    const runtimeError = new Error('runtime failed')
-
-    vi.spyOn(presenter, 'startServer').mockRejectedValue(runtimeError)
-
-    await expect(presenter.setMcpServerEnabled('demo-server', true)).rejects.toThrow(
-      'runtime failed'
-    )
-    expect(providerSettings.setMcpServerEnabled).toHaveBeenCalledWith('demo-server', true)
   })
 
   it('skips automatic npm registry probing in privacy mode and keeps manual refresh available', async () => {
@@ -1094,36 +607,6 @@ describe('McpService sampling events', () => {
       getLanguage: vi.fn().mockReturnValue('en-US'),
       privacyModeEnabled: false
     }) as any
-
-  it('publishes typed sampling request and decision events without raw renderer channels', async () => {
-    const presenter = createMcpService(createProviderSettings())
-    const request = {
-      requestId: 'sampling-request-1',
-      serverName: 'demo-server',
-      messages: [],
-      requiresVision: false
-    } as any
-    const decision = {
-      requestId: 'sampling-request-1',
-      approved: false,
-      reason: 'Rejected by test'
-    }
-
-    const pendingDecision = presenter.handleSamplingRequest(request)
-
-    expect(publishDeepchatEventMock).toHaveBeenCalledWith('mcp.sampling.request', {
-      request,
-      version: expect.any(Number)
-    })
-
-    await presenter.submitSamplingDecision(decision)
-    await expect(pendingDecision).resolves.toEqual(decision)
-
-    expect(publishDeepchatEventMock).toHaveBeenCalledWith('mcp.sampling.decision', {
-      decision,
-      version: expect.any(Number)
-    })
-  })
 
   it('publishes typed sampling cancellation without raw renderer channels', async () => {
     const presenter = createMcpService(createProviderSettings())

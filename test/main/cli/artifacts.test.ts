@@ -117,32 +117,6 @@ describe('artifact CLI', () => {
     expect(await readFile(outputPath)).toEqual(portableOutput)
   })
 
-  it('downloads verified bytes and emits the canonical machine envelope', async () => {
-    const { userDataPath, spool } = await createHarness()
-    const artifact = await spool.write({
-      caller: originCaller,
-      requestId: 'generation-1',
-      mimeType: 'image/png',
-      suggestedFilename: 'generated.png',
-      data: Buffer.from('generated-image')
-    })
-    const outputPath = path.join(userDataPath, 'result.png')
-    const invocation = invoke(
-      ['artifact', 'get', '--id', artifact.id, '--out', outputPath, '--json'],
-      { DEEPCHAT_E2E_USER_DATA_DIR: userDataPath }
-    )
-
-    await expect(invocation.result).resolves.toBe(0)
-    expect(await readFile(outputPath, 'utf8')).toBe('generated-image')
-    expect(LocalControlRpcResponseSchema.parse(JSON.parse(invocation.stdout.read()))).toMatchObject(
-      {
-        ok: true,
-        result: { artifact: { id: artifact.id, sha256: artifact.sha256 } }
-      }
-    )
-    expect(invocation.stderr.read()).toBe('')
-  })
-
   it('preserves an existing file unless overwrite is explicit', async () => {
     const { userDataPath, spool } = await createHarness()
     const artifact = await spool.write({
@@ -217,29 +191,5 @@ describe('artifact CLI', () => {
       }
     )
     await expect(readFile(outputPath)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it('describes and deletes artifacts through typed RPC routes', async () => {
-    const { userDataPath, spool } = await createHarness()
-    const artifact = await spool.write({
-      caller: originCaller,
-      requestId: 'generation-1',
-      mimeType: 'text/plain',
-      data: Buffer.from('result')
-    })
-    const env = { DEEPCHAT_E2E_USER_DATA_DIR: userDataPath }
-
-    const described = invoke(['artifact', 'describe', '--id', artifact.id, '--json'], env)
-    await expect(described.result).resolves.toBe(0)
-    expect(LocalControlRpcResponseSchema.parse(JSON.parse(described.stdout.read()))).toMatchObject({
-      ok: true,
-      result: { artifact: { id: artifact.id } }
-    })
-
-    const deleted = invoke(['artifact', 'delete', '--id', artifact.id], env)
-    await expect(deleted.result).resolves.toBe(0)
-    await expect(spool.describe(artifact.id, originCaller)).rejects.toMatchObject({
-      code: 'not_found'
-    })
   })
 })

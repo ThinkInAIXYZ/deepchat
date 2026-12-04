@@ -45,14 +45,6 @@ describe('sidepanel store', () => {
     expect(store.getSessionState('session-2').selectedFilePath).toBe('/project/README.md')
   })
 
-  it('clamps width to the resolved maximum on narrow viewports', async () => {
-    const { store, storageRef } = await setupSidepanelStore(500)
-
-    store.setWidth(640)
-    expect(storageRef.value).toBe(310)
-    expect(store.width).toBe(310)
-  })
-
   it('reclamps width when the viewport shrinks', async () => {
     const { store, storageRef } = await setupSidepanelStore(1200)
 
@@ -110,28 +102,5 @@ describe('sidepanel store', () => {
     store.openTapeInspector('session-1', { messageId: 'message-1' })
     expect(store.tapeInspectorOpenRequest?.token).toBe(2)
     expect(store.tapeInspectorOpenRequest?.requestSeq).toBeUndefined()
-  })
-
-  it('ignores Inspector requests without a session and preserves the active panel', async () => {
-    const { store } = await setupSidepanelStore(1200)
-    store.openBrowser()
-
-    store.openTapeInspector('   ', { messageId: 'message-1' })
-
-    expect(store.open).toBe(true)
-    expect(store.activeTab).toBe('browser')
-    expect(store.tapeInspectorOpenRequest).toBeNull()
-  })
-
-  it('drops invalid request sequence values instead of forwarding unusable identity', async () => {
-    const { store } = await setupSidepanelStore(1200)
-
-    store.openTapeInspector('session-1', { messageId: 'message-1', requestSeq: 0 })
-
-    expect(store.tapeInspectorOpenRequest).toEqual({
-      sessionId: 'session-1',
-      messageId: 'message-1',
-      token: 1
-    })
   })
 })

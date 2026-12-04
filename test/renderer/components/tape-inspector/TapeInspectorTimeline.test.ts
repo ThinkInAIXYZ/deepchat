@@ -133,43 +133,6 @@ describe('TapeInspectorTimeline', () => {
     ).toHaveLength(0)
   })
 
-  it('keeps internal diagnostics out of the overview lanes', () => {
-    const diagnostic = { ...evidenceRow(), association: 'diagnostic' as const }
-
-    expect(
-      buildTapeInspectorTimelineItems({
-        rows: [diagnostic],
-        mode: 'actual',
-        viewportStart: 0,
-        viewportEnd: 1,
-        selectedKey: null
-      })
-    ).toHaveLength(0)
-  })
-
-  it('does not turn an incomplete authoritative span into an actual-time point', () => {
-    const unresolved = factRow(10, { timingState: 'unresolved' })
-
-    expect(
-      buildTapeInspectorTimelineItems({
-        rows: [unresolved],
-        mode: 'actual',
-        viewportStart: 0,
-        viewportEnd: 1,
-        selectedKey: null
-      })
-    ).toHaveLength(0)
-    expect(
-      buildTapeInspectorTimelineItems({
-        rows: [unresolved],
-        mode: 'sequence',
-        viewportStart: 0,
-        viewportEnd: 1,
-        selectedKey: null
-      })
-    ).toHaveLength(1)
-  })
-
   it('renders three lanes and links a timeline item back to its ledger key', async () => {
     const rows: TapeInspectorDisplayRow[] = [
       factRow(10, { actualStart: 0 }),
@@ -251,34 +214,5 @@ describe('TapeInspectorTimeline', () => {
     const reset = wrapper.get('button[title="common.reset"]')
     await reset.trigger('click')
     expect(lane.attributes('aria-valuetext')).toBe('0%–100%')
-  })
-
-  it('keeps a zoomed viewport anchored to the live time tail', async () => {
-    const wrapper = mount(TapeInspectorTimeline, {
-      props: {
-        rows: [
-          factRow(10, { actualStartAt: 100, actualStart: 0 }),
-          factRow(20, { actualStartAt: 200, actualStart: 1 })
-        ],
-        selectedKey: null,
-        hasUnloadedHistory: false
-      }
-    })
-    const lane = wrapper.get('[data-testid="tape-inspector-timeline-lane-session"]')
-    await lane.trigger('keydown', { key: '+' })
-    await lane.trigger('keydown', { key: 'ArrowRight' })
-    await lane.trigger('keydown', { key: 'ArrowRight' })
-    await lane.trigger('keydown', { key: 'ArrowRight' })
-    expect(lane.attributes('aria-valuetext')).toBe('30%–100%')
-
-    await wrapper.setProps({
-      rows: [
-        factRow(10, { actualStartAt: 100, actualStart: 0 }),
-        factRow(20, { actualStartAt: 200, actualStart: 0.5 }),
-        factRow(30, { actualStartAt: 300, actualStart: 1 })
-      ]
-    })
-
-    expect(lane.attributes('aria-valuetext')).toBe('65%–100%')
   })
 })

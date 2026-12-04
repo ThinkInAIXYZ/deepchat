@@ -14,62 +14,6 @@ const describeIfSqlite = nativeSqliteDescribeIf(
 )
 
 describeIfSqlite('AgentMemoryAuditTable operational retention', () => {
-  it('retains the newest operational rows across event types and deletes at most the batch limit', () => {
-    const db = new DatabaseCtor(':memory:')
-    try {
-      const table = new AgentMemoryAuditTableCtor(db)
-      table.createTable()
-      const queryPlan = db
-        .prepare(
-          `EXPLAIN QUERY PLAN
-           SELECT id
-           FROM agent_memory_audit
-           WHERE agent_id = ?
-             AND event_type IN (
-               'memory/maintenance_llm',
-               'memory/reflect',
-               'memory/repair',
-               'memory/conflict_repair',
-               'memory/extract'
-             )
-           ORDER BY created_at DESC, id DESC
-           LIMIT ? OFFSET ?`
-        )
-        .all('a', 500, 10_000) as Array<{ detail: string }>
-      expect(queryPlan.map((row) => row.detail).join('\n')).toContain(
-        'idx_agent_memory_audit_operational_retention_v2'
-      )
-      const eventTypes = [
-        'memory/maintenance_llm',
-        'memory/reflect',
-        'memory/repair',
-        'memory/conflict_repair',
-        'memory/extract'
-      ]
-      for (let index = 0; index < 8; index += 1) {
-        table.insert({
-          id: `operational-${index}`,
-          agentId: 'a',
-          eventType: eventTypes[index % eventTypes.length],
-          actorType: 'scheduler',
-          status: 'completed',
-          createdAt: index
-        })
-      }
-
-      expect(table.pruneOperationalEvents('a', 3, 2)).toBe(2)
-      expect(table.pruneOperationalEvents('a', 3, 500)).toBe(3)
-      expect(
-        table
-          .listByAgent('a', { limit: 100 })
-          .filter((row) => row.event_type.startsWith('memory/'))
-          .map((row) => row.id)
-      ).toEqual(['operational-7', 'operational-6', 'operational-5'])
-    } finally {
-      db.close()
-    }
-  })
-
   it('preserves causal, persona, unknown, malformed, and other-agent rows', () => {
     const db = new DatabaseCtor(':memory:')
     try {

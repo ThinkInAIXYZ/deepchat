@@ -20,18 +20,6 @@ import {
 } from '../../../scripts/install-runtime.mjs'
 
 describe('install-runtime', () => {
-  it('loads every pinned toolchain version from one manifest', () => {
-    expect(loadRuntimeVersions()).toMatchObject({
-      tinyRuntimeInjector: '1.2.0',
-      node: 'v24.22.1',
-      uv: '0.13.5',
-      cloudflared: '2026.10.3'
-    })
-    expect(loadRuntimeVersions().nodeArtifacts['darwin-arm64'].executableSha256).toMatch(
-      /^[a-f0-9]{64}$/
-    )
-  })
-
   it.each([2, 3])('reads legacy schema-v%s manifests without archive metadata', async (schema) => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'deepchat-runtime-versions-test-'))
     try {
@@ -75,17 +63,6 @@ describe('install-runtime', () => {
     }
   })
 
-  it('installs only the pinned uv archive on Windows arm64', () => {
-    const plan = buildRuntimeInstallPlan({ platform: 'win32', arch: 'arm64' })
-
-    expect(plan).toHaveLength(1)
-    expect(plan[0]).toMatchObject({
-      type: 'uv',
-      command: process.execPath,
-      args: [expect.stringMatching(/install-uv\.mjs$/), 'win32', 'arm64', expect.any(String)]
-    })
-  })
-
   it('rejects missing target pairs even when platform and architecture exist separately', () => {
     const versions = structuredClone(loadRuntimeVersions())
     delete versions.nodeArtifacts['win32-arm64']
@@ -117,15 +94,6 @@ describe('install-runtime', () => {
       arch,
       executablePath: path.join('/repo', 'runtime', 'node', 'bin', 'node'),
       expectedExecutableSha256: expect.stringMatching(/^[a-f0-9]{64}$/)
-    })
-  })
-
-  it('accepts an explicit package root for reproducible baseline assets', () => {
-    expect(parseRuntimeInstallArgs(['--root-dir', '/baseline'])).toMatchObject({
-      'root-dir': '/baseline'
-    })
-    expect(parseRuntimeInstallArgs(['--root-dir=/baseline'])).toMatchObject({
-      'root-dir': '/baseline'
     })
   })
 

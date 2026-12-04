@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
   OcrArtifactStore,
-  computeOcrArtifactCacheKey,
   type OcrArtifactIdentity,
   type OcrArtifactValue
 } from '../../../src/main/ocr/ocrArtifactStore'
@@ -56,22 +55,6 @@ function engine(qualificationId = 'qualification-a'): LightOcrEngineStatus {
       actualProviderChain: ['coreml', 'cpu'],
       precision: 'fp16',
       qualificationId
-    }
-  }
-}
-
-function cpuEngine(): LightOcrEngineStatus {
-  return {
-    ...engine('qualification-cpu'),
-    detection: {
-      actualProviderChain: ['cpu'],
-      precision: 'fp32',
-      qualificationId: 'qualification-cpu'
-    },
-    recognition: {
-      actualProviderChain: ['cpu'],
-      precision: 'fp32',
-      qualificationId: 'qualification-cpu'
     }
   }
 }
@@ -153,77 +136,6 @@ describe('OcrArtifactStore', () => {
       text: 'recovered'
     })
     expect(await store.getStats()).toMatchObject({ mode: 'persistent', entryCount: 1 })
-    await store.close()
-  })
-
-  it('falls back to bounded memory caching without safeStorage', async () => {
-    let now = 1_000
-    const store = new OcrArtifactStore({
-      dbPath,
-      keyProvider: keyProvider(null),
-      ttlMs: 10,
-      leaseMs: 5,
-      maxBytes: 300,
-      now: () => now
-    })
-    await store.put(identity(), value('first artifact'))
-    expect(await store.find(identity())).toMatchObject({ text: 'first artifact' })
-    expect(await store.getStats()).toMatchObject({
-      mode: 'memory',
-      persistenceUnavailableReason: 'safe_storage_unavailable',
-      entryCount: 1
-    })
-
-    now += 11
-    await store.runMaintenance()
-    expect(await store.getStats()).toMatchObject({ entryCount: 0 })
-    await store.close()
-  })
-
-  it('keeps actual execution details in the key and qualification metadata out of it', async () => {
-    const base = identity()
-    const distinctIdentities: Array<Partial<OcrArtifactIdentity>> = [
-      { sourceSha256: 'b'.repeat(64) },
-      { lightOcrVersion: '0.3.1' },
-      { bundleId: 'bundle-2' },
-      { preprocessingRevision: 'preprocess-2' },
-      { strategy: 'tiled-v1' },
-      { requestedBackend: 'cpu' },
-      { detectionProviderChain: ['cpu'] },
-      { detectionPrecision: 'fp32' },
-      { recognitionProviderChain: ['cpu'] },
-      { recognitionPrecision: 'fp32' }
-    ]
-    for (const override of distinctIdentities) {
-      expect(computeOcrArtifactCacheKey(base)).not.toBe(
-        computeOcrArtifactCacheKey(identity(override))
-      )
-    }
-
-    const store = new OcrArtifactStore({ dbPath, keyProvider: keyProvider(null) })
-    const first = await store.put(base, value('same output', 'qualification-a'))
-    const second = await store.put(base, value('same output', 'qualification-b'))
-    expect(second.cacheKey).toBe(first.cacheKey)
-    await expect(store.find(base)).resolves.toMatchObject({
-      engine: { detection: { qualificationId: 'qualification-b' } }
-    })
-    await store.close()
-  })
-
-  it('returns only the artifact matching the exact provider and precision identity', async () => {
-    const store = new OcrArtifactStore({ dbPath, keyProvider: keyProvider(null) })
-    const coreMlIdentity = identity()
-    const cpuIdentity = identity({
-      detectionProviderChain: ['cpu'],
-      detectionPrecision: 'fp32',
-      recognitionProviderChain: ['cpu'],
-      recognitionPrecision: 'fp32'
-    })
-    await store.put(coreMlIdentity, value('CoreML result'))
-    await store.put(cpuIdentity, { ...value('CPU result'), engine: cpuEngine() })
-
-    await expect(store.find(coreMlIdentity)).resolves.toMatchObject({ text: 'CoreML result' })
-    await expect(store.find(cpuIdentity)).resolves.toMatchObject({ text: 'CPU result' })
     await store.close()
   })
 

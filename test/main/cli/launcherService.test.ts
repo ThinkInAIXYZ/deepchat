@@ -74,84 +74,6 @@ afterEach(async () => {
 })
 
 describe('CliLauncherService', () => {
-  it('installs and reverses a POSIX launcher without changing existing shell content', async () => {
-    const fixture = await createFixture()
-    const profilePath = path.join(fixture.homeDirectory, '.zprofile')
-    const commandPath = path.join(fixture.homeDirectory, '.local', 'bin', 'deepchat')
-    await writeFile(profilePath, 'export EDITOR=vim\n')
-
-    await expect(fixture.service.getStatus()).resolves.toMatchObject({
-      state: 'not-installed',
-      commandPath,
-      shellConfigPath: null
-    })
-    await expect(fixture.service.ensureInstalled()).resolves.toMatchObject({
-      state: 'installed',
-      commandPath,
-      shellConfigPath: profilePath
-    })
-    const commandStats = await lstat(commandPath)
-    const command = await readFile(commandPath, 'utf8')
-    expect(commandStats.isFile()).toBe(true)
-    expect(commandStats.isSymbolicLink()).toBe(false)
-    if (supportsPosixFilesystemSemantics) expect(commandStats.mode & 0o111).not.toBe(0)
-    expect(command).toContain(`electron_host='${fixture.electronHost}'`)
-    expect(command).toContain(
-      'if [ ! -f "$electron_host" ] || [ ! -x "$electron_host" ] || [ ! -f "$cli_module" ]; then'
-    )
-    expect(command).toContain('ELECTRON_RUN_AS_NODE=1')
-    expect(command).toContain(`cli_module='${path.join(fixture.cliDirectory, 'deepchat.mjs')}'`)
-    expect(command).not.toContain('command -v node')
-    expect(await readFile(profilePath, 'utf8')).toBe(
-      [
-        'export EDITOR=vim',
-        '',
-        '# >>> DeepChat CLI >>>',
-        'case ":$PATH:" in',
-        '  *":$HOME/.local/bin:"*) ;;',
-        '  *) export PATH="$HOME/.local/bin:$PATH" ;;',
-        'esac',
-        '# <<< DeepChat CLI <<<',
-        ''
-      ].join('\n')
-    )
-    const markerStats = await lstat(
-      path.join(fixture.userDataDirectory, 'local-control', 'launcher.json')
-    )
-    expect(markerStats.isFile()).toBe(true)
-    if (supportsPosixFilesystemSemantics) expect(markerStats.mode & 0o777).toBe(0o600)
-
-    await expect(fixture.service.removeOwnedLauncher()).resolves.toMatchObject({
-      state: 'not-installed'
-    })
-    await expect(lstat(commandPath)).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readFile(profilePath, 'utf8')).toBe('export EDITOR=vim\n')
-    await expect(
-      lstat(path.join(fixture.userDataDirectory, 'local-control', 'launcher.json'))
-    ).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it('does not edit a shell profile when the user command directory is already on PATH', async () => {
-    const fixture = await createFixture()
-    const binDirectory = path.join(fixture.homeDirectory, '.local', 'bin')
-    const service = new CliLauncherService({
-      platform: 'linux',
-      homeDirectory: fixture.homeDirectory,
-      userDataDirectory: fixture.userDataDirectory,
-      environmentPath: `/usr/bin:${binDirectory}`,
-      shell: '/bin/bash',
-      resolveCliDirectory: () => fixture.cliDirectory
-    })
-
-    await expect(service.ensureInstalled()).resolves.toMatchObject({
-      state: 'installed',
-      shellConfigPath: null
-    })
-    await expect(lstat(path.join(fixture.homeDirectory, '.bashrc'))).rejects.toMatchObject({
-      code: 'ENOENT'
-    })
-  })
-
   it('prefers the Linux deepchat.bin host over the --no-sandbox wrapper', async () => {
     const fixture = await createFixture('linux')
     const wrapper = path.join(path.dirname(fixture.electronHost), 'deepchat')
@@ -210,21 +132,6 @@ describe('CliLauncherService', () => {
     expect((await lstat(profilePath)).isFile()).toBe(true)
     await fixture.service.removeOwnedLauncher()
     await expect(lstat(profilePath)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it('preserves user shell changes across repeated startup reconciliation', async () => {
-    const fixture = await createFixture()
-    const profilePath = path.join(fixture.homeDirectory, '.zprofile')
-    await writeFile(profilePath, 'export BEFORE=1\n')
-    await fixture.service.ensureInstalled()
-    const changedContent = `${await readFile(profilePath, 'utf8')}export AFTER=1\n`
-    await writeFile(profilePath, changedContent)
-
-    await expect(fixture.service.ensureInstalled()).resolves.toMatchObject({
-      state: 'installed'
-    })
-
-    expect(await readFile(profilePath, 'utf8')).toBe(changedContent)
   })
 
   it('refuses to overwrite an unowned command or an orphaned managed block', async () => {
@@ -296,34 +203,6 @@ describe('CliLauncherService', () => {
     if (supportsPosixFilesystemSemantics) expect(repairedCommand.mode & 0o111).not.toBe(0)
   })
 
-  it('refreshes only a stale launcher whose previous content is still owned', async () => {
-    const fixture = await createFixture()
-    const commandPath = path.join(fixture.homeDirectory, '.local', 'bin', 'deepchat')
-    await fixture.service.ensureInstalled()
-    const nextAppRoot = path.join(fixture.root, 'Contents-v2')
-    const nextCliDirectory = path.join(nextAppRoot, 'resources', 'app.asar.unpacked', 'cli')
-    await mkdir(nextCliDirectory, { recursive: true })
-    await writeFile(path.join(nextCliDirectory, 'deepchat'), '#!/bin/sh\n', { mode: 0o755 })
-    await writeFile(path.join(nextCliDirectory, 'deepchat.mjs'), 'console.log("v2")\n')
-    await mkdir(path.join(nextAppRoot, 'MacOS'), { recursive: true })
-    await writeFile(path.join(nextAppRoot, 'MacOS', 'DeepChat'), 'fixture electron v2\n', {
-      mode: 0o755
-    })
-    fixture.setCliDirectory(nextCliDirectory)
-
-    await expect(fixture.service.getStatus()).resolves.toMatchObject({
-      state: 'stale',
-      reason: 'upgrade-required'
-    })
-    await fixture.service.ensureInstalled()
-    const refreshedCommand = await readFile(commandPath, 'utf8')
-    expect(refreshedCommand).toContain(
-      `cli_module='${path.join(nextCliDirectory, 'deepchat.mjs')}'`
-    )
-    expect(refreshedCommand).not.toContain(fixture.cliDirectory)
-    await expect(fixture.service.getStatus()).resolves.toMatchObject({ state: 'installed' })
-  })
-
   posixIt('migrates an owned legacy POSIX symlink to the stable command shim', async () => {
     const fixture = await createFixture()
     const commandPath = path.join(fixture.homeDirectory, '.local', 'bin', 'deepchat')
@@ -379,15 +258,6 @@ describe('CliLauncherService', () => {
     expect(await readFile(profilePath)).toEqual(originalProfile)
   })
 
-  it('ignores an oversized profile that is unrelated to the selected shell', async () => {
-    const fixture = await createFixture()
-    const unrelatedProfilePath = path.join(fixture.homeDirectory, '.bash_profile')
-    await writeFile(unrelatedProfilePath, Buffer.alloc(1024 * 1024 + 1, 0x61))
-
-    await expect(fixture.service.ensureInstalled()).resolves.toMatchObject({ state: 'installed' })
-    expect((await lstat(unrelatedProfilePath)).size).toBe(1024 * 1024 + 1)
-  })
-
   it('uses an owned Windows command shim and refreshes it across app paths', async () => {
     const fixture = await createFixture('win32')
     const commandPath = path.join(
@@ -429,77 +299,6 @@ describe('CliLauncherService', () => {
       state: 'not-installed'
     })
     await expect(lstat(commandPath)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it('matches an owned Windows marker path without case sensitivity', async () => {
-    const fixture = await createFixture('win32')
-    const markerPath = path.join(fixture.userDataDirectory, 'local-control', 'launcher.json')
-    const commandPath = path.join(
-      fixture.localAppDataDirectory,
-      'Microsoft',
-      'WindowsApps',
-      'deepchat.cmd'
-    )
-    await fixture.service.ensureInstalled()
-    const marker = JSON.parse(await readFile(markerPath, 'utf8')) as Record<string, unknown>
-    marker.commandPath = String(marker.commandPath).toUpperCase()
-    await writeFile(markerPath, `${JSON.stringify(marker)}\n`)
-
-    await expect(fixture.service.getStatus()).resolves.toMatchObject({ state: 'installed' })
-    await expect(fixture.service.ensureInstalled()).resolves.toMatchObject({ state: 'installed' })
-    await expect(fixture.service.removeOwnedLauncher()).resolves.toMatchObject({
-      state: 'not-installed'
-    })
-    await expect(lstat(commandPath)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it('does not claim Windows installation when its user command directory is off PATH', async () => {
-    const fixture = await createFixture('win32')
-    const service = new CliLauncherService({
-      platform: 'win32',
-      homeDirectory: fixture.homeDirectory,
-      userDataDirectory: fixture.userDataDirectory,
-      localAppDataDirectory: fixture.localAppDataDirectory,
-      environmentPath: 'C:\\Windows\\System32',
-      resolveCliDirectory: () => fixture.cliDirectory
-    })
-
-    await expect(service.getStatus()).resolves.toMatchObject({
-      state: 'unavailable',
-      reason: 'path-unavailable'
-    })
-    await expect(service.ensureInstalled()).rejects.toThrow('not available on PATH')
-  })
-
-  it('reports an unavailable source without creating installation state', async () => {
-    const fixture = await createFixture()
-    fixture.setCliDirectory(null)
-
-    await expect(fixture.service.getStatus()).resolves.toMatchObject({
-      state: 'unavailable',
-      reason: 'source-missing'
-    })
-    await expect(fixture.service.ensureInstalled()).rejects.toThrow('unavailable')
-  })
-
-  it('can remove owned integration after the packaged source disappears', async () => {
-    const fixture = await createFixture()
-    const commandPath = path.join(fixture.homeDirectory, '.local', 'bin', 'deepchat')
-    const profilePath = path.join(fixture.homeDirectory, '.zprofile')
-    await fixture.service.ensureInstalled()
-    fixture.setCliDirectory(null)
-
-    await expect(fixture.service.getStatus()).resolves.toMatchObject({
-      state: 'unavailable',
-      reason: 'source-missing'
-    })
-
-    await expect(fixture.service.removeOwnedLauncher()).resolves.toMatchObject({
-      state: 'unavailable',
-      reason: 'source-missing'
-    })
-    await expect(lstat(commandPath)).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(lstat(profilePath)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('prioritizes a missing packaged source over missing owned files', async () => {

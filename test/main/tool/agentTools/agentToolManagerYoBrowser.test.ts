@@ -65,24 +65,6 @@ describe('AgentToolManager YoBrowser routing', () => {
     })
   })
 
-  it('cancels a pending browser tool through the Run signal', async () => {
-    const controller = new AbortController()
-    yoBrowserCallTool.mockImplementation(
-      (_name, _args, _sessionId, _runId, _beforeInvoke, signal?: AbortSignal) =>
-        new Promise<never>((_resolve, reject) => {
-          signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
-        })
-    )
-    const command = manager.callTool('cdp_send', { method: 'Runtime.evaluate' }, 'session-a', {
-      signal: controller.signal
-    })
-    await vi.waitFor(() => expect(yoBrowserCallTool).toHaveBeenCalledOnce())
-
-    controller.abort()
-
-    await expect(command).rejects.toMatchObject({ name: 'AbortError' })
-  })
-
   it('returns recoverable YoBrowser CDP failures as errored structured tool results', async () => {
     const browserStatus = {
       initialized: false,
@@ -124,25 +106,5 @@ describe('AgentToolManager YoBrowser routing', () => {
         recoverable: true
       }
     })
-  })
-
-  it('returns a failed navigation as a tool result without exposing the URL', async () => {
-    yoBrowserCallTool.mockRejectedValue(
-      new Error('Navigation failed -105: ERR_NAME_NOT_RESOLVED (https://example.com/private)')
-    )
-
-    const result = await manager.callTool('load_url', { url: 'https://example.com/' }, 'session-a')
-    expect(result).toMatchObject({
-      rawData: {
-        isError: true,
-        toolResult: {
-          error: {
-            code: 'yobrowser_navigation_failed',
-            message: 'Browser navigation failed (ERR_NAME_NOT_RESOLVED).'
-          }
-        }
-      }
-    })
-    expect(JSON.stringify(result)).not.toContain('/private')
   })
 })

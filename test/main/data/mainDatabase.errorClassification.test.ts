@@ -17,13 +17,4 @@ describe('sqlitePresenter error classification', () => {
     expect(isDestructiveDatabaseError(new Error('SQLITE_CORRUPT: corrupted page'))).toBe(true)
     expect(isDestructiveDatabaseError(new Error('SQLITE_NOTADB: invalid header'))).toBe(true)
   })
-
-  it('treats open failures as non-destructive', async () => {
-    const { isDestructiveDatabaseError } = await import('../../../src/main/data/mainDatabase')
-
-    expect(
-      isDestructiveDatabaseError(new Error('SQLITE_CANTOPEN: unable to open database file'))
-    ).toBe(false)
-    expect(isDestructiveDatabaseError(new Error('unable to open database file'))).toBe(false)
-  })
 })

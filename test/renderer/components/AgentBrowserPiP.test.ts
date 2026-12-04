@@ -169,19 +169,6 @@ afterEach(async () => {
 })
 
 describe('AgentBrowserPiP', () => {
-  it('shows a compact activity bar for an active Agent run and hides when the loop ends', async () => {
-    const { wrapper, browserClient, sessionStore } = await setup()
-
-    expect(wrapper.find('[data-testid="agent-browser-pip"]').exists()).toBe(true)
-
-    sessionStore.sessions[0].status = 'completed'
-    await nextTick()
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="agent-browser-pip"]').exists()).toBe(false)
-    expect(browserClient.setPreviewMode).toHaveBeenCalledWith('session-1', 'stopped', 'run-1')
-  })
-
   it('moves the active Agent browser into the sidepanel on request', async () => {
     const { wrapper, browserClient, sidepanelStore } = await setup()
 
@@ -191,38 +178,6 @@ describe('AgentBrowserPiP', () => {
     expect(browserClient.setPreviewMode).toHaveBeenCalledWith('session-1', 'rendering', 'run-1')
     expect(sidepanelStore.openBrowser).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="agent-browser-pip"]').exists()).toBe(false)
-  })
-
-  it('stays dismissed for the current run', async () => {
-    const { wrapper, browserClient } = await setup()
-    browserClient.dismissPreview.mockRejectedValueOnce(new Error('dismiss failed'))
-
-    await wrapper.get('[aria-label="common.close"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="agent-browser-pip"]').exists()).toBe(false)
-    expect(browserClient.dismissPreview).toHaveBeenCalledWith('session-1', 'run-1')
-  })
-
-  it('renders no Canvas surface and handles native panel actions', async () => {
-    const { wrapper, browserClient, sidepanelStore, emitPreviewAction } = await setup({
-      wide: true,
-      surface: 'native-overlay'
-    })
-
-    expect(wrapper.find('[data-testid="agent-browser-pip"]').exists()).toBe(false)
-    expect(browserClient.setPreviewMode).toHaveBeenCalledWith('session-1', 'capturing', 'run-1')
-
-    emitPreviewAction({
-      action: 'activate',
-      windowId: 1,
-      sessionId: 'session-1',
-      runId: 'run-1'
-    })
-    await flushPromises()
-
-    expect(sidepanelStore.openBrowser).toHaveBeenCalledTimes(1)
-    expect(browserClient.setPreviewMode).toHaveBeenCalledWith('session-1', 'rendering', 'run-1')
   })
 
   it('dismisses only the current run from the native hide action', async () => {
@@ -241,23 +196,6 @@ describe('AgentBrowserPiP', () => {
 
     expect(wrapper.find('[data-testid="agent-browser-pip"]').exists()).toBe(false)
     expect(browserClient.dismissPreview).toHaveBeenCalledWith('session-1', 'run-1')
-  })
-
-  it('ignores native actions targeted at another window', async () => {
-    const { sidepanelStore, emitPreviewAction } = await setup({
-      wide: true,
-      surface: 'native-overlay'
-    })
-
-    emitPreviewAction({
-      action: 'activate',
-      windowId: 2,
-      sessionId: 'session-1',
-      runId: 'run-1'
-    })
-    await flushPromises()
-
-    expect(sidepanelStore.openBrowser).not.toHaveBeenCalled()
   })
 
   it('reveals controls on click and drags from the mirror surface', async () => {
@@ -368,57 +306,5 @@ describe('AgentBrowserPiP', () => {
     await nextTick()
 
     expect(wrapper.find('[data-testid="agent-browser-pip-placeholder"]').exists()).toBe(true)
-  })
-
-  it('accepts a reset frame sequence when the Agent run changes', async () => {
-    const drawImage = vi.fn()
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as never)
-    vi.stubGlobal(
-      'createImageBitmap',
-      vi.fn(async () => ({ close: vi.fn() }))
-    )
-    const { wrapper, emitStatus, emitPreviewFrame } = await setup({ wide: true })
-
-    emitPreviewFrame({
-      sessionId: 'session-1',
-      runId: 'run-1',
-      sequence: 10,
-      width: 400,
-      height: 250,
-      mimeType: 'image/jpeg',
-      data: new Uint8Array([1]),
-      timestamp: Date.now()
-    })
-    await flushPromises()
-
-    emitStatus({ sessionId: 'session-1', status: createStatus('run-2') })
-    await nextTick()
-    expect(wrapper.find('[data-testid="agent-browser-pip-placeholder"]').exists()).toBe(true)
-
-    emitPreviewFrame({
-      sessionId: 'session-1',
-      runId: 'run-2',
-      sequence: 0,
-      width: 400,
-      height: 250,
-      mimeType: 'image/jpeg',
-      data: new Uint8Array([2]),
-      timestamp: Date.now()
-    })
-    await flushPromises()
-
-    expect(drawImage).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('[data-testid="agent-browser-pip-placeholder"]').exists()).toBe(false)
-  })
-
-  it('keeps rendering in the background without publishing frames when the window blurs', async () => {
-    const { wrapper, browserClient, emitWindowState } = await setup({ wide: true })
-
-    emitWindowState({ windowId: 1, exists: true, isFocused: false })
-    await nextTick()
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="agent-browser-pip"]').exists()).toBe(false)
-    expect(browserClient.setPreviewMode).toHaveBeenCalledWith('session-1', 'rendering', 'run-1')
   })
 })

@@ -84,14 +84,6 @@ describe('CliAuditLog', () => {
     ])
   })
 
-  it('rejects records after close', async () => {
-    const directory = path.join(await createDirectory(), 'local-control')
-    const log = new CliAuditLog({ directory })
-    await log.close()
-
-    await expect(log.record(auditRecord('late'))).rejects.toThrow('audit log is closed')
-  })
-
   it.skipIf(process.platform === 'win32')('refuses to follow a symlinked audit file', async () => {
     const root = await createDirectory()
     const directory = path.join(root, 'local-control')

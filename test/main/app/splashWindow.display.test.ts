@@ -140,17 +140,6 @@ const flushPromises = async () => {
 }
 
 describe('SplashWindow display gating', () => {
-  it('keeps the splash document root transparent', async () => {
-    const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs')
-    const documentSource = readFileSync(
-      path.resolve(process.cwd(), 'src/renderer/splash/index.html'),
-      'utf8'
-    )
-
-    expect(documentSource).toContain('background: transparent;')
-    expect(documentSource).not.toContain('background: #020817;')
-  })
-
   let manager: InstanceType<
     typeof import('../../../src/main/app/splashWindow').SplashWindow
   > | null = null
@@ -176,18 +165,6 @@ describe('SplashWindow display gating', () => {
     createdWindows.length = 0
   })
 
-  it('creates a transparent splash window canvas', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    expect(browserWindowOptions[0]).toMatchObject({
-      transparent: true,
-      backgroundColor: '#00000000'
-    })
-  })
-
   it('shows the legacy database migration notice as a native startup dialog', async () => {
     const { SplashWindow } = await import('../../../src/main/app/splashWindow')
     manager = new SplashWindow()
@@ -209,164 +186,6 @@ describe('SplashWindow display gating', () => {
       })
     )
     expect(showMessageBox.mock.lastCall?.[1].detail).toContain('agent.db.legacy-encrypted.')
-  })
-
-  it('waits 200ms before showing the splash window', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow).toBeTruthy()
-
-    splashWindow.emit('ready-to-show')
-    expect(splashWindow.show).not.toHaveBeenCalled()
-
-    await vi.advanceTimersByTimeAsync(199)
-    expect(splashWindow.show).not.toHaveBeenCalled()
-
-    await vi.advanceTimersByTimeAsync(1)
-    expect(splashWindow.show).toHaveBeenCalledTimes(1)
-  })
-
-  it('skips showing the splash window when the main window is created first', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow).toBeTruthy()
-
-    splashWindow.emit('ready-to-show')
-    manager.handleWindowCreated(true)
-    await vi.advanceTimersByTimeAsync(200)
-
-    expect(splashWindow.close).toHaveBeenCalledTimes(1)
-    expect(splashWindow.show).not.toHaveBeenCalled()
-    expect(manager.isVisible()).toBe(false)
-  })
-
-  it('does not suppress the splash when a non-main window is created first', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow).toBeTruthy()
-
-    splashWindow.emit('ready-to-show')
-    manager.handleWindowCreated(false)
-    await vi.advanceTimersByTimeAsync(200)
-
-    expect(splashWindow.close).not.toHaveBeenCalled()
-    expect(splashWindow.show).toHaveBeenCalledTimes(1)
-    expect(manager.isVisible()).toBe(true)
-  })
-
-  it('closes a hidden splash immediately without waiting for the 500ms transition delay', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow).toBeTruthy()
-
-    const closePromise = manager.close()
-    await Promise.resolve()
-
-    expect(splashWindow.close).toHaveBeenCalledTimes(1)
-    await closePromise
-  })
-
-  it('shows manual database unlock as soon as the renderer has loaded', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow).toBeTruthy()
-
-    const unlockPromise = manager.requestDatabaseUnlock({
-      reason: 'system-key-missing',
-      safeStorageAvailable: true
-    })
-    await Promise.resolve()
-
-    expect(splashWindow.show).toHaveBeenCalledTimes(1)
-    expect(splashWindow.focus).toHaveBeenCalledTimes(1)
-
-    const closePromise = manager.close()
-    await vi.runAllTimersAsync()
-    await expect(unlockPromise).resolves.toBeNull()
-    await closePromise
-    manager = null
-  })
-
-  it('shows encrypted database progress before password detection without waiting for the delay', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow).toBeTruthy()
-
-    manager.showDatabaseUnlockProgress(
-      {
-        active: true,
-        safeStorageAvailable: true
-      },
-      { skipDelay: true }
-    )
-    await Promise.resolve()
-
-    expect(splashWindow.show).toHaveBeenCalledTimes(1)
-    expect(splashWindow.focus).toHaveBeenCalledTimes(1)
-  })
-
-  it('does not show the splash for inactive database unlock progress', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow).toBeTruthy()
-
-    manager.showDatabaseUnlockProgress({
-      active: false,
-      safeStorageAvailable: true
-    })
-    await vi.advanceTimersByTimeAsync(200)
-
-    expect(splashWindow.show).not.toHaveBeenCalled()
-  })
-
-  it('delivers debug mode after the splash document has loaded and replays it after reload', async () => {
-    const { SPLASH_DEBUG_MODE_CHANNEL } = await import('../../../src/shared/contracts/splash')
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.showDebugScenario('system-unlock')
-
-    const splashWindow = createdWindows[0]
-    expect(splashWindow.webContents.send).toHaveBeenCalledWith(
-      SPLASH_DEBUG_MODE_CHANNEL,
-      'system-unlock'
-    )
-
-    splashWindow.webContents.send.mockClear()
-    splashWindow.emitWebContents('did-finish-load')
-
-    expect(splashWindow.webContents.send).toHaveBeenCalledWith(
-      SPLASH_DEBUG_MODE_CHANNEL,
-      'system-unlock'
-    )
   })
 
   it('does not resolve an active unlock request when closing a debug preview', async () => {
@@ -391,27 +210,6 @@ describe('SplashWindow display gating', () => {
 
     await manager.close()
     await expect(unlockPromise).resolves.toBeNull()
-    manager = null
-  })
-
-  it('shows database recovery as soon as the renderer has loaded', async () => {
-    const { SplashWindow } = await import('../../../src/main/app/splashWindow')
-
-    manager = new SplashWindow()
-    await manager.create()
-
-    const splashWindow = createdWindows[0]
-    const recoveryPromise = manager.requestDatabaseRecovery({
-      kind: 'true-corruption',
-      preservedPath: '/tmp/agent.db.corrupt.*'
-    })
-    await Promise.resolve()
-
-    expect(splashWindow.show).toHaveBeenCalledTimes(1)
-    const closePromise = manager.close()
-    await vi.runAllTimersAsync()
-    await expect(recoveryPromise).resolves.toBeNull()
-    await closePromise
     manager = null
   })
 

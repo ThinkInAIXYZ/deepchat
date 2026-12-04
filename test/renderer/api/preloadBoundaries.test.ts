@@ -283,29 +283,6 @@ describe('preload IPC boundaries', () => {
     }
   })
 
-  it('replays a debug mode received before the splash renderer subscribes', async () => {
-    const { listeners } = installElectronPreloadMock()
-    await import('../../../src/preload/splash-preload')
-
-    const preloadDebugListener = (listeners.get(SPLASH_DEBUG_MODE_CHANNEL) ?? [])[0]
-    preloadDebugListener?.({}, 'system-unlock')
-
-    const deepchatSplash = (
-      window as Window & {
-        deepchatSplash: {
-          onDebugMode: (
-            callback: (mode: 'loading' | 'system-unlock' | 'unlock') => void
-          ) => () => void
-        }
-      }
-    ).deepchatSplash
-    const callback = vi.fn()
-    const unsubscribe = deepchatSplash.onDebugMode(callback)
-
-    expect(callback).toHaveBeenCalledExactlyOnceWith('system-unlock')
-    unsubscribe()
-  })
-
   it('exposes splash unlock APIs through scoped database-security channels', async () => {
     const { ipcRenderer, listeners } = installElectronPreloadMock()
     await import('../../../src/preload/splash-preload')

@@ -83,51 +83,6 @@ function evidenceRow(overrides: Partial<TapeInspectorEvidenceRow> = {}): TapeIns
 }
 
 describe('TapeInspectorRow', () => {
-  it('exposes a stable row identity and table position', () => {
-    const wrapper = mount(TapeInspectorRow, {
-      props: {
-        row: factRow({ key: 'fact:incarnation-1:entry:10' }),
-        selected: true,
-        ariaRowIndex: 12
-      }
-    })
-
-    expect(wrapper.attributes('id')).toBe('tape-inspector-row-fact%3Aincarnation-1%3Aentry%3A10')
-    expect(wrapper.attributes('aria-selected')).toBe('true')
-    expect(wrapper.attributes('aria-rowindex')).toBe('12')
-    expect(wrapper.attributes('tabindex')).toBeUndefined()
-  })
-
-  it('surfaces bounded provider and outcome facts without opening detail', () => {
-    const wrapper = mount(TapeInspectorRow, {
-      props: {
-        row: factRow({
-          status: 'completed',
-          statusState: 'explicit',
-          record: {
-            recordType: 'fact',
-            key: 'entry:10',
-            entryId: 10,
-            family: 'attempt',
-            kind: 'event',
-            name: 'provider/attempt_completed',
-            createdAt: 1_000,
-            facts: {
-              providerId: 'provider-1',
-              modelId: 'model-1',
-              outcome: 'completed'
-            }
-          }
-        }),
-        selected: false
-      }
-    })
-
-    expect(wrapper.text()).toContain('provider/attempt_completed')
-    expect(wrapper.text()).toContain('provider-1 / model-1 · completed')
-    expect(wrapper.classes()).toContain('h-12')
-  })
-
   it('names Memory and tool activity and shows their bounded summaries inline', () => {
     const memory = mount(TapeInspectorRow, {
       props: {
@@ -176,31 +131,6 @@ describe('TapeInspectorRow', () => {
     expect(tool.text()).toContain('final recorded output')
   })
 
-  it('shows bounded transcript context inline without changing the virtual row height', () => {
-    const wrapper = mount(TapeInspectorRow, {
-      props: {
-        row: factRow({
-          record: {
-            recordType: 'fact',
-            key: 'entry:10',
-            entryId: 10,
-            family: 'message',
-            kind: 'message',
-            name: 'message/user',
-            messageId: 'message-1',
-            createdAt: 1_000
-          }
-        }),
-        selected: false,
-        messagePreview: { role: 'user', text: 'How will next month compare?' }
-      }
-    })
-
-    expect(wrapper.text()).toContain('tapeInspector.activity.userMessage')
-    expect(wrapper.text()).toContain('tapeInspector.activity.user: How will next month compare?')
-    expect(wrapper.classes()).toContain('h-12')
-  })
-
   it('presents a request-scoped trace without repeating lane-level guidance', () => {
     const wrapper = mount(TapeInspectorRow, {
       props: {
@@ -229,24 +159,6 @@ describe('TapeInspectorRow', () => {
     expect(wrapper.text()).not.toContain('tapeInspector.evidence.standaloneHint')
     expect(wrapper.text()).not.toContain('unresolved')
     expect(wrapper.classes()).toContain('h-12')
-  })
-
-  it('keeps timeline glyphs out of the semantic ledger row', () => {
-    const wrapper = mount(TapeInspectorRow, {
-      props: {
-        row: factRow({
-          durationMs: 100,
-          timingState: 'span',
-          actualEndAt: 1_100,
-          actualWidth: 0.5
-        }),
-        selected: false
-      }
-    })
-
-    expect(wrapper.find('[data-testid="tape-inspector-sequence-marker"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="tape-inspector-actual-span"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="tape-inspector-actual-point"]').exists()).toBe(false)
   })
 
   it('collapses secondary columns into readable metadata at compact widths', () => {

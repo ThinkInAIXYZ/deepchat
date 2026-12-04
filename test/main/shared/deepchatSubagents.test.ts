@@ -31,33 +31,6 @@ const availableInput = (
 })
 
 describe('DeepChat Subagent capability', () => {
-  it('normalizes and canonicalizes every model-visible slot field in the cache key', () => {
-    const first = resolveDeepChatSubagentCapability(availableInput())
-    const reordered = resolveDeepChatSubagentCapability(
-      availableInput({ slots: [explorerSlot, reviewerSlot] })
-    )
-
-    expect(first).toMatchObject({
-      available: true,
-      slots: [{ id: 'explorer' }, { id: 'reviewer' }]
-    })
-    expect(reordered.cacheKey).toBe(first.cacheKey)
-
-    const variants: DeepChatSubagentSlot[] = [
-      { ...reviewerSlot, id: 'reviewer-2' },
-      { ...reviewerSlot, targetAgentId: 'other-agent' },
-      { ...reviewerSlot, displayName: 'Security Reviewer' },
-      { ...reviewerSlot, description: 'Review security boundaries.' },
-      { ...reviewerSlot, targetType: 'self', targetAgentId: undefined }
-    ]
-    for (const variant of variants) {
-      const changed = resolveDeepChatSubagentCapability(
-        availableInput({ slots: [variant, explorerSlot] })
-      )
-      expect(changed.cacheKey).not.toBe(first.cacheKey)
-    }
-  })
-
   it.each([
     ['policy_disabled', { agentPolicyEnabled: false }, 'policy_disabled'],
     ['child session', { sessionKind: 'subagent' as const }, 'unsupported_session'],

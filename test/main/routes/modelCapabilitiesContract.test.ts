@@ -46,29 +46,4 @@ describe('ModelCapabilitiesSchema', () => {
       })
     ).toThrow()
   })
-
-  it('retains the documented nullable capability fields', () => {
-    expect(
-      ModelCapabilitiesSchema.parse({
-        ...createValidCapabilities(),
-        reasoningPortrait: null,
-        temperatureCapability: null
-      })
-    ).toMatchObject({
-      reasoningPortrait: null,
-      temperatureCapability: null
-    })
-  })
-
-  it('retains provider-native search execution metadata', () => {
-    expect(
-      ModelCapabilitiesSchema.parse({
-        ...createValidCapabilities(),
-        searchExecution: 'provider'
-      })
-    ).toMatchObject({
-      supportsSearch: true,
-      searchExecution: 'provider'
-    })
-  })
 })

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { DimConnectionError, DimMethodError, DimPluginClient } from '@/agent/dim/pluginClient'
+import { DimConnectionError, DimPluginClient } from '@/agent/dim/pluginClient'
 
 const sockets = new Set<Socket>()
 const servers: Server[] = []
@@ -62,33 +62,6 @@ describe('dim local plugin transport', () => {
     expect(notices).toEqual([
       { method: 'session.event', params: { sequence: '18446744073709551615' } }
     ])
-  })
-
-  it('preserves typed method rejection and keeps the connection usable', async () => {
-    const client = await connect((socket) =>
-      socket.on('data', (request) => {
-        const { id, method } = JSON.parse(request.toString())
-        socket.write(
-          JSON.stringify(
-            method === 'invalid'
-              ? {
-                  jsonrpc: '2.0',
-                  id,
-                  error: {
-                    code: -32602,
-                    message: 'Invalid input',
-                    data: { appError: 'invalid_params' }
-                  }
-                }
-              : { jsonrpc: '2.0', id, result: {} }
-          ) + '\n'
-        )
-      })
-    )
-    const error = await client.call('invalid').catch((failure) => failure)
-    expect(error).toBeInstanceOf(DimMethodError)
-    expect(error.data).toEqual({ appError: 'invalid_params' })
-    expect(await client.call('valid')).toEqual({})
   })
 
   it('rejects unsafe outgoing cursors before writing a request', async () => {

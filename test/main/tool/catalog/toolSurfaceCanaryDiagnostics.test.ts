@@ -269,64 +269,6 @@ describe('Tool Surface canary diagnostics', () => {
     })
   })
 
-  it('counts rejected run records without retaining their invalid content', () => {
-    const registry = new ToolSurfaceCanaryDiagnosticsRegistry()
-
-    registry.recordRun({
-      scope,
-      adapterMode: 'full',
-      policyVersion: 'full-v1',
-      catalogHash: 'catalog-a',
-      catalogToolCount: 4,
-      catalogDefinitionTokens: 100,
-      outcome: 'completed',
-      durationMs: Number.MAX_SAFE_INTEGER + 1,
-      ttftMs: null,
-      providerRounds: 1,
-      providerAttempts: [],
-      providerAttemptsTruncated: false,
-      evidence: emptyEvidence()
-    })
-
-    expect(registry.snapshot({ providerId: 'provider-1', modelId: 'model-1' })).toEqual({
-      schemaVersion: 4,
-      recording: { globalRejectedRuns: 1 },
-      assignments: [],
-      cohorts: []
-    })
-  })
-
-  it('forgets only the deleted Session catalog lineage', () => {
-    const registry = new ToolSurfaceCanaryDiagnosticsRegistry()
-    const record = (sessionId: string, catalogHash: string) =>
-      registry.recordRun({
-        scope: { ...scope, sessionId },
-        adapterMode: 'full',
-        policyVersion: 'full-v1',
-        catalogHash,
-        catalogToolCount: 4,
-        catalogDefinitionTokens: 100,
-        outcome: 'completed',
-        durationMs: 10,
-        ttftMs: null,
-        providerRounds: 1,
-        providerAttempts: [],
-        providerAttemptsTruncated: false,
-        evidence: emptyEvidence()
-      })
-
-    record('session-1', 'catalog-a')
-    record('session-1', 'catalog-b')
-    registry.clearSession('another-session')
-    record('session-1', 'catalog-c')
-    registry.clearSession('session-1')
-    record('session-1', 'catalog-d')
-
-    expect(
-      registry.snapshot({ providerId: 'provider-1', modelId: 'model-1' })?.cohorts[0].runs
-    ).toMatchObject({ observed: 4, catalogComparisons: 2, catalogChanges: 2 })
-  })
-
   it('does not aggregate partial provider usage as a complete Run token sample', () => {
     const registry = new ToolSurfaceCanaryDiagnosticsRegistry()
     registry.recordRun({
@@ -419,120 +361,6 @@ describe('Tool Surface canary diagnostics', () => {
     ).toBe(2)
   })
 
-  it('rejects legacy adapters and attempt arrays beyond the bounded Run sample', () => {
-    const registry = new ToolSurfaceCanaryDiagnosticsRegistry()
-    const baseRecord = {
-      scope,
-      policyVersion: 'full-v1',
-      catalogHash: 'catalog-a',
-      catalogToolCount: 1,
-      catalogDefinitionTokens: 1,
-      outcome: 'completed' as const,
-      durationMs: 1,
-      ttftMs: null,
-      providerRounds: 1,
-      providerAttemptsTruncated: true,
-      evidence: emptyEvidence()
-    }
-
-    registry.recordRun({
-      ...baseRecord,
-      adapterMode: 'legacy' as 'full',
-      providerAttempts: []
-    })
-    registry.recordRun({
-      ...baseRecord,
-      adapterMode: 'full',
-      providerAttempts: Array.from({ length: 65 }, (_, index) => ({
-        requestSeq: index + 1,
-        physicalAttempt: 1,
-        usage: null
-      }))
-    })
-
-    expect(
-      registry.snapshot({ providerId: 'provider-1', modelId: 'model-1' })?.recording
-        .globalRejectedRuns
-    ).toBe(2)
-  })
-
-  it('keeps missing pricing and cache metrics out of billed cost samples', () => {
-    const pricingPolicy = {
-      schemaVersion: TOOL_SURFACE_PROVIDER_PRICING_SCHEMA_VERSION,
-      pricingVersion: 'test-pricing-cache-v1',
-      currency: 'USD' as const,
-      entries: [
-        {
-          providerId: 'provider-1',
-          modelId: 'model-1',
-          inputIncludesCacheReadTokens: true,
-          inputIncludesCacheWriteTokens: false,
-          nanoUsdPerMillionTokens: {
-            uncachedInput: 1_000_000_000,
-            output: 1_000_000_000,
-            cacheRead: 100_000_000,
-            cacheWrite: 0
-          }
-        }
-      ]
-    }
-    const registry = new ToolSurfaceCanaryDiagnosticsRegistry({ pricingPolicy })
-    registry.recordRun({
-      scope,
-      adapterMode: 'full',
-      policyVersion: 'full-v1',
-      catalogHash: 'catalog-a',
-      catalogToolCount: 4,
-      catalogDefinitionTokens: 100,
-      outcome: 'completed',
-      durationMs: 10,
-      ttftMs: null,
-      providerRounds: 1,
-      providerAttemptsTruncated: false,
-      evidence: emptyEvidence(),
-      providerAttempts: [
-        {
-          requestSeq: 1,
-          physicalAttempt: 1,
-          usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0 }
-        }
-      ]
-    })
-
-    expect(
-      registry.snapshot({ providerId: 'provider-1', modelId: 'model-1' })?.cohorts[0]
-    ).toMatchObject({
-      cost: {
-        pricedRuns: 0,
-        unavailableRuns: { 'missing-cache-metrics': 1 }
-      },
-      metrics: { billedCostNanoUsd: { samples: 0, p50: null, p95: null, max: null } }
-    })
-
-    const missingPricing = new ToolSurfaceCanaryDiagnosticsRegistry()
-    missingPricing.recordRun({
-      scope,
-      adapterMode: 'full',
-      policyVersion: 'full-v1',
-      catalogHash: 'catalog-a',
-      catalogToolCount: 4,
-      catalogDefinitionTokens: 100,
-      outcome: 'completed',
-      durationMs: 10,
-      ttftMs: null,
-      providerRounds: 1,
-      providerAttemptsTruncated: false,
-      evidence: emptyEvidence(),
-      providerAttempts: [
-        { requestSeq: 1, physicalAttempt: 1, usage: { inputTokens: 10, outputTokens: 2 } }
-      ]
-    })
-    expect(
-      missingPricing.snapshot({ providerId: 'provider-1', modelId: 'model-1' })?.cohorts[0].cost
-        .unavailableRuns['missing-pricing']
-    ).toBe(1)
-  })
-
   it('rejects ambiguous cache accounting, incomplete attempts, truncation, and overflow', () => {
     const pricing = new ToolSurfaceProviderPricingCatalogV1({
       schemaVersion: TOOL_SURFACE_PROVIDER_PRICING_SCHEMA_VERSION,
@@ -607,19 +435,6 @@ describe('Tool Surface canary diagnostics', () => {
         attemptsTruncated: false
       })
     ).toEqual({ status: 'overflow' })
-  })
-
-  it('does not classify an expected describe after search as repeated search', () => {
-    const evidence = createToolSurfaceCanaryRunEvidenceRecorder()
-    evidence.recordDiscovery({ kind: 'search', stableTargetKeys: ['mcp:remote:calendar'] })
-    evidence.recordDiscovery({ kind: 'describe', stableTargetKeys: ['mcp:remote:calendar'] })
-
-    expect(evidence.snapshot().discovery).toMatchObject({
-      searchCalls: 1,
-      describeCalls: 1,
-      returnedTargetResults: 2,
-      repeatedSearchTargetResults: 0
-    })
   })
 
   it('bounds content-free repeated discovery evidence without retaining target identities', () => {

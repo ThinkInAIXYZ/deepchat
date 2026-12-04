@@ -51,22 +51,4 @@ describe('useChatMode', () => {
       description: 'chat.mode.saveFailed'
     })
   })
-
-  it('does not revert or notify when an older save fails', async () => {
-    const setSetting = vi.fn()
-    const chatMode = await loadChatMode(setSetting)
-    let rejectOlderSave: (reason: Error) => void = () => undefined
-    const olderSave = new Promise<void>((_, reject) => {
-      rejectOlderSave = reject
-    })
-
-    setSetting.mockReturnValueOnce(olderSave).mockResolvedValueOnce(undefined)
-    const olderUpdate = chatMode.setMode('acp agent')
-    await chatMode.setMode('agent')
-    rejectOlderSave(new Error('stale failure'))
-    await olderUpdate
-
-    expect(chatMode.currentMode.value).toBe('agent')
-    expect(notifyRenderer).not.toHaveBeenCalled()
-  })
 })

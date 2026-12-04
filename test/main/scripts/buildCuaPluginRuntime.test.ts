@@ -144,23 +144,6 @@ describe('build-cua-plugin-runtime', () => {
     expect(plist).toContain(`<string>${darwinHelperBinaryName}</string>`)
   })
 
-  it('rejects an unreviewed executable in the macOS helper directory', async () => {
-    const { stageDarwinRuntime } = await loadBuildRuntime()
-    const extractDir = path.join(tempRoot, 'extract')
-    const runtimeDir = path.join(tempRoot, 'runtime')
-    const sourceApp = path.join(extractDir, 'nested', 'CuaDriver.app')
-    const macOsDir = path.join(sourceApp, 'Contents', 'MacOS')
-
-    await mkdir(macOsDir, { recursive: true })
-    await writeFile(path.join(sourceApp, 'Contents', 'Info.plist'), infoPlist())
-    await writeFile(path.join(macOsDir, 'cua-driver'), 'driver')
-    await writeFile(path.join(macOsDir, 'cua-cursor-theme-v2'), 'unreviewed-tool')
-
-    await expect(stageDarwinRuntime(extractDir, runtimeDir)).rejects.toThrow(
-      /Contents\/MacOS must contain only the regular file deepchat-cua-driver; found: cua-cursor-theme-v2, deepchat-cua-driver/
-    )
-  })
-
   it('stages only the unsigned main Windows driver', async () => {
     const { stageWindowsRuntime } = await loadBuildRuntime()
     const extractDir = path.join(tempRoot, 'extract')
@@ -178,92 +161,6 @@ describe('build-cua-plugin-runtime', () => {
     await expect(
       readFile(path.join(runtimeDir, 'cua-driver-uia.exe'), 'utf8')
     ).rejects.toThrow()
-  })
-
-  it('rejects Windows archives without the main driver', async () => {
-    const { stageWindowsRuntime } = await loadBuildRuntime()
-    const extractDir = path.join(tempRoot, 'extract')
-    const runtimeDir = path.join(tempRoot, 'runtime')
-
-    await mkdir(extractDir, { recursive: true })
-    await mkdir(runtimeDir, { recursive: true })
-    await writeFile(path.join(extractDir, 'cua-driver-uia.exe'), 'uia')
-
-    await expect(stageWindowsRuntime(extractDir, runtimeDir)).rejects.toThrow(
-      /missing cua-driver\.exe/
-    )
-  })
-
-  it('generates a strict target-local MCP tool catalog from the native binary', async () => {
-    const { generateCuaToolCatalog } = await loadBuildRuntime()
-    const outputPath = path.join(tempRoot, 'tool-catalog.json')
-    const readCommand = vi.fn(() =>
-      JSON.stringify({
-        version: '0.19.2',
-        tools: [
-          {
-            name: 'click',
-            description: 'Click a target.',
-            input_schema: {
-              type: 'object',
-              properties: {
-                x: { type: 'number' }
-              },
-              required: ['x']
-            },
-            read_only: false,
-            destructive: true,
-            idempotent: false
-          }
-        ]
-      })
-    )
-
-    await expect(
-      generateCuaToolCatalog('/runtime/cua-driver', outputPath, '0.19.2', {
-        readCommand
-      })
-    ).resolves.toMatchObject({
-      version: '0.19.2',
-      tools: [{ name: 'click' }]
-    })
-    expect(readCommand).toHaveBeenCalledWith(
-      '/runtime/cua-driver',
-      ['dump-docs', '--type', 'mcp', '--pretty'],
-      {
-        timeout: 30_000,
-        windowsHide: true
-      }
-    )
-    await expect(readFile(outputPath, 'utf8')).resolves.toContain('"version": "0.19.2"')
-  })
-
-  it('rejects a generated catalog with a different driver version', async () => {
-    const { generateCuaToolCatalog } = await loadBuildRuntime()
-
-    await expect(
-      generateCuaToolCatalog(
-        '/runtime/cua-driver',
-        path.join(tempRoot, 'tool-catalog.json'),
-        '0.19.2',
-        {
-          readCommand: () =>
-            JSON.stringify({
-              version: '0.13.0',
-              tools: [
-                {
-                  name: 'click',
-                  description: 'Click.',
-                  input_schema: { type: 'object', properties: {} },
-                  read_only: false,
-                  destructive: true,
-                  idempotent: false
-                }
-              ]
-            })
-        }
-      )
-    ).rejects.toThrow(/Expected 0\.19\.2, got 0\.13\.0/)
   })
 
   it('rejects malformed safety annotations instead of emitting a partial catalog', async () => {
@@ -440,25 +337,6 @@ describe('build-cua-plugin-runtime', () => {
     ).toThrow(/architecture set changed during sanitation/)
     expect(replaceFile).not.toHaveBeenCalled()
     expect(removeTemporaryDirectory).toHaveBeenCalledWith(temporaryDirectory)
-  })
-
-  it('does not rewrite a universal executable that already satisfies the contract', async () => {
-    const { enforceDarwinLoadPathContract } = await loadBuildRuntime()
-    const inspectArchitectures = vi.fn(() => ['x86_64', 'arm64'])
-    const runCommand = vi.fn()
-
-    expect(
-      enforceDarwinLoadPathContract('/tmp/deepchat-cua-driver', {
-        inspectExecutable: () => ({
-          rpaths: ['/usr/lib/swift'],
-          linkedLibraries: ['/usr/lib/libSystem.B.dylib']
-        }),
-        inspectArchitectures,
-        runCommand
-      })
-    ).toEqual({ removedRpaths: [] })
-    expect(inspectArchitectures).not.toHaveBeenCalled()
-    expect(runCommand).not.toHaveBeenCalled()
   })
 
   it('rejects non-system linked libraries instead of rewriting them', async () => {

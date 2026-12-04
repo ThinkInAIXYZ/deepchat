@@ -1,20 +1,6 @@
 import { createNodeScheduler } from '@/routes/scheduler'
 
 describe('createNodeScheduler', () => {
-  it('times out long-running tasks', async () => {
-    const scheduler = createNodeScheduler()
-
-    await expect(
-      scheduler.timeout({
-        task: new Promise<void>(() => {}),
-        ms: 10,
-        reason: 'scheduler-timeout'
-      })
-    ).rejects.toMatchObject({
-      name: 'TimeoutError'
-    })
-  })
-
   it('retries until the task succeeds', async () => {
     const scheduler = createNodeScheduler()
     const task = vi

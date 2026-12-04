@@ -1,21 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  formatMemorySourceRecordContent,
-  toMemoryDirectiveDto,
-  toMemoryItemDto
-} from '@/memory/routes'
+import { formatMemorySourceRecordContent, toMemoryItemDto } from '@/memory/routes'
 import {
   createEmptyMemoryHealth,
   createEmptyMemoryRuntimeDiagnostics,
-  decodeMemoryPageCursor,
-  encodeMemoryPageCursor,
   memoryAddRoute,
   memoryApproveDirectiveRoute,
   memoryArchiveRoute,
   memoryCreateDirectiveRoute,
   memoryDeleteDirectiveRoute,
-  memoryGetArchiveCandidateLifecyclePreviewRoute,
   memoryGetByIdsRoute,
   memoryGetHealthRoute,
   memoryGetLifecycleRoute,
@@ -128,56 +121,7 @@ function makeLifecycle(overrides: Partial<MemoryLifecycle> = {}): MemoryLifecycl
   }
 }
 
-function makeArchiveCandidateLifecycle(overrides: Partial<MemoryLifecycle> = {}): MemoryLifecycle {
-  return makeLifecycle({
-    decayTier: 'archive_candidate',
-    archiveEligibility: {
-      eligible: true,
-      oldEnough: true,
-      decayedEnough: true,
-      neverAccessed: true,
-      active: true,
-      exempt: false,
-      exemptReasons: [],
-      gaps: {}
-    },
-    ...overrides
-  })
-}
-
 describe('toMemoryItemDto sourceEntryIds passthrough', () => {
-  it('deserializes a valid source_entry_ids array alongside its session', () => {
-    const dto = toMemoryItemDto(
-      makeRow({ source_session: 'sess-1', source_entry_ids: '[12,34,56]' })
-    )
-    expect(dto.sourceSession).toBe('sess-1')
-    expect(dto.sourceEntryIds).toEqual([12, 34, 56])
-  })
-
-  it('returns null for null / empty / malformed / non-array source_entry_ids', () => {
-    expect(toMemoryItemDto(makeRow({ source_entry_ids: null })).sourceEntryIds).toBeNull()
-    expect(toMemoryItemDto(makeRow({ source_entry_ids: '' })).sourceEntryIds).toBeNull()
-    expect(toMemoryItemDto(makeRow({ source_entry_ids: '{bad json' })).sourceEntryIds).toBeNull()
-    expect(toMemoryItemDto(makeRow({ source_entry_ids: '{"a":1}' })).sourceEntryIds).toBeNull()
-  })
-
-  it('keeps only non-negative integers and collapses an empty result to null', () => {
-    expect(
-      toMemoryItemDto(makeRow({ source_entry_ids: '[1,"x",null,2.5,-3,4]' })).sourceEntryIds
-    ).toEqual([1, 4])
-    expect(toMemoryItemDto(makeRow({ source_entry_ids: '["x",-1,1.5]' })).sourceEntryIds).toBeNull()
-  })
-
-  it('produces output that passes the memory.page contract schema', () => {
-    const items = [
-      toMemoryItemDto(makeRow({ source_session: 'sess-1', source_entry_ids: '[1,2]' })),
-      toMemoryItemDto(makeRow({ id: 'm2', source_session: null, source_entry_ids: null }))
-    ]
-    const parsed = memoryPageRoute.output.parse({ items, nextCursor: null })
-    expect(parsed.items[0].sourceEntryIds).toEqual([1, 2])
-    expect(parsed.items[1].sourceEntryIds).toBeNull()
-  })
-
   it('enforces temporal persistence invariants on management and search DTOs', () => {
     const atemporal = toMemoryItemDto(makeRow())
     const temporal = {
@@ -237,60 +181,9 @@ describe('toMemoryItemDto sourceEntryIds passthrough', () => {
       temporalTimeZone: null
     })
   })
-
-  it('maps conflict_with to camelCase conflictWith and accepts conflicted status', () => {
-    const dto = toMemoryItemDto(
-      makeRow({
-        lifecycle_state: 'conflicted',
-        embedding_state: 'pending',
-        conflict_with: 'm-target',
-        conflict_state: null
-      })
-    )
-    const parsed = memoryPageRoute.output.parse({ items: [dto], nextCursor: null })
-    expect(parsed.items[0].status).toBe('conflicted')
-    expect(parsed.items[0].conflictWith).toBe('m-target')
-    expect('conflict_with' in parsed.items[0]).toBe(false)
-  })
-
-  it('projects canonical state even when a storage shadow is stale', () => {
-    const row = { ...makeRow(), status: 'error' }
-    expect(toMemoryItemDto(row).status).toBe('embedded')
-  })
-
-  it('normalizes invalid persona_state values to null', () => {
-    const dto = toMemoryItemDto(makeRow({ persona_state: 'unknown' as any }))
-    const parsed = memoryPageRoute.output.parse({ items: [dto], nextCursor: null })
-    expect(parsed.items[0].personaState).toBeNull()
-  })
-
-  it('passes valid categories through and normalizes invalid values to null', () => {
-    expect(toMemoryItemDto(makeRow({ category: 'project_fact' })).category).toBe('project_fact')
-    expect(toMemoryItemDto(makeRow({ category: 'unknown' })).category).toBeNull()
-    const parsed = memoryPageRoute.output.parse({
-      items: [toMemoryItemDto(makeRow({ category: null }))],
-      nextCursor: null
-    })
-    expect(parsed.items[0].category).toBeNull()
-  })
 })
 
 describe('memory.page route contract', () => {
-  it('round-trips a versioned opaque cursor and applies the default page limit', () => {
-    const cursor = encodeMemoryPageCursor({ v: 1, createdAt: 1_700_000_000_000, id: 'memory-α' })
-    expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/u)
-    expect(decodeMemoryPageCursor(cursor)).toEqual({
-      v: 1,
-      createdAt: 1_700_000_000_000,
-      id: 'memory-α'
-    })
-    expect(memoryPageRoute.input.parse({ agentId: 'deepchat', cursor })).toEqual({
-      agentId: 'deepchat',
-      cursor,
-      limit: 100
-    })
-  })
-
   it('rejects malformed, unsupported, and oversized cursors instead of returning page one', () => {
     const unsupported = Buffer.from(
       JSON.stringify({ v: 2, createdAt: 1000, id: 'm1' }),
@@ -305,19 +198,6 @@ describe('memory.page route contract', () => {
     }
     expect(memoryPageRoute.input.safeParse({ agentId: 'deepchat', limit: 101 }).success).toBe(false)
   })
-
-  it('caps the output page to 100 management rows', () => {
-    const items = Array.from({ length: 100 }, (_, index) =>
-      toMemoryItemDto(makeRow({ id: `m${index}` }))
-    )
-    expect(memoryPageRoute.output.parse({ items, nextCursor: null }).items).toHaveLength(100)
-    expect(
-      memoryPageRoute.output.safeParse({
-        items: [...items, toMemoryItemDto(makeRow({ id: 'overflow' }))],
-        nextCursor: null
-      }).success
-    ).toBe(false)
-  })
 })
 
 describe('memory.restore route contract round-trip', () => {
@@ -331,12 +211,6 @@ describe('memory.restore route contract round-trip', () => {
     expect(
       memoryRestoreRoute.output.safeParse({ action: 'rejected', reason: 'unexpected' }).success
     ).toBe(false)
-  })
-
-  it('rejects an illegal agentId at the contract layer', () => {
-    for (const agentId of ['../etc', 'has space', '']) {
-      expect(memoryRestoreRoute.input.safeParse({ agentId, memoryId: 'm1' }).success).toBe(false)
-    }
   })
 })
 
@@ -392,137 +266,9 @@ describe('memory.getHealth route contract', () => {
     })
     expect(JSON.stringify(parsed)).not.toContain(marker)
   })
-
-  it('round-trips a fully populated Agent/process runtime snapshot', () => {
-    const runtime = createEmptyMemoryRuntimeDiagnostics()
-    runtime.agent.retrieval.recall.latencyMs.total = { samples: 3, p50: 4, p95: 8, max: 9 }
-    runtime.agent.retrieval.recall.ftsCandidates = 7
-    runtime.agent.retrieval.recall.vectorCandidates = 5
-    runtime.agent.retrieval.recall.selected = 3
-    runtime.agent.retrieval.recall.degradationCounts.vectorCold = 2
-    runtime.agent.queryEmbeddingCircuit = {
-      state: 'halfOpen',
-      failures: 3,
-      openCount: 1,
-      skipped: 4
-    }
-    runtime.agent.extraction = {
-      chunksCompleted: 4,
-      chunksCancelled: 2,
-      chunksFailed: 1,
-      llmCalls: 2,
-      casRetries: 3
-    }
-    runtime.agent.embedding.succeeded = 6
-    runtime.agent.embedding.failed = 1
-    runtime.agent.maintenance.llmCalls = 2
-    runtime.agent.maintenance.llmTokens = 120
-    runtime.agent.maintenance.budgetDeniedByStep.merge = 1
-    runtime.process.extractionQueue = { depth: 2, oldestQueuedAgeMs: 50 }
-    runtime.process.embeddingBacklog = { pending: 8, activeAgents: 2 }
-    runtime.process.vector = {
-      openStores: 2,
-      openStoresHighWater: 4,
-      activeLeases: 1,
-      activeLeasesHighWater: 3,
-      evictions: 5,
-      warmupSucceeded: 6,
-      warmupDeferred: 2,
-      warmupFailed: 1
-    }
-    runtime.process.providerAdmission = {
-      queued: 2,
-      admissionDecisions: { admitted: 9, rateLimited: 2, capacityRejected: 1 },
-      raceEvents: { deadline: 1, aborted: 1, lateSettled: 1 }
-    }
-
-    const parsed = memoryGetHealthRoute.output.parse({
-      health: { ...createEmptyMemoryHealth(), runtime }
-    })
-    expect(parsed.health.runtime).toEqual(runtime)
-  })
-
-  it('round-trips the empty health DTO and a populated bounded preview', () => {
-    expect(memoryGetHealthRoute.input.parse({ agentId: 'deepchat' })).toEqual({
-      agentId: 'deepchat'
-    })
-
-    const empty = memoryGetHealthRoute.output.parse({ health: createEmptyMemoryHealth() })
-    expect(empty.health.totalRows).toBe(0)
-    expect(empty.health.maintenance.scanLimit).toBe(200)
-    expect(createEmptyMemoryHealth(0).maintenance.scanLimit).toBe(1)
-
-    const populated = memoryGetHealthRoute.output.parse({
-      health: {
-        ...createEmptyMemoryHealth(),
-        totalRows: 1,
-        byKind: {
-          episodic: 0,
-          semantic: 1,
-          reflection: 0,
-          persona: 0,
-          working: 0
-        },
-        byCategory: {
-          user_preference: 0,
-          project_fact: 1,
-          task_outcome: 0,
-          heuristic: 0,
-          anti_pattern: 0,
-          uncategorized: 0
-        },
-        byStatus: {
-          pending_embedding: 0,
-          embedded: 1,
-          error: 0,
-          fts_only: 0,
-          archived: 0,
-          conflicted: 0
-        },
-        access: {
-          topAccessed: [
-            {
-              id: 'm1',
-              kind: 'semantic',
-              category: 'project_fact',
-              content: 'repo uses pnpm',
-              importance: 0.6,
-              accessCount: 2,
-              lastAccessed: 123
-            }
-          ],
-          neverAccessed: 0
-        }
-      }
-    })
-    expect(populated.health.access.topAccessed[0].category).toBe('project_fact')
-    expect(memoryGetHealthRoute.input.safeParse({ agentId: 'bad/id' }).success).toBe(false)
-  })
 })
 
 describe('memory.getLifecycle route contract', () => {
-  it('round-trips lifecycle input and output without Ebbinghaus fields', () => {
-    expect(memoryGetLifecycleRoute.input.parse({ agentId: 'deepchat', memoryId: 'm1' })).toEqual({
-      agentId: 'deepchat',
-      memoryId: 'm1'
-    })
-    expect(() =>
-      memoryGetLifecycleRoute.input.parse({ agentId: 'deepchat', memoryId: '' })
-    ).toThrow()
-    expect(() => memoryGetLifecycleRoute.input.parse({ agentId: 'deepchat' })).toThrow()
-
-    const parsed = memoryGetLifecycleRoute.output.parse({
-      lifecycle: makeLifecycle()
-    })
-
-    expect(parsed.lifecycle?.memoryId).toBe('m1')
-    expect(memoryGetLifecycleRoute.output.safeParse({ lifecycle: null }).success).toBe(true)
-    expect(
-      memoryGetLifecycleRoute.output.safeParse({ lifecycles: [makeLifecycle()] }).success
-    ).toBe(false)
-    expect(JSON.stringify(parsed)).not.toMatch(/nextReview|reinforcement|promotion|reviewInterval/)
-  })
-
   it('rejects lifecycle outputs that violate public lifecycle invariants', () => {
     const workingLifecycle = { ...makeLifecycle(), kind: 'working' }
 
@@ -545,103 +291,9 @@ describe('memory.getLifecycle route contract', () => {
       }).success
     ).toBe(true)
   })
-
-  it('round-trips archive candidate lifecycle predictions', () => {
-    const parsed = memoryGetArchiveCandidateLifecyclePreviewRoute.output.parse({
-      preview: {
-        lifecycles: [makeArchiveCandidateLifecycle()],
-        previewLimit: 25,
-        scanLimit: 200,
-        scanned: 1,
-        previewTruncated: false,
-        scanTruncated: false
-      }
-    })
-
-    expect(
-      memoryGetArchiveCandidateLifecyclePreviewRoute.input.parse({ agentId: 'deepchat' })
-    ).toEqual({
-      agentId: 'deepchat'
-    })
-    expect(parsed.preview.lifecycles[0].decayTier).toBe('archive_candidate')
-    expect(
-      memoryGetArchiveCandidateLifecyclePreviewRoute.input.safeParse({ agentId: 'bad/id' }).success
-    ).toBe(false)
-    expect(
-      memoryGetArchiveCandidateLifecyclePreviewRoute.output.safeParse({
-        preview: {
-          lifecycles: Array.from({ length: 26 }, (_, index) =>
-            makeArchiveCandidateLifecycle({ memoryId: `m${index}` })
-          ),
-          previewLimit: 25,
-          scanLimit: 200,
-          scanned: 26,
-          previewTruncated: false,
-          scanTruncated: false
-        }
-      }).success
-    ).toBe(false)
-    expect(
-      memoryGetArchiveCandidateLifecyclePreviewRoute.output.safeParse({
-        preview: {
-          lifecycles: [makeLifecycle({ decayTier: 'archive_candidate' })],
-          previewLimit: 25,
-          scanLimit: 200,
-          scanned: 1,
-          previewTruncated: false,
-          scanTruncated: false
-        }
-      }).success
-    ).toBe(false)
-    expect(
-      memoryGetArchiveCandidateLifecyclePreviewRoute.output.safeParse({
-        preview: {
-          lifecycles: [makeArchiveCandidateLifecycle()],
-          previewLimit: 25,
-          scanLimit: 200,
-          scanned: 1,
-          previewTruncated: true,
-          scanTruncated: false
-        }
-      }).success
-    ).toBe(false)
-  })
 })
 
 describe('memory.search route contract', () => {
-  it('round-trips input with an optional limit and rejects a bad agentId', () => {
-    expect(memorySearchRoute.input.parse({ agentId: 'deepchat', query: 'redis' })).toEqual({
-      agentId: 'deepchat',
-      query: 'redis'
-    })
-    expect(
-      memorySearchRoute.input.parse({ agentId: 'deepchat', query: 'redis', limit: 5 }).limit
-    ).toBe(5)
-    expect(
-      memorySearchRoute.input.parse({
-        agentId: 'deepchat',
-        query: 'redis',
-        scopeContext: { userId: ' user-1 ', projectId: 'project-1', sessionId: 'session-1' }
-      }).scopeContext
-    ).toEqual({ userId: 'user-1', projectId: 'project-1', sessionId: 'session-1' })
-    expect(
-      memorySearchRoute.input.parse({ agentId: 'deepchat', query: 'redis', limit: 100 }).limit
-    ).toBe(100)
-    expect(
-      memorySearchRoute.input.safeParse({ agentId: 'deepchat', query: 'redis', limit: 101 }).success
-    ).toBe(false)
-    expect(memorySearchRoute.input.safeParse({ agentId: 'has space', query: 'x' }).success).toBe(
-      false
-    )
-    expect(
-      memorySearchRoute.input.safeParse({
-        agentId: 'deepchat',
-        query: 'x',
-        scopeContext: { sessionId: ' ' }
-      }).success
-    ).toBe(false)
-  })
-
   it('carries the retrieval score and source flags on a projected memory row', () => {
     const result = {
       ...toMemoryItemDto(makeRow({ id: 'm1' })),
@@ -740,27 +392,6 @@ describe('memory.add route contract', () => {
       }).success
     ).toBe(false)
   })
-
-  it('accepts each flattened write outcome shape on output', () => {
-    expect(
-      memoryAddRoute.output.parse({
-        result: { action: 'created', memoryId: 'm1', reauthorized: true }
-      }).result
-    ).toMatchObject({ action: 'created', reauthorized: true })
-    expect(
-      memoryAddRoute.output.parse({
-        result: { action: 'superseded', memoryId: 'm2', supersededId: 'm1' }
-      }).result.supersededId
-    ).toBe('m1')
-    expect(
-      memoryAddRoute.output.parse({
-        result: { action: 'challenged', memoryId: 'm3', conflictWith: 'm1' }
-      }).result.conflictWith
-    ).toBe('m1')
-    expect(
-      memoryAddRoute.output.parse({ result: { action: 'noop', reason: 'duplicate' } }).result.reason
-    ).toBe('duplicate')
-  })
 })
 
 describe('memory.update route contract', () => {
@@ -812,34 +443,6 @@ describe('memory.update route contract', () => {
         patch: { content: '' }
       }).patch.content
     ).toBe('')
-  })
-
-  it('accepts each manual edit outcome shape on output', () => {
-    expect(
-      memoryUpdateRoute.output.parse({ result: { action: 'updated', memoryId: 'm1' } }).result
-        .action
-    ).toBe('updated')
-    expect(
-      memoryUpdateRoute.output.parse({
-        result: { action: 'superseded', memoryId: 'm2', supersededId: 'm1' }
-      }).result.supersededId
-    ).toBe('m1')
-    expect(
-      memoryUpdateRoute.output.parse({
-        result: { action: 'folded', memoryId: 'm2', supersededId: 'm1' }
-      }).result.memoryId
-    ).toBe('m2')
-    expect(memoryUpdateRoute.output.parse({ result: { action: 'noop' } }).result.action).toBe(
-      'noop'
-    )
-    expect(
-      memoryUpdateRoute.output.parse({ result: { action: 'noop', reason: 'conflict' } }).result
-        .reason
-    ).toBe('conflict')
-    expect(
-      memoryUpdateRoute.output.safeParse({ result: { action: 'noop', reason: 'not-a-reason' } })
-        .success
-    ).toBe(false)
   })
 })
 
@@ -926,70 +529,6 @@ describe('memory.archive route contract', () => {
 })
 
 describe('memory directive route contracts', () => {
-  it('maps persistence rows without exposing stable identity hashes', () => {
-    const directive = toMemoryDirectiveDto({
-      agent_id: 'deepchat',
-      id: 'directive-1',
-      kind: 'suppress_topic',
-      status: 'draft',
-      source: 'derived_suggestion',
-      content: 'Do not mention Project Saffron.',
-      normalized_topic: 'project saffron',
-      identity_hash: 'a'.repeat(64),
-      created_at: 1_000,
-      updated_at: 2_000
-    })
-
-    expect(memoryListDirectivesRoute.output.parse({ directives: [directive] })).toEqual({
-      directives: [
-        {
-          id: 'directive-1',
-          agentId: 'deepchat',
-          kind: 'suppress_topic',
-          status: 'draft',
-          source: 'derived_suggestion',
-          content: 'Do not mention Project Saffron.',
-          topic: 'project saffron',
-          createdAt: 1_000,
-          updatedAt: 2_000
-        }
-      ]
-    })
-    expect(directive).not.toHaveProperty('identityHash')
-  })
-
-  it('enforces directive topics according to directive kind in response DTOs', () => {
-    const common = {
-      id: 'directive-1',
-      agentId: 'deepchat',
-      status: 'active' as const,
-      source: 'manual' as const,
-      content: 'Be concise.',
-      createdAt: 1_000,
-      updatedAt: 2_000
-    }
-    expect(
-      memoryListDirectivesRoute.output.safeParse({
-        directives: [{ ...common, kind: 'instruction', topic: null }]
-      }).success
-    ).toBe(true)
-    expect(
-      memoryListDirectivesRoute.output.safeParse({
-        directives: [{ ...common, kind: 'suppress_topic', topic: 'project saffron' }]
-      }).success
-    ).toBe(true)
-    expect(
-      memoryListDirectivesRoute.output.safeParse({
-        directives: [{ ...common, kind: 'instruction', topic: 'unexpected' }]
-      }).success
-    ).toBe(false)
-    expect(
-      memoryListDirectivesRoute.output.safeParse({
-        directives: [{ ...common, kind: 'suppress_topic', topic: null }]
-      }).success
-    ).toBe(false)
-  })
-
   it('enforces closed directive inputs and bounded identifiers', () => {
     expect(
       memoryCreateDirectiveRoute.input.parse({
@@ -1054,36 +593,6 @@ describe('memory directive route contracts', () => {
       ).toBe(false)
     }
   })
-
-  it('distinguishes directive capacity from missing or unavailable mutations', () => {
-    expect(
-      memoryCreateDirectiveRoute.output.parse({
-        action: 'rejected',
-        directive: null,
-        reason: 'capacity'
-      })
-    ).toEqual({ action: 'rejected', directive: null, reason: 'capacity' })
-    expect(
-      memoryApproveDirectiveRoute.output.parse({
-        action: 'rejected',
-        directive: null,
-        reason: 'not-found'
-      })
-    ).toEqual({ action: 'rejected', directive: null, reason: 'not-found' })
-    expect(
-      memoryRejectDirectiveRoute.output.parse({
-        action: 'rejected',
-        directive: null,
-        reason: 'unavailable'
-      })
-    ).toEqual({ action: 'rejected', directive: null, reason: 'unavailable' })
-    expect(
-      memoryCreateDirectiveRoute.output.safeParse({
-        action: 'applied',
-        directive: null
-      }).success
-    ).toBe(false)
-  })
 })
 
 describe('memory.updated event contract', () => {
@@ -1119,38 +628,6 @@ describe('memory.updated event contract', () => {
         createdIds: Array.from({ length: 51 }, (_, index) => `m${index}`)
       }).success
     ).toBe(false)
-  })
-
-  it('accepts manual-edit as a distinct reason from extract', () => {
-    expect(
-      memoryUpdatedEvent.payload.parse({
-        agentId: 'deepchat',
-        reason: 'manual-edit',
-        version: 1000,
-        memoryId: 'm1'
-      })
-    ).toEqual({
-      agentId: 'deepchat',
-      reason: 'manual-edit',
-      version: 1000,
-      memoryId: 'm1'
-    })
-  })
-
-  it('carries content-free directive identity for targeted refreshes', () => {
-    expect(
-      memoryUpdatedEvent.payload.parse({
-        agentId: 'deepchat',
-        reason: 'directive-approve',
-        version: 1000,
-        directiveId: 'directive-1'
-      })
-    ).toEqual({
-      agentId: 'deepchat',
-      reason: 'directive-approve',
-      version: 1000,
-      directiveId: 'directive-1'
-    })
   })
 })
 

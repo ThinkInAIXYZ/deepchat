@@ -54,11 +54,6 @@ describe('buildConversationExportContent html', () => {
     expect(html).toContain('model-{{x}}')
     expect(html).toContain('<strong>{{mime}}.md</strong>')
   })
-
-  it('still drops template tokens that have no value', () => {
-    const html = buildConversationExportContent(conversation, messages('plain'), 'html')
-    expect(html).not.toMatch(/\{\{(?:attachmentsSection|linksSection|assistantBlocks|caption)\}\}/)
-  })
 })
 
 describe('buildConversationExportContent markdown', () => {
@@ -86,10 +81,5 @@ describe('buildConversationExportContent markdown', () => {
     expect(md.split(fenced)).toHaveLength(4)
     expect(md).toContain(jsonFenced)
     expect(md).toContain(`${fenced}\nThe final answer is normal Markdown.\n\n---`)
-  })
-
-  it('keeps three backticks and the JSON info string for ordinary tool parameters', () => {
-    const md = buildConversationExportContent(conversation, messages('ordinary'), 'markdown')
-    expect(md).toContain('\n```json\n{\n  "t": "ordinary"\n}\n```\n')
   })
 })

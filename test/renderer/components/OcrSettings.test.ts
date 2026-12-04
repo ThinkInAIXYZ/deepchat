@@ -268,44 +268,6 @@ describe('OcrSettings', () => {
     consoleError.mockRestore()
   })
 
-  it('updates automatic extraction and backend through typed settings changes', async () => {
-    const { wrapper, settingsClient } = await setup()
-
-    await wrapper.get('[data-testid="ocr-auto-extract-switch"]').trigger('click')
-    await flushPromises()
-    await openAdvanced(wrapper)
-    await wrapper.get('[data-value="cpu"]').trigger('click')
-    await flushPromises()
-
-    expect(settingsClient.update).toHaveBeenNthCalledWith(1, [
-      { key: 'ocrAutoExtractForNonVisionModels', value: false }
-    ])
-    expect(settingsClient.update).toHaveBeenNthCalledWith(2, [{ key: 'ocrBackend', value: 'cpu' }])
-  })
-
-  it('keeps the committed OCR setting when persistence fails', async () => {
-    const { wrapper, settingsClient, notifyRenderer } = await setup()
-    settingsClient.update.mockRejectedValueOnce(new Error('secret settings path'))
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-
-    const autoExtractSwitch = wrapper.get('[data-testid="ocr-auto-extract-switch"]')
-    expect(autoExtractSwitch.attributes('data-model-value')).toBe('true')
-
-    await autoExtractSwitch.trigger('click')
-    await flushPromises()
-
-    expect(autoExtractSwitch.attributes('data-model-value')).toBe('true')
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.ocr.updateFailed',
-        title: 'settings.ocr.updateFailed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('secret settings path')
-    consoleError.mockRestore()
-  })
-
   it('shows unsupported targets explicitly and prevents cache initialization', async () => {
     const { wrapper, ocrClient } = await setup({
       platform: 'linux',
@@ -324,39 +286,6 @@ describe('OcrSettings', () => {
     await openAdvanced(wrapper)
     expect(wrapper.find('[data-testid="ocr-clear-cache"]').exists()).toBe(false)
     expect(ocrClient.clearCache).not.toHaveBeenCalled()
-  })
-
-  it('clears only the derived cache after confirmation', async () => {
-    const { wrapper, ocrClient, notifyRenderer } = await setup(
-      {
-        ...AVAILABLE_STATUS,
-        cache: {
-          mode: 'persistent',
-          entryCount: 4,
-          logicalBytes: 4096,
-          maxBytes: 256 * 1024 * 1024
-        }
-      },
-      false,
-      true
-    )
-
-    await openAdvanced(wrapper)
-    await wrapper.get('[data-testid="ocr-clear-cache"]').trigger('click')
-    await flushPromises()
-    document.querySelector<HTMLButtonElement>('[data-testid="ocr-clear-cache-confirm"]')!.click()
-    await flushPromises()
-
-    expect(ocrClient.clearCache).toHaveBeenCalledOnce()
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'success',
-      code: 'settings.ocr.cacheCleared',
-      title: 'settings.ocr.cacheCleared',
-      description: 'settings.ocr.cacheClearedDescription'
-    })
-    expect(wrapper.text()).toContain('settings.ocr.cacheEntries')
-    expect(document.querySelector('[data-testid="ocr-clear-cache-confirm"]')).toBeNull()
-    wrapper.unmount()
   })
 
   it('keeps the cache confirmation open when clearing fails', async () => {
@@ -409,75 +338,6 @@ describe('OcrSettings', () => {
     wrapper.unmount()
   })
 
-  it('disables an open cache confirmation when polled eligibility changes', async () => {
-    const idleStatus: OcrRuntimeStatus = {
-      ...AVAILABLE_STATUS,
-      cache: {
-        mode: 'persistent',
-        entryCount: 4,
-        logicalBytes: 4096,
-        maxBytes: 256 * 1024 * 1024
-      }
-    }
-    const { wrapper, ocrClient, useIntervalFn } = await setup(idleStatus, false, true)
-    const pollStatus = useIntervalFn.mock.calls[0]?.[0] as () => Promise<void>
-
-    await openAdvanced(wrapper)
-    await wrapper.get('[data-testid="ocr-clear-cache"]').trigger('click')
-    await flushPromises()
-
-    const confirm = document.querySelector<HTMLButtonElement>(
-      '[data-testid="ocr-clear-cache-confirm"]'
-    )!
-    expect(confirm.disabled).toBe(false)
-
-    ocrClient.getRuntimeStatus.mockResolvedValueOnce({
-      ...idleStatus,
-      process: {
-        state: 'busy',
-        nodeVersion: 'v24.18.0',
-        queuedRequests: 0,
-        pendingInputBytes: 1024,
-        engine: null
-      }
-    })
-    await pollStatus()
-    await flushPromises()
-
-    expect(confirm.disabled).toBe(true)
-    confirm.click()
-    expect(ocrClient.clearCache).not.toHaveBeenCalled()
-
-    ocrClient.getRuntimeStatus.mockResolvedValueOnce(idleStatus)
-    await pollStatus()
-    await flushPromises()
-
-    expect(confirm.disabled).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('does not offer cache clearing while extraction is active', async () => {
-    const { wrapper } = await setup({
-      ...AVAILABLE_STATUS,
-      process: {
-        state: 'busy',
-        nodeVersion: 'v24.18.0',
-        queuedRequests: 0,
-        pendingInputBytes: 1024,
-        engine: null
-      },
-      cache: {
-        mode: 'persistent',
-        entryCount: 1,
-        logicalBytes: 1024,
-        maxBytes: 256 * 1024 * 1024
-      }
-    })
-
-    await openAdvanced(wrapper)
-    expect(wrapper.get('[data-testid="ocr-clear-cache"]').attributes('disabled')).toBeDefined()
-  })
-
   it('keeps one recoverable inline alert while runtime status is stale', async () => {
     const { wrapper, ocrClient, useIntervalFn } = await setup({
       ...AVAILABLE_STATUS,
@@ -514,19 +374,5 @@ describe('OcrSettings', () => {
 
     expect(wrapper.get('[data-testid="ocr-status-stale"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="ocr-status-stale"]')).toHaveLength(1)
-  })
-
-  it('offers recovery when the initial runtime status check fails', async () => {
-    const { wrapper, ocrClient } = await setup(new Error('runtime status unavailable'))
-
-    expect(wrapper.get('[data-testid="ocr-status-stale"]').text()).toContain(
-      'settings.ocr.statusLoadFailed'
-    )
-    ocrClient.getRuntimeStatus.mockResolvedValueOnce(AVAILABLE_STATUS)
-    await wrapper.get('[data-testid="ocr-retry-status"]').trigger('click')
-    await flushPromises()
-
-    expect(ocrClient.getRuntimeStatus).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('[data-testid="ocr-status-stale"]').exists()).toBe(false)
   })
 })

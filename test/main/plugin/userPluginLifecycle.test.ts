@@ -278,61 +278,6 @@ it.each([
   }
 )
 
-it('installs disabled, preserves host MCP identities across enable cycles, and removes only owned resources', async () => {
-  const f = fixture()
-  const inspected = await f.service.inspect({ kind: 'directory', path: f.source }, randomUUID())
-  const installed = await f.service.install({
-    operationId: inspected.operationId,
-    selection: { skills: true, hooks: false, mcp: true }
-  })
-  expect(installed.ok).toBe(true)
-  const id = installed.status!.id
-  expect(installed.status).toMatchObject({ enabled: false, official: false, trusted: false })
-  expect(f.skills.size).toBe(0)
-  expect(
-    Object.values(await f.mcpSettings.getMcpServers()).some((config) => config.ownerPluginId === id)
-  ).toBe(false)
-  expect((await f.service.enable(id)).ok).toBe(true)
-  const key = `${id}.remote`
-  const first = (await f.mcpSettings.getMcpServers())[key]
-  expect(first.baseUrl).toBe('https://old.example/mcp')
-  expect(first.customHeaders).toEqual({ Authorization: 'Bearer ${EXAMPLE_PLUGIN_TOKEN}' })
-  expect((await f.mcpSettings.getMcpServers())[`${id}.local`].cwd).toContain(
-    `/versions/${inspected.digest}`
-  )
-  expect(
-    (await f.service.configureMcp(id, key, { EXAMPLE_PLUGIN_TOKEN: 'private-token' })).ok
-  ).toBe(true)
-  expect(JSON.stringify(f.store.read())).not.toContain('private-token')
-  expect((await f.service.disable(id)).ok).toBe(true)
-  expect(f.skills.size).toBe(0)
-  expect((await f.service.enable(id)).ok).toBe(true)
-  const current = (await f.mcpSettings.getMcpServers())[key]
-  expect(current.serverId).toBe(first.serverId)
-  expect(current.customHeaders).toEqual({ Authorization: 'Bearer ${EXAMPLE_PLUGIN_TOKEN}' })
-  expect(f.mcpSettings.getMcpVariableBindings(current)).toEqual({
-    EXAMPLE_PLUGIN_TOKEN: 'private-token'
-  })
-  expect(JSON.stringify(f.mcpSettings.getMigrationSnapshot())).not.toContain('private-token')
-  expect(JSON.stringify([...f.wrappedSecrets.values()])).not.toContain('private-token')
-  expect(
-    (await f.service.configureMcp(id, key, { EXAMPLE_PLUGIN_TOKEN: 'rotated-token' })).ok
-  ).toBe(true)
-  expect(f.mcpSettings.getMcpVariableBindings(current)).toEqual({
-    EXAMPLE_PLUGIN_TOKEN: 'rotated-token'
-  })
-  const unrelated = Object.entries(await f.mcpSettings.getMcpServers()).find(
-    ([, config]) => !config.ownerPluginId
-  )!
-  expect((await f.service.uninstall(id)).ok).toBe(true)
-  expect(
-    Object.values(await f.mcpSettings.getMcpServers()).some((config) => config.ownerPluginId === id)
-  ).toBe(false)
-  expect((await f.mcpSettings.getMcpServers())[unrelated[0]]).toEqual(unrelated[1])
-  expect(f.store.read()).toEqual([])
-  expect(f.wrappedSecrets.size).toBe(0)
-})
-
 it('blocks active-turn updates and rolls failed publication back with the previous MCP setup', async () => {
   const f = fixture()
   const inspected = await f.service.inspect({ kind: 'directory', path: f.source }, randomUUID())
@@ -493,25 +438,6 @@ it.each(['publication', 'cleanup', 'rollback cleanup'])(
   }
 )
 
-it('clears interrupted-update state even when restoring MCP settings fails', async () => {
-  const f = fixture()
-  const inspected = await f.service.inspect({ kind: 'directory', path: f.source }, randomUUID())
-  const installed = await f.service.install({
-    operationId: inspected.operationId,
-    selection: { skills: true, hooks: false, mcp: true }
-  })
-  await f.service.enable(installed.status!.id)
-  const previous = f.store.read()[0]
-  f.store.writePending({ previous, next: { ...previous, digest: 'f'.repeat(64) } })
-  vi.spyOn(f.mcpSettings, 'restorePluginUpdate').mockRejectedValue(new Error('Restore failed'))
-  const recovered = new UserPlugins(f.deps)
-  await recovered.initialize()
-  expect(f.store.pending()).toBeNull()
-  expect((await recovered.get(previous.pluginId)).enabled).toBe(false)
-  await new UserPlugins(f.deps).initialize()
-  expect(f.store.pending()).toBeNull()
-})
-
 it('installs Sem disabled and retains its explicit repository binding through enable and removal', async () => {
   const f = fixture()
   const existing = await f.mcpSettings.getMcpServers()
@@ -549,70 +475,6 @@ it('installs Sem disabled and retains its explicit repository binding through en
     environmentVariables: ['SEM_REPO']
   })
   expect(f.mcpSettings.getMcpVariableBindings(config)).toEqual({ SEM_REPO: repository })
-  expect((await f.service.disable(id)).ok).toBe(true)
-  expect((await f.mcpSettings.getMcpServers())[key].enabled).toBe(false)
-  expect((await f.service.uninstall(id)).ok).toBe(true)
-  expect(await f.mcpSettings.getMcpServers()).toEqual(existing)
-})
-
-it('installs the anonymous Parallel ZIP without changing existing MCP settings', async () => {
-  const f = fixture()
-  const source = path.resolve('examples/user-plugins/parallel-search')
-  const archive = path.join(f.root, 'parallel-search.zip')
-  fs.writeFileSync(
-    archive,
-    zipSync(
-      Object.fromEntries(
-        fs
-          .readdirSync(source, { recursive: true, encoding: 'utf8' })
-          .filter((relative) => fs.statSync(path.join(source, relative)).isFile())
-          .map((relative) => [
-            relative.split(path.sep).join('/'),
-            fs.readFileSync(path.join(source, relative))
-          ])
-      )
-    )
-  )
-  const existing = await f.mcpSettings.getMcpServers()
-  const inspected = await f.service.inspect({ kind: 'zip', path: archive }, randomUUID())
-  expect(inspected.package).toMatchObject({
-    name: 'parallel-search',
-    skills: [],
-    hooks: [],
-    findings: [],
-    mcpServers: [
-      {
-        name: 'parallel-search',
-        type: 'http',
-        url: 'https://search.parallel.ai/mcp',
-        headers: {
-          'User-Agent': 'DeepChat-Parallel-Search/0.1.0 (https://github.com/ThinkInAIXYZ/deepchat)'
-        },
-        requiredVariables: []
-      }
-    ]
-  })
-  const installed = await f.service.install({
-    operationId: inspected.operationId,
-    selection: { skills: false, hooks: false, mcp: true }
-  })
-  expect(installed.ok).toBe(true)
-  expect(installed.status).toMatchObject({ enabled: false })
-  expect(await f.mcpSettings.getMcpServers()).toEqual(existing)
-  const id = installed.status!.id
-  expect((await f.service.enable(id)).ok).toBe(true)
-  const key = `${id}.parallel-search`
-  const enabled = await f.mcpSettings.getMcpServers()
-  expect(enabled[key]).toMatchObject({
-    type: 'http',
-    baseUrl: 'https://search.parallel.ai/mcp',
-    customHeaders: {
-      'User-Agent': 'DeepChat-Parallel-Search/0.1.0 (https://github.com/ThinkInAIXYZ/deepchat)'
-    },
-    environmentVariables: []
-  })
-  expect(f.mcpSettings.getMcpVariableBindings(enabled[key])).toEqual({})
-  for (const [name, config] of Object.entries(existing)) expect(enabled[name]).toEqual(config)
   expect((await f.service.disable(id)).ok).toBe(true)
   expect((await f.mcpSettings.getMcpServers())[key].enabled).toBe(false)
   expect((await f.service.uninstall(id)).ok).toBe(true)

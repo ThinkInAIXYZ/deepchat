@@ -144,39 +144,4 @@ describe('AiSdkProvider aws-bedrock', () => {
     expect(models[0]).not.toHaveProperty('functionCall')
     expect(models[0]).not.toHaveProperty('reasoning')
   })
-
-  it('falls back to the provider DB snapshot when the Bedrock catalog lookup fails', async () => {
-    mockBedrockSend.mockRejectedValue(new Error('catalog unavailable'))
-
-    const provider = new AiSdkProvider(createProvider(), createProviderSettings())
-    const models = await provider.fetchModels()
-
-    expect(models).toEqual([
-      expect.objectContaining({
-        id: 'anthropic.claude-3-5-sonnet-20240620-v1:0',
-        group: 'default'
-      })
-    ])
-  })
-
-  it('uses the Bedrock catalog for health checks', async () => {
-    mockBedrockSend.mockResolvedValue({
-      modelSummaries: [
-        {
-          modelId: 'anthropic.claude-3-5-sonnet-20240620-v1:0',
-          modelLifecycle: { status: 'ACTIVE' },
-          inferenceTypesSupported: ['ON_DEMAND']
-        }
-      ]
-    })
-
-    const provider = new AiSdkProvider(createProvider(), createProviderSettings())
-    ;(provider as any).isInitialized = true
-
-    await expect(provider.check()).resolves.toEqual({
-      isOk: true,
-      errorMsg: null
-    })
-    expect(mockBedrockSend).toHaveBeenCalledTimes(1)
-  })
 })

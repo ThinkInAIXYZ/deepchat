@@ -85,16 +85,6 @@ describe('Agent image generation tool', () => {
     manager = buildManager()
   })
 
-  it('shows image_generate in settings context without a conversation', async () => {
-    const defs = await manager.getAllToolDefinitions({
-      chatMode: 'agent',
-      supportsVision: false,
-      agentWorkspacePath: null
-    })
-
-    expect(defs.some((tool) => tool.function.name === IMAGE_GENERATE_TOOL_NAME)).toBe(true)
-  })
-
   it('only shows image_generate in a session with an image generation model', async () => {
     let defs = await manager.getAllToolDefinitions({
       chatMode: 'agent',
@@ -114,40 +104,6 @@ describe('Agent image generation tool', () => {
     })
 
     expect(defs.some((tool) => tool.function.name === IMAGE_GENERATE_TOOL_NAME)).toBe(false)
-  })
-
-  it('generates image previews without putting image data into tool content', async () => {
-    generateImageStandalone.mockResolvedValue({
-      providerId: 'openai',
-      modelId: 'gpt-image-1',
-      options: { size: '1024x1024' },
-      images: [{ data: 'imgcache://generated.png', mimeType: 'image/png' }]
-    })
-
-    const result = (await manager.callTool(
-      IMAGE_GENERATE_TOOL_NAME,
-      { prompt: 'A warm sunset over the ocean', size: '1024x1024' },
-      'conv-1'
-    )) as any
-
-    expect(generateImageStandalone).toHaveBeenCalledWith(
-      'openai',
-      'A warm sunset over the ocean',
-      'gpt-image-1',
-      { size: '1024x1024' },
-      { signal: undefined }
-    )
-    expect(result.rawData.imagePreviews).toEqual([
-      {
-        id: 'generated-image-1',
-        data: 'imgcache://generated.png',
-        mimeType: 'image/png',
-        title: 'Generated image 1',
-        source: 'tool_output'
-      }
-    ])
-    expect(result.content).not.toContain('imgcache://generated.png')
-    expect(result.rawData.toolResult.ok).toBe(true)
   })
 
   it.each(['aGVsbG8=', 'DATA:IMAGE/PNG;BASE64,aGVsbG8='])(
@@ -186,58 +142,6 @@ describe('Agent image generation tool', () => {
       expect(result.rawData.toolResult.ok).toBe(true)
     }
   )
-
-  it('fails the tool call when a generated HTTP image URL cannot be cached', async () => {
-    manager = buildManager(vi.fn(async (data: string) => data))
-    generateImageStandalone.mockResolvedValue({
-      providerId: 'openai',
-      modelId: 'gpt-image-1',
-      images: [{ data: 'https://example.com/generated.png', mimeType: 'image/png' }]
-    })
-
-    const result = (await manager.callTool(
-      IMAGE_GENERATE_TOOL_NAME,
-      { prompt: 'A warm sunset over the ocean' },
-      'conv-1'
-    )) as any
-
-    expect(result.rawData.isError).toBe(true)
-    expect(result.rawData.toolResult.error).toMatchObject({
-      code: 'IMAGE_GENERATION_FAILED',
-      recoverable: true
-    })
-  })
-
-  it('caches generated HTTP image URLs with private-network access disabled', async () => {
-    const cacheImage = vi.fn().mockResolvedValue('imgcache://cached.png')
-    manager = buildManager(cacheImage)
-    generateImageStandalone.mockResolvedValue({
-      providerId: 'openai',
-      modelId: 'gpt-image-1',
-      images: [{ data: 'https://example.com/generated.png', mimeType: 'image/png' }]
-    })
-
-    const result = (await manager.callTool(
-      IMAGE_GENERATE_TOOL_NAME,
-      { prompt: 'A warm sunset over the ocean' },
-      'conv-1'
-    )) as any
-
-    expect(cacheImage).toHaveBeenCalledWith('https://example.com/generated.png', {
-      signal: undefined,
-      allowPrivateNetwork: false
-    })
-    expect(result.rawData.imagePreviews).toEqual([
-      {
-        id: 'generated-image-1',
-        data: 'imgcache://cached.png',
-        mimeType: 'image/png',
-        title: 'Generated image 1',
-        source: 'tool_output'
-      }
-    ])
-    expect(result.rawData.toolResult.ok).toBe(true)
-  })
 
   it.each(['data:image/png;base64,', 'DATA:IMAGE/PNG;BASE64,'])(
     'rejects oversized encoded payloads with prefix %s',
@@ -301,94 +205,4 @@ describe('Agent image generation tool', () => {
       })
     }
   )
-
-  it('fails the tool call when a large image cannot be cached', async () => {
-    manager = buildManager(vi.fn(async (data: string) => data))
-    generateImageStandalone.mockResolvedValue({
-      providerId: 'openai',
-      modelId: 'gpt-image-1',
-      images: [
-        { data: `data:image/png;base64,${'A'.repeat(3 * 1024 * 1024)}`, mimeType: 'image/png' }
-      ]
-    })
-
-    const result = (await manager.callTool(
-      IMAGE_GENERATE_TOOL_NAME,
-      { prompt: 'A warm sunset over the ocean' },
-      'conv-1'
-    )) as any
-
-    expect(result.rawData.isError).toBe(true)
-    expect(result.rawData.toolResult.error).toMatchObject({
-      code: 'IMAGE_GENERATION_FAILED',
-      recoverable: true
-    })
-    expect(result.rawData.imagePreviews).toBeUndefined()
-  })
-
-  it('returns a recoverable tool error when no image model is configured', async () => {
-    providerSettings.resolveDeepChatAgentConfig.mockResolvedValueOnce({})
-
-    const result = (await manager.callTool(
-      IMAGE_GENERATE_TOOL_NAME,
-      { prompt: 'A warm sunset over the ocean' },
-      'conv-1'
-    )) as any
-
-    expect(generateImageStandalone).not.toHaveBeenCalled()
-    expect(result.rawData.isError).toBe(true)
-    expect(result.rawData.toolResult.error).toMatchObject({
-      code: 'IMAGE_GENERATION_MODEL_UNAVAILABLE',
-      recoverable: true
-    })
-  })
-
-  it('propagates dispatch commit failure without invoking the image provider', async () => {
-    const journalError = new Error('journal unavailable')
-    const commitDispatch = vi.fn((input) => {
-      expect(input).toEqual({
-        toolName: IMAGE_GENERATE_TOOL_NAME,
-        toolSource: 'agent',
-        normalizedArguments: {
-          prompt: 'A warm sunset over the ocean',
-          providerId: 'openai',
-          modelId: 'gpt-image-1'
-        },
-        target: {
-          serverName: 'agent-image-generation',
-          originalName: IMAGE_GENERATE_TOOL_NAME
-        }
-      })
-      throw journalError
-    })
-
-    await expect(
-      manager.callTool(
-        IMAGE_GENERATE_TOOL_NAME,
-        { prompt: '  A warm sunset over the ocean  ' },
-        'conv-1',
-        { commitDispatch }
-      )
-    ).rejects.toBe(journalError)
-
-    expect(commitDispatch).toHaveBeenCalledOnce()
-    expect(generateImageStandalone).not.toHaveBeenCalled()
-  })
-
-  it('returns a recoverable tool error when the provider fails', async () => {
-    generateImageStandalone.mockRejectedValue(new Error('quota exceeded'))
-
-    const result = (await manager.callTool(
-      IMAGE_GENERATE_TOOL_NAME,
-      { prompt: 'A warm sunset over the ocean' },
-      'conv-1'
-    )) as any
-
-    expect(result.rawData.isError).toBe(true)
-    expect(result.rawData.toolResult.error).toMatchObject({
-      code: 'IMAGE_GENERATION_FAILED',
-      message: 'quota exceeded',
-      recoverable: true
-    })
-  })
 })

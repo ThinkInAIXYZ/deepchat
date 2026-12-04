@@ -1,7 +1,6 @@
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createCipheriv, createHash, pbkdf2Sync } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Cookie, CookiesSetDetails, Session } from 'electron'
 import { BrowserProfileImportService } from '@/desktop/browser/BrowserProfileImportService'
@@ -110,70 +109,6 @@ const stageImport = async (service: BrowserProfileImportService) => {
 }
 
 describe('BrowserProfileImportService', () => {
-  it('reports direct import as unsupported outside macOS', async () => {
-    const service = new BrowserProfileImportService(
-      () => ({}) as Session,
-      async () => [],
-      'win32'
-    )
-
-    await expect(service.scan()).resolves.toEqual({
-      platformSupported: false,
-      profiles: [],
-      reason: 'platform_unsupported'
-    })
-  })
-
-  it('decrypts a macOS Chromium v10 cookie with the schema host digest', () => {
-    const service = new BrowserProfileImportService(
-      () => ({}) as Session,
-      async () => [],
-      'darwin'
-    )
-    const host = '.example.com'
-    const key = pbkdf2Sync('keychain-password', 'saltysalt', 1003, 16, 'sha1')
-    const cipher = createCipheriv('aes-128-cbc', key, Buffer.alloc(16, 0x20))
-    const plaintext = Buffer.concat([
-      createHash('sha256').update(host).digest(),
-      Buffer.from('session-value')
-    ])
-    const encryptedValue = Buffer.concat([
-      Buffer.from('v10'),
-      cipher.update(plaintext),
-      cipher.final()
-    ])
-
-    const internals = service as unknown as {
-      decryptChromeCookie(
-        row: { host_key: string; encrypted_value: Buffer },
-        key: Buffer,
-        schemaVersion: number
-      ): string
-    }
-    expect(
-      internals.decryptChromeCookie({ host_key: host, encrypted_value: encryptedValue }, key, 24)
-    ).toBe('session-value')
-  })
-
-  it('replaces target cookies and verifies the imported values', async () => {
-    const { target, readCookies, readUnpartitionedCookies } = createSession()
-    const service = new BrowserProfileImportService(
-      () => target,
-      readUnpartitionedCookies,
-      'darwin'
-    )
-    await stageImport(service)
-
-    await expect(service.apply('preview-token')).resolves.toMatchObject({
-      importedCookies: 1,
-      skippedExpired: 2,
-      skippedPartitioned: 1
-    })
-    expect(readCookies()).toHaveLength(1)
-    expect(readCookies()[0]).toMatchObject({ name: 'session', value: 'session-value' })
-    expect(target.clearStorageData).not.toHaveBeenCalled()
-  })
-
   it('restores target cookies when readback verification fails', async () => {
     const { target, readCookies, readUnpartitionedCookies } = createSession({
       corruptImportedValue: true

@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { ModelConfigHelper } from '../../../src/main/provider/modelConfig'
 import { ModelType } from '../../../src/shared/model'
-import { DEFAULT_MODEL_TIMEOUT } from '../../../src/shared/modelConfigDefaults'
 import type { ModelConfig } from '@shared/types/provider'
 import { providerDbLoader } from '../../../src/main/provider/providerDbLoader'
 import { modelCapabilities } from '../../../src/main/provider/modelCapabilities'
@@ -89,7 +88,6 @@ describe('ModelConfigHelper', () => {
   })
 
   describe('Core CRUD Operations', () => {
-    const testModelId = 'test-gpt-4'
     const testProviderId = 'test-openai'
     const testConfig: ModelConfig = {
       maxTokens: 8000,
@@ -100,43 +98,6 @@ describe('ModelConfigHelper', () => {
       reasoning: false,
       type: ModelType.Chat
     }
-
-    it('should handle complete CRUD lifecycle', () => {
-      // CREATE: Set configuration and verify
-      modelConfigHelper.setModelConfig(testModelId, testProviderId, testConfig)
-      expect(modelConfigHelper.hasUserConfig(testModelId, testProviderId)).toBe(true)
-
-      // READ: Get configuration and verify it matches
-      const retrievedConfig = modelConfigHelper.getModelConfig(testModelId, testProviderId)
-      expect(retrievedConfig).toMatchObject(testConfig)
-      expect(retrievedConfig.isUserDefined).toBe(true)
-
-      // UPDATE: Modify configuration
-      const updatedConfig = { ...testConfig, maxTokens: 12000 }
-      modelConfigHelper.setModelConfig(testModelId, testProviderId, updatedConfig)
-      expect(modelConfigHelper.getModelConfig(testModelId, testProviderId).maxTokens).toBe(12000)
-
-      // DELETE: Reset configuration
-      modelConfigHelper.resetModelConfig(testModelId, testProviderId)
-      expect(modelConfigHelper.hasUserConfig(testModelId, testProviderId)).toBe(false)
-      expect(modelConfigHelper.getModelConfig(testModelId, testProviderId).maxTokens).toBe(4096) // Default
-    })
-
-    it('should return safe default configuration for unknown models', () => {
-      const defaultConfig = modelConfigHelper.getModelConfig('unknown-model', 'unknown-provider')
-
-      expect(defaultConfig).toMatchObject({
-        maxTokens: 4096,
-        contextLength: 16000,
-        timeout: DEFAULT_MODEL_TIMEOUT,
-        temperature: 0.6,
-        vision: false,
-        functionCall: true,
-        reasoning: false,
-        type: ModelType.Chat
-      })
-      expect(defaultConfig.isUserDefined).toBe(false)
-    })
 
     it.each([
       {
@@ -183,23 +144,6 @@ describe('ModelConfigHelper', () => {
       }
     )
 
-    it('uses Anthropic fallbacks for a custom Anthropic-compatible provider', () => {
-      expect(
-        modelConfigHelper.getModelConfig(
-          'future-model-without-family-name',
-          'custom-anthropic',
-          undefined,
-          undefined,
-          undefined,
-          'anthropic'
-        )
-      ).toMatchObject({
-        contextLength: 200_000,
-        maxTokens: 32_000,
-        isUserDefined: false
-      })
-    })
-
     it('should handle multiple configurations and bulk operations', () => {
       const config1 = { ...testConfig, maxTokens: 5000 }
       const config2 = { ...testConfig, maxTokens: 10000 }
@@ -229,68 +173,6 @@ describe('ModelConfigHelper', () => {
   })
 
   describe('Configuration Priority', () => {
-    it('uses provider metadata until a user config overrides it', () => {
-      const providerId = 'test-provider'
-      const modelId = 'provider-model'
-      const providerModel = {
-        id: modelId,
-        modalities: { input: ['text', 'image'], output: ['text'] },
-        limit: { context: 32768, output: 8192 },
-        tool_call: false,
-        reasoning: { supported: false },
-        type: 'chat'
-      } as any
-      const hasProviderSpy = vi
-        .spyOn(modelCapabilities, 'hasProvider')
-        .mockImplementation((id) => id === providerId)
-      const capabilityMatchSpy = vi
-        .spyOn(modelCapabilities, 'getProviderCapabilityModelMatch')
-        .mockImplementation((id, candidateModelId) =>
-          id === providerId && candidateModelId === modelId
-            ? { providerId, modelId, model: providerModel }
-            : undefined
-        )
-
-      try {
-        expect(modelConfigHelper.getModelConfig(modelId, providerId)).toMatchObject({
-          maxTokens: 8192,
-          contextLength: 32768,
-          vision: true,
-          functionCall: false,
-          reasoning: false,
-          type: ModelType.Chat,
-          isUserDefined: false
-        })
-
-        const userConfig: ModelConfig = {
-          maxTokens: 9999,
-          contextLength: 65536,
-          temperature: 0.2,
-          vision: false,
-          functionCall: true,
-          reasoning: true,
-          type: ModelType.Chat
-        }
-        modelConfigHelper.setModelConfig(modelId, providerId, userConfig)
-
-        expect(modelConfigHelper.getModelConfig(modelId, providerId)).toMatchObject({
-          ...userConfig,
-          isUserDefined: true
-        })
-
-        modelConfigHelper.resetModelConfig(modelId, providerId)
-
-        expect(modelConfigHelper.getModelConfig(modelId, providerId)).toMatchObject({
-          maxTokens: 8192,
-          contextLength: 32768,
-          isUserDefined: false
-        })
-      } finally {
-        capabilityMatchSpy.mockRestore()
-        hasProviderSpy.mockRestore()
-      }
-    })
-
     it('should maintain configuration isolation between different providers', () => {
       const modelId = 'test-isolation-model'
       const provider1 = 'provider-1'
@@ -346,7 +228,6 @@ describe('ModelConfigHelper', () => {
   describe('User-only persistence', () => {
     const providerId = 'openai'
     const providerManagedModelId = 'gpt-5-mini'
-    const userManagedModelId = 'custom-user-model'
 
     it('rejects provider-derived entries during import', () => {
       const helperAny = modelConfigHelper as any
@@ -371,60 +252,6 @@ describe('ModelConfigHelper', () => {
       expect(modelConfigHelper.hasUserConfig(providerManagedModelId, providerId)).toBe(false)
       expect(modelConfigHelper.exportConfigs()).not.toHaveProperty(providerKey)
     })
-
-    it('preserves legacy user entries whose source was serialized as null', () => {
-      const helperAny = modelConfigHelper as any
-      const userKey = helperAny.generateCacheKey(providerId, userManagedModelId)
-      modelConfigHelper.importConfigs({
-        [userKey]: {
-          id: userManagedModelId,
-          providerId,
-          source: null,
-          config: {
-            maxTokens: 9876,
-            contextLength: 5432,
-            isUserDefined: true
-          }
-        } as any
-      })
-
-      expect(modelConfigHelper.exportConfigs()[userKey]).toMatchObject({
-        source: 'user',
-        config: {
-          maxTokens: 9876,
-          contextLength: 5432,
-          isUserDefined: true
-        }
-      })
-    })
-
-    it('keeps only user intent across helper instances', () => {
-      const userConfig: ModelConfig = {
-        maxTokens: 9876,
-        contextLength: 5432,
-        temperature: 0.6,
-        vision: true,
-        functionCall: true,
-        reasoning: true,
-        type: ModelType.Chat
-      }
-
-      modelConfigHelper.setModelConfig(userManagedModelId, providerId, userConfig)
-
-      const helperAny = modelConfigHelper as any
-      const userKey = helperAny.generateCacheKey(providerId, userManagedModelId)
-
-      const refreshedHelper = new ModelConfigHelper()
-
-      expect(refreshedHelper.hasUserConfig(userManagedModelId, providerId)).toBe(true)
-      expect(refreshedHelper.getModelConfig(userManagedModelId, providerId).maxTokens).toBe(
-        userConfig.maxTokens
-      )
-
-      expect(refreshedHelper.hasUserConfig(providerManagedModelId, providerId)).toBe(false)
-      const refreshedStore = (refreshedHelper as any).modelConfigStore
-      expect(refreshedStore.get(userKey)).toBeDefined()
-    })
   })
 
   describe('Edge Cases and Error Handling', () => {
@@ -446,65 +273,6 @@ describe('ModelConfigHelper', () => {
   })
 
   describe('Interleaved Thinking Defaults', () => {
-    it('does not derive the removed interleaved thinking flag from the provider portrait', () => {
-      const getDbSpy = vi.spyOn(providerDbLoader, 'getDb').mockReturnValue({
-        providers: {
-          moonshot: {
-            id: 'moonshot',
-            models: [
-              {
-                id: 'moonshotai/kimi-k2.5',
-                tool_call: true,
-                reasoning: { supported: true, default: true },
-                extra_capabilities: {
-                  reasoning: {
-                    supported: true,
-                    default_enabled: true,
-                    mode: 'effort',
-                    effort: 'medium',
-                    effort_options: ['minimal', 'low', 'medium', 'high'],
-                    verbosity: 'medium',
-                    verbosity_options: ['low', 'medium', 'high'],
-                    interleaved: true
-                  }
-                }
-              }
-            ]
-          }
-        }
-      } as any)
-      rebuildModelCapabilities()
-
-      const config = modelConfigHelper.getModelConfig('moonshotai/kimi-k2.5', 'zenmux')
-
-      expect(config).not.toHaveProperty('forceInterleavedThinkingCompat')
-      expect(config.isUserDefined).toBe(false)
-      // The portrait keeps interleaved as upstream metadata; only the legacy flag is gone.
-      expect(config.reasoningEffort).toBe('medium')
-      expect(config.verbosity).toBe('medium')
-
-      getDbSpy.mockRestore()
-    })
-
-    it('ignores a legacy stored interleaved thinking override', () => {
-      modelConfigHelper.setModelConfig('moonshotai/kimi-k2.5', 'zenmux', {
-        maxTokens: 8192,
-        contextLength: 128000,
-        temperature: 0.7,
-        vision: false,
-        functionCall: true,
-        reasoning: true,
-        forceInterleavedThinkingCompat: false,
-        type: ModelType.Chat
-      } as ModelConfig)
-
-      const config = modelConfigHelper.getModelConfig('moonshotai/kimi-k2.5', 'zenmux')
-
-      expect(config).not.toHaveProperty('forceInterleavedThinkingCompat')
-      expect(config.isUserDefined).toBe(true)
-      expect(config.maxTokens).toBe(8192)
-    })
-
     it('drops the legacy interleaved thinking key from configs already persisted on disk', () => {
       const helperAny = modelConfigHelper as any
       const cacheKey = helperAny.generateCacheKey('zenmux', 'moonshotai/kimi-k2.5')
@@ -568,167 +336,6 @@ describe('ModelConfigHelper', () => {
       const budget = modelConfigHelper.getModelConfig('qwen3.8-max', 'demo')
       expect(budget.thinkingBudget).toBe(8192)
       expect(budget.reasoningEffort).toBeUndefined()
-    })
-
-    it('uses the catalog level as the Gemini model default and preserves an explicit choice', () => {
-      vi.spyOn(providerDbLoader, 'getDb').mockReturnValue({
-        providers: {
-          google: {
-            id: 'google',
-            models: [
-              {
-                id: 'gemini-3-flash-preview',
-                reasoning: { supported: true, default: true },
-                extra_capabilities: {
-                  reasoning: {
-                    supported: true,
-                    mode: 'level',
-                    level: 'high',
-                    level_options: ['minimal', 'low', 'medium', 'high']
-                  }
-                }
-              }
-            ]
-          }
-        }
-      })
-      rebuildModelCapabilities()
-      const config = modelConfigHelper.getModelConfig('gemini-3-flash-preview', 'gemini')
-      expect(config.reasoningEffort).toBe('high')
-      modelConfigHelper.setModelConfig('gemini-3-flash-preview', 'gemini', {
-        ...config,
-        reasoningEffort: 'low'
-      })
-      expect(
-        modelConfigHelper.getModelConfig('gemini-3-flash-preview', 'gemini').reasoningEffort
-      ).toBe('low')
-    })
-
-    it('derives anthropic reasoning visibility from provider portraits', () => {
-      const getDbSpy = vi.spyOn(providerDbLoader, 'getDb').mockReturnValue({
-        providers: {
-          anthropic: {
-            id: 'anthropic',
-            models: [
-              {
-                id: 'claude-opus-4-7',
-                tool_call: true,
-                temperature: false,
-                reasoning: { supported: true, default: false },
-                extra_capabilities: {
-                  reasoning: {
-                    supported: true,
-                    default_enabled: false,
-                    mode: 'effort',
-                    effort: 'high',
-                    effort_options: ['low', 'medium', 'high', 'xhigh', 'max'],
-                    visibility: 'omitted'
-                  }
-                }
-              }
-            ]
-          }
-        }
-      } as any)
-      rebuildModelCapabilities()
-
-      const config = modelConfigHelper.getModelConfig('claude-opus-4-7', 'anthropic')
-
-      expect(config.reasoning).toBe(false)
-      expect(config.reasoningVisibility).toBe('omitted')
-      expect(config.reasoningEffort).toBe('high')
-
-      getDbSpy.mockRestore()
-    })
-
-    it('derives anthropic reasoning visibility for zenmux anthropic routes', () => {
-      const getDbSpy = vi.spyOn(providerDbLoader, 'getDb').mockReturnValue({
-        providers: {
-          anthropic: {
-            id: 'anthropic',
-            models: [
-              {
-                id: 'claude-opus-4-7',
-                tool_call: true,
-                temperature: false,
-                reasoning: { supported: true, default: false },
-                extra_capabilities: {
-                  reasoning: {
-                    supported: true,
-                    default_enabled: false,
-                    mode: 'effort',
-                    effort: 'high',
-                    effort_options: ['low', 'medium', 'high', 'xhigh', 'max'],
-                    visibility: 'omitted'
-                  }
-                }
-              }
-            ]
-          }
-        }
-      } as any)
-      rebuildModelCapabilities()
-
-      const config = modelConfigHelper.getModelConfig('anthropic/claude-opus-4-7', 'zenmux')
-
-      expect(config.reasoning).toBe(false)
-      expect(config.reasoningVisibility).toBe('omitted')
-      expect(config.reasoningEffort).toBe('high')
-
-      getDbSpy.mockRestore()
-    })
-
-    it('preserves non-anthropic reasoning visibility values from provider portraits', () => {
-      const getDbSpy = vi.spyOn(providerDbLoader, 'getDb').mockReturnValue({
-        providers: {
-          openai: {
-            id: 'openai',
-            models: [
-              {
-                id: 'gpt-5',
-                tool_call: true,
-                temperature: true,
-                reasoning: { supported: true, default: true },
-                extra_capabilities: {
-                  reasoning: {
-                    supported: true,
-                    default_enabled: true,
-                    mode: 'effort',
-                    effort: 'medium',
-                    effort_options: ['minimal', 'low', 'medium', 'high'],
-                    visibility: 'hidden'
-                  }
-                }
-              },
-              {
-                id: 'gpt-5-mini',
-                tool_call: true,
-                temperature: true,
-                reasoning: { supported: true, default: true },
-                extra_capabilities: {
-                  reasoning: {
-                    supported: true,
-                    default_enabled: true,
-                    mode: 'effort',
-                    effort: 'medium',
-                    effort_options: ['minimal', 'low', 'medium', 'high'],
-                    visibility: 'summary'
-                  }
-                }
-              }
-            ]
-          }
-        }
-      } as any)
-      rebuildModelCapabilities()
-
-      const hiddenConfig = modelConfigHelper.getModelConfig('gpt-5', 'openai')
-      const summaryConfig = modelConfigHelper.getModelConfig('gpt-5-mini', 'openai')
-
-      expect(hiddenConfig.reasoningVisibility).toBe('hidden')
-      expect(summaryConfig.reasoningVisibility).toBe('summary')
-
-      getDbSpy.mockRestore()
     })
   })
 

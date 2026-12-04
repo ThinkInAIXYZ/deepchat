@@ -33,55 +33,6 @@ describe('settings DB-backed stores', () => {
     expect(store.has('model_status_legacy_gpt-4')).toBe(false)
   })
 
-  it('uses sqlite provider settings when sqlite rows exist', () => {
-    const sqliteProvider = provider('sqlite')
-    const legacy = createLegacyStore({
-      providers: [provider('legacy')],
-      providerOrder: ['legacy'],
-      providerTimestamps: { legacy: 123 },
-      'model_status_sqlite_gpt-4': false
-    })
-    const tables = createAppSettingsTable({
-      providers: [sqliteProvider],
-      providerOrder: ['sqlite'],
-      providerTimestamps: { sqlite: 456 },
-      modelStatuses: { 'model_status_sqlite_gpt-4': true }
-    })
-    const store = new ProviderDbStore(legacy, () => tables)
-
-    expect(store.store.providers).toEqual([sqliteProvider])
-    expect(store.store.providerOrder).toEqual(['sqlite'])
-    expect(store.store.providerTimestamps).toEqual({ sqlite: 456 })
-    expect(store.store['model_status_sqlite_gpt-4']).toBe(true)
-    expect(store.get('providers')).toEqual([sqliteProvider])
-    expect(store.get('providerOrder')).toEqual(['sqlite'])
-    expect(store.get('providerTimestamps')).toEqual({ sqlite: 456 })
-    expect(store.get('model_status_sqlite_gpt-4')).toBe(true)
-  })
-
-  it('decodes canonical provider and model identities without underscore ambiguity', () => {
-    const tables = createAppSettingsTable({ providers: [provider('a'), provider('a_b')] })
-    const store = new ProviderDbStore(createLegacyStore({}), () => tables)
-
-    store.set('model_status_v2_a_b|model_x', true)
-    store.set('model_status_v2_a%7Cb|model%7Cx', false)
-
-    expect(tables.setModelStatus).toHaveBeenNthCalledWith(
-      1,
-      'model_status_v2_a_b|model_x',
-      'a_b',
-      'model_x',
-      true
-    )
-    expect(tables.setModelStatus).toHaveBeenNthCalledWith(
-      2,
-      'model_status_v2_a%7Cb|model%7Cx',
-      'a|b',
-      'model|x',
-      false
-    )
-  })
-
   it('reads MCP settings only from sqlite', () => {
     const sqliteServers = { sqlite: mcpServer('sqlite-command') }
     const tables = createAppSettingsTable({

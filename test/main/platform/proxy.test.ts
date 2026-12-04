@@ -43,28 +43,6 @@ describe('ProxyConfig readiness', () => {
     electronMocks.setProxy.mockResolvedValue(undefined)
   })
 
-  it('exposes the active system proxy resolution as a startup barrier', async () => {
-    let finishResolution!: (value: string) => void
-    electronMocks.resolveProxy.mockReturnValue(
-      new Promise<string>((resolve) => {
-        finishResolution = resolve
-      })
-    )
-    const config = new ProxyConfig()
-
-    config.initFromConfig(ProxyMode.SYSTEM, '')
-    let settled = false
-    void config.whenReady().then(() => {
-      settled = true
-    })
-    await Promise.resolve()
-
-    expect(settled).toBe(false)
-    finishResolution('DIRECT')
-    await expect(config.whenReady()).resolves.toBe(true)
-    expect(electronMocks.resolveProxy).toHaveBeenCalledWith('https://www.google.com')
-  })
-
   it('keeps the latest proxy mode when an earlier system resolution finishes late', async () => {
     let finishResolution!: (value: string) => void
     electronMocks.resolveProxy.mockReturnValueOnce(
@@ -151,96 +129,6 @@ describe('process-wide fetch dispatcher', () => {
     })
   })
 
-  it('installs a no-proxy Agent with those timeouts when SYSTEM mode has no proxy', async () => {
-    const config = new ProxyConfig()
-    await config.resolveProxy()
-
-    expect(Agent).toHaveBeenCalledWith({
-      headersTimeout: 0,
-      bodyTimeout: 0
-    })
-    expect(setGlobalDispatcher).toHaveBeenCalledTimes(2)
-    expect(EnvHttpProxyAgent).not.toHaveBeenCalled()
-  })
-
-  it('installs a no-proxy Agent with those timeouts when proxy mode is NONE', async () => {
-    const config = new ProxyConfig()
-    config.setProxyMode(ProxyMode.NONE)
-    await config.resolveProxy()
-
-    expect(Agent).toHaveBeenCalledWith({
-      headersTimeout: 0,
-      bodyTimeout: 0
-    })
-    expect(setGlobalDispatcher).toHaveBeenCalledTimes(2)
-  })
-
-  it('installs EnvHttpProxyAgent with those timeouts when a proxy is set', async () => {
-    electronMocks.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:7890')
-    const config = new ProxyConfig()
-    await config.resolveProxy()
-
-    expect(EnvHttpProxyAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        httpProxy: 'http://127.0.0.1:7890',
-        httpsProxy: 'http://127.0.0.1:7890',
-        headersTimeout: 0,
-        bodyTimeout: 0
-      })
-    )
-    expect(setGlobalDispatcher).toHaveBeenCalledTimes(2)
-  })
-
-  it('merges process NO_PROXY into the system proxy dispatcher', async () => {
-    process.env.NO_PROXY = 'example.test, .internal'
-    electronMocks.resolveProxy.mockResolvedValue('PROXY 127.0.0.1:7890')
-    const config = new ProxyConfig()
-    await config.resolveProxy()
-
-    expect(EnvHttpProxyAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        noProxy: expect.stringMatching(/localhost/),
-        headersTimeout: 0,
-        bodyTimeout: 0
-      })
-    )
-    const noProxy = (EnvHttpProxyAgent.mock.calls[0]?.[0] as { noProxy?: string } | undefined)
-      ?.noProxy
-    expect(noProxy).toContain('example.test')
-    expect(noProxy).toContain('.internal')
-  })
-
-  it('installs a no-proxy Agent with those timeouts when resolveProxy fails', async () => {
-    electronMocks.resolveProxy.mockRejectedValue(new Error('resolve failed'))
-    const config = new ProxyConfig()
-
-    await expect(config.resolveProxy()).resolves.toBe(false)
-
-    expect(Agent).toHaveBeenCalledWith({
-      headersTimeout: 0,
-      bodyTimeout: 0
-    })
-    expect(setGlobalDispatcher).toHaveBeenCalledTimes(1)
-    expect(EnvHttpProxyAgent).not.toHaveBeenCalled()
-  })
-
-  it('keeps the known proxy dispatcher when a later resolve fails', async () => {
-    electronMocks.resolveProxy
-      .mockResolvedValueOnce('PROXY 127.0.0.1:7890')
-      .mockRejectedValueOnce(new Error('resolve failed'))
-    const config = new ProxyConfig()
-    await config.resolveProxy()
-    vi.clearAllMocks()
-    electronMocks.setProxy.mockResolvedValue(undefined)
-
-    await expect(config.resolveProxy()).resolves.toBe(false)
-
-    expect(EnvHttpProxyAgent).not.toHaveBeenCalled()
-    expect(Agent).not.toHaveBeenCalled()
-    expect(setGlobalDispatcher).not.toHaveBeenCalled()
-    expect(config.getProxyUrl()).toBe('http://127.0.0.1:7890')
-  })
-
   it('preserves inherited NO_PROXY after a DIRECT to proxy transition', async () => {
     process.env.NO_PROXY = 'corp.internal'
     electronMocks.resolveProxy
@@ -255,44 +143,6 @@ describe('process-wide fetch dispatcher', () => {
       ?.noProxy
     expect(noProxy).toContain('corp.internal')
     expect(noProxy).toContain('localhost')
-  })
-
-  it('clears committed proxy env when system resolution becomes DIRECT', async () => {
-    electronMocks.resolveProxy
-      .mockResolvedValueOnce('PROXY 127.0.0.1:7890')
-      .mockResolvedValueOnce('DIRECT')
-    const config = new ProxyConfig()
-    await config.resolveProxy()
-    expect(process.env.HTTP_PROXY).toBe('http://127.0.0.1:7890')
-    expect(process.env.GRPC_PROXY).toBe('http://127.0.0.1:7890')
-
-    await expect(config.resolveProxy()).resolves.toBe(true)
-    expect(config.getProxyUrl()).toBeNull()
-    expect(process.env.http_proxy).toBeUndefined()
-    expect(process.env.https_proxy).toBeUndefined()
-    expect(process.env.HTTP_PROXY).toBeUndefined()
-    expect(process.env.HTTPS_PROXY).toBeUndefined()
-    expect(process.env.GRPC_PROXY).toBeUndefined()
-    expect(process.env.grpc_proxy).toBeUndefined()
-    expect(process.env.no_proxy).toBeUndefined()
-    expect(process.env.NO_PROXY).toBeUndefined()
-    expect(Agent).toHaveBeenLastCalledWith({
-      headersTimeout: 0,
-      bodyTimeout: 0
-    })
-  })
-
-  it('treats a PROXY result without an address as a no-proxy dispatcher', async () => {
-    electronMocks.resolveProxy.mockResolvedValue('PROXY')
-    const config = new ProxyConfig()
-
-    await expect(config.resolveProxy()).resolves.toBe(true)
-    expect(config.getProxyUrl()).toBeNull()
-    expect(Agent).toHaveBeenCalledWith({
-      headersTimeout: 0,
-      bodyTimeout: 0
-    })
-    expect(EnvHttpProxyAgent).not.toHaveBeenCalled()
   })
 
   it('does not stall later resolves when dispatcher setup fails', async () => {

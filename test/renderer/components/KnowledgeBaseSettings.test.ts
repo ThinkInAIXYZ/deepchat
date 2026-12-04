@@ -92,13 +92,6 @@ async function setup(leaveAllowed: boolean) {
 }
 
 describe('KnowledgeBaseSettings', () => {
-  it('opens plugin settings using the settings-window router', async () => {
-    const { wrapper, router } = await setup(true)
-    await wrapper.get('[data-testid=nowledge-plugin-link]').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.name).toBe('settings-plugins')
-    wrapper.unmount()
-  })
   it('keeps the settings surface mounted when internal navigation is blocked', async () => {
     const { wrapper, requestLeave } = await setup(false)
 

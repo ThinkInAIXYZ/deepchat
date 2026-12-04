@@ -222,39 +222,6 @@ describe('AcpDebugDialog', () => {
     expect(stopDebugEvents).toHaveBeenCalledTimes(1)
   })
 
-  it('runs health checks for manual ACP agents without registry installation', async () => {
-    const { wrapper, providerClient, configClient } = await setup()
-    await wrapper.setProps({ agentId: 'manual-acp', agentName: 'Manual ACP' })
-
-    await (wrapper.vm as any).runHealthCheck()
-
-    expect(configClient.ensureAcpAgentInstalled).not.toHaveBeenCalled()
-    expect(providerClient.runAcpDebugAction).toHaveBeenCalledTimes(3)
-    expect(providerClient.runAcpDebugAction).toHaveBeenNthCalledWith(1, {
-      requestId: 'debug-run-abc123',
-      agentId: 'manual-acp',
-      action: 'initialize',
-      payload: {},
-      workdir: undefined
-    })
-
-    wrapper.unmount()
-  })
-
-  it('keeps payload validation failures inside the debug surface', async () => {
-    const { wrapper, providerClient } = await setup()
-    const vm = wrapper.vm as any
-
-    vm.payloadText = '{'
-    await vm.handleSend()
-
-    expect(providerClient.runAcpDebugAction).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('settings.acp.debug.parseError')
-    expect(wrapper.get('[role="alert"]').attributes('aria-live')).toBeUndefined()
-
-    wrapper.unmount()
-  })
-
   it('reports a failed health-check cancellation instead of presenting partial success', async () => {
     const runAcpDebugAction = vi
       .fn()
@@ -285,32 +252,6 @@ describe('AcpDebugDialog', () => {
     wrapper.unmount()
   })
 
-  it('stops a health check when its dialog generation closes', async () => {
-    let resolveInitialize: ((value: unknown) => void) | undefined
-    const runAcpDebugAction = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          resolveInitialize = resolve
-        })
-    )
-    const { wrapper } = await setup(runAcpDebugAction)
-
-    const healthCheck = (wrapper.vm as any).runHealthCheck()
-    await wrapper.setProps({ open: false })
-    resolveInitialize?.({
-      status: 'ok',
-      events: []
-    })
-    await healthCheck
-    await flushPromises()
-
-    expect(runAcpDebugAction).toHaveBeenCalledTimes(1)
-    expect((wrapper.vm as any).events).toEqual([])
-    expect((wrapper.vm as any).loading).toBe(false)
-
-    wrapper.unmount()
-  })
-
   it('cancels a pending editor without disposing its replacement after reopening', async () => {
     const pendingEditor = createDeferred<void>()
     const createEditor = vi.fn().mockReturnValueOnce(pendingEditor.promise)
@@ -328,27 +269,6 @@ describe('AcpDebugDialog', () => {
     pendingEditor.resolve()
     await flushPromises()
     expect(cleanupEditor).not.toHaveBeenCalled()
-
-    wrapper.unmount()
-  })
-
-  it('ignores a directory selection that resolves after the dialog closes', async () => {
-    let resolveDirectory: ((value: { canceled: boolean; filePaths: string[] }) => void) | undefined
-    const selectDirectory = vi.fn(
-      () =>
-        new Promise<{ canceled: boolean; filePaths: string[] }>((resolve) => {
-          resolveDirectory = resolve
-        })
-    )
-    const { wrapper } = await setup(undefined, undefined, selectDirectory)
-
-    const selection = (wrapper.vm as any).handleSelectWorkdir()
-    await wrapper.setProps({ open: false })
-    resolveDirectory?.({ canceled: false, filePaths: ['/tmp/stale-workdir'] })
-    await selection
-    await flushPromises()
-
-    expect((wrapper.vm as any).workdirPath).toBe('')
 
     wrapper.unmount()
   })

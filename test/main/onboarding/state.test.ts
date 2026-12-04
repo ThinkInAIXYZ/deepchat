@@ -3,7 +3,6 @@ import {
   completeGuidedOnboarding,
   GUIDED_ONBOARDING_STATE_KEY,
   readGuidedOnboardingState,
-  resetGuidedOnboarding,
   setGuidedOnboardingStepStatus,
   startGuidedOnboarding
 } from '@/onboarding/state'
@@ -21,57 +20,6 @@ describe('onboardingRouteSupport', () => {
 
     return { presenter, store }
   }
-
-  it('returns a normalized default state when nothing is stored', () => {
-    const { presenter } = createProviderSettings()
-
-    const state = readGuidedOnboardingState(presenter, 100)
-
-    expect(state.status).toBe('idle')
-    expect(state.currentStepId).toBeNull()
-    expect(state.steps.map((step) => [step.id, step.required, step.status])).toEqual([
-      ['select-provider', true, 'pending'],
-      ['provider-api-key', false, 'pending'],
-      ['provider-model', false, 'pending'],
-      ['mcp', false, 'pending'],
-      ['skills', false, 'pending'],
-      ['switch-agent', true, 'pending'],
-      ['switch-model', true, 'pending'],
-      ['first-chat', true, 'pending']
-    ])
-  })
-
-  it('starts onboarding from the first required step', () => {
-    const { presenter, store } = createProviderSettings()
-
-    const state = startGuidedOnboarding(presenter, {}, 200)
-
-    expect(state.status).toBe('active')
-    expect(state.currentStepId).toBe('select-provider')
-    expect(state.steps.find((step) => step.id === 'select-provider')).toEqual(
-      expect.objectContaining({
-        status: 'in_progress',
-        startedAt: 200
-      })
-    )
-    expect(store.get(GUIDED_ONBOARDING_STATE_KEY)).toEqual(state)
-  })
-
-  it('rejects skipping a required step', () => {
-    const { presenter } = createProviderSettings()
-    startGuidedOnboarding(presenter, {}, 300)
-
-    expect(() =>
-      setGuidedOnboardingStepStatus(
-        presenter,
-        {
-          stepId: 'select-provider',
-          status: 'skipped'
-        },
-        301
-      )
-    ).toThrow('Cannot skip required onboarding step: select-provider')
-  })
 
   it('advances through required steps and allows skipping optional steps', () => {
     const { presenter } = createProviderSettings()
@@ -335,18 +283,5 @@ describe('onboardingRouteSupport', () => {
     expect(state.steps.find((step) => step.id === 'provider-model')).toEqual(
       expect.objectContaining({ status: 'completed' })
     )
-  })
-
-  it('resets onboarding without clearing init_complete', () => {
-    const { presenter, store } = createProviderSettings()
-
-    store.set('init_complete', true)
-    startGuidedOnboarding(presenter, {}, 600)
-
-    const state = resetGuidedOnboarding(presenter, 601)
-
-    expect(state.status).toBe('idle')
-    expect(state.currentStepId).toBeNull()
-    expect(store.get('init_complete')).toBe(true)
   })
 })

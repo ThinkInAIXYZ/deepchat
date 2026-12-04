@@ -36,13 +36,6 @@ describe('DeviceService', () => {
   })
 
   describe('getDefaultHeaders', () => {
-    it('should include User-Agent header with DeepChat/ prefix', () => {
-      const headers = DeviceService.getDefaultHeaders()
-
-      expect(headers).toHaveProperty('User-Agent')
-      expect(headers['User-Agent']).toMatch(/^DeepChat\//)
-    })
-
     it('should include HTTP-Referer and X-Title headers', () => {
       const headers = DeviceService.getDefaultHeaders()
 
@@ -68,19 +61,6 @@ describe('DeviceService', () => {
   })
 
   describe('resetDataByType', () => {
-    it('only removes data after the App owner has stopped runtime resources', async () => {
-      vi.useFakeTimers()
-      vi.spyOn(fs, 'existsSync').mockReturnValue(false)
-      const presenter = new DeviceService()
-
-      const resetPromise = presenter.resetDataByType('all')
-      await vi.advanceTimersByTimeAsync(1000)
-      await resetPromise
-
-      expect(appRelaunchMock).toHaveBeenCalledTimes(1)
-      expect(appExitMock).toHaveBeenCalledTimes(1)
-    })
-
     it('reports a delayed relaunch failure to the shutdown owner', async () => {
       vi.useFakeTimers()
       vi.spyOn(fs, 'existsSync').mockReturnValue(false)

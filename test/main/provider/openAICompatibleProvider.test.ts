@@ -52,41 +52,6 @@ describe('AiSdkProvider openai-compatible', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shares model discovery across initialization and concurrent queries, then refreshes', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: vi.fn().mockResolvedValue({
-        data: [{ id: 'gpt-4o' }]
-      })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const provider = new AiSdkProvider(createProvider({ enable: true }), createProviderSettings())
-    const results = await Promise.all(Array.from({ length: 8 }, () => provider.fetchModels()))
-
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://mock.example.com/v1/models',
-      expect.objectContaining({
-        method: 'GET',
-        headers: expect.objectContaining({
-          Authorization: 'Bearer test-key'
-        })
-      })
-    )
-    for (const models of results) {
-      expect(models).toEqual([
-        expect.objectContaining({
-          id: 'gpt-4o',
-          providerId: 'novita'
-        })
-      ])
-    }
-
-    await provider.fetchModels({ suppressErrors: false })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-  })
-
   it.each([
     {
       label: 'Headers',

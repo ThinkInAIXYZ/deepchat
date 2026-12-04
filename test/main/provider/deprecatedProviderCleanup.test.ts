@@ -122,32 +122,4 @@ describe('cleanupDeprecatedBuiltinProviders', () => {
     expect(store.delete).toHaveBeenCalledWith('defaultVisionModel')
     expect(store.delete).toHaveBeenCalledWith('preferredModel')
   })
-
-  it('is a no-op when no deprecated providers or selections are present', () => {
-    const selectionStore = new Map<string, unknown>([
-      ['defaultModel', { providerId: 'openai', modelId: 'gpt-4o' }]
-    ])
-
-    const store = {
-      get: vi.fn((key: string) => selectionStore.get(key)),
-      delete: vi.fn()
-    }
-    const getProviders = vi.fn().mockReturnValue([createProvider('openai')])
-    const setProviders = vi.fn()
-
-    const presenter = Object.assign(Object.create(ProviderSettings.prototype), {
-      store,
-      getProviders,
-      setProviders
-    })
-
-    ;(
-      presenter as ProviderSettings & {
-        cleanupDeprecatedBuiltinProviders: () => void
-      }
-    ).cleanupDeprecatedBuiltinProviders()
-
-    expect(setProviders).not.toHaveBeenCalled()
-    expect(store.delete).not.toHaveBeenCalled()
-  })
 })

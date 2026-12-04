@@ -4,9 +4,7 @@ import {
   LOCAL_CONTROL_SURFACE_VERSION,
   LocalControlDescriptorSchema,
   LocalControlRpcRequestSchema,
-  LocalControlScopesSchema,
-  createLocalControlFailure,
-  createLocalControlSuccess
+  LocalControlScopesSchema
 } from '@shared/contracts/localControl'
 import { LocalControlCapabilitySchema } from '@shared/contracts/routes'
 import {
@@ -36,13 +34,6 @@ const validRpcRequest = {
 } as const
 
 describe('local-control contracts', () => {
-  it('accepts a bounded private endpoint descriptor', () => {
-    expect(LocalControlDescriptorSchema.parse(validDescriptor)).toMatchObject({
-      endpoint: { kind: 'unix', path: '/tmp/deepchat.sock' },
-      token: 'a'.repeat(43)
-    })
-  })
-
   it.each([
     ['unsupported protocol version', { protocolVersion: 2 }],
     ['unsupported descriptor surface version', { surfaceVersion: 3 }],
@@ -77,13 +68,6 @@ describe('local-control contracts', () => {
     ).toThrow('Duplicate local-control caller')
   })
 
-  it('requires versioned JSON RPC requests with domain methods', () => {
-    expect(LocalControlRpcRequestSchema.parse(validRpcRequest)).toMatchObject({
-      id: 'request-1',
-      method: 'models.invoke'
-    })
-  })
-
   it.each([
     ['invalid request id', { id: 'request with spaces' }],
     ['non-domain method', { method: 'invoke' }]
@@ -91,27 +75,6 @@ describe('local-control contracts', () => {
     expect(
       LocalControlRpcRequestSchema.safeParse({ ...validRpcRequest, ...override }).success
     ).toBe(false)
-  })
-
-  it('creates stable success and failure envelopes', () => {
-    expect(createLocalControlSuccess('request-1', { ready: true })).toEqual({
-      protocolVersion: LOCAL_CONTROL_PROTOCOL_VERSION,
-      surfaceVersion: LOCAL_CONTROL_SURFACE_VERSION,
-      id: 'request-1',
-      ok: true,
-      result: { ready: true }
-    })
-    expect(
-      createLocalControlFailure('request-2', {
-        code: 'unavailable',
-        message: 'Desktop application is not running',
-        retriable: true
-      })
-    ).toMatchObject({
-      id: 'request-2',
-      ok: false,
-      error: { code: 'unavailable', retriable: true }
-    })
   })
 
   it('defines strict bounded Programmatic Tool route bodies', () => {

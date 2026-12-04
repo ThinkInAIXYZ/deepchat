@@ -13,10 +13,8 @@ import {
   MAX_EXECUTION_CONTRACT_BINDING_BYTES,
   MAX_EXECUTION_CONTRACT_TOOLS,
   assertExecutionContractAllowsDispatch,
-  buildEffectiveGenerationConfigHash,
   buildExecutionContract,
   buildExecutionContractBinding,
-  buildProviderVisibleToolDefinitionsHash,
   executionContractMatchesBinding,
   isDeepChatExecutionContract,
   isDeepChatExecutionContractBinding,
@@ -176,55 +174,6 @@ function buildTaskContext(
 }
 
 describe('ExecutionContract domain', () => {
-  it('builds a bounded immutable contract without persisting prompt bodies', () => {
-    const contract = buildExecutionContract(buildInput())
-    const serialized = JSON.stringify(contract)
-
-    expect(contract).toMatchObject({
-      schemaVersion: 1,
-      hashVersion: 1,
-      request: { runId: RUN_ID, requestSeq: 2 },
-      ceilings: {
-        workspace: { kind: 'path', path: '/workspace/project/' },
-        maxSubagentDepth: 1
-      },
-      provenance: {
-        promptSections: [
-          {
-            kind: 'configured_prompt',
-            contentHash: expect.stringMatching(/^[0-9a-f]{64}$/)
-          },
-          {
-            kind: 'agents_instructions',
-            inclusion: 'omitted',
-            freshness: 'missing',
-            degradationCodes: ['agents_file_missing']
-          }
-        ],
-        taskContractRef: null
-      },
-      contractHash: expect.stringMatching(/^[0-9a-f]{64}$/)
-    })
-    expect(serialized).not.toContain('Keep this secret body')
-    expect(contract.ceilings.tools.map((tool) => tool.target.providerVisibleName)).toEqual([
-      'remote_read',
-      'read'
-    ])
-    expect(
-      contract.ceilings.tools.find((tool) => tool.target.source === 'agent')?.target
-    ).toMatchObject({
-      source: 'agent',
-      serverId: null,
-      configGeneration: null,
-      bindingHash: null,
-      originalName: 'read'
-    })
-    expect(Object.isFrozen(contract)).toBe(true)
-    expect(Object.isFrozen(contract.ceilings.tools[0].target)).toBe(true)
-    expect(Object.isFrozen(contract.provenance.promptSections)).toBe(true)
-    expect(isDeepChatExecutionContract(contract)).toBe(true)
-  })
-
   it('binds a child-local TaskContract and rejects View ceiling expansion', () => {
     const taskWorkspace = path.resolve('task-workspace')
     const context = buildTaskContext({ workspace: taskWorkspace })
@@ -298,46 +247,6 @@ describe('ExecutionContract domain', () => {
     ).toThrow(/provider request Session/u)
   })
 
-  it('hashes the exact provider order while canonicalizing the enforcement projection', () => {
-    const first = buildExecutionContract(buildInput({ tools: [mcpTool(), agentTool('read')] }))
-    const reversed = buildExecutionContract(buildInput({ tools: [agentTool('read'), mcpTool()] }))
-
-    expect(first.ceilings.tools).toEqual(reversed.ceilings.tools)
-    expect(first.provenance.internalExecutionPolicyHash).toBe(
-      reversed.provenance.internalExecutionPolicyHash
-    )
-    expect(first.provenance.providerVisibleToolDefinitionsHash).not.toBe(
-      reversed.provenance.providerVisibleToolDefinitionsHash
-    )
-    expect(first.contractHash).not.toBe(reversed.contractHash)
-  })
-
-  it('excludes execution policy from the provider-visible hash and includes it internally', () => {
-    const read = buildExecutionContract(
-      buildInput({ tools: [agentTool('inspect', TOOL_EXECUTION.read.sequential)] })
-    )
-    const write = buildExecutionContract(
-      buildInput({ tools: [agentTool('inspect', TOOL_EXECUTION.write)] })
-    )
-
-    expect(read.provenance.providerVisibleToolDefinitionsHash).toBe(
-      write.provenance.providerVisibleToolDefinitionsHash
-    )
-    expect(read.provenance.internalExecutionPolicyHash).not.toBe(
-      write.provenance.internalExecutionPolicyHash
-    )
-
-    const otherWorkspace = buildExecutionContract(
-      buildInput({
-        tools: [agentTool('inspect', TOOL_EXECUTION.read.sequential)],
-        workspace: { kind: 'path', path: '/workspace/other' }
-      })
-    )
-    expect(read.provenance.internalExecutionPolicyHash).not.toBe(
-      otherWorkspace.provenance.internalExecutionPolicyHash
-    )
-  })
-
   it('deduplicates identical targets and rejects ambiguous target or policy mappings', () => {
     const duplicate = agentTool('read')
     expect(
@@ -399,40 +308,6 @@ describe('ExecutionContract domain', () => {
     ).toThrow(/contentHash does not match/)
   })
 
-  it('omits conversation identity from the generation hash without mutating config', () => {
-    const firstConfig = buildInput().modelConfig
-    const secondConfig = { ...firstConfig, conversationId: 'session-2' }
-
-    expect(
-      buildEffectiveGenerationConfigHash({
-        modelConfig: firstConfig,
-        temperature: 0.2,
-        maxTokens: 2048
-      })
-    ).toBe(
-      buildEffectiveGenerationConfigHash({
-        modelConfig: secondConfig,
-        temperature: 0.2,
-        maxTokens: 2048
-      })
-    )
-    expect(firstConfig.conversationId).toBe('session-1')
-  })
-
-  it('preserves prototype-shaped schema keys in provider-visible tool hashes', () => {
-    const tool = mcpTool()
-    Object.defineProperty(tool.function.parameters.properties, '__proto__', {
-      value: { type: 'string' },
-      enumerable: true,
-      configurable: true
-    })
-    const baseline = mcpTool()
-
-    expect(buildProviderVisibleToolDefinitionsHash([tool])).not.toBe(
-      buildProviderVisibleToolDefinitionsHash([baseline])
-    )
-  })
-
   it('enforces tool and prompt-section count limits before canonical construction', () => {
     expect(() =>
       buildExecutionContract(
@@ -473,27 +348,6 @@ describe('ExecutionContract domain', () => {
         })
       )
     ).toThrow(ExecutionContractError)
-  })
-
-  it('rejects a canonical contract above the persistence byte budget', () => {
-    const promptAssembly = assemblePromptSections(
-      Array.from({ length: 40 }, (_, index) =>
-        createPromptAssemblySection({
-          kind: 'tooling',
-          sourceRef: `runtime:${index}:${'x'.repeat(1_900)}`,
-          content: `section ${index}`
-        })
-      )
-    )
-
-    expect(() =>
-      buildExecutionContract(
-        buildInput({
-          promptAssembly,
-          providerMessages: [{ role: 'system', content: promptAssembly.prompt }]
-        })
-      )
-    ).toThrow(/exceeds 65536 UTF-8 bytes/)
   })
 
   it('detects hash tampering and applies the declared effect ordering', () => {

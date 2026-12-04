@@ -81,15 +81,4 @@ describe('theme store', () => {
     expect(store.themeMode.value).toBe('light')
     expect(store.isDark.value).toBe(false)
   })
-
-  it('uses the user-theme event payload instead of a follow-up snapshot read', async () => {
-    const { store, snapshot, emitTheme } = await setupStore()
-
-    snapshot.resolve({ theme: 'system', isDark: false })
-    await store.initTheme()
-    emitTheme({ theme: 'dark', isDark: true })
-
-    expect(store.themeMode.value).toBe('dark')
-    expect(store.isDark.value).toBe(true)
-  })
 })

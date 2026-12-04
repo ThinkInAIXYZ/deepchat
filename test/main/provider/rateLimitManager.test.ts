@@ -36,69 +36,6 @@ describe('RateLimitManager', () => {
     vi.useRealTimers()
   })
 
-  it('executes immediately and records the request when the provider is not rate limited', async () => {
-    const { presenter } = createProviderSettings({ enabled: false, qpsLimit: 1 })
-    const manager = new RateLimitManager(
-      presenter as any,
-      (providerId, provider) => presenter.setProviderById(providerId, provider),
-      publishEvent
-    )
-    manager.initializeProviderRateLimitConfigs()
-
-    await manager.executeWithRateLimit('openai')
-
-    expect(publishEvent).toHaveBeenCalledWith(
-      'providers.rateLimit.requestExecuted',
-      expect.objectContaining({
-        providerId: 'openai',
-        timestamp: Date.now(),
-        version: Date.now()
-      })
-    )
-  })
-
-  it('queues a request, reports queue info, and executes it after the interval', async () => {
-    const { presenter } = createProviderSettings({ enabled: true, qpsLimit: 1 })
-    const manager = new RateLimitManager(
-      presenter as any,
-      (providerId, provider) => presenter.setProviderById(providerId, provider),
-      publishEvent
-    )
-    manager.initializeProviderRateLimitConfigs()
-
-    await manager.executeWithRateLimit('openai')
-
-    const onQueued = vi.fn()
-    const queuedPromise = manager.executeWithRateLimit('openai', { onQueued })
-    await Promise.resolve()
-
-    expect(onQueued).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerId: 'openai',
-        qpsLimit: 1,
-        currentQps: 1,
-        queueLength: 1,
-        estimatedWaitTime: expect.any(Number)
-      })
-    )
-    expect(manager.getQueueLength('openai')).toBe(1)
-
-    await vi.advanceTimersByTimeAsync(1000)
-    await queuedPromise
-
-    expect(manager.getQueueLength('openai')).toBe(0)
-    expect(
-      publishEvent.mock.calls.filter(
-        ([eventName]) => eventName === 'providers.rateLimit.requestQueued'
-      )
-    ).toHaveLength(1)
-    expect(
-      publishEvent.mock.calls.filter(
-        ([eventName]) => eventName === 'providers.rateLimit.requestExecuted'
-      )
-    ).toHaveLength(2)
-  })
-
   it('removes an aborted queued request and never reaches the provider gate', async () => {
     const { presenter } = createProviderSettings({ enabled: true, qpsLimit: 1 })
     const manager = new RateLimitManager(

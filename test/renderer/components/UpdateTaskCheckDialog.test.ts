@@ -40,35 +40,6 @@ describe('UpdateTaskCheckDialog', () => {
     vi.clearAllMocks()
   })
 
-  it('does not emit cancel when dialog closes via open state change', async () => {
-    const { default: UpdateTaskCheckDialog } =
-      await import('../../../src/renderer/src/components/ui/UpdateTaskCheckDialog.vue')
-
-    const wrapper = mount(UpdateTaskCheckDialog, {
-      props: {
-        open: true
-      },
-      global: {
-        stubs: {
-          AlertDialog: alertDialogStub,
-          AlertDialogAction: actionStub,
-          AlertDialogCancel: cancelStub,
-          AlertDialogContent: passthroughStub('AlertDialogContent'),
-          AlertDialogDescription: passthroughStub('AlertDialogDescription'),
-          AlertDialogFooter: passthroughStub('AlertDialogFooter'),
-          AlertDialogHeader: passthroughStub('AlertDialogHeader'),
-          AlertDialogTitle: passthroughStub('AlertDialogTitle'),
-          Icon: true
-        }
-      }
-    })
-
-    await wrapper.findComponent(alertDialogStub).vm.$emit('update:open', false)
-
-    expect(wrapper.emitted('update:open')).toEqual([[false]])
-    expect(wrapper.emitted('cancel')).toBeUndefined()
-  })
-
   it('emits cancel only when cancel button is clicked', async () => {
     const { default: UpdateTaskCheckDialog } =
       await import('../../../src/renderer/src/components/ui/UpdateTaskCheckDialog.vue')

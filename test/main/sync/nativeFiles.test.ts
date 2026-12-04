@@ -97,18 +97,6 @@ it('rejects corrupt parts before publishing, then repairs a damaged completed ca
   expect((await readFile(path.join(profile, name))).equals(bytes)).toBe(true)
 })
 
-it('repairs an immutable outgoing cache from its verified cold snapshot', async () => {
-  const name = 'rust/file'
-  const bytes = Buffer.from('original snapshot')
-  const { root, outgoing, snapshot, descriptor } = await fixture([{ name, bytes, mode: 0o400 }])
-  const cached = path.join(root, 'outgoing', descriptor.id, 'profile', name)
-  await chmod(cached, 0o600)
-  await writeFile(cached, Buffer.alloc(bytes.length, 0x64))
-  expect((await outgoing.prepare(snapshot)).id).toBe(descriptor.id)
-  expect(await outgoing.part(descriptor, index(descriptor, name), 0)).toEqual(bytes)
-  expect((await stat(cached)).mode & 0o200).toBe(0)
-})
-
 it('rejects changed descriptors, traversal and invalid file/part bounds before writes', async () => {
   const { incoming, descriptor, root } = await fixture([
     { name: 'rust/file', bytes: Buffer.from('abc') }

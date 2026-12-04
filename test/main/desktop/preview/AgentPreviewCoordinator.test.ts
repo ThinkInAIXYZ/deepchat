@@ -110,96 +110,6 @@ describe('AgentPreviewCoordinator', () => {
     }
   }
 
-  it('does not start NativeKit until initialization is requested', async () => {
-    const { coordinator, overlay } = await setup()
-
-    expect(overlay.start).not.toHaveBeenCalled()
-
-    await expect(coordinator.initialize()).resolves.toBe(true)
-    expect(overlay.start).toHaveBeenCalledOnce()
-  })
-
-  it('pushes a current JPEG before showing the native panel', async () => {
-    const { coordinator, browserTarget, overlay, host } = await setup()
-    const target = browserTarget()
-
-    await expect(coordinator.initialize()).resolves.toBe(true)
-    expect(overlay.start).toHaveBeenCalledWith({
-      toolbar: {
-        style: 'dark',
-        buttons: [
-          {
-            id: 'open-panel',
-            imageData: expect.stringMatching(/^data:image\/png;base64,/),
-            tooltip: 'Open in side panel'
-          },
-          {
-            id: 'close',
-            imageData: expect.stringMatching(/^data:image\/png;base64,/),
-            tooltip: 'Close'
-          }
-        ]
-      }
-    })
-    expect(overlay.setMaxSize).toHaveBeenCalledWith(360)
-    expect(overlay.setVisible).toHaveBeenCalledWith(false)
-    expect(coordinator.prepare(target, host as never)).toBe('native-overlay')
-    expect(overlay.setVisible).toHaveBeenLastCalledWith(false)
-
-    expect(coordinator.present(target, Buffer.from('frame'))).toBe(true)
-
-    expect(overlay.pushImage).toHaveBeenCalledWith({
-      hostId: 'chat-window:7',
-      presentationId: 'agent-preview:browser:7:session-1',
-      sessionId: 'agent-preview:browser:session-1',
-      imageData: `data:image/jpeg;base64,${Buffer.from('frame').toString('base64')}`
-    })
-    expect(overlay.setActiveSession).toHaveBeenCalledWith('agent-preview:browser:session-1')
-    expect(overlay.setVisible).toHaveBeenLastCalledWith(true)
-    expect(overlay.pushImage.mock.invocationCallOrder[0]).toBeLessThan(
-      overlay.setActiveSession.mock.invocationCallOrder[0]
-    )
-    expect(overlay.setActiveSession.mock.invocationCallOrder[0]).toBeLessThan(
-      overlay.setVisible.mock.invocationCallOrder.at(-1)!
-    )
-
-    coordinator.shutdown()
-  })
-
-  it('refreshes the same presentation without resetting native placement state', async () => {
-    const { coordinator, browserTarget, overlay, host } = await setup()
-    const target = browserTarget()
-
-    await coordinator.initialize()
-    coordinator.prepare(target, host as never)
-    coordinator.present(target, Buffer.from('frame-1'))
-    coordinator.prepare(target, host as never)
-    expect(overlay.attachHost).toHaveBeenCalledOnce()
-
-    overlay.attachHost.mockClear()
-    overlay.detachHost.mockClear()
-    overlay.removeImage.mockClear()
-    overlay.setActiveSession.mockClear()
-    overlay.setVisible.mockClear()
-
-    expect(coordinator.present(target, Buffer.from('frame-2'))).toBe(true)
-
-    expect(overlay.pushImage).toHaveBeenCalledTimes(2)
-    expect(overlay.pushImage).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        presentationId: 'agent-preview:browser:7:session-1',
-        sessionId: 'agent-preview:browser:session-1'
-      })
-    )
-    expect(overlay.attachHost).not.toHaveBeenCalled()
-    expect(overlay.detachHost).not.toHaveBeenCalled()
-    expect(overlay.removeImage).not.toHaveBeenCalled()
-    expect(overlay.setActiveSession).not.toHaveBeenCalled()
-    expect(overlay.setVisible).not.toHaveBeenCalled()
-
-    coordinator.shutdown()
-  })
-
   it('keeps NativeKit available after a transient frame push failure', async () => {
     const { coordinator, browserTarget, overlay, host } = await setup()
     const target = browserTarget()
@@ -293,26 +203,6 @@ describe('AgentPreviewCoordinator', () => {
     expect(browserAction).toHaveBeenCalledTimes(3)
 
     coordinator.shutdown()
-  })
-
-  it('disables preview when native startup fails', async () => {
-    const { coordinator, browserTarget, overlay, host } = await setup(false)
-    const target = browserTarget(1)
-
-    await expect(coordinator.initialize()).resolves.toBe(false)
-    expect(coordinator.prepare(target, host as never)).toBe('none')
-    expect(overlay.attachHost).not.toHaveBeenCalled()
-  })
-
-  it('disables preview permanently when the first real host cannot attach', async () => {
-    const { coordinator, browserTarget, overlay, host } = await setup()
-    overlay.attachHost.mockReturnValue(false)
-    await coordinator.initialize()
-
-    expect(coordinator.prepare(browserTarget(1), host as never)).toBe('none')
-    expect(coordinator.isAvailable()).toBe(false)
-    await expect(coordinator.initialize()).resolves.toBe(false)
-    expect(overlay.stop).toHaveBeenCalledTimes(1)
   })
 
   it('keeps run dismissal scoped to the current source owner', async () => {

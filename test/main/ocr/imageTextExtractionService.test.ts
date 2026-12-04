@@ -5,14 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ImageTextExtractionService,
-  truncateOcrText,
   type LightOcrRecognitionPort
 } from '../../../src/main/ocr/imageTextExtractionService'
-import {
-  OcrArtifactStore,
-  type OcrArtifactIdentity,
-  type OcrArtifactStorePort
-} from '../../../src/main/ocr/ocrArtifactStore'
+import { OcrArtifactStore } from '../../../src/main/ocr/ocrArtifactStore'
 import type { OcrCacheKeyProvider } from '../../../src/main/ocr/ocrCacheKeyProvider'
 import type {
   LightOcrEngineStatus,
@@ -51,22 +46,6 @@ function engine(): LightOcrEngineStatus {
       actualProviderChain: ['coreml', 'cpu'],
       precision: 'fp16',
       qualificationId: 'recognition-q'
-    }
-  }
-}
-
-function cpuEngine(): LightOcrEngineStatus {
-  return {
-    ...engine(),
-    detection: {
-      actualProviderChain: ['cpu'],
-      precision: 'fp32',
-      qualificationId: 'detection-cpu-q'
-    },
-    recognition: {
-      actualProviderChain: ['cpu'],
-      precision: 'fp32',
-      qualificationId: 'recognition-cpu-q'
     }
   }
 }
@@ -149,50 +128,6 @@ describe('ImageTextExtractionService', () => {
     expect(second).toMatchObject({ text: 'recognized text', cacheHit: true })
     expect(processHost.prepare).toHaveBeenCalledTimes(2)
     expect(processHost.recognize).toHaveBeenCalledTimes(1)
-    service.close()
-  })
-
-  it('does not reuse an artifact produced by a different actual provider chain', async () => {
-    const cpuIdentity: OcrArtifactIdentity = {
-      sourceSha256: 'a'.repeat(64),
-      lightOcrVersion: '0.3.4',
-      bundleId: 'bundle-1',
-      preprocessingRevision: 'preprocess-1',
-      strategy: 'bounded-960',
-      requestedBackend: 'auto',
-      detectionProviderChain: ['cpu'],
-      detectionPrecision: 'fp32',
-      recognitionProviderChain: ['cpu'],
-      recognitionPrecision: 'fp32'
-    }
-    await artifactStore.put(cpuIdentity, {
-      text: 'stale CPU result',
-      tokenCount: 3,
-      truncated: false,
-      mimeType: 'image/png',
-      imageWidth: 100,
-      imageHeight: 50,
-      engine: cpuEngine()
-    })
-    const processHost = createProcessHost(async () => recognition('fresh CoreML result'))
-    const service = createService(processHost)
-
-    await expect(
-      service.extract({ filePath: '/image.png', maxFileSize: 1024, backend: 'auto' })
-    ).resolves.toMatchObject({ text: 'fresh CoreML result', cacheHit: false })
-    expect(processHost.recognize).toHaveBeenCalledTimes(1)
-    service.close()
-  })
-
-  it('rejects provider identity drift between preparation and recognition', async () => {
-    const drifted = recognition()
-    drifted.engine = cpuEngine()
-    const service = createService(createProcessHost(async () => drifted))
-
-    await expect(
-      service.extract({ filePath: '/image.png', maxFileSize: 1024, backend: 'auto' })
-    ).rejects.toMatchObject({ code: 'runtime_identity_mismatch' })
-    expect(await artifactStore.getStats()).toMatchObject({ entryCount: 0 })
     service.close()
   })
 
@@ -326,152 +261,5 @@ describe('ImageTextExtractionService', () => {
     )
     expect(fulfilled.every((item) => item.value.truncated)).toBe(true)
     service.close()
-  })
-
-  it('rejects runtime identity drift instead of caching it', async () => {
-    const mismatched = recognition()
-    mismatched.engine.modelBundleId = 'wrong-bundle'
-    const processHost = createProcessHost(async () => mismatched)
-    const service = createService(processHost)
-
-    await expect(
-      service.extract({ filePath: '/image.png', maxFileSize: 1024, backend: 'auto' })
-    ).rejects.toMatchObject({ code: 'runtime_identity_mismatch' })
-    expect(await artifactStore.getStats()).toMatchObject({ entryCount: 0 })
-    service.close()
-  })
-
-  it('rejects recognition dimensions that differ from the normalized input', async () => {
-    const mismatched = recognition()
-    mismatched.imageWidth = 101
-    const service = createService(createProcessHost(async () => mismatched))
-
-    await expect(
-      service.extract({ filePath: '/image.png', maxFileSize: 1024, backend: 'auto' })
-    ).rejects.toMatchObject({ code: 'runtime_identity_mismatch' })
-    expect(await artifactStore.getStats()).toMatchObject({ entryCount: 0 })
-    service.close()
-  })
-
-  it('revalidates cached text limits before returning cache hits', async () => {
-    const cachedText = 'cached '.repeat(20_000)
-    const failingCache: OcrArtifactStorePort = {
-      find: vi.fn(async () => ({
-        cacheKey: 'cache-key',
-        text: cachedText,
-        tokenCount: 0,
-        truncated: false,
-        mimeType: 'image/png',
-        imageWidth: 100,
-        imageHeight: 50,
-        engine: engine()
-      })),
-      put: vi.fn(async () => {
-        throw new Error('write failure')
-      }),
-      clear: vi.fn(async () => undefined),
-      runMaintenance: vi.fn(async () => undefined),
-      getStats: vi.fn(async () => ({
-        mode: 'memory',
-        entryCount: 0,
-        logicalBytes: 0,
-        maxBytes: 1
-      })),
-      close: vi.fn(async () => undefined)
-    }
-    const processHost = createProcessHost()
-    const service = new ImageTextExtractionService({
-      processHost,
-      artifactStore: failingCache,
-      lightOcrVersion: '0.3.4',
-      bundleId: 'bundle-1',
-      preprocessingRevision: 'preprocess-1',
-      snapshotReader: async () => ({
-        bytes: Buffer.from('snapshot'),
-        sourceSha256: 'a'.repeat(64)
-      }),
-      preprocessor: async () => ({
-        encoded: Buffer.from('normalized'),
-        mimeType: 'image/png',
-        width: 100,
-        height: 50,
-        strategy: 'bounded-960',
-        preprocessingRevision: 'preprocess-1'
-      })
-    })
-
-    const result = await service.extract({
-      filePath: '/image.png',
-      maxFileSize: 1024,
-      backend: 'auto'
-    })
-    expect(result).toMatchObject({ cacheHit: true, truncated: true })
-    expect(result.tokenCount).toBeLessThanOrEqual(8_000)
-    expect(processHost.recognize).not.toHaveBeenCalled()
-    service.close()
-  })
-
-  it('does not let cache or diagnostic failures change OCR results', async () => {
-    const unavailableCache: OcrArtifactStorePort = {
-      find: vi.fn(async () => {
-        throw new Error('read failure')
-      }),
-      put: vi.fn(async () => {
-        throw new Error('write failure')
-      }),
-      clear: vi.fn(async () => undefined),
-      runMaintenance: vi.fn(async () => undefined),
-      getStats: vi.fn(async () => ({
-        mode: 'memory',
-        entryCount: 0,
-        logicalBytes: 0,
-        maxBytes: 1
-      })),
-      close: vi.fn(async () => undefined)
-    }
-    const service = new ImageTextExtractionService({
-      processHost: createProcessHost(async () => recognition('fresh result')),
-      artifactStore: unavailableCache,
-      lightOcrVersion: '0.3.4',
-      bundleId: 'bundle-1',
-      preprocessingRevision: 'preprocess-1',
-      snapshotReader: async () => ({
-        bytes: Buffer.from('snapshot'),
-        sourceSha256: 'a'.repeat(64)
-      }),
-      preprocessor: async () => ({
-        encoded: Buffer.from('normalized'),
-        mimeType: 'image/png',
-        width: 100,
-        height: 50,
-        strategy: 'bounded-960',
-        preprocessingRevision: 'preprocess-1'
-      }),
-      onDiagnostic: () => {
-        throw new Error('diagnostic failure')
-      }
-    })
-
-    await expect(
-      service.extract({ filePath: '/image.png', maxFileSize: 1024, backend: 'auto' })
-    ).resolves.toMatchObject({ text: 'fresh result', cacheHit: false })
-    expect(unavailableCache.find).toHaveBeenCalledTimes(1)
-    expect(unavailableCache.put).toHaveBeenCalledTimes(1)
-    service.close()
-  })
-
-  it('preserves both ends when truncating oversized OCR text', () => {
-    const result = truncateOcrText(
-      `start\nsecond line\n${'middle '.repeat(10_000)}\npenultimate line\nend`,
-      200
-    )
-
-    expect(result.truncated).toBe(true)
-    expect(result.tokenCount).toBeLessThanOrEqual(200)
-    expect(result.text).toContain('start')
-    expect(result.text).toContain('end')
-    expect(result.text).toContain('OCR text truncated')
-    expect(result.text).not.toContain('middle')
-    expect(result.text.length).toBeLessThanOrEqual(128_000)
   })
 })

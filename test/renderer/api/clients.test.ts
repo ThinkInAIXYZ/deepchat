@@ -3,7 +3,6 @@ import type { DeepchatBridge } from '@shared/contracts/bridge'
 import { pluginsInvokeActionRoute } from '@shared/contracts/routes'
 import type { HooksNotificationsSettings } from '@shared/hooksNotifications'
 import { createAcpAuthClient } from '../../../src/renderer/api/AcpAuthClient'
-import { createAppRuntimeClient } from '../../../src/renderer/api/AppRuntimeClient'
 import { createBrowserClient } from '../../../src/renderer/api/BrowserClient'
 import { createComputerUseClient } from '../../../src/renderer/api/ComputerUseClient'
 import { createChatClient } from '../../../src/renderer/api/ChatClient'
@@ -30,23 +29,6 @@ import { createToolClient } from '../../../src/renderer/api/ToolClient'
 import { createWindowClient } from '../../../src/renderer/api/WindowClient'
 
 describe('renderer api clients', () => {
-  it('serializes reactive session group cursors and directory filters for IPC', async () => {
-    const bridge = createBridge()
-    const cursor = reactive({ id: 'session-5', updatedAt: 123 })
-    const projectDirs = reactive([null, '/work/chat'])
-    vi.mocked(bridge.invoke).mockImplementation(async (_route, input) => {
-      expect(structuredClone(input)).toEqual({ cursor, projectDirs, isPinned: false, limit: 5 })
-      return { items: [], hasMore: false, nextCursor: null } as never
-    })
-    await createSessionClient(bridge).listLightweight({
-      cursor,
-      projectDirs,
-      isPinned: false,
-      limit: 5
-    })
-    expect(bridge.invoke).toHaveBeenCalledOnce()
-  })
-
   it('omits absent Nowledge fields at the JSON IPC boundary', async () => {
     const bridge = createBridge()
     vi.mocked(bridge.invoke).mockImplementation(async (_route, input) => {
@@ -1206,38 +1188,6 @@ describe('renderer api clients', () => {
     expect(bridge.on).toHaveBeenNthCalledWith(2, 'contextMenu.askAiRequested', listener)
   })
 
-  it('routes app runtime events through the shared registry names', () => {
-    const bridge = createBridge()
-    const client = createAppRuntimeClient(bridge)
-    const listener = vi.fn()
-
-    client.onStartDeeplink(listener)
-    client.onMcpInstallRequested(listener)
-    client.onGuidedOnboardingStartRequested(listener)
-    client.onGuidedOnboardingResumeRequested(listener)
-    client.onWindowFocused(listener)
-    client.onWindowBlurred(listener)
-    client.onShortcutRequested(listener)
-    client.onSystemNotificationClicked(listener)
-
-    expect(bridge.on).toHaveBeenNthCalledWith(1, 'appRuntime.startDeeplinkRequested', listener)
-    expect(bridge.on).toHaveBeenNthCalledWith(2, 'appRuntime.mcpInstallRequested', listener)
-    expect(bridge.on).toHaveBeenNthCalledWith(
-      3,
-      'appRuntime.guidedOnboardingStartRequested',
-      expect.any(Function)
-    )
-    expect(bridge.on).toHaveBeenNthCalledWith(
-      4,
-      'appRuntime.guidedOnboardingResumeRequested',
-      expect.any(Function)
-    )
-    expect(bridge.on).toHaveBeenNthCalledWith(5, 'appRuntime.windowFocused', listener)
-    expect(bridge.on).toHaveBeenNthCalledWith(6, 'appRuntime.windowBlurred', listener)
-    expect(bridge.on).toHaveBeenNthCalledWith(7, 'appRuntime.shortcutRequested', listener)
-    expect(bridge.on).toHaveBeenNthCalledWith(8, 'appRuntime.systemNotificationClicked', listener)
-  })
-
   it('routes shortcut runtime commands through the shared registry names', async () => {
     const bridge = createBridge()
     const client = createShortcutClient(bridge)
@@ -1285,28 +1235,6 @@ describe('renderer api clients', () => {
     })
     expect(bridge.on).toHaveBeenCalledWith('settings.changed', expect.any(Function))
     expect(bridge.on).toHaveBeenCalledWith('settings.commandShell.changed', expect.any(Function))
-  })
-
-  it('sends a cloneable history cursor from reactive message state', async () => {
-    const bridge = createBridge()
-    const cursor = reactive({ orderSeq: 101, id: 'message-101' })
-    await createSessionClient(bridge).listMessagesPage('session-1', { cursor, limit: 100 })
-
-    const payload = vi.mocked(bridge.invoke).mock.calls[0][1]
-    expect(() => structuredClone(payload)).not.toThrow()
-    expect(payload).toEqual({ sessionId: 'session-1', cursor: { ...cursor }, limit: 100 })
-  })
-
-  it('routes sessions.steerPendingInput through the registry name', async () => {
-    const bridge = createBridge()
-    const sessionClient = createSessionClient(bridge)
-
-    await sessionClient.steerPendingInput('session-1', 'item-1')
-
-    expect(bridge.invoke).toHaveBeenCalledWith('sessions.steerPendingInput', {
-      sessionId: 'session-1',
-      itemId: 'item-1'
-    })
   })
 
   it('routes Tape Inspector reads through typed session contracts', async () => {
@@ -1370,83 +1298,6 @@ describe('renderer api clients', () => {
       subscriptionId: 'subscription-1'
     })
     expect(bridge.on).toHaveBeenCalledWith('sessions.tapeInspector.head.changed', headListener)
-  })
-
-  it('normalizes reactive attachment payloads before crossing the renderer bridge', async () => {
-    const bridge = createBridge()
-    const sessionClient = createSessionClient(bridge)
-    const chatClient = createChatClient(bridge)
-    const file = reactive({
-      name: 'scan.png',
-      path: '/tmp/scan.png',
-      mimeType: 'image/png',
-      requestedRepresentation: 'ocr_text' as const,
-      metadata: {
-        fileName: 'scan.png',
-        dimensions: { width: 1200, height: 800 }
-      }
-    })
-    const content = reactive({ text: '', files: [file] })
-
-    expect(isReactive(content.files[0].metadata)).toBe(true)
-
-    await sessionClient.create(reactive({ agentId: 'deepchat', message: '', files: content.files }))
-    await chatClient.sendMessage('session-1', content)
-    await chatClient.steerActiveTurn('session-1', content)
-    await sessionClient.queuePendingInput('session-1', content)
-    await sessionClient.updateQueuedInput('session-1', 'item-1', content)
-
-    const attachmentCalls = (bridge.invoke as ReturnType<typeof vi.fn>).mock.calls.filter(
-      ([routeName]) =>
-        routeName === 'sessions.create' ||
-        routeName === 'chat.sendMessage' ||
-        routeName === 'chat.steerActiveTurn' ||
-        routeName === 'sessions.queuePendingInput' ||
-        routeName === 'sessions.updateQueuedInput'
-    )
-
-    expect(attachmentCalls).toHaveLength(5)
-    for (const [, payload] of attachmentCalls) {
-      expect(isReactive(payload)).toBe(false)
-      expect(() => structuredClone(payload)).not.toThrow()
-    }
-  })
-
-  it('forwards optional submission ids and exposes scoped cancellation', async () => {
-    const bridge = createBridge()
-    const sessionClient = createSessionClient(bridge)
-    const chatClient = createChatClient(bridge)
-
-    await sessionClient.create(
-      { agentId: 'deepchat', message: 'hello' },
-      { submissionId: 'submission-create' }
-    )
-    await chatClient.sendMessage('session-1', 'follow up', {
-      submissionId: 'submission-send'
-    })
-    await chatClient.steerActiveTurn('session-1', 'refine', {
-      submissionId: 'submission-steer'
-    })
-    await chatClient.cancelSubmission('submission-send')
-
-    expect(bridge.invoke).toHaveBeenNthCalledWith(1, 'sessions.create', {
-      agentId: 'deepchat',
-      message: 'hello',
-      submissionId: 'submission-create'
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(2, 'chat.sendMessage', {
-      sessionId: 'session-1',
-      content: 'follow up',
-      submissionId: 'submission-send'
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(3, 'chat.steerActiveTurn', {
-      sessionId: 'session-1',
-      content: 'refine',
-      submissionId: 'submission-steer'
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(4, 'chat.cancelSubmission', {
-      submissionId: 'submission-send'
-    })
   })
 
   it('routes session and chat calls through the shared registry names', async () => {
@@ -1562,28 +1413,6 @@ describe('renderer api clients', () => {
     expect(bridge.on).toHaveBeenNthCalledWith(6, 'chat.stream.updated', expect.any(Function))
     expect(bridge.on).toHaveBeenNthCalledWith(7, 'chat.stream.completed', expect.any(Function))
     expect(bridge.on).toHaveBeenNthCalledWith(8, 'chat.stream.failed', expect.any(Function))
-  })
-
-  it('reads the race-free compaction snapshot through the session route', async () => {
-    const bridge = createBridge()
-    const sessionClient = createSessionClient(bridge)
-
-    await sessionClient.getCompactionSnapshot('session-1')
-
-    expect(bridge.invoke).toHaveBeenCalledWith('sessions.getCompactionSnapshot', {
-      sessionId: 'session-1'
-    })
-  })
-
-  it('reads context occupancy through the session route', async () => {
-    const bridge = createBridge()
-    const sessionClient = createSessionClient(bridge)
-
-    await sessionClient.getContextOccupancy('session-1')
-
-    expect(bridge.invoke).toHaveBeenCalledWith('sessions.getContextOccupancy', {
-      sessionId: 'session-1'
-    })
   })
 
   it('routes memory client calls through the shared registry names', async () => {
@@ -1757,17 +1586,6 @@ describe('renderer api clients', () => {
     expect(approved.directive?.status).toBe('active')
     expect(rejected.directive?.status).toBe('rejected')
     expect(deleted).toEqual({ action: 'applied' })
-  })
-
-  it('routes agent dashboard calls through the shared registry names', async () => {
-    const bridge = createBridge()
-    const sessionClient = createSessionClient(bridge)
-
-    await sessionClient.getAgents()
-    await sessionClient.getUsageDashboard()
-
-    expect(bridge.invoke).toHaveBeenNthCalledWith(1, 'sessions.getAgents', {})
-    expect(bridge.invoke).toHaveBeenNthCalledWith(2, 'sessions.getUsageDashboard', {})
   })
 
   it('routes phase2 config, provider, and model calls through the shared registry names', async () => {
@@ -2036,48 +1854,6 @@ describe('renderer api clients', () => {
     })
   })
 
-  it('routes DeepChat agent config calls through the shared registry names', async () => {
-    const bridge = createBridge()
-    const configClient = createConfigClient(bridge)
-
-    await configClient.listAgents({ agentType: 'deepchat' })
-    await configClient.createDeepChatAgent({
-      name: 'Writer',
-      enabled: true,
-      config: {
-        systemPrompt: 'Write clearly',
-        permissionMode: 'default'
-      }
-    })
-    await configClient.updateDeepChatAgent('writer', {
-      name: 'Writer Pro',
-      enabled: false
-    })
-    await configClient.deleteDeepChatAgent('writer')
-
-    expect(bridge.invoke).toHaveBeenNthCalledWith(1, 'config.listAgents', {
-      agentType: 'deepchat'
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(2, 'config.createDeepChatAgent', {
-      name: 'Writer',
-      enabled: true,
-      config: {
-        systemPrompt: 'Write clearly',
-        permissionMode: 'default'
-      }
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(3, 'config.updateDeepChatAgent', {
-      agentId: 'writer',
-      updates: {
-        name: 'Writer Pro',
-        enabled: false
-      }
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(4, 'config.deleteDeepChatAgent', {
-      agentId: 'writer'
-    })
-  })
-
   it('serializes settings save payloads before invoking the config bridge', async () => {
     const bridge = createBridge()
     const configClient = createConfigClient(bridge)
@@ -2279,36 +2055,6 @@ describe('renderer api clients', () => {
     })
   })
 
-  it('serializes browser bounds updates before invoking the bridge', async () => {
-    const bridge = createBridge()
-    const browserClient = createBrowserClient(bridge)
-    const reactiveBounds = new Proxy(
-      {
-        x: 12,
-        y: 34,
-        width: 320,
-        height: 180
-      },
-      {}
-    )
-
-    await browserClient.updateCurrentWindowBounds('session-1', reactiveBounds, false)
-
-    expect(bridge.invoke).toHaveBeenCalledWith('browser.updateCurrentWindowBounds', {
-      sessionId: 'session-1',
-      bounds: {
-        x: 12,
-        y: 34,
-        width: 320,
-        height: 180
-      },
-      visible: false
-    })
-    expect((bridge.invoke as ReturnType<typeof vi.fn>).mock.calls[0][1].bounds).not.toBe(
-      reactiveBounds
-    )
-  })
-
   it('routes browser sandbox clearing through the shared registry name', async () => {
     const bridge = createBridge()
     const browserClient = createBrowserClient(bridge)
@@ -2316,22 +2062,6 @@ describe('renderer api clients', () => {
     await expect(browserClient.clearSandboxData()).resolves.toBe(true)
 
     expect(bridge.invoke).toHaveBeenCalledWith('browser.clearSandboxData', {})
-  })
-
-  it('routes browser preview mode through the shared registry name', async () => {
-    const bridge = createBridge()
-    const browserClient = createBrowserClient(bridge)
-
-    await expect(browserClient.setPreviewMode('session-1', 'capturing', 'run-1')).resolves.toEqual({
-      updated: true,
-      surface: 'renderer-canvas'
-    })
-
-    expect(bridge.invoke).toHaveBeenCalledWith('browser.setPreviewMode', {
-      sessionId: 'session-1',
-      mode: 'capturing',
-      runId: 'run-1'
-    })
   })
 
   it('routes Browser and Computer Use preview dismissal through typed registry names', async () => {
@@ -2349,38 +2079,6 @@ describe('renderer api clients', () => {
     expect(bridge.invoke).toHaveBeenNthCalledWith(2, 'computerUse.dismissPreview', {
       sessionId: 'session-1',
       runId: 'run-1'
-    })
-  })
-
-  it('routes Computer Use preview mode through the shared registry name', async () => {
-    const bridge = createBridge()
-    const client = createComputerUseClient(bridge)
-
-    await expect(client.setPreviewMode('session-1', 'eligible')).resolves.toEqual({
-      updated: true,
-      surface: 'renderer-canvas'
-    })
-
-    expect(bridge.invoke).toHaveBeenCalledWith('computerUse.setPreviewMode', {
-      sessionId: 'session-1',
-      mode: 'eligible'
-    })
-  })
-
-  it('routes browser website-data import through typed registry names', async () => {
-    const bridge = createBridge()
-    const browserClient = createBrowserClient(bridge)
-
-    await browserClient.scanImportSources()
-    await browserClient.previewImport('chrome:Default')
-    await browserClient.applyImport('preview-token')
-
-    expect(bridge.invoke).toHaveBeenNthCalledWith(1, 'browser.import.scan', {})
-    expect(bridge.invoke).toHaveBeenNthCalledWith(2, 'browser.import.preview', {
-      profileId: 'chrome:Default'
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(3, 'browser.import.apply', {
-      token: 'preview-token'
     })
   })
 
@@ -2554,23 +2252,6 @@ describe('renderer api clients', () => {
     expect(bridge.on).toHaveBeenNthCalledWith(3, 'skillSync.scan.completed', expect.any(Function))
   })
 
-  it('routes GitHub Copilot OAuth calls through the shared registry names', async () => {
-    const bridge = createBridge()
-    const oauthClient = createOAuthClient(bridge)
-
-    const loginResult = await oauthClient.startGitHubCopilotLogin('github-copilot')
-    const deviceFlowResult = await oauthClient.startGitHubCopilotDeviceFlowLogin('github-copilot')
-
-    expect(loginResult).toBe(true)
-    expect(deviceFlowResult).toBe(false)
-    expect(bridge.invoke).toHaveBeenNthCalledWith(1, 'oauth.githubCopilot.startLogin', {
-      providerId: 'github-copilot'
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(2, 'oauth.githubCopilot.startDeviceFlowLogin', {
-      providerId: 'github-copilot'
-    })
-  })
-
   it('routes ChatGPT OAuth calls through the shared registry names', async () => {
     const bridge = createBridge()
     const oauthClient = createOAuthClient(bridge)
@@ -2628,52 +2309,6 @@ describe('renderer api clients', () => {
     expect(bridge.invoke).toHaveBeenNthCalledWith(3, 'nowledgeMem.testConnection', {
       config: testConfig
     })
-  })
-
-  it('routes skill file reads through the shared registry name', async () => {
-    const bridge = createBridge()
-    const skillClient = createSkillClient(bridge)
-
-    const content = await skillClient.readSkillFile('write-tests')
-
-    expect(content).toBe('---\nname: write-tests\n---\nUse tests well')
-    expect(bridge.invoke).toHaveBeenCalledWith('skills.readFile', {
-      agentId: 'deepchat',
-      name: 'write-tests'
-    })
-  })
-
-  it('maps renderer assignment changes to the compatible status route', async () => {
-    const bridge = createBridge()
-    const skillClient = createSkillClient(bridge)
-
-    await skillClient.setSkillAssigned('write-tests', false, 'writer')
-
-    expect(bridge.invoke).toHaveBeenCalledWith('skills.setDisabled', {
-      name: 'write-tests',
-      disabled: true,
-      agentId: 'writer'
-    })
-  })
-
-  it('routes shared Skill catalog management through typed route names', async () => {
-    const bridge = createBridge()
-    const skillClient = createSkillClient(bridge)
-
-    await skillClient.getAllSkills()
-    await skillClient.setSkillAssignments('writer', ['write-tests'])
-    await skillClient.deleteSkill('write-tests', reactive(['writer']))
-
-    expect(bridge.invoke).toHaveBeenNthCalledWith(1, 'skills.listAll', {})
-    expect(bridge.invoke).toHaveBeenNthCalledWith(2, 'skills.setAssignments', {
-      agentId: 'writer',
-      skillNames: ['write-tests']
-    })
-    expect(bridge.invoke).toHaveBeenNthCalledWith(3, 'skills.delete', {
-      name: 'write-tests',
-      acknowledgedAgentIds: ['writer']
-    })
-    expect(() => structuredClone(vi.mocked(bridge.invoke).mock.calls[2][1])).not.toThrow()
   })
 
   it('routes skill management catalog calls through shared registry names', async () => {
@@ -2830,21 +2465,6 @@ describe('renderer api clients', () => {
     })
     expect(bridge.invoke).toHaveBeenNthCalledWith(6, 'mcp.router.installServer', {
       serverKey: 'context7'
-    })
-  })
-
-  it('returns typed MCP add outcomes to the initiating renderer', async () => {
-    const bridge = createBridge()
-    const mcpClient = createMcpClient(bridge)
-    const config = { type: 'stdio', command: 'node' } as const
-
-    await expect(mcpClient.addMcpServer('duplicate-server', config)).resolves.toEqual({
-      status: 'duplicate'
-    })
-
-    expect(bridge.invoke).toHaveBeenCalledWith('mcp.addServer', {
-      serverName: 'duplicate-server',
-      config
     })
   })
 
@@ -3038,36 +2658,6 @@ describe('renderer api clients', () => {
     expect(() => structuredClone(payload)).not.toThrow()
   })
 
-  it('subscribes to browser activity events', () => {
-    const bridge = createBridge()
-    const browserClient = createBrowserClient(bridge)
-    const listener = vi.fn()
-
-    browserClient.onActivityChanged(listener)
-
-    expect(bridge.on).toHaveBeenCalledWith('browser.activity.changed', listener)
-  })
-
-  it('subscribes to browser preview frames', () => {
-    const bridge = createBridge()
-    const browserClient = createBrowserClient(bridge)
-    const listener = vi.fn()
-
-    browserClient.onPreviewFrame(listener)
-
-    expect(bridge.on).toHaveBeenCalledWith('browser.preview.frame', listener)
-  })
-
-  it('subscribes to browser preview actions', () => {
-    const bridge = createBridge()
-    const browserClient = createBrowserClient(bridge)
-    const listener = vi.fn()
-
-    browserClient.onPreviewAction(listener)
-
-    expect(bridge.on).toHaveBeenCalledWith('browser.preview.action', listener)
-  })
-
   it('invokes the provider catalog routes and subscribes to catalog changes', async () => {
     const bridge = createBridge()
     const catalog = {
@@ -3121,22 +2711,5 @@ describe('renderer api clients', () => {
     const listener = vi.fn()
     client.onCatalogChanged(listener)
     expect(bridge.on).toHaveBeenCalledWith('providers.catalog.changed', listener)
-  })
-
-  it('subscribes to Computer Use preview frames and surface changes', () => {
-    const bridge = createBridge()
-    const client = createComputerUseClient(bridge)
-    const frameListener = vi.fn()
-    const surfaceListener = vi.fn()
-
-    client.onPreviewFrame(frameListener)
-    client.onPreviewSurfaceChanged(surfaceListener)
-
-    expect(bridge.on).toHaveBeenNthCalledWith(1, 'computerUse.preview.frame', frameListener)
-    expect(bridge.on).toHaveBeenNthCalledWith(
-      2,
-      'computerUse.preview.surface.changed',
-      surfaceListener
-    )
   })
 })

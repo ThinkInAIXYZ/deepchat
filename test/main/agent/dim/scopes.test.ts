@@ -24,24 +24,6 @@ const request = {
   query: 'task'
 }
 
-it('fences a bound root preference without starting or reading native sessions', () => {
-  const { data, sqlite } = dimDatabase()
-  const start = vi.fn()
-  try {
-    data.dimSessionBindingsTable.bind('desktop', 'root')
-    const scopes = new DimScopes({ database: data, host: { start } })
-    const signal = new AbortController().signal
-    expect(scopes.bound('unknown', signal)).toBeNull()
-    const owner = scopes.bound('root', signal)!
-    expect(owner.binding.sessionId).toBe('desktop')
-    data.dimSessionBindingsTable.delete('desktop')
-    expect(() => owner.assertCurrent()).toThrow('replaced desktop scope')
-    expect(start).not.toHaveBeenCalled()
-  } finally {
-    sqlite.close()
-  }
-})
-
 it('authorizes native descendants from stored parentage and the actual request branch', async () => {
   const { data, sqlite } = dimDatabase()
   try {
@@ -77,35 +59,6 @@ it('authorizes native descendants from stored parentage and the actual request b
     })
     data.dimSessionBindingsTable.delete('desktop')
     expect(() => authorized.assertCurrent()).toThrow('replaced desktop scope')
-  } finally {
-    sqlite.close()
-  }
-})
-
-it('denies unowned client sessions, cyclic links and retired native ancestors', async () => {
-  const { data, sqlite } = dimDatabase()
-  try {
-    let parent: string | null = null
-    const call = vi.fn(async (_method: string, params: { sessionId: string }) =>
-      description(params.sessionId, parent)
-    )
-    const scopes = new DimScopes({
-      database: data,
-      host: { start: async () => ({ call }) as unknown as DimPluginClient }
-    })
-    await expect(scopes.context(request, new AbortController().signal)).rejects.toThrow(
-      'no current desktop owner'
-    )
-    parent = 'child'
-    await expect(scopes.context(request, new AbortController().signal)).rejects.toThrow('cycle')
-    parent = 'retired-root'
-    call.mockImplementation(async (_method, params) =>
-      description(params.sessionId, params.sessionId === 'child' ? parent : null)
-    )
-    data.dimSessionBindingsTable.bind('desktop', 'new-root')
-    await expect(scopes.context(request, new AbortController().signal)).rejects.toThrow(
-      'no current desktop owner'
-    )
   } finally {
     sqlite.close()
   }

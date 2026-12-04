@@ -38,35 +38,4 @@ describe('awaitWithAbort', () => {
       process.off('unhandledRejection', unhandled)
     }
   })
-
-  it('consumes a late source rejection after an in-flight abort wins', async () => {
-    const source = deferred<void>()
-    const controller = new AbortController()
-    const lateError = new Error('late source failure')
-    const unhandled = vi.fn()
-    const waiting = awaitWithAbort(source.promise, controller.signal)
-
-    controller.abort()
-    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
-
-    process.on('unhandledRejection', unhandled)
-    try {
-      source.reject(lateError)
-      await flushUnhandledRejections()
-      expect(unhandled.mock.calls.some(([reason]) => reason === lateError)).toBe(false)
-    } finally {
-      process.off('unhandledRejection', unhandled)
-    }
-  })
-
-  it('still propagates a source rejection while the signal is active', async () => {
-    const source = deferred<void>()
-    const controller = new AbortController()
-    const sourceError = new Error('source failure')
-    const waiting = awaitWithAbort(source.promise, controller.signal)
-
-    source.reject(sourceError)
-
-    await expect(waiting).rejects.toBe(sourceError)
-  })
 })

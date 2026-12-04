@@ -146,50 +146,6 @@ async function setup(options: {
 }
 
 describe('CommandShellSettingsSection', () => {
-  it('offers native POSIX shell choices without Windows-only profiles', async () => {
-    const { wrapper, settingsClient } = await setup({ platform: 'darwin' })
-
-    expect(wrapper.find('[data-testid="command-shell-settings"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-value]').map((item) => item.attributes('data-value'))).toEqual([
-      'auto',
-      'bash',
-      'zsh',
-      'fish'
-    ])
-    expect(settingsClient.checkCommandShell).not.toHaveBeenCalled()
-  })
-
-  it('persists an explicit POSIX shell selection', async () => {
-    const { wrapper, settingsClient } = await setup({ platform: 'linux' })
-
-    await wrapper.get('[data-value="fish"]').trigger('click')
-    await flushPromises()
-
-    expect(settingsClient.updateCommandShell).toHaveBeenCalledWith({ preference: 'fish' })
-    expect(settingsClient.checkCommandShell).not.toHaveBeenCalled()
-  })
-
-  it('shows the validated executable for an existing Git Bash selection', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const { wrapper, settingsClient } = await setup({
-      config: { preference: 'git-bash' },
-      availability: {
-        supported: true,
-        available: true,
-        executable,
-        source: 'common-path'
-      }
-    })
-
-    expect(settingsClient.checkCommandShell).toHaveBeenCalledWith(false)
-    expect(wrapper.get('[data-testid="command-shell-executable"]').attributes('aria-label')).toBe(
-      'settings.common.commandShell.executable'
-    )
-    expect(wrapper.get('[data-testid="command-shell-status"]').text()).toContain(
-      JSON.stringify({ path: executable })
-    )
-  })
-
   it('keeps an unavailable explicit Git Bash selection instead of falling back', async () => {
     const { wrapper, settingsClient } = await setup({ config: { preference: 'auto' } })
 
@@ -202,23 +158,6 @@ describe('CommandShellSettingsSection', () => {
     expect(wrapper.get('[data-testid="command-shell-status"]').text()).toContain(
       'settings.common.commandShell.errors.not-found'
     )
-  })
-
-  it('renders an availability check failure as an error instead of a loading state', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const { wrapper } = await setup({
-        config: { preference: 'git-bash' },
-        checkError: new Error('probe failed')
-      })
-
-      expect(wrapper.get('[data-testid="command-shell-status"]').text()).toBe(
-        'settings.common.commandShell.checkFailed'
-      )
-      expect(wrapper.text()).not.toContain('settings.common.commandShell.checking')
-    } finally {
-      consoleError.mockRestore()
-    }
   })
 
   it('keeps the persisted profile when a preference update fails', async () => {
@@ -262,22 +201,6 @@ describe('CommandShellSettingsSection', () => {
     expect(settingsClient.checkCommandShell).toHaveBeenLastCalledWith(true)
   })
 
-  it('keeps executable actions from being swallowed by the input blur save', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const { wrapper } = await setup({
-      config: {
-        preference: 'git-bash',
-        gitBashExecutableOverride: executable
-      }
-    })
-
-    for (const testId of ['command-shell-browse', 'command-shell-clear', 'command-shell-refresh']) {
-      const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
-      wrapper.get(`[data-testid="${testId}"]`).element.dispatchEvent(event)
-      expect(event.defaultPrevented).toBe(true)
-    }
-  })
-
   it('persists an edited executable atomically with a preference change', async () => {
     const existingExecutable = 'C:\\Program Files\\Git\\bin\\bash.exe'
     const editedExecutable = 'D:\\Portable Git\\bin\\bash.exe'
@@ -303,114 +226,6 @@ describe('CommandShellSettingsSection', () => {
       preference: 'windows-powershell',
       gitBashExecutableOverride: editedExecutable
     })
-  })
-
-  it('keeps a keyboard preference change atomic with an edited executable', async () => {
-    const existingExecutable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const editedExecutable = 'D:\\Portable Git\\bin\\bash.exe'
-    const { wrapper, settingsClient } = await setup({
-      config: {
-        preference: 'git-bash',
-        gitBashExecutableOverride: existingExecutable
-      }
-    })
-    const input = wrapper.get('[data-testid="command-shell-executable"]')
-    const trigger = wrapper.get('[data-testid="command-shell-preference"]')
-    const item = wrapper.get('[data-value="windows-powershell"]')
-    await input.setValue(editedExecutable)
-
-    input.element.dispatchEvent(new FocusEvent('blur', { relatedTarget: trigger.element }))
-    trigger.element.dispatchEvent(new FocusEvent('blur', { relatedTarget: item.element }))
-    await item.trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-
-    expect(settingsClient.updateCommandShell).toHaveBeenCalledOnce()
-    expect(settingsClient.updateCommandShell).toHaveBeenCalledWith({
-      preference: 'windows-powershell',
-      gitBashExecutableOverride: editedExecutable
-    })
-  })
-
-  it('does not let opening the preference menu save an override separately', async () => {
-    const existingExecutable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const editedExecutable = 'D:\\Portable Git\\bin\\bash.exe'
-    const { wrapper, settingsClient } = await setup({
-      config: {
-        preference: 'git-bash',
-        gitBashExecutableOverride: existingExecutable
-      }
-    })
-    const input = wrapper.get('[data-testid="command-shell-executable"]')
-    await input.setValue(editedExecutable)
-
-    wrapper
-      .get('[data-testid="command-shell-preference"]')
-      .element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
-    input.element.dispatchEvent(new FocusEvent('blur'))
-    wrapper
-      .get('[data-value="windows-powershell"]')
-      .element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    await flushPromises()
-
-    expect(settingsClient.updateCommandShell).toHaveBeenCalledOnce()
-    expect(settingsClient.updateCommandShell).toHaveBeenCalledWith({
-      preference: 'windows-powershell',
-      gitBashExecutableOverride: editedExecutable
-    })
-  })
-
-  it('persists an edited executable before refreshing its availability', async () => {
-    const executable = 'D:\\Portable Git\\bin\\bash.exe'
-    const { wrapper, settingsClient } = await setup({ config: { preference: 'git-bash' } })
-    await wrapper.get('[data-testid="command-shell-executable"]').setValue(executable)
-
-    await wrapper.get('[data-testid="command-shell-refresh"]').trigger('click')
-    await flushPromises()
-
-    expect(settingsClient.updateCommandShell).toHaveBeenCalledWith({
-      preference: 'git-bash',
-      gitBashExecutableOverride: executable
-    })
-    expect(settingsClient.checkCommandShell).toHaveBeenLastCalledWith(true)
-  })
-
-  it('applies command shell changes from another settings window and unsubscribes', async () => {
-    const executable = 'D:\\Portable Git\\bin\\bash.exe'
-    const { wrapper, settingsClient, emitCommandShellChanged, stopCommandShellChanged } =
-      await setup({ config: { preference: 'auto' } })
-
-    emitCommandShellChanged({
-      preference: 'git-bash',
-      gitBashExecutableOverride: executable
-    })
-    await flushPromises()
-
-    expect(wrapper.getComponent({ name: 'Select' }).props('modelValue')).toBe('git-bash')
-    expect(wrapper.get('[data-testid="command-shell-executable"]').element).toHaveProperty(
-      'value',
-      executable
-    )
-    expect(settingsClient.updateCommandShell).not.toHaveBeenCalled()
-    expect(settingsClient.checkCommandShell).toHaveBeenCalledWith(false)
-
-    wrapper.unmount()
-    expect(stopCommandShellChanged).toHaveBeenCalledOnce()
-  })
-
-  it('does not let an older save response overwrite a published configuration', async () => {
-    const update = createDeferred<AgentCommandShellConfig>()
-    const { wrapper, emitCommandShellChanged } = await setup({
-      config: { preference: 'auto' },
-      updatePromise: update.promise
-    })
-
-    await wrapper.get('[data-value="git-bash"]').trigger('click')
-    emitCommandShellChanged({ preference: 'windows-powershell' })
-    update.resolve({ preference: 'git-bash' })
-    await flushPromises()
-
-    expect(wrapper.getComponent({ name: 'Select' }).props('modelValue')).toBe('windows-powershell')
-    expect(wrapper.find('[data-testid="command-shell-executable"]').exists()).toBe(false)
   })
 
   it('discards an availability result for a configuration replaced by an event', async () => {

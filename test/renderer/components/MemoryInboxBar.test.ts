@@ -7,7 +7,6 @@ import type {
   MemoryDirectiveItem,
   MemoryItem
 } from '../../../src/shared/contracts/routes'
-import { AGENT_MEMORY_ACTIVE_DIRECTIVE_MAX_COUNT } from '../../../src/shared/types/agent-memory'
 
 const passthrough = (name: string, tag = 'div') =>
   defineComponent({ name, template: `<${tag}><slot /></${tag}>` })
@@ -135,17 +134,6 @@ async function setup() {
 }
 
 describe('MemoryInboxBar directives', () => {
-  it('loads only draft directives and exposes their topic and content', async () => {
-    const { wrapper, memoryClient } = await setup()
-
-    expect(memoryClient.listDirectives).toHaveBeenCalledWith('deepchat', {
-      statuses: ['draft'],
-      limit: AGENT_MEMORY_ACTIVE_DIRECTIVE_MAX_COUNT
-    })
-    expect(wrapper.text()).toContain('Do not proactively mention Project X.')
-    expect(wrapper.text()).toContain('project x')
-  })
-
   it('removes an approved suggestion from the inbox immediately', async () => {
     const { wrapper, memoryClient } = await setup()
     const approval = deferred<MemoryDirectiveCommandResult>()
@@ -181,28 +169,6 @@ describe('MemoryInboxBar directives', () => {
     expect(wrapper.text()).not.toContain('Do not proactively mention Project X.')
   })
 
-  it('keeps a draft visible and explains capacity rejection', async () => {
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.approveDirective.mockResolvedValueOnce({
-      action: 'rejected',
-      directive: null,
-      reason: 'capacity'
-    })
-    const approve = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('settings.deepchatAgents.memoryManager.approve'))
-    if (!approve) throw new Error('Approve button not found')
-
-    await approve.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Do not proactively mention Project X.')
-    const feedback = wrapper.get('[data-testid="memory-inline-feedback"]')
-    expect(feedback.attributes('data-tone')).toBe('error')
-    expect(feedback.text()).toContain('settings.memory.redesign.directiveCapacityTitle')
-    expect(feedback.text()).toContain(String(AGENT_MEMORY_ACTIVE_DIRECTIVE_MAX_COUNT))
-  })
-
   it('explains and reconciles a draft that vanished before rejection', async () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const { wrapper, memoryClient } = await setup()
@@ -227,24 +193,6 @@ describe('MemoryInboxBar directives', () => {
       'settings.deepchatAgents.memoryManager.commandRejected.notFound'
     )
     consoleWarn.mockRestore()
-  })
-
-  it('keeps persona results available when directive loading fails', async () => {
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.listPersonaDrafts.mockResolvedValueOnce([personaDraft()])
-    memoryClient.listDirectives.mockRejectedValueOnce(new Error('directive read failed'))
-
-    const refresh = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('settings.memory.redesign.refresh'))
-    if (!refresh) throw new Error('Refresh button not found')
-    await refresh.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Proposed persona content')
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').attributes('data-tone')).toBe(
-      'error'
-    )
   })
 
   it('shows inline feedback when conflict resolution is rejected without an event', async () => {

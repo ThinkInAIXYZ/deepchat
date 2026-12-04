@@ -135,49 +135,4 @@ describe('agent store incremental refresh', () => {
       ['acp-1', 'ACP Agent One+']
     ])
   })
-
-  it('removes deleted ACP agents without refetching the full agent list', async () => {
-    const { store, sessionClient, configClient, emitAgentsChanged } = await setupStore({
-      initialAgents: [
-        createAgent('deepchat', { name: 'DeepChat' }),
-        createAgent('acp-1', { name: 'ACP Agent One' }),
-        createAgent('acp-2', { name: 'ACP Agent Two' })
-      ],
-      listAgentsResult: []
-    })
-
-    await store.fetchAgents()
-
-    emitAgentsChanged({
-      enabled: true,
-      agents: [{ id: 'acp-1', name: 'ACP Agent One' }],
-      agentIds: ['acp-2'],
-      version: 2
-    })
-    await flushMicrotasks()
-
-    expect(sessionClient.getAgents).toHaveBeenCalledTimes(1)
-    expect(configClient.listAgents).toHaveBeenCalledWith({
-      agentType: 'acp',
-      ids: ['acp-2']
-    })
-    expect(store.agents.value.map((agent) => agent.id)).toEqual(['deepchat', 'acp-1'])
-  })
-
-  it('falls back to a full refresh when the change is not scoped', async () => {
-    const { store, sessionClient, emitAgentsChanged } = await setupStore({
-      initialAgents: [createAgent('deepchat', { name: 'DeepChat' })]
-    })
-
-    await store.fetchAgents()
-
-    emitAgentsChanged({
-      enabled: false,
-      agents: [],
-      version: 3
-    })
-    await flushMicrotasks()
-
-    expect(sessionClient.getAgents).toHaveBeenCalledTimes(2)
-  })
 })

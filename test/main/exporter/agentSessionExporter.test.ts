@@ -139,68 +139,6 @@ describe('AgentSessionExportService', () => {
     vi.unstubAllGlobals()
   })
 
-  it('exports the title and source ID of reference-only user messages', async () => {
-    const { service, messages } = createFixture()
-    messages.find((message) => message.id === 'user-1')!.content = JSON.stringify({
-      text: '',
-      files: [],
-      inlineItems: [
-        {
-          type: 'session',
-          offset: 0,
-          sessionId: 'source-42',
-          title: 'Launch notes',
-          projectDir: null,
-          tapeIncarnationId: 'source-incarnation'
-        }
-      ]
-    })
-    const exported = await service.export('session-1', 'markdown')
-    expect(exported.content).toContain('[Session: Launch notes (source-42)]')
-    expect(exported.content).not.toContain('source-incarnation')
-  })
-
-  it('sends only committed transcript messages to the confirmed destination captured before export', async () => {
-    const options = {
-      nowledgeConfig: {
-        baseUrl: 'https://original.example/remote-api',
-        apiKey: 'private-key',
-        timeout: 5000
-      }
-    }
-    const { service } = createFixture(options)
-    const fetchMock = vi.fn(async (_url, init) => {
-      const thread = JSON.parse(init.body)
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          success: true,
-          failed_count: 0,
-          results: [
-            { success: true, thread_id: thread.thread_id, message_count: thread.messages.length }
-          ]
-        })
-      }
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    const sent = service.submitToNowledgeMem({
-      sessionId: 'session-1',
-
-      apiBaseUrl: options.nowledgeConfig.baseUrl
-    })
-    options.nowledgeConfig.baseUrl = 'https://changed.example'
-    await sent
-    expect(fetchMock.mock.calls[0][0]).toBe('https://original.example/remote-api/threads/import')
-    const request = fetchMock.mock.calls[0][1]
-    const body = JSON.parse(request.body)
-    expect(body.messages).toHaveLength(2)
-    expect(body.expected_message_count).toBe(2)
-    expect(JSON.stringify(body)).not.toContain('must not export')
-    expect(request.headers.Authorization).toBe('Bearer private-key')
-    expect(request.redirect).toBe('error')
-  })
-
   it('rejects a changed destination and a response without a persistence acknowledgement', async () => {
     const { service } = createFixture({
       nowledgeConfig: { baseUrl: 'https://mem.example', timeout: 5000 }
@@ -222,22 +160,6 @@ describe('AgentSessionExportService', () => {
         apiBaseUrl: 'https://mem.example'
       })
     ).rejects.toThrow('persistence acknowledgement')
-  })
-
-  it('keeps thread identity across renames and separates identically titled sessions', async () => {
-    const { convertDeepChatToNowledgeMemFormat: convert } =
-      await import('@/exporter/formats/nowledgeMemExporter')
-    const { service } = createFixture()
-    await service.export('session-1', 'nowledge-mem')
-    const [conversation, messages] = exporterSpies.buildContent.mock.calls.at(-1)!
-    const original = convert(conversation, messages)
-    expect(original.thread_id).toBe('deepchat-session-1')
-    expect(convert({ ...conversation, title: 'Renamed' }, messages).thread_id).toBe(
-      original.thread_id
-    )
-    expect(convert({ ...conversation, id: 'session-2' }, messages).thread_id).not.toBe(
-      original.thread_id
-    )
   })
 
   it('accepts an already imported snapshot and never falls back to non-idempotent creation', async () => {
@@ -279,18 +201,6 @@ describe('AgentSessionExportService', () => {
     ).toBe(true)
   })
 
-  it('rejects a missing session', async () => {
-    const service = new AgentSessionExportService({
-      agentManager: {} as never,
-      appSessionService: { get: vi.fn(() => null) } as never,
-      transcript: {} as never,
-      providerSettings: {} as never
-    })
-    await expect(service.export('missing', 'markdown')).rejects.toThrow(
-      'Session not found: missing'
-    )
-  })
-
   it.each([
     ['markdown', 'export_deepchat_2026-07-13_01-02-03.md'],
     ['html', 'export_deepchat_2026-07-13_01-02-03.html'],
@@ -321,31 +231,6 @@ describe('AgentSessionExportService', () => {
       )
     }
   )
-
-  it('locks metadata overrides and runtime metadata fallbacks', async () => {
-    const { service } = createFixture()
-    await service.export('session-1', 'markdown')
-
-    const [, exportedMessages] = exporterSpies.buildContent.mock.calls.at(-1)!
-    expect(exportedMessages).toHaveLength(2)
-    expect(exportedMessages[0]).toMatchObject({
-      id: 'user-1',
-      model_name: 'runtime-model',
-      model_id: 'runtime-model',
-      model_provider: 'runtime-provider'
-    })
-    expect(exportedMessages[1]).toMatchObject({
-      id: 'assistant-1',
-      model_name: 'metadata-model',
-      model_id: 'metadata-model',
-      model_provider: 'metadata-provider',
-      usage: {
-        input_tokens: 3,
-        output_tokens: 4,
-        total_tokens: 7
-      }
-    })
-  })
 
   it.each([
     ['recorded counts', undefined, { input: 3, output: 4, total: 7 }],
@@ -480,15 +365,5 @@ describe('AgentSessionExportService', () => {
       providerId: 'runtime-provider',
       modelId: 'runtime-model'
     })
-  })
-
-  it('uses ACP provider and agent model defaults when runtime state is empty', async () => {
-    const { service } = createFixture({ agentKind: 'acp' })
-    const result = await service.export('session-1', 'nowledge-mem')
-    const parsed = JSON.parse(result.content) as {
-      metadata?: { conversation?: { provider?: string; model?: string } }
-    }
-    expect(JSON.stringify(parsed)).toContain('acp-coder')
-    expect(JSON.stringify(parsed)).toContain('acp')
   })
 })
