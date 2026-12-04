@@ -888,7 +888,6 @@
     "unavailable": "N/A"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Słabe możliwości Agent: obsługuje tylko starsze wywołania narzędzi awaryjnych",
     "capability": {
       "vision": "Możliwość wizji",
       "functionCall": "Możliwość wywoływania funkcji",

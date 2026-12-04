@@ -448,7 +448,6 @@
     "unavailable": "Ikke tilgængelig"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Svag Agent-kapacitet: understøtter kun legacy fallback-værktøjskald",
     "capability": {
       "vision": "Synsevne",
       "functionCall": "Funktionskald",

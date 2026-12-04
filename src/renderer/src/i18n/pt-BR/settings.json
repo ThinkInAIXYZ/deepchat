@@ -515,7 +515,6 @@
     "unavailable": "Indisponível"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Capacidade fraca de Agent: suporta apenas chamadas de ferramentas de fallback legadas",
     "capability": {
       "vision": "Capacidade de visão",
       "functionCall": "Capacidade de chamada de função",

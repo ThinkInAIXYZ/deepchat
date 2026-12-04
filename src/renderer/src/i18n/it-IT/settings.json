@@ -888,7 +888,6 @@
     "unavailable": "N/D"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Capacità Agent debole: supporta solo chiamate strumenti legacy fallback",
     "capability": {
       "vision": "Capacità di visione",
       "functionCall": "Capacità di chiamata a funzione",
