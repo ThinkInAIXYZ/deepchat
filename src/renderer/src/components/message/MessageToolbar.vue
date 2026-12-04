@@ -2,15 +2,19 @@
   <template v-if="!isCapturingImage">
     <TooltipProvider :ignore-non-keyboard-focus="true">
       <div
-        class="message-toolbar w-full min-h-8 flex-wrap gap-x-2 text-xs text-muted-foreground items-center justify-between flex flex-row opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)]"
+        class="message-toolbar w-full min-h-7 flex-wrap gap-x-2 text-xs text-muted-foreground items-center justify-between flex flex-row opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)]"
         :class="[isAssistant ? '' : 'flex-row-reverse']"
       >
-        <span v-show="!loading" class="flex min-w-0 flex-wrap items-center gap-1">
+        <span
+          v-show="!loading"
+          class="flex min-w-0 flex-wrap items-center gap-0.5"
+          :class="{ '-ms-1': isAssistant }"
+        >
           <!-- Edit mode buttons (save/cancel) -->
           <template v-if="isEditMode">
             <DcButton
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:check"
               :tooltip="t('thread.toolbar.save')"
               :tooltip-delay-duration="200"
@@ -19,7 +23,7 @@
             />
             <DcButton
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:x"
               :tooltip="t('thread.toolbar.cancel')"
               :tooltip-delay-duration="200"
@@ -34,7 +38,7 @@
               v-if="!isAssistant && !isEditMode && !isReadOnly"
               :disabled="isInGeneratingThread"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:refresh-cw"
               :tooltip="t('thread.toolbar.retry')"
               :tooltip-delay-duration="200"
@@ -45,7 +49,7 @@
               v-if="isAssistant && hasVariants"
               :disabled="currentVariantIndex === 0"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:chevron-left"
               :tooltip="t('thread.toolbar.previousVariant')"
               :tooltip-delay-duration="200"
@@ -59,7 +63,7 @@
               v-if="isAssistant && hasVariants"
               :disabled="(currentVariantIndex ?? 0) >= (totalVariants || 0) - 1"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:chevron-right"
               :tooltip="t('thread.toolbar.nextVariant')"
               :tooltip-delay-duration="200"
@@ -67,7 +71,7 @@
               @click="emit('next')"
             />
             <DcCopyButton
-              size="icon"
+              size="icon-xs"
               variant="ghost"
               :tooltip="t('thread.toolbar.copy')"
               :tooltip-ignore-non-keyboard-focus="true"
@@ -78,7 +82,7 @@
             <DcButton
               v-if="isAssistant"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:images"
               :loading="isCapturingImage"
               :disabled="isCapturingImage"
@@ -111,7 +115,7 @@
               v-if="isAssistant && !isReadOnly"
               :disabled="isInGeneratingThread"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:refresh-cw"
               :tooltip="t('thread.toolbar.retry')"
               :tooltip-delay-duration="200"
@@ -121,7 +125,7 @@
             <DcButton
               v-if="isAssistant && traceDebugEnabled && allowTrace"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:bug"
               :tooltip="t('thread.toolbar.trace')"
               class="text-muted-foreground hover:text-accent-foreground hover:bg-accent transition-colors duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)]"
@@ -130,7 +134,7 @@
             <DcButton
               v-if="isAssistant && traceDebugEnabled"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:scan-search"
               :tooltip="t('tapeInspector.actions.openMessage')"
               class="text-muted-foreground hover:bg-accent hover:text-accent-foreground"
@@ -139,7 +143,7 @@
             <DcButton
               v-if="isAssistant && allowMemory && !isReadOnly"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:brain"
               :tooltip="t('chat.memory.toolbar')"
               class="text-muted-foreground hover:text-accent-foreground hover:bg-accent transition-colors duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)]"
@@ -148,7 +152,7 @@
             <DcButton
               v-if="isAssistant && !loading && !isInGeneratingThread && !isReadOnly"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:git-branch"
               :tooltip="t('thread.toolbar.fork')"
               class="text-muted-foreground hover:text-accent-foreground hover:bg-accent transition-colors duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)]"
@@ -157,7 +161,7 @@
             <DcButton
               v-if="!isAssistant && !isEditMode && !isReadOnly"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:edit"
               icon-size="3"
               :tooltip="t('thread.toolbar.edit')"
@@ -167,7 +171,7 @@
             <DcButton
               v-if="!isReadOnly"
               variant="ghost"
-              size="icon"
+              size="icon-xs"
               icon="lucide:trash-2"
               :tooltip="t('thread.toolbar.delete')"
               class="text-destructive/70 hover:text-destructive hover:bg-destructive/10 transition-colors duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)]"
