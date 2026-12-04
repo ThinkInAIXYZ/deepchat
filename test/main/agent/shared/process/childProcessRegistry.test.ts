@@ -20,6 +20,7 @@ import os from 'os'
 import path from 'path'
 import { createHash } from 'crypto'
 import { spawn } from 'child_process'
+import { once } from 'node:events'
 import {
   ChildProcessRegistry,
   defaultChildProcessAttester,
@@ -78,6 +79,33 @@ describe('ChildProcessRegistry', () => {
 
   afterEach(() => {
     fs.rmSync(rootDir, { recursive: true, force: true })
+  })
+
+  it('accepts a Windows creation time ahead of the clock only with the original child', async () => {
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'])
+    await once(child, 'spawn')
+    const pid = child.pid!
+    observations.set(pid, { alive: true, startedAtMs: 1_060_003 })
+    const entry = { subsystem: 'dim-host' as const, pid, commandLine: [process.execPath] }
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      await registry.record({ ...entry, child, recordId: 'original' })
+      await registry.record({ ...entry, recordId: 'pid-only' })
+      const exited = once(child, 'exit')
+      child.stdin.end()
+      await exited
+      await registry.record({ ...entry, child, recordId: 'exited' })
+
+      const records = registry.list('dim-host')
+      expect(records).toHaveLength(3)
+      expect(records.filter((record) => record.startedAtMs !== undefined)).toMatchObject([
+        { recordId: 'original', startedAtMs: 1_060_003 }
+      ])
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      child.stdin.end()
+    }
   })
 
   it('persists the observed process start time independently of the write time', async () => {
