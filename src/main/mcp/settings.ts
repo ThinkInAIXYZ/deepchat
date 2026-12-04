@@ -436,6 +436,17 @@ const DEFAULT_MCP_SERVERS = {
         Authorization: 'Bearer YOUR_TAPLINE_API_KEY',
         'User-Agent': 'deepchat-mcp'
       }
+    },
+    logbrew: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'LogBrew MCP: read production errors with their stack traces, logs, traces and releases, and triage issues. Sign in with your LogBrew account in the browser (OAuth); no API key needed. The free plan includes 100,000 errors and 50 GB of logs a month. Docs: https://docs.logbrew.co/guides/mcp.',
+      icons: '🍺',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://logbrew.co/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false // MCP functionality is disabled by default
