@@ -6,13 +6,15 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/components/settings/ModelConfigDialog.vue', () => ({ default: {} }))
 
 describe('ModelConfigItem', () => {
-  it.each([
-    ['zenmux', 'openai/gpt-5-nano', true],
-    ['openrouter', 'openai/gpt-5-nano', true],
-    ['ollama', 'gemma3', false]
-  ])('shows the configured tool capability for %s', (providerId, modelId, functionCall) => {
+  it.each([true, false])('uses the configured tool capability (%s)', (functionCall) => {
     const wrapper = shallowMount(ModelConfigItem, {
-      props: { providerId, modelId, modelName: modelId, enabled: true, functionCall },
+      props: {
+        providerId: 'test-provider',
+        modelId: 'test-model',
+        modelName: 'Test model',
+        enabled: true,
+        functionCall
+      },
       global: { renderStubDefaultSlot: true }
     })
 
