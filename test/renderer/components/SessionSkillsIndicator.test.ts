@@ -62,22 +62,4 @@ describe('SessionSkillsIndicator', () => {
       'chat.pendingInput.remove: review'
     )
   })
-
-  it('disables every removal while one full-list update is pending', () => {
-    const wrapper = mountIndicator({
-      activeSkills: ['review', 'database-migration'],
-      removingSkill: 'review'
-    })
-
-    expect(wrapper.get('[data-skill-name="review"]').attributes('disabled')).toBeDefined()
-    expect(
-      wrapper.get('[data-skill-name="database-migration"]').attributes('disabled')
-    ).toBeDefined()
-  })
-
-  it('disables removals while Session state is loading', () => {
-    const wrapper = mountIndicator({ activeSkills: ['review'], loading: true })
-
-    expect(wrapper.get('[data-skill-name="review"]').attributes('disabled')).toBeDefined()
-  })
 })

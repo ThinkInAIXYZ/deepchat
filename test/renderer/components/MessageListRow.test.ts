@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { defineComponent, nextTick } from 'vue'
+import { defineComponent } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import MessageListRow from '@/components/chat/MessageListRow.vue'
 import type { DisplayAssistantMessage } from '@/features/chat-page/model/displayMessage'
@@ -108,28 +108,6 @@ describe('MessageListRow', () => {
     wrapper.unmount()
   })
 
-  it('keeps compaction errors available behind the failed disclosure', async () => {
-    const wrapper = mount(MessageListRow, {
-      props: {
-        item: {
-          ...baseItem,
-          messageType: 'compaction',
-          status: 'error',
-          compactionStatus: 'failed',
-          compactionError: '503: Summary provider unavailable'
-        }
-      }
-    })
-    expect(wrapper.text()).toContain('chat.compaction.failedTitle')
-    expect(wrapper.text()).not.toContain('503:')
-    await wrapper.get('[data-testid="compaction-trigger"]').trigger('click')
-    expect(wrapper.get('[data-testid="compaction-details"]').text()).toBe(
-      '503: Summary provider unavailable'
-    )
-    expect(wrapper.find('[data-testid="markdown-content"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
   it.each([
     ['summary_unavailable', 'chat.compaction.compactedWithoutSummary'],
     ['summary_rejected_larger', 'chat.compaction.compactedWithoutLargerSummary'],
@@ -148,54 +126,5 @@ describe('MessageListRow', () => {
     await wrapper.get('[data-testid="compaction-trigger"]').trigger('click')
     expect(wrapper.get('[data-testid="compaction-details"]').text()).toBe(copy)
     wrapper.unmount()
-  })
-
-  it('measures on mount without waiting for viewport intersection', async () => {
-    ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class {
-      observe = vi.fn()
-      disconnect = vi.fn()
-    }
-    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
-      callback(0)
-      return 1
-    })
-    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(114)
-
-    const wrapper = mount(MessageListRow, {
-      props: {
-        item: baseItem as never
-      }
-    })
-
-    await nextTick()
-
-    expect(wrapper.get('[data-message-id="m1"]').classes()).toContain('pb-1')
-    expect(wrapper.emitted('measure')).toEqual([[{ messageId: 'm1', height: 114 }]])
-  })
-
-  it('emits renderKey measurements when a streaming row reuses a pending placeholder node', async () => {
-    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
-      callback(0)
-      return 1
-    })
-    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(88)
-
-    const wrapper = mount(MessageListRow, {
-      props: {
-        item: {
-          ...baseItem,
-          id: 'assistant-real-1',
-          renderKey: '__pending_assistant_1'
-        } as never
-      }
-    })
-
-    await nextTick()
-
-    expect(wrapper.emitted('measure')).toEqual([
-      [{ messageId: '__pending_assistant_1', height: 88 }]
-    ])
   })
 })

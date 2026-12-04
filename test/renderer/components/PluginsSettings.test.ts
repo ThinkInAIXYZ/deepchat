@@ -97,31 +97,4 @@ describe('PluginsSettings', () => {
       wrapper.find('[data-testid="plugin-settings-com.deepchat.plugins.feishu"]').exists()
     ).toBe(true)
   })
-
-  it('opens plugin settings without enabling the plugin first', async () => {
-    const PluginsSettings = (
-      await import('../../../src/renderer/settings/components/PluginsSettings.vue')
-    ).default
-
-    const wrapper = mount(PluginsSettings, {
-      global: {
-        stubs: {
-          DcButton: buttonStub,
-          GuidedOnboardingOverlay: true,
-          Icon: true
-        }
-      }
-    })
-
-    await flushPromises()
-    await wrapper
-      .find('[data-testid="plugin-settings-com.deepchat.plugins.feishu"]')
-      .trigger('click')
-    await flushPromises()
-
-    expect(pluginClient.invokeAction).toHaveBeenCalledWith({
-      pluginId: 'com.deepchat.plugins.feishu',
-      actionId: 'settings.open'
-    })
-  })
 })

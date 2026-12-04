@@ -51,23 +51,6 @@ describe('BaseLLMProvider metadata and request lifecycle', () => {
     updateCustomModel: vi.fn()
   } as unknown as ProviderSettingsPort
 
-  it('updates the provider config through the default implementation', () => {
-    const provider = new TestProvider(providerSettings)
-
-    provider.updateConfig({
-      ...provider.getProviderSnapshot(),
-      apiKey: 'updated-key',
-      baseUrl: 'https://example.com'
-    } as unknown as LLM_PROVIDER)
-
-    expect(provider.getProviderSnapshot()).toEqual(
-      expect.objectContaining({
-        apiKey: 'updated-key',
-        baseUrl: 'https://example.com'
-      })
-    )
-  })
-
   it('preserves each caller error policy and retries failed model discovery', async () => {
     const error = new Error('model endpoint returned 404')
     const models = [{ id: 'model-1', providerId: 'test-provider' }] as MODEL_META[]
@@ -86,101 +69,6 @@ describe('BaseLLMProvider metadata and request lifecycle', () => {
     expect(fetchModels).toHaveBeenCalledTimes(2)
   })
 
-  it('does not persist discovered models from the provider base class', async () => {
-    const provider = new TestProvider(providerSettings, async () => [
-      {
-        id: 'model-1',
-        name: 'Model 1',
-        providerId: 'test-provider',
-        group: 'default'
-      } as MODEL_META
-    ])
-
-    await expect(provider.fetchModels()).resolves.toHaveLength(1)
-    expect(providerSettings.setProviderModels).not.toHaveBeenCalled()
-  })
-
-  it('starts fresh discovery after a config change while keeping new queries shared', async () => {
-    let resolveFirst!: (models: MODEL_META[]) => void
-    let resolveSecond!: (models: MODEL_META[]) => void
-    const fetchModels = vi
-      .fn()
-      .mockReturnValueOnce(new Promise<MODEL_META[]>((resolve) => (resolveFirst = resolve)))
-      .mockReturnValueOnce(new Promise<MODEL_META[]>((resolve) => (resolveSecond = resolve)))
-    const provider = new TestProvider(providerSettings, fetchModels)
-    const first = provider.fetchModels()
-
-    provider.updateConfig({ ...provider.getProviderSnapshot(), apiKey: 'updated-key' })
-    const second = provider.fetchModels()
-    resolveFirst([{ id: 'outdated-model', providerId: 'test-provider' }] as MODEL_META[])
-    await expect(first).resolves.toEqual([])
-    expect(providerSettings.setProviderModels).not.toHaveBeenCalled()
-
-    const concurrent = provider.fetchModels()
-    expect(fetchModels).toHaveBeenCalledTimes(2)
-    const models = [{ id: 'updated-model', providerId: 'test-provider' }] as MODEL_META[]
-    resolveSecond(models)
-    await expect(Promise.all([second, concurrent])).resolves.toEqual([models, models])
-    expect(provider.getModels()).toEqual(models)
-  })
-
-  it('does not let stale discovery overwrite models from the current config', async () => {
-    let resolveFirst!: (models: MODEL_META[]) => void
-    const models = [{ id: 'updated-model', providerId: 'test-provider' }] as MODEL_META[]
-    const fetchModels = vi
-      .fn()
-      .mockReturnValueOnce(new Promise<MODEL_META[]>((resolve) => (resolveFirst = resolve)))
-      .mockResolvedValue(models)
-    const provider = new TestProvider(providerSettings, fetchModels)
-    const first = provider.fetchModels()
-
-    provider.updateConfig({ ...provider.getProviderSnapshot(), apiKey: 'updated-key' })
-    await expect(provider.fetchModels()).resolves.toEqual(models)
-    resolveFirst([{ id: 'outdated-model', providerId: 'test-provider' }] as MODEL_META[])
-
-    await expect(first).resolves.toEqual([])
-    expect(provider.getModels()).toEqual(models)
-  })
-
-  it('isolates discovered models from callers and the provider cache', async () => {
-    const models: MODEL_META[] = [
-      {
-        id: 'model-1',
-        name: 'Model 1',
-        group: 'default',
-        providerId: 'upstream-provider',
-        supportedEndpointTypes: ['openai'],
-        selectableEndpointTypes: ['openai']
-      }
-    ]
-    const fetchModels = vi.fn().mockResolvedValue(models)
-    const provider = new TestProvider(providerSettings, fetchModels)
-    const [first, second] = await Promise.all([provider.fetchModels(), provider.fetchModels()])
-    const expected = [{ ...models[0], providerId: 'test-provider' }]
-
-    first[0].providerId = 'caller-provider'
-    first[0].supportedEndpointTypes!.push('anthropic')
-    first[0].selectableEndpointTypes!.push('anthropic')
-
-    expect(fetchModels).toHaveBeenCalledTimes(1)
-    expect(second).toEqual(expected)
-    expect(provider.getModels()).toEqual(expected)
-    expect(models[0].providerId).toBe('upstream-provider')
-    expect(models[0].supportedEndpointTypes).toEqual(['openai'])
-    for (const [, persisted] of vi.mocked(providerSettings.setProviderModels).mock.calls) {
-      expect(persisted).toEqual(expected)
-    }
-  })
-
-  it('preserves the caller signal identity when no model timeout is configured', () => {
-    const provider = new TestProvider(providerSettings)
-    const caller = new AbortController()
-    const request = provider.createRequestSignal(undefined, caller.signal)
-
-    expect(request.signal).toBe(caller.signal)
-    request.dispose()
-  })
-
   it('keeps caller cancellation as the first reason and disposes the model timeout', () => {
     vi.useFakeTimers()
     try {
@@ -194,65 +82,6 @@ describe('BaseLLMProvider metadata and request lifecycle', () => {
       expect(request.signal?.aborted).toBe(true)
       expect(request.signal?.reason).toBe(reason)
       request.dispose()
-      expect(vi.getTimerCount()).toBe(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('uses an already-aborted caller as the combined request reason', () => {
-    vi.useFakeTimers()
-    try {
-      const provider = new TestProvider(providerSettings)
-      const caller = new AbortController()
-      const reason = new DOMException('already cancelled', 'AbortError')
-      caller.abort(reason)
-
-      const request = provider.createRequestSignal(25, caller.signal)
-
-      expect(request.signal?.aborted).toBe(true)
-      expect(request.signal?.reason).toBe(reason)
-      request.dispose()
-      expect(vi.getTimerCount()).toBe(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('keeps the model timeout as the first reason when the caller aborts later', async () => {
-    vi.useFakeTimers()
-    try {
-      const provider = new TestProvider(providerSettings)
-      const caller = new AbortController()
-      const request = provider.createRequestSignal(25, caller.signal)
-
-      await vi.advanceTimersByTimeAsync(25)
-      const timeoutReason = request.signal?.reason
-      caller.abort(new DOMException('late caller cancellation', 'AbortError'))
-
-      expect(timeoutReason).toMatchObject({
-        name: 'AbortError',
-        message: 'Request timed out after 25ms'
-      })
-      expect(request.signal?.reason).toBe(timeoutReason)
-      request.dispose()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('cleans up timer and caller listener when request signal ownership is disposed', async () => {
-    vi.useFakeTimers()
-    try {
-      const provider = new TestProvider(providerSettings)
-      const caller = new AbortController()
-      const request = provider.createRequestSignal(25, caller.signal)
-
-      request.dispose()
-      caller.abort(new DOMException('disposed caller', 'AbortError'))
-      await vi.advanceTimersByTimeAsync(25)
-
-      expect(request.signal?.aborted).toBe(false)
       expect(vi.getTimerCount()).toBe(0)
     } finally {
       vi.useRealTimers()

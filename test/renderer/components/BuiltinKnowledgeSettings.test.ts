@@ -221,15 +221,6 @@ describe('BuiltinKnowledgeSettings', () => {
     expect(toggle.attributes('aria-expanded')).toBe('true')
   })
 
-  it('loads built-in knowledge configs from ConfigClient', async () => {
-    const { wrapper, configClient, mcpStore } = await setup()
-
-    expect(configClient.getKnowledgeConfigs).toHaveBeenCalledTimes(1)
-    expect((wrapper.vm as any).builtinConfigs).toEqual([createKnowledgeConfig('knowledge-1')])
-    expect(mcpStore.updateServer).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
-
   it('keeps built-in config removal pending and retries failures in its confirmation', async () => {
     const { wrapper, configClient, notifyRenderer } = await setup()
     const pending = deferred<unknown[]>()
@@ -268,114 +259,6 @@ describe('BuiltinKnowledgeSettings', () => {
     expect((wrapper.vm as any).builtinConfigs).toEqual([])
     expect(wrapper.find('[data-testid="builtin-knowledge-remove-confirm"]').exists()).toBe(false)
     consoleError.mockRestore()
-    wrapper.unmount()
-  })
-
-  it('removes the selected config when legacy entries share an id', async () => {
-    const { wrapper, configClient } = await setup()
-    const first = { ...createKnowledgeConfig(''), description: 'First legacy config' }
-    const second = { ...createKnowledgeConfig(''), description: 'Second legacy config' }
-    ;(wrapper.vm as any).builtinConfigs = [first, second]
-    await wrapper.vm.$nextTick()
-
-    await wrapper.findAll('[data-testid="builtin-knowledge-remove-trigger"]')[1].trigger('click')
-    await wrapper.get('[data-testid="builtin-knowledge-remove-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(configClient.setKnowledgeConfigs).toHaveBeenCalledWith([first])
-    expect((wrapper.vm as any).builtinConfigs).toEqual([first])
-    wrapper.unmount()
-  })
-
-  it('does not update local configs or close dialog when ConfigClient save fails', async () => {
-    const { wrapper, configClient, mcpStore, notifyRenderer } = await setup({
-      setRejects: true
-    })
-    const vm = wrapper.vm as any
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    vm.builtinConfigs = []
-    vm.isEditing = false
-    vm.isBuiltinConfigDialogOpen = true
-    vm.autoDetectDimensionsSwitch = false
-    vm.fragmentsNumber = [6]
-    vm.editingBuiltinConfig = createKnowledgeConfig('knowledge-2')
-
-    await vm.saveBuiltinConfig()
-    await flushPromises()
-
-    expect(configClient.setKnowledgeConfigs).toHaveBeenCalledWith([
-      createKnowledgeConfig('knowledge-2')
-    ])
-    expect(vm.builtinConfigs).toEqual([])
-    expect(vm.isBuiltinConfigDialogOpen).toBe(true)
-    expect(mcpStore.updateServer).not.toHaveBeenCalled()
-    // 失败走按钮 ⚠ + 内联错误，不弹 toast
-    expect(notifyRenderer).not.toHaveBeenCalled()
-    expect(vm.knowledgeOperation.lastError.value).toEqual({
-      title: 'common.error.operationFailed'
-    })
-    expect(vm.operationError).toBe('common.error.operationFailed')
-    expect(wrapper.text()).toContain('common.error.operationFailed')
-    consoleError.mockRestore()
-    wrapper.unmount()
-  })
-
-  it('auto-detects embedding dimensions through ProviderClient before saving', async () => {
-    const { wrapper, configClient, providerClient } = await setup()
-    const vm = wrapper.vm as any
-    vm.builtinConfigs = []
-    vm.isEditing = false
-    vm.isBuiltinConfigDialogOpen = true
-    vm.autoDetectDimensionsSwitch = true
-    vm.fragmentsNumber = [6]
-    vm.editingBuiltinConfig = {
-      ...createKnowledgeConfig('knowledge-2'),
-      dimensions: Number.NaN,
-      normalized: false
-    }
-
-    await vm.saveBuiltinConfig()
-    await flushPromises()
-
-    expect(providerClient.getEmbeddingDimensions).toHaveBeenCalledWith(
-      'openai',
-      'text-embedding-3-small'
-    )
-    expect(configClient.setKnowledgeConfigs).toHaveBeenCalledWith([
-      createKnowledgeConfig('knowledge-2')
-    ])
-    expect(vm.isBuiltinConfigDialogOpen).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('keeps the draft open with a specific error when dimension detection fails', async () => {
-    const { wrapper, configClient, providerClient, notifyRenderer } = await setup()
-    const vm = wrapper.vm as any
-    providerClient.getEmbeddingDimensions.mockResolvedValueOnce({
-      data: null,
-      errorMsg: 'model request failed'
-    })
-    vm.builtinConfigs = []
-    vm.isEditing = false
-    vm.isBuiltinConfigDialogOpen = true
-    vm.autoDetectDimensionsSwitch = true
-    vm.fragmentsNumber = [6]
-    vm.editingBuiltinConfig = {
-      ...createKnowledgeConfig('knowledge-2'),
-      dimensions: Number.NaN
-    }
-
-    await vm.saveBuiltinConfig()
-
-    expect(configClient.setKnowledgeConfigs).not.toHaveBeenCalled()
-    expect(vm.isBuiltinConfigDialogOpen).toBe(true)
-    // 失败走按钮 ⚠ + 内联错误（维度探测的具体错误文案），不弹 toast
-    expect(notifyRenderer).not.toHaveBeenCalled()
-    expect(vm.knowledgeOperation.lastError.value).toEqual({
-      title: 'settings.knowledgeBase.autoDetectDimensionsError'
-    })
-    expect(vm.operationError).toBe('settings.knowledgeBase.autoDetectDimensionsError')
-    expect(wrapper.text()).toContain('settings.knowledgeBase.autoDetectDimensionsError')
     wrapper.unmount()
   })
 

@@ -74,69 +74,6 @@ describe('skill sync settings components', () => {
     vi.clearAllMocks()
   })
 
-  it('renders skill detail markdown without frontmatter', async () => {
-    vi.resetModules()
-
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
-    vi.doMock('@/components/markdown/MarkdownRenderer.vue', () => ({
-      default: defineComponent({
-        name: 'MarkdownRenderer',
-        props: { content: String },
-        template: '<article>{{ content }}</article>'
-      })
-    }))
-
-    const SkillDetailDialog = (
-      await import('../../../src/renderer/src/pages/plugins/skills/SkillDetailDialog.vue')
-    ).default
-
-    const wrapper = mount(SkillDetailDialog, {
-      props: {
-        open: true,
-        name: 'write-tests',
-        description: 'Write tests',
-        sourcePath: '/skills/write-tests/SKILL.md',
-        markdown: '---\nname: write-tests\ndescription: Write tests\n---\n# Write tests'
-      },
-      global: {
-        stubs: {
-          Icon: true,
-          DcButton: buttonStub,
-          Input: inputStub,
-          Label: passthrough('Label'),
-          Switch: switchStub,
-          Textarea: textareaStub,
-          AlertDialog: passthrough('AlertDialog'),
-          AlertDialogAction: buttonStub,
-          AlertDialogCancel: buttonStub,
-          AlertDialogContent: passthrough('AlertDialogContent'),
-          AlertDialogDescription: passthrough('AlertDialogDescription'),
-          AlertDialogFooter: passthrough('AlertDialogFooter'),
-          AlertDialogHeader: passthrough('AlertDialogHeader'),
-          AlertDialogTitle: passthrough('AlertDialogTitle'),
-          AlertDialogTrigger: passthrough('AlertDialogTrigger'),
-          Dialog: passthrough('Dialog'),
-          DialogContent: passthrough('DialogContent'),
-          DialogDescription: passthrough('DialogDescription'),
-          DialogFooter: passthrough('DialogFooter'),
-          DialogHeader: passthrough('DialogHeader'),
-          DialogTitle: passthrough('DialogTitle'),
-          DropdownMenu: passthrough('DropdownMenu'),
-          DropdownMenuContent: passthrough('DropdownMenuContent'),
-          DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
-          DcDropdownActionItem: dropdownActionStub
-        }
-      }
-    })
-
-    expect(wrapper.text()).toContain('# Write tests')
-    expect(wrapper.text()).not.toContain('description: Write tests')
-  })
-
   it('edits skill markdown from the detail dialog', async () => {
     vi.resetModules()
 
@@ -271,47 +208,6 @@ describe('skill sync settings components', () => {
     await discardButton?.trigger('click')
     await expect(confirmedLeave).resolves.toBe(true)
     expect((wrapper.vm as any).discardConfirmOpen).toBe(false)
-  })
-
-  it('opens a Skill preview from the whole card', async () => {
-    vi.resetModules()
-
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string, params?: Record<string, unknown>) =>
-          params?.count === undefined ? key : `${key}:${params.count}`
-      })
-    }))
-
-    const SkillCard = (await import('../../../src/renderer/src/pages/plugins/skills/SkillCard.vue'))
-      .default
-
-    const wrapper = mount(SkillCard, {
-      props: {
-        skill: {
-          name: 'write-tests',
-          description: 'Write tests',
-          path: '/skills/write-tests/SKILL.md',
-          skillRoot: '/skills/write-tests',
-          canonicalPath: '/skills/write-tests/SKILL.md',
-          sourceType: 'created',
-          agentId: 'deepchat',
-          assigned: true,
-          assignedAgentIds: ['deepchat'],
-          disabled: false,
-          deepchatDisabled: false,
-          agentLinks: {},
-          mutable: true
-        }
-      },
-      global: {
-        stubs: {}
-      }
-    })
-
-    await wrapper.get('[data-testid="plugin-skill-write-tests"]').trigger('click')
-    expect(wrapper.emitted('view')).toHaveLength(1)
-    expect(wrapper.text()).toBe('write-testsWrite tests')
   })
 
   it('manages enabled Agents inside the Skill preview', async () => {

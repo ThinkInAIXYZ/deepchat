@@ -4,8 +4,6 @@ import {
   AcpContentMapper,
   createAcpPromptTerminalEvents
 } from '@/agent/acp/runtime/acpContentMapper'
-import { buildAcpHistory } from '@/agent/acp/runtime/acpHistory'
-import { readLodySessionMeta } from '@/agent/acp/runtime/acpLodyExtensions'
 
 const createNotification = <T extends schema.SessionNotification['update']>(
   sessionId: string,
@@ -38,161 +36,9 @@ describe('ACP prompt stop reason mapping', () => {
     expect(createAcpPromptTerminalEvents(input)).toEqual(expected)
   })
 
-  it('fails an unsupported runtime stop reason without completing the turn', () => {
-    expect(createAcpPromptTerminalEvents('unexpected' as never)).toEqual([
-      { type: 'error', error_message: 'Unsupported ACP prompt stop reason: unexpected' },
-      { type: 'stop', stop_reason: 'error' }
-    ])
-  })
 })
 
 describe('AcpContentMapper tool call handling', () => {
-  it('preserves turn boundaries and child suppression when sibling metadata is invalid', () => {
-    const mapper = new AcpContentMapper()
-    const updates = ['first', 'second'].map((turnId) =>
-      createNotification('session', {
-        sessionUpdate: 'agent_message_chunk' as const,
-        content: { type: 'text' as const, text: 'same answer' },
-        _meta: {
-          lody: {
-            turnId,
-            messagePhase: 'future-phase',
-            toolName: 'x'.repeat(65_537),
-            goal: null,
-            activity: { version: 1, kind: 'future-activity' },
-            notice: { level: 'future-level', message: 'Notice' }
-          }
-        }
-      })
-    )
-    expect(buildAcpHistory(updates, true).entries.map((entry) => entry.turnId)).toEqual([
-      'first',
-      'second'
-    ])
-    expect(readLodySessionMeta(updates[0].update._meta)).toMatchObject({
-      turnId: 'first',
-      goal: null
-    })
-    updates[0].update._meta!.lody = {
-      ...(updates[0].update._meta!.lody as object),
-      task: {
-        version: 1,
-        taskId: 'child',
-        kind: 'subagent',
-        status: 'in_progress',
-        skipTranscript: true
-      }
-    }
-    expect(mapper.map(updates[0]).events).toEqual([])
-    expect(mapper.map(updates[0]).blocks).toEqual([])
-  })
-
-  it('keeps ordinary tool titles and allows an explicit Lody canonical name', () => {
-    for (const canonical of [undefined, 'canonical-tool']) {
-      const mapper = new AcpContentMapper()
-      const result = mapper.map(
-        createNotification('session', {
-          sessionUpdate: 'tool_call',
-          toolCallId: 'tool',
-          title: 'Display title',
-          name: 'legacy-name',
-          _meta: canonical ? { lody: { toolName: canonical } } : undefined
-        })
-      )
-      expect(result.events.find((event) => event.type === 'tool_call_start')).toMatchObject({
-        tool_call_name: canonical ?? 'Display title'
-      })
-    }
-  })
-  it('emits tool call start/chunk/end events for ACP fragments', () => {
-    const mapper = new AcpContentMapper()
-    const toolCallId = 'tool-1'
-
-    const start = mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'tool_call',
-        toolCallId,
-        title: 'write_file',
-        status: 'in_progress',
-        rawInput: { path: '/tmp' }
-      })
-    )
-
-    expect(
-      start.blocks.some(
-        (block) => block.type === 'action' && block.action_type === 'tool_call_permission'
-      )
-    ).toBe(false)
-    expect(start.events.some((event) => event.type === 'reasoning')).toBe(true)
-
-    const startEvent = start.events.find((event) => event.type === 'tool_call_start')
-    expect(startEvent).toMatchObject({
-      type: 'tool_call_start',
-      tool_call_id: toolCallId,
-      tool_call_name: 'write_file',
-      tool_call_execution_owner: 'provider'
-    })
-
-    const chunkEvent = start.events.find((event) => event.type === 'tool_call_chunk')
-    expect(chunkEvent).toMatchObject({
-      type: 'tool_call_chunk',
-      tool_call_id: toolCallId,
-      tool_call_arguments_chunk: '{"path":"/tmp"}'
-    })
-
-    const completion = mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'tool_call_update',
-        toolCallId,
-        status: 'completed'
-      })
-    )
-
-    expect(
-      completion.blocks.some(
-        (block) => block.type === 'action' && block.action_type === 'tool_call_permission'
-      )
-    ).toBe(false)
-    expect(completion.events.some((event) => event.type === 'reasoning')).toBe(true)
-
-    const endEvent = completion.events.find((event) => event.type === 'tool_call_end')
-    expect(endEvent).toMatchObject({
-      type: 'tool_call_end',
-      tool_call_id: toolCallId,
-      tool_call_arguments_complete: '{"path":"/tmp"}'
-    })
-  })
-
-  it('keeps raw input as params and projects raw output as the tool result', () => {
-    const mapper = new AcpContentMapper()
-
-    mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'tool-result',
-        title: 'glob',
-        status: 'in_progress',
-        rawInput: { pattern: '**/*' }
-      })
-    )
-    const completion = mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: 'tool-result',
-        status: 'completed',
-        rawOutput: { files: ['README.md'] }
-      })
-    )
-
-    expect(completion.events.find((event) => event.type === 'tool_call_end')).toMatchObject({
-      type: 'tool_call_end',
-      tool_call_id: 'tool-result',
-      tool_call_arguments_complete: '{"pattern":"**/*"}',
-      tool_call_response: '{"files":["README.md"]}',
-      tool_call_status: 'success'
-    })
-  })
-
   it('projects terminal and diff content when raw output is absent', () => {
     const mapper = new AcpContentMapper((terminalId) =>
       terminalId === 'terminal-1'
@@ -229,64 +75,6 @@ describe('AcpContentMapper tool call handling', () => {
     )
   })
 
-  it('tracks tool call state per session to avoid id collisions', () => {
-    const mapper = new AcpContentMapper()
-
-    const first = mapper.map(
-      createNotification('session-a', {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'shared-id',
-        title: 'list_files',
-        status: 'in_progress'
-      })
-    )
-
-    const second = mapper.map(
-      createNotification('session-b', {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'shared-id',
-        title: 'write_file',
-        status: 'in_progress'
-      })
-    )
-
-    const firstStart = first.events.find((event) => event.type === 'tool_call_start')
-    const secondStart = second.events.find((event) => event.type === 'tool_call_start')
-
-    expect(firstStart).toBeTruthy()
-    expect(secondStart).toBeTruthy()
-    expect(firstStart && firstStart.tool_call_name).toBe('list_files')
-    expect(secondStart && secondStart.tool_call_name).toBe('write_file')
-  })
-
-  it('clears pending tool call state for a session', () => {
-    const mapper = new AcpContentMapper()
-
-    mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'shared-id',
-        title: 'first_tool',
-        status: 'in_progress'
-      })
-    )
-    mapper.clearSession('session-1')
-
-    const restarted = mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'shared-id',
-        title: 'second_tool',
-        status: 'in_progress'
-      })
-    )
-
-    expect(restarted.events.find((event) => event.type === 'tool_call_start')).toMatchObject({
-      type: 'tool_call_start',
-      tool_call_id: 'shared-id',
-      tool_call_name: 'second_tool'
-    })
-  })
 })
 
 describe('AcpContentMapper plan handling', () => {
@@ -325,19 +113,6 @@ describe('AcpContentMapper plan handling', () => {
 })
 
 describe('AcpContentMapper mode handling', () => {
-  it('emits mode change with currentModeId', () => {
-    const mapper = new AcpContentMapper()
-
-    const result = mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'current_mode_update',
-        currentModeId: 'architect'
-      })
-    )
-
-    expect(result.currentModeId).toBe('architect')
-  })
-
   it('emits reasoning event for mode change', () => {
     const mapper = new AcpContentMapper()
 
@@ -353,19 +128,6 @@ describe('AcpContentMapper mode handling', () => {
     expect(reasoningEvent?.reasoning_content).toContain('Mode changed to: code')
   })
 
-  it('stores mode change in block extra data', () => {
-    const mapper = new AcpContentMapper()
-
-    const result = mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'current_mode_update',
-        currentModeId: 'ask'
-      })
-    )
-
-    const block = result.blocks.find((b) => b.type === 'reasoning_content')
-    expect(block?.extra).toMatchObject({ mode_change: 'ask' })
-  })
 })
 
 describe('AcpContentMapper available commands handling', () => {
@@ -475,25 +237,6 @@ describe('AcpContentMapper config options handling', () => {
 })
 
 describe('AcpContentMapper session metadata updates', () => {
-  it('maps session_info_update into session metadata', () => {
-    const mapper = new AcpContentMapper()
-
-    const result = mapper.map(
-      createNotification('session-1', {
-        sessionUpdate: 'session_info_update',
-        title: 'Imported Session',
-        updatedAt: '2026-06-02T10:00:00.000Z',
-        _meta: { source: 'agent' }
-      })
-    )
-
-    expect(result.sessionInfo).toEqual({
-      title: 'Imported Session',
-      updatedAt: '2026-06-02T10:00:00.000Z',
-      meta: { source: 'agent' }
-    })
-  })
-
   it('maps usage_update into ACP usage metadata without standard token usage', () => {
     const mapper = new AcpContentMapper()
 

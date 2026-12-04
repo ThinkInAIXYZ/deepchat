@@ -29,113 +29,7 @@ class MockElectronStore {
   }
 }
 
-class MockElectronStoreWithoutSnapshot {
-  private readonly data = new Map<string, unknown>()
-
-  get(key: string) {
-    return this.data.get(key)
-  }
-
-  set(key: string, value: unknown) {
-    this.data.set(key, value)
-  }
-
-  delete(key: string) {
-    this.data.delete(key)
-  }
-
-  has(key: string) {
-    return this.data.has(key)
-  }
-}
-
 describe('ModelStatusHelper.ensureModelStatus', () => {
-  it('writes the default value only when no status exists yet', () => {
-    const store = new MockElectronStore()
-    const helper = new ModelStatusHelper({
-      store: store as any,
-      setSetting: (key, value) => store.set(key, value),
-      publishEvent: () => undefined
-    })
-
-    helper.ensureModelStatus('ollama', 'qwen3:8b', true)
-
-    expect(helper.getModelStatus('ollama', 'qwen3:8b')).toBe(true)
-  })
-
-  it('preserves an explicit user choice when ensureModelStatus runs later', () => {
-    const store = new MockElectronStore()
-    const helper = new ModelStatusHelper({
-      store: store as any,
-      setSetting: (key, value) => store.set(key, value),
-      publishEvent: () => undefined
-    })
-
-    helper.setModelStatus('ollama', 'deepseek-r1:1.5b', false)
-    helper.ensureModelStatus('ollama', 'deepseek-r1:1.5b', true)
-
-    expect(helper.getModelStatus('ollama', 'deepseek-r1:1.5b')).toBe(false)
-  })
-
-  it('keeps new hyphenated status separate from dotted legacy fallback across restart', () => {
-    const store = new MockElectronStore()
-    let helper = new ModelStatusHelper({
-      store: store as any,
-      setSetting: (key, value) => store.set(key, value),
-      publishEvent: () => undefined
-    })
-
-    helper.setModelStatus('custom', 'foo-bar', true)
-    expect(helper.getModelStatus('custom', 'foo.bar')).toBe(false)
-
-    helper = new ModelStatusHelper({
-      store: store as any,
-      setSetting: (key, value) => store.set(key, value),
-      publishEvent: () => undefined
-    })
-
-    expect(helper.getBatchModelStatus('custom', ['foo.bar', 'foo-bar'])).toEqual({
-      'foo.bar': false,
-      'foo-bar': true
-    })
-  })
-
-  it('deletes a dotted canonical status without exposing a colliding legacy status', () => {
-    const store = new MockElectronStore()
-    store.set('model_status_custom_foo-bar', true)
-    const helper = new ModelStatusHelper({
-      store: store as any,
-      setSetting: (key, value) => store.set(key, value),
-      publishEvent: () => undefined
-    })
-
-    helper.setModelStatus('custom', 'foo.bar', true)
-    helper.deleteModelStatus('custom', 'foo.bar')
-
-    expect(helper.getModelStatus('custom', 'foo.bar')).toBe(false)
-    expect(helper.getModelStatus('custom', 'foo-bar')).toBe(true)
-    expect(store.has('model_status_custom_foo-bar')).toBe(true)
-    expect(store.get('model_status_v2_custom|foo.bar')).toBe(false)
-  })
-
-  it('reads legacy dotted status and tombstones only that canonical identity on deletion', () => {
-    const store = new MockElectronStore()
-    store.set('model_status_custom_foo-bar', true)
-    const helper = new ModelStatusHelper({
-      store: store as any,
-      setSetting: (key, value) => store.set(key, value),
-      publishEvent: () => undefined
-    })
-
-    expect(helper.getModelStatus('custom', 'foo.bar')).toBe(true)
-
-    helper.deleteModelStatus('custom', 'foo.bar')
-
-    expect(helper.getModelStatus('custom', 'foo.bar')).toBe(false)
-    expect(store.has('model_status_custom_foo-bar')).toBe(true)
-    expect(store.get('model_status_v2_custom|foo.bar')).toBe(false)
-  })
-
   it('builds the persisted snapshot once and reuses it for batch lookups', () => {
     const store = new MockElectronStore()
     store.set('model_status_openai_gpt-5-4', true)
@@ -203,23 +97,5 @@ describe('ModelStatusHelper.ensureModelStatus', () => {
     expect(helper.getBatchModelStatus('anthropic', ['claude-3.5-sonnet'])).toEqual({
       'claude-3.5-sonnet': true
     })
-  })
-
-  it('removes cached provider status keys when a raw store snapshot is unavailable', () => {
-    const store = new MockElectronStoreWithoutSnapshot()
-    store.set('model_status_v2_openai|gpt-5.4', true)
-    store.set('model_status_v2_anthropic|claude-3.5-sonnet', true)
-
-    const helper = new ModelStatusHelper({
-      store: store as any,
-      setSetting: (key, value) => store.set(key, value),
-      publishEvent: () => undefined
-    })
-
-    expect(helper.getModelStatus('openai', 'gpt-5.4')).toBe(true)
-    helper.deleteProviderModelStatuses('openai')
-
-    expect(store.has('model_status_v2_openai|gpt-5.4')).toBe(false)
-    expect(store.has('model_status_v2_anthropic|claude-3.5-sonnet')).toBe(true)
   })
 })

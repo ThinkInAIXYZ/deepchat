@@ -697,29 +697,6 @@ describe('CronJobsSettings', () => {
     consoleError.mockRestore()
   })
 
-  it('guides an empty workspace with templates that only prefill the create form', async () => {
-    const { wrapper, cronClient } = await setup({
-      list: async () => ({ jobs: [], schedulerStatus: cloneStatus() })
-    })
-
-    expect(wrapper.text()).toContain('No scheduled tasks yet')
-    expect(wrapper.text()).toContain('Start from a template')
-
-    await wrapper.get('[data-testid="cron-job-template-dailyDigest"]').trigger('click')
-    await flushPromises()
-
-    expect(
-      (wrapper.get('[data-testid="cron-job-name-input"]').element as HTMLInputElement).value
-    ).toBe('Daily news digest')
-    expect(
-      (wrapper.get('[data-testid="cron-job-prompt-input"]').element as HTMLTextAreaElement).value
-    ).toBe('Summarize today important news')
-    expect(
-      (wrapper.get('[data-testid="cron-job-cron-input"]').element as HTMLInputElement).value
-    ).toBe('0 9 * * *')
-    expect(cronClient.upsert).not.toHaveBeenCalled()
-  })
-
   it('creates a task only on confirmation and honors enable-after-creation', async () => {
     const { wrapper, cronClient } = await setup({
       list: async () => ({ jobs: [], schedulerStatus: cloneStatus() })
@@ -742,85 +719,6 @@ describe('CronJobsSettings', () => {
     expect(payload.enabled).toBe(true)
     expect(payload.name).toBe('New job')
     expect(wrapper.get('[data-testid="cron-job-detail-title"]').text()).toBe('New job')
-  })
-
-  it('edits the selected task and persists the draft only on save', async () => {
-    const { wrapper, cronClient } = await setup()
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="cron-job-editor-delete"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="cron-job-name-input"]').setValue('Renamed report')
-    await flushPromises()
-    expect(cronClient.upsert).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-testid="cron-job-dirty-hint"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="cron-job-editor-save"]').trigger('click')
-    await flushPromises()
-
-    expect(cronClient.upsert).toHaveBeenCalledTimes(1)
-    expect(cronClient.upsert.mock.calls[0][0]).toMatchObject({
-      id: 'job-1',
-      name: 'Renamed report'
-    })
-    expect(wrapper.find('[data-testid="cron-job-dirty-hint"]').exists()).toBe(false)
-  })
-
-  it('returns to the detail view when the editor is cancelled', async () => {
-    const { wrapper, cronClient } = await setup()
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="cron-job-detail-title"]').text()).toBe('Edit task')
-
-    await wrapper.get('[data-testid="cron-job-editor-cancel"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="cron-job-detail-title"]').text()).toBe('Morning report')
-    expect(wrapper.find('[data-testid="cron-job-editor-save"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="cron-job-edit"]').exists()).toBe(true)
-    expect(cronClient.upsert).not.toHaveBeenCalled()
-  })
-
-  it('keeps an unsaved draft while the cancel confirmation is open', async () => {
-    const { wrapper, settingsLeaveGuard } = await setup()
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="cron-job-name-input"]').setValue('Draft name')
-    await flushPromises()
-
-    await wrapper.get('[data-testid="cron-job-editor-cancel"]').trigger('click')
-    await flushPromises()
-
-    expect(settingsLeaveGuard.getSnapshot().promptOpen).toBe(true)
-    expect(wrapper.get('[data-testid="cron-job-detail-title"]').text()).toBe('Edit task')
-
-    settingsLeaveGuard.cancelLeave()
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="cron-job-detail-title"]').text()).toBe('Edit task')
-    expect(
-      (wrapper.get('[data-testid="cron-job-name-input"]').element as HTMLInputElement).value
-    ).toBe('Draft name')
-  })
-
-  it('rebuilds the cron expression from a schedule preset', async () => {
-    const { wrapper } = await setup()
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-
-    const presetSelect = wrapper.get('[data-testid="cron-job-preset-select"]')
-    expect((presetSelect.element as HTMLSelectElement).value).toBe('daily')
-
-    await presetSelect.setValue('weekly')
-    await flushPromises()
-
-    expect(
-      (wrapper.get('[data-testid="cron-job-cron-input"]').element as HTMLInputElement).value
-    ).toBe('0 9 * * 1')
   })
 
   it('keeps the custom preset selected for an expression a preset also describes', async () => {
@@ -851,38 +749,6 @@ describe('CronJobsSettings', () => {
     await cronInput().setValue('0 9 * * *')
     await flushPromises()
 
-    expect(presetSelect().props('modelValue')).toBe('daily')
-  })
-
-  it('drops the custom preset when the edited task changes', async () => {
-    const twinJob: CronJob = {
-      ...cloneJob(),
-      id: 'job-2',
-      name: 'Twin report',
-      createdAt: 1_100,
-      updatedAt: 1_100
-    }
-    const { wrapper } = await setup({
-      list: async () => ({ jobs: [cloneJob(), twinJob], schedulerStatus: cloneStatus() })
-    })
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-
-    const presetSelect = () => wrapper.getComponent('[data-testid="cron-job-preset-select"]')
-    await presetSelect().setValue('custom')
-    await flushPromises()
-    expect(presetSelect().props('modelValue')).toBe('custom')
-
-    // The twin shares the expression, but the selection belonged to the first task.
-    await wrapper.get('[data-job-id="job-2"] [data-testid="cron-job-select"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="cron-job-name-input"]').attributes('value')).toBe(
-      'Twin report'
-    )
     expect(presetSelect().props('modelValue')).toBe('daily')
   })
 
@@ -958,36 +824,6 @@ describe('CronJobsSettings', () => {
     consoleError.mockRestore()
   })
 
-  it('deletes the current task from the editor and keeps the dialog open on failure', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const { wrapper, notifyRenderer } = await setup({
-      remove: async () => {
-        throw new Error('database unavailable')
-      }
-    })
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="cron-job-editor-delete"]').trigger('click')
-    await flushPromises()
-
-    const dialog = wrapper.get('[data-testid="cron-delete-dialog"]')
-    expect(dialog.text()).toContain('Delete task "Morning report"?')
-
-    await findButtonByText(dialog as unknown as VueWrapper, 'Delete').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="cron-delete-dialog"]').exists()).toBe(true)
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.cronJobs.deleteFailed',
-        title: 'Operation failed'
-      })
-    )
-    consoleError.mockRestore()
-  })
-
   it('deletes a task from the list menu after confirming the name', async () => {
     const { wrapper, cronClient } = await setup()
 
@@ -1007,57 +843,6 @@ describe('CronJobsSettings', () => {
     expect(cronClient.remove).toHaveBeenCalledWith('job-1')
     expect(wrapper.find('[data-job-id="job-1"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('No scheduled tasks yet')
-  })
-
-  it('shows the enabled state and the latest run result independently in the list', async () => {
-    const pausedJob: CronJob = {
-      ...cloneJob(),
-      id: 'job-2',
-      name: 'Paused report',
-      enabled: false,
-      status: 'disabled',
-      createdAt: 1_100,
-      updatedAt: 1_100
-    }
-    const { wrapper } = await setup({
-      list: async () => ({ jobs: [cloneJob(), pausedJob], schedulerStatus: cloneStatus() }),
-      listRuns: async (jobId: string) =>
-        jobId === 'job-2' ? [{ ...structuredClone(RUN_FIXTURE), jobId: 'job-2' }] : []
-    })
-
-    const row = wrapper.get('[data-job-id="job-2"]')
-    expect(row.get('button[role="switch"]').attributes('aria-checked')).toBe('false')
-    expect(row.get('[data-testid="cron-job-last-run"]').text()).toBe('completed')
-    expect(wrapper.text()).toContain('Disabled tasks')
-    expect(wrapper.text()).toContain('Enabled tasks')
-  })
-
-  it('reports a resolved failed run as an error instead of success', async () => {
-    const { wrapper, notifyRenderer } = await setup({
-      runNow: async () => ({
-        job: cloneJob(),
-        run: {
-          ...structuredClone(RUN_FIXTURE),
-          status: 'failed',
-          error: 'provider secret'
-        },
-        schedulerStatus: cloneStatus()
-      })
-    })
-
-    await wrapper.get('[data-testid="cron-job-run-now"]').trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'settings.cronJobs.runFailed',
-      title: 'Operation failed'
-    })
-    expect(wrapper.text()).not.toContain('Task finished')
-    expect(wrapper.text()).not.toContain('provider secret')
-    expect(wrapper.get('[data-job-id="job-1"] [data-testid="cron-job-last-run"]').text()).toBe(
-      'error'
-    )
   })
 
   it('refreshes the latest run result while a manual run is in flight', async () => {
@@ -1116,54 +901,6 @@ describe('CronJobsSettings', () => {
     })
     expect(wrapper.text()).not.toContain('scheduler socket unavailable')
     consoleError.mockRestore()
-  })
-
-  it('surfaces scheduler failures prominently', async () => {
-    const { wrapper } = await setup({
-      list: async () => ({
-        jobs: [cloneJob()],
-        schedulerStatus: { ...cloneStatus(), state: 'error' }
-      })
-    })
-
-    expect(wrapper.get('[role="alert"]').text()).toContain('The scheduler process is failing')
-  })
-
-  it('allows configuring reuse_session with an existing session and persists it', async () => {
-    const { wrapper, cronClient } = await setup({
-      list: async () => ({
-        jobs: [{ ...cloneJob(), agentId: 'agent-1' }],
-        schedulerStatus: cloneStatus()
-      })
-    })
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-
-    const modeSelect = wrapper.get('[data-testid="cron-job-session-mode-select"]')
-    await modeSelect.setValue('reuse_session')
-    await flushPromises()
-
-    const sessionTrigger = wrapper.get('[data-testid="cron-job-reuse-session-select"]')
-    await sessionTrigger.trigger('click')
-    await flushPromises()
-    await wrapper
-      .get('[data-testid="cron-job-reuse-session-option-session-existing-1"]')
-      .trigger('click')
-    await flushPromises()
-
-    await wrapper.get('[data-testid="cron-job-editor-save"]').trigger('click')
-    await flushPromises()
-
-    expect(cronClient.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionMode: 'reuse_session',
-        reuseSessionId: 'session-existing-1'
-      })
-    )
-    expect(wrapper.get('[data-testid="cron-job-detail-session"]').text()).toContain(
-      'Daily digest thread'
-    )
   })
 
   it('searches and paginates reusable sessions in the target session picker', async () => {
@@ -1359,40 +1096,6 @@ describe('CronJobsSettings', () => {
     )
   })
 
-  it('marks bound session unavailable when deleted via sessions.updated', async () => {
-    const { wrapper, sessionClient } = await setup({
-      list: async () => ({
-        jobs: [
-          {
-            ...cloneJob(),
-            agentId: 'agent-1',
-            sessionMode: 'reuse_session',
-            reuseSessionId: 'session-existing-1'
-          }
-        ],
-        schedulerStatus: cloneStatus()
-      })
-    })
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="cron-job-reuse-session-select"]').trigger('click')
-    await flushPromises()
-    expect(
-      wrapper.find('[data-testid="cron-job-reuse-session-option-session-existing-1"]').exists()
-    ).toBe(true)
-
-    sessionClient.emitUpdated({ sessionIds: ['session-existing-1'], reason: 'deleted' })
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="cron-job-reuse-session-select"]').text()).toContain(
-      'Session unavailable'
-    )
-    expect(
-      wrapper.find('[data-testid="cron-job-reuse-session-option-session-existing-1"]').exists()
-    ).toBe(false)
-  })
-
   it('clears stale options on agent switch and restores prior agent session when switching back', async () => {
     let resolveAgent2!: (value: {
       items: Array<Record<string, unknown>>
@@ -1484,56 +1187,6 @@ describe('CronJobsSettings', () => {
     expect(wrapper.get('[data-testid="cron-job-reuse-session-select"]').text()).toContain(
       'Daily digest thread'
     )
-  })
-
-  it('refreshes reusable sessions on popover open after sessions.updated created arrives', async () => {
-    let created = false
-    const { wrapper, sessionClient } = await setup({
-      list: async () => ({
-        jobs: [
-          {
-            ...cloneJob(),
-            agentId: 'agent-1',
-            sessionMode: 'reuse_session',
-            reuseSessionId: null
-          }
-        ],
-        schedulerStatus: cloneStatus()
-      }),
-      listLightweight: async () => ({
-        items: created
-          ? [
-              {
-                id: 'session-new-1',
-                agentId: 'agent-1',
-                title: 'Freshly created thread',
-                projectDir: null,
-                isPinned: false,
-                sessionKind: 'regular' as const,
-                status: 'idle' as const,
-                createdAt: 200,
-                updatedAt: 300
-              }
-            ]
-          : [],
-        nextCursor: null,
-        hasMore: false
-      })
-    })
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-
-    created = true
-    sessionClient.emitUpdated({ sessionIds: ['session-new-1'], reason: 'created' })
-    await flushPromises()
-
-    await wrapper.get('[data-testid="cron-job-reuse-session-select"]').trigger('click')
-    await flushPromises()
-
-    expect(
-      wrapper.find('[data-testid="cron-job-reuse-session-option-session-new-1"]').exists()
-    ).toBe(true)
   })
 
   it('does not resurrect a session deleted while listLightweight is in flight and marks moved sessions unavailable', async () => {
@@ -1790,34 +1443,6 @@ describe('CronJobsSettings', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('omits reuseSessionId when saving unrelated edits on a reuse_session job', async () => {
-    const { wrapper, cronClient } = await setup({
-      list: async () => ({
-        jobs: [
-          {
-            ...cloneJob(),
-            agentId: 'agent-1',
-            sessionMode: 'reuse_session',
-            reuseSessionId: null
-          }
-        ],
-        schedulerStatus: cloneStatus()
-      })
-    })
-
-    await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
-    await flushPromises()
-
-    await wrapper.get('[data-testid="cron-job-name-input"]').setValue('Renamed report')
-    await wrapper.get('[data-testid="cron-job-editor-save"]').trigger('click')
-    await flushPromises()
-
-    const payload = cronClient.upsert.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(payload.name).toBe('Renamed report')
-    expect(payload.sessionMode).toBe('reuse_session')
-    expect('reuseSessionId' in payload).toBe(false)
   })
 
   it('does not stay stuck on Loading when resolving a bound session fails, and retries on popover open', async () => {

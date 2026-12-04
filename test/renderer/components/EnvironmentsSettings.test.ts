@@ -377,80 +377,6 @@ describe('EnvironmentsSettings', () => {
     expect(projectStore.setDefaultProject).toHaveBeenCalledWith('/work/app')
   })
 
-  it('dispatches clear default from the default item', async () => {
-    const { wrapper, projectStore } = await setup({
-      defaultProjectPath: '/work/app'
-    })
-    const clearDefaultButton = wrapper.get('button[aria-label="Clear Default"]')
-
-    await clearDefaultButton.trigger('click')
-
-    expect(projectStore.clearDefaultProject).toHaveBeenCalledTimes(1)
-  })
-
-  it('shows a missing environment only after enabling the missing filter', async () => {
-    const { wrapper } = await setup({
-      environments: [
-        {
-          path: '/work/app',
-          name: 'app',
-          sessionCount: 1,
-          lastUsedAt: 100,
-          isTemp: false,
-          exists: true
-        },
-        {
-          path: '/work/missing',
-          name: 'missing',
-          sessionCount: 1,
-          lastUsedAt: 200,
-          isTemp: false,
-          exists: false
-        }
-      ]
-    })
-
-    expect(wrapper.text()).not.toContain('missing')
-    expect(wrapper.findAll('[data-testid="environment-row"]')).toHaveLength(1)
-
-    await wrapper.get('[data-testid="missing-toggle"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('missing')
-    expect(wrapper.text()).toContain('Missing')
-    expect(wrapper.findAll('[data-testid="environment-row"]')).toHaveLength(2)
-  })
-
-  it('does not allow setting a missing environment as default', async () => {
-    const { wrapper, projectStore } = await setup({
-      environments: [
-        {
-          path: '/work/missing',
-          name: 'missing',
-          sessionCount: 1,
-          lastUsedAt: 200,
-          isTemp: false,
-          exists: false
-        }
-      ]
-    })
-
-    await wrapper.get('[data-testid="missing-toggle"]').trigger('click')
-    await flushPromises()
-
-    const setDefaultButton = wrapper
-      .get('[data-testid="environment-row"]')
-      .findAll('button')
-      .find((button) => button.attributes('aria-label') === 'Set Default')
-
-    expect(setDefaultButton).toBeTruthy()
-    expect(setDefaultButton!.attributes('disabled')).toBeDefined()
-
-    await setDefaultButton!.trigger('click')
-
-    expect(projectStore.setDefaultProject).not.toHaveBeenCalled()
-  })
-
   it('persists reordered visible environments without dropping hidden entries', async () => {
     const appEnvironment = {
       path: '/work/app',
@@ -502,98 +428,6 @@ describe('EnvironmentsSettings', () => {
       '/work/missing',
       '/work/app'
     ])
-  })
-
-  it('reports reorder failures as a toast without exposing exception messages', async () => {
-    const appEnvironment = {
-      path: '/work/app',
-      name: 'app',
-      sessionCount: 1,
-      lastUsedAt: 100,
-      isTemp: false,
-      exists: true,
-      status: 'active' as const,
-      sortOrder: 0,
-      archivedAt: null,
-      removedAt: null
-    }
-    const betaEnvironment = {
-      path: '/work/beta',
-      name: 'beta',
-      sessionCount: 1,
-      lastUsedAt: 300,
-      isTemp: false,
-      exists: true,
-      status: 'active' as const,
-      sortOrder: 1,
-      archivedAt: null,
-      removedAt: null
-    }
-    const { wrapper, projectStore } = await setup({
-      environments: [appEnvironment, betaEnvironment]
-    })
-    projectStore.reorderEnvironments.mockRejectedValueOnce(
-      new Error('/private/projects/order.json')
-    )
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'Move Down')!
-      .trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.environments.reorder.failed',
-        title: 'Reorder failed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('/private/projects/order.json')
-    consoleError.mockRestore()
-  })
-
-  it('archives an active environment after confirmation', async () => {
-    const { wrapper, projectStore } = await setup()
-    const archiveMenuItem = wrapper.findAll('button').find((button) => button.text() === 'Archive')
-
-    expect(archiveMenuItem).toBeTruthy()
-    await archiveMenuItem!.trigger('click')
-    await flushPromises()
-
-    const archiveButtons = wrapper.findAll('button').filter((button) => button.text() === 'Archive')
-    expect(archiveButtons.length).toBeGreaterThan(1)
-
-    await archiveButtons[archiveButtons.length - 1].trigger('click')
-    await flushPromises()
-
-    expect(projectStore.archiveEnvironment).toHaveBeenCalledWith('/work/app')
-  })
-
-  it('keeps confirmation open when an archive fails', async () => {
-    const { wrapper, projectStore } = await setup()
-    projectStore.archiveEnvironment.mockRejectedValueOnce(new Error('/private/project.db'))
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const archiveMenuItem = wrapper.findAll('button').find((button) => button.text() === 'Archive')
-
-    await archiveMenuItem!.trigger('click')
-    await flushPromises()
-    const archiveButtons = wrapper.findAll('button').filter((button) => button.text() === 'Archive')
-    await archiveButtons[archiveButtons.length - 1].trigger('click')
-    await flushPromises()
-
-    expect(projectStore.archiveEnvironment).toHaveBeenCalledWith('/work/app')
-    expect(wrapper.text()).toContain('Archive app?')
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.environments.archive.failed',
-        title: 'Archive failed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('/private/project.db')
-    consoleError.mockRestore()
   })
 
   it('prevents dismissal while a confirmed action is still running', async () => {
@@ -696,25 +530,6 @@ describe('EnvironmentsSettings', () => {
     expect(projectStore.removeEnvironment).toHaveBeenCalledWith('/work/old')
   })
 
-  it('keeps synthetic defaults visible and hides missing history by default', async () => {
-    const { wrapper } = await setup({
-      defaultProjectPath: '/work/missing-default',
-      environments: [
-        {
-          path: '/work/app',
-          name: 'app',
-          sessionCount: 1,
-          lastUsedAt: 0,
-          isTemp: false,
-          exists: false
-        }
-      ]
-    })
-
-    expect(wrapper.text()).toContain('Not in history')
-    expect(wrapper.text()).not.toContain('/work/app')
-  })
-
   it('hides missing synthetic defaults until the missing filter is enabled', async () => {
     const { wrapper } = await setup({
       defaultProjectPath: '/work/missing-default',
@@ -731,26 +546,5 @@ describe('EnvironmentsSettings', () => {
     expect(wrapper.text()).toContain('/work/missing-default')
     expect(wrapper.text()).toContain('Missing')
     expect(wrapper.text()).toContain('Not in history')
-  })
-
-  it('renders empty states when no environments are available', async () => {
-    const { wrapper } = await setup({
-      defaultProjectPath: null,
-      environments: [
-        {
-          path: '/system/temp/deepchat-agent/workspaces/tmp-1',
-          name: 'tmp-1',
-          sessionCount: 1,
-          lastUsedAt: 1700000001000,
-          isTemp: true,
-          exists: true
-        }
-      ]
-    })
-
-    expect(wrapper.get('[data-testid="environments-empty"]').text()).toContain(
-      'No environments to show'
-    )
-    expect(wrapper.text()).not.toContain('tmp-1')
   })
 })

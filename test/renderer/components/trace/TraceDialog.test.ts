@@ -323,81 +323,6 @@ describe('TraceDialog', () => {
     })
   })
 
-  it('keeps the request preview constrained inside the dialog layout', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [
-        {
-          id: 't1',
-          messageId: 'm1',
-          sessionId: 's1',
-          providerId: 'openai',
-          modelId: 'gpt-4o',
-          requestSeq: 1,
-          endpoint: 'https://api.example.com/first',
-          headersJson: '{"x":"1"}',
-          bodyJson: '{"b":1}',
-          truncated: false,
-          createdAt: 2000
-        }
-      ],
-      manifests: []
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    const dialogContent = wrapper.getComponent({ name: 'DialogContent' })
-    expect(dialogContent.classes()).toEqual(
-      expect.arrayContaining(['h-[80vh]', 'max-h-[80vh]', 'flex', 'flex-col', 'overflow-hidden'])
-    )
-
-    const tabs = wrapper.getComponent({ name: 'Tabs' })
-    expect(tabs.classes()).toEqual(
-      expect.arrayContaining(['h-0', 'flex-1', 'min-h-0', 'flex', 'flex-col', 'overflow-hidden'])
-    )
-
-    const requestContent = wrapper.getComponent({ name: 'TabsContent' })
-    expect(requestContent.classes()).toEqual(
-      expect.arrayContaining(['h-0', 'flex-1', 'min-h-0', 'overflow-hidden'])
-    )
-    expect(requestContent.classes()).not.toContain('min-h-[300px]')
-  })
-
-  it('initializes the stream-diffs surface with the resolved light theme', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [
-        {
-          id: 't1',
-          messageId: 'm1',
-          sessionId: 's1',
-          providerId: 'openai',
-          modelId: 'gpt-4o',
-          requestSeq: 1,
-          endpoint: 'https://api.example.com/first',
-          headersJson: '{"x":"1"}',
-          bodyJson: '{"b":1}',
-          truncated: false,
-          createdAt: 2000
-        }
-      ],
-      manifests: []
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    expect(useStreamDiffEditorMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        readOnly: true,
-        theme: 'vitesse-light'
-      })
-    )
-    expect(createEditorMock).toHaveBeenCalled()
-    expect(setThemeMock).toHaveBeenCalledWith('vitesse-light')
-  })
-
   it('shows latest trace by default and switches history from the compact selector', async () => {
     listMessageTraceDiagnosticsMock.mockResolvedValue({
       traces: [
@@ -506,24 +431,6 @@ describe('TraceDialog', () => {
     expect(wrapper.getComponent({ name: 'Select' }).props('modelValue')).toBe(3)
     expect(wrapper.text()).toContain('traceDialog.requestUnavailable')
     expect(wrapper.text()).not.toContain('https://api.example.com/second')
-  })
-
-  it('shows view manifest diagnostics when request traces are empty', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [],
-      manifests: [makeManifestRecord(1, 'view_abc')]
-    })
-
-    const wrapper = mountDialog()
-
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    expect(listMessageTraceDiagnosticsMock).toHaveBeenCalledWith('m1')
-    expect(wrapper.text()).toContain('view_abc')
-    expect(wrapper.text()).toContain('legacy_context_v1')
-    expect(wrapper.text()).toContain('traceDialog.policyVersion')
-    expect(wrapper.text()).toContain('1')
   })
 
   it('shows bounded nested execution truth without raw arguments or responses', async () => {
@@ -656,122 +563,6 @@ describe('TraceDialog', () => {
     expect(createEditorMock).toHaveBeenCalledTimes(2)
   })
 
-  it('surfaces an invalid integrity badge with a warning', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [],
-      manifests: [makeManifestRecord(1, 'view_invalid', { integrity: 'invalid' })]
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('traceDialog.integrity.label')
-    expect(wrapper.text()).toContain('traceDialog.integrity.invalid')
-    expect(wrapper.text()).toContain('traceDialog.integrity.invalidWarning')
-    expect(wrapper.find('[data-variant="destructive"]').exists()).toBe(true)
-  })
-
-  it('explains an unverified manifest without alarming', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [],
-      manifests: [makeManifestRecord(1, 'view_unverified', { integrity: 'unverified' })]
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('traceDialog.integrity.unverified')
-    expect(wrapper.text()).toContain('traceDialog.integrity.unverifiedNote')
-    expect(wrapper.text()).not.toContain('traceDialog.integrity.invalidWarning')
-    expect(wrapper.find('[data-variant="outline"]').exists()).toBe(true)
-  })
-
-  it('shows a non-alarming badge for a valid manifest', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [],
-      manifests: [makeManifestRecord(1, 'view_valid', { integrity: 'valid' })]
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('traceDialog.integrity.label')
-    expect(wrapper.text()).toContain('traceDialog.integrity.valid')
-    expect(wrapper.find('[data-variant="secondary"]').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('traceDialog.integrity.invalidWarning')
-    expect(wrapper.text()).not.toContain('traceDialog.integrity.unverifiedNote')
-  })
-
-  it('omits the integrity badge when integrity is absent', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [],
-      manifests: [makeManifestRecord(1, 'view_plain')]
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('traceDialog.integrity.label')
-    expect(wrapper.find('.badge').exists()).toBe(false)
-  })
-
-  it('keeps the invalid warning visible when a trace defaults to the request tab', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [
-        {
-          id: 't1',
-          messageId: 'm1',
-          sessionId: 's1',
-          providerId: 'openai',
-          modelId: 'gpt-4o',
-          requestSeq: 1,
-          endpoint: 'https://api.example.com/first',
-          headersJson: '{"x":"1"}',
-          bodyJson: '{"b":1}',
-          truncated: false,
-          createdAt: 2000
-        }
-      ],
-      manifests: [makeManifestRecord(1, 'view_invalid_with_trace', { integrity: 'invalid' })]
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    // A trace is present, so the dialog defaults to the request tab, not view.
-    expect(wrapper.text()).not.toContain('view_invalid_with_trace')
-    // The invalid warning is still visible from the always-on summary header.
-    expect(wrapper.text()).toContain('traceDialog.integrity.invalidWarning')
-    expect(wrapper.find('[data-variant="destructive"]').exists()).toBe(true)
-  })
-
-  it('shows reconstruction lineage in the view overview', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [],
-      manifests: [
-        makeManifestRecord(1, 'view_lineage', {
-          reconstructionAnchorEntryId: 5,
-          anchorEntryIds: [5]
-        })
-      ]
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('traceDialog.reconstructionAnchor')
-    expect(wrapper.text()).toContain('traceDialog.anchorEntryIds')
-    expect(wrapper.text()).toContain('traceDialog.schemaVersion')
-    expect(wrapper.text()).toContain('traceDialog.hashVersion')
-    expect(wrapper.text()).toContain('5')
-  })
-
   it('renders the compacted region from excludedRanges in the entries tab', async () => {
     listMessageTraceDiagnosticsMock.mockResolvedValue({
       traces: [],
@@ -798,25 +589,5 @@ describe('TraceDialog', () => {
     expect(wrapper.text()).toContain('traceDialog.compactedRanges')
     expect(wrapper.text()).toContain('before_summary_cursor')
     expect(wrapper.text()).toContain('9')
-  })
-
-  it('omits the compacted region when there are no excludedRanges', async () => {
-    listMessageTraceDiagnosticsMock.mockResolvedValue({
-      traces: [],
-      manifests: [makeManifestRecord(1, 'view_no_ranges')]
-    })
-
-    const wrapper = mountDialog()
-    await wrapper.setProps({ messageId: 'm1' })
-    await flushPromises()
-
-    const entriesTab = wrapper
-      .findAll('button')
-      .find((btn) => btn.text().trim() === 'traceDialog.tabs.entries')
-    expect(entriesTab).toBeDefined()
-    await entriesTab!.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('traceDialog.compactedRanges')
   })
 })

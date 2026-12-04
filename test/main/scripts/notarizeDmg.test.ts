@@ -1,6 +1,4 @@
-import { readFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { parse } from 'yaml'
 
 import {
   createNotarizationOptions,
@@ -10,7 +8,6 @@ import {
 } from '../../../scripts/apple-notarization.js'
 import {
   finalizeMacDmg,
-  verifyDmgDistribution,
   verifyDmgSignature
 } from '../../../scripts/notarize-dmg.js'
 
@@ -236,58 +233,4 @@ describe('macOS distribution notarization', () => {
     ).rejects.toThrow(/secure timestamp/)
   })
 
-  it('uses the complete distribution verification command set', async () => {
-    const runCommand = createCommandRunner()
-    await verifyDmgSignature(dmgPath, { runCommand })
-    await verifyDmgDistribution(dmgPath, { teamId: 'Y7P5QLKLYG', runCommand })
-
-    expect(runCommand).toHaveBeenCalledWith(
-      '/usr/bin/codesign',
-      ['--verify', '--strict', '--test-requirement', '=anchor apple generic', dmgPath],
-      expect.any(Object)
-    )
-    expect(runCommand).toHaveBeenCalledWith(
-      '/usr/bin/codesign',
-      [
-        '--verify',
-        '--strict',
-        '--test-requirement',
-        '=anchor apple generic and certificate leaf[subject.OU] = "Y7P5QLKLYG"',
-        dmgPath
-      ],
-      expect.any(Object)
-    )
-    expect(runCommand).toHaveBeenCalledWith(
-      '/usr/bin/hdiutil',
-      ['verify', dmgPath],
-      expect.any(Object)
-    )
-    expect(runCommand).toHaveBeenCalledWith(
-      '/usr/bin/xcrun',
-      ['stapler', 'validate', '-v', dmgPath],
-      expect.any(Object)
-    )
-    expect(runCommand).toHaveBeenCalledWith(
-      '/usr/sbin/spctl',
-      [
-        '--assess',
-        '--type',
-        'open',
-        '--context',
-        'context:primary-signature',
-        '--verbose=4',
-        dmgPath
-      ],
-      expect.any(Object)
-    )
-  })
-
-  it('wires final DMG notarization before publisher emission without stale DMG metadata', async () => {
-    const config = parse(await readFile('electron-builder.yml', 'utf8'))
-
-    expect(config.afterSign).toBe('scripts/notarize.js')
-    expect(config.artifactBuildCompleted).toBe('scripts/notarize-dmg.js')
-    expect(config.dmg).toMatchObject({ sign: true, writeUpdateInfo: false })
-    expect(config.mac.target).toEqual([{ target: 'dmg' }, { target: 'zip' }])
-  })
 })

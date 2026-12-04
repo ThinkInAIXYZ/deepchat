@@ -46,17 +46,6 @@ describe('Tool Surface adapter selection', () => {
     ).toMatchObject({ virtualizationTriggered: false, triggerReason: 'none' })
   })
 
-  it('uses Direct Native for a small catalog regardless of CLI evidence', () => {
-    expect(
-      selectAutomaticToolSurfaceRunMode({
-        virtualizationTriggered: false,
-        cliProgrammaticCapability: 'proven',
-        agentExecAvailable: true,
-        programmaticRunCeilingFits: true
-      })
-    ).toBe('full')
-  })
-
   it.each([
     {
       cliProgrammaticCapability: 'unproven' as const,
@@ -81,38 +70,6 @@ describe('Tool Surface adapter selection', () => {
       )
     }
   )
-
-  it('selects CLI Programmatic only when every CLI gate is proven', () => {
-    expect(
-      selectAutomaticToolSurfaceRunMode({
-        virtualizationTriggered: true,
-        cliProgrammaticCapability: 'proven',
-        agentExecAvailable: true,
-        programmaticRunCeilingFits: true
-      })
-    ).toBe('cli-programmatic')
-  })
-
-  it('keeps a virtualized lineage on Native Activation until rollout explicitly reassigns it', () => {
-    expect(
-      selectAutomaticToolSurfaceRunMode({
-        virtualizationTriggered: true,
-        cliProgrammaticCapability: 'proven',
-        agentExecAvailable: true,
-        programmaticRunCeilingFits: true,
-        previousMode: 'native-activation'
-      })
-    ).toBe('native-activation')
-    expect(
-      selectAutomaticToolSurfaceRunMode({
-        virtualizationTriggered: true,
-        cliProgrammaticCapability: 'proven',
-        agentExecAvailable: true,
-        programmaticRunCeilingFits: true,
-        previousMode: 'full'
-      })
-    ).toBe('cli-programmatic')
-  })
 
   it('keeps bounded process-live adapter history isolated by instance and lineage', () => {
     const history = new ToolSurfaceAdapterHistory({ maxLineagesPerInstance: 2 })

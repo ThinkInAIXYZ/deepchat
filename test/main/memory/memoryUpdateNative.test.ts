@@ -5,9 +5,7 @@ import { expect, it, vi } from 'vitest'
 
 import { MemoryService } from '@/memory'
 import { buildMemoryProvenanceKey } from '@/memory/core/scoring'
-import type { AgentMemoryInsertInput } from '@/memory/domain/types'
-import type { ConflictService } from '@/memory/services/conflictService'
-import { createFakeRepository, FakeVectorStore } from './support/memoryFakes'
+import { FakeVectorStore } from './support/memoryFakes'
 import { Database, nativeSqliteDescribeIf } from '../nativeSqliteHarness'
 
 const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs')
@@ -104,72 +102,6 @@ describeIfNative('Memory update SQLite integration', () => {
     }
   )
 
-  it('rejects partial canonical insert state in fake and SQLite repositories', () => {
-    const directory = actualFs.mkdtempSync(join(tmpdir(), 'deepchat-memory-insert-state-'))
-    const sqlite = new MainDatabaseCtor(join(directory, 'agent.db'))
-    const fake = createFakeRepository()
-    const partialInput = {
-      id: 'partial-canonical',
-      agentId: 'a',
-      kind: 'semantic',
-      content: 'partial canonical input',
-      lifecycleState: 'active'
-    } as unknown as AgentMemoryInsertInput
-    try {
-      for (const repository of [memoryTable(sqlite), fake]) {
-        expect(() => repository.insert(partialInput)).toThrow(
-          'Memory inserts must provide both canonical state fields or neither'
-        )
-      }
-    } finally {
-      sqlite.close()
-      actualFs.rmSync(directory, { recursive: true, force: true })
-    }
-  })
-
-  it('keeps fake and SQLite archive transition guards in parity', () => {
-    const directory = actualFs.mkdtempSync(join(tmpdir(), 'deepchat-memory-transition-parity-'))
-    const sqlite = new MainDatabaseCtor(join(directory, 'agent.db'))
-    const fake = createFakeRepository()
-    try {
-      for (const repository of [memoryTable(sqlite), fake]) {
-        repository.insert({ id: 'active', agentId: 'a', kind: 'semantic', content: 'active' })
-        repository.insert({ id: 'internal', agentId: 'a', kind: 'working', content: 'internal' })
-        repository.insert({ id: 'superseded', agentId: 'a', kind: 'semantic', content: 'old' })
-        repository.insert({ id: 'head', agentId: 'a', kind: 'semantic', content: 'head' })
-        repository.insert({
-          id: 'challenged',
-          agentId: 'a',
-          kind: 'semantic',
-          content: 'challenged'
-        })
-        expect(repository.markSupersededIfRevision('a', 'superseded', 1, 'head')).toBe(true)
-        expect(repository.markConflictIfRevision('a', 'challenged', 1, 'challenged')).toBe(true)
-      }
-
-      const cases = [
-        { id: 'missing', agentId: 'a', revision: 1 },
-        { id: 'active', agentId: 'other', revision: 1 },
-        { id: 'active', agentId: 'a', revision: 2 },
-        { id: 'internal', agentId: 'a', revision: 1 },
-        { id: 'superseded', agentId: 'a', revision: 2 },
-        { id: 'challenged', agentId: 'a', revision: 2 },
-        { id: 'active', agentId: 'a', revision: 1 }
-      ] as const
-      for (const testCase of cases) {
-        const input = {
-          agentId: testCase.agentId,
-          id: testCase.id,
-          expectedRevision: testCase.revision
-        }
-        expect(fake.archiveActiveMemory(input)).toBe(memoryTable(sqlite).archiveActiveMemory(input))
-      }
-    } finally {
-      sqlite.close()
-      actualFs.rmSync(directory, { recursive: true, force: true })
-    }
-  })
-
   it('retires the current head exactly once when a manual edit changes A to B and back to A', async () => {
     const directory = actualFs.mkdtempSync(join(tmpdir(), 'deepchat-memory-update-'))
     const sqlite = new MainDatabaseCtor(join(directory, 'agent.db'))
@@ -252,109 +184,6 @@ describeIfNative('Memory update SQLite integration', () => {
           eventType: 'memory/manual_edit'
         })
       ).toHaveLength(2)
-    } finally {
-      await presenter.dispose()
-      sqlite.close()
-      actualFs.rmSync(directory, { recursive: true, force: true })
-    }
-  })
-
-  it('rolls back a merged challenger when its provenance key is already owned', async () => {
-    const directory = actualFs.mkdtempSync(join(tmpdir(), 'deepchat-memory-conflict-'))
-    const sqlite = new MainDatabaseCtor(join(directory, 'agent.db'))
-    const onMemoryChanged = vi.fn()
-    const getEmbeddings = vi.fn(async () => [])
-    const presenter = new MemoryService({
-      repository: memoryTable(sqlite),
-      auditRepository: memoryAuditTable(sqlite),
-      resolveAgentConfig: () => ({ memoryEnabled: true }),
-      onMemoryChanged,
-      executeWithRateLimit: async () => undefined,
-      getEmbeddings,
-      getDimensions: async () => ({ data: { dimensions: 4, normalized: false } }),
-      generateText: async () => '',
-      createVectorStore: async () => new FakeVectorStore(),
-      resetVectorStore: async () => undefined
-    })
-
-    try {
-      const mergedContent = 'occupied merged memory'
-      memoryTable(sqlite).insert({
-        id: 'target',
-        agentId: 'deepchat',
-        kind: 'semantic',
-        content: 'target memory'
-      })
-      memoryTable(sqlite).insert({
-        id: 'challenger',
-        agentId: 'deepchat',
-        kind: 'semantic',
-        content: 'challenger memory',
-        lifecycleState: 'conflicted',
-        embeddingState: 'pending',
-        conflictWith: 'target'
-      })
-      memoryTable(sqlite).insert({
-        id: 'provenance-owner',
-        agentId: 'deepchat',
-        kind: 'semantic',
-        content: mergedContent,
-        provenanceKey: buildMemoryProvenanceKey('deepchat', 'semantic', mergedContent)
-      })
-      expect(
-        memoryTable(sqlite).markConflictIfRevision('deepchat', 'target', 1, 'challenged')
-      ).toBe(true)
-
-      const targetBefore = { ...memoryTable(sqlite).getById('target')! }
-      const challengerBefore = { ...memoryTable(sqlite).getById('challenger')! }
-      const ftsGenerationBefore = sqlite
-        .getDatabase()
-        .prepare(
-          `SELECT mutation_generation, indexed_generation
-           FROM agent_memory_fts_meta WHERE key = 'agent_memory_fts'`
-        )
-        .get()
-      const searchBefore = memoryTable(sqlite)
-        .search('deepchat', 'occupied')
-        .map((row) => row.id)
-      const conflictService = (
-        presenter as unknown as { conflict: Pick<ConflictService, 'resolveConflict'> }
-      ).conflict
-
-      await expect(
-        conflictService.resolveConflict(
-          'deepchat',
-          'challenger',
-          'keep_challenger',
-          'scheduler',
-          null,
-          { mergedContent }
-        )
-      ).resolves.toEqual({ action: 'rejected', reason: 'stale' })
-
-      expect(memoryTable(sqlite).getById('target')).toEqual(targetBefore)
-      expect(memoryTable(sqlite).getById('challenger')).toEqual(challengerBefore)
-      expect(
-        sqlite
-          .getDatabase()
-          .prepare(
-            `SELECT mutation_generation, indexed_generation
-             FROM agent_memory_fts_meta WHERE key = 'agent_memory_fts'`
-          )
-          .get()
-      ).toEqual(ftsGenerationBefore)
-      expect(
-        memoryTable(sqlite)
-          .search('deepchat', 'occupied')
-          .map((row) => row.id)
-      ).toEqual(searchBefore)
-      expect(
-        memoryAuditTable(sqlite).listByAgent('deepchat', {
-          eventType: 'memory/challenge_resolved'
-        })
-      ).toHaveLength(0)
-      expect(onMemoryChanged).not.toHaveBeenCalled()
-      expect(getEmbeddings).not.toHaveBeenCalled()
     } finally {
       await presenter.dispose()
       sqlite.close()

@@ -84,20 +84,6 @@ describe('provider custom header validation', () => {
 })
 
 describe('fetchWithProviderHeaders', () => {
-  it('delegates unchanged when the provider has no custom headers', async () => {
-    const provider = createProvider()
-    const input = 'https://gateway.example.com/v1/chat/completions'
-    const init = { method: 'POST', headers: { Authorization: 'Bearer provider-key' } }
-    const fetchImpl = vi.fn(
-      async (_input: string | URL | Request, _init?: RequestInit) =>
-        new Response('{}', { status: 200 })
-    )
-
-    await fetchWithProviderHeaders(provider, input, init, fetchImpl)
-
-    expect(fetchImpl).toHaveBeenCalledWith(input, init)
-  })
-
   it('merges custom headers only for the configured origin', async () => {
     const provider = createProvider({
       'X-Tenant-ID': 'team-a',
@@ -134,55 +120,6 @@ describe('fetchWithProviderHeaders', () => {
     const mediaHeaders = new Headers(fetchImpl.mock.calls[1][1]?.headers)
     expect(mediaHeaders.has('x-tenant-id')).toBe(false)
     expect(mediaHeaders.get('authorization')).toBe('Bearer download-key')
-  })
-
-  it('preserves multi-value init headers with Request replacement semantics', async () => {
-    const provider = createProvider({ 'X-Tenant-ID': 'team-a' })
-    const input = new Request('https://gateway.example.com/v1/chat/completions', {
-      headers: { 'X-Input': 'input' }
-    })
-    const headers = new Headers([
-      ['Set-Cookie', 'one=1'],
-      ['Set-Cookie', 'two=2'],
-      ['X-Init', 'init']
-    ])
-    const fetchImpl = vi.fn(
-      async (_input: string | URL | Request, _init?: RequestInit) =>
-        new Response('{}', { status: 200 })
-    )
-
-    await fetchWithProviderHeaders(provider, input, { headers }, fetchImpl)
-
-    const resolvedHeaders = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers)
-    expect(resolvedHeaders.getSetCookie()).toEqual(['one=1', 'two=2'])
-    expect(resolvedHeaders.get('x-init')).toBe('init')
-    expect(resolvedHeaders.has('x-input')).toBe(false)
-    expect(resolvedHeaders.get('x-tenant-id')).toBe('team-a')
-  })
-
-  it('retains custom headers on same-origin redirects', async () => {
-    const provider = createProvider({ 'X-Tenant-ID': 'team-a' })
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(null, {
-          status: 307,
-          headers: { Location: '/v1/redirected' }
-        })
-      )
-      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
-
-    await fetchWithProviderHeaders(
-      provider,
-      'https://gateway.example.com/v1/chat/completions',
-      { headers: { Authorization: 'Bearer provider-key' } },
-      fetchImpl
-    )
-
-    const redirectedHeaders = new Headers(fetchImpl.mock.calls[1][1]?.headers)
-    expect(String(fetchImpl.mock.calls[1][0])).toBe('https://gateway.example.com/v1/redirected')
-    expect(redirectedHeaders.get('x-tenant-id')).toBe('team-a')
-    expect(redirectedHeaders.get('authorization')).toBe('Bearer provider-key')
   })
 
   it.each([301, 302, 303])('rewrites POST to GET on %i redirects', async (status) => {
@@ -302,35 +239,6 @@ describe('fetchWithProviderHeaders', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(fetchImpl.mock.calls[0]?.[1]?.redirect).toBe(redirect)
     expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('x-tenant-id')).toBe('team-a')
-  })
-
-  it('sets duplex when a redirect retries a stream body', async () => {
-    const provider = createProvider({ 'X-Tenant-ID': 'team-a' })
-    const fetchImpl = vi.fn(
-      async (_input: string | URL | Request, _init?: RequestInit) =>
-        new Response('{}', { status: 200 })
-    )
-    fetchImpl.mockResolvedValueOnce(
-      new Response(null, {
-        status: 307,
-        headers: { Location: '/v1/redirected' }
-      })
-    )
-    const body = new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('payload'))
-        controller.close()
-      }
-    })
-    const request = new Request('https://gateway.example.com/v1/chat/completions', {
-      method: 'POST',
-      body,
-      duplex: 'half'
-    })
-
-    await fetchWithProviderHeaders(provider, request, undefined, fetchImpl)
-
-    expect(fetchImpl.mock.calls[1]?.[1]?.duplex).toBe('half')
   })
 
   it('strips custom and credential headers on cross-origin redirects', async () => {

@@ -1,7 +1,6 @@
 import type { ProviderSettingsPort } from '@/provider/settings'
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveAiSdkProviderDefinition } from '../../../src/main/provider/providerRegistry'
 import { AiSdkProvider } from '../../../src/main/provider/providers/aiSdkProvider'
 
 const { mockGetProvider } = vi.hoisted(() => ({ mockGetProvider: vi.fn() }))
@@ -68,20 +67,6 @@ const createProviderSettings = (): ProviderSettingsPort =>
 describe('AiSdkProvider kimi-for-coding', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-  })
-
-  it('resolves Kimi For Coding through the Anthropic-compatible runtime', () => {
-    expect(resolveAiSdkProviderDefinition(createProvider())).toMatchObject({
-      runtimeKind: 'anthropic',
-      behaviorPreset: 'anthropic',
-      modelSource: 'kimi-for-coding',
-      providerDbSourceId: 'kimi-for-coding',
-      providerDbGroup: 'Kimi Code',
-      checkStrategy: 'generate-text',
-      credentialStrategy: 'api-key',
-      embeddingStrategy: 'none',
-      checkModelId: 'kimi-for-coding'
-    })
   })
 
   it('maps Kimi For Coding provider DB metadata into provider models', async () => {

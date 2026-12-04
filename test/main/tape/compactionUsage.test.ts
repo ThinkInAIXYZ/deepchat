@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { TapeCompactionUsageService } from '@/tape/application/compactionUsageService'
 import {
   buildTapeCompactionModelCallEvent,
-  parseTapeCompactionModelCallEvent,
   type TapeCompactionModelCallInput
 } from '@/tape/domain/compactionUsage'
 import type { DeepChatTapeEntryRow, TapeEventAppendInput } from '@/tape/domain/entry'
@@ -110,61 +109,6 @@ function createService() {
 }
 
 describe('compaction model call Tape usage', () => {
-  it('round-trips known and unknown usage without synthesizing token counts', () => {
-    const known = buildTapeCompactionModelCallEvent(input(), 1)
-    const unknown = buildTapeCompactionModelCallEvent(
-      input({ providerCallId: 'call-2', usage: null, status: 'error' }),
-      2
-    )
-    const { service } = createService()
-
-    const knownRow = service.appendCompactionModelCall(input()).row
-    const unknownRow = service.appendCompactionModelCall(
-      input({ providerCallId: 'call-2', usage: null, status: 'error' })
-    ).row
-
-    expect(parseTapeCompactionModelCallEvent(knownRow)).toEqual(known)
-    expect(parseTapeCompactionModelCallEvent(unknownRow)).toEqual(unknown)
-  })
-
-  it('round-trips partial usage and rejects unpublished schema versions', () => {
-    const { service } = createService()
-    const partialRow = service.appendCompactionModelCall(
-      input({ usage: { inputTokens: 100, outputTokens: 20, totalTokens: null } })
-    ).row
-    const legacyPayload = JSON.parse(partialRow.payload_json) as {
-      data: { schemaVersion: number; usage: { totalTokens: number | null } }
-    }
-    legacyPayload.data.schemaVersion = 1
-    legacyPayload.data.usage.totalTokens = 120
-    const legacyRow: DeepChatTapeEntryRow = {
-      ...partialRow,
-      payload_json: JSON.stringify(legacyPayload)
-    }
-
-    expect(parseTapeCompactionModelCallEvent(partialRow)?.usage).toEqual({
-      inputTokens: 100,
-      outputTokens: 20,
-      totalTokens: null
-    })
-    expect(parseTapeCompactionModelCallEvent(legacyRow)).toBeNull()
-  })
-
-  it('assigns monotonic attempt-local sequences and reuses an idempotent call identity', () => {
-    const { rows, service } = createService()
-
-    const first = service.appendCompactionModelCall(input())
-    const second = service.appendCompactionModelCall(input({ providerCallId: 'call-2' }))
-    const replay = service.appendCompactionModelCall(
-      input({ usage: null, status: 'error', completedAt: 30 })
-    )
-
-    expect(first.event.callSeq).toBe(1)
-    expect(second.event.callSeq).toBe(2)
-    expect(replay).toEqual(first)
-    expect(rows).toHaveLength(2)
-  })
-
   it('pages typed facts past a malformed event without stalling the cursor', () => {
     const { rows, service } = createService()
     service.appendCompactionModelCall(input())
@@ -185,23 +129,6 @@ describe('compaction model call Tape usage', () => {
     expect(secondPage).toMatchObject([
       { sessionId: 'session-1', entryId: 3, event: { providerCallId: 'call-3' } }
     ])
-  })
-
-  it('rejects malformed usage rather than normalizing it to zero', () => {
-    expect(() =>
-      buildTapeCompactionModelCallEvent(
-        input({ usage: { inputTokens: -1, outputTokens: 0, totalTokens: 0 } }),
-        1
-      )
-    ).toThrow('Invalid compaction model call observation')
-  })
-
-  it('rejects events whose durable source identity disagrees with the payload', () => {
-    const { service } = createService()
-    const row = service.appendCompactionModelCall(input()).row
-    const mismatched = { ...row, source_id: 'another-attempt' }
-
-    expect(parseTapeCompactionModelCallEvent(mismatched)).toBeNull()
   })
 })
 

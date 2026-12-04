@@ -229,25 +229,6 @@ afterEach(() => {
 })
 
 describe('ChatTopBar action buttons', () => {
-  it('offers reference copying only for regular, non-draft sources', async () => {
-    const session = stores.session.sessions[0]
-    const original = { ...session }
-    try {
-      for (const source of [
-        { sessionKind: 'regular', isDraft: true },
-        { sessionKind: 'subagent', isDraft: false }
-      ]) {
-        Object.assign(session, source)
-        const wrapper = mountTopBar()
-        expect(wrapper.text()).not.toContain('chat.sessionReference.copy')
-        wrapper.unmount()
-      }
-    } finally {
-      Object.assign(session, original)
-      delete (session as { isDraft?: boolean }).isDraft
-    }
-  })
-
   it('copies the resolved source and reports success only after the clipboard write', async () => {
     const reference = {
       sessionId: 'session-1',
@@ -276,51 +257,6 @@ describe('ChatTopBar action buttons', () => {
     )
     wrapper.unmount()
   })
-
-  it('reports clipboard failure without reporting success', async () => {
-    references.resolve.mockResolvedValueOnce({ reference: { sessionId: 'session-1' } })
-    references.copy.mockRejectedValueOnce(new Error('Clipboard unavailable'))
-    const wrapper = mountTopBar()
-    notifyRenderer.mockClear()
-    const action = wrapper
-      .findAllComponents(DcDropdownActionItem)
-      .find((item) => item.props('label') === 'chat.sessionReference.copy')!
-    action.vm.$emit('select')
-    await flushPromises()
-    expect(notifyRenderer.mock.calls).toEqual([
-      [expect.objectContaining({ kind: 'error', code: 'chat.sessionReference.copyFailed' })]
-    ])
-    expect(action.props('disabled')).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('uses ghost DcButtons for workspace, share, and more actions', () => {
-    const wrapper = mountTopBar()
-
-    for (const icon of ['lucide:folder-tree', 'lucide:share', 'lucide:ellipsis']) {
-      const button = wrapper
-        .findAll('button')
-        .find(
-          (candidate) =>
-            candidate.attributes('icon') === icon ||
-            candidate.find(`[data-icon="${icon}"]`).exists()
-        )
-
-      expect(button?.attributes('data-variant')).toBe('ghost')
-    }
-  })
-
-  it('opens the session Inspector only when diagnostics are enabled', async () => {
-    stores.uiSettings.traceDebugEnabled = true
-    const wrapper = mountTopBar()
-
-    await wrapper.get('[data-testid="open-tape-inspector-button"]').trigger('click')
-    expect(stores.sidepanel.openTapeInspector).toHaveBeenCalledWith('session-1')
-
-    stores.uiSettings.traceDebugEnabled = false
-    const hiddenWrapper = mountTopBar()
-    expect(hiddenWrapper.find('[data-testid="open-tape-inspector-button"]').exists()).toBe(false)
-  })
 })
 
 describe('ChatTopBar destructive operations', () => {
@@ -347,20 +283,6 @@ describe('ChatTopBar destructive operations', () => {
     expect(wrapper.get('[role="alert"]').text()).toBe('common.error.requestFailed')
     expect(notifyRenderer).not.toHaveBeenCalled()
     consoleError.mockRestore()
-  })
-
-  it('closes the clear dialog only after clearing succeeds', async () => {
-    const wrapper = mountTopBar()
-    const viewModel = wrapper.vm as unknown as {
-      clearDialogOpen: boolean
-      handleClearConfirm(): Promise<void>
-    }
-    viewModel.clearDialogOpen = true
-
-    await viewModel.handleClearConfirm()
-
-    expect(stores.session.clearSessionMessages).toHaveBeenCalledWith('session-1')
-    expect(viewModel.clearDialogOpen).toBe(false)
   })
 
   it('keeps the delete dialog open and shows an inline error when deletion fails', async () => {

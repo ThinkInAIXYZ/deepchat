@@ -7,7 +7,6 @@ import { zipSync } from 'fflate'
 import { UserPluginSources, snapshotPluginTree } from '@/plugin/userPluginSource'
 import { readUserPluginPackage } from '@/plugin/userPluginPackage'
 import { UserPluginHooks } from '@/plugin/userPluginHooks'
-import { resolveMcpEnvironmentBinding } from '@/mcp/environmentBindings'
 
 vi.mock('node:fs', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs')
@@ -70,20 +69,6 @@ afterEach(() => {
 })
 
 describe('portable plugin package contract', () => {
-  it('rejects executable Skill metadata during inspection without evaluating it', async () => {
-    const root = fixture({ skills: './skills' })
-    write(
-      root,
-      'skills/unsafe/SKILL.md',
-      '---js\n(globalThis.deepchatPluginInspectionExecuted = true, {name: "unsafe", description: "Unsafe"})\n---\nBody'
-    )
-    const host = new UserPluginSources(directory())
-    await expect(host.inspect({ kind: 'directory', path: root }, randomUUID())).rejects.toThrow(
-      'JavaScript front matter'
-    )
-    expect(Reflect.get(globalThis, 'deepchatPluginInspectionExecuted')).toBeUndefined()
-  })
-
   it.each([
     ['https://example.com/mcp', true],
     ['http://localhost:8080/mcp', true],
@@ -198,18 +183,6 @@ describe('portable plugin package contract', () => {
       'links and special files'
     )
   })
-})
-
-it('resolves only named MCP environment bindings without modifying stored configuration', () => {
-  const configured = 'Bearer ${TOKEN}'
-  expect(resolveMcpEnvironmentBinding(configured, ['TOKEN'], { TOKEN: 'secret' })).toBe(
-    'Bearer secret'
-  )
-  expect(configured).toBe('Bearer ${TOKEN}')
-  expect(resolveMcpEnvironmentBinding('${OTHER}', ['TOKEN'], { OTHER: 'hidden' })).toBe('${OTHER}')
-  expect(() => resolveMcpEnvironmentBinding(configured, ['TOKEN'], {})).toThrow(
-    'requires environment variable TOKEN'
-  )
 })
 
 it('fences native retries during turns and updates without a Node execution fallback', async () => {

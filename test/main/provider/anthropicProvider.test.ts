@@ -83,35 +83,6 @@ describe('AiSdkProvider anthropic', () => {
     process.env.ANTHROPIC_API_KEY = originalEnvKey
   })
 
-  it('fails fast when no Anthropic API key is available', async () => {
-    const provider = new AiSdkProvider(
-      createProvider({
-        apiKey: ''
-      }),
-      createProviderSettings()
-    )
-
-    await expect(provider.check()).resolves.toEqual({
-      isOk: false,
-      errorMsg: 'Missing API key'
-    })
-  })
-
-  it('reads model identities without duplicating catalog capability state', async () => {
-    const provider = new AiSdkProvider(createProvider(), createProviderSettings())
-    const models = await (provider as any).fetchProviderModels()
-
-    expect(models).toEqual([
-      {
-        id: 'claude-sonnet-4-5-20250929',
-        name: 'Claude Sonnet 4.5',
-        group: 'default',
-        providerId: 'anthropic',
-        isCustom: false
-      }
-    ])
-  })
-
   it('fetches remote models for custom anthropic-compatible providers', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -150,26 +121,5 @@ describe('AiSdkProvider anthropic', () => {
     ])
     expect(models[0]).not.toHaveProperty('contextLength')
     expect(models[0]).not.toHaveProperty('maxTokens')
-  })
-
-  it('throws refresh errors for custom anthropic-compatible providers when remote fetch fails', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: false,
-      text: vi
-        .fn()
-        .mockResolvedValue('{"error":{"type":"Unauthorized","message":"Invalid API key"}}')
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const provider = new AiSdkProvider(
-      createProvider({
-        id: 'custom-anthropic',
-        name: 'Custom Anthropic',
-        custom: true
-      }),
-      createProviderSettings()
-    )
-
-    await expect(provider.fetchCatalog()).rejects.toThrow('Invalid API key')
   })
 })

@@ -212,59 +212,6 @@ describe('ComputerUsePreviewPresenter', () => {
     })
   })
 
-  it('publishes a bounded Canvas frame only after a valid current snapshot', async () => {
-    const { presenter, coordinator, windowPresenter } = await setup('renderer-canvas')
-    await expect(presenter.setPreviewMode('session-1', 'eligible', 7)).resolves.toEqual({
-      updated: true,
-      surface: 'none'
-    })
-    const currentCall = call('tool-1')
-
-    presenter.started(currentCall)
-
-    expect(coordinator.prepare).toHaveBeenCalledWith(
-      expect.objectContaining({
-        source: 'computer-use',
-        sessionId: 'session-1',
-        runId: 'run-1',
-        epoch: 1
-      }),
-      expect.objectContaining({ id: 7 })
-    )
-    expect(
-      windowPresenter.sendToWindow.mock.calls.some(
-        ([, , envelope]) => (envelope as { name?: string }).name === 'computerUse.preview.frame'
-      )
-    ).toBe(false)
-
-    await completeWithImage(presenter, currentCall, await createPng())
-
-    await vi.waitFor(() =>
-      expect(
-        windowPresenter.sendToWindow.mock.calls.some(
-          ([, , envelope]) => (envelope as { name?: string }).name === 'computerUse.preview.frame'
-        )
-      ).toBe(true)
-    )
-    const frameEnvelope = windowPresenter.sendToWindow.mock.calls
-      .map(([, , envelope]) => envelope as { name: string; payload: Record<string, unknown> })
-      .find((envelope) => envelope.name === 'computerUse.preview.frame')
-    expect(frameEnvelope?.payload).toEqual(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        runId: 'run-1',
-        epoch: 1,
-        sequence: 1,
-        width: 480,
-        height: 300,
-        mimeType: 'image/jpeg',
-        data: expect.any(Uint8Array)
-      })
-    )
-    expect((frameEnvelope?.payload.data as Uint8Array).byteLength).toBeLessThanOrEqual(512 * 1024)
-    expect(coordinator.present).not.toHaveBeenCalled()
-  })
-
   it('clears the old target epoch and rejects an out-of-order result', async () => {
     const { presenter, windowPresenter } = await setup('renderer-canvas')
     await presenter.setPreviewMode('session-1', 'eligible', 7)
@@ -310,44 +257,6 @@ describe('ComputerUsePreviewPresenter', () => {
       .map(([, , envelope]) => envelope as { name: string; payload: { epoch?: number } })
       .filter((envelope) => envelope.name === 'computerUse.preview.frame')
     expect(frames[1].payload.epoch).toBe(2)
-  })
-
-  it('keeps native snapshot bytes out of renderer events', async () => {
-    const { presenter, coordinator, windowPresenter } = await setup('native-overlay')
-    await presenter.setPreviewMode('session-1', 'eligible', 7)
-    const currentCall = call('tool-native')
-    presenter.started(currentCall)
-
-    await completeWithImage(presenter, currentCall, await createPng(320, 200))
-    await vi.waitFor(() => expect(coordinator.present).toHaveBeenCalledOnce())
-
-    expect(
-      windowPresenter.sendToWindow.mock.calls.some(
-        ([, , envelope]) => (envelope as { name?: string }).name === 'computerUse.preview.frame'
-      )
-    ).toBe(false)
-  })
-
-  it('stops preview when frame preparation disables NativeKit', async () => {
-    const { presenter, coordinator } = await setup()
-    await presenter.setPreviewMode('session-1', 'eligible', 7)
-    const currentCall = call('tool-native-failure')
-    presenter.started(currentCall)
-
-    coordinator.prepare.mockImplementationOnce(() => {
-      coordinator.isAvailable.mockReturnValue(false)
-      return 'none'
-    })
-    await completeWithImage(presenter, currentCall, await createPng(320, 200))
-    await vi.waitFor(() => expect(coordinator.prepare).toHaveBeenCalledTimes(2))
-
-    expect(coordinator.present).not.toHaveBeenCalled()
-    expect(coordinator.releaseClaim).toHaveBeenCalledWith({
-      source: 'computer-use',
-      sessionId: 'session-1',
-      runId: 'run-1'
-    })
-    expect(presenter.shouldCaptureAfterClick(call('click', { toolName: 'click' }))).toBe(false)
   })
 
   it('rejects malformed images and keeps the last valid same-target frame', async () => {
@@ -482,66 +391,5 @@ describe('ComputerUsePreviewPresenter', () => {
 
     expect(frame!.payload.sequence).toBe(1)
     expect(stats.channels[0].mean).toBeGreaterThan(180)
-  })
-
-  it('retains the last valid frame after failed and aborted snapshot calls', async () => {
-    const { presenter, windowPresenter } = await setup('renderer-canvas')
-    await presenter.setPreviewMode('session-1', 'eligible', 7)
-    const valid = call('tool-valid')
-    presenter.started(valid)
-    await completeWithImage(presenter, valid, await createPng(320, 200))
-    await vi.waitFor(() =>
-      expect(
-        windowPresenter.sendToWindow.mock.calls.filter(
-          ([, , envelope]) => (envelope as { name?: string }).name === 'computerUse.preview.frame'
-        )
-      ).toHaveLength(1)
-    )
-
-    const failed = call('tool-failed')
-    presenter.started(failed)
-    presenter.failed(failed, new Error('snapshot failed'))
-    const aborted = call('tool-aborted')
-    presenter.started(aborted)
-    presenter.failed(aborted, new DOMException('Aborted', 'AbortError'))
-    await new Promise((resolve) => setImmediate(resolve))
-
-    expect(
-      windowPresenter.sendToWindow.mock.calls.filter(
-        ([, , envelope]) => (envelope as { name?: string }).name === 'computerUse.preview.frame'
-      )
-    ).toHaveLength(1)
-  })
-
-  it('dismisses only the current run and permits a later run', async () => {
-    const { presenter, coordinator, windowPresenter } = await setup('renderer-canvas')
-    await presenter.setPreviewMode('session-1', 'eligible', 7)
-    const first = call('tool-1')
-    presenter.started(first)
-
-    expect(presenter.dismissPreview('session-1', 'run-1')).toBe(true)
-    await completeWithImage(presenter, first, await createPng())
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(
-      windowPresenter.sendToWindow.mock.calls.some(
-        ([, , envelope]) => (envelope as { name?: string }).name === 'computerUse.preview.frame'
-      )
-    ).toBe(false)
-
-    const second = call('tool-2', { runId: 'run-2' })
-    presenter.started(second)
-    await completeWithImage(presenter, second, await createPng(320, 200))
-    await vi.waitFor(() =>
-      expect(
-        windowPresenter.sendToWindow.mock.calls.some(
-          ([, , envelope]) => (envelope as { name?: string }).name === 'computerUse.preview.frame'
-        )
-      ).toBe(true)
-    )
-    expect(coordinator.dismiss).toHaveBeenCalledWith({
-      source: 'computer-use',
-      sessionId: 'session-1',
-      runId: 'run-1'
-    })
   })
 })

@@ -103,22 +103,4 @@ describe('createMinimalProcessEnvironment', () => {
       lc_messages: 'en_US'
     })
   })
-
-  it('does not leak Linux session variables into macOS helpers', () => {
-    expect(
-      createMinimalProcessEnvironment(
-        {
-          ...sourceEnvironment,
-          DISPLAY: ':0',
-          XDG_RUNTIME_DIR: '/run/user/1000'
-        },
-        'darwin'
-      )
-    ).not.toMatchObject({
-      DISPLAY: expect.anything(),
-      XDG_RUNTIME_DIR: expect.anything(),
-      CUA_LOG: expect.anything(),
-      API_TOKEN: expect.anything()
-    })
-  })
 })

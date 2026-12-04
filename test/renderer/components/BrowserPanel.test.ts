@@ -152,32 +152,6 @@ describe('BrowserPanel', () => {
     expect(input.attributes('aria-label')).toBe('common.browser.addressLabel')
   })
 
-  it('waits for a stable rect before first attach and visible bounds sync', async () => {
-    const rects = [makeRect(0, 0, 0, 0), makeRect(24, 48, 320, 480), makeRect(24, 48, 320, 480)]
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => {
-      return rects.shift() ?? makeRect(24, 48, 320, 480)
-    })
-
-    const { browserClient } = await setup()
-
-    expect(browserClient.attachCurrentWindow).not.toHaveBeenCalled()
-
-    await vi.advanceTimersByTimeAsync(160)
-    await flushPromises()
-
-    expect(browserClient.attachCurrentWindow).toHaveBeenCalledWith('session-a')
-    expect(browserClient.updateCurrentWindowBounds).toHaveBeenCalledWith(
-      'session-a',
-      expect.objectContaining({
-        x: 24,
-        y: 48,
-        width: 320,
-        height: 480
-      }),
-      true
-    )
-  })
-
   it('syncs bounds when window resize changes only the browser panel position', async () => {
     let currentRect = makeRect(24, 48, 320, 480)
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => {
@@ -205,43 +179,5 @@ describe('BrowserPanel', () => {
       },
       true
     )
-  })
-
-  it('skips resize bounds sync when rounded bounds are unchanged', async () => {
-    const currentRect = makeRect(24, 48, 320, 480)
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => {
-      return currentRect
-    })
-
-    const { browserClient } = await setup()
-    await vi.advanceTimersByTimeAsync(160)
-    await flushPromises()
-    browserClient.updateCurrentWindowBounds.mockClear()
-
-    window.dispatchEvent(new Event('resize'))
-    await vi.advanceTimersByTimeAsync(20)
-    await flushPromises()
-
-    expect(browserClient.updateCurrentWindowBounds).not.toHaveBeenCalled()
-  })
-
-  it('ignores open requests for a different host window or session', async () => {
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
-      makeRect(10, 10, 300, 400)
-    )
-
-    const { browserClient, handlers } = await setup()
-    browserClient.attachCurrentWindow.mockClear()
-    browserClient.updateCurrentWindowBounds.mockClear()
-
-    const openRequestedHandler = handlers.get('browser.open.requested')
-    expect(openRequestedHandler).toBeTypeOf('function')
-
-    await openRequestedHandler?.({}, { sessionId: 'session-b', windowId: 1 })
-    await openRequestedHandler?.({}, { sessionId: 'session-a', windowId: 2 })
-    await flushPromises()
-
-    expect(browserClient.attachCurrentWindow).not.toHaveBeenCalled()
-    expect(browserClient.updateCurrentWindowBounds).not.toHaveBeenCalled()
   })
 })

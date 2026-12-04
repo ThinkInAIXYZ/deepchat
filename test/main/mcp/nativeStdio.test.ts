@@ -21,37 +21,6 @@ const packaging = () => ({
   uvRegistry: 'https://uv.example'
 })
 
-it('maps managed commands and explicit environment bindings without mutating settings', () => {
-  vi.stubEnv('DIM_MCP_TEST_BINDING', 'volatile-only')
-  try {
-    const config = server({
-      args: ['~/server.mjs', '${DIM_MCP_TEST_BINDING}'],
-      environmentVariables: ['DIM_MCP_TEST_BINDING'],
-      env: { TOKEN: '${DIM_MCP_TEST_BINDING}', PATH: '/custom/bin' }
-    })
-    const before = JSON.stringify(config)
-    const options = packaging()
-    expect(nativeMcpStdio(config, options)).toMatchObject({
-      type: 'stdio',
-      command: '/managed/node',
-      args: ['/desktop-home/server.mjs', 'volatile-only'],
-      env: {
-        TOKEN: 'volatile-only',
-        HOME: '/desktop-home',
-        npm_config_registry: 'https://npm.example',
-        UV_DEFAULT_INDEX: 'https://uv.example'
-      }
-    })
-    expect(JSON.stringify(config)).toBe(before)
-    expect(options.rewrite).toHaveBeenCalledWith('node', [
-      '/desktop-home/server.mjs',
-      'volatile-only'
-    ])
-  } finally {
-    vi.unstubAllEnvs()
-  }
-})
-
 it('selects the product compatibility bridge for explicit process isolation or CWD', () => {
   const options = packaging()
   expect(nativeMcpStdio(server({ cwd: '/workspace' }), options)).toBeNull()

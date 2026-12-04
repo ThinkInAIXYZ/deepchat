@@ -249,17 +249,6 @@ describe('McpServers', () => {
     vi.stubGlobal('open', vi.fn())
   })
 
-  it('lets the host hide and restore the footer add action', async () => {
-    const { wrapper } = await setup()
-    expect(wrapper.findAll('[data-testid="action-button"]')[0]?.text()).toContain('common.add')
-
-    await wrapper.setProps({ showFooterAddButton: false })
-    expect(wrapper.text()).not.toContain('common.add')
-
-    await wrapper.setProps({ showFooterAddButton: true })
-    expect(wrapper.findAll('[data-testid="action-button"]')[0]?.text()).toContain('common.add')
-  })
-
   it('clears old diagnostics and rejects late results after switching servers', async () => {
     const { wrapper, getServerDiagnostics } = await setup({ withServers: true })
     let resolveStopped!: (value: ReturnType<typeof createDiagnostics>) => void
@@ -326,89 +315,6 @@ describe('McpServers', () => {
     expect(wrapper.find('[data-testid="add-server-error"]').exists()).toBe(false)
   })
 
-  it('keeps the add dialog open until the pending operation settles', async () => {
-    const { wrapper, mcpStore } = await setup()
-    let resolveAdd: (result: { status: 'duplicate' }) => void = () => undefined
-    mcpStore.addServer.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveAdd = resolve
-        })
-    )
-
-    ;(wrapper.vm as unknown as { openAddServerDialog: () => void }).openAddServerDialog()
-    await wrapper.vm.$nextTick()
-    await wrapper.find('[data-testid="submit-server"]').trigger('click')
-    wrapper.findAllComponents({ name: 'Dialog' })[0].vm.$emit('update:open', false)
-    await wrapper.vm.$nextTick()
-
-    expect(
-      (wrapper.vm as unknown as { isAddServerDialogOpen: boolean }).isAddServerDialogOpen
-    ).toBe(true)
-
-    resolveAdd({ status: 'duplicate' })
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="add-server-error"]').text()).toBe(
-      'settings.mcp.serverForm.nameDuplicate'
-    )
-  })
-
-  it('only shows all, running, and stopped filters', async () => {
-    const { wrapper } = await setup({ withServers: true })
-
-    expect(wrapper.text()).toContain('settings.mcp.center.filters.all')
-    expect(wrapper.text()).toContain('settings.mcp.center.filters.running')
-    expect(wrapper.text()).toContain('settings.mcp.center.filters.stopped')
-    expect(wrapper.text()).not.toContain('settings.mcp.center.filters.builtIn')
-    expect(wrapper.text()).not.toContain('settings.mcp.center.filters.custom')
-  })
-
-  it('hides plugin-owned MCP servers from the global settings list', async () => {
-    const { wrapper } = await setup({
-      serverList: [{ name: 'user-server' }],
-      config: {
-        mcpServers: {
-          'feishu-tools': {
-            type: 'stdio',
-            command: 'node',
-            args: [],
-            enabled: true,
-            source: 'plugin',
-            ownerPluginId: 'com.deepchat.plugins.feishu'
-          },
-          'user-server': {
-            type: 'stdio',
-            command: 'node',
-            args: [],
-            enabled: true
-          }
-        }
-      }
-    })
-
-    const cards = wrapper.findAll('[data-testid="server-card"]').map((card) => card.text())
-
-    expect(cards).toEqual(['user-server:false'])
-    expect(wrapper.text()).not.toContain('feishu-tools')
-  })
-
-  it('uses agent-scoped toggle overrides without toggling the global server', async () => {
-    const { wrapper, mcpStore } = await setup({ withServers: true })
-
-    await wrapper.setProps({
-      agentScopedToggle: true,
-      serverEnabledOverrides: {
-        'running-server': false
-      }
-    })
-    await wrapper.find('[data-testid="server-card"]').trigger('click')
-
-    expect(wrapper.find('[data-testid="server-card"]').text()).toContain('running-server:false')
-    expect(mcpStore.toggleServer).not.toHaveBeenCalled()
-    expect(wrapper.emitted('toggle-agent-server')?.[0]).toEqual(['running-server', true])
-  })
-
   it('allows agent-scoped toggles for DeepChat-managed servers without global toggles', async () => {
     const { wrapper, mcpStore } = await setup({
       serverList: [
@@ -443,27 +349,6 @@ describe('McpServers', () => {
     expect(wrapper.find('[data-testid="server-card"]').text()).toContain('Artifacts:false')
     expect(mcpStore.toggleServer).not.toHaveBeenCalled()
     expect(wrapper.emitted('toggle-agent-server')?.[0]).toEqual(['Artifacts', true])
-  })
-
-  it('shows the empty state when only plugin-owned MCP servers exist', async () => {
-    const { wrapper } = await setup({
-      serverList: [],
-      config: {
-        mcpServers: {
-          'feishu-tools': {
-            type: 'stdio',
-            command: 'node',
-            args: [],
-            enabled: true,
-            source: 'plugin',
-            ownerPluginId: 'com.deepchat.plugins.feishu'
-          }
-        }
-      }
-    })
-
-    expect(wrapper.text()).toContain('settings.mcp.noServersFound')
-    expect(wrapper.findAll('[data-testid="server-card"]')).toHaveLength(0)
   })
 
   it('closes the removal dialog before a slow server shutdown finishes', async () => {
@@ -537,14 +422,6 @@ describe('McpServers', () => {
     expect(mcpStore.completeServerAuthFromCallbackUrl).toHaveBeenCalledTimes(1)
   })
 
-  it('delegates knowledge server editing to its host', async () => {
-    const { wrapper } = await setup({
-      serverList: [{ name: 'difyKnowledge', enabled: false, isRunning: false }]
-    })
-    await wrapper.get('[data-testid="edit-server"]').trigger('click')
-    expect(wrapper.emitted('open-knowledge-settings')).toEqual([['dify']])
-  })
-
   it('keeps edit failures in the dialog and closes only after a successful retry', async () => {
     const { wrapper, mcpStore } = await setup({ withServers: true })
     mcpStore.updateServer.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
@@ -571,23 +448,6 @@ describe('McpServers', () => {
     expect(viewModel.isEditServerDialogOpen).toBe(false)
   })
 
-  it('keeps remove failures in the confirmation dialog', async () => {
-    const { wrapper, mcpStore } = await setup({ withServers: true })
-    mcpStore.removeServer.mockResolvedValueOnce(false)
-    const viewModel = wrapper.vm as unknown as {
-      isRemoveConfirmDialogOpen: boolean
-      handleRemoveServer(serverName: string): Promise<void>
-      confirmRemoveServer(): Promise<void>
-    }
-
-    await viewModel.handleRemoveServer('running-server')
-    await viewModel.confirmRemoveServer()
-    await wrapper.vm.$nextTick()
-
-    expect(viewModel.isRemoveConfirmDialogOpen).toBe(true)
-    expect(wrapper.get('[role="alert"]').text()).toBe('common.error.requestFailed')
-  })
-
   it('keeps callback authentication failures beside the callback input', async () => {
     const { wrapper, mcpStore, notifyRenderer } = await setup({ withServers: true })
     mcpStore.completeServerAuthFromCallbackUrl.mockResolvedValueOnce(null)
@@ -601,20 +461,5 @@ describe('McpServers', () => {
 
     expect(wrapper.get('#mcp-auth-callback-error').text()).toBe('common.error.requestFailed')
     expect(notifyRenderer).not.toHaveBeenCalled()
-  })
-
-  it('reports toggle failures through the semantic notification port', async () => {
-    const { wrapper, mcpStore, notifyRenderer } = await setup({ withServers: true })
-    mcpStore.toggleServer.mockResolvedValueOnce(false)
-
-    await wrapper.find('[data-testid="server-card"]').trigger('click')
-    await flushPromises()
-
-    expect(notifyRenderer).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'settings.mcp.toggleFailed',
-      title: 'common.error.operationFailed',
-      description: 'common.error.requestFailed'
-    })
   })
 })

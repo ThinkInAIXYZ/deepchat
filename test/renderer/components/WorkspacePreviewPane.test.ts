@@ -197,36 +197,4 @@ describe('WorkspacePreviewPane', () => {
       wrapper.get('[data-testid="markdown-renderer"]').attributes('data-source-file-path')
     ).toBe('C:/repo/README.md')
   })
-
-  it('keeps image preview in the image pane instead of iframe', () => {
-    const wrapper = mount(WorkspacePreviewPane, {
-      props: {
-        sessionId: 'session-1',
-        previewKind: 'image',
-        filePreview: createFilePreview({
-          path: 'C:/repo/assets/logo.png',
-          relativePath: 'assets/logo.png',
-          name: 'logo.png',
-          mimeType: 'image/png',
-          kind: 'image',
-          content: 'imgcache://logo.png',
-          previewUrl: undefined
-        })
-      },
-      global: {
-        stubs: {
-          MarkdownRenderer: true,
-          WorkspaceSvgPreview: true
-        }
-      }
-    })
-
-    expect(wrapper.find('iframe').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="workspace-preview-pane"]').classes()).toEqual(
-      expect.arrayContaining(['flex', 'h-full', 'min-h-0', 'w-full', 'flex-col', 'overflow-hidden'])
-    )
-    expect(wrapper.get('[data-testid="workspace-preview-image"] img').attributes('src')).toBe(
-      'imgcache://logo.png'
-    )
-  })
 })

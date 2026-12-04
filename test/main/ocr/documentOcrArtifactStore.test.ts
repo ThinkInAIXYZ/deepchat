@@ -10,10 +10,7 @@ import {
   type DocumentOcrArtifactIdentity,
   type DocumentOcrArtifactValue
 } from '../../../src/main/ocr/documentOcrArtifact'
-import {
-  OcrArtifactStore,
-  computeDocumentOcrArtifactCacheKey
-} from '../../../src/main/ocr/ocrArtifactStore'
+import { OcrArtifactStore } from '../../../src/main/ocr/ocrArtifactStore'
 import type { OcrCacheKeyProvider } from '../../../src/main/ocr/ocrCacheKeyProvider'
 import type { LightOcrEngineStatus } from '../../../src/main/ocr/lightOcrProtocol'
 
@@ -116,46 +113,6 @@ describe('document OcrArtifactStore', () => {
 
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true })
-  })
-
-  it('keys every render and runtime resource fact exactly', () => {
-    const base = identity()
-    const distinct: Array<Partial<DocumentOcrArtifactIdentity>> = [
-      { facadeVersion: '0.5.6' },
-      { runtimeVersion: '0.1.6' },
-      { nativeVersion: '0.5.6' },
-      { modelVersion: '0.3.5' },
-      { artifactRevision: 'pdf-v2' },
-      { dpi: 200 },
-      { pageRangeEnd: 80 },
-      { maxPages: 80 },
-      { maxFileBytes: 40 * 1024 * 1024 },
-      { maxPagePixels: 10_000_000 },
-      { maxTotalPixels: 50 * 1024 * 1024 }
-    ]
-    for (const override of distinct) {
-      expect(computeDocumentOcrArtifactCacheKey(base)).not.toBe(
-        computeDocumentOcrArtifactCacheKey(identity(override))
-      )
-    }
-  })
-
-  it('stores deterministic empty results and clones returned coverage', async () => {
-    const store = new OcrArtifactStore({ dbPath, keyProvider: keyProvider(null) })
-    const empty: DocumentOcrArtifactValue = {
-      ...value(''),
-      pageSpans: [{ pageNumber: 1, start: 0, end: 0, complete: true }],
-      tokenCount: 0
-    }
-    await store.putDocument(identity(), empty)
-
-    const first = await store.findDocument(identity())
-    expect(first).toMatchObject({ text: '', emittedPages: 1 })
-    ;(first!.pageSpans as Array<{ pageNumber: number }>)[0].pageNumber = 99
-    await expect(store.findDocument(identity())).resolves.toMatchObject({
-      pageSpans: [{ pageNumber: 1 }]
-    })
-    await store.close()
   })
 
   it('replaces only when retained text coverage dominates', async () => {

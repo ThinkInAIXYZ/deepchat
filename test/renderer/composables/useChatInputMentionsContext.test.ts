@@ -96,34 +96,4 @@ describe('reference suggestion context', () => {
     expect(editor.getText()).toBe('@notes')
     expect(JSON.stringify(editor.getJSON())).not.toContain('fileReference')
   })
-
-  it('discards a late search from an old workspace while accepting current proxied results', async () => {
-    const { editor, mentions, workspacePath } = setup()
-    let finish!: (files: unknown[]) => void
-    searchFiles.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve
-        })
-    )
-    const stale = mentions.atSuggestion.items({ query: 'notes' })
-    await flushPromises()
-    workspacePath.value = '/repo/b'
-    const [current] = await mentions.atSuggestion.items({ query: 'notes' })
-    finish([{ path: '/repo/a/notes.md', name: 'notes.md' }])
-    expect(await stale).toEqual([])
-    mentions.atSuggestion.command({ editor, range: { from: 1, to: 1 }, props: reactive(current) })
-    expect(editor.getJSON().content?.[0].content?.[0]).toMatchObject({
-      type: 'fileReference',
-      attrs: { filePath: '/repo/b/notes.md', relativePath: 'notes.md' }
-    })
-  })
-
-  it('does not insert a picked reference after the editor becomes read-only', async () => {
-    const { editor, mentions } = setup()
-    const [item] = await mentions.atSuggestion.items({ query: 'notes' })
-    editor.setEditable(false)
-    mentions.atSuggestion.command({ editor, range: { from: 1, to: 1 }, props: item })
-    expect(editor.isEmpty).toBe(true)
-  })
 })

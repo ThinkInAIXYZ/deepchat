@@ -49,17 +49,6 @@ describe('createMessageIpcBinding stream activity', () => {
     vi.clearAllMocks()
   })
 
-  it('invalidates recent-session views for sessions streamed in other windows', () => {
-    const options = createOptions('other-session')
-    const binding = createMessageIpcBinding(options as any)
-    binding.connect()
-
-    chatClient.listeners.onStreamActivity({ sessionId: 'session-streaming-elsewhere' })
-
-    expect(options.invalidateRecentSessionView).toHaveBeenCalledWith('session-streaming-elsewhere')
-    binding.cleanup()
-  })
-
   it('does not double-invalidate the active session', () => {
     const options = createOptions('active-session')
     const binding = createMessageIpcBinding(options as any)

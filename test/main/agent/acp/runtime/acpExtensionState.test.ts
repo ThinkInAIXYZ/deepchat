@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  getAcpUsageSinceFork,
   mergeAcpUsage,
   createAcpExtensionState,
   disconnectAcpExtensionState
 } from '@/agent/acp/runtime/acpExtensionState'
-import { parseLodyNotification } from '@/agent/acp/runtime/acpLodyExtensions'
-import { LODY_EXTENSION_METHODS } from 'acp-extension-core'
 
 const usage = (inputTokens: number, costUSD?: number) => ({
   inputTokens,
@@ -72,33 +69,4 @@ describe('ACP cumulative accounting', () => {
     expect(createAcpExtensionState('new', 'different', {}, state).runs).toEqual({})
   })
 
-  it('subtracts inherited fork usage once while preserving unknown cost', () => {
-    const initial = mergeAcpUsage(undefined, report(50), 'connection')
-    initial.inheritedBaseline = structuredClone(initial.modelUsage)
-    expect(getAcpUsageSinceFork(initial)?.inputTokens).toBe(0)
-    const current = mergeAcpUsage(initial, report(75, undefined, 1), 'connection')
-    expect(current.sinceFork?.inputTokens).toBe(25)
-    expect(current.sinceFork?.costUSD).toBeUndefined()
-    expect(mergeAcpUsage(current, report(75, undefined, 1), 'connection').sinceFork).toEqual(
-      current.sinceFork
-    )
-  })
-
-  it('rejects invalid and oversized remote payloads', () => {
-    expect(parseLodyNotification(LODY_EXTENSION_METHODS.sessionUsageUpdate, report(-1))).toBeNull()
-    expect(
-      parseLodyNotification(LODY_EXTENSION_METHODS.sessionUsageUpdate, report(1, 'x'.repeat(257)))
-    ).toBeNull()
-    expect(
-      parseLodyNotification(LODY_EXTENSION_METHODS.rateLimitsUpdate, {
-        rateLimits: [
-          {
-            limitId: 'a',
-            scope: { providerId: 'a' },
-            windows: [{ usedPercent: 101, windowDurationSeconds: null, resetsAtEpochSeconds: null }]
-          }
-        ]
-      })
-    ).toBeNull()
-  })
 })

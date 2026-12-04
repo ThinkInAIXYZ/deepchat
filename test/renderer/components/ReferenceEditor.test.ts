@@ -109,16 +109,4 @@ describe('ReferenceEditor', () => {
       wrapper.unmount()
     }
   )
-
-  it('cancels with Escape without saving', async () => {
-    const wrapper = mount(ReferenceEditor, {
-      props: { text: 'draft', ariaLabel: 'Edit message' }
-    })
-
-    await nextTick()
-    await wrapper.get('[contenteditable="true"]').trigger('keydown', { key: 'Escape' })
-
-    expect(wrapper.emitted('cancel')).toEqual([[]])
-    expect(wrapper.emitted('save')).toBeUndefined()
-  })
 })

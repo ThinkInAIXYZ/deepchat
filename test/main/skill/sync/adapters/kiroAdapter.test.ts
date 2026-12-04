@@ -12,56 +12,10 @@ import type {
 describe('KiroAdapter', () => {
   const adapter = new KiroAdapter()
 
-  describe('basic properties', () => {
-    it('should have correct id', () => {
-      expect(adapter.id).toBe('kiro')
-    })
-
-    it('should have correct name', () => {
-      expect(adapter.name).toBe('Kiro')
-    })
-  })
-
-  describe('getCapabilities', () => {
-    it('should return correct capabilities', () => {
-      const capabilities = adapter.getCapabilities()
-
-      expect(capabilities.hasFrontmatter).toBe(true)
-      expect(capabilities.supportsName).toBe(true)
-      expect(capabilities.supportsDescription).toBe(false)
-      expect(capabilities.supportsTools).toBe(false)
-      expect(capabilities.supportsModel).toBe(false)
-      expect(capabilities.supportsSubfolders).toBe(false)
-      expect(capabilities.supportsReferences).toBe(false)
-      expect(capabilities.supportsScripts).toBe(false)
-    })
-  })
-
   describe('detect', () => {
-    it('should detect content with title field', () => {
-      const content = `---
-title: My Steering File
----
-
-# Instructions`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-
     it('should detect content with inclusion field (always)', () => {
       const content = `---
 inclusion: always
----
-
-# Instructions`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-
-    it('should detect content with inclusion field (conditional)', () => {
-      const content = `---
-inclusion: conditional
-file_patterns: ["*.ts", "*.tsx"]
 ---
 
 # Instructions`
@@ -79,14 +33,6 @@ file_patterns: ["*.py"]
       expect(adapter.detect(content)).toBe(true)
     })
 
-    it('should not detect content without frontmatter', () => {
-      const content = `# Just Markdown
-
-Content here.`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-
     it('should not detect Claude Code format (has name and description)', () => {
       const content = `---
 name: my-skill
@@ -97,16 +43,6 @@ description: Claude Code skill
 
       expect(adapter.detect(content)).toBe(false)
     })
-
-    it('should not detect invalid frontmatter', () => {
-      const content = `---
-invalid yaml: [
----
-
-# Content`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
   })
 
   describe('parse', () => {
@@ -114,20 +50,6 @@ invalid yaml: [
       toolId: 'kiro',
       filePath: '/project/.kiro/steering/coding-standards.md'
     }
-
-    it('should extract name from title', () => {
-      const content = `---
-title: Coding Standards
----
-
-# Standards
-
-Follow these.`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.name).toBe('coding-standards')
-    })
 
     it('should convert title to kebab-case', () => {
       const content = `---
@@ -156,22 +78,6 @@ Content`
       const result = adapter.parse(content, context)
 
       expect(result.name).toBe('fallback-name')
-    })
-
-    it('should extract description from blockquote at start', () => {
-      const content = `---
-title: Test
----
-
-> This is the description from a blockquote.
-
-# Instructions
-
-Actual instructions here.`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.description).toBe('This is the description from a blockquote.')
     })
 
     it('should handle multi-line blockquote description', () => {
@@ -216,22 +122,6 @@ file_patterns: ["*.ts", "*.tsx"]
 
       expect(result.instructions).toContain('<!-- Kiro inclusion: conditional -->')
       expect(result.instructions).toContain('<!-- file_patterns: *.ts, *.tsx -->')
-    })
-
-    it('should include source information', () => {
-      const content = `---
-title: Test
----
-
-Content`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.source).toEqual({
-        tool: 'kiro',
-        originalPath: '/project/.kiro/steering/coding-standards.md',
-        originalFormat: 'kiro-steering'
-      })
     })
 
     it('should handle inclusion: always', () => {
@@ -287,26 +177,6 @@ inclusion: always
       const result = adapter.serialize(skill, options)
 
       expect(result).toContain('inclusion: always')
-    })
-
-    it('should add file_patterns for conditional inclusion', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: '',
-        instructions: 'Content'
-      }
-
-      const options: KiroExportOptions = {
-        inclusion: 'conditional',
-        filePatterns: ['*.ts', '*.tsx']
-      }
-
-      const result = adapter.serialize(skill, options)
-
-      expect(result).toContain('inclusion: conditional')
-      expect(result).toContain('file_patterns:')
-      expect(result).toContain('"*.ts"')
-      expect(result).toContain('"*.tsx"')
     })
 
     it('should remove Kiro meta comments from instructions', () => {

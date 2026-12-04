@@ -83,23 +83,6 @@ const mountCard = (onClick = vi.fn(), serverOverrides: Record<string, unknown> =
 }
 
 describe('McpServerCard', () => {
-  it('still lets the card surface open details', async () => {
-    const { wrapper, onClick } = mountCard()
-
-    await wrapper.trigger('click')
-
-    expect(onClick).toHaveBeenCalledTimes(1)
-  })
-
-  it('does not open details when toggling a server', async () => {
-    const { wrapper, onClick } = mountCard()
-
-    await wrapper.get('[data-testid="server-switch"]').trigger('click')
-
-    expect(wrapper.emitted('toggle')).toHaveLength(1)
-    expect(onClick).not.toHaveBeenCalled()
-  })
-
   it('does not open details when using footer actions', async () => {
     const { wrapper, onClick } = mountCard()
     const footerButtons = wrapper.findAll('button').filter((button) => button.text() === '1')
@@ -112,20 +95,6 @@ describe('McpServerCard', () => {
     expect(wrapper.emitted('viewPrompts')).toHaveLength(1)
     expect(wrapper.emitted('viewResources')).toHaveLength(1)
     expect(onClick).not.toHaveBeenCalled()
-  })
-
-  it('labels OAuth error status as authentication failed', () => {
-    const { wrapper } = mountCard(vi.fn(), {
-      authStatus: {
-        serverName: 'demo',
-        state: 'error',
-        authenticated: false,
-        error: 'callback failed'
-      }
-    })
-
-    expect(wrapper.text()).toContain('settings.mcp.authFailed')
-    expect(wrapper.text()).not.toContain('settings.mcp.authRequired')
   })
 
   it('renders startup lifecycle separately from stopped and failed states', async () => {

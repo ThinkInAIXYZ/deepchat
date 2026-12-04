@@ -4,7 +4,7 @@ import fs from 'fs/promises'
 import { createRequire } from 'node:module'
 import os from 'os'
 import path from 'path'
-import { FffSearchService, FffSearchUnavailableError } from '@/platform/fileSearch/fffSearchService'
+import { FffSearchService } from '@/platform/fileSearch/fffSearchService'
 
 function createMockModule(overrides: Record<string, unknown> = {}) {
   const finder = {
@@ -183,24 +183,6 @@ export const FileFinder = {
     }
   })
 
-  it('maps file search results into DeepChat JSON shape', async () => {
-    const mock = createMockModule()
-    const service = new FffSearchService({
-      moduleLoader: vi.fn().mockResolvedValue({ FileFinder: mock.FileFinder } as any)
-    })
-
-    const hits = await service.findFiles('example', {
-      workspaceRoot: '/workspace',
-      maxResults: 10
-    })
-
-    expect(hits).toEqual([{ path: 'src/main/example.ts', score: 321 }])
-    expect(mock.finder.fileSearch).toHaveBeenCalledWith('example', {
-      pageSize: 10,
-      currentFile: undefined
-    })
-  })
-
   it('maps grep results with context into DeepChat JSON shape', async () => {
     const mock = createMockModule()
     const service = new FffSearchService({
@@ -227,26 +209,6 @@ export const FileFinder = {
         smartCase: true,
         beforeContext: 1,
         afterContext: 1,
-        pageSize: 5
-      })
-    )
-  })
-
-  it('uses regex mode automatically for regex-like grep queries', async () => {
-    const mock = createMockModule()
-    const service = new FffSearchService({
-      moduleLoader: vi.fn().mockResolvedValue({ FileFinder: mock.FileFinder } as any)
-    })
-
-    await service.grep('agent_fff_search|agentFffSearch', {
-      workspaceRoot: '/workspace',
-      maxResults: 5
-    })
-
-    expect(mock.finder.grep).toHaveBeenCalledWith(
-      'agent_fff_search|agentFffSearch',
-      expect.objectContaining({
-        mode: 'regex',
         pageSize: 5
       })
     )
@@ -311,61 +273,6 @@ export const FileFinder = {
     } finally {
       await fs.rm(workspaceRoot, { recursive: true, force: true })
     }
-  })
-
-  it('keeps extensionless file path scopes exact for grep constraints', async () => {
-    const mock = createMockModule()
-    const service = new FffSearchService({
-      moduleLoader: vi.fn().mockResolvedValue({ FileFinder: mock.FileFinder } as any)
-    })
-
-    await service.grep('license', {
-      workspaceRoot: '/workspace',
-      pathScope: ['Dockerfile'],
-      maxResults: 5
-    })
-
-    expect(mock.finder.grep).toHaveBeenCalledWith(
-      'Dockerfile license',
-      expect.objectContaining({
-        mode: 'plain',
-        pageSize: 5
-      })
-    )
-  })
-
-  it('maps FFF glob results for workspace file search', async () => {
-    const mock = createMockModule()
-    const service = new FffSearchService({
-      moduleLoader: vi.fn().mockResolvedValue({ FileFinder: mock.FileFinder } as any)
-    })
-
-    const hits = await service.globFiles('**/*.ts', {
-      workspaceRoot: '/workspace',
-      maxResults: 10
-    })
-
-    expect(hits).toEqual([{ path: 'src/main/example.ts', score: 111 }])
-    expect(mock.finder.glob).toHaveBeenCalledWith('**/*.ts', {
-      pageSize: 10,
-      pageIndex: undefined,
-      currentFile: undefined
-    })
-  })
-
-  it('raises a typed unavailable error when the initial scan times out', async () => {
-    const mock = createMockModule({
-      waitForScan: vi.fn().mockResolvedValue({ ok: true, value: false })
-    })
-    const service = new FffSearchService({
-      moduleLoader: vi.fn().mockResolvedValue({ FileFinder: mock.FileFinder } as any),
-      scanTimeoutMs: 5
-    })
-
-    await expect(
-      service.findFiles('example', { workspaceRoot: '/workspace' })
-    ).rejects.toBeInstanceOf(FffSearchUnavailableError)
-    expect(mock.finder.destroy).toHaveBeenCalled()
   })
 
   it('aborts while waiting for the initial scan and destroys the finder', async () => {

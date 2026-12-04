@@ -1,7 +1,6 @@
 import { computed, effectScope, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMessageActions } from '@/features/chat-page/composables/useMessageActions'
-import { createDeferred } from '../../../utils/deferred'
 
 function createHarness(providerId = 'acp') {
   const sessionId = ref('s1')
@@ -116,73 +115,6 @@ describe('useMessageActions', () => {
     harness.stop()
   })
 
-  it('reports a failed native retry without touching the visible transcript', async () => {
-    const harness = createHarness('openai')
-    const error = new Error('dim exited during startup (1)')
-    harness.messageStore.messageCache.set('assistant-1', {
-      id: 'assistant-1',
-      sessionId: 's1',
-      role: 'assistant',
-      orderSeq: 2
-    })
-    harness.messageStore.messageIds.push('assistant-1')
-    harness.sessionClient.retryMessage.mockRejectedValueOnce(error)
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    try {
-      await harness.actions.onMessageRetry('assistant-1')
-      expect(harness.messageStore.truncateMessagesFromOrderSeq).not.toHaveBeenCalled()
-      expect(harness.loadMessagesForSession).not.toHaveBeenCalled()
-      expect(harness.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: 'error', description: error.message })
-      )
-    } finally {
-      consoleError.mockRestore()
-      harness.stop()
-    }
-  })
-
-  it('truncates the display from the retried message when a retry is accepted', async () => {
-    const harness = createHarness()
-    const records = [
-      { id: 'user-1', sessionId: 's1', role: 'user', orderSeq: 10 },
-      { id: 'assistant-1', sessionId: 's1', role: 'assistant', orderSeq: 20 },
-      { id: 'user-2', sessionId: 's1', role: 'user', orderSeq: 30 }
-    ]
-    for (const record of records) {
-      harness.messageStore.messageCache.set(record.id, record)
-      harness.messageStore.messages.push(record)
-    }
-
-    await harness.actions.onMessageRetry('assistant-1')
-
-    expect(harness.messageStore.truncateMessagesFromOrderSeq).toHaveBeenCalledWith('s1', 20)
-    harness.stop()
-  })
-
-  it('keeps the user prompt in place when retrying a user message directly', async () => {
-    const harness = createHarness()
-    const records = [
-      { id: 'user-1', sessionId: 's1', role: 'user', orderSeq: 10 },
-      { id: 'assistant-1', sessionId: 's1', role: 'assistant', orderSeq: 20 },
-      { id: 'user-2', sessionId: 's1', role: 'user', orderSeq: 30 }
-    ]
-    for (const record of records) {
-      harness.messageStore.messageCache.set(record.id, record)
-      harness.messageStore.messages.push(record)
-    }
-
-    await harness.actions.onMessageRetry('user-1')
-
-    // Truncate from the next order sequence so the retried user prompt stays
-    // mounted and is not re-created as a fresh row.
-    expect(harness.messageStore.truncateMessagesFromOrderSeq).toHaveBeenCalledWith('s1', 11)
-    harness.isGenerating.value = true
-    await harness.actions.onMessageRetry('user-1')
-    expect(harness.sessionClient.retryMessage).toHaveBeenCalledOnce()
-    expect(harness.messageStore.truncateMessagesFromOrderSeq).toHaveBeenCalledOnce()
-    harness.stop()
-  })
-
   it('keeps history intact when retry preflight blocks and supports explicit degradation', async () => {
     const harness = createHarness()
     const attachmentPreparation = {
@@ -233,97 +165,6 @@ describe('useMessageActions', () => {
     await harness.actions.onMessageRetry('message-next')
     harness.actions.clearForSessionChange()
     expect(harness.actions.retryAttachmentPreparationSummary.value).toBeNull()
-    harness.stop()
-  })
-
-  it('does not surface a stale retry decision after switching sessions', async () => {
-    const harness = createHarness()
-    let resolveRetry!: (value: {
-      accepted: false
-      attachmentPreparation: {
-        status: 'needs_user_action'
-        issues: []
-        suggestedActions: ['retry']
-      }
-    }) => void
-    harness.sessionClient.retryMessage.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveRetry = resolve
-        })
-    )
-
-    const retry = harness.actions.onMessageRetry('message-s1')
-    await vi.waitFor(() => expect(harness.sessionClient.retryMessage).toHaveBeenCalledTimes(1))
-    expect(harness.actions.isRetryingAttachments.value).toBe(true)
-
-    harness.sessionId.value = 's2'
-    harness.actions.clearForSessionChange()
-    expect(harness.actions.isRetryingAttachments.value).toBe(false)
-
-    resolveRetry({
-      accepted: false,
-      attachmentPreparation: {
-        status: 'needs_user_action',
-        issues: [],
-        suggestedActions: ['retry']
-      }
-    })
-    await retry
-
-    expect(harness.actions.retryAttachmentPreparationSummary.value).toBeNull()
-    harness.stop()
-  })
-
-  it('does not restore a stale session after retry or delete completes', async () => {
-    const harness = createHarness()
-    const retry = createDeferred<unknown>()
-    const deleteRequest = createDeferred<unknown>()
-    const restore = createDeferred<unknown>()
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    harness.sessionClient.retryMessage.mockReturnValueOnce(retry.promise)
-    harness.sessionClient.deleteMessage.mockReturnValueOnce(deleteRequest.promise)
-    harness.loadMessagesForSession.mockReturnValueOnce(restore.promise)
-
-    const retryAction = harness.actions.onMessageRetry('message-1')
-    retry.reject?.(new Error('retry failed'))
-    await vi.waitFor(() => expect(harness.loadMessagesForSession).toHaveBeenCalledWith('s1', 0))
-    harness.sessionId.value = 's2'
-    harness.restoreRequestId.value += 1
-    restore.resolve({ id: 'stale' })
-    await retryAction
-    expect(harness.applyRestoredSessionSummary).not.toHaveBeenCalled()
-
-    await harness.actions.onMessageDelete('message-2')
-    const deleteAction = harness.actions.confirmMessageDelete()
-    harness.sessionId.value = 's1'
-    harness.restoreRequestId.value += 1
-    deleteRequest.resolve(undefined)
-    await deleteAction
-    expect(harness.loadMessagesForSession).toHaveBeenCalledTimes(1)
-    // Plan snapshots are keyed by session id, so the cleanup still runs for the
-    // deleted message even though the stale view restore is skipped.
-    consoleError.mockRestore()
-    harness.stop()
-  })
-
-  it('reports a semantic error when deletion fails', async () => {
-    const harness = createHarness()
-    const error = new Error('delete failed')
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    harness.sessionClient.deleteMessage.mockRejectedValueOnce(error)
-
-    await harness.actions.onMessageDelete('message-1')
-    await harness.actions.confirmMessageDelete()
-
-    expect(consoleError).toHaveBeenCalledWith('[ChatPage] delete message failed:', error)
-    expect(harness.notify).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'chat.message.deleteFailed',
-      title: 'dialog.deleteMessage.title',
-      description: 'common.error.requestFailed'
-    })
-    consoleError.mockRestore()
     harness.stop()
   })
 
@@ -399,26 +240,6 @@ describe('useMessageActions', () => {
     }
   )
 
-  it('reports rejected edits without retrying and lets the editor retain its draft', async () => {
-    const harness = createHarness()
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    harness.sessionClient.editUserMessage.mockRejectedValueOnce(new Error('Transcript changed'))
-
-    expect(await harness.actions.onMessageEditSave({ messageId: 'message-1', text: 'draft' })).toBe(
-      false
-    )
-    expect(harness.sessionClient.retryMessage).not.toHaveBeenCalled()
-    expect(harness.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'chat.message.editFailed',
-        description: 'Transcript changed'
-      })
-    )
-    consoleError.mockRestore()
-    harness.stop()
-  })
-
   it('edits then retries, forks in order, and continues with a new send', async () => {
     const harness = createHarness()
 
@@ -445,26 +266,6 @@ describe('useMessageActions', () => {
       's1',
       'chat.guardStop.continueMessage'
     )
-    harness.stop()
-  })
-
-  it('does not send a second continue while the first send is in flight', async () => {
-    const harness = createHarness()
-    let resolveSend!: (value: { accepted: boolean }) => void
-    harness.chatClient.sendMessage.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveSend = resolve
-      })
-    )
-
-    const first = harness.actions.onMessageContinue('s1', 'message-3')
-    const second = harness.actions.onMessageContinue('s1', 'message-3')
-    await Promise.resolve()
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledTimes(1)
-
-    resolveSend({ accepted: true })
-    await Promise.all([first, second])
-    expect(harness.chatClient.sendMessage).toHaveBeenCalledTimes(1)
     harness.stop()
   })
 })

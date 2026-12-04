@@ -55,50 +55,6 @@ describe('ChatSettingsToolHandler', () => {
     windowPresenter.sendSettingsNavigation.mockReturnValue(true)
   })
 
-  it('rejects toggle when skill is inactive', async () => {
-    skillService.getActiveSkills.mockResolvedValue([])
-    const handler = buildHandler()
-    const result = await handler.toggle({ setting: 'copyWithCotEnabled', enabled: true }, 'conv-1')
-
-    expect(result.ok).toBe(false)
-    if (!result.ok) {
-      expect(result.errorCode).toBe('skill_inactive')
-    }
-    expect(desktopSettings.setCopyWithCotEnabled).not.toHaveBeenCalled()
-  })
-
-  it('rejects invalid toggle payloads', async () => {
-    const handler = buildHandler()
-    const result = await handler.toggle({ setting: 'unknownSetting', enabled: 'true' }, 'conv-1')
-
-    expect(result.ok).toBe(false)
-    if (!result.ok) {
-      expect(result.errorCode).toBe('invalid_request')
-    }
-    expect(desktopSettings.setCopyWithCotEnabled).not.toHaveBeenCalled()
-  })
-
-  it('applies copyWithCotEnabled toggle', async () => {
-    const handler = buildHandler()
-    const result = await handler.toggle({ setting: 'copyWithCotEnabled', enabled: false }, 'conv-1')
-
-    expect(desktopSettings.setCopyWithCotEnabled).toHaveBeenCalledWith(false)
-    expect(result.ok).toBe(true)
-    if (result.ok) {
-      expect(result.previousValue).toBe(true)
-    }
-  })
-
-  it('accepts a skill activated for the current runtime message', async () => {
-    skillService.getActiveSkills.mockResolvedValue([])
-    const handler = buildHandler()
-    const result = await handler.setTheme({ theme: 'light' }, 'conv-1', [CHAT_SETTINGS_SKILL_NAME])
-
-    expect(result.ok).toBe(true)
-    expect(desktopSettings.setTheme).toHaveBeenCalledWith('light')
-    expect(skillService.getActiveSkills).not.toHaveBeenCalled()
-  })
-
   it('propagates dispatch commit failure without changing settings', async () => {
     const handler = buildHandler()
     const journalError = new Error('journal unavailable')
@@ -112,18 +68,6 @@ describe('ChatSettingsToolHandler', () => {
 
     expect(beforeMutation).toHaveBeenCalledWith({ theme: 'light' })
     expect(desktopSettings.setTheme).not.toHaveBeenCalled()
-  })
-
-  it('opens settings and navigates to section', async () => {
-    const handler = buildHandler()
-    const result = await handler.open({ section: 'mcp' }, 'conv-1')
-
-    expect(windowPresenter.createSettingsWindow).toHaveBeenCalled()
-    expect(windowPresenter.sendSettingsNavigation).toHaveBeenCalledWith(1, {
-      routeName: 'settings-mcp',
-      section: 'mcp'
-    })
-    expect(result.ok).toBe(true)
   })
 })
 

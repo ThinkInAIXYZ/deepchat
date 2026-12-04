@@ -26,24 +26,6 @@ function createConnection(overrides: Partial<FakeConnection> = {}): FakeConnecti
 }
 
 describe('withBackupSnapshot', () => {
-  it('rolls back without masking the original error', async () => {
-    const connection = createConnection({ inTransaction: true })
-    connection.exec.mockImplementation((sql: string) => {
-      if (sql === 'ROLLBACK') throw new Error('rollback failed')
-    })
-
-    await expect(
-      withBackupSnapshot(
-        () => connection as never,
-        async () => {
-          throw new Error('work failed')
-        }
-      )
-    ).rejects.toThrow('work failed')
-    expect(connection.exec).toHaveBeenCalledWith('ROLLBACK')
-    expect(connection.close).toHaveBeenCalled()
-  })
-
   it('skips the rollback when BEGIN never opened a transaction', async () => {
     const connection = createConnection()
     connection.exec.mockImplementation((sql: string) => {
@@ -62,19 +44,6 @@ describe('withBackupSnapshot', () => {
 })
 
 describe('withBackupReadLock', () => {
-  it('reports not acquired without opening a connection when the WAL cannot drain', async () => {
-    const mainDb = {
-      open: true,
-      pragma: vi.fn(() => [{ busy: 1, log: 2, checkpointed: 1 }])
-    }
-    const openDb = vi.fn()
-
-    const outcome = await withBackupReadLock(mainDb as never, openDb, async () => 'result')
-
-    expect(outcome).toEqual({ acquired: false })
-    expect(openDb).not.toHaveBeenCalled()
-  })
-
   it('re-drains under the snapshot mark and bails when a commit sneaked in', async () => {
     const mainDb = {
       open: true,

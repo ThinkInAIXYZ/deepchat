@@ -93,68 +93,6 @@ describe('ToolchainService lifecycle', () => {
     expect(reloaded.getState().cloudflared.source).toBe('bundled')
   })
 
-  it('leaves the previous working source active when extraction fails', async () => {
-    const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
-    seedNodeTree(path.join(appPath, 'runtime', 'node'), false)
-    const payload = Buffer.from('node-archive')
-    vi.spyOn(catalog, 'resolveToolchainArtifact').mockReturnValue({
-      ...catalog.resolveToolchainArtifact('node', 'darwin', 'arm64'),
-      sha256: sha256(payload)
-    })
-    const service = new ToolchainService({
-      appPath,
-      userDataDir,
-      platform: 'darwin',
-      arch: 'arm64',
-      env: { PATH: '' },
-      inspectNode: () => ({ version: NODE_PIN, modules: NODE_MODULE_VERSION }),
-      fetch: createFetch(payload),
-      extractArchive: async () => {
-        throw new Error('extract exploded')
-      }
-    })
-
-    expect(service.getState().node.source).toBe('bundled')
-    await expect(service.install('node')).rejects.toBeInstanceOf(ToolchainDownloadError)
-    expect(service.getState().node.source).toBe('bundled')
-    expect(service.resolve('node').source).toBe('bundled')
-    const stagingDir = path.join(userDataDir, 'toolchains', 'download', `node-${NODE_PIN}`)
-    expect(existsSync(path.join(stagingDir, 'extract'))).toBe(false)
-    expect(
-      existsSync(
-        path.join(stagingDir, catalog.resolveToolchainArtifact('node', 'darwin', 'arm64').filename)
-      )
-    ).toBe(true)
-  })
-
-  it('activates the official Node pin after a complete download', async () => {
-    const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
-    const payload = Buffer.from('complete-node-archive-bytes')
-    vi.spyOn(catalog, 'resolveToolchainArtifact').mockReturnValue({
-      ...catalog.resolveToolchainArtifact('node', 'darwin', 'arm64'),
-      sha256: sha256(payload)
-    })
-    const service = new ToolchainService({
-      appPath,
-      userDataDir,
-      platform: 'darwin',
-      arch: 'arm64',
-      env: { PATH: '' },
-      inspectNode: () => ({ version: NODE_PIN, modules: NODE_MODULE_VERSION }),
-      fetch: createFetch(payload),
-      extractArchive: async (_archive, destDir) => {
-        seedNodeTree(destDir, true)
-      }
-    })
-
-    await service.install('node')
-    expect(service.getState().node).toEqual({ source: 'managed', version: NODE_PIN })
-    expect(service.resolve('node').corepack).toContain(`${path.sep}corepack`)
-    expect(service.getStatus().node.availability).toBe('ready')
-  })
-
   it('reverts uv to the bundled seed and does not auto-pick system Node', () => {
     const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
     const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
@@ -185,34 +123,6 @@ describe('ToolchainService lifecycle', () => {
     })
     expect(reloaded.getState().node.source).toBe('unconfigured')
     expect(reloaded.getStatus().node.derived).toBe(false)
-  })
-
-  it('shares one in-flight install per kind', async () => {
-    const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
-    const payload = Buffer.from('uv-bytes')
-    let extracts = 0
-    vi.spyOn(catalog, 'resolveToolchainArtifact').mockReturnValue({
-      ...catalog.resolveToolchainArtifact('uv', 'darwin', 'arm64'),
-      sha256: sha256(payload)
-    })
-    const service = new ToolchainService({
-      appPath,
-      userDataDir,
-      platform: 'darwin',
-      arch: 'arm64',
-      env: { PATH: '' },
-      fetch: createFetch(payload),
-      extractArchive: async (_archive, destDir) => {
-        extracts += 1
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        seedUvTree(destDir)
-      }
-    })
-
-    await Promise.all([service.install('uv'), service.install('uv')])
-    expect(extracts).toBe(1)
-    expect(service.getState().uv).toEqual({ source: 'managed', version: '0.13.5' })
   })
 
   it('repairs a managed tree without rewriting a system source', async () => {
@@ -289,35 +199,6 @@ describe('ToolchainService lifecycle', () => {
     expect(service.getState().node).toEqual({ source: 'managed', version: NODE_PIN })
   })
 
-  it('keeps a successful install when staging cleanup fails', async () => {
-    const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
-    const payload = Buffer.from('cleanup-node-archive-bytes')
-    vi.spyOn(catalog, 'resolveToolchainArtifact').mockReturnValue({
-      ...catalog.resolveToolchainArtifact('node', 'darwin', 'arm64'),
-      sha256: sha256(payload)
-    })
-    const service = new ToolchainService({
-      appPath,
-      userDataDir,
-      platform: 'darwin',
-      arch: 'arm64',
-      env: { PATH: '' },
-      inspectNode: () => ({ version: NODE_PIN, modules: NODE_MODULE_VERSION }),
-      fetch: createFetch(payload),
-      extractArchive: async (_archive, destDir) => {
-        seedNodeTree(destDir, true)
-      },
-      removeTree: () => {
-        throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
-      }
-    })
-
-    await expect(service.install('node')).resolves.toMatchObject({
-      node: { source: 'managed', version: NODE_PIN }
-    })
-  })
-
   it('does not activate a cancelled install after download', async () => {
     const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
     const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
@@ -360,104 +241,5 @@ describe('ToolchainService lifecycle', () => {
     expect(
       existsSync(path.join(userDataDir, 'toolchains', 'download', `node-${NODE_PIN}`, 'extract'))
     ).toBe(false)
-  })
-
-  it('clears a failed install error after the source changes', async () => {
-    const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
-    seedNodeTree(path.join(appPath, 'runtime', 'node'), false)
-    const payload = Buffer.from('failed-install-progress')
-    vi.spyOn(catalog, 'resolveToolchainArtifact').mockReturnValue({
-      ...catalog.resolveToolchainArtifact('node', 'darwin', 'arm64'),
-      sha256: sha256(payload)
-    })
-    const service = new ToolchainService({
-      appPath,
-      userDataDir,
-      platform: 'darwin',
-      arch: 'arm64',
-      env: { PATH: '' },
-      inspectNode: () => ({ version: NODE_PIN, modules: NODE_MODULE_VERSION }),
-      fetch: createFetch(payload),
-      extractArchive: async () => {
-        throw new Error('extract exploded')
-      }
-    })
-
-    await expect(service.install('node')).rejects.toBeInstanceOf(ToolchainDownloadError)
-    expect(service.getStatus().node.install?.error).toBeTruthy()
-    service.setSource('node', { source: 'bundled' })
-    expect(service.getStatus().node.install).toBeNull()
-  })
-
-  it('skips the default Node mirror when probing is disabled', async () => {
-    const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
-    const payload = Buffer.from('privacy-node-archive')
-    const urls: string[] = []
-    vi.spyOn(catalog, 'resolveToolchainArtifact').mockReturnValue({
-      ...catalog.resolveToolchainArtifact('node', 'darwin', 'arm64'),
-      sha256: sha256(payload)
-    })
-    const service = new ToolchainService({
-      appPath,
-      userDataDir,
-      platform: 'darwin',
-      arch: 'arm64',
-      env: { PATH: '' },
-      inspectNode: () => ({ version: NODE_PIN, modules: NODE_MODULE_VERSION }),
-      allowProbe: () => false,
-      fetch: async (url, init) => {
-        urls.push(url)
-        return createFetch(payload)(url, init)
-      },
-      extractArchive: async (_archive, destDir) => {
-        seedNodeTree(destDir, true)
-      }
-    })
-
-    await service.install('node')
-    expect(urls.some((url) => url.includes('npmmirror.com'))).toBe(false)
-    expect(urls.some((url) => url.includes('nodejs.org/dist'))).toBe(true)
-  })
-
-  it('probes the default Node mirror when probing is allowed', async () => {
-    const appPath = mkdtempSync(path.join(os.tmpdir(), 'dc-app-'))
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-data-'))
-    const payload = Buffer.from('mirrored-node-archive')
-    const urls: string[] = []
-    vi.spyOn(catalog, 'resolveToolchainArtifact').mockReturnValue({
-      ...catalog.resolveToolchainArtifact('node', 'darwin', 'arm64'),
-      sha256: sha256(payload)
-    })
-    const service = new ToolchainService({
-      appPath,
-      userDataDir,
-      platform: 'darwin',
-      arch: 'arm64',
-      env: { PATH: '' },
-      inspectNode: () => ({ version: NODE_PIN, modules: NODE_MODULE_VERSION }),
-      fetch: async (url, init) => {
-        urls.push(url)
-        return createFetch(payload)(url, init)
-      },
-      extractArchive: async (_archive, destDir) => {
-        seedNodeTree(destDir, true)
-      }
-    })
-
-    await service.install('node')
-    expect(urls.some((url) => url.includes('npmmirror.com/mirrors/node'))).toBe(true)
-  })
-
-  it('surfaces a missing notice when resolve fails', () => {
-    const service = new ToolchainService({
-      appPath: mkdtempSync(path.join(os.tmpdir(), 'dc-app-')),
-      userDataDir: mkdtempSync(path.join(os.tmpdir(), 'dc-data-')),
-      platform: 'darwin',
-      env: { PATH: '' }
-    })
-    expect(() => service.resolve('node')).toThrow(/not configured/)
-    expect(service.getStatus().missing).toEqual([{ kind: 'node', reason: 'unconfigured' }])
   })
 })

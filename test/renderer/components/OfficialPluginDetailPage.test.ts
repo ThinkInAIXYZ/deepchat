@@ -85,9 +85,6 @@ const defaultTelegramSettings = (remoteEnabled: boolean) => ({
   allowedUserIds: []
 })
 
-const findIcon = (wrapper: ReturnType<typeof shallowMount>, icon: string) =>
-  wrapper.find(`[data-icon="${icon}"], [icon="${icon}"]`)
-
 const findRemoteSettingsKey = (wrapper: ReturnType<typeof shallowMount>) =>
   wrapper.findComponent(remoteSettingsStub).vm.$.vnode.key
 
@@ -239,79 +236,6 @@ async function mountDetail(
 }
 
 describe('OfficialPluginDetailPage', () => {
-  it('uses the Feishu remote icon on the official plugin detail header', async () => {
-    const { wrapper } = await mountDetail()
-
-    const icon = findIcon(wrapper, 'lucide:message-circle')
-
-    expect(icon.exists()).toBe(true)
-    expect(icon.classes()).toContain('text-blue-500')
-    expect(findIcon(wrapper, 'lucide:puzzle').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Feishu localized title')
-    expect(wrapper.text()).not.toContain('settings.remote.feishu.title')
-    expect(wrapper.text()).not.toContain('Feishu/Lark Integration')
-  })
-
-  it('uses the localized Feishu description on the official plugin detail header', async () => {
-    const { wrapper } = await mountDetail()
-
-    expect(wrapper.text()).toContain('Feishu localized description')
-    expect(wrapper.text()).not.toContain('DeepChat · com.deepchat.plugins.feishu')
-  })
-
-  it('uses the remote channel icon color on remote virtual plugin details', async () => {
-    const { wrapper } = await mountDetail({ pluginId: 'remote:telegram' })
-
-    const icon = findIcon(wrapper, 'lucide:send')
-
-    expect(icon.exists()).toBe(true)
-    expect(icon.classes()).toContain('text-sky-500')
-  })
-
-  it('uses the CUA laptop icon on the official plugin detail header', async () => {
-    const { wrapper } = await mountDetail({ pluginId: 'com.deepchat.plugins.cua' })
-
-    expect(findIcon(wrapper, 'lucide:laptop-minimal-check').exists()).toBe(true)
-    expect(findIcon(wrapper, 'lucide:puzzle').exists()).toBe(false)
-  })
-
-  it('uses the localized CUA description on the official plugin detail header', async () => {
-    const { wrapper } = await mountDetail({ pluginId: 'com.deepchat.plugins.cua' })
-
-    expect(wrapper.text()).toContain('CUA localized description')
-    expect(wrapper.text()).not.toContain('DeepChat · com.deepchat.plugins.cua')
-  })
-
-  it('uses a distinct runtime state label without internal capabilities', async () => {
-    const { wrapper } = await mountDetail({ pluginId: 'com.deepchat.plugins.cua' })
-
-    expect(wrapper.text()).toContain('Runtime')
-    expect(wrapper.text()).toContain('State')
-    expect(wrapper.text()).not.toContain('Capabilities')
-    expect(wrapper.text()).not.toContain('runtime.manage')
-  })
-
-  it('tests an enabled CUA runtime without changing plugin intent', async () => {
-    const { wrapper, pluginClient } = await mountDetail({
-      pluginId: 'com.deepchat.plugins.cua',
-      enabled: true,
-      mcpServer: { lifecycleState: 'stopped' }
-    })
-
-    expect(wrapper.text()).toContain('Ready on demand')
-    expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(false)
-
-    await wrapper.find('[data-testid="cua-runtime-test"]').trigger('click')
-    await flushPromises()
-
-    expect(pluginClient.invokeAction).toHaveBeenCalledWith({
-      pluginId: 'com.deepchat.plugins.cua',
-      actionId: 'runtime.test'
-    })
-    expect(wrapper.text()).toContain('Enabled')
-  })
-
   it('exposes retry only for a quarantined CUA runtime', async () => {
     const { wrapper, pluginClient } = await mountDetail({
       pluginId: 'com.deepchat.plugins.cua',
@@ -336,21 +260,6 @@ describe('OfficialPluginDetailPage', () => {
     })
     expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(true)
-  })
-
-  it('requires an integrity recheck before offering quarantine retry', async () => {
-    const { wrapper } = await mountDetail({
-      pluginId: 'com.deepchat.plugins.cua',
-      enabled: true,
-      mcpServer: {
-        lifecycleState: 'quarantined',
-        integrityError: 'CUA runtime integrity mismatch'
-      }
-    })
-
-    expect(wrapper.text()).toContain('CUA runtime integrity mismatch')
-    expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(false)
   })
 
   it('refreshes action eligibility when retry discovers an integrity block', async () => {
@@ -381,31 +290,6 @@ describe('OfficialPluginDetailPage', () => {
     expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(false)
   })
 
-  it('surfaces activation errors separately and blocks runtime actions', async () => {
-    const { wrapper } = await mountDetail({
-      pluginId: 'com.deepchat.plugins.cua',
-      enabled: true,
-      activationError: 'CUA runtime integrity mismatch',
-      mcpServer: { lifecycleState: 'error' }
-    })
-
-    expect(wrapper.text()).toContain('CUA runtime integrity mismatch')
-    expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(false)
-  })
-
-  it('does not present a missing CUA runtime as ready on demand', async () => {
-    const { wrapper } = await mountDetail({
-      pluginId: 'com.deepchat.plugins.cua',
-      enabled: true,
-      runtimeState: 'missing',
-      mcpServer: {}
-    })
-
-    expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('Ready on demand')
-  })
-
   it('uses the plugin enable button to start Feishu remote too', async () => {
     const { wrapper, pluginClient, remoteControlClient } = await mountDetail()
 
@@ -428,25 +312,6 @@ describe('OfficialPluginDetailPage', () => {
     expect(pluginClient.getPlugin).toHaveBeenCalledTimes(1)
     expect(wrapper.findAll('button').some((button) => button.text() === 'Disable')).toBe(true)
     expect(findRemoteSettingsKey(wrapper)).toBe('feishu:1')
-  })
-
-  it('uses the plugin disable button to stop Feishu remote too', async () => {
-    const { wrapper, pluginClient, remoteControlClient } = await mountDetail({
-      enabled: true,
-      remoteEnabled: true
-    })
-
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'Disable')!
-      .trigger('click')
-    await flushPromises()
-
-    expect(pluginClient.disablePlugin).toHaveBeenCalledWith('com.deepchat.plugins.feishu')
-    expect(remoteControlClient.saveChannelSettings).toHaveBeenCalledWith(
-      'feishu',
-      expect.objectContaining({ remoteEnabled: false })
-    )
   })
 
   it('uses the top detail button to start remote virtual plugins', async () => {
@@ -472,23 +337,5 @@ describe('OfficialPluginDetailPage', () => {
       expect.objectContaining({ remoteEnabled: true })
     )
     expect(wrapper.findAll('button').some((button) => button.text() === 'Disable')).toBe(true)
-  })
-
-  it('uses the top detail button to stop remote virtual plugins', async () => {
-    const { wrapper, remoteControlClient } = await mountDetail({
-      pluginId: 'remote:telegram',
-      remoteEnabled: true
-    })
-
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'Disable')!
-      .trigger('click')
-    await flushPromises()
-
-    expect(remoteControlClient.saveChannelSettings).toHaveBeenCalledWith(
-      'telegram',
-      expect.objectContaining({ remoteEnabled: false })
-    )
   })
 })

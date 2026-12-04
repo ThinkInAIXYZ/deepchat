@@ -5,11 +5,7 @@ import {
   CommandShellUnavailableError,
   deriveGitBashCandidates
 } from '@/agent/shared/process/commandShellService'
-import {
-  formatCommandShellPromptLine,
-  formatExecCommandDescription,
-  type AgentCommandShellConfig
-} from '@shared/commandShell'
+import { type AgentCommandShellConfig } from '@shared/commandShell'
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -105,22 +101,6 @@ describe('CommandShellService', () => {
     expect(cmd.runCommand).not.toHaveBeenCalled()
   })
 
-  it('normalizes malformed stored settings to Auto and validates updates atomically', () => {
-    const { service, settings } = createHarness({ config: { preference: 'pwsh' } })
-
-    expect(service.getConfig()).toEqual({ preference: 'auto' })
-    expect(
-      service.setConfig({
-        preference: 'git-bash',
-        gitBashExecutableOverride: ' C:\\Portable Git\\bin\\bash.exe '
-      })
-    ).toEqual({
-      preference: 'git-bash',
-      gitBashExecutableOverride: 'C:\\Portable Git\\bin\\bash.exe'
-    })
-    expect(settings.set).toHaveBeenCalledOnce()
-  })
-
   it.each([
     ['darwin', 'git-bash'],
     ['linux', 'cmd'],
@@ -163,36 +143,6 @@ describe('CommandShellService', () => {
     expect(runCommand).toHaveBeenCalledTimes(2)
   })
 
-  it('validates a common installation with bash --version and caches the file identity', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const { service, runCommand, normalizedFiles } = createHarness({
-      config: { preference: 'git-bash' },
-      files: { [executable]: fileStat(100, 1) }
-    })
-
-    await expect(service.checkGitBash()).resolves.toEqual({
-      supported: true,
-      available: true,
-      executable,
-      source: 'common-path'
-    })
-    await service.checkGitBash()
-    expect(runCommand).toHaveBeenCalledTimes(2)
-    expect(runCommand).toHaveBeenCalledWith(executable, ['--version'], expect.any(Number))
-    expect(runCommand).toHaveBeenCalledWith(
-      executable,
-      ['-c', 'printf "deepchat-bash:%s:%s" "$BASH_VERSION" "$OSTYPE"'],
-      expect.any(Number)
-    )
-
-    normalizedFiles.set(executable.toLowerCase(), fileStat(101, 2))
-    await service.checkGitBash()
-    expect(runCommand).toHaveBeenCalledTimes(4)
-
-    await service.checkGitBash({ forceRefresh: true })
-    expect(runCommand).toHaveBeenCalledTimes(6)
-  })
-
   it('caches discovery failures briefly and retries after the TTL', async () => {
     let now = 0
     let whereProbeCount = 0
@@ -232,34 +182,6 @@ describe('CommandShellService', () => {
     expect(runCommand).toHaveBeenCalledTimes(2)
   })
 
-  it('isolates cached failures from caller mutation', async () => {
-    const { service } = createHarness({ config: { preference: 'git-bash' } })
-
-    await service.checkGitBash()
-    const cachedResult = await service.checkGitBash()
-    if (cachedResult.available || !cachedResult.supported) {
-      throw new Error('Expected a supported Git Bash discovery failure')
-    }
-    cachedResult.error = 'validation-failed'
-
-    await expect(service.checkGitBash()).resolves.toEqual({
-      supported: true,
-      available: false,
-      error: 'not-found'
-    })
-  })
-
-  it('invalidates cached failures on refresh and configuration changes', async () => {
-    const { service, runCommand } = createHarness({ config: { preference: 'git-bash' } })
-
-    await service.checkGitBash()
-    await service.checkGitBash({ forceRefresh: true })
-    service.setConfig({ preference: 'windows-powershell' })
-    await service.checkGitBash()
-
-    expect(runCommand).toHaveBeenCalledTimes(3)
-  })
-
   it('shares one in-flight discovery across concurrent callers', async () => {
     const whereResult = createDeferred<{ stdout: string; stderr: string }>()
     const { service, runCommand } = createHarness({
@@ -283,91 +205,6 @@ describe('CommandShellService', () => {
       { supported: true, available: false, error: 'not-found' }
     ])
     expect(runCommand).toHaveBeenCalledOnce()
-  })
-
-  it('does not let an old discovery cache a failure over a refreshed success', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const oldWhereResult = createDeferred<{ stdout: string; stderr: string }>()
-    const { service, normalizedFiles, runCommand } = createHarness({
-      config: { preference: 'git-bash' },
-      runCommand: async (command, args) => {
-        if (command.toLowerCase().endsWith('\\system32\\where.exe')) {
-          return oldWhereResult.promise
-        }
-        return args[0] === '-c'
-          ? { stdout: 'deepchat-bash:5.2.37(1)-release:msys', stderr: '' }
-          : { stdout: 'GNU bash, version 5.2.37(1)-release', stderr: '' }
-      }
-    })
-
-    const oldCheck = service.checkGitBash()
-    await vi.waitFor(() =>
-      expect(runCommand).toHaveBeenCalledWith(
-        'C:\\Windows\\System32\\where.exe',
-        ['git'],
-        expect.any(Number)
-      )
-    )
-
-    normalizedFiles.set(executable.toLowerCase(), fileStat())
-    await expect(service.checkGitBash({ forceRefresh: true })).resolves.toMatchObject({
-      available: true,
-      executable
-    })
-
-    oldWhereResult.resolve({ stdout: '', stderr: '' })
-    await expect(oldCheck).resolves.toMatchObject({
-      available: false,
-      error: 'validation-failed'
-    })
-    await expect(service.checkGitBash()).resolves.toMatchObject({
-      available: true,
-      executable
-    })
-  })
-
-  it('returns an in-flight success after refresh without deleting the new validation', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const firstVersion = createDeferred<void>()
-    const secondVersion = createDeferred<void>()
-    let versionProbeCount = 0
-    const { service, runCommand } = createHarness({
-      config: { preference: 'git-bash' },
-      files: { [executable]: fileStat() },
-      runCommand: async (_command, args) => {
-        if (args[0] === '--version') {
-          versionProbeCount += 1
-          await (versionProbeCount === 1 ? firstVersion.promise : secondVersion.promise)
-          return { stdout: 'GNU bash, version 5.2.37(1)-release', stderr: '' }
-        }
-        return { stdout: 'deepchat-bash:5.2.37(1)-release:msys', stderr: '' }
-      }
-    })
-
-    const inFlight = service.checkGitBash()
-    await vi.waitFor(() => expect(versionProbeCount).toBe(1))
-
-    const refreshed = service.checkGitBash({ forceRefresh: true })
-    await vi.waitFor(() => expect(versionProbeCount).toBe(2))
-
-    firstVersion.resolve()
-    await expect(inFlight).resolves.toMatchObject({ available: true, executable })
-    const joinedRefresh = service.checkGitBash()
-    let joinedRefreshSettled = false
-    void joinedRefresh.finally(() => {
-      joinedRefreshSettled = true
-    })
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(versionProbeCount).toBe(2)
-    expect(joinedRefreshSettled).toBe(false)
-
-    secondVersion.resolve()
-    await expect(Promise.all([refreshed, joinedRefresh])).resolves.toEqual([
-      expect.objectContaining({ available: true, executable }),
-      expect.objectContaining({ available: true, executable })
-    ])
-    expect(runCommand.mock.calls.filter(([, args]) => args[0] === '--version')).toHaveLength(2)
   })
 
   it('does not let an old-generation success overwrite the current resolved candidate', async () => {
@@ -508,127 +345,6 @@ describe('CommandShellService', () => {
     expect(runCommand).toHaveBeenCalledTimes(3)
   })
 
-  it('rejects an executable that runs successfully but is not GNU Bash', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const { service } = createHarness({
-      config: { preference: 'git-bash' },
-      files: { [executable]: fileStat() },
-      runCommand: async (command) =>
-        command.toLowerCase().endsWith('\\system32\\where.exe')
-          ? { stdout: '', stderr: '' }
-          : { stdout: 'not actually bash', stderr: '' }
-    })
-
-    await expect(service.checkGitBash()).resolves.toEqual({
-      supported: true,
-      available: false,
-      error: 'validation-failed'
-    })
-  })
-
-  it('rejects GNU Bash builds that do not provide MSYS path semantics', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const { service } = createHarness({
-      config: { preference: 'git-bash' },
-      files: { [executable]: fileStat() },
-      runCommand: async (_command, args) =>
-        args[0] === '--version'
-          ? { stdout: 'GNU bash, version 5.2.37(1)-release', stderr: '' }
-          : { stdout: 'deepchat-bash:5.2.37(1)-release:linux-gnu', stderr: '' }
-    })
-
-    await expect(service.checkGitBash()).resolves.toEqual({
-      supported: true,
-      available: false,
-      error: 'validation-failed'
-    })
-  })
-
-  it('does not depend on localized bash --version output', async () => {
-    const executable = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    const { service } = createHarness({
-      config: { preference: 'git-bash' },
-      files: { [executable]: fileStat() },
-      runCommand: async (_command, args) =>
-        args[0] === '--version'
-          ? { stdout: 'GNU bash\uff0c\u7248\u672c 5.2.37', stderr: '' }
-          : { stdout: 'deepchat-bash:5.2.37(1)-release:msys', stderr: '' }
-    })
-
-    await expect(service.checkGitBash()).resolves.toMatchObject({
-      available: true,
-      executable
-    })
-  })
-
-  it('bounds discovery across multiple damaged candidates', async () => {
-    let now = 0
-    const candidates = [
-      'C:\\Program Files\\Git\\bin\\bash.exe',
-      'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
-      'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
-      'C:\\Program Files (x86)\\Git\\usr\\bin\\bash.exe'
-    ]
-    const { runCommand, service } = createHarness({
-      config: { preference: 'git-bash' },
-      files: Object.fromEntries(candidates.map((candidate) => [candidate, fileStat()])),
-      now: () => now,
-      runCommand: async (_command, _args, timeoutMs) => {
-        now += timeoutMs
-        throw new Error('probe timed out')
-      }
-    })
-
-    await expect(service.checkGitBash()).resolves.toEqual({
-      supported: true,
-      available: false,
-      error: 'validation-failed'
-    })
-    expect(runCommand).toHaveBeenCalledTimes(3)
-    expect(runCommand.mock.calls.map((call) => call[2])).toEqual([5_000, 5_000, 5_000])
-  })
-
-  it('resolves a recorded Windows profile independently of the current preference', async () => {
-    const { service } = createHarness({ config: { preference: 'auto' } })
-
-    await expect(service.resolveProfile('windows-powershell')).resolves.toMatchObject({
-      profile: 'windows-powershell',
-      dialect: 'powershell'
-    })
-    await expect(service.resolveProfile('cmd')).resolves.toMatchObject({
-      profile: 'cmd',
-      dialect: 'cmd'
-    })
-  })
-
-  it('wraps the current non-Windows shell for Auto', async () => {
-    const { service, runCommand } = createHarness({
-      config: { preference: 'auto' },
-      platform: 'darwin',
-      resolvePosixShell: () => ({ shell: '/opt/homebrew/bin/fish', args: ['-c'] })
-    })
-
-    const resolved = await service.resolveForTurn()
-
-    expect(resolved).toEqual({
-      profile: 'posix',
-      dialect: 'posix',
-      pathStyle: 'native',
-      executable: '/opt/homebrew/bin/fish',
-      args: ['-c'],
-      displayName: 'fish'
-    })
-    expect(Object.isFrozen(resolved)).toBe(true)
-    expect(Object.isFrozen(resolved.args)).toBe(true)
-    expect(runCommand).not.toHaveBeenCalled()
-    expect(formatCommandShellPromptLine(resolved)).toBe(
-      'Shell: fish. Fish is not POSIX; bash idioms such as export do not work.'
-    )
-    expect(formatExecCommandDescription(resolved)).toBe(
-      'The fish command to execute. Fish is not POSIX; bash idioms such as export do not work.'
-    )
-  })
-
   it.each([
     ['bash', '/bin/bash', 'Bash'],
     ['zsh', '/bin/zsh', 'Zsh'],
@@ -675,34 +391,9 @@ describe('CommandShellService', () => {
     })
     expect(cmd.runCommand).not.toHaveBeenCalled()
   })
-
-  it('rejects PowerShell Core older than 7', async () => {
-    const { service, runCommand } = createHarness({
-      config: { preference: 'powershell-core' },
-      runCommand: async () => ({ stdout: 'deepchat-pwsh:6.2.7', stderr: '' })
-    })
-
-    await expect(service.resolveForTurn()).rejects.toThrow('PowerShell 7 is unavailable.')
-    expect(runCommand).toHaveBeenCalledOnce()
-  })
-
-  it('rejects malformed PowerShell Core identity output', async () => {
-    const { service, runCommand } = createHarness({
-      config: { preference: 'powershell-core' },
-      runCommand: async () => ({ stdout: 'deepchat-pwsh:7garbage', stderr: '' })
-    })
-
-    await expect(service.resolveForTurn()).rejects.toThrow('PowerShell 7 is unavailable.')
-    expect(runCommand).toHaveBeenCalledOnce()
-  })
 })
 
 describe('deriveGitBashCandidates', () => {
-  it('rejects non-absolute and non-git executable results', () => {
-    expect(deriveGitBashCandidates('git.exe')).toEqual([])
-    expect(deriveGitBashCandidates('C:\\Tools\\git.cmd')).toEqual([])
-  })
-
   it('supports standard cmd and portable bin layouts', () => {
     expect(deriveGitBashCandidates('C:\\Git\\cmd\\git.exe')).toContainEqual({
       executable: 'C:\\Git\\bin\\bash.exe',

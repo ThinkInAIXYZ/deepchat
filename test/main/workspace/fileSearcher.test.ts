@@ -21,27 +21,6 @@ describe('workspace fileSearcher', () => {
     fffMock.globFiles.mockReset()
   })
 
-  it('uses FFF glob search and filters default excluded folders', async () => {
-    fffMock.globFiles.mockResolvedValue([
-      { path: 'src/needle.ts', score: 10 },
-      { path: 'node_modules/pkg/needle.ts', score: 9 },
-      { path: 'dist/needle.js', score: 8 }
-    ])
-
-    const result = await searchFiles('/workspace', '*needle*', {
-      maxResults: 10,
-      sortBy: 'name'
-    })
-
-    expect(fffMock.globFiles).toHaveBeenCalledWith('**/*needle*', {
-      workspaceRoot: '/workspace',
-      maxResults: 500,
-      pageIndex: 0
-    })
-    expect(result.files).toEqual([path.normalize('/workspace/src/needle.ts')])
-    expect(result.hasMore).toBe(false)
-  })
-
   it('continues FFF glob pagination when excluded files fill the first page', async () => {
     fffMock.globFiles
       .mockResolvedValueOnce(

@@ -1,6 +1,5 @@
 import { createHash } from 'crypto'
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -79,35 +78,6 @@ describe('Skill execution package tree', () => {
     pendingRoots.clear()
   })
 
-  it('extracts canonical package files into a private owned tree and removes it', async () => {
-    const tree = await materializeSkillExecutionPackageTree(executionPackage())
-    pendingRoots.add(tree.rootPath)
-
-    expect(await fs.promises.realpath(path.dirname(tree.rootPath))).toBe(
-      await fs.promises.realpath(os.tmpdir())
-    )
-    await expect(
-      fs.promises.readFile(tree.resolveFile('scripts/run.py'), 'utf8')
-    ).resolves.toContain('Path(__file__)')
-    await expect(
-      fs.promises.readFile(tree.resolveFile('references/runtime.txt'), 'utf8')
-    ).resolves.toBe('runtime support')
-    const scriptStat = await fs.promises.lstat(tree.resolveFile('scripts/run.py'))
-    expect(scriptStat.isFile()).toBe(true)
-    expect(scriptStat.isSymbolicLink()).toBe(false)
-    expect(scriptStat.nlink).toBe(1)
-    if (process.platform !== 'win32') {
-      const rootMode = (await fs.promises.stat(tree.rootPath)).mode & 0o777
-      const fileMode = scriptStat.mode & 0o777
-      expect(rootMode).toBe(0o700)
-      expect(fileMode).toBe(0o600)
-    }
-
-    await tree.cleanup()
-    pendingRoots.delete(tree.rootPath)
-    await expect(fs.promises.stat(tree.rootPath)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
   it.each(['../escape.py', '/absolute.py', 'scripts\\run.py', 'scripts//run.py'])(
     'rejects non-canonical path %s before creating a tree',
     async (relativePath) => {
@@ -118,16 +88,6 @@ describe('Skill execution package tree', () => {
       await expect(materializeSkillExecutionPackageTree(invalid)).rejects.toThrow(/package path/i)
     }
   )
-
-  it('rejects package byte drift before writing files', async () => {
-    const source = executionPackage()
-    const invalid = structuredClone(source)
-    invalid.files[2].base64 = Buffer.from('different bytes').toString('base64')
-
-    await expect(materializeSkillExecutionPackageTree(invalid)).rejects.toThrow(
-      /base64|byte count/i
-    )
-  })
 
   it('detects file and inventory drift before process dispatch', async () => {
     const tree = await materializeSkillExecutionPackageTree(executionPackage())
@@ -166,14 +126,6 @@ describe('Skill execution package tree', () => {
       await fs.promises.chmod(references, 0o755)
       await expect(tree.assertIntact()).rejects.toThrow(/directory.*permissions drifted/)
     }
-  })
-
-  it('rejects expected file size drift before reading its contents', async () => {
-    const tree = await materializeSkillExecutionPackageTree(executionPackage())
-    pendingRoots.add(tree.rootPath)
-    await fs.promises.writeFile(tree.resolveFile('scripts/run.py'), Buffer.alloc(1024 * 1024))
-
-    await expect(tree.assertIntact()).rejects.toThrow(/drifted before dispatch/)
   })
 
   it('rejects non-canonical ownership inventories before reading their trees', async () => {

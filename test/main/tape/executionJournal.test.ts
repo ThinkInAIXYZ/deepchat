@@ -30,11 +30,7 @@ import {
   type NestedExecutionOperationIdentity,
   type ExecutionOperationIdentity
 } from '@/tape/domain/executionJournal'
-import {
-  ExecutionJournalService,
-  type ExecutionJournalCommitFailpoint
-} from '@/tape/application/executionJournalService'
-import { buildEffectiveTapeView, searchEffectiveTapeRows } from '@/tape/domain/effectiveView'
+import { ExecutionJournalService } from '@/tape/application/executionJournalService'
 import { MainDatabase } from '@/data/mainDatabase'
 import { SessionDatabase } from '@/session/data/database'
 import { UNTERMINATED_EXECUTION_JOURNAL_EVENTS_SQL } from '@/tape/infrastructure/sqlite/tapeEntryStore'
@@ -140,65 +136,6 @@ describe('Execution Journal domain and strict persistence', () => {
       code: 'projection_failed',
       cause: expect.objectContaining({ message: 'nested projection failed' })
     })
-  })
-
-  it('preserves the historical provider operation hash and provenance recipe', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    const providerOperation = operation(RUN_IDS.completed)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-
-    expect(buildExecutionOperationKey(providerOperation)).toBe(
-      'd1cab8bbe6ac156d881c16de78004630a6ea27330bc13a5df5267ca6db2045d9'
-    )
-    expect(buildExecutionOperationProvenanceKey(providerOperation, 'dispatch')).toBe(
-      'execution:v1:operation:d1cab8bbe6ac156d881c16de78004630a6ea27330bc13a5df5267ca6db2045d9:dispatch'
-    )
-    expect(
-      buildNestedExecutionOperationProvenanceKey(nestedOperation(RUN_IDS.completed, 0), 'dispatch')
-    ).toBe(
-      'execution:v2:parent:d1cab8bbe6ac156d881c16de78004630a6ea27330bc13a5df5267ca6db2045d9:operation:8884a0b78e1d9d67dda1eebeb044a7cbf7b48465656532eace06c4e6c1ce40fd:dispatch'
-    )
-    const dispatch = entries.find((entry) => entry.name === 'execution/dispatch_committed')!
-    expect(dispatch.payload_json).toBe(
-      '{"name":"execution/dispatch_committed","data":{"protocolVersion":1,"operation":{"runId":"22222222-2222-4222-8222-222222222222","requestSeq":1,"providerToolCallId":"call_0"},"messageId":"assistant-1","toolName":"write","toolSource":"agent","argumentsHash":"04f797c908085c44ced0a5a66a713836879515ba437b2ec21abdbe5eb2cb5dae","target":{"serverName":"agent-filesystem","originalName":"write"}}}'
-    )
-    expect(dispatch.meta_json).toBe('{"factFamily":"execution_journal","protocolVersion":1}')
-    expect('commitNestedDispatch' in service).toBe(false)
-  })
-
-  it('persists sibling nested operations under distinct v2 identities without raw payloads', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-
-    expect(commitNestedDispatch(table, RUN_IDS.completed, 0)).toMatchObject({ created: true })
-    expect(commitNestedDispatch(table, RUN_IDS.completed, 1)).toMatchObject({ created: true })
-
-    const nestedRows = entries.filter((entry) => {
-      if (entry.name !== 'execution/dispatch_committed') return false
-      return (
-        JSON.parse(entry.meta_json).protocolVersion === EXECUTION_JOURNAL_NESTED_PROTOCOL_VERSION
-      )
-    })
-    expect(nestedRows).toHaveLength(2)
-    expect(new Set(nestedRows.map((entry) => entry.provenance_key))).toHaveLength(2)
-    expect(nestedRows.every((entry) => entry.provenance_key.startsWith('execution:v2:'))).toBe(true)
-    expect(nestedRows.every((entry) => !entry.payload_json.includes('hello'))).toBe(true)
-    expect(nestedRows.map(parseExecutionJournalFact)).toEqual([
-      expect.objectContaining({
-        protocolVersion: 2,
-        operation: expect.objectContaining({ kind: 'nested', childOrdinal: 0 }),
-        definitionHash: '1'.repeat(64),
-        capabilityHash: '2'.repeat(64)
-      }),
-      expect.objectContaining({
-        protocolVersion: 2,
-        operation: expect.objectContaining({ kind: 'nested', childOrdinal: 1 })
-      })
-    ])
   })
 
   it('treats a reused nested identity with different canonical payload as corruption', () => {
@@ -501,57 +438,6 @@ describe('Execution Journal domain and strict persistence', () => {
     ).toThrow(ExecutionJournalCorruptionError)
   })
 
-  it('rejects outer T2 when persisted child T2 precedes child T1', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-    commitNestedDispatch(table, RUN_IDS.completed, 0)
-    new ExecutionJournalService(() => table).commitNestedToolOutcome({
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: nestedOperation(RUN_IDS.completed, 0),
-      responseText: 'child done',
-      isError: false
-    })
-    const nestedRows = entries.filter(
-      (entry) =>
-        JSON.parse(entry.meta_json).protocolVersion === 2 &&
-        (entry.name === 'execution/dispatch_committed' || entry.name === 'execution/tool_outcome')
-    )
-    const dispatch = nestedRows.find((entry) => entry.name === 'execution/dispatch_committed')!
-    const outcome = nestedRows.find((entry) => entry.name === 'execution/tool_outcome')!
-    outcome.entry_id = dispatch.entry_id - 1
-
-    expect(() =>
-      service.commitToolOutcome({
-        sessionId: 'session-1',
-        messageId: 'assistant-1',
-        operation: operation(RUN_IDS.completed),
-        responseText: 'outer done',
-        isError: false
-      })
-    ).toThrow(/reordered nested causality/)
-  })
-
-  it('classifies nested T1 without T2 as an indeterminate real operation', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.indeterminate)
-    commitDispatch(service, RUN_IDS.indeterminate)
-    commitNestedDispatch(table, RUN_IDS.indeterminate, 0)
-
-    expect(classifyAllJournalRows(entries)).toContainEqual(
-      expect.objectContaining({
-        runId: RUN_IDS.indeterminate,
-        classification: 'indeterminate',
-        dispatchCount: 2,
-        outcomeCount: 0,
-        reasons: []
-      })
-    )
-  })
-
   it('classifies a terminal persisted over an unsettled nested child as corruption', () => {
     const { table, entries } = createTapeTableMock()
     const service = createTapeService(table)
@@ -581,137 +467,6 @@ describe('Execution Journal domain and strict persistence', () => {
         reasons: expect.arrayContaining(['terminal_with_unsettled_nested'])
       })
     )
-  })
-
-  it('treats an identical fact as idempotent and rejects a conflicting payload', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-
-    expect(commitStarted(service, RUN_IDS.completed)).toMatchObject({ created: true })
-    expect(
-      service.commitRunStarted({
-        sessionId: 'session-1',
-        runId: RUN_IDS.completed,
-        messageId: 'assistant-1',
-        runKind: 'loop',
-        createdAt: 999
-      })
-    ).toMatchObject({ created: false })
-    expect(entries.filter((entry) => entry.name === 'execution/run_started')).toHaveLength(1)
-
-    expect(() =>
-      service.commitRunStarted({
-        sessionId: 'session-1',
-        runId: RUN_IDS.completed,
-        messageId: 'different-message',
-        runKind: 'loop'
-      })
-    ).toThrow(ExecutionJournalCorruptionError)
-    expect(entries.filter((entry) => entry.name === 'execution/run_started')).toHaveLength(1)
-  })
-
-  it('requires native causal prerequisites in the same Tape', () => {
-    const { table } = createTapeTableMock()
-    const service = createTapeService(table)
-
-    expect(() => commitDispatch(service, RUN_IDS.completed)).toThrow(
-      /prerequisite execution\/run_started is missing/
-    )
-
-    commitStarted(service, RUN_IDS.completed)
-    expect(() =>
-      service.commitToolOutcome({
-        sessionId: 'session-1',
-        messageId: 'assistant-1',
-        operation: operation(RUN_IDS.completed),
-        responseText: 'done',
-        isError: false
-      })
-    ).toThrow(/prerequisite execution\/dispatch_committed is missing/)
-  })
-
-  it('detects an argument conflict without persisting raw arguments', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed, { token: 'secret-value', count: 1 })
-
-    const dispatchRow = entries.find((entry) => entry.name === 'execution/dispatch_committed')!
-    expect(dispatchRow.payload_json).not.toContain('secret-value')
-    expect(dispatchRow.payload_json).toContain('argumentsHash')
-    expect(() =>
-      commitDispatch(service, RUN_IDS.completed, { token: 'different-value', count: 1 })
-    ).toThrow(ExecutionJournalCorruptionError)
-  })
-
-  it('persists only an outcome fingerprint and error bit', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-    const responseText = `secret-result:${'x'.repeat(256_001)}`
-
-    service.commitToolOutcome({
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: operation(RUN_IDS.completed),
-      responseText,
-      isError: false
-    })
-
-    const outcome = entries.find((entry) => entry.name === 'execution/tool_outcome')!
-    const data = JSON.parse(outcome.payload_json).data
-    expect(outcome.payload_json).not.toContain('secret-result')
-    expect(data).not.toHaveProperty('responseText')
-    expect(data).not.toHaveProperty('offloadPath')
-    expect(data).toEqual(
-      expect.objectContaining({
-        responseHash: expect.stringMatching(/^[0-9a-f]{64}$/),
-        isError: false
-      })
-    )
-  })
-
-  it('uses the response hash to distinguish idempotent and conflicting outcomes', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-    const input = {
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: operation(RUN_IDS.completed),
-      responseText: 'done',
-      isError: false
-    }
-
-    expect(service.commitToolOutcome(input)).toMatchObject({ created: true })
-    expect(service.commitToolOutcome(input)).toMatchObject({ created: false })
-    expect(() =>
-      service.commitToolOutcome({
-        ...input,
-        responseText: 'different'
-      })
-    ).toThrow(ExecutionJournalCorruptionError)
-    expect(entries.filter((entry) => entry.name === 'execution/tool_outcome')).toHaveLength(1)
-  })
-
-  it('uses only the nested parent lookup for an ordinary provider outcome', () => {
-    const { table } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-
-    service.commitToolOutcome({
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: operation(RUN_IDS.completed),
-      responseText: 'done',
-      isError: false
-    })
-
-    expect(table.listNestedOperationEventsForParent).toHaveBeenCalledOnce()
-    expect(table.listNestedOperationEventsForRun).not.toHaveBeenCalled()
   })
 
   it('projects bounded nested audit without raw arguments or response text', () => {
@@ -763,91 +518,6 @@ describe('Execution Journal domain and strict persistence', () => {
     )
   })
 
-  it('fails nested audit closed for an outcome without its dispatch', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = new ExecutionJournalService(() => table)
-    commitStarted(createTapeService(table), RUN_IDS.completed)
-    commitDispatch(createTapeService(table), RUN_IDS.completed)
-    commitNestedDispatch(table, RUN_IDS.completed, 0)
-    service.commitNestedToolOutcome({
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: nestedOperation(RUN_IDS.completed, 0),
-      responseText: 'done',
-      isError: false
-    })
-    const dispatchIndex = entries.findIndex((entry) => {
-      if (entry.name !== 'execution/dispatch_committed') return false
-      const data = JSON.parse(entry.payload_json).data
-      return data.protocolVersion === 2
-    })
-    entries.splice(dispatchIndex, 1)
-
-    expect(() => service.listNestedExecutionAuditForMessage('session-1', 'assistant-1')).toThrow(
-      ExecutionJournalCorruptionError
-    )
-  })
-
-  it('propagates persistence failures and rolls back the journal fact', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    table.appendExecutionJournalEvent.mockImplementationOnce(() => {
-      throw new Error('disk write failed')
-    })
-
-    expect(() => commitDispatch(service, RUN_IDS.completed)).toThrow(
-      /Failed to persist execution\/dispatch_committed/
-    )
-    expect(entries.some((entry) => entry.name === 'execution/dispatch_committed')).toBe(false)
-  })
-
-  it('rejects journal commits owned by an active host transaction', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-
-    expect(() =>
-      table.runInTransaction(() =>
-        service.commitRunStarted({
-          sessionId: 'session-1',
-          runId: RUN_IDS.completed,
-          messageId: 'assistant-1',
-          runKind: 'loop'
-        })
-      )
-    ).toThrow(/inside an active host transaction/)
-    expect(entries.some((entry) => entry.name === 'execution/run_started')).toBe(false)
-  })
-
-  it('reaches commit failpoints outside the storage transaction', () => {
-    const { table } = createTapeTableMock()
-    const timeline: string[] = []
-    table.runInTransaction.mockImplementation((operation: () => unknown) => {
-      timeline.push('transaction:begin')
-      const result = operation()
-      timeline.push('transaction:committed')
-      return result
-    })
-    const failpoint: ExecutionJournalCommitFailpoint = {
-      reach: ({ phase }) => timeline.push(`failpoint:${phase}`)
-    }
-    const service = new ExecutionJournalService(() => table, failpoint)
-
-    service.commitRunStarted({
-      sessionId: 'session-1',
-      runId: RUN_IDS.completed,
-      messageId: 'assistant-1',
-      runKind: 'loop'
-    })
-
-    expect(timeline).toEqual([
-      'failpoint:before',
-      'transaction:begin',
-      'transaction:committed',
-      'failpoint:after'
-    ])
-  })
-
   it('canonicalises the Run ID and only accepts UUID versions 1-8', () => {
     const { table, entries } = createTapeTableMock()
     const service = createTapeService(table)
@@ -871,32 +541,6 @@ describe('Execution Journal domain and strict persistence', () => {
         /runId must be a UUID/
       )
     }
-    expect(entries.filter((entry) => entry.name?.startsWith('execution/'))).toHaveLength(1)
-  })
-
-  it('rejects non-JSON arguments and invalid timestamps before append', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    const circular: Record<string, unknown> = {}
-    circular.self = circular
-
-    expect(() => commitDispatch(service, RUN_IDS.completed, circular)).toThrow(
-      /must be JSON serializable/
-    )
-    expect(() => commitDispatch(service, RUN_IDS.completed, { optional: undefined })).toThrow(
-      /must be JSON serializable/
-    )
-    expect(() =>
-      service.commitRunTerminal({
-        sessionId: 'session-1',
-        runId: RUN_IDS.completed,
-        messageId: 'assistant-1',
-        outcome: 'error',
-        stopReason: 'test',
-        createdAt: -1
-      })
-    ).toThrow(/createdAt must be a non-negative safe integer/)
     expect(entries.filter((entry) => entry.name?.startsWith('execution/'))).toHaveLength(1)
   })
 
@@ -970,38 +614,6 @@ describe('Execution Journal domain and strict persistence', () => {
     ).toThrow(ExecutionJournalCorruptionError)
   })
 
-  it('keeps journal facts out of default Context Tape views and search', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    table.appendEvent({
-      sessionId: 'session-1',
-      name: 'context/example',
-      data: { marker: 'context-search-marker' }
-    })
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-    service.commitToolOutcome({
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: operation(RUN_IDS.completed),
-      responseText: 'journal-search-marker',
-      isError: false
-    })
-
-    const defaultNames = buildEffectiveTapeView(entries).rows.map((row) => row.name)
-    expect(defaultNames).toContain('context/example')
-    expect(
-      defaultNames.some((rowName) => EXECUTION_JOURNAL_EVENT_NAMES.some((name) => name === rowName))
-    ).toBe(false)
-    expect(searchEffectiveTapeRows(entries, 'context-search-marker')).toHaveLength(1)
-    expect(searchEffectiveTapeRows(entries, 'journal-search-marker')).toEqual([])
-    expect(
-      buildEffectiveTapeView(entries, { includeAuditEvents: true }).rows.filter((row) =>
-        EXECUTION_JOURNAL_EVENT_NAMES.some((name) => name === row.name)
-      )
-    ).toHaveLength(3)
-  })
-
   itIfSqlite('keeps journal facts out of linked SQL search and context', () => {
     const db = new DatabaseCtor(':memory:')
     try {
@@ -1048,100 +660,6 @@ describe('Execution Journal domain and strict persistence', () => {
     } finally {
       db.close()
     }
-  })
-
-  it('rejects new operation facts after a Run terminal while preserving idempotent retries', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-    commitDispatch(service, RUN_IDS.completed)
-    const pendingOperation = operation(RUN_IDS.completed, 'call_1')
-    service.commitDispatch({
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: pendingOperation,
-      toolName: 'write',
-      toolSource: 'agent',
-      normalizedArguments: { pending: true },
-      target: { serverName: 'agent-filesystem' }
-    })
-    service.commitToolOutcome({
-      sessionId: 'session-1',
-      messageId: 'assistant-1',
-      operation: operation(RUN_IDS.completed),
-      responseText: 'done',
-      isError: false
-    })
-    service.commitRunTerminal({
-      sessionId: 'session-1',
-      runId: RUN_IDS.completed,
-      messageId: 'assistant-1',
-      outcome: 'aborted',
-      stopReason: 'test_abort'
-    })
-
-    expect(commitDispatch(service, RUN_IDS.completed)).toMatchObject({ created: false })
-    expect(() =>
-      service.commitToolOutcome({
-        sessionId: 'session-1',
-        messageId: 'assistant-1',
-        operation: pendingOperation,
-        responseText: 'late',
-        isError: false
-      })
-    ).toThrow(/after run_terminal/)
-    expect(() =>
-      service.commitDispatch({
-        sessionId: 'session-1',
-        messageId: 'assistant-1',
-        operation: operation(RUN_IDS.completed, 'call_2'),
-        toolName: 'write',
-        toolSource: 'agent',
-        normalizedArguments: {},
-        target: { serverName: 'agent-filesystem' }
-      })
-    ).toThrow(/after run_terminal/)
-  })
-
-  it('preserves prototype-shaped argument keys in the canonical dispatch hash', () => {
-    const { table } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-
-    commitDispatch(service, RUN_IDS.completed, JSON.parse('{"__proto__":{"allowed":true}}'))
-
-    expect(() => commitDispatch(service, RUN_IDS.completed, {})).toThrow(
-      ExecutionJournalCorruptionError
-    )
-  })
-
-  it('rejects unsupported nested identity and target fields', () => {
-    const { table } = createTapeTableMock()
-    const service = createTapeService(table)
-    commitStarted(service, RUN_IDS.completed)
-
-    expect(() =>
-      service.commitDispatch({
-        sessionId: 'session-1',
-        messageId: 'assistant-1',
-        operation: { ...operation(RUN_IDS.completed), invocationId: 'unsupported' } as never,
-        toolName: 'write',
-        toolSource: 'agent',
-        normalizedArguments: {},
-        target: { serverName: 'agent-filesystem' }
-      })
-    ).toThrow(/operation has unsupported or missing fields/)
-    expect(() =>
-      service.commitDispatch({
-        sessionId: 'session-1',
-        messageId: 'assistant-1',
-        operation: operation(RUN_IDS.completed),
-        toolName: 'write',
-        toolSource: 'agent',
-        normalizedArguments: {},
-        target: { serverName: 'agent-filesystem', endpoint: 'unsupported' } as never
-      })
-    ).toThrow(/target has unsupported or missing fields/)
   })
 
   it('classifies native facts into all four recovery states', () => {

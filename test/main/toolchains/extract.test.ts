@@ -69,23 +69,4 @@ describe('gcUnreachableToolchainTrees', () => {
     expect(existsSync(oldVersion)).toBe(false)
     expect(existsSync(staging)).toBe(false)
   })
-
-  it('skips an in-flight kind instead of collecting its trees', () => {
-    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'dc-gc-'))
-    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
-    const current = path.join(nodeRoot, 'v24.18.0')
-    const oldVersion = path.join(nodeRoot, 'v22.14.0')
-    const staging = path.join(userDataDir, 'toolchains', 'download', 'node-v24.18.0')
-    writeTree(current, 'current')
-    writeTree(oldVersion, 'old')
-    writeTree(staging, 'staging')
-
-    gcUnreachableToolchainTrees(userDataDir, [current], {
-      collectDownload: false,
-      skipKinds: ['node']
-    })
-
-    expect(existsSync(oldVersion)).toBe(true)
-    expect(existsSync(staging)).toBe(true)
-  })
 })

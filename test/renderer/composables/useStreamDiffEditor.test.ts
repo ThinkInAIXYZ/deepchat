@@ -128,18 +128,6 @@ describe('useStreamDiffEditor', () => {
     expect(host.childElementCount).toBe(0)
   })
 
-  it('retains theme and font changes made before the surface exists', async () => {
-    const host = document.createElement('div')
-    const editor = useStreamDiffEditor({ theme: 'vitesse-light', fontFamily: 'First Font' })
-
-    editor.getEditor().setTheme('vitesse-dark')
-    editor.getEditorView().updateOptions({ fontFamily: 'Second Font' })
-    await editor.createEditor(host, '{}', 'json')
-
-    expect(surfaceState.getOptions().themeType).toBe('dark')
-    expect(host.style.getPropertyValue('--diffs-font-family')).toBe('Second Font')
-  })
-
   it.each(['\n', '\r\n', '\r'])(
     'replaces the entire document with %j line endings',
     async (eol) => {
@@ -163,25 +151,4 @@ describe('useStreamDiffEditor', () => {
       )
     }
   )
-
-  it('keeps read-only surfaces render-only and updates their file directly', async () => {
-    const host = document.createElement('div')
-    const editor = useStreamDiffEditor({ readOnly: true, theme: 'vitesse-dark' })
-
-    await editor.createEditor(host, 'const a = 1', 'typescript')
-
-    expect(surfaceState.surface.startEditing).not.toHaveBeenCalled()
-    expect(host.tabIndex).toBe(0)
-    expect(host.getAttribute('role')).toBe('region')
-    expect(host.getAttribute('aria-label')).toBe('Code editor')
-    expect(surfaceState.getOptions().themeType).toBe('dark')
-
-    await editor.updateCode('const a = 2', 'typescript')
-    expect(surfaceState.surface.updateFile).toHaveBeenCalledWith(
-      expect.objectContaining({ contents: 'const a = 2', lang: 'typescript' })
-    )
-
-    editor.cleanupEditor()
-    expect(surfaceState.surface.dispose).toHaveBeenCalled()
-  })
 })

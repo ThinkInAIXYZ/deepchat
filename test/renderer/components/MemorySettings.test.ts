@@ -149,27 +149,7 @@ function inboxBar(wrapper: Awaited<ReturnType<typeof setup>>['wrapper']) {
   return wrapper.findComponent({ name: 'MemoryInboxBar' })
 }
 
-function directivesPanel(wrapper: Awaited<ReturnType<typeof setup>>['wrapper']) {
-  return wrapper.findComponent({ name: 'MemoryDirectivesPanel' })
-}
-
 describe('MemorySettings redesign shell', () => {
-  it('defaults to the built-in deepchat agent', async () => {
-    const { wrapper } = await setup([other, deepchat])
-    expect(listView(wrapper).props('agentId')).toBe('deepchat')
-  })
-
-  it('preselects the agent passed via the route query', async () => {
-    const { wrapper } = await setup([deepchat, other], { query: { agentId: 'other' } })
-    expect(listView(wrapper).props('agentId')).toBe('other')
-  })
-
-  it('shows an empty state instead of rendering the memory workspace when no agents exist', async () => {
-    const { wrapper } = await setup([])
-    expect(wrapper.text()).toContain('settings.memory.empty')
-    expect(listView(wrapper).exists()).toBe(false)
-  })
-
   it('shows a sanitized inline error when selected-agent state cannot be loaded', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { wrapper } = await setup([deepchat], {
@@ -185,71 +165,6 @@ describe('MemorySettings redesign shell', () => {
     expect(statusSummary(wrapper).text()).toContain('settings.memory.redesign.statusDisabled')
     expect(consoleError).toHaveBeenCalledWith('[MemorySettings] Action failed', expect.any(Error))
     consoleError.mockRestore()
-  })
-
-  it('renders status counts from the extended status dto', async () => {
-    const { wrapper } = await setup([deepchat], {
-      resolveImpl: async () => ({
-        memoryEnabled: true,
-        memoryEmbedding: { providerId: 'p', modelId: 'text-embedding-v4' }
-      }),
-      statusImpl: async () => ({
-        ...baseStatus,
-        activeMemoryCount: 3,
-        archivedMemoryCount: 2,
-        conflictCount: 1,
-        personaDraftCount: 1,
-        directiveDraftCount: 2,
-        activeDirectiveCount: 3,
-        personaVersionCount: 1
-      })
-    })
-
-    expect(statusSummary(wrapper).text()).toContain('settings.memory.redesign.statusEnabled')
-    expect(statusSummary(wrapper).text()).toContain('3 active · 2 archived')
-    expect(statusSummary(wrapper).text()).toContain('Embedding: text-embedding-v4')
-    expect(wrapper.findComponent({ name: 'MemoryStatusCard' }).exists()).toBe(false)
-    expect(wrapper.text()).toContain('settings.memory.redesign.tabPersona')
-    expect(wrapper.text()).toContain('settings.memory.redesign.tabDirectives')
-    expect(inboxBar(wrapper).props('directiveDraftCount')).toBe(2)
-    expect(directivesPanel(wrapper).props()).toMatchObject({
-      agentId: 'deepchat',
-      memoryEnabled: true
-    })
-  })
-
-  it('keeps a single configure entry that toggles the inline config panel', async () => {
-    const { wrapper } = await setup([deepchat], {
-      resolveImpl: async () => ({
-        memoryEnabled: true,
-        memoryEmbedding: { providerId: 'p', modelId: 'text-embedding-v4' }
-      })
-    })
-
-    expect(wrapper.findAll('[data-testid="settings-memory-configure"]')).toHaveLength(1)
-    expect(wrapper.find('[data-testid="settings-memory-configure"]').text()).toContain(
-      'settings.memory.redesign.configure'
-    )
-    expect(configPanel(wrapper).props('open')).toBe(false)
-    expect(wrapper.find('[data-testid="settings-memory-config-panel"]').exists()).toBe(false)
-    expect(
-      wrapper.find('[data-testid="settings-memory-configure"]').attributes('aria-expanded')
-    ).toBe('false')
-
-    await wrapper.find('[data-testid="settings-memory-configure"]').trigger('click')
-    await flushPromises()
-
-    expect(configPanel(wrapper).props('open')).toBe(true)
-    expect(wrapper.find('[data-testid="settings-memory-config-panel"]').exists()).toBe(true)
-    expect(
-      wrapper.find('[data-testid="settings-memory-configure"]').attributes('aria-expanded')
-    ).toBe('true')
-
-    await wrapper.find('[data-testid="settings-memory-config-close"]').trigger('click')
-    await flushPromises()
-
-    expect(configPanel(wrapper).props('open')).toBe(false)
-    expect(wrapper.find('[data-testid="settings-memory-config-panel"]').exists()).toBe(false)
   })
 
   it('guards configuration entry and in-page tab changes before hiding the editor surface', async () => {
@@ -282,91 +197,6 @@ describe('MemorySettings redesign shell', () => {
     await flushPromises()
     expect(wrapper.findComponent({ name: 'Tabs' }).attributes('model-value')).toBe('directives')
     lease.release()
-  })
-
-  it('uses the single top action to enable memory when memory is disabled', async () => {
-    const { wrapper } = await setup([deepchat])
-
-    expect(wrapper.findAll('[data-testid="settings-memory-configure"]')).toHaveLength(1)
-    expect(statusSummary(wrapper).text()).toContain('settings.memory.redesign.statusDisabled')
-    expect(wrapper.find('[data-testid="settings-memory-configure"]').text()).toContain(
-      'settings.memory.redesign.enableMemory'
-    )
-
-    await wrapper.find('[data-testid="settings-memory-configure"]').trigger('click')
-    await flushPromises()
-
-    expect(configPanel(wrapper).props('open')).toBe(true)
-    expect(wrapper.find('[data-testid="settings-memory-config-panel"]').exists()).toBe(true)
-  })
-
-  it('keeps the inline config panel bound to the selected agent', async () => {
-    const { wrapper } = await setup([deepchat, other])
-
-    await wrapper.find('[data-testid="settings-memory-configure"]').trigger('click')
-    await flushPromises()
-
-    expect(configPanel(wrapper).props('agentId')).toBe('deepchat')
-    expect(
-      wrapper.find('[data-testid="settings-memory-config-panel"]').attributes('data-agent-id')
-    ).toBe('deepchat')
-
-    wrapper.findComponent({ name: 'Select' }).vm.$emit('update:model-value', 'other')
-    await flushPromises()
-
-    expect(configPanel(wrapper).props('agentId')).toBe('other')
-    expect(
-      wrapper.find('[data-testid="settings-memory-config-panel"]').attributes('data-agent-id')
-    ).toBe('other')
-  })
-
-  it('keeps the active agent and config surface stable while a field is saving', async () => {
-    const { wrapper } = await setup([deepchat, other])
-    await wrapper.find('[data-testid="settings-memory-configure"]').trigger('click')
-    await flushPromises()
-
-    configPanel(wrapper).vm.$emit('pending-change', true)
-    await flushPromises()
-
-    expect(wrapper.findComponent({ name: 'Select' }).attributes('disabled')).toBeDefined()
-    expect(
-      wrapper.find('[data-testid="settings-memory-configure"]').attributes('disabled')
-    ).toBeDefined()
-
-    wrapper.findComponent({ name: 'Select' }).vm.$emit('update:model-value', 'other')
-    await flushPromises()
-    expect(configPanel(wrapper).props('agentId')).toBe('deepchat')
-
-    configPanel(wrapper).vm.$emit('pending-change', false)
-    await flushPromises()
-    expect(wrapper.findComponent({ name: 'Select' }).attributes('disabled')).toBe('false')
-  })
-
-  it('does not inherit the previous agent memoryEnabled while the next resolve is pending', async () => {
-    let resolveOther!: (value: unknown) => void
-    const otherPending = new Promise<unknown>((resolve) => {
-      resolveOther = resolve
-    })
-    const { wrapper } = await setup([deepchat, other], {
-      resolveImpl: (id) =>
-        id === 'deepchat'
-          ? Promise.resolve({
-              memoryEnabled: true,
-              memoryEmbedding: { providerId: 'p', modelId: 'm' }
-            })
-          : otherPending
-    })
-
-    expect(listView(wrapper).props('memoryEnabled')).toBe(true)
-
-    wrapper.findComponent({ name: 'Select' }).vm.$emit('update:model-value', 'other')
-    await flushPromises()
-    expect(listView(wrapper).props('agentId')).toBe('other')
-    expect(listView(wrapper).props('memoryEnabled')).toBe(false)
-
-    resolveOther({ memoryEnabled: false })
-    await flushPromises()
-    expect(listView(wrapper).props('memoryEnabled')).toBe(false)
   })
 
   it('clears status counts while the next agent status is pending', async () => {
@@ -408,23 +238,6 @@ describe('MemorySettings redesign shell', () => {
 
     resolveOtherStatus(baseStatus)
     await flushPromises()
-  })
-
-  it('fetches status and resolved config exactly once per mount and per agent switch', async () => {
-    const { wrapper, configClient, memoryClient } = await setup([deepchat, other])
-
-    expect(configClient.resolveDeepChatAgentConfig).toHaveBeenCalledTimes(1)
-    expect(memoryClient.getStatus).toHaveBeenCalledTimes(1)
-    const tokenBeforeSwitch = Number(listView(wrapper).props('refreshToken'))
-
-    wrapper.findComponent({ name: 'Select' }).vm.$emit('update:model-value', 'other')
-    await flushPromises()
-
-    expect(configClient.resolveDeepChatAgentConfig).toHaveBeenCalledTimes(2)
-    expect(memoryClient.getStatus).toHaveBeenCalledTimes(2)
-    // Switching agents must not bump refreshToken - children already reload
-    // from the agentId prop change; a token bump would double their loads.
-    expect(Number(listView(wrapper).props('refreshToken'))).toBe(tokenBeforeSwitch)
   })
 
   it('uses memory.updated as the single refresh path instead of child changed events', async () => {

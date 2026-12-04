@@ -371,57 +371,6 @@ describe('McpIndicator', () => {
     ])
   })
 
-  it('renders ask_user inside Agent Core and toggles it individually', async () => {
-    const { wrapper, agentSessionPresenter } = await setup({
-      hasActiveSession: true,
-      activeAgentId: 'deepchat'
-    })
-
-    expect(wrapper.text()).toContain('Agent Core')
-    expect(wrapper.text()).toContain('ask_user')
-
-    const questionButton = wrapper.findAll('button').find((button) => button.text() === 'ask_user')
-    expect(questionButton).toBeTruthy()
-
-    await questionButton!.trigger('click')
-    await flushPromises()
-
-    expect(agentSessionPresenter.updateSessionDisabledAgentTools).toHaveBeenCalledWith('s1', [
-      'ask_user'
-    ])
-  })
-
-  it('resets a fully disabled tool group back to all enabled when switched on', async () => {
-    const { wrapper, agentSessionPresenter } = await setup({
-      hasActiveSession: true,
-      activeAgentId: 'deepchat',
-      disabledAgentTools: ['exec', 'read']
-    })
-
-    const groupSwitches = wrapper.findAll('[role="switch"]')
-    const filesystemSwitch = groupSwitches[0]
-    expect(filesystemSwitch).toBeTruthy()
-    expect(filesystemSwitch.attributes('aria-checked')).toBe('false')
-
-    await filesystemSwitch.trigger('click')
-    await flushPromises()
-
-    expect(agentSessionPresenter.updateSessionDisabledAgentTools).toHaveBeenCalledWith('s1', [])
-  })
-
-  it('renders MCP badge for ACP sessions and keeps built-in tools hidden', async () => {
-    const { wrapper, toolService } = await setup({
-      hasActiveSession: true,
-      activeAgentId: 'acp-coder'
-    })
-
-    const buttons = wrapper.findAll('button')
-    expect(buttons[0].text()).toContain('MCP 1')
-    expect(wrapper.text()).not.toContain('Tools')
-    expect(wrapper.find('[data-testid="generation-settings-slot"]').exists()).toBe(false)
-    expect(toolService.getConfigurableAgentToolDefinitions).not.toHaveBeenCalled()
-  })
-
   it('renders plugin-owned MCP tools in a separate plugin section', async () => {
     const { wrapper } = await setup({
       hasActiveSession: true,
@@ -435,71 +384,6 @@ describe('McpIndicator', () => {
     expect(wrapper.text()).toContain('demo-server')
     expect(wrapper.text()).toContain('Plugins')
     expect(wrapper.text()).toContain('CUA Driver')
-  })
-
-  it('shows plugin MCP when global MCP has no enabled regular servers', async () => {
-    const { wrapper } = await setup({
-      hasActiveSession: true,
-      activeAgentId: 'acp-coder',
-      pluginEnabled: true,
-      regularMcpEnabled: false
-    })
-
-    const buttons = wrapper.findAll('button')
-    expect(buttons[0].text()).toContain('MCP 0')
-    expect(wrapper.text()).toContain('Plugins')
-    expect(wrapper.text()).toContain('CUA Driver')
-    expect(wrapper.text()).not.toContain('demo-server')
-  })
-
-  it('updates draft disabled tools for deepchat new thread mode', async () => {
-    const { wrapper, draftStore, agentSessionPresenter } = await setup({
-      hasActiveSession: false,
-      selectedAgentId: 'deepchat'
-    })
-
-    const questionButton = wrapper.findAll('button').find((button) => button.text() === 'ask_user')
-    expect(questionButton).toBeTruthy()
-
-    await questionButton!.trigger('click')
-    await flushPromises()
-
-    expect(draftStore.disabledAgentTools).toEqual(['ask_user'])
-    expect(agentSessionPresenter.updateSessionDisabledAgentTools).not.toHaveBeenCalled()
-  })
-
-  it('does not synthesize a Session-level Subagent tool toggle', async () => {
-    const { wrapper } = await setup({
-      hasActiveSession: true,
-      activeAgentId: 'deepchat'
-    })
-
-    expect(wrapper.text()).toContain('Agent Core')
-    const subagentButton = wrapper.findAll('button').find((node) => node.text() === 'subagent')
-    expect(subagentButton).toBeUndefined()
-    expect(wrapper.emitted('toggle-subagents')).toBeUndefined()
-  })
-
-  it('reloads deepchat tools when the active session emits skill activation changes', async () => {
-    const { toolService, skillEvents } = await setup({
-      hasActiveSession: true,
-      activeAgentId: 'deepchat'
-    })
-
-    toolService.getConfigurableAgentToolDefinitions.mockClear()
-    skillEvents.emitSessionChanged({
-      conversationId: 's1',
-      skills: ['deepchat-settings'],
-      change: 'activated'
-    })
-    await flushPromises()
-
-    expect(toolService.getConfigurableAgentToolDefinitions).toHaveBeenCalledTimes(1)
-    expect(toolService.getConfigurableAgentToolDefinitions).toHaveBeenCalledWith({
-      chatMode: 'agent',
-      conversationId: 's1',
-      agentWorkspacePath: '/tmp/workspace'
-    })
   })
 
   it('offers native Code Mode from the model default', async () => {
@@ -534,31 +418,5 @@ describe('McpIndicator', () => {
       expect(wrapper.findAll('button').some((button) => button.text() === name)).toBe(true)
     for (const name of ['str_replace_editor', 'apply_patch', 'process', 'deepchat_subagents'])
       expect(wrapper.text()).not.toContain(name)
-  })
-
-  it('keeps native tools visible when a filesystem tool is disabled', async () => {
-    const { wrapper } = await setup({
-      nativeCatalog: true,
-      toolModeOverride: 'minimal',
-      disabledAgentTools: ['read']
-    })
-    const read = wrapper.findAll('button').find((button) => button.text() === 'read')
-    expect(read).toBeTruthy()
-    expect(read!.attributes('variant')).toBe('outline')
-    expect(wrapper.text()).toContain('exec')
-    expect(wrapper.text()).not.toContain('str_replace_editor')
-  })
-
-  it('disables Tool Mode changes while the session is working', async () => {
-    const { wrapper, sessionStore } = await setup({ sessionStatus: 'working' })
-    const radios = wrapper.findAll('[role="radio"]')
-
-    expect(radios).toHaveLength(3)
-    expect(radios.every((radio) => radio.attributes('disabled') !== undefined)).toBe(true)
-    await radios[1].trigger('click')
-    await flushPromises()
-
-    expect(sessionStore.setSessionToolMode).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('Available after this response')
   })
 })

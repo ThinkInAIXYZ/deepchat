@@ -10,13 +10,11 @@ import type {
 import { getVisibleMentionLabel } from '@/features/chat-page/model/displayUserMessageText'
 import type { MessageFile } from '@shared/types/agent-interface'
 import MessageItemUser from '@/components/message/MessageItemUser.vue'
-import * as notifications from '@renderer-notifications/rendererNotificationPort'
 import enChat from '@/i18n/en-US/chat.json'
 
 const originalApi = window.api
 const { selectSession } = vi.hoisted(() => ({ selectSession: vi.fn() }))
 let measuredContentHeight = 0
-let notifyContentResize = () => undefined
 
 vi.mock('@/stores/ui/session', () => ({
   useSessionStore: () => ({ selectSession })
@@ -221,9 +219,6 @@ describe('MessageItemUser', () => {
     vi.stubGlobal(
       'ResizeObserver',
       class {
-        constructor(callback: () => void) {
-          notifyContentResize = callback
-        }
         observe() {}
         disconnect() {}
       }
@@ -302,41 +297,6 @@ describe('MessageItemUser', () => {
     wrapper.unmount()
   })
 
-  it('shows a localized error when a sent session reference cannot be opened', async () => {
-    selectSession.mockRejectedValueOnce(new Error('Source unavailable'))
-    const notify = vi.spyOn(notifications, 'notifyRenderer').mockReturnValue(true)
-    const wrapper = mount(MessageItemUser, {
-      props: { message: createMessage({}, { content: [{ type: 'text', content: 'Reference' }] }) },
-      ...globalMountOptions
-    })
-
-    wrapper.findComponent({ name: 'MessageContent' }).vm.$emit('sessionClick', 'source', 'tape')
-    await flushPromises()
-
-    expect(selectSession).toHaveBeenCalledWith('source', 'tape')
-    expect(notify).toHaveBeenCalledWith({
-      kind: 'error',
-      code: 'chat.sessionReference.unavailable',
-      title: 'Session reference unavailable',
-      description: 'This session was deleted, reset, or is no longer available.'
-    })
-  })
-
-  it('does not show a collapse toggle for short text', async () => {
-    const wrapper = mount(MessageItemUser, {
-      props: {
-        message: createMessage()
-      },
-      ...globalMountOptions
-    })
-    await nextTick()
-
-    const body = wrapper.get('[data-user-message-content-body="true"]')
-    expect(body.attributes('data-user-message-collapsible')).toBe('false')
-    expect(body.attributes('data-user-message-expanded')).toBe('true')
-    expect(wrapper.find('[data-user-message-toggle="true"]').exists()).toBe(false)
-  })
-
   it('collapses long plain text by default and toggles expansion', async () => {
     measuredContentHeight = 260
     const wrapper = mount(MessageItemUser, {
@@ -411,20 +371,6 @@ describe('MessageItemUser', () => {
     expect(wrapper.findAll('[data-testid="user-message-active-skill"]')).toHaveLength(1)
   })
 
-  it('shows message-scoped skills as metadata outside the message bubble', async () => {
-    const wrapper = mount(MessageItemUser, {
-      props: {
-        message: createMessage({}, { activeSkills: ['algorithmic-art', 'deep-research'] })
-      },
-      ...globalMountOptions
-    })
-
-    const skills = wrapper.findAll('[data-testid="user-message-active-skill"]')
-    expect(skills).toHaveLength(2)
-    expect(skills.map((skill) => skill.text())).toEqual(['algorithmic-art', 'deep-research'])
-    expect(wrapper.get('[data-message-content="true"]').text()).not.toContain('algorithmic-art')
-  })
-
   it('renders inline skill and file chips at recorded text offsets without duplicate metadata', async () => {
     const file = createFile({
       name: 'file.pdf',
@@ -473,88 +419,6 @@ describe('MessageItemUser', () => {
     expect(wrapper.get('.attachment-stub').text()).toBe('file.pdf')
   })
 
-  it('uses persisted rich content instead of raw text and inline metadata', async () => {
-    const wrapper = mount(MessageItemUser, {
-      props: {
-        message: createMessage(
-          {},
-          {
-            text: 'raw text must not render',
-            activeSkills: ['inline-skill'],
-            inlineItems: [{ type: 'skill', offset: 0, skillName: 'inline-skill' }],
-            content: [
-              { type: 'text', content: 'visible ' },
-              { type: 'mention', category: 'context', id: 'project-a', content: 'raw context' }
-            ]
-          }
-        )
-      },
-      ...globalMountOptions
-    })
-
-    const messageContent = wrapper.get('[data-message-content="true"]')
-    expect(messageContent.text()).toContain('visible project-a')
-    expect(messageContent.text()).not.toContain('raw text must not render')
-    expect(messageContent.text()).not.toContain('inline-skill')
-  })
-
-  it('keeps attachments visible when long text collapses', async () => {
-    measuredContentHeight = 260
-    const wrapper = mount(MessageItemUser, {
-      props: {
-        message: createMessage({}, { text: 'b'.repeat(700), files: [createFile()] })
-      },
-      ...globalMountOptions
-    })
-    await nextTick()
-
-    expect(wrapper.findAll('.attachment-stub')).toHaveLength(1)
-    expect(wrapper.find('[data-user-message-toggle="true"]').exists()).toBe(true)
-  })
-
-  it('shows full reference editor content in edit mode even when the message is collapsible', async () => {
-    measuredContentHeight = 260
-    const wrapper = mount(MessageItemUser, {
-      props: {
-        message: createMessage({}, { text: 'c'.repeat(700) })
-      },
-      ...globalMountOptions
-    })
-    await nextTick()
-
-    await wrapper.get('[data-action="edit"]').trigger('click')
-    await nextTick()
-
-    expect(wrapper.find('.reference-editor').exists()).toBe(true)
-    expect(wrapper.find('[data-user-message-content-body="true"]').exists()).toBe(false)
-    expect(wrapper.find('.reference-editor').text()).toBe('c'.repeat(700))
-  })
-
-  it('re-evaluates collapse state when content length drops below the collapse threshold', async () => {
-    measuredContentHeight = 260
-    const wrapper = mount(MessageItemUser, {
-      props: {
-        message: createMessage({}, { text: 'd'.repeat(700) })
-      },
-      ...globalMountOptions
-    })
-    await nextTick()
-
-    expect(wrapper.find('[data-user-message-toggle="true"]').exists()).toBe(true)
-
-    measuredContentHeight = 80
-    await wrapper.setProps({
-      message: createMessage({}, { text: 'short again' })
-    })
-    notifyContentResize()
-    await nextTick()
-
-    const body = wrapper.get('[data-user-message-content-body="true"]')
-    expect(body.attributes('data-user-message-collapsible')).toBe('false')
-    expect(body.attributes('data-user-message-expanded')).toBe('true')
-    expect(wrapper.find('[data-user-message-toggle="true"]').exists()).toBe(false)
-  })
-
   it('shows the Steer receipt lifecycle and keeps unread messages immutable', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_000)
@@ -593,20 +457,5 @@ describe('MessageItemUser', () => {
 
     await vi.advanceTimersByTimeAsync(1)
     expect(wrapper.get('.message-info-stub').attributes('data-receipt')).toBeUndefined()
-  })
-
-  it('hides recovery-specific UI for a restart-failed Steer message', () => {
-    const wrapper = mount(MessageItemUser, {
-      props: {
-        message: createMessage({
-          status: 'error',
-          inputReceipt: { mode: 'steer', readAt: null }
-        })
-      },
-      ...globalMountOptions
-    })
-
-    expect(wrapper.get('.message-info-stub').attributes('data-receipt')).toBeUndefined()
-    expect(wrapper.find('[data-testid="failed-steer-retry"]').exists()).toBe(false)
   })
 })

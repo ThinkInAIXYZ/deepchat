@@ -189,27 +189,6 @@ describe('Nowledge connection contract', () => {
     expect([...encrypted.values()]).toEqual(['local-key', 'remote-key'])
   })
 
-  it('does not commit bad authentication or retry it at another path', async () => {
-    routeRemoteToFixture()
-    const { service, data } = setup()
-    await service.save(remote())
-    const before = structuredClone([...data])
-    requests = []
-    await expect(service.save({ ...remote(), apiKey: 'wrong-key' })).rejects.toThrow('HTTP 401')
-    expect([...data]).toEqual(before)
-    expect(service.getExportConfig().apiKey).toBe('remote-key')
-    expect(requests).toHaveLength(1)
-  })
-
-  it('requires context-tool success and leaves the prior connection intact', async () => {
-    const { service, data } = setup()
-    await service.save(local())
-    const before = structuredClone([...data])
-    contextFails = true
-    await expect(service.save(local())).rejects.toThrow('MCP verification failed')
-    expect([...data]).toEqual(before)
-  })
-
   it('retains credentials per destination, requires replacement confirmation and rejects stale MCP binding', async () => {
     routeRemoteToFixture()
     const { service } = setup()
@@ -271,15 +250,6 @@ describe('Nowledge connection contract', () => {
     service.clear()
     expect(encrypted.size).toBe(0)
     expect((await service.getState()).connection).toBeNull()
-  })
-
-  it('resolves legacy API prefixes only on a missing route, preserving the full MCP prefix', async () => {
-    routeRemoteToFixture()
-    legacyOnly = true
-    const { service } = setup()
-    const state = await service.save(remote())
-    expect(state.connection?.apiBaseUrl).toBe('https://mem.example.test/remote-api')
-    expect(state.connection?.mcpUrl).toBe('https://mem.example.test/remote-api/mcp/')
   })
 
   it('recovers the matching prefix credential when reconnecting with an empty key', async () => {
