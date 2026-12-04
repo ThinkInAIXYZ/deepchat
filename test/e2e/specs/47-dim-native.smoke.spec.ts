@@ -257,8 +257,8 @@ test('desktop chat uses persistent native dim sessions @smoke', async ({
   app,
   launchApp
 }, testInfo) => {
-  // Busy backup admission alone can take 30 seconds before the workflow resumes.
-  test.setTimeout(90_000)
+  // Busy backup admission can take 30 seconds before restore, relaunch, and another turn.
+  test.setTimeout(150_000)
   const manualTitle = 'NATIVE_MANUAL_TITLE_'.repeat(12)
   const backupFolder = path.join(app.userDataDir, 'native-backups')
   const requests: Array<{ messages?: unknown[]; tools?: Array<{ function: { name: string } }> }> =
