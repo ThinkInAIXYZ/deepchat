@@ -73,6 +73,7 @@ import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
+import uncensoredlabsIcon from '@/assets/llm-icons/uncensoredlabs.svg?url'
 import obscurifyIcon from '@/assets/llm-icons/obscurify.svg?url'
 import demonrouteColorIcon from '@/assets/llm-icons/demonroute.svg?url'
 import orcarouterColorIcon from '@/assets/llm-icons/orcarouter.svg?url'
@@ -247,6 +248,7 @@ export const modelIcons = {
   morse: morseIcon,
   atlara: atlaraIcon,
   lazu: lazuIcon,
+  uncensoredlabs: uncensoredlabsIcon,
   obscurify: obscurifyIcon,
   demonroute: demonrouteColorIcon,
   orcarouter: orcarouterColorIcon,

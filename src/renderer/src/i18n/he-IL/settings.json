@@ -515,7 +515,6 @@
     "unavailable": "לא זמין"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "יכולת Agent חלשה: תומך רק בקריאות כלים של fallback מדור קודם",
     "capability": {
       "vision": "יכולת ראייה",
       "functionCall": "יכולת קריאת פונקציות",

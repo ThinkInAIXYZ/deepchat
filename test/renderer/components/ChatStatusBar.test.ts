@@ -1960,6 +1960,169 @@ describe('ChatStatusBar model and session panels', () => {
     expect(wrapper.text()).toContain('settings.model.modelConfig.reasoningEffort.options.xhigh')
   })
 
+  it('shows Use default while effort is unset and checks none only after explicit selection', async () => {
+    const { wrapper, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      preferredModel: {
+        providerId: 'uncensoredlabs',
+        modelId: 'deepseek-v4.1-flash-abliterated-fast'
+      },
+      defaultModel: {
+        providerId: 'uncensoredlabs',
+        modelId: 'deepseek-v4.1-flash-abliterated-fast'
+      },
+      extraModelGroups: [
+        {
+          providerId: 'uncensoredlabs',
+          providerName: 'UncensoredLabs',
+          apiType: 'openai-completions',
+          models: [
+            {
+              id: 'deepseek-v4.1-flash-abliterated-fast',
+              name: 'DeepSeek V4.1 Flash 1017 Fast Abliterated'
+            }
+          ]
+        }
+      ],
+      modelConfig: {
+        reasoning: true,
+        reasoningEffort: undefined
+      },
+      reasoningEffortDefault: undefined,
+      reasoningPortrait: {
+        supported: true,
+        mode: 'effort',
+        effortOptions: ['none', 'low', 'high', 'max']
+      }
+    })
+
+    const vm = wrapper.vm as any
+    expect(vm.localSettings.reasoningEffort).toBeUndefined()
+    expect(vm.effectiveReasoningEffortValue).toBe('__default')
+    expect(vm.reasoningEffortDisplayLabel).toBe('chat.advancedSettings.useDefault')
+    expect(wrapper.get('[data-testid="orchestration-control"]').text()).toContain(
+      'chat.advancedSettings.useDefault'
+    )
+    expect(
+      wrapper
+        .findAll('[data-reasoning-effort]')
+        .map((node) => node.attributes('data-reasoning-effort'))
+    ).toEqual(['__default', 'none', 'low', 'high', 'max'])
+    expect(
+      wrapper.get('[data-reasoning-effort="__default"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(true)
+    expect(
+      wrapper.get('[data-reasoning-effort="none"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(false)
+
+    await wrapper.get('[data-reasoning-effort="none"]').trigger('click')
+    await flushPromises()
+    expect(vm.localSettings.reasoningEffort).toBe('none')
+    expect(vm.effectiveReasoningEffortValue).toBe('none')
+    expect(vm.reasoningEffortDisplayLabel).toBe(
+      'settings.model.modelConfig.reasoningEffort.options.none'
+    )
+    expect(
+      wrapper.get('[data-reasoning-effort="none"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(true)
+    expect(
+      wrapper.get('[data-reasoning-effort="__default"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(false)
+    await vi.waitFor(() =>
+      expect(draftStore.updateGenerationSettings).toHaveBeenCalledWith({
+        reasoningEffort: 'none'
+      })
+    )
+
+    await wrapper.get('[data-reasoning-effort="__default"]').trigger('click')
+    await flushPromises()
+    expect(vm.localSettings.reasoningEffort).toBeUndefined()
+    expect(vm.effectiveReasoningEffortValue).toBe('__default')
+    expect(vm.reasoningEffortDisplayLabel).toBe('chat.advancedSettings.useDefault')
+    await vi.waitFor(() =>
+      expect(draftStore.updateGenerationSettings).toHaveBeenLastCalledWith({
+        reasoningEffort: undefined
+      })
+    )
+    wrapper.unmount()
+  })
+
+  it('keeps Use default checked across reload when a model-level effort is saved and cleared', async () => {
+    const { wrapper, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      preferredModel: {
+        providerId: 'uncensoredlabs',
+        modelId: 'deepseek-v4.1-flash-abliterated-fast'
+      },
+      defaultModel: {
+        providerId: 'uncensoredlabs',
+        modelId: 'deepseek-v4.1-flash-abliterated-fast'
+      },
+      extraModelGroups: [
+        {
+          providerId: 'uncensoredlabs',
+          providerName: 'UncensoredLabs',
+          apiType: 'openai-completions',
+          models: [
+            {
+              id: 'deepseek-v4.1-flash-abliterated-fast',
+              name: 'DeepSeek V4.1 Flash 1017 Fast Abliterated'
+            }
+          ]
+        }
+      ],
+      modelConfig: {
+        reasoning: true,
+        reasoningEffort: 'high'
+      },
+      reasoningEffortDefault: undefined,
+      reasoningPortrait: {
+        supported: true,
+        mode: 'effort',
+        effortOptions: ['none', 'low', 'high', 'max']
+      }
+    })
+
+    const vm = wrapper.vm as any
+    expect(vm.localSettings.reasoningEffort).toBe('high')
+    expect(vm.effectiveReasoningEffortValue).toBe('high')
+    expect(
+      wrapper.get('[data-reasoning-effort="high"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(true)
+
+    await wrapper.get('[data-reasoning-effort="none"]').trigger('click')
+    await flushPromises()
+    expect(vm.effectiveReasoningEffortValue).toBe('none')
+
+    await wrapper.get('[data-reasoning-effort="__default"]').trigger('click')
+    await flushPromises()
+    expect(vm.localSettings.reasoningEffort).toBeUndefined()
+    expect(vm.effectiveReasoningEffortValue).toBe('__default')
+    expect(
+      wrapper.get('[data-reasoning-effort="__default"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(true)
+    expect(
+      wrapper.get('[data-reasoning-effort="high"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(false)
+    await vi.waitFor(() =>
+      expect(draftStore.updateGenerationSettings).toHaveBeenLastCalledWith({
+        reasoningEffort: undefined
+      })
+    )
+
+    // Re-syncing draft settings with the explicit clear must not snap back to model-level High.
+    await vm.runSyncGenerationSettings()
+    await flushPromises()
+    expect(vm.localSettings.reasoningEffort).toBeUndefined()
+    expect(vm.effectiveReasoningEffortValue).toBe('__default')
+    expect(
+      wrapper.get('[data-reasoning-effort="__default"]').find('[data-icon="lucide:check"]').exists()
+    ).toBe(true)
+    wrapper.unmount()
+  })
+
   it('uses unified defaults for draft model settings', async () => {
     const { wrapper } = await setup({ agentId: 'deepchat', hasActiveSession: false })
 

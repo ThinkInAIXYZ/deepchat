@@ -186,6 +186,9 @@ export class DimSessionSettings {
   getGenerationSettings(sessionId: string): Promise<SessionGenerationSettings | null> {
     return this.options.state.getGenerationSettings(sessionId)
   }
+  getForkGenerationSettings(sessionId: string): Promise<Partial<SessionGenerationSettings> | null> {
+    return this.options.state.getForkGenerationSettings(sessionId)
+  }
 
   async setPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
     await this.run(sessionId, async () => {

@@ -38,8 +38,8 @@ export type RENDERER_MODEL_META = {
   isCustom?: boolean
   vision?: boolean
   functionCall?: boolean
-  explicitFunctionCall?: boolean
   reasoning?: boolean
+  reasoningEffortOptions?: ReasoningEffort[]
   enableSearch?: boolean
   type?: ModelType
   contextLength?: number
@@ -66,6 +66,7 @@ export type MODEL_META = {
   vision?: boolean
   functionCall?: boolean
   reasoning?: boolean
+  reasoningEffortOptions?: ReasoningEffort[]
   enableSearch?: boolean
   type?: ModelType
   contextLength?: number

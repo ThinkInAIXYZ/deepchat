@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { PERSISTED_REASONING_EFFORT_RESET } from '@/session/data/contracts'
 import { DeepChatSessionsTable } from '@/session/data/tables/deepchatSessions'
 
 describe('DeepChatSessionsTable.updateSummaryStateIfMatches', () => {
@@ -266,5 +267,46 @@ describe('DeepChatSessionsTable.updateSummaryStateIfMatches', () => {
       JSON.stringify({ size: '3840x2160', outputFormat: 'png' }),
       's1'
     )
+  })
+
+  it('persists and filters the explicit reasoning-effort reset sentinel', () => {
+    run.mockReturnValue({ changes: 1 })
+    table.updateGenerationSettings('s1', { reasoningEffort: PERSISTED_REASONING_EFFORT_RESET })
+    expect(prepare).toHaveBeenCalledWith(
+      'UPDATE deepchat_sessions SET reasoning_effort = ? WHERE id = ?'
+    )
+    expect(run).toHaveBeenCalledWith(PERSISTED_REASONING_EFFORT_RESET, 's1')
+
+    prepare.mockImplementation((sql: string) => {
+      if (sql === 'SELECT * FROM deepchat_sessions WHERE id = ?') {
+        return {
+          get: () => ({
+            id: 's1',
+            provider_id: 'groq',
+            model_id: 'openai/gpt-oss-20b',
+            permission_mode: 'default',
+            system_prompt: null,
+            temperature: null,
+            top_p: null,
+            context_length: null,
+            max_tokens: null,
+            timeout_ms: null,
+            thinking_budget: null,
+            reasoning_effort: PERSISTED_REASONING_EFFORT_RESET,
+            reasoning_visibility: null,
+            verbosity: null,
+            force_interleaved_thinking_compat: null,
+            image_generation_options_json: null,
+            video_generation_options_json: null,
+            summary_text: null,
+            summary_cursor_order_seq: 1,
+            summary_updated_at: null
+          })
+        }
+      }
+      throw new Error(`Unexpected SQL: ${sql}`)
+    })
+
+    expect(table.getGenerationSettings('s1')).toEqual({})
   })
 })

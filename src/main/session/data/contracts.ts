@@ -61,6 +61,7 @@ export interface SessionStatePort {
   getPermissionMode(sessionId: string): Promise<PermissionMode>
   setPermissionMode(sessionId: string, mode: PermissionMode): Promise<void>
   getGenerationSettings(sessionId: string): Promise<SessionGenerationSettings | null>
+  getForkGenerationSettings?(sessionId: string): Promise<Partial<SessionGenerationSettings> | null>
   updateGenerationSettings(
     sessionId: string,
     settings: Partial<SessionGenerationSettings>
@@ -219,6 +220,19 @@ export interface SessionResourceReadPort {
   getDisabledAgentTools(sessionId: string): string[]
 }
 
+export const PERSISTED_REASONING_EFFORT_RESET = '__default' as const
+
+export type PersistedReasoningEffort =
+  | NonNullable<SessionGenerationSettings['reasoningEffort']>
+  | typeof PERSISTED_REASONING_EFFORT_RESET
+
+export type PersistedSessionGenerationSettings = Omit<
+  Partial<SessionGenerationSettings>,
+  'reasoningEffort'
+> & {
+  reasoningEffort?: PersistedReasoningEffort
+}
+
 export type PersistedSessionGenerationRow = {
   provider_id: string
   model_id: string
@@ -230,7 +244,7 @@ export type PersistedSessionGenerationRow = {
   max_tokens: number | null
   timeout_ms: number | null
   thinking_budget: number | null
-  reasoning_effort: SessionGenerationSettings['reasoningEffort'] | null
+  reasoning_effort: PersistedReasoningEffort | null
   reasoning_visibility: SessionGenerationSettings['reasoningVisibility'] | null
   verbosity: SessionGenerationSettings['verbosity'] | null
   force_interleaved_thinking_compat: number | null
@@ -279,7 +293,7 @@ export interface SessionSettingsPort extends SessionResourceReadPort {
     providerId: string,
     modelId: string,
     permissionMode: PermissionMode,
-    generationSettings?: Partial<SessionGenerationSettings>
+    generationSettings?: PersistedSessionGenerationSettings
   ): void
   get(id: string): PersistedSessionGenerationRow | undefined
   getMemoryCursorOrderSeq(sessionId: string): number | null
@@ -289,12 +303,12 @@ export interface SessionSettingsPort extends SessionResourceReadPort {
   updatePermissionMode(id: string, mode: PermissionMode): void
   updateSessionModel(id: string, providerId: string, modelId: string): void
   getGenerationSettings(id: string): Partial<SessionGenerationSettings> | null
-  updateGenerationSettings(id: string, settings: Partial<SessionGenerationSettings>): void
+  updateGenerationSettings(id: string, settings: PersistedSessionGenerationSettings): void
   updateSessionConfiguration(
     id: string,
     providerId: string,
     modelId: string,
-    generationSettings: Partial<SessionGenerationSettings>,
+    generationSettings: PersistedSessionGenerationSettings,
     permissionMode?: PermissionMode
   ): void
   getSummaryState(id: string): SessionSummaryState

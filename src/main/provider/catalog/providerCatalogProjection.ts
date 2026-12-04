@@ -33,7 +33,6 @@ export function buildProviderCatalogModels(
   input: ProviderCatalogProjectionInput
 ): RENDERER_MODEL_META[] {
   const modelsById = new Map<string, MODEL_META>()
-  const explicitFunctionCallById = new Map<string, boolean>()
 
   for (const catalogModel of input.catalogModels) {
     modelsById.set(catalogModel.id, toCatalogIdentity(catalogModel))
@@ -47,9 +46,6 @@ export function buildProviderCatalogModels(
     }
     const catalogModel = modelsById.get(normalized.id)
     modelsById.set(normalized.id, catalogModel ? { ...catalogModel, ...normalized } : normalized)
-    if (typeof providerModel.functionCall === 'boolean') {
-      explicitFunctionCallById.set(providerModel.id, providerModel.functionCall)
-    }
   }
 
   for (const customModel of input.customModels) {
@@ -63,9 +59,6 @@ export function buildProviderCatalogModels(
       normalized.id,
       existing ? { ...existing, ...normalized, isCustom: true } : normalized
     )
-    if (typeof customModel.functionCall === 'boolean') {
-      explicitFunctionCallById.set(customModel.id, customModel.functionCall)
-    }
   }
 
   const resolvedModels = input.resolveEffectiveModels(
@@ -83,7 +76,6 @@ export function buildProviderCatalogModels(
     isCustom: model.isCustom ?? false,
     vision: resolveModelVision(model.vision),
     functionCall: resolveModelFunctionCall(model.functionCall),
-    explicitFunctionCall: explicitFunctionCallById.get(model.id),
     reasoning: model.reasoning ?? false,
     enableSearch: model.enableSearch ?? false,
     type: (model.type ?? ModelType.Chat) as ModelType,

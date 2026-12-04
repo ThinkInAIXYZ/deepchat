@@ -1996,12 +1996,23 @@ const showReasoningVisibility = computed(
       .length > 0
 )
 
+const defaultReasoningEffort = computed(() =>
+  normalizeReasoningEffort(
+    capabilityReasoningPortrait.value,
+    getReasoningEffortDefault(capabilityReasoningPortrait.value)
+  )
+)
+const usesUnsetEffortDefault = computed(
+  () =>
+    Boolean(capabilityReasoningPortrait.value?.budgetExclusiveWithEffort) ||
+    defaultReasoningEffort.value === undefined
+)
 const effortOptions = computed(() => {
   const options = getReasoningEffortOptions(capabilityReasoningPortrait.value).map((value) => ({
     value,
     label: t(`settings.model.modelConfig.reasoningEffort.options.${value}`)
   }))
-  return capabilityReasoningPortrait.value?.budgetExclusiveWithEffort
+  return options.length > 0 && usesUnsetEffortDefault.value
     ? [{ value: '__default', label: t('chat.advancedSettings.useDefault') }, ...options]
     : options
 })
@@ -2015,10 +2026,7 @@ const effectiveReasoningEffortValue = computed(
       ? isThinkingBudgetEnabled.value
         ? '__budget'
         : '__default'
-      : (normalizeReasoningEffort(
-          capabilityReasoningPortrait.value,
-          capabilityReasoningPortrait.value?.effort
-        ) ?? effortOptions.value[0]?.value))
+      : (defaultReasoningEffort.value ?? '__default'))
 )
 const reasoningEffortDisplayLabel = computed(() =>
   effectiveReasoningEffortValue.value === '__budget'
@@ -2544,14 +2552,31 @@ const runSyncGenerationSettings = async () => {
     return
   }
   const draftOverrides = draftStore.toGenerationSettings()
-  if (capabilities?.reasoningPortrait?.budgetExclusiveWithEffort && draftOverrides) {
-    if (Object.prototype.hasOwnProperty.call(draftOverrides, 'thinkingBudget')) {
+  const draftPortrait = capabilities?.reasoningPortrait
+  const draftUsesUnsetEffortDefault =
+    Boolean(draftPortrait?.budgetExclusiveWithEffort) ||
+    (supportsReasoningEffort(draftPortrait) &&
+      normalizeReasoningEffort(draftPortrait, getReasoningEffortDefault(draftPortrait)) ===
+        undefined)
+  if (draftOverrides) {
+    if (
+      draftPortrait?.budgetExclusiveWithEffort &&
+      Object.prototype.hasOwnProperty.call(draftOverrides, 'thinkingBudget')
+    ) {
       defaults.thinkingBudget = draftOverrides.thinkingBudget
       if (draftOverrides.thinkingBudget !== undefined) defaults.reasoningEffort = undefined
     }
-    if (Object.prototype.hasOwnProperty.call(draftOverrides, 'reasoningEffort')) {
-      defaults.reasoningEffort = draftOverrides.reasoningEffort
-      if (draftOverrides.reasoningEffort !== undefined) defaults.thinkingBudget = undefined
+    if (
+      draftUsesUnsetEffortDefault &&
+      Object.prototype.hasOwnProperty.call(draftOverrides, 'reasoningEffort')
+    ) {
+      defaults.reasoningEffort =
+        draftOverrides.reasoningEffort === undefined
+          ? undefined
+          : normalizeReasoningEffort(draftPortrait, draftOverrides.reasoningEffort)
+      if (draftPortrait?.budgetExclusiveWithEffort && defaults.reasoningEffort !== undefined) {
+        defaults.thinkingBudget = undefined
+      }
     }
   }
   localSettings.value = defaults
@@ -3218,7 +3243,11 @@ function onReasoningEffortSelect(value: string) {
   }
 
   if (value === '__default') {
-    updateLocalGenerationSettings({ reasoningEffort: undefined, thinkingBudget: undefined })
+    updateLocalGenerationSettings(
+      capabilityReasoningPortrait.value?.budgetExclusiveWithEffort
+        ? { reasoningEffort: undefined, thinkingBudget: undefined }
+        : { reasoningEffort: undefined }
+    )
     return
   }
   const normalized = normalizeReasoningEffort(capabilityReasoningPortrait.value, value)

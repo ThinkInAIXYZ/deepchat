@@ -592,6 +592,7 @@ export interface SessionLifecycleRuntimeSession {
   isInitialized(): Promise<boolean>
   snapshot(): Promise<DeepChatSessionState | null>
   getGenerationSettings(): Promise<SessionGenerationSettings | null>
+  getForkGenerationSettings?(): Promise<Partial<SessionGenerationSettings> | null>
   setPermissionMode(mode: PermissionMode): Promise<void>
   close(): Promise<void>
 }

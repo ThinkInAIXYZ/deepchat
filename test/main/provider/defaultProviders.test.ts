@@ -930,5 +930,17 @@ describe('DEFAULT_PROVIDERS', () => {
         defaultBaseUrl: 'https://daoxe.com/v1'
       })
     })
+    expect(providersById.get('uncensoredlabs')).toMatchObject({
+      name: 'UncensoredLabs',
+      apiType: 'openai-completions',
+      baseUrl: 'https://uncensoredlabs.dev/v1',
+      enable: false,
+      websites: expect.objectContaining({
+        official: 'https://uncensoredlabs.dev',
+        apiKey: 'https://uncensoredlabs.dev/dashboard/keys',
+        docs: 'https://uncensoredlabs.dev/docs',
+        models: 'https://uncensoredlabs.dev/models'
+      })
+    })
   })
 })

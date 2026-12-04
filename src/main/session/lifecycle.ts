@@ -6,6 +6,7 @@ import type {
   CreateSessionInput,
   DeepChatSubagentMeta,
   PermissionMode,
+  SessionGenerationSettings,
   SessionRecord,
   SessionWithState
 } from '@shared/types/agent-interface'
@@ -602,7 +603,20 @@ export class SessionLifecycle implements SessionLifecyclePort {
     const sourceRuntime = this.dependencies.runtime.resolveSession(toAppSessionId(sourceSessionId))
     const sourceState = await sourceRuntime.snapshot()
     if (!sourceState) throw new Error(`Session state not found: ${sourceSessionId}`)
-    const generationSettings = await sourceRuntime.getGenerationSettings()
+    let forkGenerationSettings: Partial<SessionGenerationSettings> | undefined
+    if (sourceRuntime.getForkGenerationSettings) {
+      forkGenerationSettings = (await sourceRuntime.getForkGenerationSettings()) ?? undefined
+    } else {
+      const generationSettings = await sourceRuntime.getGenerationSettings()
+      forkGenerationSettings = generationSettings
+        ? {
+            ...generationSettings,
+            // Copy the source's absence of overrides, not the model's current defaults.
+            thinkingBudget: generationSettings.thinkingBudget,
+            reasoningEffort: generationSettings.reasoningEffort
+          }
+        : undefined
+    }
     const disabledAgentTools = this.dependencies.sessions.getDisabledAgentTools(sourceSessionId)
     const title = this.buildForkTitle(sourceSession.title, newTitle)
     const targetSessionId = this.dependencies.sessions.create(
@@ -624,14 +638,7 @@ export class SessionLifecycle implements SessionLifecyclePort {
         modelId: sourceState.modelId,
         projectDir: sourceSession.projectDir ?? null,
         permissionMode: sourceState.permissionMode,
-        generationSettings: generationSettings
-          ? {
-              ...generationSettings,
-              // Copy the source's absence of overrides, not the model's current defaults.
-              thinkingBudget: generationSettings.thinkingBudget,
-              reasoningEffort: generationSettings.reasoningEffort
-            }
-          : undefined
+        generationSettings: forkGenerationSettings
       })
       if (sourceRuntime.kind === 'acp') {
         if (!this.dependencies.forkAcpSession) throw new Error('ACP remote fork is unavailable')

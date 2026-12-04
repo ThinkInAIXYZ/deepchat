@@ -26,14 +26,6 @@
           {{ t('settings.modelConfigItem.capability.functionCall') }}
         </TooltipContent>
       </Tooltip>
-      <Tooltip v-if="showWeakAgentWarning">
-        <TooltipTrigger as-child>
-          <span class="inline-flex shrink-0">
-            <Icon icon="lucide:triangle-alert" class="size-4 text-amber-500" />
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>{{ t('settings.modelConfigItem.chatFallbackWarning') }}</TooltipContent>
-      </Tooltip>
       <Tooltip v-if="reasoning">
         <TooltipTrigger as-child>
           <span class="inline-flex shrink-0">
@@ -107,14 +99,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, toRefs } from 'vue'
+import { ref, toRefs } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DcBadge } from '@dc-ui/components/badge'
 import { DcButton } from '@dc-ui/components/button'
 import { Switch } from '@shadcn/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@shadcn/components/ui/tooltip'
 import { Icon } from '@iconify/vue'
-import { hasNativeToolCapability, ModelType, type NewApiEndpointType } from '@shared/model'
+import { ModelType } from '@shared/model'
 import ModelConfigDialog from './ModelConfigDialog.vue'
 
 const { t } = useI18n()
@@ -129,12 +121,9 @@ const props = withDefaults(
     isCustomModel?: boolean
     vision?: boolean
     functionCall?: boolean
-    explicitFunctionCall?: boolean
     reasoning?: boolean
     enableSearch?: boolean
     type?: ModelType
-    supportedEndpointTypes?: NewApiEndpointType[]
-    endpointType?: NewApiEndpointType
     changeable?: boolean
     hideEnableToggle?: boolean
   }>(),
@@ -169,17 +158,6 @@ const emit = defineEmits<{
 
 // 配置对话框状态
 const showConfigDialog = ref(false)
-const showWeakAgentWarning = computed(
-  () =>
-    type.value === ModelType.Chat &&
-    !hasNativeToolCapability(
-      {
-        endpointType: props.endpointType,
-        supportedEndpointTypes: props.supportedEndpointTypes
-      },
-      props.explicitFunctionCall
-    )
-)
 
 const onEnabledChange = (enabled: boolean) => emit('enabledChange', enabled)
 const onDeleteModel = () => emit('deleteModel')
