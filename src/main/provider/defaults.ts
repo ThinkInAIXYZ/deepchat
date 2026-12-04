@@ -947,7 +947,7 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
   {
     id: 'infer',
     name: 'Infer',
-    apiType: 'openai-completions',
+    apiType: 'openai-responses',
     apiKey: '',
     baseUrl: 'https://infer.flow7.org/v1',
     enable: false,

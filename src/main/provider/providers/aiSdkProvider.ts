@@ -381,13 +381,14 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
-      // Infer lists image and video generation alongside its chat models.
+      // Infer documents Responses tool continuation for GPT. Other families use different reasoning records.
       if (
         this.provider.id === 'infer' &&
-        model.relay &&
-        typeof model.relay === 'object' &&
-        'generation' in model.relay &&
-        model.relay.generation
+        (!/^infer\/gpt-\d/i.test(model.id) ||
+          (model.relay &&
+            typeof model.relay === 'object' &&
+            'generation' in model.relay &&
+            model.relay.generation))
       ) {
         continue
       }
