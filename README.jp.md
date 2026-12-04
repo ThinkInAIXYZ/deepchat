@@ -533,6 +533,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/infer.svg" width="50" height="50" alt="Infer Icon"><br/>
       <a href="https://infer.flow7.org">Infer</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/cysuo.svg" width="50" height="50" alt="Cysuo Icon"><br/>
+      <a href="https://cysuo.com">Cysuo</a>
+    </td>
   </tr>
 
 </table>

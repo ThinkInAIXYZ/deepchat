@@ -931,6 +931,21 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'cysuo',
+    name: 'Cysuo',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.cysuo.com/v1',
+    enable: false,
+    websites: {
+      official: 'https://cysuo.com',
+      apiKey: 'https://cysuo.com/docs/userguide/apikey',
+      docs: 'https://cysuo.com/docs/api-reference/guide',
+      models: 'https://cysuo.com/model-market',
+      defaultBaseUrl: 'https://api.cysuo.com/v1'
+    }
+  },
+  {
     id: 'lazu',
     name: 'Lazu',
     apiType: 'openai-completions',

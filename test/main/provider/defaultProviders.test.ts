@@ -551,6 +551,25 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Cysuo as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'cysuo',
+        name: 'Cysuo',
+        apiType: 'openai-completions',
+        baseUrl: 'https://api.cysuo.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://cysuo.com',
+          apiKey: 'https://cysuo.com/docs/userguide/apikey',
+          docs: 'https://cysuo.com/docs/api-reference/guide',
+          models: 'https://cysuo.com/model-market',
+          defaultBaseUrl: 'https://api.cysuo.com/v1'
+        })
+      })
+    )
+  })
+
   it('includes Lazu as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
