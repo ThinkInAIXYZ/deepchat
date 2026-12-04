@@ -155,8 +155,8 @@
       "name": "جستجوی بریو"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "جستجوی Context.dev",
+      "desc": "رابط جستجوی Context.dev https://docs.context.dev/api-reference/web-scraping/search"
     },
     "difyKnowledge": {
       "desc": "خدمات جستجوی پایگاه دانش دیفای، میتواند محتوای پایگاه دانش دیفای را بازیابی کند",

@@ -149,7 +149,7 @@ const DEFAULT_INMEMORY_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>>
     icons: '🔎',
     type: 'inmemory' as MCPServerType,
     command: 'contextSearch',
-    env: { apiKey: 'YOUR_CONTEXT_API_KEY' },
+    env: { apiKey: '' },
     disable: false
   },
   difyKnowledge: {

@@ -57,8 +57,8 @@
       "name": "Brave-søgning"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "Context.dev-søgning",
+      "desc": "Søge-API til Context.dev https://docs.context.dev/api-reference/web-scraping/search"
     },
     "buildInFileSystem": {
       "desc": "Lad DeepChat kunne håndtere lokale filer",

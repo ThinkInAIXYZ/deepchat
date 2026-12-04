@@ -155,8 +155,8 @@
       "name": "勇敢な検索"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "Context.dev 検索",
+      "desc": "Context.dev の検索 API https://docs.context.dev/api-reference/web-scraping/search"
     },
     "difyKnowledge": {
       "name": "Dify ナレッジベース検索",

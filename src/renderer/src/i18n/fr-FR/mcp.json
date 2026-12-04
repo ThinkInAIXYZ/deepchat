@@ -155,8 +155,8 @@
       "name": "Brave Search"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "Recherche Context.dev",
+      "desc": "API de recherche de Context.dev https://docs.context.dev/api-reference/web-scraping/search"
     },
     "difyKnowledge": {
       "name": "Recherche dans la base de connaissances Dify",

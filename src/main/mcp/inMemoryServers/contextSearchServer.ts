@@ -14,7 +14,6 @@ const SearchArgsSchema = z.object({
 })
 
 const SearchResponseSchema = z.object({
-  partial: z.literal(false).optional(),
   results: z.array(
     z.object({
       url: z
@@ -44,10 +43,11 @@ export class ContextSearchServer {
   private apiKey: string
 
   constructor(env?: Record<string, unknown>) {
-    if (typeof env?.apiKey !== 'string' || !env.apiKey.trim()) {
+    const apiKey = typeof env?.apiKey === 'string' ? env.apiKey.trim() : ''
+    if (!apiKey || apiKey === 'YOUR_CONTEXT_API_KEY') {
       throw new Error('A Context API key is required.')
     }
-    this.apiKey = env.apiKey.trim()
+    this.apiKey = apiKey
     this.server = new Server(
       { name: 'deepchat-inmemory/context-search-server', version: '0.1.0' },
       { capabilities: { tools: {} } }
@@ -125,8 +125,19 @@ export class ContextSearchServer {
           return {
             content: content.length ? content : [{ type: 'text', text: 'No results found.' }]
           }
-        } catch {
-          return failure('Context search failed. Check your API key and service availability.')
+        } catch (error) {
+          const status = axios.isAxiosError(error) ? error.response?.status : undefined
+          switch (status) {
+            case 401:
+            case 403:
+              return failure('Context.dev denied access. Check your API key and its permissions.')
+            case 402:
+              return failure('Context.dev search credits are exhausted. Check your credit balance.')
+            case 429:
+              return failure('Context.dev rate limit reached. Wait before retrying.')
+            default:
+              return failure('Context.dev search failed. Try again later.')
+          }
         }
       }
     )

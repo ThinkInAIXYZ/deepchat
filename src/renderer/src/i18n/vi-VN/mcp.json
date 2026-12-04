@@ -194,8 +194,8 @@
       "name": "Tìm kiếm Brave"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "Tìm kiếm Context.dev",
+      "desc": "API tìm kiếm của Context.dev https://docs.context.dev/api-reference/web-scraping/search"
     },
     "difyKnowledge": {
       "desc": "Dịch vụ Tìm kiếm Cơ sở Kiến thức Dify, có thể truy xuất nội dung trong Cơ sở Kiến thức Dify",

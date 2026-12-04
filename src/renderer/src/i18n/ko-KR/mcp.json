@@ -155,8 +155,8 @@
       "name": "Brave 검색"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "Context.dev 검색",
+      "desc": "Context.dev 검색 API https://docs.context.dev/api-reference/web-scraping/search"
     },
     "difyKnowledge": {
       "name": "Dify 지식 기반 검색",

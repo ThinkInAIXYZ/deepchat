@@ -180,8 +180,8 @@
       "desc": "Brave搜索 API https://brave.com/search/api/"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "Context.dev 搜索",
+      "desc": "Context.dev 网页搜索 API https://docs.context.dev/api-reference/web-scraping/search"
     },
     "difyKnowledge": {
       "name": "Dify知识库检索",

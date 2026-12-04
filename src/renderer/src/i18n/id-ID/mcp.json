@@ -180,8 +180,8 @@
       "desc": "API Pencarian Brave https://brave.com/search/api/"
     },
     "contextSearch": {
-      "name": "Context.dev Search",
-      "desc": "Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+      "name": "Pencarian Context.dev",
+      "desc": "API pencarian Context.dev https://docs.context.dev/api-reference/web-scraping/search"
     },
     "difyKnowledge": {
       "name": "Pencarian Basis Pengetahuan Dify",
