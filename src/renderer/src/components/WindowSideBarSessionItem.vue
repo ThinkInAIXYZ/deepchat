@@ -276,14 +276,13 @@ const startSessionReferenceDrag = (event: DragEvent) => {
   top: 50%;
   left: var(--pin-inline-start);
   z-index: 3;
-  visibility: hidden;
+  /* Keep hidden actions reachable by Tab, including with reduced motion. */
   pointer-events: none;
   opacity: 0;
   color: var(--muted-foreground);
   transform: translate3d(-0.16rem, -50%, 0) scale(0.94);
   transition:
     opacity 160ms ease,
-    visibility 0s linear 160ms,
     transform 160ms ease,
     background-color 180ms ease,
     border-color 180ms ease,
@@ -306,13 +305,11 @@ const startSessionReferenceDrag = (event: DragEvent) => {
 
 .session-item[data-pin-state='docked'] .pin-button,
 .session-item[data-pin-state='overlay']:hover .pin-button,
-.session-item[data-pin-state='overlay']:focus-within .pin-button,
+.session-item[data-pin-state='overlay']:has(:focus-visible) .pin-button,
 .session-item[data-pin-fx] .pin-button {
-  visibility: visible;
   pointer-events: auto;
   opacity: 1;
   transform: translate3d(0, -50%, 0) scale(1);
-  transition-delay: 0s;
 }
 
 .sidebar-pin-flight .pin-button {
@@ -458,13 +455,11 @@ const startSessionReferenceDrag = (event: DragEvent) => {
   top: 50%;
   right: 0.45rem;
   z-index: 3;
-  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translate3d(0.18rem, -50%, 0) scale(0.96);
   transition:
     opacity 160ms ease,
-    visibility 0s linear 160ms,
     transform 220ms cubic-bezier(0.2, 0.9, 0.2, 1);
 }
 
@@ -473,20 +468,11 @@ const startSessionReferenceDrag = (event: DragEvent) => {
 }
 
 .session-item:hover .right-button,
-.session-item:focus-within .right-button {
-  visibility: visible;
-  opacity: 1;
-  pointer-events: auto;
-  transform: translate3d(0, -50%, 0) scale(1);
-  transition-delay: 0s;
-}
-
+.session-item:has(:focus-visible) .right-button,
 .right-button[data-shortcut-badge-visible='true'] {
-  visibility: visible;
   opacity: 1;
   pointer-events: auto;
   transform: translate3d(0, -50%, 0) scale(1);
-  transition-delay: 0s;
 }
 
 .shortcut-badge {

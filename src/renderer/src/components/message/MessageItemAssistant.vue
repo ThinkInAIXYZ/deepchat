@@ -29,7 +29,10 @@
 
         <div class="flex min-w-0 flex-col w-full space-y-1.5">
           <MessageInfo :name="currentMessage.model_name" :timestamp="currentMessage.timestamp" />
-          <div class="flex flex-col w-full gap-1.5" data-message-content="true">
+          <div
+            class="assistant-message-content flex flex-col w-full gap-1.5"
+            data-message-content="true"
+          >
             <template v-for="item in currentRenderItems" :key="item.key">
               <MessageBlockActivityGroup
                 v-if="item.kind === 'activity-group'"
@@ -803,6 +806,10 @@ defineExpose({
 </script>
 
 <style scoped>
+.assistant-message-content > :deep([data-collapsed-activity] + .markdown-renderer-root) {
+  margin-block-start: -0.25rem;
+}
+
 .message-activity-marker {
   transform: translateX(0.875rem);
 }
