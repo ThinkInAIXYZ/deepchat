@@ -204,6 +204,9 @@
   color: var(--surface);
   border-color: var(--danger);
 }
+.cc-catalog .cc-btn.cc-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 93%, var(--text));
+}
 .cc-catalog button:disabled,
 .cc-catalog input:disabled {
   opacity: 0.5;
@@ -297,6 +300,9 @@
   color: var(--muted);
   border: 1px solid transparent;
   border-radius: max(0px, calc(var(--control-radius, 6px) - 2px));
+}
+.cc-catalog .cc-segment button:focus-visible {
+  outline-offset: -2px;
 }
 .cc-catalog .cc-segment [aria-pressed='true'] {
   background: var(--surface);

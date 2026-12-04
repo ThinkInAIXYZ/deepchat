@@ -1,6 +1,0 @@
-# Ship the offline assets with the affectUI Clean review page.
-!dist/
-dist/*
-!dist/review.js
-!dist/review.css
-!dist/THIRD-PARTY.md

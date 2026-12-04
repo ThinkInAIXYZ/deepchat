@@ -2,7 +2,7 @@
 
 聊天、工作区、设置及控件目录的业务界面、示例数据和交互为 DeepChat 原型编写。视觉依据为 affectUI 公开 MIT 仓库的 Clean 组件，固定提交 `8578488f55a905fd9707ae38783ec2dfef5e2f3b`。单色按钮、输入面、卡片阴影、分段选项、工具明细和审批状态分别参考 `button-clean.tsx`、`text-field-clean.tsx`、`card-clean.tsx`、`segmented-control-clean.tsx`、`tool-call-card-clean.tsx` 和 `decision-inbox-clean.tsx`。这六份公开源文件界定了 affectUI 参考范围，排除 Affect Pro、付费演示和网站展示素材。[组件源码](https://github.com/flohoeller/affectui/tree/8578488f55a905fd9707ae38783ec2dfef5e2f3b/components) · [MIT 许可](https://github.com/flohoeller/affectui/blob/8578488f55a905fd9707ae38783ec2dfef5e2f3b/LICENSE)
 
-离线包使用项目锁文件中的 Vue 和 Markstream Vue。Vite 针对本次实际打包的依赖生成[运行时许可清单](./dist/THIRD-PARTY.md)。
+离线包使用项目锁文件中的 Vue 和 Markstream Vue。按[实施计划](../plan.md)构建时，Vite 将本次打包依赖的许可清单写入 `dist/THIRD-PARTY.md`。分发离线包时须一并附上该清单及本文。
 
 ## 图标来源
 

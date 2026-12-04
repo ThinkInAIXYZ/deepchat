@@ -75,13 +75,22 @@ it.each([
   expect(onUnlock).toHaveBeenCalledExactlyOnceWith(expected)
 })
 
-it('shows startup feedback during an interrupted import and uses the restored theme for unlock', async () => {
-  await mkdir(path.join(profile, 'app_db'))
-  const settings = path.join(profile, 'app-settings.json')
-  await writeFile(settings, JSON.stringify({ appTheme: 'dark' }))
-  await SyncImportRecovery.begin(profile)
-  await writeFile(settings, JSON.stringify({ appTheme: 'light' }))
-  await startUntilUnlockCanceled()
-  expect(onSplashCreate.mock.calls[0]).toEqual(['system'])
-  expect(onUnlock).toHaveBeenCalledExactlyOnceWith('dark')
-})
+it.each([false, true])(
+  'recovers the import before unlock when early splash creation failure is %s',
+  async (splashFails) => {
+    await mkdir(path.join(profile, 'app_db'))
+    const settings = path.join(profile, 'app-settings.json')
+    await writeFile(settings, JSON.stringify({ appTheme: 'dark' }))
+    await SyncImportRecovery.begin(profile)
+    await writeFile(settings, JSON.stringify({ appTheme: 'light' }))
+    if (splashFails) {
+      vi.mocked(SplashWindow.prototype.create).mockRejectedValueOnce(
+        new Error('Window unavailable')
+      )
+    }
+    await startUntilUnlockCanceled()
+    expect(onSplashCreate.mock.calls[0]).toEqual([splashFails ? 'dark' : 'system'])
+    expect(onUnlock).toHaveBeenCalledExactlyOnceWith('dark')
+    await expect(SyncImportRecovery.hasPending(profile)).resolves.toBe(false)
+  }
+)

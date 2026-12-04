@@ -31,8 +31,8 @@ function navLink(path, text, glyph) {
 }
 app.innerHTML = `
   <div class="app-review"><span>DeepChat 界面评审 · affectUI Clean</span>${iconButton('theme','sun-moon','切换亮暗外观')}</div>
-  <div class="app-frame" data-nav="${narrow.matches ? 'closed' : 'open'}"><button class="app-scrim" aria-label="收起导航" data-action="hide-nav"></button>
-    <aside class="app-sidebar" aria-label="主导航"><div class="app-brandrow"><a class="app-brand" href="#chat"><img alt="" src="${logo}">DeepChat</a>${iconButton('hide-nav','panel-left-close','收起导航')}</div>
+  <div class="app-frame" data-nav="${narrow.matches ? 'closed' : 'open'}"><button class="app-scrim" aria-label="收起导航" data-action="hide-nav" tabindex="-1"></button>
+    <aside class="app-sidebar" id="app-sidebar" aria-label="主导航"><div class="app-brandrow"><a class="app-brand" href="#chat"><img alt="" src="${logo}">DeepChat</a>${iconButton('hide-nav','panel-left-close','收起导航')}</div>
       <nav class="app-navscroll"><a class="app-newchat" href="#new" data-app-route="new">${icon('square-pen')}新对话<kbd>⌘ ⇧ O</kbd></a><button data-action="search" class="app-navitem">${icon('search')}搜索<kbd>⌘ K</kbd></button>
       <div class="app-navgroup">工作台</div>${views.slice(0,2).map(([id,text,glyph]) => navLink(id,text,glyph)).join('')}
       <div class="app-navgroup">最近会话</div><div id="recent"></div>
@@ -43,6 +43,20 @@ app.innerHTML = `
   <dialog class="app-modal" aria-labelledby="modal-title"><div class="app-modal-head"><h2 id="modal-title"></h2>${iconButton('dismiss','x','关闭对话框')}</div><div class="app-modal-body"></div></dialog><div class="app-toast" role="status" aria-live="polite"></div>`
 const frame = app.querySelector('.app-frame'), view = app.querySelector('#view'), context = app.querySelector('#context')
 const modal = app.querySelector('dialog'), contextButton = app.querySelector('[data-action="context"]')
+const stage = app.querySelector('.app-stage'), sidebar = app.querySelector('.app-sidebar')
+const showNav = app.querySelector('[data-action="show-nav"]')
+const hideNav = sidebar.querySelector('[data-action="hide-nav"]')
+showNav.setAttribute('aria-controls', sidebar.id)
+
+function setNav(open, moveFocus = false) {
+  frame.dataset.nav = open ? 'open' : 'closed'
+  stage.inert = open && narrow.matches
+  showNav.setAttribute('aria-expanded', String(open))
+  if (moveFocus) (open ? hideNav : showNav).focus()
+}
+function closeNarrowNav() {
+  if (narrow.matches && frame.dataset.nav === 'open') setNav(false, true)
+}
 
 function updateTheme() {
   const dark = preference === 'dark' || (preference === 'system' && systemDark.matches)
@@ -59,7 +73,7 @@ function setTheme(value) {
 }
 function go(path) {
   if (modal.open) modal.close()
-  if (narrow.matches) frame.dataset.nav = 'closed'
+  closeNarrowNav()
   if (route !== path) location.hash = path
 }
 function dialog(title, html) {
@@ -105,6 +119,7 @@ const ui = { icon, escape, go, toast, dialog, title, setTheme, getTheme: () => p
 }
 function render() {
   if (modal.open) modal.close()
+  closeNarrowNav()
   disposePage?.()
   disposePage = undefined
   view.replaceChildren()
@@ -139,12 +154,12 @@ function openSearch() {
 }
 app.addEventListener('click',event => {
   const link = event.target.closest('a[href^="#"]')
-  if (link) { if (modal.open) modal.close(); if (narrow.matches) frame.dataset.nav = 'closed' }
+  if (link) { if (modal.open) modal.close(); closeNarrowNav() }
   const control = event.target.closest('.app-review [data-action], .app-sidebar [data-action], .app-scrim, .app-topbar [data-action], .app-modal-head [data-action]')
   if (!control) return
   switch (control.dataset.action) {
-    case 'show-nav': frame.dataset.nav = 'open'; break
-    case 'hide-nav': frame.dataset.nav = 'closed'; break
+    case 'show-nav': setNav(true, true); break
+    case 'hide-nav': setNav(false, true); break
     case 'search': openSearch(); break
     case 'theme': setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); break
     case 'context': showContext = !showContext; renderContext(); break
@@ -154,12 +169,24 @@ app.addEventListener('click',event => {
 })
 modal.addEventListener('click',event => { if (event.target === modal && !event.target.closest('.app-modal-body')) { const box = modal.getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) modal.close() } })
 document.addEventListener('keydown',event => {
-  if (!(event.metaKey || event.ctrlKey) || event.isComposing) return
+  if (event.defaultPrevented || event.isComposing) return
+  if (event.key === 'Escape' && !modal.open && narrow.matches && frame.dataset.nav === 'open') {
+    event.preventDefault()
+    closeNarrowNav()
+    return
+  }
+  if (!(event.metaKey || event.ctrlKey)) return
   if (event.key.toLowerCase() === 'k') { event.preventDefault(); openSearch() }
   if (event.shiftKey && event.key.toLowerCase() === 'o') { event.preventDefault(); go('new') }
 })
-narrow.addEventListener('change', () => { frame.dataset.nav = narrow.matches ? 'closed' : 'open' })
+narrow.addEventListener('change', () => {
+  const focusWillBeHidden = narrow.matches
+    ? sidebar.contains(document.activeElement)
+    : document.activeElement === showNav
+  setNav(!narrow.matches, focusWillBeHidden)
+})
 floatingContext.addEventListener('change', () => { showContext = !floatingContext.matches; renderContext() })
 systemDark.addEventListener('change',updateTheme)
 window.addEventListener('hashchange',render)
+setNav(!narrow.matches)
 updateTheme(); render()

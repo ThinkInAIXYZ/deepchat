@@ -7,17 +7,17 @@
 - [x] 选定 affectUI Clean，锁定公开 MIT 源码 `8578488f55a905fd9707ae38783ec2dfef5e2f3b`。使用 Button、Text Field、Card、Segmented Control、Tool Call Card、Decision Inbox 六个 Clean 实现作为参考。其余业务布局依据 DeepChat 的现状设计。来源、署名、许可正文和 Pro 素材排除范围见[许可说明](./mock/NOTICE.md)。
 - [x] 建立可操作的[评审原型](./mock/affectui.html)，包含 46 个基础组件族、17 个共享封装、聊天、工作区、设置、插件及附属窗口。Markdown 使用项目锁文件中的真实 `markstream-vue`。原型的内存数据、浏览器导航、示例控制器、图标助手和静态包只供评审使用。
 
-在仓库根目录运行以下命令，可以打开已构建的[本机评审首页](http://127.0.0.1:4177/)。离线时直接打开 [affectui.html](./mock/affectui.html)，与它同目录的 `dist/` 提供脚本、样式与运行时许可。
+安装锁文件中的依赖后，在仓库根目录运行以下命令生成离线包。生成的 `mock/dist/` 包含脚本、样式和运行时许可，离线时直接打开 [affectui.html](./mock/affectui.html)。也可运行第二条命令，打开[本机评审首页](http://127.0.0.1:4177/)。
 
 ```sh
+pnpm exec vite build --config docs/architecture/affectui-clean/mock/vite.config.mjs
 pnpm exec vite preview --config docs/architecture/affectui-clean/mock/vite.config.mjs --outDir . --host 127.0.0.1 --port 4177 --strictPort
 ```
 
-调整原型时运行下列第一条命令，开发服务位于 `http://127.0.0.1:4176/`。第二条命令用当前工作区依赖重建离线包，使用项目锁文件可复现 `markstream-vue` 2.0.32。
+调整原型时，运行以下命令在 `http://127.0.0.1:4176/` 直接预览源码。
 
 ```sh
 pnpm exec vite --config docs/architecture/affectui-clean/mock/vite.config.mjs
-pnpm exec vite build --config docs/architecture/affectui-clean/mock/vite.config.mjs
 ```
 
 **本轮设计基准验证。** Chrome 已从 4177 根地址、4176 开发地址及本地 `index.html` 打开 Clean，验证亮暗切换、发送/停止、真实 Markstream 表格，并逐个打开 UI 映射表中 63 条控件深链，核实每条都把键盘焦点移到与源码目录同名的控件。另在 4177 遍历了 42 个工作区、设置、插件、附属窗口、欢迎与新会话场景。390px 宽的离线首页与控件目录无整页横向溢出，两个已移除的演示地址在两个端口均返回 404。已运行仓库格式检查，按项目锁文件重建离线包，并通过 i18n、lint、Node/Web 类型检查和 6 个 renderer 测试文件的 55 个用例。此处数字是设计阶段的原型基准。产品验证单独使用隔离 profile、锁文件依赖和真实 Electron 窗口。
@@ -72,13 +72,19 @@ pnpm exec vite build --config docs/architecture/affectui-clean/mock/vite.config.
 - 按[附属窗口原型](./mock/affectui.html#windows)核对浮球、启动页、浏览器活动层、浏览器与 Computer Use 画中画，以及两个官方插件的设置。`main.css` 由主窗口、设置、浮球和启动页引入；[浏览器活动层入口](../../../src/renderer/browser-overlay/main.ts)单独导入动效 CSS，须核对实际样式来源。[CUA 设置](../../../plugins/cua/settings/assets/index.css)和[飞书设置](../../../plugins/feishu/settings/assets/index.css)各由本地 HTML 加载，分别接入相同视觉值并测试实际交互。
 - 完成条件是设置深链接可达、主题首帧及窗口激活/关闭正常，浮球拖动、启动解锁、画中画缩放与插件保存继续生效。在可用桌面平台记录无框窗口的拖动、系统按钮和缩放结果。
 
+## PR #2600 评审修订
+
+- [x] 启动反馈由应用层尽力显示。启动测试模拟窗口创建失败，验证恢复日志仍能回滚与清理，解锁使用恢复后的主题。暗色令牌共用声明，Electron 设置测试覆盖系统明暗回退及显式覆盖。
+- [x] 界面迁移 PR 采用 `dev` 的内置供应商和 ACP 目录。完整逐页截图保留在历史评审快照，仓库内保留精简对照图库和可重建的离线原型源文件。
+- [x] 在 Chrome 验证原型的键盘焦点、弹层、复制、搜索与流式滚动，并重建离线包，打开本地文件检查抽屉和工作区。格式、i18n、lint、类型检查、Electron 构建、启动恢复及主题定向测试通过。
+
 ## 7. 分批验证、回退与交付
 
 每步完成后从下表选择覆盖变更入口的现有用例。Vitest 后的参数是测试文件名过滤条件，在仓库根目录运行。第 1、2 步先提供共享控件与样板，第 3 步基于这些样板迁移对话，第 4、5 步验证消息与检查器，第 6 步复用已验证的样式覆盖其余入口。
 
 | 步骤 | 现有 renderer 检查命令 |
 | --- | --- |
-| 1 令牌与原语 | `pnpm exec vitest run --config vitest.config.renderer.ts darkThemeTokens.test.ts themeStore.test.ts documentAppearance.test.ts DcButton.test.ts` |
+| 1 令牌与原语 | `pnpm exec vitest run --config vitest.config.renderer.ts themeStore.test.ts documentAppearance.test.ts DcButton.test.ts` |
 | 2 浮层与设置样板 | `pnpm exec vitest run --config vitest.config.renderer.ts DialogKeyboard.test.ts AlertDialogContract.test.ts DropdownMenuContent.test.ts SettingsLeaveGuardDialog.test.ts ModelProviderSettingsDetail.test.ts semanticNotificationController.test.ts` |
 | 3 编辑器与会话 | `pnpm exec vitest run --config vitest.config.renderer.ts ChatInputBox.test.ts ChatInputToolbar.test.ts AttachmentPreparationDialog.test.ts PendingInputLane.test.ts ChatPage.test.ts` |
 | 4 消息与审批 | `pnpm exec vitest run --config vitest.config.renderer.ts MarkdownRenderer.test.ts MessageBlockToolCall.test.ts McpElicitationDialog.test.ts useChatScrollController.test.ts` |

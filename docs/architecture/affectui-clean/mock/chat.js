@@ -102,7 +102,7 @@ export function mountChat(host, ui, route = 'chat') {
   const rendered = new Map()
   let popup = '',
     trigger = null,
-    stickToBottom = false,
+    stickToBottom = session.scroll?.stickToBottom ?? Boolean(session.current),
     cleanDialog = null
   const title = (text) => ui.title?.(text)
   title(session.title)
@@ -171,9 +171,12 @@ export function mountChat(host, ui, route = 'chat') {
       )
       .join('')
     const queue = get('.ct-queue')
-    queue.innerHTML = session.queue.length
-      ? `<button type="button" data-ct="queue">${icon('list-ordered', 14)}<span>待发送队列</span><b>${session.queue.length}</b>${icon('chevron-up', 12)}</button>`
-      : ''
+    if (session.queue.length) {
+      if (!queue.firstElementChild) {
+        queue.innerHTML = `<button type="button" data-ct="queue">${icon('list-ordered', 14)}<span>待发送队列</span><b></b>${icon('chevron-up', 12)}</button>`
+      }
+      queue.querySelector('b').textContent = session.queue.length
+    } else queue.replaceChildren()
     get('.ct-model span').textContent = session.model
     const send = get('.ct-send')
     send.setAttribute('aria-label', session.current ? '停止生成' : '发送消息')
@@ -295,7 +298,7 @@ export function mountChat(host, ui, route = 'chat') {
   }
 
   function dialog(name, html, done) {
-    closePop()
+    closePop(true)
     cleanDialog?.()
     const el = document.createElement('dialog')
     el.className = 'ct-dialog'
@@ -452,10 +455,13 @@ export function mountChat(host, ui, route = 'chat') {
       )
     else if (action === 'copy') {
       closePop()
-      navigator.clipboard?.writeText(session.messages[i].text).then(
-        () => ui.toast('已复制回复'),
-        () => ui.toast('浏览器未允许复制，请选中文本复制')
-      )
+      const copyFallback = () => ui.toast('浏览器未允许复制，请选中文本复制')
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(session.messages[i].text).then(
+          () => ui.toast('已复制回复'),
+          copyFallback
+        )
+      } else copyFallback()
     } else if (action === 'more')
       openPop(
         key,
@@ -532,7 +538,11 @@ export function mountChat(host, ui, route = 'chat') {
       submit()
       return
     }
-    if (pop.contains(e.target) && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+    if (
+      pop.contains(e.target) &&
+      !e.target.hasAttribute('data-ct-scrubber') &&
+      ['ArrowDown', 'ArrowUp'].includes(e.key)
+    ) {
       const buttons = Array.from(pop.querySelectorAll('button')),
         position = buttons.indexOf(e.target)
       if (buttons.length) {
@@ -629,11 +639,12 @@ export function mountChat(host, ui, route = 'chat') {
   renderThread()
   syncComposer()
   const restoreFrame = requestAnimationFrame(() => {
-    scroll.scrollTop = session.scroll ?? (session.current ? scroll.scrollHeight : 0)
+    if (stickToBottom) follow()
+    else scroll.scrollTop = session.scroll?.top ?? 0
   })
   return () => {
     cancelAnimationFrame(restoreFrame)
-    session.scroll = scroll.scrollTop
+    session.scroll = { top: scroll.scrollTop, stickToBottom }
     listeners.abort()
     cleanDialog?.()
     for (const renderer of rendered.values()) renderer.destroy()

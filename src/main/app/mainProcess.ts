@@ -37,10 +37,16 @@ export async function startMainProcess(
 
   try {
     electronApp.setAppUserModelId('com.wefonk.deepchat')
-    // Keep startup feedback visible during a pending rollback before reading its settings.
-    await SyncImportRecovery.recover(app.getPath('userData'), () => splashWindow.create())
+    const userDataPath = app.getPath('userData')
+    const earlySplash = (await SyncImportRecovery.hasPending(userDataPath))
+      ? splashWindow.create().catch(() => {
+          console.warn('Startup splash unavailable during import recovery')
+        })
+      : undefined
+    await SyncImportRecovery.recover(userDataPath)
     const settingsStore = createSettingsStore()
     nativeTheme.themeSource = getStoredTheme(settingsStore)
+    await earlySplash
     await splashWindow.create()
     setMainLoggingEnabled(settingsStore.get<boolean>('loggingEnabled') ?? false)
     const secretStore = new SecretStore(settingsStore)

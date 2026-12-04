@@ -268,7 +268,8 @@ export function mountWorkspace(host, ui, route = 'workspace') {
     else return
     const attribute = Object.keys(d)[0]
     paint()
-    const target = Array.from(host.querySelectorAll('button')).find(b => b.dataset[attribute] === d[attribute])
+    const controls = host.querySelectorAll('.wx-area button:enabled')
+    const target = Array.from(controls).find(b => b.dataset[attribute] === d[attribute]) ?? controls[0]
     target?.focus({ preventScroll: true })
   }
   const onSubmit = (e) => {

@@ -354,7 +354,7 @@ export function mountCatalog(host, ui) {
   root.querySelectorAll('.cc-calendar').forEach(calendar)
 
   function filter() {
-    const query = search.value.toLocaleLowerCase().trim()
+    const query = search.value.trim().toLowerCase()
     let count = 0
     for (const tile of cards) {
       const c = byId.get(tile.dataset.component)
