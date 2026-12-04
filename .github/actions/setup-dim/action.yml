@@ -64,5 +64,10 @@ runs:
           native/dim-host/target
         key: ${{ steps.dim-rust-cache.outputs.cache-primary-key }}
     - name: Verify native dim owners
+      if: env.PACKAGE_PURPOSE != 'distribution'
       shell: bash
       run: pnpm run smoke:dim
+    - name: Verify native dim owners for distribution
+      if: env.PACKAGE_PURPOSE == 'distribution'
+      shell: bash
+      run: pnpm run smoke:dim --exclude test/main/agent/dim/nativeCodeModeIntegration.test.ts

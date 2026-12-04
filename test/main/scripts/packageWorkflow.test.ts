@@ -259,7 +259,14 @@ describe('native package reusable workflows', () => {
       expect.arrayContaining([
         expect.objectContaining({ run: 'pnpm run installRuntime:dim' }),
         expect.objectContaining({ run: 'pnpm run build:dim-host' }),
-        expect.objectContaining({ run: 'pnpm run smoke:dim' })
+        expect.objectContaining({
+          if: "env.PACKAGE_PURPOSE != 'distribution'",
+          run: 'pnpm run smoke:dim'
+        }),
+        expect.objectContaining({
+          if: "env.PACKAGE_PURPOSE == 'distribution'",
+          run: 'pnpm run smoke:dim --exclude test/main/agent/dim/nativeCodeModeIntegration.test.ts'
+        })
       ])
     )
     for (const definition of Object.values(reusableWorkflows)) {
