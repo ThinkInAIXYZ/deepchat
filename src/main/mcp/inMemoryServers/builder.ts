@@ -1,6 +1,7 @@
 // FileSystemServer has been removed - filesystem capabilities are now provided via Agent tools
 import { BochaSearchServer } from './bochaSearchServer'
 import { BraveSearchServer } from './braveSearchServer'
+import { ContextSearchServer } from './contextSearchServer'
 import { DifyKnowledgeServer } from './difyKnowledgeServer'
 import { RagflowKnowledgeServer } from './ragflowKnowledgeServer'
 import { FastGptKnowledgeServer } from './fastGptKnowledgeServer'
@@ -47,6 +48,8 @@ function buildInMemoryServer(
       return new BochaSearchServer(env)
     case 'braveSearch':
       return new BraveSearchServer(env)
+    case 'contextSearch':
+      return new ContextSearchServer(env)
     case 'deepResearch':
       return new DeepResearchServer(env, dependencies.locale)
     case 'difyKnowledge':

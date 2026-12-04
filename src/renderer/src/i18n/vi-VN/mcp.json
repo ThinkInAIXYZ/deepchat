@@ -193,6 +193,10 @@
       "desc": "Brave Tìm kiếm API https://brave.com/search/api/",
       "name": "Tìm kiếm Brave"
     },
+    "contextSearch": {
+      "name": "Tìm kiếm Context.dev",
+      "desc": "API tìm kiếm của Context.dev https://docs.context.dev/api-reference/web-scraping/search"
+    },
     "difyKnowledge": {
       "desc": "Dịch vụ Tìm kiếm Cơ sở Kiến thức Dify, có thể truy xuất nội dung trong Cơ sở Kiến thức Dify",
       "name": "Tìm kiếm cơ sở kiến thức Dify"
