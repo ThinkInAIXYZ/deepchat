@@ -1310,6 +1310,8 @@ export class ProviderSettings implements ProviderSettingsPort {
 
   // 基于聚合 Provider DB 的标准模型（只读映射，不落库）
   getDbProviderModels(providerId: string): RENDERER_MODEL_META[] {
+    // Infer's static catalog includes routes outside the key's live GPT text catalog.
+    if (providerId === 'infer') return []
     const db = providerDbLoader.getDb()
     const resolvedId =
       modelCapabilities.resolveProviderId(providerId.toLowerCase()) || providerId.toLowerCase()

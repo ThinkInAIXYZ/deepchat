@@ -381,6 +381,18 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // Infer documents Responses tool continuation for GPT. Other families use different reasoning records.
+      if (
+        this.provider.id === 'infer' &&
+        (!/^infer\/gpt-\d/i.test(model.id) ||
+          (model.relay &&
+            typeof model.relay === 'object' &&
+            'generation' in model.relay &&
+            model.relay.generation))
+      ) {
+        continue
+      }
+
       models.push({
         id: model.id,
         name: model.id,

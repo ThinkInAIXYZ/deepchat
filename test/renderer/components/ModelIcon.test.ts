@@ -210,6 +210,23 @@ describe('ModelIcon', () => {
     expect(wrapper.get('img').attributes('src')).toBe(zhipuIcon)
   })
 
+  it('gives the Infer provider its mono mark and keeps model-family icons for its model ids', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const inferIcon = (await import('@/assets/llm-icons/infer.svg?url')).default
+    const claudeIcon = (await import('@/assets/llm-icons/claude-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'infer', isDark: true } })
+    const model = mount(ModelIcon, { props: { modelId: 'infer/claude-opus-5-5:low-cost' } })
+
+    expect(provider.get('img').attributes('src')).toBe(inferIcon)
+    expect(provider.get('img').classes()).toContain('invert')
+    expect(model.get('img').attributes('src')).toBe(claudeIcon)
+
+    await model.setProps({ modelId: 'inference-net/schematron-v2-small' })
+    expect(model.get('img').attributes('alt')).toBe('default')
+    await model.setProps({ modelId: 'infer/example:stable' })
+    expect(model.get('img').attributes('src')).toBe(inferIcon)
+  })
+
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default

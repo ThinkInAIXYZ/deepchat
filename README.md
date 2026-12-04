@@ -535,6 +535,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/uncensoredlabs.svg" width="50" height="50" alt="UncensoredLabs Icon"><br/>
       <a href="https://uncensoredlabs.dev">UncensoredLabs</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/infer.svg" width="50" height="50" alt="Infer Icon"><br/>
+      <a href="https://infer.flow7.org">Infer</a>
+    </td>
   </tr>
 
 </table>

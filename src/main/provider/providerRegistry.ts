@@ -784,6 +784,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'infer',
+    createDefinition({
+      ...OPENAI_BASE,
+      runtimeKind: 'openai-responses',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'standardcompute',
     // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
