@@ -3,6 +3,7 @@
 ## v1.1.5 (2026-12-04)
 - **Database migration.** DeepChat now uses an unencrypted local SQLite database. After conversion, chat history and any provider API keys stored in that database are readable on disk and in new sync backups. You can quit at the migration prompt to keep the database encrypted. If you continue, DeepChat keeps the original encrypted database as a recovery copy.
 - The built-in Agent now runs on the Rust-based Dim runtime. Tool activity appears at the end of the conversation, approval decisions are retained, and you can answer a pending question after reopening a chat. Each chat also has its own terminal in the side panel.
+- Fixed a Code Mode stall that could delay tool events and prevent cancelling a running program.
 - Fixed an issue on Windows where an idle Agent host could prevent the Agent from starting after DeepChat exited unexpectedly.
 - Scheduled jobs can reuse an existing chat. MCP server switches are independent for each Agent, and up to 128 memory directives can be active.
 - Added Sign in with ChatGPT and built-in providers AIGROW, Atlara, Infer, JembatanAI, Lazu, LLMTR, Morse, onomeo, Rapid-MLX, Straitly, Synap, TeamoRouter, UncensoredLabs, and WorldRouter. Infer lists GPT text routes with tool support. Lazu accepts model-scoped keys. Updated Anthropic and Gemini connection checks.
@@ -12,6 +13,7 @@
 - Added Debian packages for Linux x64 and ARM64 that support older glibc versions. Some optional features still require newer system libraries.
 - **数据库迁移。** DeepChat 改用未加密的本地 SQLite 数据库。转换后，聊天记录和保存在该数据库中的服务商 API 密钥，在磁盘和新建的同步备份中均可明文读取。你可以在迁移提示中选择退出，保留数据库的加密状态。选择继续后，DeepChat 会保留原加密数据库作为恢复副本。
 - 内置 Agent 改用 Rust 实现的 Dim 运行时。工具活动显示在对话末尾，工具审批决定会保留，重新打开会话后可以继续回答待处理的问题。每个会话都可在侧栏打开独立终端。
+- 修复 Code Mode 运行时可能收不到工具事件、无法及时取消任务的问题。
 - 修复 Windows 上 DeepChat 意外退出后，残留的空闲宿主进程可能导致 Agent 无法再次启动的问题。
 - 定时任务可以复用已有会话。每个 Agent 可独立开关 MCP 服务，同时生效的记忆指令上限提高到 128 条。
 - 支持使用 ChatGPT 账号登录，新增 AIGROW、Atlara、Infer、JembatanAI、Lazu、LLMTR、Morse、onomeo、Rapid-MLX、Straitly、Synap、TeamoRouter、UncensoredLabs 和 WorldRouter 内置服务商。Infer 提供支持工具调用的 GPT 文本模型，Lazu 支持限定模型范围的密钥。更新了 Anthropic 和 Gemini 的连接检查。
