@@ -86,7 +86,8 @@ async function runAndCapture(
       const child = spawn(command, args, {
         stdio: ['ignore', 'pipe', 'ignore'],
         env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-        timeout: 5000,
+        // A cold PowerShell/CIM query on Windows ARM64 can take more than five seconds.
+        timeout: process.platform === 'win32' ? 15_000 : 5_000,
         killSignal: 'SIGKILL',
         ...(process.platform === 'win32' ? { windowsHide: true } : {})
       })
