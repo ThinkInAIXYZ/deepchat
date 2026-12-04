@@ -515,7 +515,6 @@
     "unavailable": "Недоступно"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Слабые возможности Agent: поддерживаются только устаревшие fallback-вызовы инструментов",
     "capability": {
       "vision": "Возможность зрения",
       "functionCall": "Возможность вызова функций",

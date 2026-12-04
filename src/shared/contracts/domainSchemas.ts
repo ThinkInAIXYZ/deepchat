@@ -612,11 +612,6 @@ export const ProviderCatalogErrorCodeSchema = z.enum([
   'unknown'
 ])
 
-export const ProviderCatalogModelSummarySchema = ProviderModelSummarySchema.extend({
-  // Only catalog snapshots carry this: the UI needs to tell a raw provider fact from a derived value.
-  explicitFunctionCall: z.boolean().optional()
-})
-
 export const ProviderCatalogSnapshotSchema = z.object({
   providerId: EntityIdSchema,
   revision: RevisionSchema,
@@ -624,7 +619,7 @@ export const ProviderCatalogSnapshotSchema = z.object({
   fetchedAt: TimestampMsSchema.nullable(),
   source: ProviderCatalogSourceSchema,
   lastErrorCode: ProviderCatalogErrorCodeSchema.nullable(),
-  models: z.array(ProviderCatalogModelSummarySchema)
+  models: z.array(ProviderModelSummarySchema)
 })
 
 export const ProviderCatalogRefreshResultSchema = z.object({
