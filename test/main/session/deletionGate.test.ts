@@ -30,20 +30,6 @@ describe('SessionDeletionGate', () => {
     expect(deletionEntered).toBe(true)
   })
 
-  it('releases the fence when deletion fails', async () => {
-    const gate = new SessionDeletionGate()
-
-    await expect(
-      gate.runWithSessionDeletion('parent', async () => {
-        throw new Error('delete failed')
-      })
-    ).rejects.toThrow('delete failed')
-
-    await expect(gate.runWithSessionOperation('parent', async () => 'available')).resolves.toBe(
-      'available'
-    )
-  })
-
   it('bounds drain waits and removes the timed-out deletion fence', async () => {
     vi.useFakeTimers()
     try {

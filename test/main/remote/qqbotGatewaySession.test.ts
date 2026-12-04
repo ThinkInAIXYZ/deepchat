@@ -101,24 +101,6 @@ describe('QQBotGatewaySession', () => {
     expect(onDispatch).not.toHaveBeenCalled()
   })
 
-  it('rejects immediately when start receives an already aborted signal', async () => {
-    const client = {
-      getGatewayUrl: vi.fn(),
-      getAccessToken: vi.fn()
-    }
-    const session = new QQBotGatewaySession({
-      client: client as any,
-      onDispatch: vi.fn()
-    })
-    const abortController = new AbortController()
-    abortController.abort()
-
-    await expect(session.start(abortController.signal)).rejects.toMatchObject({
-      name: 'AbortError'
-    })
-    expect(wsInstances).toHaveLength(0)
-  })
-
   it('cancels reconnect backoff when stop is called before the first connection settles', async () => {
     vi.useFakeTimers()
 

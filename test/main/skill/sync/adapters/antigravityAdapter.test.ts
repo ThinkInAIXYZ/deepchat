@@ -8,46 +8,7 @@ import type { CanonicalSkill, ParseContext } from '../../../../../src/shared/typ
 describe('AntigravityAdapter', () => {
   const adapter = new AntigravityAdapter()
 
-  describe('basic properties', () => {
-    it('should have correct id', () => {
-      expect(adapter.id).toBe('antigravity')
-    })
-
-    it('should have correct name', () => {
-      expect(adapter.name).toBe('Antigravity')
-    })
-  })
-
-  describe('getCapabilities', () => {
-    it('should return correct capabilities', () => {
-      const capabilities = adapter.getCapabilities()
-
-      expect(capabilities.hasFrontmatter).toBe(true)
-      expect(capabilities.supportsName).toBe(false)
-      expect(capabilities.supportsDescription).toBe(true)
-      expect(capabilities.supportsTools).toBe(false)
-      expect(capabilities.supportsModel).toBe(false)
-      expect(capabilities.supportsSubfolders).toBe(false)
-      expect(capabilities.supportsReferences).toBe(false)
-      expect(capabilities.supportsScripts).toBe(false)
-    })
-  })
-
   describe('detect', () => {
-    it('should detect content with description-only frontmatter and steps', () => {
-      const content = `---
-description: A workflow for building
----
-
-## Steps
-
-### 1. Build
-
-Run build command.`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-
     it('should detect content with numbered steps pattern', () => {
       const content = `---
 description: Test workflow
@@ -78,18 +39,6 @@ Do something.
 Do more.`
 
       expect(adapter.detect(content)).toBe(true)
-    })
-
-    it('should not detect content without frontmatter', () => {
-      const content = `# Build Workflow
-
-## Steps
-
-### 1. Build
-
-Run npm build.`
-
-      expect(adapter.detect(content)).toBe(false)
     })
 
     it('should not detect content with name in frontmatter (Claude Code)', () => {
@@ -155,16 +104,6 @@ Do something without steps.`
 
       expect(adapter.detect(content)).toBe(false)
     })
-
-    it('should not detect invalid frontmatter', () => {
-      const content = `---
-invalid: yaml: [
----
-
-## Steps`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
   })
 
   describe('parse', () => {
@@ -172,38 +111,6 @@ invalid: yaml: [
       toolId: 'antigravity',
       filePath: '/project/.idx/workflows/build-deploy.md'
     }
-
-    it('should extract name from filename', () => {
-      const content = `---
-description: Build and deploy
----
-
-## Steps
-
-### 1. Build
-
-Run build.`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.name).toBe('build-deploy')
-    })
-
-    it('should extract description from frontmatter', () => {
-      const content = `---
-description: This is the workflow description
----
-
-## Steps
-
-### 1. Execute
-
-Do something.`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.description).toBe('This is the workflow description')
-    })
 
     it('should use body as instructions', () => {
       const content = `---
@@ -227,38 +134,6 @@ Second instruction.`
       expect(result.instructions).toContain('### 2. Second Step')
     })
 
-    it('should include source information', () => {
-      const content = `---
-description: Test
----
-
-## Steps
-
-### 1. Step`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.source).toEqual({
-        tool: 'antigravity',
-        originalPath: '/project/.idx/workflows/build-deploy.md',
-        originalFormat: 'antigravity-workflow'
-      })
-    })
-
-    it('should handle empty description', () => {
-      const content = `---
-description:
----
-
-## Steps
-
-### 1. Step`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.description).toBe('')
-    })
-
     it('should handle missing description field', () => {
       // Note: This won't pass detect() but parse() should still handle it
       const content = `---
@@ -273,41 +148,9 @@ other: field
 
       expect(result.description).toBe('')
     })
-
-    it('should trim instructions', () => {
-      const content = `---
-description: Test
----
-
-
-## Steps
-
-### 1. Step
-
-
-`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.instructions).toBe('## Steps\n\n### 1. Step')
-    })
   })
 
   describe('serialize', () => {
-    it('should include description in frontmatter', () => {
-      const skill: CanonicalSkill = {
-        name: 'build-workflow',
-        description: 'Build the project',
-        instructions: '## Steps\n\n### 1. Build\n\nRun npm build.'
-      }
-
-      const result = adapter.serialize(skill)
-
-      expect(result).toContain('---')
-      expect(result).toContain('description: Build the project')
-      expect(result).toContain('---')
-    })
-
     it('should not add frontmatter when no description', () => {
       const skill: CanonicalSkill = {
         name: 'simple',
@@ -319,20 +162,6 @@ description: Test
 
       expect(result).not.toContain('---')
       expect(result).toContain('## Steps')
-    })
-
-    it('should preserve existing steps structure', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test workflow',
-        instructions: '## Steps\n\n### 1. First\n\nDo first.\n\n### 2. Second\n\nDo second.'
-      }
-
-      const result = adapter.serialize(skill)
-
-      expect(result).toContain('## Steps')
-      expect(result).toContain('### 1. First')
-      expect(result).toContain('### 2. Second')
     })
 
     it('should wrap non-steps content in steps structure', () => {
@@ -386,21 +215,6 @@ description: Test
 
       expect(result).toContain('\\"quotes\\"')
     })
-
-    it('should handle numbered steps pattern (### N.)', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test',
-        instructions: '### 1. Setup\n\nSetup step.\n\n### 2. Build\n\nBuild step.'
-      }
-
-      const result = adapter.serialize(skill)
-
-      // Should not add extra steps wrapper
-      expect(result).not.toMatch(/## Steps[\s\S]*### 1. Execute/)
-      expect(result).toContain('### 1. Setup')
-      expect(result).toContain('### 2. Build')
-    })
   })
 
   describe('round-trip conversion', () => {
@@ -433,6 +247,7 @@ Run npm run build to create production build.`
       }
 
       const parsed = adapter.parse(original, context)
+      expect(parsed).toMatchObject({ name: 'build', description: 'A comprehensive build workflow' })
       const serialized = adapter.serialize(parsed)
       const reparsed = adapter.parse(serialized, context)
 

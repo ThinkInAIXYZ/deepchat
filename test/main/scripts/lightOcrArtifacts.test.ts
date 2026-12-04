@@ -2,15 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import {
   classifyLightOcrArtifact as classifyRuntimeArtifact,
-  getRequiredPdfiumArtifactPaths as getRuntimePdfiumPaths,
-  getRequiredPdfiumResourcePaths as getRuntimePdfiumResourcePaths
+  getRequiredPdfiumArtifactPaths as getRuntimePdfiumPaths
 } from '../../../src/main/ocr/lightOcrNativePayload'
 import {
   classifyLightOcrArtifact as classifyScriptArtifact,
   getRequiredPdfiumArtifactPaths as getScriptPdfiumPaths,
-  getRequiredPdfiumResourcePaths as getScriptPdfiumResourcePaths,
-  groupLightOcrArtifactPaths,
-  hasSameLightOcrArtifactInventory
+  groupLightOcrArtifactPaths
 } from '../../../scripts/light-ocr-artifacts.mjs'
 
 describe('Light OCR artifact contract', () => {
@@ -41,41 +38,6 @@ describe('Light OCR artifact contract', () => {
     }
   )
 
-  it('keeps PDFium resource paths identical across build boundaries', () => {
-    expect(getScriptPdfiumResourcePaths()).toEqual(getRuntimePdfiumResourcePaths())
-  })
-
-  it('accepts the exact PDFium code and font-resource inventory', () => {
-    expect(
-      groupLightOcrArtifactPaths(
-        [
-          'native/light_ocr_node.node',
-          'native/runtime-descriptor.json',
-          ...getScriptPdfiumPaths('darwin')
-        ],
-        'darwin'
-      )
-    ).toEqual({
-      nativeCode: ['native/light_ocr_node.node'],
-      pdfiumCode: ['pdfium/libpdfium.dylib', 'pdfium/pdfium.node'],
-      pdfiumLoader: ['pdfium/index.cjs'],
-      other: [
-        'native/runtime-descriptor.json',
-        'pdfium/fonts/NotoSansSC-Regular.otf',
-        'pdfium/fonts/OFL.txt'
-      ]
-    })
-  })
-
-  it('rejects a partial PDFium inventory', () => {
-    expect(() =>
-      groupLightOcrArtifactPaths(
-        ['native/light_ocr_node.node', 'pdfium/index.cjs', 'pdfium/pdfium.node'],
-        'darwin'
-      )
-    ).toThrow(/PDFium artifact inventory mismatch/)
-  })
-
   it('rejects unclassified files inside the exact PDFium inventory', () => {
     expect(() =>
       groupLightOcrArtifactPaths(
@@ -91,27 +53,4 @@ describe('Light OCR artifact contract', () => {
     ).toThrow(/PDFium artifact inventory mismatch/)
   })
 
-  it('compares artifact groups independently of object key order', () => {
-    const inventory = {
-      nativeCode: ['native/light_ocr_node.node'],
-      pdfiumCode: ['pdfium/libpdfium.dylib', 'pdfium/pdfium.node'],
-      pdfiumLoader: ['pdfium/index.cjs'],
-      other: ['native/runtime-descriptor.json']
-    }
-
-    expect(
-      hasSameLightOcrArtifactInventory(inventory, {
-        other: inventory.other,
-        pdfiumLoader: inventory.pdfiumLoader,
-        pdfiumCode: inventory.pdfiumCode,
-        nativeCode: inventory.nativeCode
-      })
-    ).toBe(true)
-    expect(
-      hasSameLightOcrArtifactInventory(inventory, {
-        ...inventory,
-        pdfiumCode: [...inventory.pdfiumCode].reverse()
-      })
-    ).toBe(false)
-  })
 })

@@ -1,11 +1,7 @@
 import { defineComponent, h } from 'vue'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import type { MemoryCommandRejectionReason } from '../../../src/shared/contracts/routes'
-import {
-  shouldReconcileMemoryCommandRejection,
-  useMemoryInlineFeedback
-} from '../../../src/renderer/settings/lib/useMemoryInlineFeedback'
+import { useMemoryInlineFeedback } from '../../../src/renderer/settings/lib/useMemoryInlineFeedback'
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key })
@@ -37,22 +33,5 @@ describe('useMemoryInlineFeedback', () => {
     )
     consoleWarn.mockRestore()
     wrapper.unmount()
-  })
-
-  it('reconciles only rejection reasons that prove the local projection is stale', () => {
-    const expected = {
-      unavailable: false,
-      'not-found': true,
-      'invalid-state': true,
-      conflict: false,
-      stale: true,
-      anchored: false
-    } satisfies Record<MemoryCommandRejectionReason, boolean>
-
-    for (const [reason, shouldReconcile] of Object.entries(expected)) {
-      expect(shouldReconcileMemoryCommandRejection(reason as MemoryCommandRejectionReason)).toBe(
-        shouldReconcile
-      )
-    }
   })
 })

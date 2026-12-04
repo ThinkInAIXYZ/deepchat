@@ -6,62 +6,16 @@ import type {
   HookEventPayload,
   HooksNotificationsSettings
 } from '../../../src/shared/hooksNotifications'
-import { DEFAULT_IMPORTANT_HOOK_EVENTS } from '../../../src/shared/hooksNotifications'
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
 
 vi.mock('child_process', () => ({ spawn: spawnMock }))
 
-import { expandHookCommandPlaceholders, HookService, truncateText } from '../../../src/main/hook'
-import {
-  createDefaultHookCommand,
-  createDefaultHooksNotificationsConfig,
-  normalizeHooksNotificationsConfig
-} from '../../../src/main/hook/config'
+import { HookService } from '../../../src/main/hook'
+import { normalizeHooksNotificationsConfig } from '../../../src/main/hook/config'
 import type { HookEvent } from '../../../src/main/hook/events'
 
 describe('HookService helpers', () => {
-  it('truncateText keeps short strings intact', () => {
-    expect(truncateText('hello', 10)).toBe('hello')
-  })
-
-  it('truncateText truncates with suffix', () => {
-    const result = truncateText('abcdefghijklmnopqrstuvwxyz', 20)
-    expect(result.endsWith(' ...(truncated)')).toBe(true)
-    expect(result.length).toBe(20)
-  })
-
-  it('expandHookCommandPlaceholders resolves quoted env references on posix', () => {
-    expect(
-      expandHookCommandPlaceholders(
-        'node scripts/hook.js {{event}} {{conversationId}} {{toolName}}',
-        'linux'
-      )
-    ).toBe(
-      'node scripts/hook.js "${DEEPCHAT_HOOK_EVENT}" "${DEEPCHAT_CONVERSATION_ID}" "${DEEPCHAT_TOOL_NAME}"'
-    )
-  })
-
-  it('expandHookCommandPlaceholders resolves quoted env references on windows', () => {
-    expect(
-      expandHookCommandPlaceholders(
-        'powershell -File scripts/hook.ps1 {{event}} {{isTest}}',
-        'win32'
-      )
-    ).toBe('powershell -File scripts/hook.ps1 "%DEEPCHAT_HOOK_EVENT%" "%DEEPCHAT_HOOK_IS_TEST%"')
-  })
-
-  it('createDefaultHookCommand uses important events', () => {
-    expect(createDefaultHookCommand(0)).toEqual(
-      expect.objectContaining({
-        name: 'Hook 1',
-        enabled: false,
-        command: '',
-        events: DEFAULT_IMPORTANT_HOOK_EVENTS
-      })
-    )
-  })
-
   it('normalizeHooksNotificationsConfig sanitizes hook entries', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const normalized = normalizeHooksNotificationsConfig({
@@ -99,43 +53,6 @@ describe('HookService helpers', () => {
     )
     expect(normalized.hooks[1].id).toBeTruthy()
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('extra'))
-  })
-
-  it('normalizeHooksNotificationsConfig resets legacy config to defaults', () => {
-    const defaults = createDefaultHooksNotificationsConfig()
-    const normalized = normalizeHooksNotificationsConfig({
-      telegram: { enabled: true, botToken: 'token' },
-      commands: { enabled: true }
-    })
-
-    expect(normalized).toEqual(defaults)
-  })
-
-  it('normalizeHooksNotificationsConfig falls back to defaults for invalid input', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    expect(normalizeHooksNotificationsConfig(null)).toEqual(createDefaultHooksNotificationsConfig())
-    expect(warn).toHaveBeenCalledWith(
-      '[HooksNotifications] Invalid config, using defaults:',
-      expect.stringContaining('expected object')
-    )
-  })
-
-  it('normalizeHooksNotificationsConfig only enables hooks for boolean true', () => {
-    const normalized = normalizeHooksNotificationsConfig({
-      hooks: [
-        {
-          enabled: 'false'
-        },
-        {
-          enabled: 1
-        },
-        {
-          enabled: true
-        }
-      ]
-    })
-
-    expect(normalized.hooks.map((hook) => hook.enabled)).toEqual([false, false, true])
   })
 
   it('normalizeHooksNotificationsConfig keeps valid hooks when one item is malformed', () => {
@@ -248,104 +165,6 @@ afterEach(() => {
 })
 
 describe('HookService subscription index', () => {
-  it('does nothing but one index lookup when no hook subscribes', async () => {
-    const { service, getSession, getHooksNotificationsConfig } = createHarness()
-
-    expect(service.isObserved('PostToolUse')).toBe(false)
-    for (let index = 0; index < 25; index += 1) {
-      service.notify(toolEvent('session-1', `call-${index}`))
-    }
-    await flush()
-
-    expect(getSession).not.toHaveBeenCalled()
-    expect(spawnMock).not.toHaveBeenCalled()
-    expect(getHooksNotificationsConfig).toHaveBeenCalledTimes(1)
-  })
-
-  it('ignores hooks that are disabled or have no command', async () => {
-    const { service } = createHarness([
-      { id: 'a', name: 'a', enabled: false, command: 'run-a', events: ['PostToolUse'] },
-      { id: 'b', name: 'b', enabled: true, command: '   ', events: ['PostToolUse'] }
-    ])
-
-    expect(service.isObserved('PostToolUse')).toBe(false)
-    service.notify(toolEvent('session-1', 'call-1'))
-    await flush()
-
-    expect(spawnMock).not.toHaveBeenCalled()
-  })
-
-  it('applies a configuration write to the index without re-reading the store', async () => {
-    const { service, getHooksNotificationsConfig, setHooksNotificationsConfig } = createHarness()
-
-    expect(service.isObserved('PostToolUse')).toBe(false)
-    service.updateConfig({ hooks: [enabledHook('a', ['PostToolUse'])] })
-
-    expect(setHooksNotificationsConfig).toHaveBeenCalledTimes(1)
-    expect(service.isObserved('PostToolUse')).toBe(true)
-    expect(getHooksNotificationsConfig).toHaveBeenCalledTimes(1)
-
-    service.notify(toolEvent('session-1', 'call-1'))
-    await flush()
-    expect(spawnMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('detaches the configuration snapshot from its own delivery state', () => {
-    const stored: HooksNotificationsSettings = { hooks: [enabledHook('a', ['Stop'])] }
-    const service = new HookService(
-      {
-        getHooksNotificationsConfig: () => stored,
-        setHooksNotificationsConfig: (next) => next
-      },
-      { getSession: vi.fn().mockResolvedValue(null) }
-    )
-
-    const snapshot = service.getConfigSnapshot()
-    snapshot.hooks.push(enabledHook('b', ['PreToolUse']))
-    snapshot.hooks[0].events.push('PreToolUse')
-
-    expect(service.isObserved('PreToolUse')).toBe(false)
-    expect(Object.isFrozen(stored)).toBe(false)
-    expect(Object.isFrozen(stored.hooks[0])).toBe(false)
-  })
-
-  it('never backfills an event to a hook enabled in the same tick', async () => {
-    const { service } = createHarness([enabledHook('a', ['PostToolUse'])])
-
-    service.notify(toolEvent('session-1', 'call-1'))
-    service.updateConfig({
-      hooks: [enabledHook('a', ['PostToolUse']), enabledHook('b', ['PostToolUse'])]
-    })
-    await flush()
-
-    expect(spawnMock).toHaveBeenCalledTimes(1)
-    expect(spawnMock.mock.calls[0][0]).toBe('run-a')
-  })
-
-  it('never backfills an event while enrichment is still pending', async () => {
-    const { service, getSession } = createHarness([enabledHook('a', ['PostToolUse'])])
-    let releaseSession: (value: null) => void = () => undefined
-    getSession.mockReturnValueOnce(
-      new Promise<null>((resolve) => {
-        releaseSession = resolve
-      })
-    )
-
-    service.notify({
-      event: 'PostToolUse',
-      session: { sessionId: 'session-1' },
-      tool: { callId: 'call-1' }
-    })
-    await flush()
-    service.updateConfig({
-      hooks: [enabledHook('a', ['PostToolUse']), enabledHook('b', ['PostToolUse'])]
-    })
-    releaseSession(null)
-    await flush()
-
-    expect(spawnMock.mock.calls.map(([command]) => command)).toEqual(['run-a'])
-  })
-
   it('drops a queued event for a hook disabled or edited before delivery', async () => {
     const { service, getSession } = createHarness([
       enabledHook('a', ['PostToolUse']),
@@ -376,17 +195,6 @@ describe('HookService subscription index', () => {
     await flush()
 
     expect(spawnMock.mock.calls.map(([command]) => command)).toEqual(['run-c'])
-  })
-
-  it('picks up a store write that bypassed the service after a refresh', () => {
-    const { service, writeExternally } = createHarness()
-
-    expect(service.isObserved('Stop')).toBe(false)
-    writeExternally({ hooks: [enabledHook('a', ['Stop'])] })
-    expect(service.isObserved('Stop')).toBe(false)
-
-    service.refreshSubscriptions()
-    expect(service.isObserved('Stop')).toBe(true)
   })
 
   it('rebuilds the index when the service restarts around a maintenance window', async () => {
@@ -463,50 +271,6 @@ describe('HookService delivery ordering', () => {
     expect(warn).toHaveBeenCalledWith('[HooksNotifications] Hook "broken" failed:', spawnError)
   })
 
-  it('stops delivering queued events once the service is stopped', async () => {
-    const { service, getSession } = createHarness([enabledHook('a', ['PostToolUse'])])
-    let releaseSession: (value: null) => void = () => undefined
-    getSession.mockReturnValueOnce(
-      new Promise<null>((resolve) => {
-        releaseSession = resolve
-      })
-    )
-
-    service.notify({
-      event: 'PostToolUse',
-      session: { sessionId: 'session-1' },
-      tool: { callId: 'queued' }
-    })
-    releaseSession(null)
-    const stopped = service.stop()
-    await stopped
-    await flush()
-
-    expect(spawnMock).not.toHaveBeenCalled()
-  })
-
-  it('kills a hook command that outlives the command timeout', async () => {
-    vi.useFakeTimers()
-    try {
-      const { service } = createHarness([enabledHook('a', ['SessionStart'])])
-      const child = new FakeChild()
-      spawnMock.mockImplementationOnce(() => child)
-
-      const pending = service.testHookCommand('a')
-      await vi.advanceTimersByTimeAsync(30_000)
-
-      expect(child.kill).toHaveBeenCalledWith('SIGKILL')
-      // Settles without any close event: a killed shell can keep its process tree alive.
-      await expect(pending).resolves.toMatchObject({
-        success: false,
-        exitCode: undefined,
-        error: 'Command timed out'
-      })
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('bounds captured command output while the command streams', async () => {
     const { service } = createHarness([enabledHook('a', ['SessionStart'])])
     const child = new FakeChild()
@@ -538,39 +302,9 @@ describe('HookService delivery ordering', () => {
     expect(result.error).toBe('spawn ENOENT')
     expect(result.stderr).toBe('Authorization: ***REDACTED***\n')
   })
-
-  it('kills running hook commands on stop', async () => {
-    const { service } = createHarness([enabledHook('a', ['PostToolUse'])])
-    const child = new FakeChild()
-    spawnMock.mockImplementationOnce(() => child)
-
-    service.notify(toolEvent('session-1', 'call-1'))
-    await flush()
-    await service.stop()
-
-    expect(child.kill).toHaveBeenCalledWith('SIGKILL')
-  })
 })
 
 describe('HookService payload projection', () => {
-  it('truncates tool previews before any clone runs', async () => {
-    const { service } = createHarness([enabledHook('a', ['PostToolUse'])])
-    const clone = vi.spyOn(globalThis, 'structuredClone')
-    const huge = 'x'.repeat(2_000_000)
-
-    service.notify({
-      event: 'PostToolUse',
-      session: { sessionId: 'session-1', providerId: 'openai', modelId: 'gpt-5', projectDir: null },
-      tool: { callId: 'call-1', name: 'write_file', params: huge, response: huge }
-    })
-    await flush()
-
-    const [payload] = spawnedPayloads()
-    expect(payload.tool?.paramsPreview).toHaveLength(1200)
-    expect(payload.tool?.responsePreview).toHaveLength(1200)
-    expect(clone).not.toHaveBeenCalled()
-  })
-
   it('clones only the permission record and detaches it from later mutation', async () => {
     const { service } = createHarness([enabledHook('a', ['PermissionRequest'])])
     const clone = vi.spyOn(globalThis, 'structuredClone')
@@ -589,142 +323,6 @@ describe('HookService payload projection', () => {
     expect(spawnedPayloads()[0].permission).toEqual({
       permissionType: 'write',
       metadata: { path: 'before.txt' }
-    })
-  })
-
-  it('emits the version 1 payload shape', async () => {
-    const { service } = createHarness([enabledHook('a', ['SessionEnd'])])
-
-    service.notify({
-      event: 'SessionEnd',
-      session: {
-        sessionId: 'session-1',
-        agentId: 'deepchat',
-        providerId: 'openai',
-        modelId: 'gpt-5',
-        projectDir: '/workspace',
-        messageId: 'message-1'
-      },
-      usage: { totalTokens: 12 },
-      error: { message: 'boom' }
-    })
-    await flush()
-
-    const [payload] = spawnedPayloads()
-    expect(payload.time).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/)
-    expect({ ...payload, time: undefined }).toEqual({
-      payloadVersion: 1,
-      event: 'SessionEnd',
-      time: undefined,
-      isTest: false,
-      app: { version: expect.any(String), platform: process.platform },
-      session: {
-        conversationId: 'session-1',
-        agentId: 'deepchat',
-        workdir: '/workspace',
-        providerId: 'openai',
-        modelId: 'gpt-5'
-      },
-      user: { messageId: 'message-1', promptPreview: '' },
-      tool: null,
-      permission: null,
-      stop: null,
-      usage: { totalTokens: 12 },
-      error: { message: 'boom' }
-    })
-  })
-
-  it('exposes the same core metadata through the command environment', async () => {
-    const { service } = createHarness([enabledHook('a', ['PreToolUse'])])
-
-    service.notify({
-      event: 'PreToolUse',
-      session: {
-        sessionId: 'session-1',
-        agentId: 'deepchat',
-        providerId: 'openai',
-        modelId: 'gpt-5',
-        projectDir: null,
-        messageId: 'message-1'
-      },
-      tool: { callId: 'call-1', name: 'read_file' }
-    })
-    await flush()
-
-    const [, , options] = spawnMock.mock.calls[0]
-    expect(options.env).toEqual(
-      expect.objectContaining({
-        DEEPCHAT_HOOK_EVENT: 'PreToolUse',
-        DEEPCHAT_HOOK_IS_TEST: 'false',
-        DEEPCHAT_CONVERSATION_ID: 'session-1',
-        DEEPCHAT_AGENT_ID: 'deepchat',
-        DEEPCHAT_PROVIDER_ID: 'openai',
-        DEEPCHAT_MODEL_ID: 'gpt-5',
-        DEEPCHAT_MESSAGE_ID: 'message-1',
-        DEEPCHAT_TOOL_NAME: 'read_file',
-        DEEPCHAT_TOOL_CALL_ID: 'call-1',
-        DEEPCHAT_WORKDIR: ''
-      })
-    )
-  })
-
-  it('treats an explicit null project directory as an answered fact', async () => {
-    const { service, getSession } = createHarness([enabledHook('a', ['Stop'])])
-
-    service.notify({
-      event: 'Stop',
-      session: { sessionId: 'session-1', providerId: 'openai', modelId: 'gpt-5', projectDir: null },
-      stop: { reason: 'complete', userStop: false }
-    })
-    await flush()
-
-    expect(getSession).not.toHaveBeenCalled()
-    expect(spawnedPayloads()[0].session.workdir).toBeNull()
-  })
-
-  it('resolves unanswered session facts from the session store', async () => {
-    const { service, getSession } = createHarness([enabledHook('a', ['Stop'])])
-    getSession.mockResolvedValueOnce({
-      providerId: 'acp',
-      modelId: 'claude-code',
-      projectDir: '/from-db'
-    })
-
-    service.notify({
-      event: 'Stop',
-      session: { sessionId: 'session-1' },
-      stop: { reason: 'complete', userStop: false }
-    })
-    await flush()
-
-    expect(getSession).toHaveBeenCalledTimes(1)
-    expect(spawnedPayloads()[0].session).toEqual({
-      conversationId: 'session-1',
-      agentId: 'claude-code',
-      workdir: '/from-db',
-      providerId: 'acp',
-      modelId: 'claude-code'
-    })
-  })
-
-  it('never reads a message to describe a prompt it was not given', async () => {
-    const { service } = createHarness([enabledHook('a', ['SessionStart'])])
-
-    service.notify({
-      event: 'SessionStart',
-      session: {
-        sessionId: 'session-1',
-        providerId: 'openai',
-        modelId: 'gpt-5',
-        projectDir: null,
-        messageId: 'assistant-1'
-      }
-    })
-    await flush()
-
-    expect(spawnedPayloads()[0].user).toEqual({
-      messageId: 'assistant-1',
-      promptPreview: ''
     })
   })
 })

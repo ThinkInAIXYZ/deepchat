@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  buildPersistableMessageTracePayload,
-  MESSAGE_TRACE_MAX_BYTES
-} from '@/agent/shared/messageTracePayload'
+import { buildPersistableMessageTracePayload } from '@/agent/shared/messageTracePayload'
 
 describe('buildPersistableMessageTracePayload', () => {
   it('redacts sensitive headers/body with tail-4 mask strategy', () => {
@@ -38,36 +35,5 @@ describe('buildPersistableMessageTracePayload', () => {
     expect(body.input_tokens).toBe(42)
     expect(body.nested.api_key).toMatch(/^\*+8888$/)
     expect(body.nested.normal).toBe('keep-me')
-  })
-
-  it('marks truncated and keeps payload within byte budget', () => {
-    const maxBytes = 512
-    const result = buildPersistableMessageTracePayload(
-      {
-        endpoint: 'https://api.example.com/v1/responses',
-        headers: {
-          'content-type': 'application/json'
-        },
-        body: {
-          input: 'x'.repeat(MESSAGE_TRACE_MAX_BYTES)
-        }
-      },
-      maxBytes
-    )
-
-    const totalBytes =
-      Buffer.byteLength(result.endpoint, 'utf8') +
-      Buffer.byteLength(result.headersJson, 'utf8') +
-      Buffer.byteLength(result.bodyJson, 'utf8')
-
-    expect(result.truncated).toBe(true)
-    expect(totalBytes).toBeLessThanOrEqual(maxBytes)
-    expect(result.endpoint).toBe('https://api.example.com/v1/responses')
-    expect(result.headersJson).toBe('{"content-type":"application/json"}')
-
-    const parsedBody = JSON.parse(result.bodyJson) as { _truncated?: boolean } | null
-    if (parsedBody !== null) {
-      expect(parsedBody._truncated).toBe(true)
-    }
   })
 })

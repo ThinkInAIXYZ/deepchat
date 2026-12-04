@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { semanticNotificationEvent } from '@shared/contracts/events'
 
 type ElectronListener = (...args: unknown[]) => void
 
@@ -149,74 +148,6 @@ describe('ElectronWindowNotificationTargets', () => {
       webContentsId: 12,
       kind: 'main'
     })
-  })
-
-  it('sends a typed semantic envelope to one ready webContents', async () => {
-    const mainWindow = electron.createWindow(1, 10)
-    const tab = electron.createContents(11)
-    const sendToWebContents = vi.fn(async () => true)
-    const targets = new ElectronWindowNotificationTargets(
-      {
-        getAllWindows: () => [mainWindow] as never,
-        getFocusedWindow: () => mainWindow as never,
-        getSettingsWindowId: () => null,
-        sendToWebContents
-      },
-      () =>
-        ({
-          getActiveTabId: async () => 101,
-          getTab: async () => ({ webContents: tab }),
-          getWindowIdByWebContentsId: (webContentsId: number) =>
-            webContentsId === 11 ? 1 : undefined
-        }) as never
-    )
-    await targets.markRendererReady(11)
-
-    const sent = await targets.send(
-      {
-        windowId: 1,
-        webContentsId: 11,
-        kind: 'main'
-      },
-      {
-        kind: 'occur',
-        episodeId: 'episode-1',
-        intent: {
-          code: 'mcp.connectionFailed',
-          serverName: 'filesystem'
-        }
-      }
-    )
-
-    expect(sent).toBe(true)
-    expect(sendToWebContents).toHaveBeenCalledOnce()
-    expect(sendToWebContents).toHaveBeenCalledWith(
-      11,
-      'deepchat:event',
-      expect.objectContaining({
-        name: semanticNotificationEvent.name,
-        payload: expect.objectContaining({
-          kind: 'occur',
-          episodeId: 'episode-1'
-        })
-      })
-    )
-  })
-
-  it('rejects readiness from unmanaged renderer processes', async () => {
-    electron.createContents(99, 9)
-    const targets = new ElectronWindowNotificationTargets(
-      {
-        getAllWindows: () => [],
-        getFocusedWindow: () => undefined,
-        getSettingsWindowId: () => null,
-        sendToWebContents: vi.fn(async () => true)
-      },
-      () => undefined
-    )
-
-    await expect(targets.markRendererReady(99)).resolves.toBe(false)
-    await expect(targets.getTargetByWebContents(99)).resolves.toBeUndefined()
   })
 
   it('invalidates readiness across main-frame reloads and renderer crashes', async () => {

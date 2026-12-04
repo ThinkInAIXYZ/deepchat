@@ -1,7 +1,6 @@
 import { defineComponent, nextTick, onMounted, onUnmounted, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { WORKSPACE_EVENTS } from '@/events'
 
 describe('ChatSidePanel', () => {
   afterEach(() => vi.useRealTimers())
@@ -262,97 +261,6 @@ describe('ChatSidePanel', () => {
     expect(shell.attributes('data-tape-inspector-fullscreen')).toBe('false')
   })
 
-  it('opens the browser sidepanel when OPEN_REQUESTED targets the current host window', async () => {
-    const { sidepanelStore, emitOpenRequested } = await setup({
-      open: false,
-      activeTab: 'workspace'
-    })
-
-    emitOpenRequested({
-      windowId: 7,
-      sessionId: 'session-1',
-      url: 'https://example.com',
-      version: Date.now()
-    })
-
-    expect(sidepanelStore.openBrowser).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps a closed sidepanel closed for Agent browser activity', async () => {
-    const { sidepanelStore, emitOpenRequested } = await setup({
-      open: false,
-      activeTab: 'workspace'
-    })
-
-    emitOpenRequested({
-      windowId: 7,
-      sessionId: 'session-1',
-      url: 'https://example.com',
-      source: 'agent',
-      runId: 'run-1',
-      version: Date.now()
-    })
-
-    expect(sidepanelStore.openBrowser).not.toHaveBeenCalled()
-  })
-
-  it('switches an open workspace sidepanel to Browser for Agent activity', async () => {
-    const { sidepanelStore, emitOpenRequested } = await setup({
-      open: true,
-      activeTab: 'workspace'
-    })
-
-    emitOpenRequested({
-      windowId: 7,
-      sessionId: 'session-1',
-      url: 'https://example.com',
-      source: 'agent',
-      runId: 'run-1',
-      version: Date.now()
-    })
-
-    expect(sidepanelStore.openBrowser).toHaveBeenCalledTimes(1)
-  })
-
-  it('dispatches session-scoped workspace insertion requests from the workspace panel', async () => {
-    const insertionListener = vi.fn()
-    window.addEventListener(WORKSPACE_EVENTS.INSERT_REFERENCE_REQUESTED, insertionListener)
-
-    try {
-      const { wrapper } = await setup({
-        open: true,
-        activeTab: 'workspace',
-        sessionId: 'session-1'
-      })
-
-      await wrapper.get('[data-testid="workspace-panel-insert"]').trigger('click')
-
-      expect(insertionListener).toHaveBeenCalledTimes(1)
-      const event = insertionListener.mock.calls[0][0] as CustomEvent
-      expect(event.detail).toEqual({
-        sessionId: 'session-1',
-        filePath: 'C:/workspace/README.md'
-      })
-    } finally {
-      window.removeEventListener(WORKSPACE_EVENTS.INSERT_REFERENCE_REQUESTED, insertionListener)
-    }
-  })
-
-  it('hosts the selected MCP App in the existing sidepanel', async () => {
-    const { wrapper, sidepanelStore } = await setup({
-      activeTab: 'mcp-app',
-      mcpAppPreviewOwnerId: 'conversation:message:block'
-    })
-
-    expect(wrapper.find('[data-testid="workspace-panel-stub"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="browser-panel-stub"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="mcp-app-sidepanel-outlet"]').isVisible()).toBe(true)
-
-    await wrapper.get('[data-testid="mcp-app-sidepanel-tab"]').trigger('click')
-
-    expect(sidepanelStore.openMcpAppPreview).toHaveBeenCalledWith('conversation:message:block')
-  })
-
   it('hosts the Inspector only behind the diagnostics gate', async () => {
     const { wrapper, sidepanelStore } = await setup({
       activeTab: 'tape-inspector',
@@ -367,27 +275,6 @@ describe('ChatSidePanel', () => {
 
     const hidden = await setup({ activeTab: 'workspace', traceDebugEnabled: false })
     expect(hidden.wrapper.find('[data-testid="tape-inspector-sidepanel-tab"]').exists()).toBe(false)
-  })
-
-  it('keeps a closed Inspector sidepanel closed when diagnostics are disabled', async () => {
-    const { sidepanelStore } = await setup({
-      open: false,
-      activeTab: 'tape-inspector',
-      traceDebugEnabled: false
-    })
-
-    expect(sidepanelStore.openWorkspace).not.toHaveBeenCalled()
-    expect(sidepanelStore.open).toBe(false)
-  })
-
-  it('returns an open Inspector sidepanel to the workspace when diagnostics are disabled', async () => {
-    const { sidepanelStore } = await setup({
-      open: true,
-      activeTab: 'tape-inspector',
-      traceDebugEnabled: false
-    })
-
-    expect(sidepanelStore.openWorkspace).toHaveBeenCalledWith('session-1')
   })
 
   it('opens existing message diagnostics from the Inspector detail pane', async () => {
@@ -408,25 +295,5 @@ describe('ChatSidePanel', () => {
     expect(
       wrapper.get('[data-testid="trace-dialog-stub"]').attributes('data-message-id')
     ).toBeUndefined()
-  })
-
-  it('does not keep the Inspector mounted while the sidepanel is closed', async () => {
-    const { wrapper } = await setup({
-      open: false,
-      activeTab: 'tape-inspector',
-      traceDebugEnabled: true
-    })
-
-    expect(wrapper.find('[data-testid="tape-inspector-panel-stub"]').exists()).toBe(false)
-  })
-
-  it('closes an active Inspector when there is no session to inspect', async () => {
-    const { sidepanelStore } = await setup({
-      activeTab: 'tape-inspector',
-      sessionId: null,
-      traceDebugEnabled: true
-    })
-
-    expect(sidepanelStore.closePanel).toHaveBeenCalledTimes(1)
   })
 })

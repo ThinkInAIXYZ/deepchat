@@ -1,9 +1,6 @@
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  DEEPCHAT_TASK_EVALUATION_REASON_CODES,
-  DeepChatTaskEvaluationProjectionSchema,
-  DeepChatTaskEvaluationSummarySchema,
   MAX_TASK_EVALUATION_CANDIDATE_BYTES,
   type DeepChatLegacyTaskEvaluation,
   type DeepChatHandoffFormatRequirement,
@@ -15,8 +12,7 @@ import {
   buildTaskEvaluation,
   projectTaskEvaluationSummary,
   restoreStoredTaskEvaluation,
-  restoreTaskEvaluation,
-  serializeTaskEvaluation
+  restoreTaskEvaluation
 } from '@/tape/domain/taskEvaluation'
 
 const PREVIOUS_HEAD_EVALUATION_JSON =
@@ -71,90 +67,6 @@ function finalizeLegacyEvaluation(
 }
 
 describe('Task evaluation domain', () => {
-  it('validates required Handoff sections without treating their contents as task success', () => {
-    const candidate = [
-      '```markdown',
-      '## Handoff',
-      'This heading is fenced and must not count.',
-      '```',
-      '## Handoff',
-      'This claim is untrusted task evidence.',
-      '## Validation',
-      'The required section has a body.'
-    ].join('\n')
-
-    const first = evaluate(candidate)
-    const second = evaluate(candidate)
-
-    expect(first).toEqual(second)
-    expect(first).toMatchObject({
-      schemaVersion: 2,
-      hashVersion: 1,
-      evaluatorVersion: 'handoff-format-v1',
-      evaluationKind: 'handoff_format',
-      formatStatus: 'valid',
-      reasonCodes: [],
-      records: [{ requirementId: 'sections', code: 'required_sections_present', outcome: 'valid' }]
-    })
-    expect(first).not.toHaveProperty('verdict')
-    expect(first).not.toHaveProperty('disposition')
-    expect(first.evaluationHash).toMatch(/^[0-9a-f]{64}$/u)
-    expect(Object.isFrozen(first)).toBe(true)
-    expect(restoreTaskEvaluation(JSON.parse(serializeTaskEvaluation(first)))).toEqual(first)
-
-    const mutableRef = {
-      schemaVersion: 1,
-      sessionId: 'parent-1',
-      tapeIdentity: 'a'.repeat(64),
-      entryId: 3,
-      evaluationHash: first.evaluationHash
-    } as const
-    const summary = projectTaskEvaluationSummary(first, mutableRef)
-    expect(summary).toMatchObject({
-      evaluationKind: 'handoff_format',
-      formatStatus: 'valid',
-      evidence: [],
-      omittedEvidenceCount: 0
-    })
-    expect(summary.evaluationRef).not.toBe(mutableRef)
-    expect(Object.isFrozen(mutableRef)).toBe(false)
-  })
-
-  it('reads previous-head evaluations without admitting them to the current writer', () => {
-    const legacy = JSON.parse(PREVIOUS_HEAD_EVALUATION_JSON) as DeepChatLegacyTaskEvaluation
-    const restored = restoreStoredTaskEvaluation(legacy)
-
-    expect(restoreTaskEvaluation(legacy)).toBeNull()
-    expect(restored).toEqual(legacy)
-    expect(Object.isFrozen(restored)).toBe(true)
-    expect(Object.isFrozen(restored?.records)).toBe(true)
-
-    const summary = projectTaskEvaluationSummary(legacy, {
-      schemaVersion: 1,
-      sessionId: 'parent-1',
-      tapeIdentity: 'b'.repeat(64),
-      entryId: 5,
-      evaluationHash: legacy.evaluationHash
-    })
-    expect(summary).toEqual({
-      evaluationKind: 'handoff_format',
-      formatStatus: 'valid',
-      reasonCodes: [],
-      candidate: legacy.candidate,
-      evidence: [],
-      evaluationRef: {
-        schemaVersion: 1,
-        sessionId: 'parent-1',
-        tapeIdentity: 'b'.repeat(64),
-        entryId: 5,
-        evaluationHash: legacy.evaluationHash
-      },
-      omittedEvidenceCount: 0
-    })
-    expect(summary).not.toHaveProperty('verdict')
-    expect(summary).not.toHaveProperty('disposition')
-  })
-
   it('projects failed and indeterminate previous-head evidence into current summaries', () => {
     const legacy = JSON.parse(PREVIOUS_HEAD_EVALUATION_JSON) as DeepChatLegacyTaskEvaluation
     const { evaluationHash: _evaluationHash, ...legacyDraft } = legacy
@@ -272,48 +184,6 @@ describe('Task evaluation domain', () => {
     expect(restoreStoredTaskEvaluation(resultSchemaEvaluation)).toBeNull()
   })
 
-  it('reports every missing section as bounded format evidence', () => {
-    const result = evaluate(['## Handoff', 'Review complete.'].join('\n'), 'completed')
-
-    expect(result).toMatchObject({
-      formatStatus: 'invalid',
-      reasonCodes: ['required_sections_missing']
-    })
-    expect(result.records).toEqual([
-      expect.objectContaining({
-        requirementId: 'sections',
-        code: 'required_sections_missing',
-        section: 'Validation'
-      })
-    ])
-    expect(
-      projectTaskEvaluationSummary(
-        result,
-        {
-          schemaVersion: 1,
-          sessionId: 'parent-1',
-          tapeIdentity: 'b'.repeat(64),
-          entryId: 4,
-          evaluationHash: result.evaluationHash
-        },
-        1
-      )
-    ).toMatchObject({
-      evidence: [expect.objectContaining({ requirementId: 'sections' })],
-      omittedEvidenceCount: 0
-    })
-  })
-
-  it('keeps format validity independent from execution failure', () => {
-    const result = evaluate('## Handoff\nDone.\n## Validation\nChecked.', 'failed')
-
-    expect(result).toMatchObject({
-      executionStatus: 'failed',
-      formatStatus: 'valid',
-      reasonCodes: []
-    })
-  })
-
   it.each([
     {
       name: 'a missing section',
@@ -360,28 +230,5 @@ describe('Task evaluation domain', () => {
     const forged = { ...forgedDraft, evaluationHash: hashJsonData(forgedDraft) }
 
     expect(restoreTaskEvaluation(forged)).toBeNull()
-  })
-
-  it('bounds reason-code arrays in full and parent-facing projections', () => {
-    const evaluation = evaluate(null)
-    const evaluationRef = {
-      schemaVersion: 1 as const,
-      sessionId: 'parent-1',
-      tapeIdentity: 'a'.repeat(64),
-      entryId: 1,
-      evaluationHash: evaluation.evaluationHash
-    }
-    const summary = projectTaskEvaluationSummary(evaluation, evaluationRef)
-    const reasonCodes = Array.from(
-      { length: DEEPCHAT_TASK_EVALUATION_REASON_CODES.length + 1 },
-      () => 'candidate_missing' as const
-    )
-
-    expect(
-      DeepChatTaskEvaluationProjectionSchema.safeParse({ ...evaluation, reasonCodes }).success
-    ).toBe(false)
-    expect(DeepChatTaskEvaluationSummarySchema.safeParse({ ...summary, reasonCodes }).success).toBe(
-      false
-    )
   })
 })

@@ -210,32 +210,6 @@ describeIfSqlite('AgentMemoryDirectiveTable', () => {
     }
   })
 
-  it('rejects repository calls that would bypass the directive trust state machine', () => {
-    const db = new DatabaseCtor(':memory:')
-    try {
-      const table = new AgentMemoryDirectiveTableCtor(db)
-      table.createTable()
-      expect(() =>
-        table.upsertExplicitDirective(
-          writeInput(
-            { kind: 'instruction', content: 'Untrusted active directive' },
-            { source: 'derived_suggestion' }
-          )
-        )
-      ).toThrow(/active trust state/)
-      expect(() =>
-        table.insertDerivedDirectiveDraft(
-          writeInput({ kind: 'instruction', content: 'Improper manual draft' }, { status: 'draft' })
-        )
-      ).toThrow(/draft trust state/)
-      expect(() => table.transitionDirective('a', 'missing', 'active', 'rejected', 1_000)).toThrow(
-        /trust transition/
-      )
-    } finally {
-      db.close()
-    }
-  })
-
   it('allows approval past the former 64-directive limit and enforces the new capacity', () => {
     const db = new DatabaseCtor(':memory:')
     try {

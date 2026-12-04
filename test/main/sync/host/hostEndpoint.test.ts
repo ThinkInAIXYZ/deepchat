@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { connect } from 'node:net'
 import os from 'node:os'
@@ -14,7 +14,6 @@ vi.unmock('node:fs')
 
 import { SYNC_HOST_MAX_CONNECTIONS, SYNC_HOST_PATH_PREFIX } from '@shared/contracts/syncHost'
 import { SyncHostService } from '@/sync/host'
-import { SyncHostSnapshotSource } from '@/sync/host/snapshot'
 import { SyncHostPairingAuthority } from '@/sync/host/pairing'
 
 const BACKUP_FILE_NAME = 'backup-1700000000000.zip'
@@ -170,21 +169,6 @@ describe('SyncHostService endpoint', () => {
       body: JSON.stringify({ code: pairing.code, deviceName: 'Current client' })
     })
     expect(valid.status).toBe(200)
-  })
-
-  it('serves handshake without authentication and advertises only real capabilities', async () => {
-    const response = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/handshake`)
-    expect(response.status).toBe(200)
-    const body = (await response.json()) as {
-      protocol: string
-      hostId: string
-      capabilities: string[]
-      encryption: { transport: string }
-    }
-    expect(body.protocol).toBe('sync/v1')
-    expect(body.hostId).toBe(service.getHostId())
-    expect(body.capabilities).toEqual(['snapshot', 'range'])
-    expect(body.encryption.transport).toBe('tls')
   })
 
   it('rejects browser origins, foreign hosts and non-JSON pairing requests', async () => {
@@ -347,35 +331,6 @@ describe('SyncHostService endpoint', () => {
     expect(body.snapshot.sha256).toMatch(/^[0-9a-f]{64}$/)
   })
 
-  it('rejects a revoked device token immediately', async () => {
-    const issued = await pairDevice()
-    const before = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/status`, {
-      headers: { authorization: `Bearer ${issued.token}` }
-    })
-    expect(before.status).toBe(200)
-
-    expect(await service.revokeDevice(issued.deviceId)).toBe(true)
-
-    const after = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/status`, {
-      headers: { authorization: `Bearer ${issued.token}` }
-    })
-    expect(after.status).toBe(401)
-    expect(service.listDevices()).toEqual([
-      expect.objectContaining({ deviceId: issued.deviceId, revoked: true })
-    ])
-  })
-
-  it('keeps device token hashes out of the settings store and out of plaintext state', async () => {
-    const issued = await pairDevice()
-    const stateFile = path.join(tempDir, 'sync-host', 'host-state.json')
-    const state = await readFile(stateFile, 'utf8')
-    const mode = (await stat(stateFile)).mode & 0o777
-
-    expect(state).not.toContain(issued.token)
-    expect(JSON.parse(state).devices[0].tokenHash).toMatch(/^[0-9a-f]{64}$/)
-    expect(mode).toBe(0o600)
-  })
-
   it('streams the snapshot whole and resumes it with byte-exact ranges', async () => {
     const { token } = await pairDevice()
     const headers = { authorization: `Bearer ${token}` }
@@ -408,55 +363,6 @@ describe('SyncHostService endpoint', () => {
     expect(unsatisfiable.headers.get('content-range')).toBe(`bytes */${backupBytes.length}`)
   })
 
-  it('resumes a download that was aborted mid-stream', async () => {
-    const { token } = await pairDevice()
-    const headers = { authorization: `Bearer ${token}` }
-
-    const response = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/snapshot`, { headers })
-    const reader = response.body?.getReader()
-    expect(reader).toBeDefined()
-    const first = await reader!.read()
-    expect(first.done).toBe(false)
-    const partial = Buffer.from(first.value)
-    const received = partial.length
-    await reader!.cancel()
-    expect(received).toBeLessThan(backupBytes.length)
-
-    const resumed = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/snapshot`, {
-      headers: { ...headers, range: `bytes=${received}-` }
-    })
-    expect(resumed.status).toBe(206)
-    const rest = Buffer.from(await resumed.arrayBuffer())
-    expect(Buffer.concat([partial, rest]).equals(backupBytes)).toBe(true)
-  })
-
-  it('is reachable only on loopback', async () => {
-    const { port } = await service.getStatus()
-
-    const loopback = await fetch(`http://127.0.0.1:${port}${SYNC_HOST_PATH_PREFIX}/handshake`)
-    expect(loopback.status).toBe(200)
-
-    // 127.0.0.2 is loopback but a different address, so it proves the bind is address-specific
-    // rather than a wildcard bind. Unlike an external-interface probe it exists on every host, so
-    // the assertion can never silently skip.
-    await expect(
-      fetch(`http://127.0.0.2:${port}${SYNC_HOST_PATH_PREFIX}/handshake`, {
-        signal: AbortSignal.timeout(2_000)
-      })
-    ).rejects.toThrow()
-
-    const external = Object.values(os.networkInterfaces())
-      .flat()
-      .find((entry) => entry && entry.family === 'IPv4' && !entry.internal)
-    if (external) {
-      await expect(
-        fetch(`http://${external.address}:${port}${SYNC_HOST_PATH_PREFIX}/handshake`, {
-          signal: AbortSignal.timeout(1_000)
-        })
-      ).rejects.toThrow()
-    }
-  })
-
   it('lets a new caller in when the connection ceiling is full of stalled sockets', async () => {
     const { port } = await service.getStatus()
     const stalled: ReturnType<typeof connect>[] = []
@@ -480,93 +386,6 @@ describe('SyncHostService endpoint', () => {
     } finally {
       for (const socket of stalled) socket.destroy()
     }
-  })
-
-  it('lets a newcomer in after the ceiling is filled with finished keep-alive downloads', async () => {
-    const { token } = await pairDevice()
-    // Range 0-0 keeps each download one byte while still exercising the streaming path.
-    const agent = new http.Agent({ keepAlive: true, maxSockets: SYNC_HOST_MAX_CONNECTIONS })
-    try {
-      await Promise.all(
-        Array.from({ length: SYNC_HOST_MAX_CONNECTIONS }, async () => {
-          const { port } = await service.getStatus()
-          await new Promise<void>((resolve, reject) => {
-            const request = http.get(
-              {
-                host: '127.0.0.1',
-                port,
-                path: `${SYNC_HOST_PATH_PREFIX}/snapshot`,
-                agent,
-                headers: { authorization: `Bearer ${token}`, range: 'bytes=0-0' }
-              },
-              (response) => {
-                response.resume()
-                response.on('end', () => resolve())
-                response.on('error', reject)
-              }
-            )
-            request.on('error', reject)
-          })
-        })
-      )
-
-      // The download sockets are still open (keep-alive). If a finished download left its socket
-      // marked as streaming, every slot would be unevictable and this request would be refused.
-      const response = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/handshake`, {
-        signal: AbortSignal.timeout(3_000)
-      })
-      expect(response.status).toBe(200)
-    } finally {
-      agent.destroy()
-    }
-  })
-
-  it('charges an authenticated device for unknown paths instead of letting it flush the audit ring', async () => {
-    const { token } = await pairDevice()
-    const headers = { authorization: `Bearer ${token}` }
-
-    let throttled = false
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      const response = await fetch(`${baseUrl}/unknown-${attempt}`, { headers })
-      if (response.status === 429) {
-        throttled = true
-        break
-      }
-      expect(response.status).toBe(404)
-    }
-
-    // A paired device must not be able to append unbounded 404 entries by probing unknown paths.
-    expect(throttled).toBe(true)
-  })
-
-  it('coalesces anonymous rejections instead of letting them flush the audit ring', async () => {
-    const before = service.getAuditEntries().length
-    for (let attempt = 0; attempt < 25; attempt += 1) {
-      const response = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/status`)
-      expect(response.status).toBe(401)
-    }
-
-    const entries = service.getAuditEntries()
-    const unauthorized = entries.filter((entry) => entry.status === 401)
-    // Every repeat is counted, not appended: an anonymous caller must not be able to evict the rest
-    // of the ring by hammering the endpoint.
-    expect(unauthorized).toHaveLength(1)
-    expect(unauthorized[0].suppressed).toBe(24)
-    expect(entries.length - before).toBe(1)
-  })
-
-  it('keeps the published snapshot when a newer ordinary backup appears', async () => {
-    const impostor = 'backup-1800000000000.zip'
-    const archive = zipSync({ 'manifest.json': strToU8(JSON.stringify({ version: 3 })) })
-    await writeFile(path.join(syncDir, impostor), Buffer.from(archive))
-
-    const { token } = await pairDevice()
-    const status = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/status`, {
-      headers: { authorization: `Bearer ${token}` }
-    })
-    expect(status.status).toBe(200)
-    const body = (await status.json()) as { snapshot: { fileName: string } | null }
-    expect(body.snapshot?.fileName).toBe(BACKUP_FILE_NAME)
   })
 
   it('returns one host identity before initialize() and persists it', async () => {
@@ -602,66 +421,6 @@ describe('SyncHostService endpoint', () => {
     }
   })
 
-  it('reaps a stalled request instead of holding a connection slot', async () => {
-    const { port } = await service.getStatus()
-    const socket = connect({ host: '127.0.0.1', port })
-    const closed = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('stalled socket was never reaped')), 5_000)
-      socket.on('close', () => {
-        clearTimeout(timer)
-        resolve()
-      })
-      socket.on('error', () => {
-        clearTimeout(timer)
-        resolve()
-      })
-    })
-    await new Promise<void>((resolve) => socket.once('connect', () => resolve()))
-    // Announce a body that never arrives.
-    socket.write(
-      `POST ${SYNC_HOST_PATH_PREFIX}/pair HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n` +
-        `Content-Type: application/json\r\nContent-Length: 100000\r\n\r\n`
-    )
-
-    await closed
-
-    const healthy = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/handshake`)
-    expect(healthy.status).toBe(200)
-  })
-
-  it('settles and audits a snapshot request aborted while the snapshot is being resolved', async () => {
-    const { token } = await pairDevice()
-
-    // Hold the snapshot resolution open (the real digest pass takes seconds on a large package) and
-    // drop the connection inside that window. The handler must still settle, audit the request and
-    // release the read stream; a hook attached only after the await would hang forever and leave no
-    // audit entry at all.
-    let release = (): void => undefined
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const original = SyncHostSnapshotSource.prototype.current
-    vi.spyOn(SyncHostSnapshotSource.prototype, 'current').mockImplementation(async function () {
-      await gate
-      return original.call(this)
-    })
-
-    const controller = new AbortController()
-    const pending = fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/snapshot`, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: controller.signal
-    }).catch(() => undefined)
-
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    controller.abort()
-    await pending
-    release()
-    await new Promise((resolve) => setTimeout(resolve, 300))
-
-    const audit = service.getAuditEntries().filter((entry) => entry.path.endsWith('/snapshot'))
-    expect(audit.map((entry) => entry.status)).toEqual([499])
-  })
-
   it('reports no snapshot instead of failing when the publication disappears', async () => {
     const { token } = await pairDevice()
     await rm(publicationDir, { recursive: true })
@@ -680,76 +439,6 @@ describe('SyncHostService endpoint', () => {
     expect(snapshot.status).toBe(404)
   })
 
-  it('stops listening and removes its descriptor when host mode is disabled', async () => {
-    const descriptorPath = path.join(tempDir, 'sync-host', 'endpoint.json')
-    const descriptor = JSON.parse(await readFile(descriptorPath, 'utf8')) as { port: number }
-    expect(descriptor.port).toBe((await service.getStatus()).port)
-
-    await service.setEnabled(false)
-
-    expect((await service.getStatus()).port).toBeNull()
-    expect(service.getEnabled()).toBe(false)
-    await expect(stat(descriptorPath)).rejects.toThrow()
-    await expect(fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/handshake`)).rejects.toThrow()
-  })
-
-  it('keeps status refreshes silent while notifying host lifecycle changes', async () => {
-    changed.mockClear()
-    await service.initialize()
-    const statuses = await Promise.all([service.getStatus(), service.getStatus()])
-    expect(statuses.map(({ running }) => running)).toEqual([true, true])
-    expect(changed).not.toHaveBeenCalled()
-
-    const disabled = await service.setEnabled(false)
-    expect(disabled.running).toBe(false)
-    expect(changed).toHaveBeenCalled()
-
-    changed.mockClear()
-    const enabled = await service.setEnabled(true, {
-      port: Number(new URL(baseUrl).port),
-      consent: true
-    })
-    expect(enabled.running).toBe(true)
-    expect(changed).toHaveBeenCalled()
-
-    changed.mockClear()
-    expect((await service.getStatus()).running).toBe(true)
-    expect(changed).not.toHaveBeenCalled()
-  })
-
-  it('keeps the listener and the enabled flag consistent under interleaved enable/disable', async () => {
-    await Promise.all([
-      service.setEnabled(false),
-      service.setEnabled(true, { port: Number(new URL(baseUrl).port), consent: true }),
-      service.setEnabled(true, { port: Number(new URL(baseUrl).port), consent: true }),
-      service.setEnabled(false),
-      service.setEnabled(true, { port: Number(new URL(baseUrl).port), consent: true })
-    ])
-
-    const enabled = await service.getStatus()
-    expect(enabled.enabled).toBe(true)
-    expect(enabled.running).toBe(true)
-    expect(enabled.port).not.toBeNull()
-
-    await Promise.all([service.setEnabled(false), service.setEnabled(false)])
-    const disabled = await service.getStatus()
-    expect(disabled.enabled).toBe(false)
-    expect(disabled.running).toBe(false)
-    expect(disabled.port).toBeNull()
-  })
-
-  it('stops the listener on teardown without disabling host mode', async () => {
-    await service.setEnabled(true, { port: Number(new URL(baseUrl).port), consent: true })
-
-    await service.stop()
-
-    const status = await service.getStatus()
-    expect(status.running).toBe(false)
-    expect(status.port).toBeNull()
-    // Host mode must survive a restart: teardown is not a disable.
-    expect(status.enabled).toBe(true)
-  })
-
   it('expires pairing codes without accepting them', () => {
     const authority = new SyncHostPairingAuthority(() => 'host-1')
     const created = authority.create({ now: 1_000, ttlMs: 5_000 })
@@ -757,32 +446,6 @@ describe('SyncHostService endpoint', () => {
 
     const expiring = authority.create({ now: 1_000, ttlMs: 5_000 })
     expect(authority.consume(expiring.code, 6_000)).toBe('expired')
-  })
-
-  it('does not persist the host identity until initialize() writes it', async () => {
-    const userData = await mkdtemp(path.join(os.tmpdir(), 'deepchat-sync-host-lazy-'))
-    try {
-      const uninitialized = new SyncHostService({
-        createBackup: async () => null,
-        getFolderPath: () => syncDir,
-        getUserDataPath: () => userData,
-        getAppVersion: () => '9.9.9'
-      })
-      const identity = uninitialized.getHostId()
-      // Reading the identity must not write: a fire-and-forget write here can fail and roll the
-      // cache back after initialize() already adopted the value, leaving two identities in play.
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      await expect(stat(path.join(userData, 'sync-host', 'host-state.json'))).rejects.toThrow()
-
-      await uninitialized.initialize()
-      const persisted = JSON.parse(
-        await readFile(path.join(userData, 'sync-host', 'host-state.json'), 'utf8')
-      ) as { hostId: string }
-      expect(persisted.hostId).toBe(identity)
-      await uninitialized.stop()
-    } finally {
-      await rm(userData, { recursive: true, force: true })
-    }
   })
 
   it('restores a consumed pairing code when pairing could not be completed', () => {

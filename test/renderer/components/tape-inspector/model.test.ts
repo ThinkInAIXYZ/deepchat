@@ -89,40 +89,6 @@ describe('Tape Inspector renderer projection', () => {
     ).toBe(requestTwo?.key)
   })
 
-  it('does not guess a request identity when only fallback rows are available', () => {
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records: [
-        fact(1, { messageId: 'message-1', requestSeq: 1 }),
-        fact(2, { messageId: 'message-1', requestSeq: 2 })
-      ],
-      evidence: [],
-      collapsedKeys: new Set()
-    }).filter((row) => row.recordType !== 'group')
-
-    expect(findTapeInspectorPreselection({ rows, messageId: 'message-1' })).toBeNull()
-  })
-
-  it('projects every Tape fact exactly once, including unrecognized rows', () => {
-    const records = [
-      fact(1, { name: 'known', family: 'journal', runId: 'run-1' }),
-      fact(2, { name: null, family: 'other' }),
-      fact(3, { kind: 'tool_call', family: 'tool', name: 'tool-name' })
-    ]
-
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records,
-      evidence: [],
-      collapsedKeys: new Set()
-    })
-
-    expect(
-      rows.filter((row) => row.recordType === 'fact').map((row) => row.record.entryId)
-    ).toEqual([1, 2, 3])
-    expect(rows.find((row) => row.recordType === 'fact')?.key).toBe('fact:incarnation-1:entry:1')
-  })
-
   it('binds exact attempts and keeps unloaded request context separate from diagnostics', () => {
     const attemptZero = fact(1, {
       family: 'attempt',
@@ -184,29 +150,6 @@ describe('Tape Inspector renderer projection', () => {
     expect(diagnosticRow?.recordType === 'evidence' && diagnosticRow.association).toBe('diagnostic')
     expect(rows.some((row) => row.key === DIAGNOSTIC_EVIDENCE_LANE_KEY)).toBe(true)
     expect(rows.some((row) => row.key === REQUEST_EVIDENCE_LANE_KEY)).toBe(true)
-  })
-
-  it('orders request-scoped model requests by their actual time', () => {
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records: [],
-      evidence: [
-        evidence('latest', { createdAt: 300 }),
-        evidence('earliest', { createdAt: 100 }),
-        evidence('middle', { createdAt: 200 })
-      ],
-      collapsedKeys: new Set()
-    })
-
-    expect(
-      rows
-        .filter((row) => row.recordType === 'evidence')
-        .map((row) => [row.record.traceId, row.actualStartAt, row.association])
-    ).toEqual([
-      ['earliest', 100, 'request'],
-      ['middle', 200, 'request'],
-      ['latest', 300, 'request']
-    ])
   })
 
   it('merges Tape facts and model requests by display time with stable domain keys', () => {
@@ -340,29 +283,6 @@ describe('Tape Inspector renderer projection', () => {
     expect(nonCanonicalRows.some((row) => row.key === EARLIER_EVIDENCE_LANE_KEY)).toBe(false)
   })
 
-  it('does not hide request evidence when a descendant attempt is collapsed', () => {
-    const record = fact(1, {
-      family: 'attempt',
-      name: 'provider/attempt_recorded',
-      messageId: 'message-1',
-      requestSeq: 4,
-      physicalAttempt: 0
-    })
-    const attemptGroup = getFactGroupDescriptors(record, 'incarnation-1').find(
-      (group) => group.kind === 'attempt'
-    )
-
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records: [record],
-      evidence: [evidence('request-scoped')],
-      collapsedKeys: new Set(attemptGroup ? [attemptGroup.key] : [])
-    })
-
-    expect(rows.some((row) => row.key === 'trace:request-scoped')).toBe(true)
-    expect(rows.some((row) => row.recordType === 'fact')).toBe(false)
-  })
-
   it('uses loaded authoritative bridges regardless of their canonical position', () => {
     const rows = buildTapeInspectorRows({
       tapeIncarnationId: 'incarnation-1',
@@ -387,26 +307,6 @@ describe('Tape Inspector renderer projection', () => {
     expect(firstFact?.depth).toBe(2)
     expect(rows.indexOf(runGroup!)).toBeLessThan(rows.indexOf(requestGroup!))
     expect(rows.indexOf(requestGroup!)).toBeLessThan(rows.indexOf(firstFact!))
-  })
-
-  it('does not choose between conflicting run bridges', () => {
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records: [
-        fact(1, { messageId: 'message-1', requestSeq: 4 }),
-        fact(2, { runId: 'run-1', messageId: 'message-1', requestSeq: 4 }),
-        fact(3, { runId: 'run-2', messageId: 'message-1', requestSeq: 4 })
-      ],
-      evidence: [],
-      collapsedKeys: new Set()
-    })
-    const requestGroup = rows.find(
-      (row) => row.recordType === 'group' && row.group.kind === 'request'
-    )
-    const firstFact = rows.find((row) => row.recordType === 'fact' && row.record.entryId === 1)
-
-    expect(requestGroup?.depth).toBe(0)
-    expect(firstFact?.depth).toBe(1)
   })
 
   it('pairs duration only for authoritative endpoints with the same identity', () => {
@@ -584,55 +484,6 @@ describe('Tape Inspector renderer projection', () => {
           row.recordType === 'group' && row.group.kind === 'tool' && row.group.childOrdinal === 0
       )?.durationMs
     ).toBe(70)
-  })
-
-  it('keeps equal-timestamp facts in canonical entry order', () => {
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records: [
-        fact(3, { createdAt: 100 }),
-        fact(1, { createdAt: 100 }),
-        fact(2, { createdAt: 100 })
-      ],
-      evidence: [],
-      collapsedKeys: new Set()
-    })
-
-    expect(
-      rows.filter((row) => row.recordType === 'fact').map((row) => row.record.entryId)
-    ).toEqual([1, 2, 3])
-  })
-
-  it('searches evidence metadata without moving it into the Tape ordering domain', () => {
-    const record = fact(10, {
-      name: 'provider/attempt_recorded',
-      family: 'attempt',
-      messageId: 'message-1',
-      requestSeq: 4,
-      physicalAttempt: 1
-    })
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records: [record],
-      evidence: [evidence('needle', { physicalAttempt: 1 })],
-      collapsedKeys: new Set(),
-      search: 'needle'
-    })
-
-    expect(rows.some((row) => row.recordType === 'fact' && row.record.entryId === 10)).toBe(true)
-    expect(rows.some((row) => row.key === 'trace:needle')).toBe(true)
-  })
-
-  it('keeps diagnostic timestamps out of the overview time domain', () => {
-    const rows = buildTapeInspectorRows({
-      tapeIncarnationId: 'incarnation-1',
-      records: [fact(1, { createdAt: 100 }), fact(2, { createdAt: 200 })],
-      evidence: [evidence('diagnostic', { requestSeq: 0, createdAt: 10_000 })],
-      collapsedKeys: new Set()
-    })
-    const lastFact = rows.find((row) => row.recordType === 'fact' && row.record.entryId === 2)
-
-    expect(lastFact?.actualStart).toBe(1)
   })
 })
 

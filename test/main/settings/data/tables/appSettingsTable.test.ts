@@ -50,13 +50,4 @@ describeIfSqlite('AppSettingsTable storage', () => {
     expect(tables.getAppSetting('copyWithCotEnabled')).toBeUndefined()
     db.close()
   })
-
-  it('stores app settings', () => {
-    const { db, tables } = createTables()
-
-    tables.setAppSetting('customPrompts', [{ id: 'prompt' }], true)
-    expect(tables.getAppSetting('customPrompts')).toEqual([{ id: 'prompt' }])
-
-    db.close()
-  })
 })

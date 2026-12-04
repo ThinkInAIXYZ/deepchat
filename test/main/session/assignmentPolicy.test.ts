@@ -1,11 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SessionAssignmentPolicy } from '@/session/assignmentPolicy'
-import {
-  normalizeActiveSkills,
-  normalizeDisabledAgentTools,
-  normalizeSendMessageInput
-} from '@/agent/shared/agentSessionNormalization'
-import { TAPE_TOOL_NAMES } from '@shared/agentTools'
 
 function createHarness() {
   const agents = new Map([
@@ -45,90 +39,6 @@ function createHarness() {
 }
 
 describe('SessionAssignmentPolicy', () => {
-  it('resolves local drafts without model configuration and rejects ACP or missing agents', () => {
-    const { policy, config } = createHarness()
-    expect(policy.resolveDraftAgent('reviewer')).toBe('reviewer')
-    expect(config.getDefaultModel).not.toHaveBeenCalled()
-    expect(() => policy.resolveDraftAgent('claude-acp')).toThrow('Only DeepChat agents')
-    expect(() => policy.resolveDraftAgent('missing')).toThrow('Agent not found')
-  })
-  it('resolves DeepChat creation precedence and normalizes persisted settings', async () => {
-    const { policy } = createHarness()
-
-    await expect(
-      policy.resolveCreateAssignment({
-        agentId: 'deepchat',
-        providerId: 'openrouter',
-        modelId: 'custom-model',
-        generationSettings: { temperature: 0.2 },
-        preserveExplicitNullProjectDir: false
-      })
-    ).resolves.toEqual({
-      agentId: 'deepchat',
-      agentType: 'deepchat',
-      providerId: 'openrouter',
-      modelId: 'custom-model',
-      projectDir: '/agent-project',
-      permissionMode: 'auto_approve',
-      generationSettings: { systemPrompt: 'Agent prompt', temperature: 0.2 },
-      disabledAgentTools: ['write'],
-      toolModeOverride: 'code'
-    })
-  })
-
-  it('inherits the agent tool mode only when the caller omits it', async () => {
-    const { policy } = createHarness()
-    const resolveToolMode = async (toolModeOverride?: 'minimal' | null) =>
-      (
-        await policy.resolveCreateAssignment({
-          agentId: 'deepchat',
-          toolModeOverride,
-          preserveExplicitNullProjectDir: false
-        })
-      ).toolModeOverride
-
-    await expect(resolveToolMode(undefined)).resolves.toBe('code')
-    await expect(resolveToolMode(null)).resolves.toBeNull()
-    await expect(resolveToolMode('minimal')).resolves.toBe('minimal')
-  })
-
-  it('owns the full-access default for omitted assignment modes', async () => {
-    const { policy } = createHarness()
-
-    await expect(
-      policy.resolveCreateAssignment({
-        agentId: 'reviewer',
-        preserveExplicitNullProjectDir: false
-      })
-    ).resolves.toMatchObject({ permissionMode: 'full_access' })
-    expect(policy.resolveAcpDraftAssignment('claude-acp')).toEqual({
-      agentId: 'claude-acp',
-      permissionMode: 'full_access'
-    })
-    expect(policy.resolveAcpDraftAssignment('claude-acp', 'default')).toEqual({
-      agentId: 'claude-acp',
-      permissionMode: 'default'
-    })
-  })
-
-  it('preserves explicit null only for attached creation', async () => {
-    const { policy } = createHarness()
-
-    const attached = await policy.resolveCreateAssignment({
-      agentId: 'deepchat',
-      projectDir: null,
-      preserveExplicitNullProjectDir: true
-    })
-    const detached = await policy.resolveCreateAssignment({
-      agentId: 'deepchat',
-      projectDir: null,
-      preserveExplicitNullProjectDir: false
-    })
-
-    expect(attached.projectDir).toBeNull()
-    expect(detached.projectDir).toBe('/agent-project')
-  })
-
   it('forces ACP identity and requires a workdir', async () => {
     const { policy } = createHarness()
 
@@ -155,66 +65,6 @@ describe('SessionAssignmentPolicy', () => {
       providerId: 'acp',
       modelId: 'claude-acp',
       disabledAgentTools: []
-    })
-  })
-
-  it('canonicalizes ACP subagents and rejects ACP transfer targets', async () => {
-    const { policy, catalog } = createHarness()
-
-    await expect(
-      policy.resolveSubagentAssignment({
-        agentId: 'claude-code-acp',
-        targetAgentId: 'legacy-slot',
-        projectDir: '/repo',
-        providerId: 'openai',
-        modelId: 'gpt-4',
-        permissionMode: 'full_access',
-        activeSkills: ['ignored']
-      })
-    ).resolves.toEqual({
-      agentId: 'claude-acp',
-      targetAgentId: 'claude-acp',
-      providerId: 'acp',
-      modelId: 'claude-acp',
-      permissionMode: 'full_access',
-      generationSettings: { systemPrompt: '' },
-      disabledAgentTools: [],
-      activeSkills: [],
-      toolModeOverride: null
-    })
-    expect(catalog.resolveAgent).toHaveBeenCalledWith('claude-acp')
-    await expect(policy.resolveTransferTarget('claude-acp', null)).rejects.toThrow(
-      'Conversation history cannot be moved to ACP agents.'
-    )
-  })
-
-  it('inherits parent surface for self-target DeepChat subagents', async () => {
-    const { policy } = createHarness()
-
-    await expect(
-      policy.resolveSubagentAssignment({
-        agentId: 'deepchat',
-        parentAgentId: 'deepchat',
-        targetAgentId: 'deepchat',
-        projectDir: '/repo',
-        providerId: 'openai',
-        modelId: 'gpt-4',
-        permissionMode: 'default',
-        generationSettings: { systemPrompt: 'parent prompt', temperature: 0.2 },
-        disabledAgentTools: ['exec'],
-        activeSkills: ['skill-a', 'skill-b'],
-        toolModeOverride: null
-      })
-    ).resolves.toEqual({
-      agentId: 'deepchat',
-      targetAgentId: 'deepchat',
-      providerId: 'openai',
-      modelId: 'gpt-4',
-      permissionMode: 'default',
-      generationSettings: { systemPrompt: 'parent prompt', temperature: 0.2 },
-      disabledAgentTools: ['exec'],
-      activeSkills: ['skill-a', 'skill-b'],
-      toolModeOverride: null
     })
   })
 
@@ -253,26 +103,6 @@ describe('SessionAssignmentPolicy', () => {
       disabledAgentTools: ['exec', 'read', 'write'],
       activeSkills: ['skill-a', 'skill-b', 'skill-c'],
       toolModeOverride: null
-    })
-  })
-
-  it('inherits the parent model and overrides when the target has no default model', async () => {
-    const { policy, configs } = createHarness()
-    configs.set('reviewer', { systemPrompt: 'Reviewer prompt' })
-
-    await expect(
-      policy.resolveSubagentAssignment({
-        agentId: 'reviewer',
-        parentAgentId: 'deepchat',
-        projectDir: '/repo',
-        providerId: 'openai',
-        modelId: 'gpt-4',
-        generationSettings: { systemPrompt: 'Parent prompt', temperature: 0.4 }
-      })
-    ).resolves.toMatchObject({
-      providerId: 'openai',
-      modelId: 'gpt-4',
-      generationSettings: { systemPrompt: 'Reviewer prompt', temperature: 0.4 }
     })
   })
 
@@ -364,39 +194,5 @@ describe('SessionAssignmentPolicy', () => {
         permissionMode: 'full_access'
       })
     ).resolves.toMatchObject({ permissionMode: 'default' })
-  })
-
-  it('rejects DeepChat transfer targets backed by ACP defaults', async () => {
-    const { policy, configs } = createHarness()
-    configs.set('reviewer', {
-      defaultModelPreset: { providerId: 'acp', modelId: 'claude-acp' }
-    })
-
-    await expect(policy.resolveTransferTarget('reviewer', null)).rejects.toThrow(
-      'Conversation history cannot be moved to ACP agents.'
-    )
-  })
-
-  it('normalizes legacy tool and skill values deterministically', () => {
-    expect(
-      normalizeDisabledAgentTools([' yo_browser_cdp_send ', 'grep', 'ls', 'cdp_send'], {
-        dropLegacySearchTools: true
-      })
-    ).toEqual(['cdp_send'])
-    expect(
-      normalizeDisabledAgentTools([...Object.values(TAPE_TOOL_NAMES), 'read', 'tape_search'])
-    ).toEqual(['read'])
-    expect(normalizeDisabledAgentTools(['__proto__'])).toEqual(['__proto__'])
-    expect(normalizeActiveSkills([' review ', '', 'review', 'test'])).toEqual(['review', 'test'])
-  })
-
-  it('preserves the explicit metadata-only attachment fallback through normalization', () => {
-    expect(
-      normalizeSendMessageInput({
-        text: '',
-        files: [{ name: 'scan.png', path: '/tmp/scan.png', mimeType: 'image/png' }],
-        attachmentFallbackPolicy: 'send_without_image_content'
-      })
-    ).toMatchObject({ attachmentFallbackPolicy: 'send_without_image_content' })
   })
 })

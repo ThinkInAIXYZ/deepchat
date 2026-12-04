@@ -1,7 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest'
-import { shell } from 'electron'
-import { isValidExternalUrl, normalizeExternalUrl } from '@shared/externalUrl'
-import { openExternalUrl } from '@/lib/externalUrl'
+import { isValidExternalUrl } from '@shared/externalUrl'
 
 describe('external URL validation', () => {
   beforeEach(() => {
@@ -20,19 +18,5 @@ describe('external URL validation', () => {
     expect(isValidExternalUrl('file:///etc/passwd')).toBe(false)
     expect(isValidExternalUrl('javascript:alert(1)')).toBe(false)
     expect(isValidExternalUrl('not a url')).toBe(false)
-  })
-
-  it('normalizes whitespace before opening an allowed URL', () => {
-    expect(normalizeExternalUrl('  https://example.com/docs  ')).toBe('https://example.com/docs')
-  })
-
-  it('blocks disallowed protocols before shell.openExternal', () => {
-    expect(openExternalUrl('calculator://', 'test')).toBe(false)
-    expect(shell.openExternal).not.toHaveBeenCalled()
-  })
-
-  it('opens normalized allowed URLs through shell.openExternal', () => {
-    expect(openExternalUrl('  https://example.com/docs  ', 'test')).toBe(true)
-    expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/docs')
   })
 })

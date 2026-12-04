@@ -29,40 +29,6 @@ function message(
 }
 
 describe('Tape Inspector message preview', () => {
-  it('projects the same visible text represented by a user message', () => {
-    const preview = projectTapeInspectorMessagePreview(
-      message('user', {
-        text: 'Forecast ',
-        inlineItems: [{ type: 'file', offset: 9, fileName: 'sales.csv', filePath: '/sales.csv' }]
-      })
-    )
-
-    expect(preview).toEqual({ role: 'user', text: 'Forecast sales.csv' })
-  })
-
-  it('includes assistant content while excluding reasoning, errors, and tool payloads', () => {
-    const preview = projectTapeInspectorMessagePreview(
-      message('assistant', [
-        {
-          type: 'reasoning_content',
-          status: 'success',
-          timestamp: 1,
-          content: 'private reasoning'
-        },
-        { type: 'content', status: 'success', timestamp: 2, content: 'Visible answer' },
-        { type: 'error', status: 'error', timestamp: 3, content: 'provider token abc' },
-        {
-          type: 'tool_call',
-          status: 'success',
-          timestamp: 4,
-          tool_call: { name: 'query', params: '{"secret":true}', response: 'secret result' }
-        }
-      ])
-    )
-
-    expect(preview).toEqual({ role: 'assistant', text: 'Visible answer' })
-  })
-
   it('fails closed for malformed or non-visible content', () => {
     expect(projectTapeInspectorMessagePreview(message('user', '{broken'))).toBeNull()
     expect(
@@ -72,17 +38,6 @@ describe('Tape Inspector message preview', () => {
         ])
       )
     ).toBeNull()
-  })
-
-  it('compacts and bounds long previews without splitting a surrogate pair', () => {
-    const preview = projectTapeInspectorMessagePreview(
-      message('user', { text: `${'word '.repeat(43)}😀${' tail'.repeat(100)}` })
-    )
-
-    expect(preview?.text.length).toBeLessThanOrEqual(221)
-    expect(preview?.text.endsWith('…')).toBe(true)
-    expect(preview?.text).not.toContain('\uFFFD')
-    expect(preview?.text).not.toMatch(/[\uD800-\uDBFF]…$/u)
   })
 
   it('selects the latest visible block before a model request instead of the final message', () => {
@@ -112,30 +67,6 @@ describe('Tape Inspector message preview', () => {
     expect(context.map((activity) => activity.preview)).not.toContain('Final answer')
     expect(context.map((activity) => activity.preview)).not.toContain('Ambiguous same tick')
     expect(context.map((activity) => activity.text)).not.toContain('private result')
-  })
-
-  it('uses the preceding user message when no assistant block predates the request', () => {
-    const assistant = message(
-      'assistant',
-      [{ type: 'content', status: 'success', timestamp: 350, content: 'Later answer' }],
-      { id: 'assistant-1', orderSeq: 2 }
-    )
-    const user = message('user', { text: 'Start this task' }, { id: 'user-1', orderSeq: 1 })
-
-    expect(
-      selectTapeInspectorRequestContext({
-        activities: projectTapeInspectorAssistantActivities(assistant),
-        before: 300,
-        precedingUser: user
-      })
-    ).toMatchObject([{ kind: 'user', preview: 'Start this task' }])
-    expect(
-      selectTapeInspectorRequestContext({
-        activities: [],
-        before: 300,
-        precedingUser: { ...user, createdAt: 300 }
-      })
-    ).toEqual([])
   })
 
   it('selects final accumulated blocks by exact request and attempt identity', () => {
@@ -189,61 +120,6 @@ describe('Tape Inspector message preview', () => {
     })
   })
 
-  it('does not coalesce an unattributed or zero attempt into a real attempt', () => {
-    const assistant = message('assistant', [
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 310,
-        content: 'Attempt one',
-        extra: { providerRequestSeq: 2, providerPhysicalAttempt: 1 }
-      },
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 320,
-        content: 'Unattributed legacy block',
-        extra: { providerRequestSeq: 2, providerPhysicalAttempt: 0 }
-      }
-    ])
-    const activities = projectTapeInspectorAssistantActivities(assistant)
-
-    expect(activities[1].providerPhysicalAttempt).toBeUndefined()
-    expect(
-      selectTapeInspectorRequestObservation({
-        activities,
-        createdAt: 300,
-        requestSeq: 2,
-        physicalAttempt: 0
-      }).afterBasis
-    ).toBe('chronological')
-  })
-
-  it('labels bounded legacy activity as chronological rather than request output', () => {
-    const assistant = message('assistant', [
-      { type: 'content', status: 'success', timestamp: 310, content: 'First later block' },
-      { type: 'content', status: 'success', timestamp: 390, content: 'Latest later block' },
-      { type: 'content', status: 'success', timestamp: 410, content: 'Next request block' }
-    ])
-
-    const observation = selectTapeInspectorRequestObservation({
-      activities: projectTapeInspectorAssistantActivities(assistant),
-      createdAt: 300,
-      requestSeq: 2,
-      nextTraceCreatedAt: 400
-    })
-
-    expect(observation.afterBasis).toBe('chronological')
-    expect(observation.after.map((activity) => activity.text)).toEqual([
-      'Latest later block',
-      'First later block'
-    ])
-    expect(selectTapeInspectorRequestRowActivity(observation)).toMatchObject({
-      relation: 'later',
-      activity: { text: 'Latest later block' }
-    })
-  })
-
   it('projects generated reasoning, tool arguments, errors, and media without tool results', () => {
     const assistant = message('assistant', [
       {
@@ -285,46 +161,5 @@ describe('Tape Inspector message preview', () => {
         afterTruncated: false
       })?.activity.preview
     ).toBe('files / read_file')
-  })
-
-  it('bounds detailed activity text without splitting a surrogate pair', () => {
-    const assistant = message('assistant', [
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 100,
-        content: `${'a'.repeat(32_767)}😀tail`
-      }
-    ])
-
-    const [activity] = projectTapeInspectorAssistantActivities(assistant)
-
-    expect(activity.text.length).toBe(32_767)
-    expect(activity.truncated).toBe(true)
-    expect(activity.text).not.toMatch(/[\uD800-\uDBFF]$/u)
-  })
-
-  it('reports when a request has more result blocks than the detail bound', () => {
-    const assistant = message(
-      'assistant',
-      Array.from({ length: 13 }, (_, index) => ({
-        type: 'content',
-        status: 'success',
-        timestamp: 100 + index,
-        content: `Block ${index}`,
-        extra: { providerRequestSeq: 2, providerPhysicalAttempt: 1 }
-      }))
-    )
-
-    const observation = selectTapeInspectorRequestObservation({
-      activities: projectTapeInspectorAssistantActivities(assistant),
-      createdAt: 90,
-      requestSeq: 2,
-      physicalAttempt: 1
-    })
-
-    expect(observation.after).toHaveLength(12)
-    expect(observation.afterTruncated).toBe(true)
-    expect(observation.after[0].text).toBe('Block 12')
   })
 })

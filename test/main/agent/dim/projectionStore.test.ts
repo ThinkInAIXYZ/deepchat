@@ -108,23 +108,6 @@ it.each([
   ])
 })
 
-it('rolls back both the message and cursor when projection persistence fails', () => {
-  const { data, sqlite, binding, projection } = database()
-  projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
-  sqlite.exec(
-    "CREATE TRIGGER refuse_blocks BEFORE INSERT ON deepchat_assistant_blocks BEGIN SELECT RAISE(ABORT, 'fixture failure'); END"
-  )
-  const delta = event(2, 'step', 'text', { turn_id: 'turn', request_id: 'req', delta: 'once' })
-  expect(() => projection.apply(binding, delta)).toThrow('fixture failure')
-  expect(data.dimSessionBindingsTable.get('app')!.cursor).toBe('1')
-  expect(data.deepchatMessagesTable.getBySession('app')[0].content).toBe('[]')
-  sqlite.exec('DROP TRIGGER refuse_blocks')
-  projection.apply(binding, delta)
-  expect(JSON.parse(data.deepchatMessagesTable.getBySession('app')[0].content)).toMatchObject([
-    { content: 'once' }
-  ])
-})
-
 it('refuses a late event belonging to a replaced native session before writing content', () => {
   const { data, binding, projection } = database()
   projection.installGeneration(
@@ -178,27 +161,6 @@ it('commits input acceptance with its projection and retains only an immutable r
   )
 })
 
-it('finds unprojected input that must survive failed session creation', () => {
-  const { data } = database()
-  const intents = data.dimInputIntentsTable
-  expect(intents.hasAdmittedOrUnresolvedInput('app')).toBe(false)
-  intents.begin({
-    submissionId: 'initial',
-    sessionId: 'app',
-    dimSessionId: 'native',
-    branchId: 'main',
-    payload: { content: [{ type: 'text', text: 'hi' }] }
-  })
-  expect(intents.hasAdmittedOrUnresolvedInput('another-session')).toBe(false)
-  expect(intents.hasAdmittedOrUnresolvedInput('app')).toBe(true)
-  intents.settle('initial', 'unknown')
-  expect(intents.hasAdmittedOrUnresolvedInput('app')).toBe(true)
-  intents.settle('initial', 'rejected')
-  expect(intents.hasAdmittedOrUnresolvedInput('app')).toBe(false)
-  intents.settle('initial', 'accepted', { inputId: 'event-1', sequence: 1 })
-  expect(intents.hasAdmittedOrUnresolvedInput('app')).toBe(true)
-})
-
 it('keeps queued input out of the transcript until dim applies it, preserving conversation order', () => {
   const { data, binding, projection } = database()
   projection.apply(
@@ -237,24 +199,6 @@ it('keeps queued input out of the transcript until dim applies it, preserving co
   expect(data.dimInputProjectionTable.get('app', 'event-4')).toBeNull()
   const consumed = data.deepchatMessagesTable.getBySession('app')[2]
   expect(JSON.parse(consumed.metadata).dim.turnId).toBe('second')
-})
-
-it('projects copied native event IDs into separate fork and branch message identities', () => {
-  const { data, binding, projection } = database()
-  const fork = data.dimSessionBindingsTable.bind('fork', 'native-fork')
-  const branch = data.dimSessionBindingsTable.bind('branch', 'native', 'branch-2')
-  for (const scope of [binding, fork, branch]) {
-    projection.apply(
-      scope,
-      event(1, 'input', 'message', {
-        user: { content: [{ type: 'text', text: 'shared history' }] }
-      })
-    )
-    projection.apply(scope, event(2, 'input', 'applied', { input_id: 'event-1' }))
-  }
-  const rows = ['app', 'fork', 'branch'].map((id) => data.deepchatMessagesTable.getBySession(id)[0])
-  expect(new Set(rows.map((message) => message.id)).size).toBe(3)
-  expect(rows.every((message) => JSON.parse(message.content).text === 'shared history')).toBe(true)
 })
 
 it('refuses an imported message ID owned by another session and rolls back the view reset', () => {

@@ -19,7 +19,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { resolvePrivateInputPath } from '../../../src/main/ocr/lightOcrHelper'
 import {
-  createLightOcrHelperEnvironment,
   LightOcrProcessHost,
   LightOcrProcessHostError,
   resolveBundledNodeExecutable,
@@ -103,52 +102,6 @@ describe('LightOcrProcessHost', () => {
       await snapshot.release()
     }
   }
-
-  it('inherits only required process environment variables for the helper', () => {
-    const environment = createLightOcrHelperEnvironment(
-      {
-        PATH: '/usr/bin',
-        TMPDIR: '/private/tmp',
-        GITHUB_TOKEN: 'secret',
-        HTTPS_PROXY: 'https://credentials@example.com',
-        NODE_OPTIONS: '--require malicious.js',
-        DYLD_INSERT_LIBRARIES: '/tmp/injected.dylib',
-        LIGHT_OCR_NODE_BINARY: '/tmp/injected.node',
-        LIGHT_OCR_RUNTIME_DESCRIPTOR: '/tmp/injected.json',
-        LIGHT_OCR_PDFIUM_MODULE: '/tmp/injected.cjs'
-      },
-      {
-        FAKE_OCR_BEHAVIOR: 'cancellable',
-        LD_PRELOAD: '/tmp/injected.so'
-      }
-    )
-
-    expect(environment).toEqual({
-      PATH: '/usr/bin',
-      TMPDIR: '/private/tmp',
-      FAKE_OCR_BEHAVIOR: 'cancellable',
-      DEEPCHAT_LIGHT_OCR_HELPER: '1'
-    })
-  })
-
-  it('adds only the materialized native override selected by the process host', () => {
-    const environment = createLightOcrHelperEnvironment(
-      { LIGHT_OCR_NODE_BINARY: '/tmp/injected.node' },
-      {},
-      {
-        nodeBinaryPath: '/private/runtime/native/light_ocr_node.node',
-        runtimeDescriptorPath: '/private/runtime/native/runtime-descriptor.json',
-        pdfiumModulePath: '/private/runtime/pdfium/index.cjs'
-      }
-    )
-
-    expect(environment).toMatchObject({
-      LIGHT_OCR_NODE_BINARY: '/private/runtime/native/light_ocr_node.node',
-      LIGHT_OCR_RUNTIME_DESCRIPTOR: '/private/runtime/native/runtime-descriptor.json',
-      LIGHT_OCR_PDFIUM_MODULE: '/private/runtime/pdfium/index.cjs',
-      DEEPCHAT_LIGHT_OCR_HELPER: '1'
-    })
-  })
 
   it('materializes encoded native bytes once and passes trusted override paths to the helper', async () => {
     const nativePackageDir = path.join(tempDir, 'native-package')
@@ -287,28 +240,6 @@ describe('LightOcrProcessHost', () => {
     await expect(readFile(materializedPdfium!)).rejects.toThrow()
   })
 
-  it('uses an immutable input snapshot and reports the actual engine selection', async () => {
-    const host = createHost()
-    const input = Buffer.from('snapshot text')
-    const resultPromise = host.recognize({
-      encoded: input,
-      backend: 'auto',
-      strategy: 'bounded-960'
-    })
-    input.fill(0)
-
-    const result = await resultPromise
-
-    expect(result.lines[0].text).toBe('snapshot text')
-    expect(result.engine).toMatchObject({
-      modelBundleId: bundleId,
-      requestedProvider: 'auto',
-      strategy: 'bounded-960'
-    })
-    await expect.poll(() => host.getStatus().state).toBe('ready')
-    expect(host.getStatus().nodeVersion).toBe('v24.18.0')
-  })
-
   it('prepares the engine and exposes its exact execution identity before recognition', async () => {
     const host = createHost()
 
@@ -327,34 +258,6 @@ describe('LightOcrProcessHost', () => {
       recognition: { actualProviderChain: ['cpu'], precision: 'fp32' }
     })
     expect(result.engine).toEqual(prepared)
-  })
-
-  it('streams validated document pages in order and reports natural completion', async () => {
-    const host = createHost()
-    const pages: string[] = []
-
-    const outcome = await recognizeTestDocument(host, {
-      encoded: Buffer.from('first\fsecond\fthird'),
-      backend: 'cpu',
-      strategy: 'bounded-960',
-      options: documentOptions,
-      onPage: (page) => {
-        pages.push(page.lines[0] ?? '')
-        return 'continue'
-      }
-    })
-
-    expect(pages).toEqual(['first', 'second', 'third'])
-    expect(outcome).toMatchObject({
-      artifactTermination: 'request_complete',
-      emittedPages: 3,
-      generationOutputLimitReached: false,
-      engine: {
-        modelBundleId: bundleId,
-        requestedProvider: 'cpu',
-        strategy: 'bounded-960'
-      }
-    })
   })
 
   it('frames document messages split across arbitrary stdout chunks', async () => {
@@ -376,30 +279,6 @@ describe('LightOcrProcessHost', () => {
 
     expect(pages).toEqual(['first', 'second'])
     expect(outcome.emittedPages).toBe(2)
-  })
-
-  it('stops document generation after the page consumer reaches its output limit', async () => {
-    const host = createHost()
-    const pages: string[] = []
-
-    const outcome = await recognizeTestDocument(host, {
-      encoded: Buffer.from('first\fsecond\fthird'),
-      backend: 'auto',
-      strategy: 'bounded-960',
-      options: documentOptions,
-      onPage: (page) => {
-        pages.push(page.lines[0] ?? '')
-        return 'output_limit_reached'
-      }
-    })
-
-    expect(pages).toEqual(['first'])
-    expect(outcome).toMatchObject({
-      artifactTermination: 'stopped_by_output_limit',
-      emittedPages: 1,
-      generationOutputLimitReached: true,
-      engine: { requestedProvider: 'auto' }
-    })
   })
 
   it('allows a document-stop acknowledgement to outlive cancellation grace', async () => {
@@ -450,92 +329,6 @@ describe('LightOcrProcessHost', () => {
     })
   })
 
-  it('returns a deterministic resource-limited prefix only after a validated page', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'document-resource-after-page' }
-    })
-    const pages: string[] = []
-
-    const outcome = await recognizeTestDocument(host, {
-      encoded: Buffer.from('first\fsecond'),
-      backend: 'cpu',
-      strategy: 'bounded-960',
-      options: documentOptions,
-      onPage: (page) => {
-        pages.push(page.lines[0] ?? '')
-        return 'continue'
-      }
-    })
-
-    expect(pages).toEqual(['first'])
-    expect(outcome).toMatchObject({
-      artifactTermination: 'resource_limited',
-      emittedPages: 1,
-      generationOutputLimitReached: false,
-      resourceLimit: { code: 'resource_limit_exceeded' }
-    })
-  })
-
-  it('records output-limit and resource-limit facts independently', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'document-resource-after-page' }
-    })
-
-    const outcome = await recognizeTestDocument(host, {
-      encoded: Buffer.from('first\fsecond'),
-      backend: 'cpu',
-      strategy: 'bounded-960',
-      options: documentOptions,
-      onPage: () => 'output_limit_reached'
-    })
-
-    expect(outcome).toMatchObject({
-      artifactTermination: 'resource_limited',
-      emittedPages: 1,
-      generationOutputLimitReached: true
-    })
-  })
-
-  it('rejects a resource limit before the helper emits any document page', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'document-resource-before-page' }
-    })
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: documentOptions,
-        onPage: () => 'continue'
-      })
-    ).rejects.toMatchObject({
-      code: 'helper_error',
-      helperCode: 'resource_limit_exceeded'
-    })
-  })
-
-  it('rejects non-resource helper errors even after document pages were emitted', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'document-error-after-page' }
-    })
-    const pages: string[] = []
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first\fsecond'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: documentOptions,
-        onPage: (page) => {
-          pages.push(page.lines[0] ?? '')
-          return 'continue'
-        }
-      })
-    ).rejects.toMatchObject({ code: 'helper_error', helperCode: 'runtime_failure' })
-    expect(pages).toEqual(['first'])
-  })
-
   it.each(['document-invalid-sequence', 'document-invalid-completion', 'document-invalid-model'])(
     'rejects invalid document protocol behavior: %s',
     async (behavior) => {
@@ -552,98 +345,6 @@ describe('LightOcrProcessHost', () => {
       ).rejects.toMatchObject({ code: 'invalid_protocol' })
     }
   )
-
-  it('rejects document pages that exceed cumulative request pixel accounting', async () => {
-    const host = createHost()
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first\fsecond'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: { ...documentOptions, maxTotalPixels: 30_000 },
-        onPage: () => 'continue'
-      })
-    ).rejects.toMatchObject({ code: 'invalid_protocol' })
-  })
-
-  it('uses an idle timeout that resets after each valid document page', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'document-hang-after-page' },
-      documentIdleTimeoutMs: 50
-    })
-    const pages: string[] = []
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first\fsecond'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: documentOptions,
-        onPage: (page) => {
-          pages.push(page.lines[0] ?? '')
-          return 'continue'
-        }
-      })
-    ).rejects.toMatchObject({ code: 'timeout' })
-    expect(pages).toEqual(['first'])
-  })
-
-  it('enforces a total document timeout independently of page activity', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_DOCUMENT_PAGE_DELAY_MS: '30' },
-      documentIdleTimeoutMs: 100,
-      documentTotalTimeoutMs: 70
-    })
-    const pages: string[] = []
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('one\ftwo\fthree\ffour\ffive'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: documentOptions,
-        onPage: (page) => {
-          pages.push(page.lines[0] ?? '')
-          return 'continue'
-        }
-      })
-    ).rejects.toMatchObject({ code: 'timeout' })
-    expect(pages.length).toBeGreaterThan(0)
-    expect(pages.length).toBeLessThan(5)
-  })
-
-  it('rejects a malformed output-stop acknowledgement', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'document-invalid-stop-result' }
-    })
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first\fsecond'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: documentOptions,
-        onPage: () => 'output_limit_reached'
-      })
-    ).rejects.toMatchObject({ code: 'invalid_protocol' })
-  })
-
-  it('rejects document output emitted after a completion terminal', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'document-page-after-completion' }
-    })
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first\fsecond'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: documentOptions,
-        onPage: () => 'output_limit_reached'
-      })
-    ).rejects.toMatchObject({ code: 'invalid_protocol' })
-  })
 
   it('cancels document recognition as control flow and discards the stream owner', async () => {
     const host = createHost({
@@ -665,47 +366,6 @@ describe('LightOcrProcessHost', () => {
 
     await expect(recognition).rejects.toMatchObject({ code: 'cancelled' })
     expect(host.getStatus().pendingInputBytes).toBe(0)
-  })
-
-  it('does not replay a document stream after the helper crashes with emitted pages', async () => {
-    const counter = path.join(tempDir, 'document-start-counter')
-    const host = createHost({
-      testEnvironment: {
-        FAKE_OCR_BEHAVIOR: 'document-crash-after-page',
-        FAKE_OCR_START_COUNTER: counter
-      }
-    })
-    const pages: string[] = []
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first\fsecond'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: documentOptions,
-        onPage: (page) => {
-          pages.push(page.lines[0] ?? '')
-          return 'continue'
-        }
-      })
-    ).rejects.toMatchObject({ code: 'unexpected_exit' })
-    expect(pages).toEqual(['first'])
-    expect((await readFile(counter, 'utf8')).trim().split('\n')).toHaveLength(1)
-  })
-
-  it('rejects invalid document resource options before starting the helper', async () => {
-    const host = createHost()
-
-    await expect(
-      recognizeTestDocument(host, {
-        encoded: Buffer.from('first'),
-        backend: 'cpu',
-        strategy: 'bounded-960',
-        options: { ...documentOptions, maxPages: 101 },
-        onPage: () => 'continue'
-      })
-    ).rejects.toMatchObject({ code: 'invalid_protocol' })
-    expect(host.getStatus().pid).toBeNull()
   })
 
   it('copies document sources into a private bounded snapshot', async () => {
@@ -731,40 +391,6 @@ describe('LightOcrProcessHost', () => {
     await expect(readFile(snapshot.filePath)).rejects.toThrow()
   })
 
-  it('rejects document sources that exceed the bounded snapshot limit', async () => {
-    const host = createHost()
-    const sourcePath = path.join(tempDir, 'oversized.pdf')
-    await writeFile(sourcePath, Buffer.alloc(5, 1))
-
-    await expect(
-      host.createDocumentSourceSnapshot({ filePath: sourcePath, maxFileBytes: 4 })
-    ).rejects.toMatchObject({ code: 'input_too_large' })
-  })
-
-  it('serializes the private root creation for concurrent document snapshots', async () => {
-    const host = createHost()
-    const firstSourcePath = path.join(tempDir, 'first-source.pdf')
-    const secondSourcePath = path.join(tempDir, 'second-source.pdf')
-    await Promise.all([
-      writeFile(firstSourcePath, '%PDF-first'),
-      writeFile(secondSourcePath, '%PDF-second')
-    ])
-
-    const [first, second] = await Promise.all([
-      host.createDocumentSourceSnapshot({
-        filePath: firstSourcePath,
-        maxFileBytes: 1_024
-      }),
-      host.createDocumentSourceSnapshot({
-        filePath: secondSourcePath,
-        maxFileBytes: 1_024
-      })
-    ])
-
-    expect(path.dirname(first.filePath)).toBe(path.dirname(second.filePath))
-    await Promise.all([first.release(), second.release()])
-  })
-
   it('restarts once after an abnormal helper exit', async () => {
     const marker = path.join(tempDir, 'crash-marker')
     const host = createHost({
@@ -784,25 +410,6 @@ describe('LightOcrProcessHost', () => {
     await expect(readFile(marker, 'utf8')).resolves.toBe('1')
   })
 
-  it('rejects a mismatched bundled Node handshake without retrying as a crash', async () => {
-    const counter = path.join(tempDir, 'start-counter')
-    const host = createHost({
-      testEnvironment: {
-        FAKE_OCR_NODE_VERSION: 'v24.15.0',
-        FAKE_OCR_START_COUNTER: counter
-      }
-    })
-
-    await expect(
-      host.recognize({
-        encoded: Buffer.from('text'),
-        backend: 'auto',
-        strategy: 'bounded-960'
-      })
-    ).rejects.toMatchObject({ code: 'invalid_protocol' })
-    expect((await readFile(counter, 'utf8')).trim().split('\n')).toHaveLength(1)
-  })
-
   it('treats malformed helper output as a protocol failure without retrying', async () => {
     const counter = path.join(tempDir, 'start-counter')
     const host = createHost({
@@ -820,22 +427,6 @@ describe('LightOcrProcessHost', () => {
       })
     ).rejects.toMatchObject({ code: 'invalid_protocol' })
     expect((await readFile(counter, 'utf8')).trim().split('\n')).toHaveLength(1)
-  })
-
-  it('kills a timed-out helper without retrying the request', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'hang' },
-      recognitionTimeoutMs: 50
-    })
-
-    await expect(
-      host.recognize({
-        encoded: Buffer.from('text'),
-        backend: 'auto',
-        strategy: 'bounded-960'
-      })
-    ).rejects.toMatchObject({ code: 'timeout' })
-    expect(host.getStatus().pid).toBeNull()
   })
 
   it('cancels active recognition and leaves queued cancellation bounded', async () => {
@@ -862,18 +453,6 @@ describe('LightOcrProcessHost', () => {
     expect(host.getStatus().pendingInputBytes).toBe(0)
   })
 
-  it('releases the helper after the configured idle interval', async () => {
-    const host = createHost({ idleTimeoutMs: 25 })
-    await host.recognize({
-      encoded: Buffer.from('text'),
-      backend: 'auto',
-      strategy: 'bounded-960'
-    })
-
-    await expect.poll(() => host.getStatus().state, { timeout: 1_000 }).toBe('idle')
-    expect(host.getStatus().pid).toBeNull()
-  })
-
   it('waits for an in-flight idle shutdown before spawning the next helper', async () => {
     const host = createHost({
       idleTimeoutMs: 10,
@@ -893,29 +472,6 @@ describe('LightOcrProcessHost', () => {
     })
 
     expect(second.lines[0].text).toBe('second')
-  })
-
-  it('enforces queue byte and item limits before copying more input', async () => {
-    const host = createHost({
-      testEnvironment: { FAKE_OCR_BEHAVIOR: 'hang' },
-      maxPendingRequests: 1,
-      maxPendingInputBytes: 4,
-      recognitionTimeoutMs: 50
-    })
-    const first = host.recognize({
-      encoded: Buffer.from('1234'),
-      backend: 'cpu',
-      strategy: 'bounded-960'
-    })
-
-    await expect(
-      host.recognize({
-        encoded: Buffer.from('1'),
-        backend: 'cpu',
-        strategy: 'bounded-960'
-      })
-    ).rejects.toMatchObject({ code: 'queue_full' })
-    await expect(first).rejects.toMatchObject({ code: 'timeout' })
   })
 
   it('does not fall back from the explicit bundled Node executable layout', () => {

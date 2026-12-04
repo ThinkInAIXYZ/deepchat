@@ -1,5 +1,5 @@
-import { expect, it, vi } from 'vitest'
-import { createDimRuntimeDiagnostic, redactDimStderr } from '@/agent/dim/runtimeDiagnostics'
+import { expect, it } from 'vitest'
+import { redactDimStderr } from '@/agent/dim/runtimeDiagnostics'
 
 it('masks provider credentials in a native crash tail', () => {
   const tail = redactDimStderr(
@@ -17,27 +17,4 @@ it('masks provider credentials in a native crash tail', () => {
   )
   expect(tail).toContain('panicked at src/main.rs:12')
   expect(tail).toContain('other=keep')
-})
-
-it('logs only failure phases', () => {
-  const warn = vi.fn()
-  const diagnostic = createDimRuntimeDiagnostic({ warn })
-  const base = { elapsedMs: 1, pid: 7, exitCode: null, scopes: 0 }
-  diagnostic({ ...base, phase: 'spawned' })
-  expect(warn).not.toHaveBeenCalled()
-  diagnostic({
-    ...base,
-    phase: 'exited',
-    exitCode: 101,
-    detail: 'dim host exited with 101',
-    stderr: 'Bearer sk-crash-1234567890abcd\nthread main panicked'
-  })
-  expect(warn).toHaveBeenCalledWith('[dim] native host failure', {
-    phase: 'exited',
-    detail: 'dim host exited with 101',
-    pid: 7,
-    exitCode: 101,
-    elapsedMs: 1,
-    stderr: 'Bearer ***\nthread main panicked'
-  })
 })

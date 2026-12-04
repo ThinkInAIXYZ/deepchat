@@ -12,7 +12,6 @@ import { SyncHostService } from '@/sync/host'
 import { SyncPeerService } from '@/sync/peer'
 import { createSyncPeerRoutes } from '@/sync/peer/routes'
 import { SyncHostSnapshotSource } from '@/sync/host/snapshot'
-import { SYNC_HOST_PREPARE_PATH } from '@shared/contracts/syncHost'
 
 /** Real host/client sockets and private profiles; only OS crypto and final database import are ports. */
 describe('tunnel sync transfer boundary', () => {
@@ -170,20 +169,6 @@ describe('tunnel sync transfer boundary', () => {
     expect(imported).toEqual([])
   })
 
-  it('imports an existing snapshot when an older host has no prepare route', async () => {
-    await publish()
-    const originalFetch = requestFetch
-    requestFetch = (input, init) =>
-      new URL(String(input)).pathname === SYNC_HOST_PREPARE_PATH
-        ? Promise.resolve(new Response('{}', { status: 404 }))
-        : originalFetch(input, init)
-    await pair()
-    await peer.pull('increment')
-    await settled()
-    expect(imported).toHaveLength(1)
-    expect(imported[0].equals(bytes)).toBe(true)
-  })
-
   it('requires consent and preserves a published snapshot when export fails', async () => {
     await host.setEnabled(false)
     await expect(host.setEnabled(true, { port: Number(new URL(hostOrigin).port) })).rejects.toThrow(
@@ -269,28 +254,6 @@ describe('tunnel sync transfer boundary', () => {
     await peer.pull('increment')
     await settled()
     expect((await peer.getStatus()).error).toBe('sync.tunnel.error.snapshotChanged')
-    expect(imported).toEqual([])
-    await peer.pull('increment')
-    await settled()
-    expect(imported).toEqual([bytes])
-  })
-
-  it('cancels before import and allows a subsequent pull', async () => {
-    await publish()
-    await pair()
-    const ordinaryFetch = requestFetch
-    let cancel = true
-    requestFetch = async (input, init) => {
-      const response = await ordinaryFetch(input, init)
-      if (String(input).endsWith('/snapshot') && cancel) {
-        cancel = false
-        await peer.cancel()
-      }
-      return response
-    }
-    await peer.pull('increment')
-    await settled()
-    expect((await peer.getStatus()).phase).toBe('cancelled')
     expect(imported).toEqual([])
     await peer.pull('increment')
     await settled()

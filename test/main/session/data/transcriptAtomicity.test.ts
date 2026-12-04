@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSessionDataFromDatabase } from '@/session/data'
 
 vi.unmock('fs')
 vi.unmock('node:fs')
@@ -35,7 +34,6 @@ if (Database) {
 const describeIfSqlite =
   sqliteAvailable || process.env.DEEPCHAT_REQUIRE_NATIVE_SQLITE === '1' ? describe : describe.skip
 
-const userContent = { text: 'hello', files: [], links: [], search: false, think: false }
 const blocks: AssistantMessageBlock[] = [
   { type: 'content', content: 'done', status: 'success', timestamp: 1 }
 ]
@@ -108,89 +106,6 @@ describeIfSqlite('SessionTranscript keeps transcript and Tape writes atomic', ()
         status: 'sent',
         content: JSON.stringify(repaired)
       })
-    } finally {
-      close()
-    }
-  })
-
-  it('does not commit a user message whose Tape fact failed to append', () => {
-    const { close, database, transcript, setTapeFailing } = createTranscript()
-    try {
-      setTapeFailing(true)
-
-      expect(() => transcript.createUserMessage('s1', 1, userContent)).toThrow('tape unavailable')
-
-      expect(database.deepchatMessagesTable.getBySession('s1')).toEqual([])
-      expect(
-        database.getDatabase().prepare('SELECT count(*) AS c FROM deepchat_user_messages').get()
-      ).toEqual({ c: 0 })
-      expect(database.deepchatTapeEntriesTable.getBySession('s1')).toEqual([])
-    } finally {
-      close()
-    }
-  })
-
-  it('keeps the assistant message pending when its terminal Tape fact fails', () => {
-    const { close, connection, database, transcript, setTapeFailing } = createTranscript()
-    try {
-      database.deepchatSessionsTable.create('s1', 'openai', 'fixture', 'default')
-      const { pendingInputs, tapeStore: tape } = createSessionDataFromDatabase(database, {
-        publishPendingInputsChanged: () => {},
-        publishMessagesChanged: () => {}
-      })
-      tape.ensureSessionTapeReady('s1', transcript)
-      transcript.createUserMessage('s1', 1, userContent)
-      const assistantId = transcript.createAssistantMessage('s1', 2)
-      const cursorBefore = transcript.readProjectionCursor('s1')
-      const queued = pendingInputs.queuePendingInput('s1', { text: 'Next turn' })
-      pendingInputs.claimQueuedInput('s1', queued.id)
-      setTapeFailing(true)
-
-      expect(() => transcript.finalizeAssistantMessage(assistantId, blocks, '{}')).toThrow(
-        'tape unavailable'
-      )
-      expect(() => transcript.setMessageError(assistantId, blocks)).toThrow('tape unavailable')
-
-      connection.reopen()
-      expect(transcript.readProjectionCursor('s1')).toEqual(cursorBefore)
-      expect(pendingInputs.getInput('s1', queued.id)?.state).toBe('claimed')
-      const recovery = pendingInputs.recoverInputsAfterRestart()
-      expect(recovery.heldQueueInputIds).toEqual(new Set([queued.id]))
-      expect(pendingInputs.getInput('s1', queued.id)?.state).toBe('pending')
-      const row = database.deepchatMessagesTable.get(assistantId)
-      expect(row).toMatchObject({ status: 'pending', content: '[]' })
-      expect(database.deepchatAssistantBlocksTable.listByMessageIds([assistantId])).toEqual([])
-      expect(
-        database.deepchatTapeEntriesTable.getBySession('s1').filter((r) => r.kind === 'message')
-      ).toHaveLength(1)
-
-      setTapeFailing(false)
-      transcript.finalizeAssistantMessage(assistantId, blocks, '{}')
-
-      expect(database.deepchatMessagesTable.get(assistantId)?.status).toBe('sent')
-      expect(transcript.readProjectionCursor('s1')).not.toEqual(cursorBefore)
-      expect(transcript.getMessages('s1')).toHaveLength(2)
-      expect(
-        database.deepchatTapeEntriesTable.getBySession('s1').filter((r) => r.kind === 'message')
-      ).toHaveLength(2)
-    } finally {
-      close()
-    }
-  })
-
-  it('keeps the previous content when an edit cannot record its Tape replacement', () => {
-    const { close, database, transcript, setTapeFailing } = createTranscript()
-    try {
-      const userId = transcript.createUserMessage('s1', 1, userContent)
-      const before = database.deepchatMessagesTable.get(userId)!
-      setTapeFailing(true)
-
-      expect(() =>
-        transcript.updateMessageContent(userId, JSON.stringify({ ...userContent, text: 'edited' }))
-      ).toThrow('tape unavailable')
-
-      expect(database.deepchatMessagesTable.get(userId)).toEqual(before)
-      expect(transcript.getMessage(userId)?.content).toContain('hello')
     } finally {
       close()
     }

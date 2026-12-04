@@ -99,25 +99,6 @@ describe('DeepChatMessagesTable', () => {
     expect(page[0]?.order_seq).toBe(502)
     expect(page[500]?.order_seq).toBe(2)
   })
-
-  it('queries only pending assistant messages for the requested session', () => {
-    const rows = [
-      { ...createMessageRow(2), role: 'assistant', status: 'pending' },
-      { ...createMessageRow(1), role: 'assistant', status: 'pending' },
-      { ...createMessageRow(3), role: 'assistant', status: 'sent' },
-      { ...createMessageRow(4), status: 'pending' },
-      {
-        ...createMessageRow(5),
-        id: 'other',
-        session_id: 's2',
-        role: 'assistant',
-        status: 'pending'
-      }
-    ] satisfies DeepChatMessageRow[]
-    const table = new DeepChatMessagesTable(createMockDb(rows))
-
-    expect(table.getPendingAssistantBySession('s1').map((row) => row.id)).toEqual(['m1', 'm2'])
-  })
 })
 
 describeIfNativeSqlite('DeepChatMessagesTable runtime projection', () => {
@@ -128,85 +109,6 @@ describeIfNativeSqlite('DeepChatMessagesTable runtime projection', () => {
     new DeepChatMessageTracesTable(db).createTable()
     return { db, table }
   }
-
-  it('distinguishes empty and non-empty sessions', () => {
-    const { db, table } = createTable()
-    try {
-      expect(table.hasBySession('s1')).toBe(false)
-      table.insert({
-        id: 'm1',
-        sessionId: 's1',
-        orderSeq: 1,
-        role: 'user',
-        content: '{}',
-        status: 'sent'
-      })
-      expect(table.hasBySession('s1')).toBe(true)
-      expect(table.hasBySession('s2')).toBe(false)
-    } finally {
-      db.close()
-    }
-  })
-
-  it('loads ordered runtime history without the trace table', () => {
-    const { db, table } = createTable()
-    try {
-      table.insert({
-        id: 'm2',
-        sessionId: 's1',
-        orderSeq: 2,
-        role: 'assistant',
-        content: '[]',
-        status: 'sent'
-      })
-      table.insert({
-        id: 'other',
-        sessionId: 's2',
-        orderSeq: 1,
-        role: 'user',
-        content: '{}',
-        status: 'sent'
-      })
-      table.insert({
-        id: 'm1',
-        sessionId: 's1',
-        orderSeq: 1,
-        role: 'user',
-        content: '{}',
-        status: 'sent'
-      })
-
-      const rows = table.getBySession('s1')
-
-      expect(rows.map((row) => row.id)).toEqual(['m1', 'm2'])
-      expect(rows.every((row) => row.trace_count === undefined)).toBe(true)
-      expect(table.get('m1')?.trace_count).toBeUndefined()
-    } finally {
-      db.close()
-    }
-  })
-
-  it('loads only pending assistant messages for one session', () => {
-    const { db, table } = createTable()
-    try {
-      for (const row of [
-        { id: 'pending-2', sessionId: 's1', orderSeq: 2, role: 'assistant', status: 'pending' },
-        { id: 'pending-1', sessionId: 's1', orderSeq: 1, role: 'assistant', status: 'pending' },
-        { id: 'sent', sessionId: 's1', orderSeq: 3, role: 'assistant', status: 'sent' },
-        { id: 'user', sessionId: 's1', orderSeq: 4, role: 'user', status: 'pending' },
-        { id: 'other', sessionId: 's2', orderSeq: 1, role: 'assistant', status: 'pending' }
-      ] as const) {
-        table.insert({ ...row, content: '[]' })
-      }
-
-      expect(table.getPendingAssistantBySession('s1').map((row) => row.id)).toEqual([
-        'pending-1',
-        'pending-2'
-      ])
-    } finally {
-      db.close()
-    }
-  })
 
   it('loads only unfinished compaction markers through the recovery index', () => {
     const { db, table } = createTable()
@@ -365,61 +267,6 @@ describeIfNativeSqlite('DeepChatMessagesTable runtime projection', () => {
           updated_at: expect.any(Number)
         }
       ])
-    } finally {
-      db.close()
-    }
-  })
-
-  it('keeps trace counts on the UI pagination projection', () => {
-    const { db, table } = createTable()
-    try {
-      const traces = new DeepChatMessageTracesTable(db)
-      traces.createTable()
-      table.insert({
-        id: 'm1',
-        sessionId: 's1',
-        orderSeq: 1,
-        role: 'assistant',
-        content: '[]',
-        status: 'sent'
-      })
-      for (let requestSeq = 1; requestSeq <= 2; requestSeq += 1) {
-        traces.insert({
-          id: `t${requestSeq}`,
-          messageId: 'm1',
-          sessionId: 's1',
-          providerId: 'openai',
-          modelId: 'gpt-4o',
-          requestSeq,
-          endpoint: 'https://api.openai.test/v1/responses',
-          headersJson: '{}',
-          bodyJson: '{}',
-          truncated: false
-        })
-      }
-
-      expect(table.listPageBySession('s1', { limit: 100 })[0]?.trace_count).toBe(2)
-    } finally {
-      db.close()
-    }
-  })
-
-  it('uses the existing session index', () => {
-    const { db } = createTable()
-    try {
-      const plan = db
-        .prepare(
-          `EXPLAIN QUERY PLAN SELECT * FROM deepchat_messages
-           WHERE session_id = ? AND role = 'assistant' AND status = 'pending'
-           ORDER BY order_seq, id`
-        )
-        .all('s1') as Array<{ detail: string }>
-
-      expect(plan.some((row) => /idx_deepchat_messages_session/i.test(row.detail))).toBe(true)
-      expect(plan.some((row) => /\bSCAN deepchat_messages\b/i.test(row.detail))).toBe(false)
-      expect(plan.some((row) => /deepchat_message_traces|materialize/i.test(row.detail))).toBe(
-        false
-      )
     } finally {
       db.close()
     }

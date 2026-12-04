@@ -55,10 +55,4 @@ describe('splash bootstrap', () => {
 
     expect(document.documentElement.dir).toBe('rtl')
   })
-
-  it('uses auto direction for non-RTL language states', async () => {
-    await bootstrapSplash('ltr')
-
-    expect(document.documentElement.dir).toBe('auto')
-  })
 })

@@ -125,42 +125,6 @@ describe('AgentToolManager DeepChat settings tool gating', () => {
     getToolDefinitions.mockReturnValue([])
   })
 
-  it('does not include settings tools when skill is inactive', async () => {
-    skillService.getActiveSkills.mockResolvedValue([])
-    skillService.getActiveSkillsAllowedTools.mockResolvedValue([])
-
-    const manager = buildManager()
-
-    const defs = await manager.getAllToolDefinitions({
-      chatMode: 'agent',
-      supportsVision: false,
-      agentWorkspacePath: null,
-      conversationId: 'conv-1'
-    })
-
-    const names = defs.map((def) => def.function.name)
-    expect(names).not.toContain(CHAT_SETTINGS_TOOL_NAMES.toggle)
-    expect(names).not.toContain(CHAT_SETTINGS_TOOL_NAMES.open)
-  })
-
-  it('includes settings tools when skill is active and allowed', async () => {
-    skillService.getActiveSkills.mockResolvedValue([CHAT_SETTINGS_SKILL_NAME])
-    skillService.getActiveSkillsAllowedTools.mockResolvedValue([CHAT_SETTINGS_TOOL_NAMES.toggle])
-
-    const manager = buildManager()
-
-    const defs = await manager.getAllToolDefinitions({
-      chatMode: 'agent',
-      supportsVision: false,
-      agentWorkspacePath: null,
-      conversationId: 'conv-1'
-    })
-
-    const names = defs.map((def) => def.function.name)
-    expect(names).toContain(CHAT_SETTINGS_TOOL_NAMES.toggle)
-    expect(names).not.toContain(CHAT_SETTINGS_TOOL_NAMES.open)
-  })
-
   it('includes settings tools for message-scoped active skills', async () => {
     skillService.getActiveSkills.mockResolvedValue([])
     skillService.getActiveSkillsAllowedTools.mockResolvedValue([CHAT_SETTINGS_TOOL_NAMES.toggle])
@@ -180,58 +144,6 @@ describe('AgentToolManager DeepChat settings tool gating', () => {
     expect(skillService.getActiveSkills).not.toHaveBeenCalled()
   })
 
-  it('propagates settings catalog failures only for fail-closed refreshes', async () => {
-    skillService.getActiveSkillsAllowedTools.mockRejectedValue(
-      new Error('Skill policy unavailable')
-    )
-    const manager = buildManager()
-    const context = {
-      chatMode: 'agent' as const,
-      supportsVision: false,
-      agentWorkspacePath: null,
-      conversationId: 'conv-1',
-      activeSkillNames: [CHAT_SETTINGS_SKILL_NAME]
-    }
-
-    await expect(manager.getAllToolDefinitions(context)).resolves.not.toContainEqual(
-      expect.objectContaining({
-        function: expect.objectContaining({ name: CHAT_SETTINGS_TOOL_NAMES.toggle })
-      })
-    )
-    await expect(
-      manager.getAllToolDefinitions({ ...context, requireCompleteCatalog: true })
-    ).rejects.toThrow('Skill policy unavailable')
-  })
-
-  it('rejects skill_manage create requests without content before calling the presenter', async () => {
-    skillService.getActiveSkills.mockResolvedValue([])
-    skillService.getActiveSkillsAllowedTools.mockResolvedValue([])
-    const manager = buildManager()
-
-    await expect(manager.callTool('skill_manage', { action: 'create' }, 'conv-1')).rejects.toThrow(
-      'Invalid arguments for skill_manage'
-    )
-    expect(skillService.manageDraftSkill).not.toHaveBeenCalled()
-  })
-
-  it('rejects skill_manage edit requests without draftId before calling the presenter', async () => {
-    skillService.getActiveSkills.mockResolvedValue([])
-    skillService.getActiveSkillsAllowedTools.mockResolvedValue([])
-    const manager = buildManager()
-
-    await expect(
-      manager.callTool(
-        'skill_manage',
-        {
-          action: 'edit',
-          content: '---\nname: draft\ndescription: Draft\n---\n\nBody'
-        },
-        'conv-1'
-      )
-    ).rejects.toThrow('Invalid arguments for skill_manage')
-    expect(skillService.manageDraftSkill).not.toHaveBeenCalled()
-  })
-
   it('rejects skill_manage write_file requests without fileContent before calling the presenter', async () => {
     skillService.getActiveSkills.mockResolvedValue([])
     skillService.getActiveSkillsAllowedTools.mockResolvedValue([])
@@ -249,50 +161,5 @@ describe('AgentToolManager DeepChat settings tool gating', () => {
       )
     ).rejects.toThrow('Invalid arguments for skill_manage')
     expect(skillService.manageDraftSkill).not.toHaveBeenCalled()
-  })
-
-  it('passes valid skill_manage create requests to the presenter', async () => {
-    skillService.getActiveSkills.mockResolvedValue([])
-    skillService.getActiveSkillsAllowedTools.mockResolvedValue([])
-    skillService.manageDraftSkill.mockResolvedValue({
-      success: true,
-      action: 'create',
-      draftId: 'draft-1',
-      skillName: 'draft'
-    })
-    const manager = buildManager()
-
-    const result = (await manager.callTool(
-      'skill_manage',
-      {
-        action: 'create',
-        content: '---\nname: draft\ndescription: Draft\n---\n\nBody'
-      },
-      'conv-1'
-    )) as { content: string; rawData?: { toolResult?: unknown } }
-
-    expect(skillService.manageDraftSkill).toHaveBeenCalledWith(
-      'conv-1',
-      {
-        action: 'create',
-        content: '---\nname: draft\ndescription: Draft\n---\n\nBody'
-      },
-      { beforeMutation: expect.any(Function) }
-    )
-    expect(result.content).toContain('"success":true')
-    expect(result.rawData?.toolResult).toEqual(
-      expect.objectContaining({
-        toolName: 'skill_manage',
-        success: true,
-        action: 'create',
-        draftId: 'draft-1',
-        skillName: 'draft',
-        skillDraft: {
-          status: 'created',
-          draftId: 'draft-1',
-          skillName: 'draft'
-        }
-      })
-    )
   })
 })

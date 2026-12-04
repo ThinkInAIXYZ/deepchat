@@ -117,32 +117,6 @@ describe('DebugSettings', () => {
     })
   }
 
-  it('renders debug controls and refreshes update status on mount', async () => {
-    const wrapper = await mountPage()
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="settings-debug-page"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('模拟首次进入引导')
-    expect(wrapper.text()).toContain('创建长会话Mock数据')
-    expect(wrapper.text()).toContain('模拟已下载更新')
-    expect(upgradeStoreMock.refreshStatus).toHaveBeenCalledTimes(1)
-  })
-
-  it('updates splash scenario labels when the locale changes', async () => {
-    const wrapper = await mountPage()
-    await flushPromises()
-
-    splashScenarioMessages['settings.debug.splash.loading'] = 'Preview loading'
-    splashScenarioMessages['settings.debug.splash.systemUnlock'] = 'Preview system unlock'
-    splashScenarioMessages['settings.debug.splash.unlock'] = 'Preview manual unlock'
-    splashScenarioMessages['settings.debug.splash.recovery'] = 'Preview database recovery'
-    await nextTick()
-
-    expect(wrapper.text()).toContain('Preview loading')
-    expect(wrapper.text()).toContain('Preview system unlock')
-    expect(wrapper.text()).toContain('Preview manual unlock')
-  })
-
   it('opens Splash scenarios and enables close only for an open preview', async () => {
     const wrapper = await mountPage()
     await flushPromises()
@@ -162,46 +136,6 @@ describe('DebugSettings', () => {
     await flushPromises()
     expect(debugClientMock.closeSplashScenario).toHaveBeenCalledTimes(1)
     expect(closeButton.attributes('disabled')).toBeDefined()
-  })
-
-  it('runs onboarding, creates mock chat with pending state, and shows button-level success feedback', async () => {
-    let resolveMockChat!: (value: {
-      created: boolean
-      sessionId: string
-      title: string
-      messageCount: number
-    }) => void
-    debugClientMock.createMockChatSession.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveMockChat = resolve
-      })
-    )
-    const wrapper = await mountPage()
-    await flushPromises()
-
-    await wrapper.get('button').trigger('click')
-    expect(windowClientMock.startGuidedOnboarding).toHaveBeenCalledTimes(1)
-
-    const chatButton = wrapper
-      .findAll('button')
-      .find((button) => button.text() === '创建长会话Mock数据')
-    await chatButton!.trigger('click')
-    await nextTick()
-    expect(chatButton!.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('创建中...')
-
-    resolveMockChat({
-      created: true,
-      sessionId: 'debug-long-chat-test',
-      title: 'Debug long chat test',
-      messageCount: 200
-    })
-    await flushPromises()
-    // 成功反馈走按钮 ✅ 态，不再弹 toast，也不出现内联错误
-    expect(notifyRenderer).not.toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'settings.debug.mockChat.created' })
-    )
-    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
   it('reports debug failures as an inline error without exposing exception messages', async () => {

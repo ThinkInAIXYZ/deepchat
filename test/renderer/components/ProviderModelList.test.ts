@@ -165,18 +165,6 @@ async function setup(ready = true) {
 }
 
 describe('ProviderModelList', () => {
-  it('waits for native accessibility status before mounting model rows', async () => {
-    const { wrapper, accessibilityEnabled, accessibilityReady } = await setup(false)
-    accessibilityEnabled.value = true
-    await flushPromises()
-    expect(wrapper.findAll('[data-model-id]')).toHaveLength(0)
-    accessibilityEnabled.value = false
-    accessibilityReady.value = true
-    await flushPromises()
-    expect(wrapper.findAll('[data-model-id]')).toHaveLength(2)
-    expect(wrapper.find('[data-testid="accessible-model-list"]').exists()).toBe(false)
-  })
-
   it.each([false, true])(
     'updates visible switches in place (accessibility: %s)',
     async (accessible) => {

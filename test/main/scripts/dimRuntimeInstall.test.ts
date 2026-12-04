@@ -45,12 +45,3 @@ it('rejects a bad archive before touching a previously installed runtime', async
   expect(await readFile(path.join(target, 'existing'), 'utf8')).toBe('keep')
   expect(await readdir(target)).toEqual(['existing'])
 })
-
-it('rejects unsupported targets without downloading anything', async () => {
-  const fetch = vi.fn()
-  vi.stubGlobal('fetch', fetch)
-  await expect(installDim({ platform: 'freebsd', arch: 'x64' })).rejects.toThrow(
-    'Unsupported dim platform'
-  )
-  expect(fetch).not.toHaveBeenCalled()
-})

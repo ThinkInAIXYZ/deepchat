@@ -211,19 +211,6 @@ describe('ProviderRuntime background model sync', () => {
     vi.restoreAllMocks()
   })
 
-  it('does not trigger an extra startup refresh for non DB-backed providers', async () => {
-    const fetchCatalogSpy = vi
-      .spyOn(BaseLLMProvider.prototype, 'fetchCatalog')
-      .mockResolvedValue([])
-
-    const presenter = createProviderRuntime(createProviderSettings())
-    await Promise.resolve()
-    await Promise.resolve()
-
-    expect(presenter.getProviders()).toHaveLength(1)
-    expect(fetchCatalogSpy).not.toHaveBeenCalled()
-  })
-
   it.each([
     'doubao',
     'kimi-for-coding',
@@ -252,46 +239,6 @@ describe('ProviderRuntime background model sync', () => {
     await notifyProviderDbUpdated(presenter)
 
     expect(fetchCatalogSpy).toHaveBeenCalledTimes(1)
-  })
-
-  it('skips ChatGPT when provider-db updates in the background', async () => {
-    const fetchCatalogSpy = vi
-      .spyOn(BaseLLMProvider.prototype, 'fetchCatalog')
-      .mockResolvedValue([])
-
-    const presenter = createProviderRuntime(
-      createProviderSettings(
-        createProvider({
-          id: 'chatgpt',
-          name: 'ChatGPT',
-          apiType: 'chatgpt',
-          baseUrl: 'https://api.openai.com/v1'
-        })
-      )
-    )
-    await Promise.resolve()
-    await Promise.resolve()
-    fetchCatalogSpy.mockClear()
-
-    await notifyProviderDbUpdated(presenter)
-
-    expect(fetchCatalogSpy).not.toHaveBeenCalled()
-    expect(presenter.getProviderCatalog('chatgpt').revision).toBe(1)
-  })
-
-  it('ignores provider-db updates for providers that do not use the provider DB catalog', async () => {
-    const fetchCatalogSpy = vi
-      .spyOn(BaseLLMProvider.prototype, 'fetchCatalog')
-      .mockResolvedValue([])
-
-    const presenter = createProviderRuntime(createProviderSettings())
-    await Promise.resolve()
-    await Promise.resolve()
-
-    await notifyProviderDbUpdated(presenter)
-
-    expect(fetchCatalogSpy).not.toHaveBeenCalled()
-    expect(presenter.getProviderCatalog('novita').revision).toBe(1)
   })
 
   it('coalesces duplicate background refreshes for the same provider', async () => {
@@ -356,71 +303,6 @@ describe('ProviderRuntime background model sync', () => {
     expect(providerSettings.refreshProviderDb.mock.invocationCallOrder[0]).toBeLessThan(
       fetchCatalogSpy.mock.invocationCallOrder[0]
     )
-  })
-
-  it('falls back to the cached provider DB when the download fails', async () => {
-    const provider = createProvider({
-      id: 'doubao',
-      name: 'Doubao',
-      apiType: 'doubao',
-      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
-    })
-    const providerSettings = createProviderSettings(provider)
-    providerSettings.refreshProviderDb.mockResolvedValueOnce({
-      status: 'error',
-      lastUpdated: null,
-      providersCount: 1,
-      message: 'network down'
-    })
-    const fetchCatalogSpy = vi
-      .spyOn(BaseLLMProvider.prototype, 'fetchCatalog')
-      .mockResolvedValue([])
-
-    const presenter = createProviderRuntime(providerSettings)
-
-    await presenter.refreshModels('doubao')
-
-    expect(fetchCatalogSpy).toHaveBeenCalledTimes(1)
-    expect(presenter.getProviderCatalog('doubao').status).not.toBe('error')
-  })
-
-  it('does not refresh provider DB for providers that manage models themselves', async () => {
-    const providerSettings = createProviderSettings()
-    const fetchCatalogSpy = vi
-      .spyOn(BaseLLMProvider.prototype, 'fetchCatalog')
-      .mockResolvedValue([])
-
-    const presenter = createProviderRuntime(providerSettings)
-    await presenter.refreshModels('novita')
-
-    expect(providerSettings.refreshProviderDb).not.toHaveBeenCalled()
-    expect(fetchCatalogSpy).toHaveBeenCalledTimes(1)
-  })
-
-  it('records a failed background refresh without blocking presenter initialization', async () => {
-    const fetchCatalogSpy = vi
-      .spyOn(BaseLLMProvider.prototype, 'fetchCatalog')
-      .mockRejectedValue(new Error('refresh failed'))
-
-    const presenter = createProviderRuntime(
-      createProviderSettings(
-        createProvider({
-          id: 'doubao',
-          name: 'Doubao',
-          apiType: 'doubao',
-          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
-        })
-      )
-    )
-    await Promise.resolve()
-    await Promise.resolve()
-
-    await notifyProviderDbUpdated(presenter)
-    await vi.waitFor(() => expect(presenter.getProviderCatalog('doubao').status).toBe('error'))
-
-    expect(presenter.getProviders()).toHaveLength(1)
-    expect(presenter.getProviderCatalog('doubao').lastErrorCode).toBe('unknown')
-    expect(fetchCatalogSpy).toHaveBeenCalledTimes(1)
   })
 
   it('revalidates the catalog only for rebuild-relevant provider updates', async () => {

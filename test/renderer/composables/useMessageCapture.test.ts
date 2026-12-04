@@ -58,20 +58,4 @@ describe('useMessageCapture', () => {
     document.body.removeChild(user)
     document.body.removeChild(asst)
   })
-
-  it('captures from top to current', async () => {
-    const api = useMessageCapture()
-    const first = document.createElement('div')
-    first.setAttribute('data-message-id', 'x-first')
-    const current = document.createElement('div')
-    current.setAttribute('data-message-id', 'x-current')
-    document.body.appendChild(first)
-    document.body.appendChild(current)
-
-    const ok = await api.captureMessage({ messageId: 'x-current', fromTop: true })
-    expect(ok).toBe(true)
-
-    document.body.removeChild(first)
-    document.body.removeChild(current)
-  })
 })

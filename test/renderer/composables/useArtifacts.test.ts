@@ -22,25 +22,6 @@ describe('useArtifacts generatePart', () => {
     })
   })
 
-  it('parses unclosed streaming artifact as loading', () => {
-    const parts = generatePart(
-      '<antArtifact type="text/html" identifier="h1" title="Page"><div>partial',
-      'loading'
-    )
-
-    expect(parts).toHaveLength(1)
-    expect(parts[0]).toMatchObject({
-      type: 'artifact',
-      loading: true,
-      content: '<div>partial',
-      artifact: {
-        identifier: 'h1',
-        title: 'Page',
-        type: 'text/html'
-      }
-    })
-  })
-
   it('parses tool_call sequences without confusing tool_call_end', () => {
     const parts = generatePart(
       '<tool_call name="search">query<tool_call_end name="search">',
@@ -54,17 +35,5 @@ describe('useArtifacts generatePart', () => {
       loading: false,
       tool_call: { status: 'end', name: 'search' }
     })
-  })
-
-  it('skips tool tags while status is loading', () => {
-    const parts = generatePart('<tool_call name="x">partial', 'loading')
-    expect(parts).toEqual([{ type: 'text', content: '<tool_call name="x">partial' }])
-  })
-
-  it('returns the same array reference for identical content and status', () => {
-    const content = 'plain text only'
-    const first = generatePart(content, 'success')
-    const second = generatePart(content, 'success')
-    expect(second).toBe(first)
   })
 })

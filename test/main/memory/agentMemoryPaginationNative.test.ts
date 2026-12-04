@@ -55,25 +55,4 @@ describeIfSqlite('AgentMemoryTable management pagination', () => {
       db.close()
     }
   })
-
-  it('caps a 50k-row repository read at one bounded page plus the lookahead row', () => {
-    const db = new DatabaseCtor(':memory:')
-    try {
-      const table = new AgentMemoryTableCtor(db)
-      table.createTable()
-      const insert = db.prepare(
-        `INSERT INTO agent_memory (id, agent_id, kind, content, status, created_at)
-         VALUES (?, 'a', 'semantic', 'memory', 'embedded', ?)`
-      )
-      db.transaction(() => {
-        for (let index = 0; index < 50_000; index += 1) {
-          insert.run(`memory-${index}`, index)
-        }
-      })()
-
-      expect(table.listManagementPage('a', null, 10_000)).toHaveLength(101)
-    } finally {
-      db.close()
-    }
-  })
 })

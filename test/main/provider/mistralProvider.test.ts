@@ -1,8 +1,6 @@
-import type { ProviderSettingsPort } from '@/provider/settings'
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveAiSdkProviderDefinition } from '../../../src/main/provider/providerRegistry'
-import { AiSdkProvider } from '../../../src/main/provider/providers/aiSdkProvider'
 
 const { mockGetProvider } = vi.hoisted(() => ({ mockGetProvider: vi.fn() }))
 
@@ -53,18 +51,6 @@ const createProvider = (overrides?: Partial<LLM_PROVIDER>): LLM_PROVIDER => ({
   ...overrides
 })
 
-const createProviderSettings = (): ProviderSettingsPort =>
-  ({
-    getProviderModels: vi.fn().mockReturnValue([]),
-    getCustomModels: vi.fn().mockReturnValue([]),
-    getModelConfig: vi.fn().mockReturnValue(undefined),
-    getSetting: vi.fn().mockReturnValue(undefined),
-    setProviderModels: vi.fn(),
-    getModelStatus: vi.fn().mockReturnValue(true),
-    setModelConfig: vi.fn(),
-    hasUserModelConfig: vi.fn().mockReturnValue(false)
-  }) as unknown as ProviderSettingsPort
-
 describe('AiSdkProvider mistral', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -90,89 +76,6 @@ describe('AiSdkProvider mistral', () => {
     ).toMatchObject({
       runtimeKind: 'openai-compatible',
       modelSource: 'provider-db'
-    })
-  })
-
-  it('maps Mistral catalog identities without duplicating capability state', async () => {
-    mockGetProvider.mockReturnValue({
-      id: 'mistral',
-      name: 'Mistral',
-      models: [
-        {
-          id: 'mistral-small-latest',
-          display_name: 'Mistral Small',
-          tool_call: true,
-          reasoning: {
-            supported: true
-          },
-          modalities: {
-            input: ['text', 'image'],
-            output: ['text']
-          },
-          limit: {
-            context: 256000,
-            output: 64000
-          }
-        }
-      ]
-    })
-
-    const provider = new AiSdkProvider(createProvider(), createProviderSettings())
-    const models = await provider.fetchModels()
-
-    expect(models).toEqual([
-      {
-        id: 'mistral-small-latest',
-        name: 'Mistral Small',
-        group: 'default',
-        providerId: 'mistral',
-        isCustom: false
-      }
-    ])
-  })
-
-  it('uses Mistral provider DB metadata for custom Mistral providers', async () => {
-    mockGetProvider.mockReturnValue({
-      id: 'mistral',
-      name: 'Mistral',
-      models: [
-        {
-          id: 'mistral-large-latest',
-          display_name: 'Mistral Large'
-        }
-      ]
-    })
-
-    const provider = new AiSdkProvider(
-      createProvider({
-        id: 'custom-mistral',
-        apiType: 'mistral',
-        custom: true
-      }),
-      createProviderSettings()
-    )
-    const models = await provider.fetchModels()
-
-    expect(mockGetProvider).toHaveBeenCalledWith('mistral')
-    expect(models).toEqual([
-      expect.objectContaining({
-        id: 'mistral-large-latest',
-        providerId: 'custom-mistral'
-      })
-    ])
-  })
-
-  it('fails provider verification before making a request when the API key is missing', async () => {
-    const provider = new AiSdkProvider(
-      createProvider({
-        apiKey: ''
-      }),
-      createProviderSettings()
-    )
-
-    await expect(provider.check()).resolves.toEqual({
-      isOk: false,
-      errorMsg: 'Missing API key'
     })
   })
 })

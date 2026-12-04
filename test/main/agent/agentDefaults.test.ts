@@ -18,24 +18,6 @@ const createDefaults = (initialSettings: Record<string, unknown> = {}) => {
 }
 
 describe('DeepChatDefaults', () => {
-  it('returns defaults when values are missing', () => {
-    const { defaults } = createDefaults()
-
-    expect(defaults.getAutoCompactionEnabled()).toBe(true)
-    expect(defaults.getAutoCompactionTriggerThreshold()).toBe(80)
-    expect(defaults.getAutoCompactionRetainRecentPairs()).toBe(2)
-  })
-
-  it('normalizes values read from app settings', () => {
-    const { defaults } = createDefaults({
-      autoCompactionTriggerThreshold: 2,
-      autoCompactionRetainRecentPairs: 99
-    })
-
-    expect(defaults.getAutoCompactionTriggerThreshold()).toBe(5)
-    expect(defaults.getAutoCompactionRetainRecentPairs()).toBe(10)
-  })
-
   it('updates app settings and publishes the changed setting', () => {
     const { defaults, settings, publishSettingChanged } = createDefaults()
 

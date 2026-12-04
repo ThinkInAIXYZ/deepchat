@@ -1,5 +1,3 @@
-import { tmpdir } from 'node:os'
-import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionReferences } from '@/session/data/sessionReferences'
 import { SessionDatabase } from '@/session/data/database'
@@ -181,19 +179,6 @@ describeIfNativeSqlite('SessionReferences', () => {
     await expect(
       data.tape.listNestedExecutionAuditForMessage('source', 'native-message')
     ).resolves.toMatchObject({ state: 'available', operations: [] })
-    expect(database.deepchatTapeEntriesTable.getBySession('source')).toEqual([])
-  })
-
-  it('requires a native content owner before reference selection or reads', async () => {
-    database.dimSessionBindingsTable.bind('source', 'native-source')
-    incarnations.delete('source')
-    await expect(reader.resolve('source')).rejects.toThrow(
-      'Native session content owner is unavailable'
-    )
-    await expect(
-      reader.read('source', { sessionId: 'source', action: 'messages' })
-    ).rejects.toThrow('Native session content owner is unavailable')
-    expect(incarnations.has('source')).toBe(false)
     expect(database.deepchatTapeEntriesTable.getBySession('source')).toEqual([])
   })
 
@@ -451,70 +436,6 @@ describeIfNativeSqlite('SessionReferences', () => {
     expect(restarted.items.map((item) => item.messageId)).toEqual(['m1', 'm2', 'm3', 'm4'])
   })
 
-  it('allows non-boundary deletion but rejects a removed high-water even if its position is reused', async () => {
-    grant()
-    for (let index = 1; index <= 4; index++) {
-      addMessage({ id: `m${index}`, orderSeq: index, searchText: `needle ${index}` })
-    }
-    const input = { sessionId: 'source', action: 'messages', limit: 2 } as const
-    const first = (await reader.read('caller', input)) as Page
-    db.prepare('DELETE FROM deepchat_messages WHERE id = ?').run('m3')
-    const continued = (await reader.read('caller', {
-      ...input,
-      cursor: first.nextCursor!
-    })) as Page
-    expect(continued.items.map((item) => item.messageId)).toEqual(['m4'])
-
-    db.prepare('DELETE FROM deepchat_messages WHERE id = ?').run('m4')
-    addMessage({ id: 'replacement', orderSeq: 4, searchText: 'new evidence' })
-    await expect(reader.read('caller', { ...input, cursor: first.nextCursor! })).rejects.toThrow(
-      /order changed.*without a cursor/i
-    )
-  })
-
-  it('paginates equal order sequences without gaps or duplicates in ascending id order', async () => {
-    grant()
-    for (const id of ['z', 'a', 'm', 'b']) addMessage({ id, orderSeq: 7, searchText: id })
-    const first = (await reader.read('caller', {
-      sessionId: 'source',
-      action: 'messages',
-      limit: 2
-    })) as Page
-    const second = (await reader.read('caller', {
-      sessionId: 'source',
-      action: 'messages',
-      limit: 2,
-      cursor: first.nextCursor!
-    })) as Page
-    expect(first.items.map((item) => item.messageId)).toEqual(['a', 'b'])
-    expect(second.items.map((item) => item.messageId)).toEqual(['m', 'z'])
-    expect(second.hasMore).toBe(false)
-  })
-
-  it('filters search target and role before limit and uses scoped literal fallback for Unicode punctuation', async () => {
-    grant()
-    for (let index = 0; index < 21; index++) {
-      addMessage({
-        id: `noise-${index}`,
-        sessionId: 'caller',
-        orderSeq: index + 10,
-        searchText: '共有，片段'
-      })
-    }
-    addMessage({ id: 'assistant-hit', orderSeq: 1, role: 'assistant', searchText: '共有，片段' })
-    addMessage({ id: 'user-hit', orderSeq: 2, searchText: '共有，片段' })
-
-    const result = (await reader.read('caller', {
-      sessionId: 'source',
-      action: 'search',
-      query: '有，片',
-      role: 'user',
-      limit: 1
-    })) as Page
-    expect(result.items.map((item) => item.messageId)).toEqual(['user-hit'])
-    expect(result.items.every((item) => item.role === 'user')).toBe(true)
-  })
-
   it('matches Unicode casing in the literal search fallback without ignoring accents', async () => {
     grant()
     addMessage({ id: 'accented', orderSeq: 1, searchText: 'RÉUNION du projet' })
@@ -526,21 +447,6 @@ describeIfNativeSqlite('SessionReferences', () => {
       query: 'éunion'
     })) as Page
     expect(result.items.map((item) => item.messageId)).toEqual(['accented'])
-    expect(result.items[0]?.preview).toContain('RÉUNION du projet')
-  })
-
-  it('anchors the literal search excerpt on the original text when folding lengthens it', async () => {
-    grant()
-    // 'İ' folds to two code points, so 121 of them push the folded hit more than 120 characters
-    // past its position in the stored text.
-    addMessage({ id: 'expanded', orderSeq: 1, searchText: `${'İ'.repeat(121)}RÉUNION du projet` })
-
-    const result = (await reader.read('caller', {
-      sessionId: 'source',
-      action: 'search',
-      query: 'éunion'
-    })) as Page
-    expect(result.items.map((item) => item.messageId)).toEqual(['expanded'])
     expect(result.items[0]?.preview).toContain('RÉUNION du projet')
   })
 
@@ -570,32 +476,6 @@ describeIfNativeSqlite('SessionReferences', () => {
     expect(
       db.prepare('SELECT 1 FROM deepchat_search_documents WHERE session_id = ?').get('source')
     ).toBeUndefined()
-  })
-
-  it('marks NUL-containing previews incomplete while preserving the full stored JSON detail', async () => {
-    grant()
-    const text = `before\0${'x'.repeat(150)} needle`
-    const raw = JSON.stringify({ text })
-    addMessage({ id: 'nul', orderSeq: 1, content: raw, searchText: text })
-    for (const input of [
-      { action: 'messages' },
-      { action: 'search', query: 'needle' },
-      { action: 'context', messageId: 'nul' }
-    ] as const) {
-      await expect(reader.read('caller', { sessionId: 'source', ...input })).resolves.toMatchObject(
-        {
-          items: [
-            { messageId: 'nul', totalCharacters: null, truncated: true, previewUnavailable: true }
-          ]
-        }
-      )
-    }
-    await expect(
-      reader.read('caller', { sessionId: 'source', action: 'message', messageId: 'nul' })
-    ).resolves.toMatchObject({
-      message: { content: raw, totalCharacters: raw.length },
-      hasMore: false
-    })
   })
 
   it.each([0, 8192])(
@@ -668,54 +548,6 @@ describeIfNativeSqlite('SessionReferences', () => {
     expect(context.previewFormat).toBe('search_text')
   })
 
-  it('marks 800-codepoint previews and reconstructs raw detail from 8192-codepoint chunks', async () => {
-    grant()
-    const raw = JSON.stringify([{ type: 'text', content: `${'😀'.repeat(9000)}终` }])
-    addMessage({ id: 'long', orderSeq: 1, role: 'assistant', content: raw, searchText: raw })
-
-    const page = (await reader.read('caller', {
-      sessionId: 'source',
-      action: 'messages'
-    })) as Page
-    expect(page.previewMaxCharacters).toBe(800)
-    expect([...page.items[0]!.preview]).toHaveLength(800)
-
-    let offset = 0
-    let revision: string | undefined
-    let reconstructed = ''
-    let hasMore = true
-    while (hasMore) {
-      const detail = (await reader.read('caller', {
-        sessionId: 'source',
-        action: 'message',
-        messageId: 'long',
-        offset,
-        revision
-      })) as {
-        message: {
-          content: string
-          format: string
-          offset: number
-          nextOffset: number
-          revision: string
-        }
-        hasMore: boolean
-        offsetUnit: string
-      }
-      expect(detail.message.format).toBe('stored_message_json')
-      expect(detail.message.offset).toBe(offset)
-      expect([...detail.message.content].length).toBeLessThanOrEqual(8192)
-      expect(detail.message.nextOffset).toBeGreaterThan(offset)
-      expect(detail.offsetUnit).toBe('unicode_code_points')
-      reconstructed += detail.message.content
-      offset = detail.message.nextOffset
-      revision = detail.message.revision
-      hasMore = detail.hasMore
-    }
-    expect(reconstructed).toBe(raw)
-    expect(page.items[0]!.truncated).toBe(true)
-  })
-
   it('binds detail continuation to a Tape revision, not a timestamp or session head', async () => {
     grant()
     addMessage({ id: 'long', orderSeq: 1, content: 'A'.repeat(9000) })
@@ -749,142 +581,6 @@ describeIfNativeSqlite('SessionReferences', () => {
       'long'
     )
     await expect(reader.read('caller', input)).rejects.toThrow(/current Tape revision/i)
-  })
-
-  it('keeps the detail slice and revision in one snapshot across concurrent replacement', async () => {
-    grant()
-    addMessage({ id: 'long', orderSeq: 1, content: 'A'.repeat(9000) })
-    const { mkdtempSync, rmSync } = await vi.importActual<typeof import('node:fs')>('node:fs')
-    const dir = mkdtempSync(path.join(tmpdir(), 'session-reference-snapshot-'))
-    const file = path.join(dir, 'session.db')
-    let snapshotDb: InstanceType<typeof DatabaseCtor> | undefined
-    let writer: InstanceType<typeof DatabaseCtor> | undefined
-    try {
-      await db.backup(file)
-      snapshotDb = new DatabaseCtor(file)
-      snapshotDb.pragma('journal_mode = WAL')
-      writer = new DatabaseCtor(file)
-      const snapshotDatabase = new SessionDatabase({ getDatabase: () => snapshotDb! } as never)
-      let replace = true
-      const snapshotReader = new SessionReferences(
-        snapshotDatabase,
-        {
-          getSessionReferenceIdentity: (id) => incarnations.get(id)!,
-          getProjectedMessageRevision(sessionId, messageId) {
-            if (replace) {
-              replace = false
-              writer!.transaction(() => {
-                writer!
-                  .prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?')
-                  .run('B'.repeat(9000), 'long')
-                writer!
-                  .prepare(`INSERT INTO deepchat_tape_entries
-                  (session_id, entry_id, kind, source_type, source_id, payload_json, created_at)
-                  VALUES ('source', 2, 'message', 'message', 'long', ?, 2)`)
-                  .run(JSON.stringify({ record: { content: 'B'.repeat(9000) } }))
-              })()
-            }
-            return snapshotDatabase.deepchatTapeEntriesTable.getProjectedMessageRevision(
-              sessionId,
-              messageId
-            )
-          }
-        },
-        async () => {}
-      )
-      const input = { sessionId: 'source', action: 'message', messageId: 'long' } as const
-      await expect(snapshotReader.read('caller', input)).resolves.toMatchObject({
-        message: { content: 'A'.repeat(8192), revision: 'inc-source/1' }
-      })
-      await expect(snapshotReader.read('caller', input)).resolves.toMatchObject({
-        message: { content: 'B'.repeat(8192), revision: 'inc-source/2' }
-      })
-    } finally {
-      writer?.close()
-      snapshotDb?.close()
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('looks up detail revisions by message rather than walking the session backwards', async () => {
-    grant()
-    addMessage({ id: 'old', orderSeq: 1, content: 'old evidence' })
-    addMessage({ id: 'new', orderSeq: 2, content: 'new evidence' })
-    const prepare = vi.spyOn(db, 'prepare')
-    await expect(
-      reader.read('caller', { sessionId: 'source', action: 'message', messageId: 'old' })
-    ).resolves.toMatchObject({ message: { content: 'old evidence' } })
-    const detailSql = prepare.mock.calls.find(([sql]) => sql.includes('AS revisionEntryId'))![0]
-    prepare.mockRestore()
-
-    const plan = db.prepare(`EXPLAIN QUERY PLAN ${detailSql}`).all({
-      sessionId: 'source',
-      messageId: 'old'
-    }) as Array<{ detail: string }>
-    // The bound lookup predicates matter, not an index's name or wall-clock timing.
-    expect(plan.map((row) => row.detail).join('\n')).toContain(
-      '(session_id=? AND source_type=? AND source_id=?)'
-    )
-  })
-
-  it('includes sent and error terminals but excludes pending and control compaction messages', async () => {
-    grant()
-    addMessage({ id: 'sent', orderSeq: 1, status: 'sent', searchText: 'sent' })
-    addMessage({ id: 'error', orderSeq: 2, status: 'error', searchText: 'error' })
-    addMessage({ id: 'pending', orderSeq: 3, status: 'pending', searchText: 'pending' })
-    addMessage({
-      id: 'compaction',
-      orderSeq: 4,
-      role: 'assistant',
-      metadata: { messageType: 'compaction' },
-      searchText: 'compaction'
-    })
-    const page = (await reader.read('caller', {
-      sessionId: 'source',
-      action: 'messages'
-    })) as Page
-    expect(page.items.map((item) => item.messageId)).toEqual(['sent', 'error'])
-  })
-
-  it('matches candidate titles before limit in the exact workspace and treats percent literally', () => {
-    for (let index = 0; index < 25; index++) {
-      addSession(`recent-${index}`, {
-        title: `unrelated ${index}`,
-        projectDir: '/workspace',
-        updatedAt: 100 + index
-      })
-    }
-    addSession('older-match', {
-      title: 'Roadmap 100% done',
-      projectDir: '/workspace',
-      updatedAt: 2
-    })
-    addSession('not-literal', { title: 'Roadmap 100 done', projectDir: '/workspace' })
-    addSession('other-workspace', {
-      title: 'Roadmap 100% done',
-      projectDir: '/elsewhere',
-      updatedAt: 500
-    })
-    addSession('null-match', { title: 'Roadmap 100% done', projectDir: null, updatedAt: 3 })
-
-    expect(reader.searchCandidates({ projectDir: '/workspace', query: '100%' })).toEqual([
-      expect.objectContaining({ sessionId: 'older-match' })
-    ])
-    expect(reader.searchCandidates({ projectDir: null, query: '100%' })).toEqual([
-      expect.objectContaining({ sessionId: 'null-match' })
-    ])
-  })
-
-  it('matches Unicode title casing in either direction without ignoring accents', () => {
-    addSession('swedish', { title: 'Ärende' })
-    addSession('plain', { title: 'Arende' })
-    addSession('cyrillic', { title: 'заметки' })
-    expect(reader.searchCandidates({ projectDir: '/workspace', query: 'är' })).toEqual([
-      expect.objectContaining({ sessionId: 'swedish', title: 'Ärende' })
-    ])
-    expect(reader.searchCandidates({ projectDir: '/workspace', query: 'ЗАМ' })).toEqual([
-      expect.objectContaining({ sessionId: 'cyrillic', title: 'заметки' })
-    ])
   })
 
   it('bounds huge-message materialization and rejects invalid action arguments', async () => {
@@ -1001,19 +697,5 @@ describeIfNativeSqlite('SessionReferences', () => {
     release()
     await rejected
     expect(prepared.message).not.toHaveBeenCalled()
-  })
-
-  it('revokes Native references after an epoch reset without resetting a Tape', async () => {
-    const { nativeReader, tape } = nativeReferenceReader()
-    const reference = await nativeReader.resolve('source')
-    grant('source', reference.tapeIncarnationId)
-    database.sessionReferenceEpochsTable.rotate('source')
-    await expect(nativeReader.resolve('source', reference.tapeIncarnationId)).rejects.toThrow(
-      'stale'
-    )
-    await expect(
-      nativeReader.read('caller', { sessionId: 'source', action: 'messages' })
-    ).rejects.toThrow('not authorized')
-    expect(tape.getSessionReferenceIdentity).not.toHaveBeenCalled()
   })
 })

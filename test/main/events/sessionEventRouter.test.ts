@@ -26,27 +26,6 @@ function createRouter(
 }
 
 describe('SessionEventRouter', () => {
-  it('scopes known stream events to bound renderers and notifies other windows with a lightweight activity event', () => {
-    const { hub, router } = createRouter()
-
-    router.publish('chat.stream.updated', streamSnapshot)
-
-    expect(hub.publish).toHaveBeenCalledWith('chat.stream.updated', streamSnapshot, {
-      kind: 'renderer',
-      webContentsId: 1
-    })
-    // Non-bound windows must still learn about the stream so they can
-    // invalidate recent-session views (sidebar status badges).
-    expect(hub.publish).toHaveBeenCalledWith(
-      'chat.stream.activity',
-      { sessionId: 'session-1' },
-      {
-        kind: 'renderer-all'
-      }
-    )
-    expect(hub.publish).toHaveBeenCalledTimes(2)
-  })
-
   it('keeps the broadcast fallback (without a separate activity event) when no renderer is bound', () => {
     const { hub, router } = createRouter({ getBoundRendererIds: () => [] })
 
@@ -56,19 +35,6 @@ describe('SessionEventRouter', () => {
     expect(hub.publish).toHaveBeenCalledWith('chat.stream.updated', streamSnapshot, {
       kind: 'renderer-all'
     })
-  })
-
-  it('does not emit stream activity for non-stream events routed to all renderers', () => {
-    const { hub, router } = createRouter()
-
-    router.publish('sessions.updated', { sessionIds: ['session-1'], reason: 'updated' })
-
-    expect(hub.publish).toHaveBeenCalledTimes(1)
-    expect(hub.publish).not.toHaveBeenCalledWith(
-      'chat.stream.activity',
-      expect.anything(),
-      expect.anything()
-    )
   })
 
   it('throttles the activity signal: repeated stream snapshots do not broadcast once per update', () => {

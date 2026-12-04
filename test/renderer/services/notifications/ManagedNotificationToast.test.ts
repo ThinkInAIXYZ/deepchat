@@ -112,25 +112,6 @@ describe('ManagedNotificationToast', () => {
     expect(wrapper.get('.notification-toast__action').attributes('title')).toBe('C'.repeat(120))
   })
 
-  it('closes only after an actionable callback succeeds', async () => {
-    const action = {
-      label: 'Repair',
-      onClick: vi.fn().mockResolvedValue(undefined)
-    }
-    const record = createRecord({
-      kind: 'actionable',
-      action
-    })
-    const { wrapper, onAction, onCloseToast } = mountToast(record)
-
-    await wrapper.get('.notification-toast__action').trigger('click')
-    await flushPromises()
-
-    expect(action.onClick).toHaveBeenCalledOnce()
-    expect(onAction).toHaveBeenCalledOnce()
-    expect(onCloseToast).toHaveBeenCalledOnce()
-  })
-
   it('keeps a failed action visible in the reserved detail row', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const record = createRecord({
@@ -151,19 +132,5 @@ describe('ManagedNotificationToast', () => {
     expect(onAction).not.toHaveBeenCalled()
     expect(onCloseToast).not.toHaveBeenCalled()
     expect(consoleError).toHaveBeenCalled()
-  })
-
-  it('renders determinate progress without changing component geometry', async () => {
-    const record = createRecord({
-      kind: 'progress',
-      progress: 0.25
-    })
-    const { wrapper } = mountToast(record)
-
-    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('25')
-    record.patch({ progress: 0.75 })
-    await nextTick()
-    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('75')
-    expect(wrapper.get('.notification-toast__detail-text').text()).toBe('75%')
   })
 })

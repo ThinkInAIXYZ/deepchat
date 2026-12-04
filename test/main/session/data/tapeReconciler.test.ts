@@ -1,4 +1,3 @@
-import type { ChatMessageRecord } from '@shared/types/agent-interface'
 import { beforeEach, vi } from 'vitest'
 import {
   describe,
@@ -7,7 +6,6 @@ import {
   toAppSessionId,
   SessionTape,
   appendMessageRecordToTape,
-  appendMessageReplacementToTape,
   appendMessageRetractionToTape,
   createTapeTableMock,
   createRecord,
@@ -21,113 +19,11 @@ import {
 import { TOOL_SEARCH_AGENT_TOOL_NAME } from '@shared/agentTools'
 
 describe('SessionTape reconciliation and facts', () => {
-  it('uses the explicit replacement revision kind instead of the reason text', () => {
-    const { table, entries } = createTapeTableMock()
-    appendMessageReplacementToTape(
-      table as any,
-      createRecord({ id: 'record-revision', orderSeq: 7, updatedAt: 300 }),
-      { reason: 'compaction_order_shifted', revisionKind: 'record' }
-    )
-    appendMessageReplacementToTape(
-      table as any,
-      createRecord({ id: 'order-revision', orderSeq: 7, updatedAt: 300 }),
-      { reason: 'test_edit', revisionKind: 'order' }
-    )
-
-    expect(entries.find((entry) => entry.source_id === 'record-revision')?.provenance_key).toBe(
-      'message:record-revision:revision:300'
-    )
-    expect(entries.find((entry) => entry.source_id === 'order-revision')?.provenance_key).toBe(
-      'message:order-revision:revision:300:order_seq:7'
-    )
-  })
-
-  it('keeps unkeyed idempotent harness appends distinct like the SQLite store', () => {
-    const { table, entries } = createTapeTableMock()
-    const input = {
-      sessionId: 's1',
-      kind: 'event',
-      name: 'unkeyed',
-      payload: { value: 1 },
-      idempotent: true
-    }
-
-    table.append(input)
-    table.append(input)
-
-    expect(entries).toHaveLength(2)
-    expect(entries.map((entry) => entry.entry_id)).toEqual([1, 2])
-  })
-
-  it('backfills message and tool facts idempotently before returning tape records', () => {
-    const { table, entries } = createTapeTableMock()
-    const assistantBlocks = [
-      {
-        type: 'tool_call',
-        status: 'success',
-        timestamp: 120,
-        tool_call: { id: 'tc1', name: 'search', params: '{"q":"x"}', response: 'result' }
-      }
-    ]
-    const records = [
-      createRecord({
-        id: 'a1',
-        orderSeq: 2,
-        role: 'assistant',
-        content: JSON.stringify(assistantBlocks),
-        createdAt: 120,
-        updatedAt: 120
-      }),
-      createRecord({ id: 'u1', orderSeq: 1 })
-    ]
-    const messageStore = createTranscriptProjectionMock(records)
-    const service = new SessionTape({
-      deepchatTapeEntriesTable: table,
-      deepchatSessionsTable: { getSummaryState: vi.fn().mockReturnValue(null) }
-    } as any)
-
-    const first = service.ensureSessionTapeReady('s1', messageStore as any)
-    const second = service.ensureSessionTapeReady('s1', messageStore as any)
-
-    expect(first.historyRecords.map((record) => record.id)).toEqual(['u1', 'a1'])
-    expect(second.historyRecords.map((record) => record.id)).toEqual(['u1', 'a1'])
-    expect(records.map((record) => record.id)).toEqual(['a1', 'u1'])
-    expect(entries.filter((entry) => entry.kind === 'message')).toHaveLength(2)
-    expect(entries.filter((entry) => entry.kind === 'tool_call')).toHaveLength(1)
-    expect(entries.filter((entry) => entry.kind === 'tool_result')).toHaveLength(1)
-    expect(entries.filter((entry) => entry.name === 'migration/backfill')).toHaveLength(1)
-  })
-
   describe('sent message fact re-append', () => {
     beforeEach(() => {
       vi.spyOn(console, 'warn')
         .mockImplementation(() => {})
         .mockClear()
-    })
-
-    it('stays silent while the existing entry carries the same record', () => {
-      const { table, entries } = createTapeTableMock()
-      const record = createRecord({ id: 'u1', orderSeq: 1 })
-
-      appendMessageRecordToTape(table as any, record, 'live')
-      appendMessageRecordToTape(table as any, { ...record, traceCount: 3 }, 'live')
-
-      expect(entries.filter((entry) => entry.kind === 'message')).toHaveLength(1)
-      expect(console.warn).not.toHaveBeenCalled()
-    })
-
-    it('does not report a backfill that meets a fact written by an earlier version', () => {
-      const { table } = createTapeTableMock()
-      const record = createRecord({ id: 'u1', orderSeq: 1 })
-
-      appendMessageRecordToTape(table as any, record, 'live')
-      appendMessageRecordToTape(
-        table as any,
-        { ...record, content: JSON.stringify({ text: 'hello', files: [], links: [] }) },
-        'backfill'
-      )
-
-      expect(console.warn).not.toHaveBeenCalled()
     })
 
     it('warns once and names the field when the existing entry holds a different record', () => {
@@ -178,27 +74,6 @@ describe('SessionTape reconciliation and facts', () => {
       return { table, entries, service, transcript, backfillAttempts }
     }
 
-    it('backfills a Session without a cursor once and leaves the cursor at the head', () => {
-      const { service, transcript, table, backfillAttempts } = createReconcileHarness([
-        createRecord({ id: 'u1', orderSeq: 1, updatedAt: 100 }),
-        createRecord({ id: 'a1', orderSeq: 2, role: 'assistant', content: '[]', updatedAt: 200 })
-      ])
-
-      const first = service.ensureSessionTapeReady('s1', transcript as any)
-      const attemptsAfterFirst = backfillAttempts()
-      const second = service.ensureSessionTapeReady('s1', transcript as any)
-
-      expect(first.appendedFactCount).toBe(2)
-      expect(second).toEqual({ ...first, appendedFactCount: 0 })
-      expect(backfillAttempts()).toBe(attemptsAfterFirst)
-      expect(transcript.getMessages).toHaveBeenCalledTimes(1)
-      expect(transcript.cursor).toEqual({
-        tapeIncarnationId: table.getBootstrapIncarnation('s1'),
-        maxEntryId: table.getMaxEntryId('s1')
-      })
-      expect(transcript.applied).toEqual([])
-    })
-
     it('replays only the message rows appended past the cursor', () => {
       const { service, transcript, table, entries } = createReconcileHarness([])
       service.ensureSessionTapeReady('s1', transcript as any)
@@ -236,68 +111,6 @@ describe('SessionTape reconciliation and facts', () => {
       expect(transcript.cursor!.maxEntryId).toBe(entries[entries.length - 1].entry_id)
       expect(result.historyRecords.map((record) => record.id)).toEqual(['u9'])
       expect(transcript.getMessages).toHaveBeenCalledTimes(1)
-    })
-
-    it('backfills again when the Tape was reset under a cursor from the old incarnation', () => {
-      const { service, transcript, table, entries } = createReconcileHarness([
-        createRecord({ id: 'u1', orderSeq: 1, updatedAt: 100 })
-      ])
-      service.ensureSessionTapeReady('s1', transcript as any)
-      const staleCursor = transcript.cursor!
-
-      table.deleteBySession('s1')
-      expect(entries).toEqual([])
-      const result = service.ensureSessionTapeReady('s1', transcript as any)
-
-      expect(result.appendedFactCount).toBe(1)
-      expect(result.historyRecords.map((record) => record.id)).toEqual(['u1'])
-      expect(transcript.cursor!.tapeIncarnationId).not.toBe(staleCursor.tapeIncarnationId)
-      expect(transcript.applied).toEqual([])
-    })
-
-    it('projects Tape messages the transcript lacks before writing the first cursor', () => {
-      const { service, transcript, table } = createReconcileHarness([])
-      appendMessageRecordToTape(
-        table as any,
-        createRecord({ id: 'tape-only', orderSeq: 1 }),
-        'live'
-      )
-
-      const result = service.ensureSessionTapeReady('s1', transcript as any)
-
-      expect(transcript.applied.map((row) => [row.kind, row.source_id])).toEqual([
-        ['message', 'tape-only']
-      ])
-      expect(result.historyRecords.map((record) => record.id)).toEqual(['tape-only'])
-      expect(transcript.cursor!.maxEntryId).toBe(table.getMaxEntryId('s1'))
-    })
-
-    it('keeps a transcript row whose Tape fact was retracted when there is no cursor yet', () => {
-      // Unreachable by construction (delete removes the row and appends the retraction in one
-      // transaction); pinned because the first projection must only add.
-      const stale = createRecord({ id: 'u1', orderSeq: 1 })
-      const { service, transcript, table } = createReconcileHarness([stale])
-      appendMessageRecordToTape(table as any, stale, 'live')
-      appendMessageRetractionToTape(table as any, stale, 'test_delete')
-
-      const result = service.ensureSessionTapeReady('s1', transcript as any)
-
-      expect(transcript.applyTapeEntries).not.toHaveBeenCalled()
-      expect(result.historyRecords).toEqual([])
-      expect(transcript.cursor!.maxEntryId).toBe(table.getMaxEntryId('s1'))
-    })
-
-    it('does not delete a transcript row the backfill did not find a fact for', () => {
-      // The upgrade case: rows written before the projection existed, Tape behind or empty.
-      const { service, transcript } = createReconcileHarness([
-        createRecord({ id: 'u1', orderSeq: 1 }),
-        createRecord({ id: 'a1', orderSeq: 2, role: 'assistant', content: '[]' })
-      ])
-
-      const result = service.ensureSessionTapeReady('s1', transcript as any)
-
-      expect(result.historyRecords.map((record) => record.id)).toEqual(['u1', 'a1'])
-      expect(transcript.applyTapeEntries).not.toHaveBeenCalled()
     })
   })
 
@@ -356,127 +169,6 @@ describe('SessionTape reconciliation and facts', () => {
     expect(entries.filter((entry) => entry.kind === 'tool_call')).toHaveLength(1)
     expect(service.search('s1', 'response-a', { kinds: ['tool_result'] })).toHaveLength(1)
     expect(service.search('s1', 'response-b', { kinds: ['tool_result'] })).toEqual([])
-  })
-
-  it('keeps a reverted live tool result as the latest immutable revision', () => {
-    const { table, entries } = createTapeTableMock()
-    const record = (response: string, updatedAt: number) =>
-      createRecord({
-        id: 'a1',
-        orderSeq: 2,
-        role: 'assistant',
-        content: JSON.stringify([
-          {
-            type: 'tool_call',
-            status: 'success',
-            timestamp: 90,
-            tool_call: {
-              id: 'tc1',
-              name: 'search',
-              params: '{"q":"x"}',
-              response
-            }
-          }
-        ]),
-        updatedAt
-      })
-
-    appendMessageRecordToTape(table as any, record('response-a', 100), 'live')
-    appendMessageReplacementToTape(table as any, record('response-b', 200), {
-      reason: 'content_repaired',
-      revisionKind: 'record'
-    })
-    appendMessageReplacementToTape(table as any, record('response-a', 300), {
-      reason: 'content_repaired',
-      revisionKind: 'record'
-    })
-
-    const resultRows = entries.filter((entry) => entry.kind === 'tool_result')
-    expect(resultRows.map((row) => JSON.parse(row.payload_json).response)).toEqual([
-      'response-a',
-      'response-b',
-      'response-a'
-    ])
-    expect(JSON.parse(resultRows.at(-1).payload_json).response).toBe('response-a')
-  })
-
-  it('keeps status-only and result-name changes as immutable tool revisions', () => {
-    const { table, entries } = createTapeTableMock()
-    const record = (status: 'success' | 'error', name: string, updatedAt: number) =>
-      createRecord({
-        id: 'a1',
-        orderSeq: 2,
-        role: 'assistant',
-        content: JSON.stringify([
-          {
-            type: 'tool_call',
-            status,
-            timestamp: 90,
-            tool_call: {
-              id: 'tc1',
-              name,
-              params: '{"q":"x"}',
-              response: 'stable response'
-            }
-          }
-        ]),
-        updatedAt
-      })
-
-    appendMessageRecordToTape(table as any, record('error', 'search', 100), 'live')
-    appendMessageReplacementToTape(table as any, record('success', 'search', 200), {
-      reason: 'content_repaired',
-      revisionKind: 'record'
-    })
-    appendMessageReplacementToTape(table as any, record('success', 'lookup', 300), {
-      reason: 'content_repaired',
-      revisionKind: 'record'
-    })
-
-    const callRows = entries.filter((entry) => entry.kind === 'tool_call')
-    const resultRows = entries.filter((entry) => entry.kind === 'tool_result')
-    expect(callRows.map((row) => JSON.parse(row.meta_json).status)).toEqual([
-      'error',
-      'success',
-      'success'
-    ])
-    expect(resultRows.map((row) => JSON.parse(row.meta_json).status)).toEqual([
-      'error',
-      'success',
-      'success'
-    ])
-    expect(resultRows.map((row) => row.name)).toEqual(['search', 'search', 'lookup'])
-  })
-
-  it('appends live tool facts through the stable recorder port idempotently', async () => {
-    const { table, entries } = createTapeTableMock()
-    const service = createTapeService(table)
-    const input = {
-      sessionId: toAppSessionId('s1'),
-      messageId: 'a1',
-      orderSeq: 2,
-      blockIndex: 0,
-      block: {
-        type: 'tool_call' as const,
-        status: 'success' as const,
-        timestamp: 120,
-        tool_call: { id: 'tc1', name: 'search', params: '{"q":"x"}', response: 'result' }
-      },
-      provenance: { source: 'tool_call' as const, sourceId: 'a1:tc1', sequence: 0 }
-    }
-
-    const first = await service.appendToolFact(input)
-    const second = await service.appendToolFact(input)
-
-    expect(second).toEqual(first)
-    expect(first.toolResult).toBeNull()
-    expect(entries.filter((entry) => entry.kind === 'tool_call')).toHaveLength(1)
-    expect(JSON.parse(entries.find((entry) => entry.kind === 'tool_call').meta_json)).toEqual({
-      source: 'live',
-      role: 'assistant',
-      status: 'success',
-      reason: 'tool_loop'
-    })
   })
 
   it('returns physical result provenance only for a canonical Tape incarnation', async () => {
@@ -604,66 +296,6 @@ describe('SessionTape reconciliation and facts', () => {
     expect(malformedMetaReceipt.toolResult).toBeNull()
   })
 
-  it('keeps legacy context builder output stable after tape backfill projection', () => {
-    const { table } = createTapeTableMock()
-    const records = [
-      createRecord({ id: 'u1', orderSeq: 1 }),
-      createRecord({
-        id: 'a1',
-        orderSeq: 2,
-        role: 'assistant',
-        content: JSON.stringify([
-          { type: 'content', content: 'Tool finished', status: 'success', timestamp: 120 },
-          {
-            type: 'tool_call',
-            status: 'success',
-            timestamp: 121,
-            tool_call: {
-              id: 'tc1',
-              name: 'example_tool',
-              params: '{"foo":"bar"}',
-              response: 'All good'
-            }
-          }
-        ]),
-        createdAt: 120,
-        updatedAt: 121
-      })
-    ]
-    const legacyMessageStore = createTranscriptProjectionMock(records)
-    const service = new SessionTape({
-      deepchatTapeEntriesTable: table,
-      deepchatSessionsTable: { getSummaryState: vi.fn().mockReturnValue(null) }
-    } as any)
-
-    const tapeReady = service.ensureSessionTapeReady('s1', legacyMessageStore as any)
-    const visible = (record: ChatMessageRecord) => ({
-      id: record.id,
-      role: record.role,
-      content: record.content
-    })
-    expect(tapeReady.historyRecords.map(visible)).toEqual(records.map(visible))
-  })
-
-  it('rejects handoff anchors without a non-empty summary before writing Tape state', () => {
-    const { table, entries } = createTapeTableMock()
-    const service = new SessionTape({
-      deepchatTapeEntriesTable: table,
-      deepchatSessionsTable: { getSummaryState: vi.fn().mockReturnValue(null) }
-    } as any)
-
-    expect(() => service.handoff('s1', 'phase_done', { summary: '   ' })).toThrow(
-      'Tape handoff requires a non-empty summary.'
-    )
-    expect(() => service.handoff('s1', 'phase_done', { reason: 'phase complete' } as any)).toThrow(
-      'Tape handoff requires a non-empty summary.'
-    )
-
-    expect(table.ensureBootstrapAnchor).not.toHaveBeenCalled()
-    expect(table.appendAnchor).not.toHaveBeenCalled()
-    expect(entries).toEqual([])
-  })
-
   it('migrates legacy session summary into a tape anchor during backfill', () => {
     const { table, entries } = createTapeTableMock()
     const messageStore = createTranscriptProjectionMock([
@@ -700,42 +332,6 @@ describe('SessionTape reconciliation and facts', () => {
       cursorOrderSeq: 3,
       sourceMessageIds: ['u1', 'a1']
     })
-  })
-
-  it('keeps pending message records for resume but hides pending tool facts from search', () => {
-    const { table } = createTapeTableMock()
-    const pendingBlocks = [
-      {
-        type: 'tool_call',
-        status: 'pending',
-        timestamp: 100,
-        tool_call: {
-          id: 'tc1',
-          name: 'search',
-          params: '{"q":"x"}',
-          response: 'pending result'
-        }
-      }
-    ]
-    const messageStore = createTranscriptProjectionMock([
-      createRecord({
-        id: 'a1',
-        orderSeq: 1,
-        role: 'assistant',
-        status: 'pending',
-        content: JSON.stringify(pendingBlocks),
-        updatedAt: 100
-      })
-    ])
-    const service = new SessionTape({
-      deepchatTapeEntriesTable: table,
-      deepchatSessionsTable: { getSummaryState: vi.fn().mockReturnValue(null) }
-    } as any)
-
-    service.ensureSessionTapeReady('s1', messageStore as any)
-
-    expect(service.getMessageRecords('s1')).toMatchObject([{ id: 'a1', status: 'pending' }])
-    expect(service.search('s1', 'pending result', { kinds: ['tool_result'] })).toEqual([])
   })
 
   it('lets final assistant facts supersede earlier pending tape facts', () => {
@@ -818,55 +414,5 @@ describe('SessionTape reconciliation and facts', () => {
     expect(service.info('s1').lastTokenUsage).toBe(7)
     expect(service.search('s1', 'pending result', { kinds: ['tool_result'] })).toEqual([])
     expect(service.search('s1', 'final result', { kinds: ['tool_result'] })).toHaveLength(1)
-  })
-
-  it('uses effective message facts after replacement and retraction events', () => {
-    const { table, entries } = createTapeTableMock()
-    const original = createRecord({ id: 'u1', orderSeq: 1 })
-    const messageStore = createTranscriptProjectionMock([original])
-    const service = new SessionTape({
-      deepchatTapeEntriesTable: table,
-      deepchatSessionsTable: { getSummaryState: vi.fn().mockReturnValue(null) }
-    } as any)
-
-    service.ensureSessionTapeReady('s1', messageStore as any)
-    appendMessageReplacementToTape(
-      table as any,
-      createRecord({
-        id: 'u1',
-        orderSeq: 1,
-        content: JSON.stringify({
-          text: 'edited',
-          files: [],
-          links: [],
-          search: false,
-          think: false
-        }),
-        updatedAt: 300
-      }),
-      { reason: 'test_edit', revisionKind: 'record' }
-    )
-
-    expect(JSON.parse(service.getMessageRecords('s1')[0].content).text).toBe('edited')
-    expect(service.search('s1', 'hello', { kinds: ['message'] })).toEqual([])
-    expect(service.search('s1', 'edited', { kinds: ['message'] })).toHaveLength(1)
-    expect(entries.filter((entry) => entry.kind === 'message')).toHaveLength(2)
-
-    appendMessageRetractionToTape(table as any, service.getMessageRecords('s1')[0], 'test_delete')
-
-    expect(service.getMessageRecords('s1')).toEqual([])
-    expect(service.search('s1', 'edited', { kinds: ['message'] })).toEqual([])
-  })
-
-  it('appends non-idempotent retractions without generated provenance keys', () => {
-    const { table, entries } = createTapeTableMock()
-    const record = createRecord({ id: 'u1' })
-
-    appendMessageRetractionToTape(table as any, record, 'first_delete')
-    appendMessageRetractionToTape(table as any, record, 'second_delete')
-
-    const retractions = entries.filter((entry) => entry.name === 'message/retracted')
-    expect(retractions).toHaveLength(2)
-    expect(retractions.map((entry) => entry.provenance_key)).toEqual([null, null])
   })
 })

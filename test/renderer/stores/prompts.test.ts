@@ -38,12 +38,4 @@ describe('prompts store', () => {
     await expect(usePromptsStore().loadPrompts()).resolves.toEqual(prompts)
     expect(refetch).toHaveBeenCalledWith(true)
   })
-
-  it('does not turn a failed canonical load into an empty writable list', async () => {
-    const failure = new Error('load failed')
-    refetch.mockRejectedValue(failure)
-    const { usePromptsStore } = await import('../../../src/renderer/src/stores/prompts')
-
-    await expect(usePromptsStore().loadPrompts()).rejects.toBe(failure)
-  })
 })

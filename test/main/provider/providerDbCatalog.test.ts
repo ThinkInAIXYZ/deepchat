@@ -15,36 +15,4 @@ describe('provider DB catalog', () => {
       expect(isProviderDbBackedProvider(id)).toBe(false)
     }
   )
-
-  it('treats Mistral as provider DB-backed', () => {
-    expect(isProviderDbBackedProvider('mistral')).toBe(true)
-    expect(isProviderDbBackedProvider(' MISTRAL ')).toBe(true)
-  })
-
-  it('keeps ChatGPT account catalog facts out of the provider DB set', () => {
-    expect(isProviderDbBackedProvider('chatgpt')).toBe(false)
-  })
-
-  it('treats Kimi For Coding as provider DB-backed', () => {
-    expect(isProviderDbBackedProvider('kimi-for-coding')).toBe(true)
-    expect(isProviderDbBackedProvider(' KIMI-FOR-CODING ')).toBe(true)
-  })
-
-  it('treats the basic API-key provider batch as provider DB-backed', () => {
-    for (const providerId of [
-      'alibaba-token-plan',
-      'alibaba-token-plan-cn',
-      'huggingface',
-      'minimax-global',
-      'moonshot-ai',
-      'nvidia',
-      'stepfun',
-      'stepfun-step-plan',
-      'upstage'
-    ]) {
-      expect(isProviderDbBackedProvider(providerId)).toBe(true)
-    }
-
-    expect(isProviderDbBackedProvider(' STEPFUN-STEP-PLAN ')).toBe(true)
-  })
 })

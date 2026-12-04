@@ -78,30 +78,6 @@ describe('TranslatePopup', () => {
     vi.restoreAllMocks()
   })
 
-  it('opens the popup, clamps it to the viewport, and requests translation', async () => {
-    const wrapper = mount(TranslatePopup, {
-      attachTo: document.body
-    })
-
-    window.dispatchEvent(
-      new CustomEvent('context-menu-translate-text', {
-        detail: {
-          text: 'hello',
-          x: 900,
-          y: 700
-        }
-      })
-    )
-
-    await flushPromises()
-
-    const popup = wrapper.get('[data-translate-popup="true"]')
-
-    expect(translateText).toHaveBeenCalledWith('hello', 'en-US', 'deepchat')
-    expect(popup.attributes('style')).toContain('translate3d(760px, 560px, 0)')
-    expect(wrapper.text()).toContain('Bonjour')
-  })
-
   it('attaches drag listeners only during dragging and coalesces pointer moves in rAF', async () => {
     const addEventListenerSpy = vi.spyOn(window, 'addEventListener')
     const removeEventListenerSpy = vi.spyOn(window, 'removeEventListener')

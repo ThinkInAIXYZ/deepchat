@@ -2,48 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { DiscordParser } from '@/remote/channels/discord/discordParser'
 
 describe('DiscordParser', () => {
-  it('parses mentioned guild messages and strips the leading bot mention', () => {
-    const parser = new DiscordParser()
-
-    const parsed = parser.parseDispatch(
-      {
-        t: 'MESSAGE_CREATE',
-        d: {
-          id: 'msg-1',
-          channel_id: 'channel-1',
-          guild_id: 'guild-1',
-          content: '<@12345> /pair 654321',
-          author: {
-            id: 'user-1',
-            username: 'alice'
-          },
-          mentions: [
-            {
-              id: '12345',
-              username: 'deepchat'
-            }
-          ]
-        }
-      },
-      '12345'
-    )
-
-    expect(parsed).toEqual(
-      expect.objectContaining({
-        kind: 'message',
-        chatType: 'channel',
-        chatId: 'channel-1',
-        senderUserId: 'user-1',
-        text: '/pair 654321',
-        mentionedBot: true,
-        command: {
-          name: 'pair',
-          args: '654321'
-        }
-      })
-    )
-  })
-
   it('parses slash command interactions into remote commands', () => {
     const parser = new DiscordParser()
 

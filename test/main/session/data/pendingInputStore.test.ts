@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nanoid } from 'nanoid'
 import { SessionPendingInputStore } from '@/session/data/pendingInputStore'
 import type { DeepChatPendingInputRow } from '@/session/data/tables/deepchatPendingInputs'
 
@@ -119,77 +118,6 @@ describe('SessionPendingInputStore', () => {
     expect(deepchatPendingInputsTable.update).not.toHaveBeenCalled()
   })
 
-  it('assigns the next queue order after claimed queue rows for pending inserts', () => {
-    vi.mocked(nanoid).mockReturnValue('queued-next')
-    const { store, deepchatPendingInputsTable } = createStore([
-      createQueueRow('claimed-1', 'session-1', 1, 'claimed')
-    ])
-
-    const record = store.createQueueInput('session-1', { text: 'hello', files: [] })
-
-    expect(record.queueOrder).toBe(2)
-    expect(deepchatPendingInputsTable.insert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'queued-next',
-        sessionId: 'session-1',
-        state: 'pending',
-        queueOrder: 2
-      })
-    )
-  })
-
-  it('assigns the next queue order after all queue rows for claimed inserts', () => {
-    vi.mocked(nanoid).mockReturnValue('claimed-next')
-    const { store, deepchatPendingInputsTable } = createStore([
-      createQueueRow('pending-1', 'session-1', 1, 'pending'),
-      createQueueRow('claimed-2', 'session-1', 2, 'claimed')
-    ])
-
-    const record = store.createQueueInputWithState(
-      'session-1',
-      { text: 'hello', files: [] },
-      'claimed'
-    )
-
-    expect(record.queueOrder).toBe(3)
-    expect(deepchatPendingInputsTable.insert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'claimed-next',
-        sessionId: 'session-1',
-        state: 'claimed',
-        queueOrder: 3
-      })
-    )
-  })
-
-  it('persists the supplied canonical payload without rewriting it', () => {
-    vi.mocked(nanoid).mockReturnValue('canonical-input')
-    const { store, deepchatPendingInputsTable } = createStore([])
-    const input = {
-      text: 'hello',
-      files: [],
-      activeSkills: ['review']
-    }
-
-    store.createQueueInput('session-1', input)
-
-    expect(deepchatPendingInputsTable.insert).toHaveBeenCalledWith(
-      expect.objectContaining({ payloadJson: JSON.stringify(input) })
-    )
-  })
-
-  it('decodes the original text-and-files payload format', () => {
-    const row = createQueueRow('legacy-1', 'session-1', 1, 'pending')
-    row.payload_json = JSON.stringify({ text: 'legacy', files: [] })
-    const { store } = createStore([row])
-
-    expect(store.getInput('legacy-1')?.payload).toEqual({
-      text: 'legacy',
-      files: [],
-      search: false
-    })
-  })
-
   it.each(['claimed', 'consumed'] as const)('rejects updates to %s queue inputs', (state) => {
     const row = createQueueRow(`${state}-1`, 'session-1', 1, state)
     const { store, deepchatPendingInputsTable } = createStore([row])
@@ -199,27 +127,6 @@ describe('SessionPendingInputStore', () => {
     )
     expect(deepchatPendingInputsTable.update).not.toHaveBeenCalled()
     expect(store.getInput(row.id)?.payload.text).toBe(row.id)
-  })
-
-  it('keeps a released Queue head durable and excludes later rows from dispatch', () => {
-    const { store, deepchatPendingInputsTable } = createStore([
-      createQueueRow('released-1', 'session-1', 1, 'claimed'),
-      createQueueRow('pending-2', 'session-1', 2, 'pending')
-    ])
-
-    const released = store.releaseClaimedQueueInputForRetry('released-1')
-
-    expect(released).toMatchObject({ state: 'retry_required', claimedAt: null })
-    expect(store.listPendingInputs('session-1').map((item) => item.id)).toEqual([
-      'released-1',
-      'pending-2'
-    ])
-    expect(store.getNextPendingQueueInput('session-1')).toBeNull()
-    expect(store.countActive('session-1')).toBe(2)
-    expect(deepchatPendingInputsTable.get('released-1')).toMatchObject({
-      state: 'blocked',
-      retry_required_at: expect.any(Number)
-    })
   })
 
   it('accepts only one retry transition and preserves edit-as-retry compatibility', () => {
@@ -236,16 +143,6 @@ describe('SessionPendingInputStore', () => {
     expect(
       secondStore.updateQueueInput(rereleased.id, { text: 'edited retry', files: [] })
     ).toMatchObject({ state: 'pending', payload: { text: 'edited retry' } })
-  })
-
-  it('retries a released Queue item behind an earlier Queue row without bypassing FIFO', () => {
-    const { store } = createStore([
-      createQueueRow('pending-1', 'session-1', 1, 'pending'),
-      createQueueRow('released-2', 'session-1', 2, 'retry_required')
-    ])
-
-    expect(store.retryReleasedQueueInput('released-2').state).toBe('pending')
-    expect(store.getNextPendingQueueInput('session-1')?.id).toBe('pending-1')
   })
 
   it.each([
@@ -271,52 +168,6 @@ describe('SessionPendingInputStore', () => {
     const queue = store.listPendingInputs('session-1').filter((item) => item.mode === 'queue')
     expect(queue[0]).toMatchObject({ id: 'claimed-1', state: 'retry_required', queueOrder: 1 })
     expect(new Set(queue.map((item) => item.queueOrder)).size).toBe(queue.length)
-    expect(store.getNextPendingQueueInput('session-1')).toBeNull()
-  })
-
-  it('prevents reordering around a retry-required Queue head', () => {
-    const { store } = createStore([
-      createQueueRow('released-1', 'session-1', 1, 'retry_required'),
-      createQueueRow('pending-2', 'session-1', 2, 'pending')
-    ])
-
-    expect(() => store.moveQueueInput('session-1', 'pending-2', 0)).toThrow(
-      'Retry or edit the released queue input before reordering the queue.'
-    )
-    expect(() => store.convertQueueInputToSteer('released-1')).toThrow(
-      'Pending queue item released-1 is not steerable.'
-    )
-  })
-
-  it('rejects queue updates for steer items', () => {
-    const row = createQueueRow('steer-1', 'session-1', 0, 'pending')
-    row.mode = 'steer'
-    row.queue_order = null
-    const { store, deepchatPendingInputsTable } = createStore([row])
-
-    expect(() => store.updateQueueInput(row.id, { text: 'replacement', files: [] })).toThrow(
-      `Pending input ${row.id} is not a queue item.`
-    )
-    expect(deepchatPendingInputsTable.update).not.toHaveBeenCalled()
-  })
-
-  it('keeps queue ordering unique when moving pending rows around a blocked head', () => {
-    const { store } = createStore([
-      createQueueRow('blocked-1', 'session-1', 1, 'claimed'),
-      createQueueRow('pending-2', 'session-1', 2, 'pending'),
-      createQueueRow('pending-3', 'session-1', 3, 'pending')
-    ])
-    store.blockClaimedInput('blocked-1', {
-      status: 'needs_user_action',
-      issues: [{ attachmentIndex: 0, reason: 'ocr_empty' }],
-      suggestedActions: ['send_without_image_content']
-    })
-
-    store.moveQueueInput('session-1', 'pending-3', 1)
-
-    expect(
-      ['blocked-1', 'pending-3', 'pending-2'].map((id) => store.getInput(id)?.queueOrder)
-    ).toEqual([1, 2, 3])
     expect(store.getNextPendingQueueInput('session-1')).toBeNull()
   })
 

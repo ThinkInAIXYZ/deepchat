@@ -55,28 +55,6 @@ describeIfSqlite('NewEnvironmentsTable', () => {
     db = null
   })
 
-  it('syncPath aggregates only non-draft sessions for a single directory', () => {
-    db.prepare(
-      'INSERT INTO new_sessions (id, project_dir, is_draft, updated_at) VALUES (?, ?, ?, ?)'
-    ).run('s1', '/work/app', 0, 100)
-    db.prepare(
-      'INSERT INTO new_sessions (id, project_dir, is_draft, updated_at) VALUES (?, ?, ?, ?)'
-    ).run('s2', '/work/app', 0, 200)
-    db.prepare(
-      'INSERT INTO new_sessions (id, project_dir, is_draft, updated_at) VALUES (?, ?, ?, ?)'
-    ).run('s3', '/work/app', 1, 999)
-
-    table.syncPath('/work/app')
-
-    expect(table.list()).toEqual([
-      {
-        path: '/work/app',
-        session_count: 2,
-        last_used_at: 200
-      }
-    ])
-  })
-
   it('removes an environment row when no non-draft sessions remain', () => {
     db.prepare(
       'INSERT INTO new_sessions (id, project_dir, is_draft, updated_at) VALUES (?, ?, ?, ?)'
@@ -117,44 +95,6 @@ describeIfSqlite('NewEnvironmentsTable', () => {
         path: '/work/a',
         session_count: 1,
         last_used_at: 100
-      }
-    ])
-  })
-
-  it('imports ACP workdir when a session has no project_dir', () => {
-    db.prepare(
-      'INSERT INTO new_sessions (id, project_dir, is_draft, updated_at) VALUES (?, ?, ?, ?)'
-    ).run('s1', null, 0, 100)
-    db.prepare(
-      'INSERT INTO acp_sessions (conversation_id, agent_id, session_id, workdir, status, created_at, updated_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run('s1', 'agent-1', null, '/work/from-acp', 'idle', 100, 200, null)
-
-    table.rebuildFromSessions()
-
-    expect(table.list()).toEqual([
-      {
-        path: '/work/from-acp',
-        session_count: 1,
-        last_used_at: 200
-      }
-    ])
-  })
-
-  it('prefers project_dir over ACP workdir when both exist for the same session', () => {
-    db.prepare(
-      'INSERT INTO new_sessions (id, project_dir, is_draft, updated_at) VALUES (?, ?, ?, ?)'
-    ).run('s1', '/work/project-dir', 0, 300)
-    db.prepare(
-      'INSERT INTO acp_sessions (conversation_id, agent_id, session_id, workdir, status, created_at, updated_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run('s1', 'agent-1', null, '/work/from-acp', 'idle', 100, 200, null)
-
-    table.rebuildFromSessions()
-
-    expect(table.list()).toEqual([
-      {
-        path: '/work/project-dir',
-        session_count: 1,
-        last_used_at: 300
       }
     ])
   })

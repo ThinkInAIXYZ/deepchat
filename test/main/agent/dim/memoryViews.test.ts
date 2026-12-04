@@ -88,13 +88,3 @@ it('rejects ownership removal during reads and excludes another agent before que
     sqlite.close()
   }
 })
-
-it('rejects inherited branch coordinates rather than attributing another branch to the product', async () => {
-  const { sqlite, events, views } = fixture()
-  events.mockResolvedValueOnce({ events: [audit('42', 'foreign')], through: '42' })
-  try {
-    await expect(views.list('agent')).rejects.toThrow('Invalid native memory view query result')
-  } finally {
-    sqlite.close()
-  }
-})

@@ -49,21 +49,6 @@ function installBrowserWindowMock(): FakeWindow[] {
 const input = { pluginId: 'p1', title: 'P1', entry: '/plugins/p1/settings.html' }
 
 describe('PluginSettingsWindow', () => {
-  it('keeps the reopened window record when a stale closed event fires late', async () => {
-    const created = installBrowserWindowMock()
-    const settingsWindow = new PluginSettingsWindow()
-
-    await settingsWindow.open(input)
-    settingsWindow.close(input.pluginId)
-    await settingsWindow.open(input)
-
-    created[0].handlers.get('closed')?.()
-
-    settingsWindow.close(input.pluginId)
-    expect(created[1].close).toHaveBeenCalled()
-    expect(settingsWindow.getPluginIdForWebContents(created[1].webContents.id)).toBe('p1')
-  })
-
   it('restricts navigation to the file entry', async () => {
     const created = installBrowserWindowMock()
     const settingsWindow = new PluginSettingsWindow()

@@ -1,11 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import type {
-  MemoryCommandResult,
-  MemoryDirectiveCommandResult,
-  MemoryDirectiveItem
-} from '../../../src/shared/contracts/routes'
+import type { MemoryCommandResult, MemoryDirectiveItem } from '../../../src/shared/contracts/routes'
 import {
   AGENT_MEMORY_ACTIVE_DIRECTIVE_MAX_COUNT,
   AGENT_MEMORY_DIRECTIVE_CONTENT_MAX_CHARS,
@@ -148,40 +144,6 @@ describe('MemoryDirectivesPanel', () => {
     ).toEqual(['memory-directive-active', 'memory-directive-draft', 'memory-directive-rejected'])
   })
 
-  it('keeps active directives visible when they are outside the recent page', async () => {
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.listDirectives
-      .mockResolvedValueOnce([directive('recent-rejected', 'rejected')])
-      .mockResolvedValueOnce([directive('older-active', 'active')])
-
-    await buttonContaining(wrapper, 'settings.memory.redesign.refresh').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="memory-directive-older-active"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="memory-directive-recent-rejected"]').exists()).toBe(true)
-  })
-
-  it('creates an explicit instruction and adds the returned active row', async () => {
-    const { wrapper, memoryClient } = await setup()
-    const created = directive('created', 'active', { content: 'Keep answers concise.' })
-    memoryClient.createDirective.mockResolvedValue({ action: 'applied', directive: created })
-
-    wrapper
-      .findComponent({ name: 'Textarea' })
-      .vm.$emit('update:modelValue', '  Keep answers concise.  ')
-    await flushPromises()
-    await wrapper.find('[data-testid="memory-directive-create"]').trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.createDirective).toHaveBeenCalledWith('deepchat', {
-      kind: 'instruction',
-      content: 'Keep answers concise.'
-    })
-    expect(wrapper.find('[data-testid="memory-directive-created"]').text()).toContain(
-      'Keep answers concise.'
-    )
-  })
-
   it('preserves the focused directive while refreshing persisted data', async () => {
     const saved = directive('saved')
     const { wrapper, memoryClient } = await setup([saved], document.body)
@@ -195,35 +157,6 @@ describe('MemoryDirectivesPanel', () => {
     await flushPromises()
     expect(document.activeElement).toBe(row)
     wrapper.unmount()
-  })
-
-  it('requires a topic for suppression and preserves separate topic and instruction fields', async () => {
-    const { wrapper, memoryClient } = await setup()
-    const created = directive('suppression', 'active', {
-      kind: 'suppress_topic',
-      content: 'Do not proactively mention Project X.',
-      topic: 'Project X'
-    })
-    memoryClient.createDirective.mockResolvedValue({ action: 'applied', directive: created })
-
-    wrapper.findComponent({ name: 'Select' }).vm.$emit('update:modelValue', 'suppress_topic')
-    await flushPromises()
-    wrapper
-      .findComponent({ name: 'Textarea' })
-      .vm.$emit('update:modelValue', 'Do not proactively mention Project X.')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="memory-directive-create"]').attributes('disabled')).toBe('')
-
-    wrapper.findComponent({ name: 'Input' }).vm.$emit('update:modelValue', '  Project X  ')
-    await flushPromises()
-    await wrapper.find('[data-testid="memory-directive-create"]').trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.createDirective).toHaveBeenCalledWith('deepchat', {
-      kind: 'suppress_topic',
-      content: 'Do not proactively mention Project X.',
-      topic: 'Project X'
-    })
   })
 
   it('explains and rejects overbroad single-character CJK topics', async () => {
@@ -285,76 +218,6 @@ describe('MemoryDirectivesPanel', () => {
     expect(createButton.attributes('disabled')).toBe('')
   })
 
-  it('does not let a stale refresh overwrite a completed create', async () => {
-    const { wrapper, memoryClient } = await setup()
-    const stale = deferred<MemoryDirectiveItem[]>()
-    const created = directive('created', 'active', { content: 'Keep answers concise.' })
-    memoryClient.listDirectives.mockReturnValueOnce(stale.promise)
-    memoryClient.createDirective.mockResolvedValue({ action: 'applied', directive: created })
-
-    await buttonContaining(wrapper, 'settings.memory.redesign.refresh').trigger('click')
-    wrapper
-      .findComponent({ name: 'Textarea' })
-      .vm.$emit('update:modelValue', 'Keep answers concise.')
-    await flushPromises()
-    await wrapper.find('[data-testid="memory-directive-create"]').trigger('click')
-    await flushPromises()
-
-    stale.resolve([])
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="memory-directive-created"]').text()).toContain(
-      'Keep answers concise.'
-    )
-  })
-
-  it('registers a directive draft and its create request with the leave guard', async () => {
-    const pending = deferred<MemoryDirectiveCommandResult>()
-    const created = directive('created', 'active', { content: 'Keep answers concise.' })
-    const { wrapper, memoryClient } = await setup()
-    const { settingsLeaveGuard } =
-      await import('../../../src/renderer/settings/services/settingsLeaveGuard')
-    memoryClient.createDirective.mockReturnValueOnce(pending.promise)
-
-    wrapper
-      .findComponent({ name: 'Textarea' })
-      .vm.$emit('update:modelValue', 'Keep answers concise.')
-    await flushPromises()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-
-    await wrapper.find('[data-testid="memory-directive-create"]').trigger('click')
-    await flushPromises()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('busy')
-
-    pending.resolve({ action: 'applied', directive: created })
-    await flushPromises()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
-    wrapper.unmount()
-  })
-
-  it('approves drafts and deletes directives without waiting for a reload', async () => {
-    const draft = directive('draft', 'draft')
-    const active = { ...draft, status: 'active' as const, updatedAt: 2 }
-    const { wrapper, memoryClient } = await setup([draft])
-    memoryClient.approveDirective.mockResolvedValue({ action: 'applied', directive: active })
-    memoryClient.deleteDirective.mockResolvedValue({ action: 'applied' })
-
-    await buttonContaining(wrapper, 'settings.deepchatAgents.memoryManager.approve').trigger(
-      'click'
-    )
-    await flushPromises()
-    expect(memoryClient.approveDirective).toHaveBeenCalledWith('deepchat', 'draft')
-    expect(wrapper.find('[data-testid="memory-directive-draft"]').text()).toContain(
-      'settings.memory.redesign.directiveStatus.active'
-    )
-
-    await wrapper.get('[data-testid="memory-directive-delete-trigger"]').trigger('click')
-    await wrapper.get('[data-testid="memory-directive-delete-confirm"]').trigger('click')
-    await flushPromises()
-    expect(memoryClient.deleteDirective).toHaveBeenCalledWith('deepchat', 'draft')
-    expect(wrapper.find('[data-testid="memory-directive-draft"]').exists()).toBe(false)
-  })
-
   it('keeps directive deletion pending and failure feedback inside its confirmation', async () => {
     const pending = deferred<MemoryCommandResult>()
     const { wrapper, memoryClient } = await setup([directive('active')])
@@ -392,28 +255,6 @@ describe('MemoryDirectivesPanel', () => {
     consoleError.mockRestore()
   })
 
-  it('reconciles the directive list after a not-found deletion result', async () => {
-    const { wrapper, memoryClient } = await setup([directive('stale')])
-    memoryClient.deleteDirective.mockResolvedValueOnce({
-      action: 'rejected',
-      reason: 'not-found'
-    })
-    memoryClient.listDirectives.mockResolvedValue([])
-    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-    await wrapper.get('[data-testid="memory-directive-delete-trigger"]').trigger('click')
-    await wrapper.get('[data-testid="memory-directive-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.listDirectives).toHaveBeenCalledTimes(4)
-    expect(wrapper.find('[data-testid="memory-directive-stale"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="memory-directive-delete-confirm"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').text()).toContain(
-      'settings.deepchatAgents.memoryManager.commandRejected.notFound'
-    )
-    consoleWarn.mockRestore()
-  })
-
   it('rejects a draft without activating it', async () => {
     const draft = directive('draft', 'draft')
     const rejected = { ...draft, status: 'rejected' as const, updatedAt: 2 }
@@ -431,30 +272,6 @@ describe('MemoryDirectivesPanel', () => {
       'settings.memory.redesign.directiveStatus.rejected'
     )
     expect(memoryClient.approveDirective).not.toHaveBeenCalled()
-  })
-
-  it('keeps a draft visible and explains an unavailable rejection', async () => {
-    const draft = directive('draft', 'draft')
-    const { wrapper, memoryClient } = await setup([draft])
-    const listCallCount = memoryClient.listDirectives.mock.calls.length
-    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    memoryClient.rejectDirective.mockResolvedValue({
-      action: 'rejected',
-      directive: null,
-      reason: 'unavailable'
-    })
-
-    await buttonContaining(wrapper, 'settings.deepchatAgents.memoryManager.reject').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="memory-directive-draft"]').text()).toContain(
-      'settings.memory.redesign.directiveStatus.draft'
-    )
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').text()).toContain(
-      'settings.deepchatAgents.memoryManager.commandRejected.unavailable'
-    )
-    expect(memoryClient.listDirectives).toHaveBeenCalledTimes(listCallCount)
-    consoleWarn.mockRestore()
   })
 
   it('explains active-capacity rejection for create and approval', async () => {

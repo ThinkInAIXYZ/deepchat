@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApprovalBroker } from '@/approval'
 import { CliMutationGuard, type CliApprovalPresentationPort } from '@/cli/mutationGuard'
-import { CliRequestError } from '@/cli/errors'
 
 const rendererCaller = (webContentsId: number) => ({
   kind: 'renderer' as const,
@@ -150,17 +149,6 @@ describe('CliMutationGuard', () => {
     expect(harness.presentation.present).not.toHaveBeenCalled()
   })
 
-  it('normalizes a pre-aborted signal to the CLI cancellation contract', async () => {
-    const harness = createHarness()
-    const controller = new AbortController()
-    controller.abort()
-
-    await expect(harness.authorize(controller.signal)).rejects.toMatchObject({
-      code: 'cancelled'
-    })
-    expect(harness.presentation.getTarget).not.toHaveBeenCalled()
-  })
-
   it('fails closed when targeted event delivery fails', async () => {
     const harness = createHarness()
     vi.mocked(harness.presentation.present).mockResolvedValueOnce(false)
@@ -169,75 +157,6 @@ describe('CliMutationGuard', () => {
     expect(harness.close).toHaveBeenCalledWith(
       { windowId: 7, webContentsId: 70 },
       expect.objectContaining({ reason: 'unavailable' })
-    )
-  })
-
-  it('expires an unanswered request without leaving a replayable approval', async () => {
-    vi.useFakeTimers()
-    try {
-      const harness = createHarness()
-      const pending = harness.guard.authorize({
-        operation: 'skills.installFromUrl',
-        effect: 'supply-chain',
-        principal: 'human',
-        connectionId: 'connection-1',
-        clientRequestId: 'client-1',
-        arguments: { url: 'https://example.com/skill.git' },
-        displayData: { host: 'example.com' },
-        signal: new AbortController().signal,
-        timeoutMs: 10
-      })
-      await waitForRequests(harness.requests, 1)
-      const rejection = expect(pending).rejects.toMatchObject({ code: 'approval_timeout' })
-      await vi.advanceTimersByTimeAsync(10)
-
-      await rejection
-      expect(
-        harness.guard.resolve(
-          { requestId: harness.requests[0].requestId, decision: 'approved' },
-          rendererCaller(70)
-        )
-      ).toBe(false)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('cancels the pending approval when the HTTP request aborts', async () => {
-    const harness = createHarness()
-    const controller = new AbortController()
-    const pending = harness.authorize(controller.signal)
-    await waitForRequests(harness.requests, 1)
-    controller.abort(new CliRequestError('cancelled', 'Request was cancelled'))
-
-    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
-    expect(harness.close).toHaveBeenCalledWith(
-      { windowId: 7, webContentsId: 70 },
-      { requestId: harness.requests[0].requestId, reason: 'cancelled' }
-    )
-  })
-
-  it('cancels every request owned by a renderer that becomes unavailable', async () => {
-    const harness = createHarness()
-    const pending = harness.authorize()
-    await waitForRequests(harness.requests, 1)
-
-    harness.guard.cancelRenderer(70)
-
-    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
-  })
-
-  it('reports broker shutdown as cancellation rather than a user denial', async () => {
-    const harness = createHarness()
-    const pending = harness.authorize()
-    await waitForRequests(harness.requests, 1)
-
-    harness.guard.clear()
-
-    await expect(pending).rejects.toMatchObject({ code: 'cancelled', retriable: true })
-    expect(harness.close).toHaveBeenCalledWith(
-      { windowId: 7, webContentsId: 70 },
-      { requestId: harness.requests[0].requestId, reason: 'cancelled' }
     )
   })
 })

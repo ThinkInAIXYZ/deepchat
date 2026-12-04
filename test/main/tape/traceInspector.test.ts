@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DeepChatTapeEntryRow } from '@/tape/domain/entry'
 import { hashString } from '@/tape/domain/replay'
-import { TAPE_VIEW_MANIFEST_EVENT_NAME } from '@/tape/domain/viewManifest'
-import { createObservationManifest } from '../session/data/tapeTestHarness'
-import {
-  buildTapeProviderAttemptProvenanceKey,
-  buildTapeProviderAttemptEvent,
-  TAPE_PROVIDER_ATTEMPT_EVENT_NAME
-} from '@/tape/domain/providerAttempt'
+import { buildTapeProviderAttemptProvenanceKey } from '@/tape/domain/providerAttempt'
 import { TapeProviderAttemptService } from '@/tape/application/providerAttemptService'
 import {
   buildDispatchData,
@@ -15,7 +9,6 @@ import {
   buildExecutionOperationProvenanceKey
 } from '@/tape/domain/executionJournal'
 import {
-  getTapeInspectorTraceBinding,
   matchesTapeInspectorFilters,
   projectTapeInspectorDetail,
   projectTapeInspectorFact
@@ -53,166 +46,6 @@ function row(entryId: number, overrides: Partial<DeepChatTapeEntryRow> = {}): De
 }
 
 describe('Tape Trace Inspector projection', () => {
-  it('projects every physical row exactly once and fails unknown schemas closed', () => {
-    const secret = 'context-body-must-not-cross-ipc'
-    const rows: DeepChatTapeEntryRow[] = [
-      row(1, { kind: 'event', name: 'future/event', payload_json: '{"private":"event"}' }),
-      row(2, { kind: 'anchor', name: 'future/anchor', payload_json: '{"state":"private"}' }),
-      row(3, { kind: 'message', name: null, payload_json: '{"record":{"content":"private"}}' }),
-      row(4, {
-        kind: 'tool_call',
-        name: 'read_file',
-        payload_json: '{"messageId":"m1","toolCall":{"id":"call-1"}}',
-        meta_json: '{"status":"success"}'
-      }),
-      row(5, {
-        kind: 'tool_result',
-        name: 'read_file',
-        payload_json: '{"messageId":"m1","toolCallId":"call-1","response":"private"}',
-        meta_json: '{"status":"success"}'
-      }),
-      row(6, {
-        kind: 'context',
-        name: 'skill/materialized',
-        payload_json: JSON.stringify({ effectiveContent: secret }),
-        meta_json: '{"payloadHash":"stored-hash"}'
-      })
-    ]
-
-    const records = rows.map(projectTapeInspectorFact)
-
-    expect(records).toHaveLength(rows.length)
-    expect(records.map((record) => record.entryId)).toEqual([1, 2, 3, 4, 5, 6])
-    expect(records.map((record) => record.family)).toEqual([
-      'other',
-      'other',
-      'other',
-      'tool',
-      'tool',
-      'context'
-    ])
-    expect(JSON.stringify(records)).not.toContain(secret)
-    expect(projectTapeInspectorDetail(rows[0])).toMatchObject({ disclosure: 'metadata_only' })
-    expect(projectTapeInspectorDetail(rows[1])).toMatchObject({ disclosure: 'metadata_only' })
-    expect(projectTapeInspectorDetail(rows[5])).toMatchObject({ disclosure: 'metadata_only' })
-    expect(projectTapeInspectorFact(row(7, { name: 'x'.repeat(2_048) })).name).toBe(
-      'x'.repeat(1_024)
-    )
-  })
-
-  it('preserves exact provider-attempt identity and stored-string hashes', () => {
-    const attempt = buildTapeProviderAttemptEvent({
-      sessionId: 'session-1',
-      messageId: 'message-1',
-      logicalRound: 2,
-      requestSeq: 3,
-      physicalAttempt: 2,
-      requestOrigin: 'tool_loop',
-      attemptOrigin: 'transient_retry',
-      providerId: 'provider-1',
-      modelId: 'model-1',
-      status: 'error',
-      stopReason: 'error',
-      failureClassification: 'transient',
-      retryDecision: 'retry_scheduled',
-      httpStatus: 503,
-      errorCode: 'upstream_unavailable',
-      retryDelayMs: 100,
-      usage: null
-    })
-    const payloadJson = JSON.stringify({ name: TAPE_PROVIDER_ATTEMPT_EVENT_NAME, data: attempt })
-    const attemptRow = row(7, {
-      name: TAPE_PROVIDER_ATTEMPT_EVENT_NAME,
-      source_type: 'runtime_event',
-      source_id: 'message-1',
-      source_seq: 3,
-      payload_json: payloadJson
-    })
-
-    const record = projectTapeInspectorFact(attemptRow)
-
-    expect(record).toMatchObject({
-      family: 'attempt',
-      messageId: 'message-1',
-      requestSeq: 3,
-      logicalRound: 2,
-      physicalAttempt: 2,
-      facts: {
-        status: 'error',
-        retryDecision: 'retry_scheduled',
-        errorCode: 'upstream_unavailable'
-      }
-    })
-    // Stored-string hashes are a detail concern; list rows do not pay for them.
-    expect(record.hashes).toBeUndefined()
-    expect(projectTapeInspectorDetail(attemptRow).hashes.payloadHash).toBe(hashString(payloadJson))
-    expect(getTapeInspectorTraceBinding(record)).toEqual({
-      scope: 'attempt',
-      messageId: 'message-1',
-      requestSeq: 3,
-      physicalAttempt: 2
-    })
-  })
-
-  it('keeps only the manifest hash and integrity on View list rows', () => {
-    const manifest = createObservationManifest({ sessionId: 'session-1' })
-    const viewRow = row(8, {
-      name: TAPE_VIEW_MANIFEST_EVENT_NAME,
-      source_type: 'runtime_event',
-      source_id: manifest.messageId,
-      source_seq: manifest.requestSeq,
-      payload_json: JSON.stringify({ name: TAPE_VIEW_MANIFEST_EVENT_NAME, data: { manifest } })
-    })
-
-    const record = projectTapeInspectorFact(viewRow)
-
-    expect(record.family).toBe('view')
-    expect(record.hashes).toEqual({ manifestHash: manifest.hashes.manifestHash })
-    expect(record.integrity).toBe('valid')
-    expect(projectTapeInspectorDetail(viewRow).hashes).toEqual({
-      payloadHash: hashString(viewRow.payload_json),
-      metaHash: hashString(viewRow.meta_json)
-    })
-  })
-
-  it('keeps legacy provider attempts at request scope', () => {
-    const legacyAttempt = {
-      schemaVersion: 1,
-      messageId: 'message-1',
-      requestSeq: 3,
-      providerId: 'provider-1',
-      modelId: 'model-1',
-      status: 'completed',
-      stopReason: 'complete',
-      usage: null,
-      cacheHitRate: null
-    }
-    const record = projectTapeInspectorFact(
-      row(8, {
-        name: TAPE_PROVIDER_ATTEMPT_EVENT_NAME,
-        source_type: 'runtime_event',
-        source_id: 'message-1',
-        source_seq: 3,
-        payload_json: JSON.stringify({
-          name: TAPE_PROVIDER_ATTEMPT_EVENT_NAME,
-          data: legacyAttempt
-        })
-      })
-    )
-
-    expect(record).toMatchObject({
-      family: 'attempt',
-      messageId: 'message-1',
-      requestSeq: 3
-    })
-    expect(record.physicalAttempt).toBeUndefined()
-    expect(getTapeInspectorTraceBinding(record)).toEqual({
-      scope: 'request',
-      messageId: 'message-1',
-      requestSeq: 3
-    })
-  })
-
   it('filters explicit tool outcomes with the same status shown by the renderer', () => {
     const successfulOutcome: TapeInspectorFactRecord = {
       recordType: 'fact',

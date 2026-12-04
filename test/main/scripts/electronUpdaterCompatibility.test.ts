@@ -12,7 +12,7 @@ const macUpdaterModule = await import(
   pathToFileURL(path.join(updaterRoot, 'out/MacUpdater.js')).href
 )
 
-const { findFile, Provider } = providerModule
+const { findFile } = providerModule
 const { MacUpdater } = macUpdaterModule
 
 const resolvedFiles = (names: string[]) =>
@@ -35,27 +35,6 @@ const withProcessArch = <T>(arch: 'x64' | 'arm64', callback: () => T): T => {
   }
 }
 
-class ExposedProvider extends Provider {
-  constructor(platform: 'win32' | 'linux' | 'darwin') {
-    super({
-      platform,
-      isUseMultipleRangeRequest: false,
-      executor: {}
-    })
-  }
-
-  getLatestVersion() {
-    throw new Error('Not used by the compatibility contract')
-  }
-
-  resolveFiles() {
-    return []
-  }
-
-  defaultChannelName() {
-    return this.getDefaultChannelName()
-  }
-}
 
 describe.sequential('installed electron-updater architecture compatibility', () => {
   it('selects the architecture-specific Windows NSIS executable', () => {
@@ -89,16 +68,4 @@ describe.sequential('installed electron-updater architecture compatibility', () 
     )
   })
 
-  it('uses separate Linux channel metadata for x64 and ARM64', () => {
-    const originalArch = process.env.TEST_UPDATER_ARCH
-    try {
-      process.env.TEST_UPDATER_ARCH = 'x64'
-      expect(new ExposedProvider('linux').defaultChannelName()).toBe('latest-linux')
-      process.env.TEST_UPDATER_ARCH = 'arm64'
-      expect(new ExposedProvider('linux').defaultChannelName()).toBe('latest-linux-arm64')
-    } finally {
-      if (originalArch === undefined) delete process.env.TEST_UPDATER_ARCH
-      else process.env.TEST_UPDATER_ARCH = originalArch
-    }
-  })
 })

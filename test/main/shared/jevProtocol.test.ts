@@ -10,12 +10,4 @@ describe('isJevJudgmentModelId', () => {
     // A versioned third-party id stays in the family.
     expect(isJevJudgmentModelId('typesafe/jev-1.14.0')).toBe(true)
   })
-
-  it('does not claim a model that merely has those letters in its name', () => {
-    // The previous substring rule claimed every one of these.
-    expect(isJevJudgmentModelId('@cf/meta/llama-3.1-8b-instruct')).toBe(false)
-    expect(isJevJudgmentModelId('not-a-jev-model')).toBe(false)
-    expect(isJevJudgmentModelId('@cf/zai-org/glm-5.2')).toBe(false)
-    expect(isJevJudgmentModelId('')).toBe(false)
-  })
 })

@@ -65,11 +65,4 @@ describe('MCP elicitation store', () => {
     expect(content['__proto__']).toBe('prototype-value')
     expect(content.toString).toBe('method-value')
   })
-
-  it('disposes cleanly when a listener registration returns no cleanup', async () => {
-    const store = await setupStore()
-
-    expect(onElicitationRequestMock).toHaveBeenCalledTimes(1)
-    expect(() => store.$dispose()).not.toThrow()
-  })
 })

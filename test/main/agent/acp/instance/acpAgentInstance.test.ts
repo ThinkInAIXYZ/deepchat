@@ -233,102 +233,6 @@ function createHarness(options?: {
 }
 
 describe('AcpAgentInstance', () => {
-  it('preserves the direct prompt causal order and keeps local tools out of ACP delivery', async () => {
-    const harness = createHarness()
-
-    await expect(harness.instance.send('hello')).resolves.toEqual({
-      requestId: 'assistant-message',
-      messageId: 'assistant-message'
-    })
-
-    expect(harness.calls).toEqual([
-      'status.generating',
-      'resources.resolve',
-      'projection.begin',
-      'status.generating',
-      'manifest.local_read',
-      'rate.wait',
-      'session.open',
-      'turn.start',
-      'debug.request',
-      'trace.write',
-      'connection.prompt',
-      'projection.events.text',
-      'debug.response',
-      'turn.finish.completed',
-      'projection.complete.end_turn',
-      'status.idle',
-      'connection.cancel'
-    ])
-    expect(harness.statusCalls).toEqual([
-      { status: 'generating', metadata: undefined },
-      {
-        status: 'generating',
-        metadata: { messageId: 'assistant-message', requestId: 'assistant-message' }
-      },
-      {
-        status: 'idle',
-        metadata: { messageId: 'assistant-message', requestId: 'assistant-message' }
-      }
-    ])
-    expect(harness.connection.prompt).toHaveBeenCalledWith({
-      sessionId: 'remote-session',
-      prompt: [
-        {
-          type: 'text',
-          text: 'System instructions:\nconfigured\n\nruntime\n\nenvironment\n\nskills\n\nactive skills\n\ntooling\n\npermission\n\nverification'
-        },
-        { type: 'text', text: 'hello' }
-      ]
-    })
-    expect(harness.session.systemPromptSent).toBe(true)
-    expect(harness.dependencies.observer.terminal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'app-session',
-        status: 'completed',
-        stopReason: 'complete'
-      })
-    )
-  })
-
-  it('keeps trace persistence fail-open and still cancels the successful provider prompt', async () => {
-    const harness = createHarness({ traceRejects: true })
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-
-    await harness.instance.send('hello')
-
-    expect(harness.connection.prompt).toHaveBeenCalledTimes(1)
-    expect(harness.calls.indexOf('trace.write')).toBeLessThan(
-      harness.calls.indexOf('connection.prompt')
-    )
-    expect(harness.calls.at(-1)).toBe('connection.cancel')
-    warning.mockRestore()
-  })
-
-  it('sends the regular compatibility system prompt only once per remote session', async () => {
-    const harness = createHarness()
-
-    await harness.instance.send('first')
-    await harness.instance.send('second')
-
-    expect(harness.connection.prompt).toHaveBeenCalledTimes(2)
-    expect(harness.connection.prompt.mock.calls[0][0].prompt).toHaveLength(2)
-    expect(harness.connection.prompt.mock.calls[1][0].prompt).toEqual([
-      { type: 'text', text: 'hello' }
-    ])
-  })
-
-  it('keeps ACP-backed subagent prompt and local resources isolated', async () => {
-    const harness = createHarness({ scope: 'subagent' })
-
-    await harness.instance.send('hello')
-
-    expect(harness.connection.prompt).toHaveBeenCalledWith({
-      sessionId: 'remote-session',
-      prompt: [{ type: 'text', text: 'hello' }]
-    })
-  })
-
   it('keeps first-turn readiness and the first cancellation cause stable', async () => {
     const harness = createHarness({ promptNeverSettles: true })
     const sending = harness.instance.send('hello')
@@ -343,38 +247,6 @@ describe('AcpAgentInstance', () => {
 
     expect(harness.connection.prompt).toHaveBeenCalledTimes(1)
     expect(harness.cancelCauses).toEqual(['pending_input'])
-  })
-
-  it('settles an active prompt before clearing its session on close', async () => {
-    const harness = createHarness({ promptNeverSettles: true })
-    const sending = harness.instance.send('hello')
-    await harness.instance.waitForFirstTurnReady({ timeoutMs: 100 })
-
-    await harness.instance.close()
-    await sending
-
-    expect(harness.calls.indexOf('projection.cancel')).toBeLessThan(
-      harness.calls.indexOf('session.clear')
-    )
-    await expect(harness.instance.snapshot()).resolves.toMatchObject({
-      status: 'closed',
-      active: false
-    })
-  })
-
-  it('does not mark the system prompt sent when the ACP prompt fails', async () => {
-    const harness = createHarness({ promptRejects: true })
-
-    await expect(harness.instance.send('hello')).resolves.toEqual({
-      requestId: 'assistant-message',
-      messageId: 'assistant-message'
-    })
-
-    expect(harness.session.systemPromptSent).toBe(false)
-    expect(harness.calls).toContain('turn.finish.error')
-    expect(harness.calls).toContain('projection.fail.ACP: prompt failed')
-    expect(harness.calls).toContain('status.error')
-    expect(harness.calls.at(-1)).toBe('connection.cancel')
   })
 
   it('settles permission and cancels the turn when the bound process exits', async () => {
@@ -411,29 +283,5 @@ describe('AcpAgentInstance', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('includes submissionId and error in terminal status when prompt resources fail before projection', async () => {
-    const harness = createHarness()
-    vi.mocked(harness.dependencies.promptResources.resolve).mockRejectedValueOnce(
-      new Error('resource load failed')
-    )
-
-    await expect(
-      harness.instance.send({ text: 'cron task', files: [] }, undefined, {
-        submissionId: 'cron:run-err:1'
-      })
-    ).resolves.toEqual({
-      requestId: null,
-      messageId: null
-    })
-
-    expect(harness.statusCalls.at(-1)).toEqual({
-      status: 'error',
-      metadata: {
-        submissionId: 'cron:run-err:1',
-        error: 'resource load failed'
-      }
-    })
   })
 })

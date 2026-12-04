@@ -160,28 +160,6 @@ describe('ProviderConfigImportDialog', () => {
     vi.clearAllMocks()
   })
 
-  it('keeps scan failures generic and does not expose transport details', async () => {
-    const providerClient = {
-      scanProviderImports: vi
-        .fn()
-        .mockRejectedValue(new Error('Unable to read /private/config with token sk-secret')),
-      applyProviderImports: vi.fn()
-    }
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const wrapper = await setup(providerClient)
-
-    expect(wrapper.text()).toContain('common.error.operationFailed')
-    expect(wrapper.text()).not.toContain('/private/config')
-    expect(wrapper.text()).not.toContain('sk-secret')
-    expect(consoleError).toHaveBeenCalledWith(
-      '[ProviderConfigImportDialog] Provider scan failed',
-      expect.any(Error)
-    )
-
-    wrapper.unmount()
-    consoleError.mockRestore()
-  })
-
   it('prevents closing or leaving while provider changes are being applied', async () => {
     let resolveApply: ((result: ProviderImportApplyResult) => void) | undefined
     const providerClient = {

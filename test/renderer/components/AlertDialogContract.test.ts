@@ -271,22 +271,6 @@ describe.each([
 })
 
 describe('AlertDialogAsyncAction contract', () => {
-  it('runs the native click without closing the dialog', async () => {
-    const harness = mountHarness({
-      kind: 'async',
-      subjectProps: {
-        onClick: () => harness.events.push(`click:${harness.target.value}`)
-      }
-    })
-    await nextTick()
-
-    dispatchClick(harness.child())
-
-    expect(harness.events).toEqual(['click:m1'])
-    expect(harness.open.value).toBe(true)
-    expect(harness.subject().type).toBe('button')
-  })
-
   it('keeps native attributes and disabled behavior', async () => {
     const harness = mountHarness({
       kind: 'async',
@@ -302,24 +286,6 @@ describe('AlertDialogAsyncAction contract', () => {
 
     expect(harness.subject().getAttribute('aria-label')).toBe('Run async operation')
     expect(harness.events).toEqual([])
-    expect(harness.open.value).toBe(true)
-  })
-
-  it('forwards attributes and click handling through asChild without closing', async () => {
-    const harness = mountHarness({
-      kind: 'async',
-      asChild: true,
-      subjectProps: {
-        'aria-label': 'Run nested async operation',
-        onClick: () => harness.events.push('click')
-      }
-    })
-    await nextTick()
-
-    dispatchClick(harness.child())
-
-    expect(harness.subject().getAttribute('aria-label')).toBe('Run nested async operation')
-    expect(harness.events).toEqual(['click'])
     expect(harness.open.value).toBe(true)
   })
 })

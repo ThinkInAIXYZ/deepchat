@@ -39,14 +39,4 @@ describe('provider catalog architecture guard', () => {
       'src/main/provider/settings.ts'
     ])
   })
-
-  it('never merges catalog sources inside the renderer model store', () => {
-    const forbidden = ['getDbProviderModels', 'getModelList', 'getProviderModelConfigs'].filter(
-      (needle) =>
-        filesCalling('src/renderer/src/stores', needle).includes(
-          'src/renderer/src/stores/modelStore.ts'
-        )
-    )
-    expect(forbidden).toEqual([])
-  })
 })

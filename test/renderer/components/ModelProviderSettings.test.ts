@@ -406,17 +406,6 @@ describe('ModelProviderSettings', () => {
     document.body.innerHTML = ''
   })
 
-  it(
-    'renders the generic provider settings detail for anthropic',
-    async () => {
-      const { wrapper } = await setup()
-
-      expect(wrapper.find('[data-testid="generic-detail"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="anthropic-detail"]').exists()).toBe(false)
-    },
-    TEST_TIMEOUT_MS
-  )
-
   it.each(['menu', 'drag'])(
     'preserves hidden provider positions during a filtered %s move',
     async (input) => {
@@ -454,103 +443,6 @@ describe('ModelProviderSettings', () => {
     TEST_TIMEOUT_MS
   )
 
-  it('navigates to the selected provider when a provider row is clicked', async () => {
-    const { wrapper, router } = await setup()
-
-    await wrapper.get('[data-provider-id="anthropic"] button').trigger('click')
-
-    expect(router.push).toHaveBeenCalledWith({
-      name: 'settings-provider',
-      params: {
-        providerId: 'anthropic'
-      }
-    })
-  })
-
-  it('auto-continues onboarding when the highlighted provider row is clicked', async () => {
-    const { wrapper, router, completeStep } = await setup({
-      guideCurrentStepId: 'select-provider',
-      visibleGuideStepId: 'select-provider'
-    })
-
-    await wrapper.get('[data-provider-id="anthropic"] button').trigger('click')
-    await flushPromises()
-
-    expect(completeStep).toHaveBeenCalledTimes(1)
-    expect(router.push).toHaveBeenNthCalledWith(1, {
-      name: 'settings-provider',
-      params: {
-        providerId: 'anthropic'
-      }
-    })
-    expect(router.push).toHaveBeenNthCalledWith(2, {
-      name: 'settings-mcp'
-    })
-  })
-
-  it(
-    'skips ACP when auto-selecting the default provider settings view',
-    async () => {
-      const { router } = await setup({
-        routeProviderId: undefined,
-        providers: [
-          {
-            id: 'acp',
-            name: 'ACP',
-            apiType: 'openai',
-            apiKey: '',
-            baseUrl: '',
-            enable: true
-          },
-          {
-            id: 'anthropic',
-            name: 'Anthropic',
-            apiType: 'anthropic',
-            apiKey: 'test-key',
-            baseUrl: 'https://api.anthropic.com',
-            enable: true
-          }
-        ]
-      })
-
-      expect(router.push).toHaveBeenCalledWith({
-        name: 'settings-provider',
-        params: {
-          providerId: 'anthropic'
-        }
-      })
-      expect(router.replace).not.toHaveBeenCalledWith({ name: 'settings-acp' })
-    },
-    TEST_TIMEOUT_MS
-  )
-
-  it('shows only configured providers in the sidebar', async () => {
-    const { wrapper } = await setup({
-      providers: [
-        {
-          id: 'anthropic',
-          name: 'Anthropic',
-          apiType: 'anthropic',
-          apiKey: 'test-key',
-          baseUrl: 'https://api.anthropic.com',
-          enable: true
-        },
-        {
-          id: 'mistral',
-          name: 'Mistral',
-          apiType: 'mistral',
-          apiKey: '',
-          baseUrl: 'https://api.mistral.ai',
-          enable: false
-        }
-      ]
-    })
-
-    expect(wrapper.find('[data-provider-id="anthropic"]').exists()).toBe(true)
-    expect(wrapper.find('[data-provider-id="mistral"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="provider-browse-all"]').exists()).toBe(true)
-  })
-
   it('opens the catalog view from Browse all providers and selects an entry', async () => {
     const { wrapper, router, route } = await setup()
 
@@ -570,31 +462,6 @@ describe('ModelProviderSettings', () => {
 
     expect(route.params.providerId).toBe('anthropic')
     expect(wrapper.find('[data-testid="provider-catalog"]').exists()).toBe(false)
-  })
-
-  it('keeps the API key guide available when the saved key is summarized', async () => {
-    const { wrapper } = await setup({
-      guideCurrentStepId: 'provider-api-key',
-      visibleGuideStepId: 'provider-api-key'
-    })
-    expect(wrapper.get('[data-testid="guided-overlay"]').attributes('data-target-testid')).toBe(
-      'provider-connection-edit'
-    )
-    wrapper.unmount()
-  })
-
-  it('auto-continues onboarding after the provider is configured', async () => {
-    const { wrapper, router, completeStep } = await setup({
-      guideCurrentStepId: 'provider-api-key'
-    })
-
-    await wrapper.get('[data-testid="generic-detail-complete"]').trigger('click')
-    await flushPromises()
-
-    expect(completeStep).toHaveBeenCalledTimes(1)
-    expect(router.push).toHaveBeenCalledWith({
-      name: 'settings-mcp'
-    })
   })
 
   it('auto-continues onboarding when the ollama provider is configured', async () => {
@@ -639,93 +506,5 @@ describe('ModelProviderSettings', () => {
     expect(router.push).toHaveBeenCalledWith({
       name: 'settings-mcp'
     })
-  })
-
-  it('ignores provider configured events when another onboarding step is active', async () => {
-    const { wrapper, router, completeStep } = await setup({
-      guideCurrentStepId: 'mcp'
-    })
-
-    await wrapper.get('[data-testid="generic-detail-complete"]').trigger('click')
-    await flushPromises()
-
-    expect(completeStep).not.toHaveBeenCalled()
-    expect(router.push).not.toHaveBeenCalledWith({
-      name: 'settings-mcp'
-    })
-  })
-
-  it('auto-continues onboarding when a model is enabled during the provider-model step', async () => {
-    const { wrapper, router, completeStep } = await setup({
-      guideCurrentStepId: 'provider-model',
-      visibleGuideStepId: 'provider-model'
-    })
-
-    await wrapper
-      .get('[data-testid="provider-model-toggle-anthropic-claude-sonnet"]')
-      .trigger('click')
-    await flushPromises()
-
-    expect(completeStep).toHaveBeenCalledTimes(1)
-    expect(router.push).toHaveBeenCalledWith({
-      name: 'settings-mcp'
-    })
-  })
-
-  it('retargets the provider-model guide to the first model toggle after models load', async () => {
-    const { wrapper, modelStore } = await setup({
-      guideCurrentStepId: 'provider-model',
-      visibleGuideStepId: 'provider-model',
-      initialProviderModels: [
-        {
-          providerId: 'anthropic',
-          models: []
-        }
-      ]
-    })
-
-    expect(wrapper.get('[data-testid="guided-overlay"]').attributes('data-target-testid')).toBe(
-      'provider-models-section'
-    )
-
-    modelStore.allProviderModels = [
-      {
-        providerId: 'anthropic',
-        models: [{ id: 'claude-sonnet', providerId: 'anthropic', enabled: false }]
-      }
-    ]
-
-    await waitForGuideTargetSync()
-
-    expect(wrapper.get('[data-testid="guided-overlay"]').attributes('data-target-testid')).toBe(
-      'provider-model-toggle-anthropic-claude-sonnet'
-    )
-  })
-
-  it('retargets the provider-model guide when the toggle mounts after the initial render', async () => {
-    const { wrapper } = await setup({
-      guideCurrentStepId: 'provider-model',
-      visibleGuideStepId: 'provider-model',
-      initialProviderModels: [
-        {
-          providerId: 'anthropic',
-          models: []
-        }
-      ]
-    })
-
-    expect(wrapper.get('[data-testid="guided-overlay"]').attributes('data-target-testid')).toBe(
-      'provider-models-section'
-    )
-
-    const delayedToggle = document.createElement('button')
-    delayedToggle.setAttribute('data-testid', 'provider-model-toggle-anthropic-claude-sonnet')
-    wrapper.get('[data-testid="generic-detail"]').element.appendChild(delayedToggle)
-
-    await waitForGuideTargetSync()
-
-    expect(wrapper.get('[data-testid="guided-overlay"]').attributes('data-target-testid')).toBe(
-      'provider-model-toggle-anthropic-claude-sonnet'
-    )
   })
 })

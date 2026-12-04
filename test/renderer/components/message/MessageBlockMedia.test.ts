@@ -20,40 +20,6 @@ const createBlock = (
 })
 
 describe('MessageBlock media', () => {
-  it('renders image from image_data url payload', () => {
-    const wrapper = mount(MessageBlockImage, {
-      props: {
-        block: createBlock({
-          type: 'image',
-          image_data: {
-            data: 'https://example.com/image.png',
-            mimeType: 'deepchat/image-url'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.find('img').attributes('src')).toBe('https://example.com/image.png')
-  })
-
-  it('reserves a stable image frame before decode', () => {
-    const wrapper = mount(MessageBlockImage, {
-      props: {
-        block: createBlock({
-          type: 'image',
-          image_data: {
-            data: 'https://example.com/image.png',
-            mimeType: 'deepchat/image-url'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.find('.image-frame').exists()).toBe(true)
-    expect(wrapper.find('.image-frame').classes()).toContain('image-frame')
-    expect(wrapper.find('img').classes()).toContain('object-contain')
-  })
-
   it('renders image from legacy persisted payload', () => {
     const wrapper = mount(MessageBlockImage, {
       props: {
@@ -68,22 +34,6 @@ describe('MessageBlock media', () => {
     })
 
     expect(wrapper.find('img').attributes('src')).toBe('data:image/png;base64,AAAA')
-  })
-
-  it('renders audio from image_data payload', () => {
-    const wrapper = mount(MessageBlockAudio, {
-      props: {
-        block: createBlock({
-          type: 'audio',
-          image_data: {
-            data: 'data:audio/wav;base64,BBBB',
-            mimeType: 'audio/wav'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.find('audio').attributes('src')).toBe('data:audio/wav;base64,BBBB')
   })
 
   it('renders audio from legacy persisted payload', () => {

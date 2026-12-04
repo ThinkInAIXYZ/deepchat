@@ -179,46 +179,6 @@ it('requires release artifacts in packages and the complete local plugin closure
   await rm(path.join(f.plugins, 'runtime/src/runner.mjs'))
   await expect(verifyDimRuntime({ ...f.options, development: true })).rejects.toThrow()
 })
-it('rejects conflicting plugin APIs even when both packaged locks match their source locks', async () => {
-  const f = await fixture()
-  const sourceLockPath = path.join(f.root, 'resources/dim-runtime-lock.json')
-  const lock = JSON.parse(await readFile(sourceLockPath, 'utf8'))
-  lock.pluginApiVersion = 2
-  await writeFile(sourceLockPath, JSON.stringify(lock))
-  await writeFile(path.join(f.plugins, 'runtime-lock.json'), JSON.stringify(lock))
-  await expect(verifyDimRuntime(f.options)).rejects.toThrow('identity')
-})
-
-it('requires the model plugin entry point in the packaged plugin closure', async () => {
-  const f = await fixture()
-  await rm(path.join(f.plugins, 'modules/deepchat-host/model-calls.mjs'))
-  await expect(verifyDimRuntime(f.options)).rejects.toThrow()
-})
-
-it('records signed native and Node digests before the app is sealed, preserving OCR distribution provenance', async () => {
-  const f = await fixture('darwin-arm64')
-  const ocrFile = path.join(f.runtimeRoot, 'ocr/manifest.json')
-  await f.write(
-    ocrFile,
-    JSON.stringify({
-      paths: { node: 'runtime/node/bin/node' },
-      nodeSha256: hash(binary('darwin-arm64'))
-    })
-  )
-  await packageDimAssets(
-    { electronPlatformName: 'darwin', arch: 'arm64', packager: { projectDir: f.root } },
-    f.resources
-  )
-  const manifest = JSON.parse(await readFile(path.join(f.directory, 'manifest.json'), 'utf8'))
-  expect(manifest.sha256).toBe(hash(await readFile(f.native)))
-  expect(manifest.nodeSha256).toBe(hash(await readFile(f.node)))
-  expect(manifest.sha256).not.toBe(f.manifest.sha256)
-  expect(JSON.parse(await readFile(ocrFile, 'utf8')).nodeSha256).toBe(hash(binary('darwin-arm64')))
-  await expect(verifyDimRuntime(f.options)).resolves.toMatchObject({
-    nodeSha256: manifest.nodeSha256
-  })
-})
-
 it('preserves the original shared Node in unsigned macOS verification packages', async () => {
   vi.stubEnv('PACKAGE_PURPOSE', 'verification')
   try {

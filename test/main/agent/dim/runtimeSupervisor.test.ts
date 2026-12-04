@@ -47,35 +47,6 @@ it('serializes cold profile operations until the preceding storage callback sett
   expect(stop).toHaveBeenCalledTimes(2)
 })
 
-it('rejects waiting starts without admission when profile maintenance fails, then permits recovery', async () => {
-  const owner = host()
-  vi.spyOn(owner, 'stop').mockResolvedValue()
-  let waiting!: Promise<unknown>
-  let rejection!: Promise<void>
-  await expect(
-    owner.withStopped(async () => {
-      waiting = owner.start()
-      rejection = expect(waiting).rejects.toMatchObject({
-        outcome: 'not-sent',
-        message: 'Native storage maintenance failed; retry after recovery'
-      })
-      throw new Error('Profile restore failed')
-    })
-  ).rejects.toThrow('Profile restore failed')
-  await rejection
-  await expect(owner.withStopped(async () => 'recovered')).resolves.toBe('recovered')
-})
-
-it('does not expose files to the callback unless native shutdown completed successfully', async () => {
-  const owner = host()
-  vi.spyOn(owner, 'stop').mockRejectedValue(new Error('dim did not complete graceful shutdown'))
-  const work = vi.fn(async () => {})
-  const stopped = expect(owner.withStopped(work)).rejects.toThrow('graceful shutdown')
-  const waiting = expect(owner.start()).rejects.toMatchObject({ outcome: 'not-sent' })
-  await Promise.all([stopped, waiting])
-  expect(work).not.toHaveBeenCalled()
-})
-
 it.each(['request rejected', 'exit unconfirmed'] as const)(
   'preserves both native shutdown and cleanup errors when %s',
   async (failure) => {

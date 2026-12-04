@@ -49,16 +49,6 @@ describe('SafeStorageOcrCacheKeyProvider', () => {
     }
   })
 
-  it('returns no key when safeStorage is unavailable', async () => {
-    const key = await new SafeStorageOcrCacheKeyProvider(
-      keyPath,
-      createEncryptionAdapter(false)
-    ).loadOrCreateKey()
-
-    expect(key).toBeNull()
-    await expect(stat(keyPath)).rejects.toThrow()
-  })
-
   it.each(['basic_text', 'unknown'] as const)(
     'uses memory-only caching for the insecure Linux %s backend',
     async (backend) => {

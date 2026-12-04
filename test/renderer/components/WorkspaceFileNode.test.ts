@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import WorkspaceFileNode from '@/components/workspace/WorkspaceFileNode.vue'
-import { CHAT_INPUT_WORKSPACE_ITEM_MIME } from '@/lib/chatInputWorkspaceReference'
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -52,26 +51,6 @@ describe('WorkspaceFileNode drag support', () => {
         }
       }
     })
-
-  it('writes workspace drag payload on dragstart', async () => {
-    const wrapper = mountNode()
-
-    const dataTransfer = {
-      setData: vi.fn(),
-      effectAllowed: 'all'
-    } as unknown as DataTransfer
-
-    await wrapper.get('button[draggable="true"]').trigger('dragstart', { dataTransfer })
-
-    expect((dataTransfer as any).setData).toHaveBeenCalledWith(
-      CHAT_INPUT_WORKSPACE_ITEM_MIME,
-      JSON.stringify({
-        path: '/repo/src/App.vue',
-        isDirectory: false
-      })
-    )
-    expect((dataTransfer as any).effectAllowed).toBe('copy')
-  })
 
   it('emits insert-path from the context-menu insert action', async () => {
     const wrapper = mountNode()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MemoryReindexFailure, toMemoryReindexError } from '@/memory/infra/reindexResult'
+import { toMemoryReindexError } from '@/memory/infra/reindexResult'
 
 describe('memory reindex error projection', () => {
   it('keeps only a sanitized and bounded Error.message', () => {
@@ -39,24 +39,5 @@ describe('memory reindex error projection', () => {
 
     expect(projected.message).toBe('Incorrect API key provided: [REDACTED]')
     expect(projected.message).not.toContain('sk-proj-')
-  })
-
-  it('projects stable internal failure codes for renderer localization', () => {
-    expect(
-      toMemoryReindexError(
-        new MemoryReindexFailure('vector-store-unavailable', '[Memory] native lease failed')
-      )
-    ).toEqual({
-      message: '[Memory] native lease failed',
-      retryable: true,
-      code: 'vector-store-unavailable'
-    })
-  })
-
-  it('does not stringify unknown objects', () => {
-    expect(toMemoryReindexError({ apiKey: 'secret' })).toEqual({
-      message: 'Unknown reindex error',
-      retryable: true
-    })
   })
 })

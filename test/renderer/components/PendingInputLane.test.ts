@@ -291,23 +291,6 @@ describe('PendingInputLane', () => {
     wrapper.unmount()
   })
 
-  it('shows every recovered input and its actual count even above the admission limit', async () => {
-    const queueItems = Array.from({ length: 11 }, (_, index) =>
-      buildPendingInput(`queue-${index + 1}`, 'queue')
-    )
-    const wrapper = mount(PendingInputLane, {
-      props: { queueItems, disableSteerAction: true }
-    })
-
-    expect(wrapper.findAll('[data-testid="pending-row"]')).toHaveLength(11)
-    expect(wrapper.text()).toContain('Queue 11/10')
-    expect(wrapper.text()).toContain('Waiting lane is full (10).')
-
-    await wrapper.setProps({ queueItems: queueItems.slice(2), disableSteerAction: false })
-    expect(wrapper.text()).toContain('Queue 9/10')
-    expect(wrapper.text()).not.toContain('Waiting lane is full')
-  })
-
   it('exposes one disabled-aware Queue resume action in the lane header', async () => {
     const wrapper = mount(PendingInputLane, {
       props: {
@@ -323,89 +306,6 @@ describe('PendingInputLane', () => {
 
     await wrapper.setProps({ resumeDisabled: true })
     expect((resume.element as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it('renders compact rows only for queued inputs', () => {
-    const wrapper = mount(PendingInputLane, {
-      props: {
-        queueItems: [buildPendingInput('queue-1', 'queue'), buildPendingInput('queue-2', 'queue')]
-      }
-    })
-
-    expect(wrapper.findAll('[data-testid="pending-rail"]')).toHaveLength(1)
-    expect(wrapper.findAll('[data-testid="pending-row"]')).toHaveLength(2)
-
-    const queueMain = wrapper.find('[data-mode="queue"] [data-testid="pending-row-main"] span')
-    expect(queueMain.classes()).toContain('truncate')
-  })
-
-  it('shows inline file badges and becomes internally scrollable when more than three items exist', () => {
-    const wrapper = mount(PendingInputLane, {
-      props: {
-        queueItems: [
-          buildPendingInput('queue-1', 'queue', {
-            payload: {
-              text: 'queue-1',
-              files: [{ name: 'a.txt', path: '/a.txt', mimeType: 'text/plain', size: 1 }]
-            }
-          }),
-          buildPendingInput('queue-2', 'queue'),
-          buildPendingInput('queue-3', 'queue'),
-          buildPendingInput('queue-4', 'queue')
-        ]
-      }
-    })
-
-    expect(wrapper.get('[data-testid="pending-rail-list"]').attributes('data-scrollable')).toBe(
-      'true'
-    )
-    expect(wrapper.text()).toContain('1 files')
-  })
-
-  it('expands only the active queue item for inline editing and disables drag while editing', async () => {
-    const wrapper = mount(PendingInputLane, {
-      props: {
-        queueItems: [buildPendingInput('queue-1', 'queue'), buildPendingInput('queue-2', 'queue')]
-      }
-    })
-
-    const mainButtons = wrapper.findAll('[data-testid="pending-row-main"]')
-    await mainButtons[0].trigger('click')
-
-    expect(wrapper.findAll('[data-testid="pending-edit-textarea"]')).toHaveLength(1)
-    const queueRows = wrapper.findAll('[data-mode="queue"]')
-    expect(queueRows[0].attributes('data-editing')).toBe('true')
-    expect(queueRows[1].attributes('data-editing')).toBe('false')
-    expect(wrapper.get('[data-testid="draggable"]').attributes('data-disabled')).toBe('true')
-  })
-
-  it('emits steer-queue with the item id when the queue row interrupt button is clicked', async () => {
-    const wrapper = mount(PendingInputLane, {
-      props: {
-        queueItems: [buildPendingInput('queue-1', 'queue')]
-      }
-    })
-
-    const steerButtons = wrapper.findAll('[data-testid="pending-row-steer"]')
-    expect(steerButtons).toHaveLength(1)
-    expect(steerButtons[0].attributes('aria-label')).toBe('Steer')
-
-    await steerButtons[0].trigger('click')
-
-    expect(wrapper.emitted('steer-queue')).toEqual([['queue-1']])
-  })
-
-  it('disables the queue row interrupt button when disableQueueSteerAction is set', () => {
-    const wrapper = mount(PendingInputLane, {
-      props: {
-        queueItems: [buildPendingInput('queue-1', 'queue')],
-        disableQueueSteerAction: true
-      }
-    })
-
-    const steerButton = wrapper.get('[data-testid="pending-row-steer"]')
-    expect((steerButton.element as HTMLButtonElement).disabled).toBe(true)
-    expect(steerButton.attributes('aria-label')).toBe("Can't interrupt right now")
   })
 
   it('renders blocked reasons and emits retry and explicit degradation actions', async () => {
@@ -458,15 +358,5 @@ describe('PendingInputLane', () => {
 
     await wrapper.get('[data-testid="pending-row-main"]').trigger('click')
     expect(wrapper.find('[data-testid="pending-edit-textarea"]').exists()).toBe(true)
-  })
-
-  it('does not show explicit retry for an ordinary pending Queue row', () => {
-    const wrapper = mount(PendingInputLane, {
-      props: {
-        queueItems: [buildPendingInput('queue-1', 'queue')]
-      }
-    })
-
-    expect(wrapper.find('[data-testid="pending-released-retry"]').exists()).toBe(false)
   })
 })

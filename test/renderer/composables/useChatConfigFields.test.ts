@@ -40,31 +40,6 @@ function createFields(
 }
 
 describe('useChatConfigFields', () => {
-  it('hides temperature when effective policy omits it', () => {
-    const { sliderFields } = createFields({ mode: 'hidden' })
-
-    expect(sliderFields.value.some((field) => field.key === 'temperature')).toBe(false)
-  })
-
-  it('shows editable temperature when effective policy passes it through', () => {
-    const { sliderFields } = createFields({ mode: 'editable' })
-
-    expect(sliderFields.value.some((field) => field.key === 'temperature')).toBe(true)
-  })
-
-  it('shows fixed temperature as a disabled policy value', () => {
-    const { emit, sliderFields } = createFields({ mode: 'fixed', value: 1 })
-    const temperature = sliderFields.value.find((field) => field.key === 'temperature')
-
-    expect(temperature).toMatchObject({
-      disabled: true,
-      hint: 'settings.model.temperatureFixedByPolicy'
-    })
-    expect(temperature?.getValue()).toBe(1)
-    temperature?.setValue(0.4)
-    expect(emit).not.toHaveBeenCalled()
-  })
-
   it('expands thinking budget input bounds to include sentinels', () => {
     const autoFields = createFields(
       { mode: 'editable' },

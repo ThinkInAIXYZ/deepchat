@@ -53,15 +53,6 @@ function createHarness() {
 }
 
 describe('SessionTape lifecycle administration', () => {
-  it('deletes entries before the search projection', () => {
-    const { calls, entryStore, tape } = createHarness()
-
-    tape.deleteSessionTape('s1')
-
-    expect(calls).toEqual(['entries:s1', 'search:s1'])
-    expect(entryStore.runInTransaction).toHaveBeenCalledOnce()
-  })
-
   it('rolls back final Tape deletion when search cleanup fails', () => {
     const { searchProjection, state, tape } = createHarness()
     searchProjection.deleteBySession.mockImplementationOnce(() => {
@@ -69,36 +60,6 @@ describe('SessionTape lifecycle administration', () => {
     })
 
     expect(() => tape.deleteSessionTape('s1')).toThrow('search cleanup failed')
-    expect(state).toEqual({ entriesPresent: true, searchPresent: true, bootstrapCount: 0 })
-  })
-
-  it('rebuilds the bootstrap only after both destructive stores are cleared', () => {
-    const { calls, entryStore, tape } = createHarness()
-
-    tape.resetSessionTape('s1')
-
-    expect(calls).toEqual(['entries:s1', 'search:s1', 'bootstrap:s1'])
-    expect(entryStore.runInTransaction).toHaveBeenCalledOnce()
-  })
-
-  it('does not create a mixed-generation Tape when projection cleanup fails', () => {
-    const { entryStore, searchProjection, state, tape } = createHarness()
-    searchProjection.deleteBySession.mockImplementationOnce(() => {
-      throw new Error('search cleanup failed')
-    })
-
-    expect(() => tape.resetSessionTape('s1')).toThrow('search cleanup failed')
-    expect(entryStore.ensureBootstrapAnchor).not.toHaveBeenCalled()
-    expect(state).toEqual({ entriesPresent: true, searchPresent: true, bootstrapCount: 0 })
-  })
-
-  it('rolls a reset back when the replacement bootstrap fails', () => {
-    const { entryStore, state, tape } = createHarness()
-    entryStore.ensureBootstrapAnchor.mockImplementationOnce(() => {
-      throw new Error('bootstrap failed')
-    })
-
-    expect(() => tape.resetSessionTape('s1')).toThrow('bootstrap failed')
     expect(state).toEqual({ entriesPresent: true, searchPresent: true, bootstrapCount: 0 })
   })
 

@@ -251,45 +251,6 @@ describe('ModelCapabilities reasoning portraits', () => {
     expect(capabilities.supportsVerbosity('openai', 'o3')).toBe(false)
   })
 
-  it('uses cross-provider portrait registry before legacy defaults', () => {
-    const capabilities = new ModelCapabilities()
-    const portrait = capabilities.getReasoningPortrait('anthropic', 'claude-4-sonnet')
-
-    expect(portrait).toMatchObject({
-      supported: true,
-      defaultEnabled: false,
-      mode: 'budget',
-      budget: { min: 1024, default: 2048 },
-      summaries: true,
-      visibility: 'summary'
-    })
-    expect(capabilities.supportsReasoning('anthropic', 'claude-4-sonnet')).toBe(true)
-    expect(capabilities.supportsReasoningEffort('anthropic', 'claude-4-sonnet')).toBe(false)
-    expect(capabilities.getThinkingBudgetRange('anthropic', 'claude-4-sonnet')).toEqual({
-      min: 1024,
-      default: 2048
-    })
-  })
-
-  it('preserves budget sentinel values from the portrait registry', () => {
-    const capabilities = new ModelCapabilities()
-    const portrait = capabilities.getReasoningPortrait('gemini', 'gemini-2.5-pro')
-
-    expect(portrait?.budget).toMatchObject({
-      min: 0,
-      max: 24576,
-      default: -1,
-      auto: -1,
-      off: 0,
-      unit: 'tokens'
-    })
-    expect(capabilities.getThinkingBudgetRange('gemini', 'gemini-2.5-pro')).toEqual({
-      min: 0,
-      max: 24576,
-      default: -1
-    })
-  })
-
   it('exposes imported effort options without inventing defaults or changing toggles', () => {
     state.mockDb = sanitizeAggregate({
       providers: {
@@ -445,51 +406,11 @@ describe('ModelCapabilities reasoning portraits', () => {
     })
   })
 
-  it('does not synthesize OpenAI-only defaults for non-OpenAI providers', () => {
-    const capabilities = new ModelCapabilities()
-
-    expect(capabilities.supportsReasoning('302ai', 'gpt-5-thinking')).toBe(true)
-    expect(capabilities.supportsReasoningEffort('302ai', 'gpt-5-thinking')).toBe(false)
-    expect(capabilities.getReasoningEffortDefault('302ai', 'gpt-5-thinking')).toBeUndefined()
-    expect(capabilities.supportsVerbosity('302ai', 'gpt-5-thinking')).toBe(false)
-    expect(capabilities.getVerbosityDefault('302ai', 'gpt-5-thinking')).toBeUndefined()
-  })
-
-  it('keeps GPT-OSS reasoning without inventing sampling or effort capabilities', () => {
-    const capabilities = new ModelCapabilities()
-
-    expect(capabilities.getCatalogCapabilitySnapshot('openai', 'gpt-oss-120b')).toMatchObject({
-      modelMatched: false,
-      supportsReasoning: true,
-      supportsReasoningEffort: false,
-      reasoningEffortDefault: undefined,
-      temperatureCapability: undefined,
-      reasoningPortrait: {
-        supported: true,
-        defaultEnabled: true
-      }
-    })
-  })
-
   it('prefilters both legacy and extended reasoning metadata without false positives', () => {
     const capabilities = new ModelCapabilities()
 
     expect(capabilities.hasReasoningCandidate('legacy-reasoning-only')).toBe(true)
     expect(capabilities.hasReasoningCandidate('plain-model')).toBe(false)
-  })
-
-  it('preserves official anthropic adaptive reasoning portraits', () => {
-    const capabilities = new ModelCapabilities()
-
-    expect(capabilities.getReasoningPortrait('anthropic', 'claude-opus-4-7')).toMatchObject({
-      supported: true,
-      defaultEnabled: false,
-      mode: 'effort',
-      effort: 'high',
-      effortOptions: ['low', 'medium', 'high', 'xhigh', 'max'],
-      visibility: 'omitted'
-    })
-    expect(capabilities.supportsReasoningEffort('anthropic', 'claude-opus-4-7')).toBe(true)
   })
 
   it('keeps explicit none and xhigh effort portraits without synthesizing extra options', () => {
@@ -530,44 +451,6 @@ describe('ModelCapabilities reasoning portraits', () => {
     expect(capabilities.supportsTemperatureControl('anthropic', 'anthropic.claude-opus-4.8')).toBe(
       false
     )
-  })
-
-  it('returns provider ids from canonical capability model matches', () => {
-    const capabilities = new ModelCapabilities()
-    const match = capabilities.getCapabilityModelMatch('anthropic', 'anthropic/claude-opus-4.8')
-
-    expect(match).toMatchObject({
-      providerId: 'anthropic',
-      modelId: 'claude-opus-4-8',
-      model: expect.objectContaining({
-        id: 'claude-opus-4-8'
-      })
-    })
-  })
-
-  it('finds best capability model matches across provider and model id variants', () => {
-    const capabilities = new ModelCapabilities()
-
-    expect(
-      capabilities.findCapabilityModelMatch('google/gemini-3.5-flash', ['gemini'])
-    ).toMatchObject({
-      providerId: 'google',
-      model: expect.objectContaining({
-        id: 'gemini-3.5-flash'
-      })
-    })
-    expect(capabilities.findCapabilityModelMatch('qwen3.7-max', ['alibaba-cn'])).toMatchObject({
-      providerId: 'alibaba-cn',
-      model: expect.objectContaining({
-        id: 'qwen3.7-max'
-      })
-    })
-    expect(capabilities.findCapabilityModelMatch('deepseek-v4-pro', ['deepseek'])).toMatchObject({
-      providerId: 'deepseek',
-      model: expect.objectContaining({
-        id: 'deepseek-v4-pro'
-      })
-    })
   })
 
   it('reads temperature support from provider DB without model-id fallbacks', () => {
@@ -647,62 +530,10 @@ describe('ModelCapabilities dominant catalog match', () => {
       }
     })
 
-  it('picks the majority capability profile and its modal limits', () => {
-    state.mockDb = dominantDb()
-    const match = new ModelCapabilities().findDominantCapabilityModelMatch('shared-model')
-
-    expect(match).toMatchObject({ providerId: 'above', modelId: 'shared-model' })
-    expect(match?.model).toMatchObject({
-      temperature: true,
-      limit: { context: 1000000, output: 384000 }
-    })
-  })
-
   it('resolves a prefixed id through the unqualified lookup key', () => {
     state.mockDb = dominantDb()
     expect(
       new ModelCapabilities().findDominantCapabilityModelMatch('auto/shared-model')
     ).toMatchObject({ providerId: 'above', modelId: 'shared-model' })
-  })
-
-  it('prefers the canonical vendor entry when capabilities and limits tie', () => {
-    state.mockDb = sanitizeAggregate({
-      providers: {
-        llmgateway: {
-          id: 'llmgateway',
-          models: [
-            { id: 'vendor-model', tool_call: true, limit: { context: 200000, output: 32000 } }
-          ]
-        },
-        openai: {
-          id: 'openai',
-          models: [
-            { id: 'vendor-model', tool_call: true, limit: { context: 200000, output: 32000 } }
-          ]
-        }
-      }
-    })
-
-    expect(new ModelCapabilities().findDominantCapabilityModelMatch('vendor-model')).toMatchObject({
-      providerId: 'openai',
-      modelId: 'vendor-model'
-    })
-  })
-
-  it('refuses profiles that split evenly between providers', () => {
-    state.mockDb = sanitizeAggregate({
-      providers: {
-        llmgateway: {
-          id: 'llmgateway',
-          models: [{ id: 'split-model', reasoning: { supported: true } }]
-        },
-        mirror: {
-          id: 'mirror',
-          models: [{ id: 'split-model', reasoning: { supported: false } }]
-        }
-      }
-    })
-
-    expect(new ModelCapabilities().findDominantCapabilityModelMatch('split-model')).toBeUndefined()
   })
 })

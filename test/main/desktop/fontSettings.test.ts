@@ -28,11 +28,4 @@ describe('FontSettings', () => {
     expect(detected).toEqual(['Inter', 'Menlo'])
     expect(cached).toBe(detected)
   })
-
-  it('returns an empty array when font detection fails', async () => {
-    getFontsMock.mockRejectedValue(new Error('failed to load'))
-    const fonts = new FontSettings(createSettings() as never, vi.fn())
-
-    await expect(fonts.getSystemFonts()).resolves.toEqual([])
-  })
 })

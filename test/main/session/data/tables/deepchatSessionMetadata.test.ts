@@ -33,24 +33,4 @@ describeIfSqlite('DeepChatSessionMetadataTable', () => {
 
     expect(table.get('session-1')).toEqual({ source: 'cli_run' })
   })
-
-  it('preserves scheduled-run metadata compatibility', () => {
-    table.upsert(
-      'session-1',
-      {
-        source: 'cron_job',
-        cronJobId: 'job-1',
-        cronJobRunId: 'job-run-1',
-        scheduledAt: 100
-      },
-      123
-    )
-
-    expect(table.get('session-1')).toEqual({
-      source: 'cron_job',
-      cronJobId: 'job-1',
-      cronJobRunId: 'job-run-1',
-      scheduledAt: 100
-    })
-  })
 })

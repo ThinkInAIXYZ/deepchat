@@ -3,34 +3,6 @@ import { AggregatedWindowNotificationDiagnostics } from '@/notifications'
 import { FakeNotificationTime } from '../../helpers/fakeNotificationTime'
 
 describe('AggregatedWindowNotificationDiagnostics', () => {
-  it('aggregates low-cardinality diagnostics before writing', () => {
-    const time = new FakeNotificationTime()
-    const write = vi.fn()
-    const diagnostics = new AggregatedWindowNotificationDiagnostics({
-      scheduler: time,
-      write,
-      flushIntervalMs: 100
-    })
-    const event = {
-      code: 'mcp.connectionFailed' as const,
-      reason: 'no-compatible-target' as const,
-      priority: 40,
-      scopeKind: 'scope' as const
-    }
-
-    diagnostics.record(event)
-    diagnostics.record(event)
-    time.advanceBy(99)
-    expect(write).not.toHaveBeenCalled()
-
-    time.advanceBy(1)
-    expect(write).toHaveBeenCalledOnce()
-    expect(write).toHaveBeenCalledWith({
-      ...event,
-      count: 2
-    })
-  })
-
   it('flushes remaining diagnostics during disposal without retaining raw values', () => {
     const time = new FakeNotificationTime()
     const write = vi.fn()

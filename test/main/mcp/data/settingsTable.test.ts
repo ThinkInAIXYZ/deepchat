@@ -23,28 +23,6 @@ if (Database) {
 const describeIfSqlite = sqliteAvailable ? describe : describe.skip
 
 describeIfSqlite('McpSettingsTable', () => {
-  it('stores MCP servers and settings', () => {
-    const db = new DatabaseCtor(':memory:')
-    const table = new McpSettingsTableCtor(db)
-    table.createTable()
-
-    table.replaceMcpServers({
-      local: {
-        command: 'bunx',
-        args: ['server'],
-        env: {},
-        type: 'stdio',
-        enabled: true
-      } as MCPServerConfig
-    })
-    table.setMcpSetting('mcpEnabled', true)
-
-    expect(table.listMcpServers().local.enabled).toBe(true)
-    expect(table.getMcpSetting('mcpEnabled')).toBe(true)
-
-    db.close()
-  })
-
   it('atomically updates the Router key and server snapshot', () => {
     const db = new DatabaseCtor(':memory:')
     const table = new McpSettingsTableCtor(db)

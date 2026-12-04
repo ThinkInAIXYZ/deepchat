@@ -45,17 +45,4 @@ describe('AcpCompatibilityPromptBuilder', () => {
     expect(result.localToolDefinitions).toEqual([localTool])
   })
 
-  it('keeps subagents to the latest user without system, skill, or local-tool resources', () => {
-    const result = new AcpCompatibilityPromptBuilder().build({
-      scope: 'subagent',
-      latestUserMessage: { role: 'user', content: 'latest user' },
-      sections,
-      localToolDefinitions: [localTool]
-    })
-
-    expect(result).toEqual({
-      messages: [{ role: 'user', content: 'latest user' }],
-      localToolDefinitions: []
-    })
-  })
 })

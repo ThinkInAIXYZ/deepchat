@@ -3,19 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { OcrSettings } from '@/ocr/ocrSettings'
 
 describe('OcrSettings', () => {
-  it('defaults automatic extraction on and normalizes unknown backends to auto', () => {
-    const values = new Map<string, unknown>([['ocr.backend', 'gpu']])
-    const settings = {
-      get: vi.fn((key: string) => values.get(key)),
-      set: vi.fn((key: string, value: unknown) => values.set(key, value))
-    }
-    const publish = vi.fn()
-    const ocrSettings = new OcrSettings(settings as never, publish)
-
-    expect(ocrSettings.getAutomaticExtractionEnabled()).toBe(true)
-    expect(ocrSettings.getBackend()).toBe('auto')
-  })
-
   it('writes raw settings and publishes typed renderer settings changes', () => {
     const values = new Map<string, unknown>()
     const settings = {

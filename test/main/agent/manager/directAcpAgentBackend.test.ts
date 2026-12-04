@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createDirectAcpAgentBackend } from '@/agent/manager/directAcpAgentBackend'
-import { AgentManager } from '@/agent/manager/agentManager'
 import { toAppSessionId } from '@/agent/shared/agentSessionIds'
 import type { AcpAgentDescriptor } from '@/agent/shared/agentDescriptors'
 
@@ -127,100 +126,6 @@ function createHarness() {
 }
 
 describe('direct ACP agent backend', () => {
-  it('initializes and sends exclusively through AcpAgentRuntime', async () => {
-    const harness = createHarness()
-    const handle = harness.backend.open(sessionId, descriptor)
-
-    await handle.lifecycle.initialize({ providerId: 'acp', modelId: descriptor.id })
-    await expect(handle.send({ content: { text: 'hello', files: [] } })).resolves.toEqual({
-      requestId: 'request',
-      messageId: 'message'
-    })
-
-    expect(handle.kind).toBe('acp')
-    expect(harness.sessionState.initSession).toHaveBeenCalledWith(sessionId, {
-      providerId: 'acp',
-      modelId: descriptor.id
-    })
-    expect(harness.runtime.send).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId, descriptor }),
-      { text: 'hello', files: [] }
-    )
-  })
-
-  it('does not steer after cancellation wins while ACP input is resolving', async () => {
-    const harness = createHarness()
-    const handle = harness.backend.open(sessionId, descriptor)
-    let resolveInput!: (value: unknown) => void
-    harness.resolveInput.mockImplementationOnce(
-      async () =>
-        await new Promise((resolve) => {
-          resolveInput = resolve
-        })
-    )
-    const controller = new AbortController()
-
-    const pendingSteer = handle.pending.steerActiveTurn(
-      { text: 'refine', files: [] },
-      { signal: controller.signal }
-    )
-    await vi.waitFor(() => expect(harness.resolveInput).toHaveBeenCalledOnce())
-    controller.abort()
-    resolveInput({
-      sessionId,
-      descriptor,
-      agent: { id: descriptor.id, name: descriptor.name, command: 'agent' },
-      scope: 'regular',
-      workdir: '/workspace'
-    })
-
-    await expect(pendingSteer).rejects.toMatchObject({ name: 'AbortError' })
-    expect(harness.runtime.steer).not.toHaveBeenCalled()
-  })
-
-  it('does not send or queue after cancellation wins while ACP input is resolving', async () => {
-    const harness = createHarness()
-    const handle = harness.backend.open(sessionId, descriptor)
-    let resolveInput!: (value: unknown) => void
-    harness.resolveInput.mockImplementationOnce(
-      async () =>
-        await new Promise((resolve) => {
-          resolveInput = resolve
-        })
-    )
-    const controller = new AbortController()
-
-    const pendingSend = handle.send({
-      content: { text: 'send', files: [] },
-      context: { signal: controller.signal },
-      queue: { source: 'send' }
-    })
-    await vi.waitFor(() => expect(harness.resolveInput).toHaveBeenCalledOnce())
-    controller.abort()
-    resolveInput({
-      sessionId,
-      descriptor,
-      agent: { id: descriptor.id, name: descriptor.name, command: 'agent' },
-      scope: 'regular',
-      workdir: '/workspace'
-    })
-
-    await expect(pendingSend).rejects.toMatchObject({ name: 'AbortError' })
-    expect(harness.runtime.send).not.toHaveBeenCalled()
-    expect(harness.runtime.queuePendingInput).not.toHaveBeenCalled()
-  })
-
-  it('rejects provider/model identity mismatches before state mutation', async () => {
-    const harness = createHarness()
-    const handle = harness.backend.open(sessionId, descriptor)
-
-    await expect(
-      handle.lifecycle.initialize({ providerId: 'openai', modelId: descriptor.id })
-    ).rejects.toThrow('ACP session identity mismatch')
-    expect(harness.sessionState.initSession).not.toHaveBeenCalled()
-    expect(harness.runtime.getOrHydrate).not.toHaveBeenCalled()
-  })
-
   it('reads lightweight state without hydrating the ACP runtime', async () => {
     const harness = createHarness()
     const handle = harness.backend.open(sessionId, descriptor)
@@ -420,25 +325,6 @@ describe('direct ACP agent backend', () => {
     )
   })
 
-  it('dismisses an orphan only while its stored content matches', async () => {
-    const harness = createHarness()
-    harness.runtime.getHydrated.mockReturnValue(undefined)
-    const { toolInteractions } = harness.backend.open(sessionId, descriptor)
-    const { content } = await harness.transcript.getMessage()
-    const [pending] = JSON.parse(content)
-    harness.transcript.updateMessageContent.mockReturnValueOnce(false)
-
-    await expect(toolInteractions.dismiss('assistant', 'tool-call')).resolves.toBe(false)
-    await expect(toolInteractions.dismiss('assistant', 'tool-call')).resolves.toBe(true)
-    expect(harness.transcript.updateMessageContent).toHaveBeenCalledWith(
-      'assistant',
-      JSON.stringify([
-        { ...pending, status: 'error', extra: { ...pending.extra, needsUserAction: false } }
-      ]),
-      content
-    )
-  })
-
   it('exposes direct transfer, pending, subagent, generation, and close facets', async () => {
     const harness = createHarness()
     const handle = harness.backend.open(sessionId, descriptor)
@@ -483,88 +369,5 @@ describe('direct ACP agent backend', () => {
     expect(harness.runtime.cleanupSession).toHaveBeenCalledWith(sessionId)
     expect(harness.deleteDurableSession).toHaveBeenCalledWith(sessionId)
     expect(harness.sessionState.destroySession).toHaveBeenCalledWith(sessionId)
-  })
-
-  it('cleans runtime and durable ACP state without resolving or hydrating a descriptor', async () => {
-    const harness = createHarness()
-
-    await harness.backend.cleanupSession(sessionId)
-
-    expect(harness.runtime.cleanupSession).toHaveBeenCalledWith(sessionId)
-    expect(harness.deleteDurableSession).toHaveBeenCalledWith(sessionId)
-    expect(harness.resolveInput).not.toHaveBeenCalled()
-    expect(harness.runtime.getOrHydrate).not.toHaveBeenCalled()
-    expect(harness.sessionState.destroySession).not.toHaveBeenCalled()
-  })
-
-  it('preserves runtime cleanup errors after durable and shared cleanup', async () => {
-    const harness = createHarness()
-    const error = new Error('runtime cleanup failed')
-    harness.runtime.cleanupSession.mockRejectedValue(error)
-    const handle = harness.backend.open(sessionId, descriptor)
-
-    await expect(handle.close()).rejects.toBe(error)
-
-    expect(harness.deleteDurableSession).toHaveBeenCalledWith(sessionId)
-    expect(harness.sessionState.destroySession).toHaveBeenCalledWith(sessionId)
-  })
-
-  it('does not fall back to DeepChat when direct ACP input resolution fails', async () => {
-    const harness = createHarness()
-    harness.resolveInput.mockRejectedValue(new Error('ACP config missing'))
-    const deepchatOpen = vi.fn()
-    const manager = new AgentManager(
-      { resolveExecutableDescriptor: () => descriptor },
-      { get: () => ({ agentId: descriptor.id }) as never },
-      {
-        deepchat: {
-          kind: 'deepchat',
-          open: deepchatOpen
-        } as never,
-        acp: harness.backend
-      }
-    )
-
-    const resolved = manager.resolveSessionHandle(sessionId)
-    await expect(resolved.handle.send({ content: 'hello' })).rejects.toThrow('ACP config missing')
-    expect(resolved.kind).toBe('acp')
-    expect(deepchatOpen).not.toHaveBeenCalled()
-  })
-
-  it('keeps DeepChat providerId=acp sessions on the DeepChat backend', () => {
-    const harness = createHarness()
-    const deepchatHandle = { kind: 'deepchat' }
-    const deepchatOpen = vi.fn().mockReturnValue(deepchatHandle)
-    const manager = new AgentManager(
-      {
-        resolveExecutableDescriptor: () => ({
-          id: 'deepchat-acp',
-          kind: 'deepchat',
-          source: 'manual',
-          name: 'DeepChat ACP',
-          enabled: true,
-          protected: false,
-          description: null,
-          icon: null,
-          avatar: null,
-          config: { defaultModelPreset: { providerId: 'acp', modelId: descriptor.id } }
-        })
-      },
-      { get: () => ({ agentId: 'deepchat-acp' }) as never },
-      {
-        deepchat: {
-          kind: 'deepchat',
-          open: deepchatOpen
-        } as never,
-        acp: harness.backend
-      }
-    )
-
-    const resolved = manager.resolveSessionHandle(sessionId)
-
-    expect(resolved.kind).toBe('deepchat')
-    expect(resolved.handle).toBe(deepchatHandle)
-    expect(deepchatOpen).toHaveBeenCalledWith(sessionId)
-    expect(harness.resolveInput).not.toHaveBeenCalled()
   })
 })

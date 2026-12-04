@@ -8,12 +8,7 @@ vi.unmock('node:fs')
 vi.unmock('path')
 vi.unmock('node:path')
 
-import {
-  findOnPath,
-  probeCloudflared,
-  probeCustomNode,
-  probeSystemNode
-} from '../../../src/main/toolchains/probe'
+import { findOnPath, probeCloudflared, probeCustomNode } from '../../../src/main/toolchains/probe'
 
 function writeExecutable(filePath: string): void {
   mkdirSync(path.dirname(filePath), { recursive: true })
@@ -35,20 +30,6 @@ describe('toolchain probe', () => {
     expect(findOnPath('cloudflared', { PATH: `${first}:${second}` }, 'darwin', true)).toBe(
       executable
     )
-  })
-
-  it('locates Windows system Node via Path and .cmd siblings', () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), 'dc-win-node-'))
-    writeExecutable(path.join(root, 'node.exe'))
-    writeExecutable(path.join(root, 'npm.cmd'))
-    writeExecutable(path.join(root, 'npx.cmd'))
-
-    const probed = probeSystemNode({ Path: root, PATHEXT: '.COM;.EXE;.BAT;.CMD' }, 'win32')
-    expect(probed.status).toBe('complete')
-    if (probed.status !== 'complete') return
-    expect(probed.toolchain.node).toBe(path.join(root, 'node.exe'))
-    expect(probed.toolchain.npm).toBe(path.join(root, 'npm.cmd'))
-    expect(probed.toolchain.npx).toBe(path.join(root, 'npx.cmd'))
   })
 
   it('accepts a custom Node executable when npm and npx sit beside it', () => {

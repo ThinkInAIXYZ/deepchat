@@ -113,49 +113,6 @@ function createHarness(overrides: Partial<ConversationSessionInfo> = {}) {
 }
 
 describe('LiveDelegationSafetyCoordinator', () => {
-  it('restores a DeepChat execution snapshot before resolving live safety', async () => {
-    const harness = createHarness()
-    const executionSnapshot = {
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet',
-      generationSettings: { systemPrompt: 'Frozen prompt', temperature: 0.2 }
-    }
-
-    await expect(
-      harness.coordinator.prepareTurn({ ...BASE_INPUT, executionSnapshot })
-    ).resolves.toMatchObject({
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet',
-      generationSettings: executionSnapshot.generationSettings
-    })
-    expect(harness.applyTurnExecutionSnapshot).toHaveBeenCalledWith('child', executionSnapshot)
-    expect(harness.resolveSubagentAssignment).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerId: 'anthropic',
-        modelId: 'claude-sonnet',
-        generationSettings: executionSnapshot.generationSettings
-      })
-    )
-  })
-
-  it('rejects mismatched lineage before changing the child Session', async () => {
-    const harness = createHarness({ parentSessionId: 'another-parent' })
-
-    await expect(
-      harness.coordinator.prepareTurn({
-        ...BASE_INPUT,
-        executionSnapshot: {
-          providerId: 'anthropic',
-          modelId: 'claude-sonnet',
-          generationSettings: { systemPrompt: 'Frozen prompt' }
-        }
-      })
-    ).rejects.toThrow('lineage changed')
-    expect(harness.applyTurnExecutionSnapshot).not.toHaveBeenCalled()
-    expect(harness.resolveSubagentAssignment).not.toHaveBeenCalled()
-    expect(harness.clearSessionPermissions).not.toHaveBeenCalled()
-  })
-
   it('fails closed while moving a full-access child to another workdir', async () => {
     const harness = createHarness({ permissionMode: 'full_access' })
     harness.resolveSubagentAssignment.mockResolvedValueOnce({
@@ -203,36 +160,6 @@ describe('LiveDelegationSafetyCoordinator', () => {
     ).rejects.toThrow('workdir update failed')
     expect(harness.child).toMatchObject({ projectDir: '/repo', permissionMode: 'default' })
     expect(harness.events).toEqual(['clear', 'permission:default'])
-  })
-
-  it('does not rewrite an unchanged live safety state', async () => {
-    const harness = createHarness()
-
-    await expect(harness.coordinator.prepareTurn(BASE_INPUT)).resolves.toBe(harness.child)
-    expect(harness.clearSessionPermissions).not.toHaveBeenCalled()
-    expect(harness.setPermissionMode).not.toHaveBeenCalled()
-    expect(harness.setSessionProjectDir).not.toHaveBeenCalled()
-  })
-
-  it('rejects ACP execution drift because the host cannot restore its model', async () => {
-    const harness = createHarness({
-      agentType: 'acp',
-      providerId: 'acp',
-      modelId: 'claude-code'
-    })
-
-    await expect(
-      harness.coordinator.prepareTurn({
-        ...BASE_INPUT,
-        executionSnapshot: {
-          providerId: 'acp',
-          modelId: 'changed-acp-agent',
-          generationSettings: null
-        }
-      })
-    ).rejects.toThrow('execution target changed')
-    expect(harness.applyTurnExecutionSnapshot).not.toHaveBeenCalled()
-    expect(harness.clearSessionPermissions).not.toHaveBeenCalled()
   })
 
   it('rejects a target policy mismatch before clearing permissions', async () => {

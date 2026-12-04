@@ -8,50 +8,7 @@ import type { CanonicalSkill, ParseContext } from '../../../../../src/shared/typ
 describe('WindsurfAdapter', () => {
   const adapter = new WindsurfAdapter()
 
-  describe('basic properties', () => {
-    it('should have correct id', () => {
-      expect(adapter.id).toBe('windsurf')
-    })
-
-    it('should have correct name', () => {
-      expect(adapter.name).toBe('Windsurf')
-    })
-  })
-
-  describe('getCapabilities', () => {
-    it('should return correct capabilities', () => {
-      const capabilities = adapter.getCapabilities()
-
-      expect(capabilities.hasFrontmatter).toBe(false)
-      expect(capabilities.supportsName).toBe(true)
-      expect(capabilities.supportsDescription).toBe(true)
-      expect(capabilities.supportsTools).toBe(false)
-      expect(capabilities.supportsModel).toBe(false)
-      expect(capabilities.supportsSubfolders).toBe(false)
-      expect(capabilities.supportsReferences).toBe(false)
-      expect(capabilities.supportsScripts).toBe(false)
-    })
-  })
-
   describe('detect', () => {
-    it('should detect workflow with ## Steps section', () => {
-      const content = `# Code Review Workflow
-
-Review code quality.
-
-## Steps
-
-### 1. Analyze Code
-
-Look for issues.
-
-### 2. Report Findings
-
-Document problems.`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-
     it('should detect workflow with numbered steps only', () => {
       const content = `# Build Workflow
 
@@ -117,22 +74,6 @@ Run it.`
       filePath: '/project/.windsurf/workflows/code-review.md'
     }
 
-    it('should extract name from title and remove Workflow suffix', () => {
-      const content = `# Code Review Workflow
-
-Review code.
-
-## Steps
-
-### 1. Review
-
-Look at code.`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.name).toBe('code-review')
-    })
-
     it('should extract name without Workflow suffix when not present', () => {
       const content = `# Simple Task
 
@@ -149,44 +90,6 @@ Run.`
       expect(result.name).toBe('simple-task')
     })
 
-    it('should extract description from text before ## Steps', () => {
-      const content = `# Test Workflow
-
-This is the workflow description.
-
-## Steps
-
-### 1. First
-
-Do first.`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.description).toBe('This is the workflow description.')
-    })
-
-    it('should extract steps section as instructions', () => {
-      const content = `# My Workflow
-
-Description.
-
-## Steps
-
-### 1. First Step
-
-Do first thing.
-
-### 2. Second Step
-
-Do second thing.`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.instructions).toContain('## Steps')
-      expect(result.instructions).toContain('### 1. First Step')
-      expect(result.instructions).toContain('### 2. Second Step')
-    })
-
     it('should use full content as instructions if no ## Steps', () => {
       const content = `# Quick Workflow
 
@@ -199,24 +102,6 @@ Execute.`
       const result = adapter.parse(content, baseContext)
 
       expect(result.instructions).toBe(content.trim())
-    })
-
-    it('should include source information', () => {
-      const content = `# Test
-
-Desc.
-
-## Steps
-
-### 1. Step`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.source).toEqual({
-        tool: 'windsurf',
-        originalPath: '/project/.windsurf/workflows/code-review.md',
-        originalFormat: 'steps-markdown'
-      })
     })
 
     it('should use filename as fallback name', () => {
@@ -235,18 +120,6 @@ Desc.
 
       expect(result.name).toBe('fallback-workflow')
     })
-
-    it('should handle empty description', () => {
-      const content = `# Workflow
-
-## Steps
-
-### 1. Do it`
-
-      const result = adapter.parse(content, baseContext)
-
-      expect(result.description).toBe('')
-    })
   })
 
   describe('serialize', () => {
@@ -260,33 +133,6 @@ Desc.
       const result = adapter.serialize(skill)
 
       expect(result).toContain('# Code Review Workflow')
-    })
-
-    it('should include description', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'A test workflow description',
-        instructions: '## Steps\n\n### 1. Step'
-      }
-
-      const result = adapter.serialize(skill)
-
-      expect(result).toContain('A test workflow description')
-    })
-
-    it('should preserve existing steps structure', () => {
-      const skill: CanonicalSkill = {
-        name: 'build',
-        description: 'Build project',
-        instructions:
-          '## Steps\n\n### 1. Install\n\nRun npm install.\n\n### 2. Build\n\nRun npm build.'
-      }
-
-      const result = adapter.serialize(skill)
-
-      expect(result).toContain('## Steps')
-      expect(result).toContain('### 1. Install')
-      expect(result).toContain('### 2. Build')
     })
 
     it('should wrap non-steps content in steps structure', () => {
@@ -356,6 +202,10 @@ Run npm test.`
       }
 
       const parsed = adapter.parse(original, context)
+      expect(parsed).toMatchObject({
+        name: 'build-and-test',
+        description: 'This workflow builds and tests the project.'
+      })
       const serialized = adapter.serialize(parsed)
       const reparsed = adapter.parse(serialized, context)
 

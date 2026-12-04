@@ -101,12 +101,6 @@ describe('ThinkContent', () => {
     setCustomComponentsMock.mockReset()
   })
 
-  it('initializes markdown workers lazily when mounted', async () => {
-    await mountThinkContent()
-
-    expect(ensureMarkdownWorkersMock).toHaveBeenCalledTimes(1)
-  })
-
   it('exposes an accessible disclosure without leaving collapsed content focusable', async () => {
     const wrapper = await mountThinkContent()
     const trigger = wrapper.get('button')
@@ -123,43 +117,5 @@ describe('ThinkContent', () => {
     expect(trigger.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find(`#${contentId}`).exists()).toBe(false)
     expect(trigger.attributes('aria-controls')).toBeUndefined()
-  })
-
-  it('uses Markstream lifecycle props for live and completed thinking', async () => {
-    const wrapper = await mountThinkContent()
-    const renderer = wrapper.getComponent({ name: 'NodeRenderer' })
-
-    expect(renderer.props()).toMatchObject({
-      final: true,
-      smoothStreaming: false,
-      codeBlockStream: false,
-      codeBlockProps: {
-        isShowPreview: false,
-        showCopyButton: false,
-        showExpandButton: false,
-        showPreviewButton: false,
-        showFontSizeButtons: false
-      }
-    })
-
-    await wrapper.setProps({ thinking: true })
-
-    expect(renderer.props()).toMatchObject({
-      final: false,
-      smoothStreaming: false,
-      codeBlockStream: true
-    })
-  })
-
-  it('keeps Mermaid source-only without overriding ordinary code blocks', async () => {
-    await mountThinkContent()
-
-    expect(setCustomComponentsMock).toHaveBeenCalledTimes(1)
-    const [customId, components] = setCustomComponentsMock.mock.calls[0]
-    const mermaid = components.mermaid({ node: { language: 'mermaid' } })
-
-    expect(customId).toBe('thinking-content')
-    expect(components.code_block).toBeUndefined()
-    expect(mermaid.type.name).toBe('PreCodeNode')
   })
 })

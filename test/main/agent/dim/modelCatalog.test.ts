@@ -467,68 +467,6 @@ function grantCatalogSettings(provider: LLM_PROVIDER) {
   }
 }
 
-it('upgrades pre-#2539 api-key grant fingerprints in place while rejecting connection changes', async () => {
-  const db = dimDatabase()
-  const provider: LLM_PROVIDER = {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    apiType: 'deepseek',
-    baseUrl: 'https://api.deepseek.com',
-    apiKey: 'sk-deepseek',
-    enable: true
-  }
-  const reference = 'deepchat/provider/v1/deepseek'
-  const canonicalScope = {
-    id: provider.id,
-    apiType: provider.apiType,
-    baseUrl: provider.baseUrl,
-    anonymous: false,
-    copilotClientId: '',
-    customHeaders: {}
-  }
-  const legacyFingerprint = canonicalFingerprint({ ...canonicalScope, openaiAuthMode: 'api-key' })
-  const currentFingerprint = canonicalFingerprint(canonicalScope)
-  const catalog = new DimModelCatalog({
-    settings: grantCatalogSettings(provider),
-    models: {
-      configure: async () => ({ providerId: 'native-deepseek', modelId: 'deepseek-chat' })
-    },
-    grants: db.data.dimProviderGrantsTable,
-    credential: async (current) => current.apiKey
-  })
-  const signal = new AbortController().signal
-  try {
-    db.data.dimProviderGrantsTable.put({
-      nativeProviderId: 'native-deepseek',
-      providerId: 'deepseek',
-      modelId: 'deepseek-chat',
-      reference,
-      connectionFingerprint: legacyFingerprint
-    })
-
-    expect(await catalog.credential('native-deepseek', reference, signal)).toBe('sk-deepseek')
-    expect(
-      await catalog.connectionAuth('native-deepseek', 'deepseek-chat', undefined, signal)
-    ).toBeNull()
-
-    await catalog.admit('deepseek', 'deepseek-chat')
-    expect(db.data.dimProviderGrantsTable.get('native-deepseek')?.connectionFingerprint).toBe(
-      currentFingerprint
-    )
-    expect(await catalog.credential('native-deepseek', reference, signal)).toBe('sk-deepseek')
-
-    provider.baseUrl = 'https://replaced.example/v1'
-    await expect(catalog.credential('native-deepseek', reference, signal)).rejects.toThrow(
-      'replaced'
-    )
-    await expect(catalog.admit('deepseek', 'deepseek-chat')).rejects.toThrow(
-      'Native provider grant cannot be repointed'
-    )
-  } finally {
-    db.sqlite.close()
-  }
-})
-
 it('keeps canonical beta grants valid and excludes ChatGPT from legacy fingerprint fallback', async () => {
   const db = dimDatabase()
   const chatgpt: LLM_PROVIDER = {

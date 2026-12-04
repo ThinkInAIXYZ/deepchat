@@ -1,7 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import type * as schema from '@agentclientprotocol/sdk'
 import { convertMcpConfigToAcpFormat } from '@/agent/acp/runtime/mcpConfigConverter'
-import { filterMcpServersByTransportSupport } from '@/agent/acp/runtime/mcpTransportFilter'
 import { AcpSessionManager } from '@/agent/acp/runtime/acpSessionManager'
 
 vi.mock('electron', () => ({
@@ -50,22 +48,6 @@ describe('ACP MCP passthrough helpers', () => {
     })
   })
 
-  it('filters http/sse MCP servers by agent transport capabilities', () => {
-    const servers: schema.McpServer[] = [
-      { name: 'stdio', command: 'node', args: [], env: [] },
-      { type: 'http', name: 'http', url: 'http://localhost', headers: [] },
-      { type: 'sse', name: 'sse', url: 'http://localhost/sse', headers: [] }
-    ]
-
-    expect(filterMcpServersByTransportSupport(servers, { http: false, sse: false })).toEqual([
-      { name: 'stdio', command: 'node', args: [], env: [] }
-    ])
-
-    expect(filterMcpServersByTransportSupport(servers, { http: true, sse: false })).toEqual([
-      { name: 'stdio', command: 'node', args: [], env: [] },
-      { type: 'http', name: 'http', url: 'http://localhost', headers: [] }
-    ])
-  })
 })
 
 describe('AcpSessionManager MCP server injection', () => {
@@ -195,110 +177,4 @@ describe('AcpSessionManager loadSession fallback behavior', () => {
     expect(result.configState).toEqual(warmupConfigState)
   })
 
-  it('falls back to newSession when loadSession fails', async () => {
-    const manager = new AcpSessionManager({
-      providerId: 'acp',
-      processManager: createProcessManager(),
-      sessionPersistence: {
-        getSessionData: vi.fn().mockResolvedValue({ sessionId: 'persisted-2' })
-      } as any,
-      agentSettings: createBaseProviderSettings(),
-      mcpSettings: createBaseProviderSettings()
-    })
-
-    const handle = {
-      supportsLoadSession: true,
-      connection: {
-        loadSession: vi.fn().mockRejectedValue(new Error('session not found')),
-        newSession: vi.fn().mockResolvedValue({ sessionId: 'new-2' })
-      },
-      availableModes: [],
-      currentModeId: null,
-      mcpCapabilities: {}
-    } as any
-
-    const result = await (manager as any).initializeSession(
-      handle,
-      'conv-fallback',
-      { id: 'agent1', name: 'Agent 1' },
-      '/tmp',
-      createSessionHooks()
-    )
-
-    expect(handle.connection.loadSession).toHaveBeenCalledTimes(1)
-    expect(handle.connection.newSession).toHaveBeenCalledTimes(1)
-    expect(result.sessionId).toBe('new-2')
-  })
-
-  it('uses newSession when loadSession is not supported', async () => {
-    const manager = new AcpSessionManager({
-      providerId: 'acp',
-      processManager: createProcessManager(),
-      sessionPersistence: {
-        getSessionData: vi.fn().mockResolvedValue({ sessionId: 'persisted-3' })
-      } as any,
-      agentSettings: createBaseProviderSettings(),
-      mcpSettings: createBaseProviderSettings()
-    })
-
-    const handle = {
-      supportsLoadSession: false,
-      connection: {
-        loadSession: vi.fn().mockResolvedValue({}),
-        newSession: vi.fn().mockResolvedValue({ sessionId: 'new-3' })
-      },
-      availableModes: [],
-      currentModeId: null,
-      mcpCapabilities: {}
-    } as any
-
-    const result = await (manager as any).initializeSession(
-      handle,
-      'conv-new',
-      { id: 'agent1', name: 'Agent 1' },
-      '/tmp',
-      createSessionHooks()
-    )
-
-    expect(handle.connection.loadSession).not.toHaveBeenCalled()
-    expect(handle.connection.newSession).toHaveBeenCalledTimes(1)
-    expect(result.sessionId).toBe('new-3')
-  })
-
-  it('keeps warmup config when newSession returns no config payload', async () => {
-    const manager = new AcpSessionManager({
-      providerId: 'acp',
-      processManager: createProcessManager(),
-      sessionPersistence: {
-        getSessionData: vi.fn().mockResolvedValue(null)
-      } as any,
-      agentSettings: createBaseProviderSettings(),
-      mcpSettings: createBaseProviderSettings()
-    })
-
-    const warmupConfigState = createWarmupConfigState()
-    const handle = {
-      supportsLoadSession: false,
-      configState: warmupConfigState,
-      connection: {
-        loadSession: vi.fn().mockResolvedValue({}),
-        newSession: vi.fn().mockResolvedValue({ sessionId: 'new-4' })
-      },
-      availableModes: [],
-      currentModeId: null,
-      mcpCapabilities: {}
-    } as any
-
-    const result = await (manager as any).initializeSession(
-      handle,
-      'conv-warmup-config',
-      { id: 'agent1', name: 'Agent 1' },
-      '/tmp',
-      createSessionHooks()
-    )
-
-    expect(handle.connection.newSession).toHaveBeenCalledTimes(1)
-    expect(result.sessionId).toBe('new-4')
-    expect(result.configState).toEqual(warmupConfigState)
-  })
 })

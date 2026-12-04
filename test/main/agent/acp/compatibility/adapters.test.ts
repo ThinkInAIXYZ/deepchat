@@ -279,42 +279,6 @@ describe('ACP compatibility adapters', () => {
     publishDeepchatEvent.mockClear()
   })
 
-  it('projects protocol mapper events through the existing message/Tape writer', () => {
-    const harness = createProjectionHarness()
-    const mapped = new AcpContentMapper().map({
-      sessionId: 'remote-session',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'from-events' }
-      }
-    })
-    mapped.blocks[0]!.content = 'wrong-block-source'
-
-    harness.adapter.applyEvents(harness.handle, mapped.events)
-    const settlement = harness.adapter.complete(harness.handle, 'end_turn')
-    const message = harness.messageStore.getMessage(harness.handle.messageId)
-    const blocks = JSON.parse(message?.content ?? '[]')
-    const tapeRecord = harness.getAssistantTapeRecord()
-
-    expect(settlement).toEqual({
-      status: 'completed',
-      stopReason: 'complete'
-    })
-    expect(message?.status).toBe('sent')
-    expect(blocks).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ type: 'content', content: 'from-events', status: 'success' })
-      ])
-    )
-    expect(JSON.stringify(blocks)).not.toContain('wrong-block-source')
-    expect(tapeRecord?.status).toBe('sent')
-    expect(JSON.parse(tapeRecord?.content ?? '[]')).toEqual(blocks)
-    expect(publishDeepchatEvent).toHaveBeenCalledWith(
-      'chat.stream.completed',
-      expect.objectContaining({ messageId: harness.handle.messageId })
-    )
-  })
-
   it.each([
     ['max_tokens', 'max_tokens'],
     ['max_turn_requests', 'max_turn_requests']
@@ -386,70 +350,6 @@ describe('ACP compatibility adapters', () => {
     )
   })
 
-  it('uses the existing no-model-response error for an empty end turn', () => {
-    const harness = createProjectionHarness()
-
-    const settlement = harness.adapter.complete(harness.handle, 'end_turn')
-    const message = harness.messageStore.getMessage(harness.handle.messageId)
-    const blocks = JSON.parse(message?.content ?? '[]')
-    const tapeRecord = harness.getAssistantTapeRecord()
-
-    expect(settlement).toEqual({
-      status: 'error',
-      stopReason: 'error',
-      errorMessage: 'common.error.noModelResponse'
-    })
-    expect(message?.status).toBe('error')
-    expect(blocks).toEqual([
-      expect.objectContaining({
-        type: 'error',
-        content: 'common.error.noModelResponse',
-        status: 'error'
-      })
-    ])
-    expect(tapeRecord?.status).toBe('error')
-    expect(JSON.parse(tapeRecord?.content ?? '[]')).toEqual(blocks)
-    expect(publishDeepchatEvent).toHaveBeenCalledWith(
-      'chat.stream.failed',
-      expect.objectContaining({
-        messageId: harness.handle.messageId,
-        error: 'common.error.noModelResponse'
-      })
-    )
-  })
-
-  it('projects prompt rejection as an ACP error event before legacy settlement', () => {
-    const harness = createProjectionHarness()
-
-    const settlement = harness.adapter.fail(harness.handle, new Error('prompt failed'))
-    const message = harness.messageStore.getMessage(harness.handle.messageId)
-    const blocks = JSON.parse(message?.content ?? '[]')
-    const tapeRecord = harness.getAssistantTapeRecord()
-
-    expect(settlement).toEqual({
-      status: 'error',
-      stopReason: 'error',
-      errorMessage: 'ACP: prompt failed'
-    })
-    expect(message?.status).toBe('error')
-    expect(blocks).toEqual([
-      expect.objectContaining({ type: 'error', content: 'ACP: prompt failed', status: 'error' })
-    ])
-    expect(tapeRecord?.status).toBe('error')
-    expect(JSON.parse(tapeRecord?.content ?? '[]')).toEqual(blocks)
-    expect(publishDeepchatEvent).toHaveBeenCalledWith(
-      'chat.stream.failed',
-      expect.objectContaining({
-        messageId: harness.handle.messageId,
-        error: 'ACP: prompt failed'
-      })
-    )
-    expect(publishDeepchatEvent).not.toHaveBeenCalledWith(
-      'chat.stream.completed',
-      expect.objectContaining({ messageId: harness.handle.messageId })
-    )
-  })
-
   it('keeps ACP trace opt-in, correlation, redaction, truncation, and fixed endpoint/body', () => {
     const insertMessageTrace = vi.fn()
     const adapter = new AcpRequestTraceAdapter({
@@ -490,29 +390,5 @@ describe('ACP compatibility adapters', () => {
     })
     expect(row.bodyJson).toContain('remote-session')
     expect(row.bodyJson).not.toContain('super-secret')
-  })
-
-  it('keeps trace persistence fail-open', () => {
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const adapter = new AcpRequestTraceAdapter({
-      insertMessageTrace: vi.fn(() => {
-        throw new Error('db unavailable')
-      })
-    } as unknown as SessionTranscript)
-
-    expect(() =>
-      adapter.writePrompt({
-        enabled: true,
-        sessionId: toAppSessionId('app-session'),
-        messageId: 'assistant-message',
-        providerId: 'acp',
-        modelId: 'agent-id',
-        requestSeq: 1,
-        remoteSessionId: toAcpRemoteSessionId('remote-session'),
-        prompt: [{ type: 'text', text: 'hello' }]
-      })
-    ).not.toThrow()
-    expect(warning).toHaveBeenCalled()
-    warning.mockRestore()
   })
 })

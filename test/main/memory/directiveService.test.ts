@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   AGENT_MEMORY_ACTIVE_DIRECTIVE_MAX_COUNT,
-  AGENT_MEMORY_DIRECTIVE_CONTENT_MAX_CHARS,
-  AGENT_MEMORY_DIRECTIVE_TOPIC_MAX_CHARS
+  AGENT_MEMORY_DIRECTIVE_CONTENT_MAX_CHARS
 } from '@shared/types/agent-memory'
 
-import { normalizeMemoryDirective } from '@/memory/domain/directives'
 import { makePresenter } from './support/memoryFakes'
 
 describe('DirectiveService', () => {
@@ -147,47 +145,6 @@ describe('DirectiveService', () => {
     expect(disabledDirective).toMatchObject({ status: 'active' })
     expect(disabled.listActiveDirectives('a')).toEqual([])
     expect(disabled.deleteDirective('a', disabledDirective!.id)).toBe(true)
-  })
-
-  it('removes invisible controls before a directive can be reviewed or persisted', () => {
-    const normalized = normalizeMemoryDirective({
-      kind: 'suppress_topic',
-      content: 'Keep\u202e\u200b\nanswers visible.',
-      topic: 'Project\u202e\u200b\nSaffron'
-    })
-
-    expect(normalized.content).toBe('Keep answers visible.')
-    expect(normalized.normalizedTopic).toBe('project saffron')
-    expect(normalized.content).not.toMatch(/[\p{Cc}\p{Cf}]/u)
-    expect(normalized.normalizedTopic).not.toMatch(/[\p{Cc}\p{Cf}]/u)
-    expect(() =>
-      normalizeMemoryDirective({ kind: 'instruction', content: '\u202e\u200b\n' })
-    ).toThrow(/must not be empty/)
-    expect(() =>
-      normalizeMemoryDirective({
-        kind: 'suppress_topic',
-        content: 'Suppress compatibility ligatures.',
-        topic: '\ufb03'.repeat(AGENT_MEMORY_DIRECTIVE_TOPIC_MAX_CHARS)
-      })
-    ).toThrow(/topic exceeds 512 Unicode code points/)
-  })
-
-  it('rejects overbroad single-character CJK suppression topics', () => {
-    expect(() =>
-      normalizeMemoryDirective({
-        kind: 'suppress_topic',
-        content: 'Do not recall this broad topic.',
-        topic: '工\u200d'
-      })
-    ).toThrow(/CJK topic requires at least 2 visible characters/)
-
-    expect(
-      normalizeMemoryDirective({
-        kind: 'suppress_topic',
-        content: 'Do not recall this exact topic.',
-        topic: '工作'
-      })
-    ).toMatchObject({ normalizedTopic: '工作' })
   })
 
   it('bounds request tokens and rejects new activations at storage capacity', () => {

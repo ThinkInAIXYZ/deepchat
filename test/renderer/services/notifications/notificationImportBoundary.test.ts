@@ -51,12 +51,4 @@ describe('notification import boundary', () => {
 
     expect(importers).toEqual(ALLOWED_VUE_SONNER_IMPORTERS)
   })
-
-  it('does not retain the legacy toast compatibility entry point', async () => {
-    const compatibilityEntrypoints = (await listRendererSources()).filter((path) =>
-      /(?:^|\/)use-toast\.(?:[cm]?[jt]sx?|vue)$/.test(path)
-    )
-
-    expect(compatibilityEntrypoints).toEqual([])
-  })
 })

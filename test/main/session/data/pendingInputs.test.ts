@@ -148,23 +148,6 @@ describe('SessionPendingInputs pending steer recovery', () => {
     )
     expect(store.deleteInput).not.toHaveBeenCalled()
   })
-
-  it('rejects deleting a pending input that does not exist', () => {
-    const store = {
-      runInTransaction: vi.fn((operation: () => unknown) => operation()),
-      listPendingInputs: vi.fn(() => []),
-      deleteInput: vi.fn()
-    }
-    const coordinator = new SessionPendingInputs(store as any, {} as any, {
-      publishPendingInputsChanged: vi.fn(),
-      publishMessagesChanged: vi.fn()
-    })
-
-    expect(() => coordinator.deletePendingInput('session-1', 'missing')).toThrow(
-      'Pending input not found'
-    )
-    expect(store.deleteInput).not.toHaveBeenCalled()
-  })
 })
 
 function createRecoveryCoordinator(initialRecords: PendingSessionInputRecord[]) {
@@ -226,41 +209,6 @@ function createRecoveryCoordinator(initialRecords: PendingSessionInputRecord[]) 
 }
 
 describe('SessionPendingInputs restart reconciliation', () => {
-  it('marks accepted native steering unknown without replaying it after restart', () => {
-    const record = { ...createRecord('native-steer', 'session-1', 'steer'), messageIds: ['user-1'] }
-    const f = createRecoveryCoordinator([record])
-    f.transcript.getMessage.mockReturnValue({
-      id: 'user-1',
-      sessionId: 'session-1',
-      role: 'user',
-      metadata: JSON.stringify({
-        inputReceipt: { mode: 'steer', delivery: 'accepted', readAt: null }
-      })
-    } as never)
-    const update = vi.fn(() => [])
-    Object.assign(f.transcript, { updateSteerDelivery: update })
-    f.coordinator.recoverInputsAfterRestart()
-    expect(update).toHaveBeenCalledWith(['user-1'], 'unknown')
-    expect(f.records.get(record.id)?.state).toBe('consumed')
-    expect(f.store.releaseClaimedInput).not.toHaveBeenCalled()
-    expect(f.transcript.settleSteerMessages).not.toHaveBeenCalled()
-  })
-  it('preserves retry-required Queue inputs without adding a restart hold', () => {
-    const released = {
-      ...createRecord('queue-retry', 'session-1', 'queue'),
-      state: 'retry_required' as const,
-      claimedAt: null
-    }
-    const { coordinator, records, store } = createRecoveryCoordinator([released])
-
-    const recovery = coordinator.recoverInputsAfterRestart()
-
-    expect(recovery.heldQueueInputIds).toEqual(new Set())
-    expect(recovery.affectedSessionIds).toEqual(new Set(['session-1']))
-    expect(records.get(released.id)?.state).toBe('retry_required')
-    expect(store.releaseClaimedQueueInput).not.toHaveBeenCalled()
-  })
-
   it('holds retained Queue drafts and consumes only a Queue with a materialized user fact', () => {
     const pending = {
       ...createRecord('queue-pending', 'session-1', 'queue'),

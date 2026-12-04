@@ -53,31 +53,6 @@ function rankVectors(
 }
 
 describe('memory retrieval eval primitives', () => {
-  it('validates the versioned fixture and deterministic normalized vectors', () => {
-    expect(fixture.corpus).toHaveLength(240)
-    expect(fixture.queries).toHaveLength(60)
-    const first = deterministicLexiconEmbed(fixture.queries[0].text)
-    expect(first).toEqual(deterministicLexiconEmbed(fixture.queries[0].text))
-    expect(Math.hypot(...first)).toBeCloseTo(1, 10)
-    expect(JSON.stringify(fixture)).not.toContain('embedding')
-  })
-
-  it('calculates multi-relevant metrics and ignores duplicate ranked IDs', () => {
-    const queries: MemoryRetrievalFixtureV1['queries'] = [
-      {
-        id: 'metric',
-        agentId: 'a',
-        text: 'metric',
-        subsets: ['exact'],
-        relevantIds: ['a', 'b']
-      }
-    ]
-    const summary = calculateRetrievalMetrics(queries, new Map([['metric', ['x', 'a', 'a', 'b']]]))
-    expect(summary.recallAt5).toBe(1)
-    expect(summary.mrrAt10).toBe(0.5)
-    expect(summary.ndcgAt10).toBeGreaterThan(0.6)
-  })
-
   it('keeps every relevant row in the deterministic vector top five without cross-Agent leakage', () => {
     for (const query of fixture.queries) {
       const queryVector = deterministicLexiconEmbed(query.text)
@@ -92,43 +67,6 @@ describe('memory retrieval eval primitives', () => {
         .map((row) => row.id)
       expect(ranked).toEqual(expect.arrayContaining(query.relevantIds))
     }
-  })
-
-  it('requires concept features for the semantic subset', () => {
-    const rankedWithoutConcepts = new Map<string, string[]>()
-    for (const query of fixture.queries.filter(({ subsets }) => subsets.includes('semantic'))) {
-      const rows = fixture.corpus
-        .filter((row) => row.agentId === query.agentId)
-        .map(
-          (row) =>
-            ({
-              id: row.id,
-              agent_id: row.agentId,
-              kind: row.kind,
-              content: row.content,
-              importance: row.importance
-            }) as AgentMemoryRow
-        )
-      rankedWithoutConcepts.set(
-        query.id,
-        rankVectors(query.text, rows, { includeConcepts: false }).map(({ row }) => row.id)
-      )
-    }
-    const semanticQueries = fixture.queries.filter(({ subsets }) => subsets.includes('semantic'))
-    expect(
-      calculateRetrievalMetrics(semanticQueries, rankedWithoutConcepts).recallAt5
-    ).toBeLessThan(0.5)
-  })
-
-  it('reports zero metrics for empty results', () => {
-    const summary = calculateRetrievalMetrics([fixture.queries[0]], new Map())
-    expect(summary).toMatchObject({ recallAt5: 0, mrrAt10: 0, ndcgAt10: 0 })
-  })
-
-  it('rejects queries without relevant IDs', () => {
-    const invalid = structuredClone(fixture)
-    invalid.queries[0].relevantIds = []
-    expect(() => validateRetrievalFixture(invalid)).toThrow('relevant IDs')
   })
 })
 

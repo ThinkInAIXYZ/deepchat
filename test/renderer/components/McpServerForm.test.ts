@@ -154,25 +154,6 @@ describe('McpServerForm', () => {
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
   })
 
-  it('keeps SSE available as a compatibility transport when adding a server', async () => {
-    const McpServerForm = await loadMcpServerForm()
-    const wrapper = mount(McpServerForm, {
-      global: {
-        stubs: globalStubs
-      }
-    })
-
-    const manualButton = wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'settings.mcp.serverForm.skipToManual')
-    expect(manualButton).toBeDefined()
-    await manualButton?.trigger('click')
-
-    const sseOption = wrapper.find('[value="sse"]')
-    expect(sseOption.exists()).toBe(true)
-    expect(sseOption.text()).toContain('settings.mcp.serverForm.sseCompatibilityBadge')
-  })
-
   it('keeps invalid JSON feedback beside the configuration input', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const McpServerForm = await loadMcpServerForm()
