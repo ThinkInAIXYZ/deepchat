@@ -124,7 +124,10 @@ export class ProviderModelHelper {
 
   private cloneModel(model: MODEL_META): MODEL_META {
     return {
-      ...model
+      ...model,
+      ...(model.reasoningEffortOptions
+        ? { reasoningEffortOptions: [...model.reasoningEffortOptions] }
+        : {})
     }
   }
 

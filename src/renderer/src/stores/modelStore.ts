@@ -692,20 +692,12 @@ export const useModelStore = defineStore('model', () => {
     }
   }
 
-  const stripDerivedRendererModelFields = <T extends Partial<RENDERER_MODEL_META>>(model: T) => {
-    const { explicitFunctionCall: _explicitFunctionCall, ...persistedModel } = model
-    return persistedModel as Omit<T, 'explicitFunctionCall'>
-  }
-
   const addCustomModel = async (
     providerId: string,
     model: Omit<RENDERER_MODEL_META, 'providerId' | 'isCustom' | 'group'>
   ) => {
     try {
-      const newModel = await modelClient.addCustomModel(
-        providerId,
-        stripDerivedRendererModelFields(model)
-      )
+      const newModel = await modelClient.addCustomModel(providerId, model)
       await refreshCustomModels(providerId)
       return newModel
     } catch (error) {
@@ -720,12 +712,7 @@ export const useModelStore = defineStore('model', () => {
     model: Omit<RENDERER_MODEL_META, 'providerId' | 'isCustom' | 'group'>,
     config: ModelConfig
   ) => {
-    const savedModel = await modelClient.saveCustomModel(
-      providerId,
-      originalModelId,
-      stripDerivedRendererModelFields(model),
-      config
-    )
+    const savedModel = await modelClient.saveCustomModel(providerId, originalModelId, model, config)
     await refreshCustomModels(providerId)
     return savedModel
   }
@@ -749,11 +736,7 @@ export const useModelStore = defineStore('model', () => {
     updates: Partial<RENDERER_MODEL_META> & { enabled?: boolean }
   ) => {
     try {
-      const success = await modelClient.updateCustomModel(
-        providerId,
-        modelId,
-        stripDerivedRendererModelFields(updates)
-      )
+      const success = await modelClient.updateCustomModel(providerId, modelId, updates)
       if (success) {
         await refreshCustomModels(providerId)
       }

@@ -52,6 +52,7 @@ export interface AgentSessionSettingsFacet {
   getPermissionMode(): Promise<PermissionMode>
   setPermissionMode(mode: PermissionMode): Promise<void>
   getGenerationSettings(): Promise<SessionGenerationSettings | null>
+  getForkGenerationSettings?(): Promise<Partial<SessionGenerationSettings> | null>
   updateGenerationSettings(
     settings: Partial<SessionGenerationSettings>
   ): Promise<SessionGenerationSettings>

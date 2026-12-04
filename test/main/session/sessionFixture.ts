@@ -160,6 +160,9 @@ export const createSessionFixture = (input: {
           isInitialized: () => handle.lifecycle.isInitialized(),
           snapshot: () => handle.snapshot(),
           getGenerationSettings: () => handle.settings.getGenerationSettings(),
+          ...(handle.settings.getForkGenerationSettings
+            ? { getForkGenerationSettings: () => handle.settings.getForkGenerationSettings!() }
+            : {}),
           setPermissionMode: (mode) => handle.settings.setPermissionMode(mode),
           close: () => handle.close()
         }

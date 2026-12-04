@@ -888,7 +888,6 @@
     "unavailable": "Nicht verfügbar"
   },
   "modelConfigItem": {
-    "chatFallbackWarning": "Schwache Agent-Fähigkeit: unterstützt nur legacy fallback Tool-Aufrufe",
     "capability": {
       "vision": "Vision-Fähigkeit",
       "functionCall": "Funktionsaufruf-Fähigkeit",

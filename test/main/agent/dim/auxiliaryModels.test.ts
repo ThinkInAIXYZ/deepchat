@@ -151,3 +151,20 @@ it('blocks a truncated audio preparation before the Agent receives incomplete ev
     )
   ).rejects.toThrow('exceeded the model output allowance')
 })
+
+it('validates draft credentials without a sampling override', async () => {
+  const complete = vi.fn(async () => ({ text: 'checked', stopReason: 'end_turn' as const }))
+  const admit = vi.fn(async (providerId: string, modelId: string) => ({ providerId, modelId }))
+  const auxiliary = new DimAuxiliaryModels({
+    models: { admit, withDraft: async (_provider, run) => run({ admit } as never) },
+    bridge: { complete }
+  })
+  await auxiliary.completeDraft({ id: 'anthropic' } as never, 'claude-sonnet-5-5', 'Hello')
+  // Claude 5.5-tier models reject a non-default temperature on the credential probe.
+  expect(complete).toHaveBeenCalledWith(
+    { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+    expect.any(Object),
+    undefined,
+    { maxTokens: 16 }
+  )
+})
