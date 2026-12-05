@@ -2,7 +2,6 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 import { BaseTable } from '@/data/baseTable'
 import type { DimEvent } from '@/agent/dim/sessionConnection'
 
-/** A disposable input-event cache for message projection, never a queue or admission authority. */
 export class DimInputProjectionTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'dim_input_projection')

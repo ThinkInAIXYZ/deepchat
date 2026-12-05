@@ -312,7 +312,6 @@ const closePrompt = ref(false)
 const panelDirty = ref(false)
 const panelBusy = ref(false)
 const deleteImpactBusy = ref(false)
-// Preserve request identity so stale async completions cannot overwrite a newer state.
 const deleteRequest = shallowRef<DeleteRequest>({ status: 'idle' })
 let pageGeneration = 0
 let loadedPageCount = 0
@@ -321,8 +320,6 @@ let searchRequestId = 0
 const memoryDisabled = computed(() => props.memoryEnabled === false)
 const panelLocked = computed(() => panelBusy.value || panelDirty.value)
 const deleteDialogOpen = computed(() => deleteRequest.value.status !== 'idle')
-// Only block the whole view with a spinner when there's nothing to show yet
-// (initial/agent-switch load); background refreshes keep the list mounted.
 const initialLoading = computed(() => loading.value && memories.value.length === 0)
 const searchActive = computed(() => searchQuery.value.trim().length > 0)
 const categoryFilterActive = computed(() => categoryFilter.value !== 'all')
@@ -518,7 +515,6 @@ function isCurrentSearch(agentId: string, query: string, requestId: number): boo
 }
 
 async function runSearch(agentId: string, query: string, requestId: number): Promise<void> {
-  // Bail before mutating state or hitting the network when superseded.
   if (requestId !== searchRequestId || props.agentId !== agentId) return
   searchError.value = null
   try {
@@ -534,7 +530,6 @@ async function runSearch(agentId: string, query: string, requestId: number): Pro
   }
 }
 
-// useDebounceFn (VueUse 14) has no cancel(); requestId guards skip stale runs.
 const debouncedRunSearch = useDebounceFn((agentId: string, query: string, requestId: number) => {
   if (requestId !== searchRequestId) return
   void runSearch(agentId, query, requestId)
@@ -542,8 +537,6 @@ const debouncedRunSearch = useDebounceFn((agentId: string, query: string, reques
 
 function queueSearch(value: string, options?: { immediate?: boolean }): void {
   const query = value.trim()
-  // useDebounceFn (VueUse 14) has no cancel(); bump requestId so any pending
-  // debounced runSearch becomes a no-op via isCurrentSearch.
   const requestId = ++searchRequestId
   if (!query) {
     searchResults.value = []
@@ -673,7 +666,6 @@ function resetForAgentChange(): void {
   searchQuery.value = ''
   searchResults.value = []
   searchError.value = null
-  // Invalidate any pending debounced search (no cancel API on useDebounceFn).
   searchRequestId += 1
   categoryFilter.value = 'all'
   includeArchived.value = false
@@ -735,8 +727,6 @@ function requestExpand(memory: MemoryItem, mode: Exclude<PanelMode, 'create'>): 
 }
 
 function setExpanded(memory: MemoryItem, mode: Exclude<PanelMode, 'create'>): void {
-  // A related claim can live outside the loaded page or current filters. Reconcile only when
-  // navigation is committed, after any pending edit has been saved or explicitly discarded.
   upsertMemory(memory)
   if (searchActive.value && !searchResults.value.some((row) => row.id === memory.id)) {
     searchQuery.value = ''

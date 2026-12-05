@@ -10,9 +10,8 @@ export interface ProviderGenerateTextOptions {
   signal?: AbortSignal
 }
 
-/** Product catalog, configuration and metadata queries. Inference belongs to dim or direct ACP. */
 export abstract class BaseLLMProvider {
-  protected static readonly DEFAULT_MODEL_FETCH_TIMEOUT = 12000 // Increased to 12 seconds as universal default
+  protected static readonly DEFAULT_MODEL_FETCH_TIMEOUT = 12000
 
   protected provider: LLM_PROVIDER
   protected models: MODEL_META[] = []
@@ -35,14 +34,9 @@ export abstract class BaseLLMProvider {
     this.providerSettings = providerSettings
     this.defaultHeaders = DeviceService.getDefaultHeaders()
 
-    // Initialize models and customModels from cached config data
     this.loadCachedModels()
   }
 
-  /**
-   * Get the model fetch timeout configuration
-   * @returns Timeout duration (milliseconds)
-   */
   protected getModelFetchTimeout(): number {
     return BaseLLMProvider.DEFAULT_MODEL_FETCH_TIMEOUT
   }
@@ -120,13 +114,8 @@ export abstract class BaseLLMProvider {
     }
   }
 
-  /**
-   * Load cached model data from configuration
-   * Called in constructor to avoid needing to re-fetch model lists every time
-   */
   private loadCachedModels(): void {
     try {
-      // Load cached provider models from config
       const cachedModels = this.providerSettings.getProviderModels(this.provider.id)
       if (cachedModels && cachedModels.length > 0) {
         this.models = cachedModels
@@ -135,7 +124,6 @@ export abstract class BaseLLMProvider {
         )
       }
 
-      // Load cached custom models from config
       const cachedCustomModels = this.providerSettings.getCustomModels(this.provider.id)
       if (cachedCustomModels && cachedCustomModels.length > 0) {
         this.customModels = cachedCustomModels
@@ -145,24 +133,15 @@ export abstract class BaseLLMProvider {
       }
     } catch (error) {
       logger.warn(`Failed to load cached models for provider: ${this.provider.name}`, error)
-      // Keep default empty arrays if loading fails
       this.models = []
       this.customModels = []
     }
   }
 
-  /**
-   * Initialize the provider. Catalog discovery is owned by the provider catalog service, so
-   * initialization only marks the instance usable; it never talks to the upstream catalog.
-   */
   protected async init() {
     this.isInitialized = true
   }
 
-  /**
-   * 获取提供商的模型列表
-   * @returns 模型列表
-   */
   public async fetchModels(options?: { suppressErrors?: boolean }): Promise<MODEL_META[]> {
     const provider = this.provider
     const suppressErrors = options?.suppressErrors ?? true
@@ -197,7 +176,6 @@ export abstract class BaseLLMProvider {
     )
     if (provider !== this.provider) return []
 
-    // Validate a private snapshot of the shared discovery result.
     const validatedModels = structuredClone(models).map((model) => {
       if (model.providerId !== this.provider.id) {
         logger.warn(
@@ -211,40 +189,21 @@ export abstract class BaseLLMProvider {
     return structuredClone(validatedModels)
   }
 
-  /**
-   * Fetch the provider's current catalog without persisting it. Catalog persistence is owned by
-   * the main-process catalog service.
-   */
   public async fetchCatalog(): Promise<MODEL_META[]> {
     return await this.fetchProviderModels()
   }
 
-  /** Reload the in-memory read-through cache after the catalog service persists new rows. */
   public reloadModelsFromSettings(): void {
     this.loadCachedModels()
     this.modelFetchPromise = null
   }
 
-  /**
-   * 获取特定提供商的模型
-   * 此方法由具体的提供商子类实现
-   * @returns 提供商支持的模型列表
-   */
   protected abstract fetchProviderModels(): Promise<MODEL_META[]>
 
-  /**
-   * 获取所有模型（包括自定义模型）
-   * @returns 模型列表
-   */
   public getModels(): MODEL_META[] {
     return [...this.models, ...this.customModels]
   }
 
-  /**
-   * 添加自定义模型
-   * @param model 模型基本信息
-   * @returns 添加后的完整模型信息
-   */
   public addCustomModel(model: Omit<MODEL_META, 'providerId' | 'isCustom' | 'group'>): MODEL_META {
     const newModel: MODEL_META = {
       ...model,
@@ -253,7 +212,6 @@ export abstract class BaseLLMProvider {
       group: 'default'
     }
 
-    // 检查是否已存在相同ID的自定义模型
     const existingIndex = this.customModels.findIndex((m) => m.id === newModel.id)
     if (existingIndex !== -1) {
       this.customModels[existingIndex] = newModel
@@ -261,73 +219,41 @@ export abstract class BaseLLMProvider {
       this.customModels.push(newModel)
     }
 
-    // Sync with config
     this.providerSettings.addCustomModel(this.provider.id, newModel)
 
     return newModel
   }
 
-  /**
-   * 删除自定义模型
-   * @param modelId 要删除的模型ID
-   * @returns 是否删除成功
-   */
   public removeCustomModel(modelId: string): boolean {
     const index = this.customModels.findIndex((model) => model.id === modelId)
     if (index !== -1) {
       this.customModels.splice(index, 1)
-      // Sync with config
       this.providerSettings.removeCustomModel(this.provider.id, modelId)
       return true
     }
     return false
   }
 
-  /**
-   * 更新自定义模型
-   * @param modelId 要更新的模型ID
-   * @param updates 要更新的字段
-   * @returns 是否更新成功
-   */
   public updateCustomModel(modelId: string, updates: Partial<MODEL_META>): boolean {
     const model = this.customModels.find((m) => m.id === modelId)
     if (model) {
-      // 应用更新
       Object.assign(model, updates)
-      // Sync with config
       this.providerSettings.updateCustomModel(this.provider.id, modelId, updates)
       return true
     }
     return false
   }
 
-  /**
-   * 获取所有自定义模型
-   * @returns 自定义模型列表
-   */
   public getCustomModels(): MODEL_META[] {
     return this.customModels
   }
 
-  /**
-   * 代理更新回调
-   * 当代理配置变更时调用此方法更新提供商的代理设置
-   */
   public abstract onProxyResolved(): void
 
-  /**
-   * 验证提供商API是否可用
-   * @returns 验证结果和错误信息
-   */
   public abstract check(): Promise<{ isOk: boolean; errorMsg: string | null }>
 
-  /**
-   * 获取 API key 状态信息
-   * @returns API key 状态信息，如果不支持则返回 null
-   */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   public async getKeyStatus(): Promise<KeyStatus | null> {
-    return null // 默认实现返回 null，表示不支持此功能
+    return null
   }
 
   protected async emitRequestTrace(

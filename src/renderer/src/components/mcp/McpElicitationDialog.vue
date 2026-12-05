@@ -125,8 +125,8 @@ const onDialogToggle = (open: boolean) => {
             :max="field.maximum"
             :minlength="field.minLength"
             :maxlength="field.maxLength"
-            :value="String(store.values[field.name] ?? '')"
-            @input="updateTextValue(field.name, $event)"
+            :model-value="String(store.values[field.name] ?? '')"
+            @update:model-value="store.setValue(field.name, $event)"
           />
           <p v-if="store.errors[field.name]" class="text-xs text-destructive">
             {{ t(`mcp.elicitation.error.${store.errors[field.name]}`) }}

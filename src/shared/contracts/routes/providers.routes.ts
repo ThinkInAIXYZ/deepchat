@@ -170,11 +170,11 @@ const ProviderImportWarningSchema = z.enum([
 ])
 const ProviderImportApplyStatusSchema = z.enum(['created', 'updated', 'skipped', 'overwritten'])
 
+const providerIdPayloadSchema = () => z.object({ providerId: EntityIdSchema })
+
 export const providersListModelsRoute = defineRouteContract({
   name: 'providers.listModels',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     providerModels: z.array(ProviderModelSummarySchema),
     customModels: z.array(ProviderModelSummarySchema)
@@ -256,15 +256,10 @@ export const providersAddRoute = defineRouteContract({
   })
 })
 
-// Validates a draft provider configuration and loads its model catalog in a
-// single main-process operation. Nothing is persisted and no enable flag is
-// toggled: the draft only becomes a configured provider after the renderer
-// commits it on success.
 export const providersValidateDraftRoute = defineRouteContract({
   name: 'providers.validateDraft',
   input: z.object({
     provider: LlmProviderSchema,
-    // false = connection check only, without fetching the model catalog.
     loadModels: z.boolean().optional()
   }),
   output: z.object({
@@ -282,9 +277,7 @@ export const providersValidateDraftRoute = defineRouteContract({
 
 export const providersRemoveRoute = defineRouteContract({
   name: 'providers.remove',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     removed: z.boolean()
   })
@@ -302,9 +295,7 @@ export const providersReorderRoute = defineRouteContract({
 
 export const providersGetRateLimitStatusRoute = defineRouteContract({
   name: 'providers.getRateLimitStatus',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     status: ProviderRateLimitStatusSchema
   })
@@ -318,9 +309,7 @@ const ProviderKeyStatusSchema = z.object({
 
 export const providersGetKeyStatusRoute = defineRouteContract({
   name: 'providers.getKeyStatus',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     status: ProviderKeyStatusSchema.nullable()
   })
@@ -391,9 +380,7 @@ export const providersRunAcpDebugActionRoute = defineRouteContract({
 
 export const providersRefreshModelsRoute = defineRouteContract({
   name: 'providers.refreshModels',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     refreshed: z.boolean()
   })
@@ -401,9 +388,7 @@ export const providersRefreshModelsRoute = defineRouteContract({
 
 export const providersCatalogGetRoute = defineRouteContract({
   name: 'providers.catalog.get',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     catalog: ProviderCatalogSnapshotSchema
   })
@@ -435,9 +420,7 @@ export const providersCatalogRefreshRoute = defineRouteContract({
 
 export const providersCatalogEnsureFreshRoute = defineRouteContract({
   name: 'providers.catalog.ensureFresh',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     scheduled: z.boolean()
   })
@@ -445,9 +428,7 @@ export const providersCatalogEnsureFreshRoute = defineRouteContract({
 
 export const providersListOllamaModelsRoute = defineRouteContract({
   name: 'providers.listOllamaModels',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     models: z.array(OllamaModelSchema)
   })
@@ -455,9 +436,7 @@ export const providersListOllamaModelsRoute = defineRouteContract({
 
 export const providersListOllamaRunningModelsRoute = defineRouteContract({
   name: 'providers.listOllamaRunningModels',
-  input: z.object({
-    providerId: EntityIdSchema
-  }),
+  input: providerIdPayloadSchema(),
   output: z.object({
     models: z.array(OllamaModelSchema)
   })

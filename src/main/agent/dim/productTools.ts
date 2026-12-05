@@ -24,7 +24,6 @@ interface ProductToolsOptions {
   authorize(binding: Readonly<DimSessionBinding>): void | Promise<void>
 }
 
-/** Only desktop capabilities enter this catalog. Native dispatch and consent stay in Rust. */
 export class DimProductTools {
   constructor(private readonly options: ProductToolsOptions) {}
 

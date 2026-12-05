@@ -177,7 +177,6 @@ describe('ProviderModelList', () => {
       providerModels[0].models[0].enabled = false
       await flushPromises()
       expect(first().attributes('aria-checked')).toBe('false')
-      // A failed persistence write rolls the same model back without remounting the list.
       providerModels[0].models[0].enabled = true
       providerModels[0].models[1].enabled = true
       await flushPromises()

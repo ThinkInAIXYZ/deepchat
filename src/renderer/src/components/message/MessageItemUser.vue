@@ -3,16 +3,15 @@
     data-testid="chat-message-user"
     v-show="!message.content.continue"
     :data-message-id="message.id"
-    class="flex flex-row-reverse group pt-5 pl-11 gap-2 user-message-item"
+    class="flex flex-row-reverse group pt-5 ps-3 sm:ps-11 gap-2 user-message-item"
   >
-    <!-- 头像 -->
-    <div class="w-5 h-5 bg-muted rounded-md overflow-hidden">
+    <div class="size-5 shrink-0 bg-muted rounded-md overflow-hidden">
       <img v-if="message.avatar" :src="message.avatar" class="w-full h-full" :alt="message.role" />
       <div v-else class="w-full h-full flex items-center justify-center text-muted-foreground">
         <Icon icon="lucide:user" class="w-4 h-4" />
       </div>
     </div>
-    <div class="flex flex-col w-full space-y-1.5 items-end">
+    <div class="flex min-w-0 flex-1 flex-col space-y-1.5 items-end">
       <MessageInfo
         class="flex-row-reverse"
         :name="message.name ?? 'user'"
@@ -29,16 +28,15 @@
         <span
           v-for="skillName in standaloneActiveSkills"
           :key="skillName"
-          class="inline-flex h-5 items-center gap-1 rounded-full border border-border/60 bg-background/70 px-2 text-[11px] leading-none text-muted-foreground shadow-sm dark:bg-background/40"
+          class="inline-flex h-5 items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] leading-none text-muted-foreground"
           data-testid="user-message-active-skill"
         >
           <Icon icon="lucide:sparkles" class="h-3 w-3 text-primary/70" />
           {{ skillName }}
         </span>
       </div>
-      <!-- 消息内容 -->
       <div
-        class="max-w-full text-sm bg-muted rounded-xl px-4 py-3 flex flex-col gap-2"
+        class="max-w-full text-sm bg-muted rounded-xl px-3.5 py-2.5 flex flex-col gap-2"
         data-message-content="true"
       >
         <AttachmentShelf
@@ -275,7 +273,6 @@ const toggleExpanded = () => {
     return
   }
 
-  // MessageListRow measures the new height; the chat scroll controller owns anchoring.
   isExpanded.value = !isExpanded.value
   hasManualCollapsePreference.value = true
 }

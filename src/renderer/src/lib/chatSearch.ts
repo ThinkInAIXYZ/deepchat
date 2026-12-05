@@ -38,7 +38,6 @@ type HighlightObserverState = {
 
 const highlightedRowObservers = new WeakMap<ParentNode, HighlightObserverState>()
 
-// A match spanning inline elements is represented by its first mark.
 export type ChatSearchMatch = HTMLElement
 export type ChatSearchResult = {
   messageId: string
@@ -56,7 +55,6 @@ const isIgnoredElement = (element: Element | null): boolean => {
     return true
   }
   const button = element?.closest('button')
-  // Only message labels opt in. Tool/action buttons and composer controls stay excluded.
   return Boolean(button && !button.contains(element?.closest('[data-chat-search-text]') ?? null))
 }
 
@@ -64,8 +62,6 @@ const isElementVisible = (element: HTMLElement | null): boolean => {
   let currentElement = element
 
   while (currentElement) {
-    // KaTeX hides the visual copy from assistive technology when it also renders
-    // MathML. Search only the visual copy, not its duplicate accessible markup.
     if (
       currentElement.matches('details:not([open])') &&
       !currentElement.querySelector(':scope > summary')?.contains(element)
@@ -105,9 +101,6 @@ const isInsideSearchableMessageContent = (element: HTMLElement): boolean => {
     return true
   }
 
-  // Components in older/unit-test rows may omit the body marker. In real message
-  // rows, it excludes author/timestamp chrome so data indexing and DOM marks stay
-  // in the same order.
   return (
     !row.querySelector('[data-message-content]') ||
     Boolean(element.closest('[data-message-content]'))
@@ -229,10 +222,6 @@ const clearHighlightsInRoot = (root: ParentNode): void => {
   })
 }
 
-// A same-query re-apply tears the observer down before its pending refresh runs,
-// yet those rows still carry the highlighted-query marker and would be skipped
-// by every future same-query scan. Strip their marks and markers first so the
-// caller's rescan rebuilds them.
 const drainHighlightObserver = (root: ParentNode): void => {
   const state = highlightedRowObservers.get(root)
   if (!state) return
@@ -282,8 +271,6 @@ const observeHighlightedRows = (root: ParentNode, query: string): void => {
       state.isApplyingHighlights = true
       try {
         rows.forEach((row) => highlightRow(row, query))
-        // MutationObserver callbacks run after this task. Drain mutations made by our
-        // own mark replacement before dropping the guard so they cannot enqueue work.
         observer.takeRecords()
       } finally {
         state.isApplyingHighlights = false
@@ -334,13 +321,15 @@ const observeHighlightedRows = (root: ParentNode, query: string): void => {
 
 type SearchRange = { start: number; end: number }
 
-const findSearchRanges = (value: string, lowerQuery: string): SearchRange[] => {
+const forEachSearchRange = (
+  value: string,
+  lowerQuery: string,
+  onMatch: (start: number, end: number) => void
+): void => {
   const lowerValue = value.toLowerCase()
   let index = lowerValue.indexOf(lowerQuery)
-  if (index === -1) return []
+  if (index === -1) return
 
-  // toLowerCase() can expand a character (e.g. İ becomes i + combining dot).
-  // Match folded text, but mark the original UTF-16 offsets.
   let offsets: SearchRange[] | undefined
   if (lowerValue.length !== value.length) {
     offsets = []
@@ -349,7 +338,6 @@ const findSearchRanges = (value: string, lowerQuery: string): SearchRange[] => {
       const span = { start: original, end: original + character.length }
       const foldedWidth = character.toLowerCase().length
       for (let unit = 0; unit < foldedWidth; unit += 1) {
-        // Keep code-unit positions for unchanged-width characters.
         offsets.push(
           foldedWidth === character.length
             ? { start: original + unit, end: original + unit + 1 }
@@ -360,21 +348,24 @@ const findSearchRanges = (value: string, lowerQuery: string): SearchRange[] => {
     }
   }
 
-  const ranges: SearchRange[] = []
+  let previousEnd = 0
   while (index !== -1) {
     const end = index + lowerQuery.length
     const startInOriginal = offsets?.[index]?.start ?? index
     const endInOriginal = offsets?.[end - 1]?.end ?? end
-    if (startInOriginal >= (ranges.at(-1)?.end ?? 0)) {
-      ranges.push({ start: startInOriginal, end: endInOriginal })
+    if (startInOriginal >= previousEnd) {
+      onMatch(startInOriginal, endInOriginal)
+      previousEnd = endInOriginal
     }
     index = lowerValue.indexOf(lowerQuery, end)
   }
-  return ranges
 }
 
 const highlightTextGroup = (nodes: Text[], lowerQuery: string): void => {
-  const ranges = findSearchRanges(nodes.map((node) => node.data).join(''), lowerQuery)
+  const ranges: SearchRange[] = []
+  forEachSearchRange(nodes.map((node) => node.data).join(''), lowerQuery, (start, end) => {
+    ranges.push({ start, end })
+  })
   if (!ranges.length) return
 
   const parts: HTMLElement[][] = ranges.map(() => [])
@@ -515,9 +506,6 @@ export const applyChatSearchHighlights = (
     return []
   }
 
-  // Same query: retain existing marks and walk only virtual-list rows that were
-  // mounted since their last highlight pass. This avoids scanning the entire
-  // visible message tree on every window shift.
   const appliedQuery = getAppliedSearchQuery(root)
   const isSameQuery = appliedQuery === normalizedQuery
   if (appliedQuery !== null && !isSameQuery) {
@@ -538,14 +526,10 @@ export const applyChatSearchHighlights = (
 }
 
 let markdownParser: ReturnType<typeof getMarkdown> | undefined
-// Search can rerun on each keystroke. Reuse a bounded set of recent projections.
 const markdownSearchCache = new Map<string, string[]>()
+const literalMarkdownBlock = /^(?:#{1,6} )?(\p{L}(?:[\p{L}\p{M}\p{N} ]|[.,!?](?= |$))*)$/u
 
-const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
-  const cacheKey = (final ? 'final:' : 'live:') + source
-  const cached = markdownSearchCache.get(cacheKey)
-  if (cached) return cached
-
+const parseMarkdownSearchChunks = (source: string, final: boolean): string[] => {
   const chunks: string[] = []
   let inline = ''
   const flush = () => {
@@ -554,8 +538,6 @@ const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
   }
 
   const visitHtml = (html: string, block: boolean) => {
-    // Use the renderer's safe policy and inspect a detached, inert fragment.
-    // Never attach message HTML or use attribute values as searchable text.
     const template = document.createElement('template')
     template.innerHTML = sanitizeHtmlContent(html, 'safe')
     const walk = (parent: ParentNode, grouped: boolean) => {
@@ -643,7 +625,6 @@ const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
         inline += code ?? ''
         return
       case 'link':
-        // Incomplete links render a literal label until the nested nodes are ready.
         if (!loading && children?.length) children.forEach(visit)
         else if (typeof text === 'string') inline += text
         return
@@ -659,8 +640,6 @@ const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
         flush()
         if (loading || typeof content !== 'string') return
         const template = document.createElement('template')
-        // Index the visible glyphs. TeX commands and the hidden MathML
-        // annotation are not visible text and cannot be highlighted.
         try {
           template.innerHTML = katex.renderToString(content, {
             displayMode: node.type === 'math_block' || markup === '$$',
@@ -671,7 +650,6 @@ const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
           const mathText = template.content.textContent
           if (mathText) chunks.push(mathText)
         } catch {
-          // Markstream falls back to literal source if KaTeX cannot render.
           if (node.raw) chunks.push(node.raw)
         }
         return
@@ -723,8 +701,6 @@ const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
         return
     }
 
-    // Walk structural child fields, including new containers. Never fall back
-    // to raw source, URLs, attributes, or arbitrary custom component strings.
     const block = [
       'paragraph',
       'heading',
@@ -748,14 +724,29 @@ const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
   }).forEach(visit)
   flush()
 
-  // Do not retain large streamed snapshots in the cache.
-  if (source.length <= 16_384) {
-    if (markdownSearchCache.size >= 200) {
-      const oldest = markdownSearchCache.keys().next().value
-      if (oldest !== undefined) markdownSearchCache.delete(oldest)
+  return chunks
+}
+
+const getMarkdownSearchChunks = (source: string, final: boolean): string[] => {
+  if (source.length > 16_384) return parseMarkdownSearchChunks(source, final)
+  const cacheKey = (final ? 'final:' : 'live:') + source
+  const cached = markdownSearchCache.get(cacheKey)
+  if (cached) return cached
+
+  let chunks = source.split('\n\n')
+  for (let index = 0; index < chunks.length; index += 1) {
+    const literal = literalMarkdownBlock.exec(chunks[index])
+    if (!literal) {
+      chunks = parseMarkdownSearchChunks(source, final)
+      break
     }
-    markdownSearchCache.set(cacheKey, chunks)
+    chunks[index] = literal[1].trimEnd()
   }
+  if (markdownSearchCache.size >= 200) {
+    const oldest = markdownSearchCache.keys().next().value
+    if (oldest !== undefined) markdownSearchCache.delete(oldest)
+  }
+  markdownSearchCache.set(cacheKey, chunks)
   return chunks
 }
 
@@ -776,8 +767,6 @@ const appendDisplayContentText = (content: unknown, output: string[], search = f
       if (!block || typeof block !== 'object') return
       const record = block as Record<string, unknown>
       const extra = record.extra as Record<string, unknown> | undefined
-      // Tool-call labels live in ignored buttons and their details are collapsed and
-      // aria-hidden by default, so indexing them would create non-activatable results.
       if (record.type === 'plan' || record.type === 'tool_call' || extra?.internalTool === true) {
         return
       }
@@ -785,11 +774,16 @@ const appendDisplayContentText = (content: unknown, output: string[], search = f
         if (search && record.type === 'content') {
           const { status, artifact } = record as DisplayAssistantMessageBlock
           if (artifact) {
-            // LegacyArtifactSource displays a title and a separate literal code block.
             output.push(artifact.title, record.content)
             return
           }
           const streaming = status === 'pending' || status === 'loading'
+          if (!record.content.includes('<')) {
+            output.push(
+              ...getMarkdownSearchChunks(record.content.trim() || record.content, !streaming)
+            )
+            return
+          }
           for (const part of generatePart(record.content, status)) {
             if (part.type === 'text') {
               output.push(...getMarkdownSearchChunks(part.content, !streaming && !part.loading))
@@ -809,9 +803,6 @@ const appendDisplayContentText = (content: unknown, output: string[], search = f
     return
   }
 
-  // Use the same block projection MessageItemUser renders. This deliberately
-  // excludes standalone attachment/skill metadata, which is outside the
-  // message body and marked as non-searchable for the DOM highlighter.
   const visibleBlocks = getVisibleUserContentBlocks(content)
   if (visibleBlocks.length === 0) {
     output.push(content.text)
@@ -838,11 +829,6 @@ const appendDisplayContentText = (content: unknown, output: string[], search = f
   })
 }
 
-/**
- * Projects a display message's content to the same plain text the message list renders, skipping
- * plan, tool-call and internal blocks. Shared by chat search and the message map, which needs both a
- * message's text for its preview and its length for the width of its mark.
- */
 export const extractDisplayContentText = (content: unknown): string => {
   const chunks: string[] = []
   appendDisplayContentText(content, chunks)
@@ -857,17 +843,16 @@ export const collectChatSearchResults = (
   if (!normalizedQuery) return []
 
   const results: ChatSearchResult[] = []
+  const chunks: string[] = []
   for (const message of messages) {
-    const chunks: string[] = []
+    chunks.length = 0
     appendDisplayContentText(message.content, chunks, true)
     let matchIndex = 0
-    for (const chunk of chunks) {
-      const count = findSearchRanges(chunk, normalizedQuery).length
-      for (let index = 0; index < count; index += 1) {
-        results.push({ messageId: message.id, matchIndex })
-        matchIndex += 1
-      }
+    const addMatch = () => {
+      results.push({ messageId: message.id, matchIndex })
+      matchIndex += 1
     }
+    for (const chunk of chunks) forEachSearchRange(chunk, normalizedQuery, addMatch)
   }
   return results
 }

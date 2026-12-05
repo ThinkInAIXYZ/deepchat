@@ -4,30 +4,15 @@ type GestureKind = 'wheel' | 'touch' | 'pointer' | 'keyboard'
 
 type UseListGesturesOptions = {
   viewport: Ref<HTMLElement | null>
-  /** ms to wait after the last scroll signal before declaring the list settled. */
   scrollIdleMs: number
-  /** scrollTop at/below which an upward drag should arm history pagination. */
   topHistoryThreshold: number
-  /** Notifies the scroll controller that a user gesture began (suspends auto-follow). */
   onGestureStart: (kind: GestureKind) => void
-  /** Notifies the scroll controller that the user gesture ended. */
   onGestureEnd: () => void
-  /** Called once when scrolling starts, to pin the overscan window around the gesture. */
   onScrollingStart: () => void
-  /** Called once the list has settled (no active gesture, idle elapsed). */
   onScrollingSettled: () => void
-  /** Called on settle when an upward-pagination intent is armed at the top. */
   onIdleHistoryLoad: () => void
 }
 
-/**
- * Single-responsibility atom: translates raw DOM pointer/touch/wheel/keyboard
- * activity into a small intent surface — `isListScrolling`, an "active gesture"
- * flag, and an armed upward-pagination intent — and fires lifecycle callbacks at
- * the right moments. It owns NO window, geometry, or history state; the composing
- * hook wires those in through callbacks so this atom stays free of cross-concern
- * coupling.
- */
 export function useListGestures(options: UseListGesturesOptions) {
   const { viewport, scrollIdleMs, topHistoryThreshold } = options
 
@@ -174,10 +159,6 @@ export function useListGestures(options: UseListGesturesOptions) {
     }
   }
 
-  /**
-   * Keyboard scroll intent (arrow/page/home/end) routed through the same gesture
-   * lifecycle so auto-follow yields to the user identically to pointer input.
-   */
   function markKeyboardScrollIntent(isUpward: boolean): void {
     if (!isListScrolling.value) {
       options.onGestureStart('keyboard')
@@ -186,7 +167,6 @@ export function useListGestures(options: UseListGesturesOptions) {
     markListScrolling()
   }
 
-  /** Wheel intent: arm pagination direction and keep the scrolling state warm. */
   function markWheelScrollIntent(isUpward: boolean): void {
     options.onGestureStart('wheel')
     updateUpwardPaginationIntent(isUpward)
@@ -227,7 +207,6 @@ export function useListGestures(options: UseListGesturesOptions) {
 
   return {
     isListScrolling,
-    // DOM event handlers (bound in template)
     onListTouchStart,
     onListTouchMove,
     onListTouchEnd,
@@ -236,7 +215,6 @@ export function useListGestures(options: UseListGesturesOptions) {
     onListPointerMove,
     onListPointerEnd,
     onListScrollEnd,
-    // intent helpers used by wheel/keyboard/native-scroll paths
     markListScrolling,
     markWheelScrollIntent,
     markKeyboardScrollIntent,

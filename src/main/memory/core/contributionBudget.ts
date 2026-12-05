@@ -1,8 +1,5 @@
 export const MEMORY_CONTRIBUTION_BUDGET_POLICY_VERSION = 1
 
-// At the default 1,200-token total, even a full directive lane leaves enough capacity for every
-// memory guarantee plus container overhead. Persona and working may grow only to their ceilings;
-// query recall receives the remaining borrowed capacity because it is turn-specific.
 export const DIRECTIVE_TOKEN_CEILING = 512
 export const PERSONA_TOKEN_FLOOR = 128
 export const PERSONA_TOKEN_CEILING = 320

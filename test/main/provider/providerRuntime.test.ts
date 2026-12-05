@@ -14,7 +14,6 @@ import type { MainDatabase } from '../../../src/main/data/mainDatabase'
 import { ProviderRuntime } from '../../../src/main/provider/index'
 import { ProviderSettings } from '../../../src/main/provider/settings'
 
-// Ensure electron is mocked for this suite to avoid CJS named export issues
 vi.mock('electron', () => {
   return {
     app: {
@@ -51,14 +50,12 @@ vi.mock('electron', () => {
   }
 })
 
-// Mock proxy config
 vi.mock('@/platform/proxy', () => ({
   proxyConfig: {
     getProxyUrl: vi.fn().mockReturnValue(null)
   }
 }))
 
-/** A retired method may never become a fallback, even if an external caller adds one. */
 function legacyInferenceTrap(provider: object, method: string) {
   const trap = vi.fn(() => {
     throw new Error('Retired Node inference was called')
@@ -124,7 +121,6 @@ describe('ProviderRuntime Integration Tests', () => {
     )
   }
 
-  // Mock OpenAI Compatible Provider配置
   const mockProvider: LLM_PROVIDER = {
     id: 'mock-openai-api',
     name: 'Mock OpenAI API',
@@ -135,7 +131,6 @@ describe('ProviderRuntime Integration Tests', () => {
   }
 
   beforeAll(() => {
-    // Mock ProviderSettings methods
     const mockProviderSettingsInstance = {
       getProviders: vi.fn().mockReturnValue([mockProvider]),
       getProviderById: vi.fn().mockReturnValue(mockProvider),
@@ -169,7 +164,6 @@ describe('ProviderRuntime Integration Tests', () => {
   })
 
   beforeEach(() => {
-    // Clear all mocks before each test
     vi.clearAllMocks()
     vi.unstubAllGlobals()
 
@@ -184,7 +178,6 @@ describe('ProviderRuntime Integration Tests', () => {
       })
     )
 
-    // Reset mock implementations
     mockProviderSettings.getProviders = vi.fn().mockReturnValue([mockProvider])
     mockProviderSettings.getProviderById = vi.fn().mockReturnValue(mockProvider)
     mockProviderSettings.getModelConfig = vi.fn().mockReturnValue({
@@ -208,7 +201,6 @@ describe('ProviderRuntime Integration Tests', () => {
       }))
     )
 
-    // Create new instance for each test
     providerRuntime = createProviderRuntime(mockProviderSettings)
   })
 
@@ -362,19 +354,17 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(models).toBeDefined()
       expect(Array.isArray(models)).toBe(true)
 
-      // 验证返回的模型包含预期的mock模型
       const modelIds = models.map((m) => m.id)
       expect(modelIds).toContain('mock-gpt-thinking')
       expect(modelIds).toContain('gpt-4-mock')
       expect(modelIds).toContain('mock-gpt-markdown')
 
-      // 验证模型结构
       const firstModel = models[0]
       expect(firstModel).toHaveProperty('id')
       expect(firstModel).toHaveProperty('name')
       expect(firstModel).toHaveProperty('providerId', 'mock-openai-api')
       expect(firstModel).toHaveProperty('isCustom', false)
-    }, 15000) // 增加超时时间，因为是网络请求
+    }, 15000)
   })
 
   describe('Non-stream Completion', () => {

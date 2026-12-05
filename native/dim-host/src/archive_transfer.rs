@@ -1,5 +1,3 @@
-//! Cold-profile transfer through the native ownership and Timeline writers.
-//! The destination is disposable staging: a failed transfer must never be installed.
 use dim_agent_capabilities::{file_storage::FileStorage, methods::RpcError};
 use dim_app_server::{
     AgentRecord, AgentRecords,
@@ -52,7 +50,6 @@ pub(crate) async fn transfer(
     };
     let source_path = source.join("dimcode.sqlite");
     if input.upgrade_source {
-        // DeepChat passes only a disposable, verified copy here.
         SqliteStorage::open(source_path.clone())?.close().await?;
     }
     let (source_db, format) = SqliteStorage::open_read_only(source_path)?;
@@ -60,7 +57,6 @@ pub(crate) async fn transfer(
         if format != dim_app_server::storage::STORE_FORMAT {
             return Err(RpcError::invalid("Archive format requires migration"));
         }
-        // Native's exclusive lease refuses a live destination. No Agent is restored here.
         let target_db = SqliteStorage::open(target.join("dimcode.sqlite"))?;
         let result = merge(
             ctx,
@@ -119,8 +115,6 @@ pub(crate) async fn export(
     input: Export,
     cancel: &CancellationToken,
 ) -> Result<Value, RpcError> {
-    // The assembly sets PAYLOAD_ROOT from this server's --home. The supplied
-    // SqliteStorage is the same live owner, not another connection to its file.
     let source = crate::PAYLOAD_ROOT
         .get()
         .and_then(|path| path.parent())
@@ -187,7 +181,6 @@ pub(crate) async fn export(
     let closed = target_db.close().await;
     let result = result?;
     closed?;
-    // The live source owner stays open; only the disposable target is ours.
     Ok(result)
 }
 
@@ -470,11 +463,7 @@ async fn copy_assets(
             )
             .await?;
         }
-        // An owned path outside the source profile is not imported: ownership skips
-        // read approval, and an archive is not trusted to claim host paths.
     }
-    // Only grants that rebase into the installed profile are imported. Any other
-    // grant names a path of another machine or profile; the user grants it again.
     let (Some(home), Some(installed)) = (source_home, installed_directory) else {
         return Ok(());
     };

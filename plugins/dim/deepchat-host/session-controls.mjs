@@ -35,8 +35,6 @@ export async function registerSessionControls(ctx, address, profile) {
         return { code: 'invalid_params', message: 'Native session identity is required' }
       try {
         const request = { ...params }
-        // These protocol-v3 owner commands require JSON safe integers (unlike the u64 service
-        // cursors used by storage.history). Never round a persisted decimal cursor to fit them.
         for (const key of ['at', 'expectedVersion', 'through']) {
           if (typeof request[key] !== 'string') continue
           if (!/^\d+$/.test(request[key]) || !Number.isSafeInteger(Number(request[key])))

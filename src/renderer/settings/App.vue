@@ -51,7 +51,7 @@
                 type="search"
                 :aria-label="t('settings.common.navigationSearch')"
                 :placeholder="t('settings.common.navigationSearch')"
-                class="h-9 bg-background pl-9 shadow-none"
+                class="h-9 bg-card pl-9"
                 @keydown.esc.prevent="navigationQuery = ''"
               />
             </div>
@@ -72,8 +72,10 @@
                   type="button"
                   :data-testid="getSettingsTabTestId(setting.name)"
                   :class="[
-                    'flex w-full min-w-0 flex-row items-center gap-2 rounded-md px-2 py-2 text-start transition-colors hover:bg-accent',
-                    route.name === setting.name ? 'bg-accent text-accent-foreground' : '',
+                    'flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-start transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring',
+                    route.name === setting.name
+                      ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                      : 'font-normal text-sidebar-foreground',
                     pendingRouteName === setting.name ? 'cursor-wait' : ''
                   ]"
                   :aria-busy="pendingRouteName === setting.name"
@@ -87,7 +89,9 @@
                     class="size-4 shrink-0 text-muted-foreground"
                   />
                   <Icon v-else :icon="setting.icon" class="size-4 shrink-0 text-muted-foreground" />
-                  <span class="min-w-0 truncate text-sm font-normal">{{ t(setting.title) }}</span>
+                  <span class="min-w-0 truncate text-sm" :title="t(setting.title)">{{
+                    t(setting.title)
+                  }}</span>
                 </button>
               </div>
             </div>
@@ -104,7 +108,7 @@
           ref="settingsContent"
           tabindex="-1"
           :aria-label="title || t('routes.settings')"
-          class="min-w-0 min-h-0 flex-1 overflow-hidden rounded-ss-xl border-s border-t border-border bg-background"
+          class="min-w-0 min-h-0 flex-1 overflow-hidden rounded-ss-[10px] border-s border-t border-border bg-background"
         >
           <RouterView />
         </main>
@@ -195,7 +199,6 @@ const deviceClient = createDeviceClient()
 const notificationClient = createNotificationClient()
 const windowClient = createWindowClient()
 
-// Initialize stores
 const uiSettingsStore = useUiSettingsStore()
 const { setupFontListener } = useFontManager()
 setupFontListener()
@@ -215,7 +218,6 @@ try {
 }
 const providerDeeplinkImportStore = useProviderDeeplinkImportStore()
 const { setup: setupMcpDeeplink, cleanup: cleanupMcpDeeplink } = useMcpInstallDeeplinkHandler()
-// Register MCP deeplink listener immediately to avoid race with incoming IPC
 setupMcpDeeplink()
 
 const isImportingProvider = ref(false)
@@ -224,7 +226,6 @@ const toasterTheme = computed(() =>
   themeStore.themeMode === 'system' ? (themeStore.isDark ? 'dark' : 'light') : themeStore.themeMode
 )
 
-// Detect platform to apply proper styling
 const { isMacOS } = useDeviceVersion()
 const { t, locale } = useI18n()
 const settingsContent = ref<HTMLElement | null>(null)
@@ -626,12 +627,10 @@ const filteredSettingGroups = computed(() => {
 })
 
 onMounted(() => {
-  // Ensure icons are loaded
   void ensureIconsLoaded()
   logSettingsStartup('app mounted')
 })
 
-// Update title function
 const updateTitle = () => {
   const currentRoute = route.name as string
   const currentSetting = settings.value.find((s) => s.name === currentRoute)
@@ -642,7 +641,6 @@ const updateTitle = () => {
   }
 }
 
-// Watch route changes
 watch(
   () => [route.name, route.params.providerId],
   async ([routeName, providerId]) => {
@@ -669,7 +667,15 @@ const handleClick = async (setting: SettingsNavigationItem) => {
 
   pendingRouteName.value = setting.name
   try {
-    const failure = await router.push(setting.path)
+    const defaultProvider =
+      setting.name === 'settings-provider' && isProviderStoreInitialized()
+        ? providerStore.configuredProviders.find((provider) => provider.id !== 'acp')
+        : undefined
+    const failure = await router.push(
+      defaultProvider
+        ? { name: setting.name, params: { providerId: defaultProvider.id } }
+        : setting.path
+    )
     if (!failure) {
       await nextTick()
       settingsContent.value?.focus()
@@ -726,8 +732,6 @@ watch(
   { immediate: true }
 )
 
-// The language store owns the sole initial IPC snapshot and its change listener.
-// Settings only projects that resolved state onto this window's document.
 void languageStore.initLanguage?.()
 
 watch(
@@ -758,7 +762,6 @@ onMounted(async () => {
       console.error('[Notification] Failed to register settings renderer', error)
     })
 
-  // Listen for window maximize/unmaximize events
   deviceClient.getDeviceInfo().then((deviceInfo) => {
     isMacOS.value = deviceInfo.platform === 'darwin'
   })
@@ -802,7 +805,6 @@ onMounted(async () => {
   logSettingsStartup('settings window ready IPC sent')
 })
 
-// Same focus handler as before; VueUse manages lifecycle cleanup.
 useEventListener(window, 'focus', handleWindowFocus)
 
 const performWindowClose = async () => {

@@ -96,7 +96,6 @@ export class ProviderSettingsTable extends BaseTable {
     this.db.exec(this.getCreateTableSQL())
   }
 
-  /** Runs several table writes as one commit; nested table transactions become savepoints. */
   runInTransaction<T>(operation: () => T): T {
     return this.db.transaction(operation)()
   }
@@ -481,7 +480,6 @@ export class ProviderSettingsTable extends BaseTable {
         if (
           this.getModelStatus(encodeLegacyModelStatusKey(providerId, originalModelId)) !== undefined
         ) {
-          // Legacy keys may also belong to a dotted/hyphenated sibling ID.
           this.setModelStatus(originalStatusKey, providerId, originalModelId, false)
         } else {
           this.deleteModelStatus(originalStatusKey)

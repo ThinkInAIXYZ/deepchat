@@ -7,7 +7,6 @@ const CANONICAL_TOOL_NAMES = new Set([
   'ls',
   'exec',
   'process',
-  // Built-in DeepChat settings tools exposed by the deepchat-settings skill.
   'deepchat_settings_toggle',
   'deepchat_settings_set_language',
   'deepchat_settings_set_theme',
@@ -16,7 +15,6 @@ const CANONICAL_TOOL_NAMES = new Set([
 ])
 
 const TOOL_NAME_MAPPING: Record<string, string> = {
-  // Canonical names
   read: 'read',
   write: 'write',
   edit: 'edit',
@@ -27,11 +25,9 @@ const TOOL_NAME_MAPPING: Record<string, string> = {
   exec: 'exec',
   process: 'process',
 
-  // Claude Code common names
   multiedit: 'edit',
   bash: 'exec',
 
-  // Legacy DeepChat names
   read_file: 'read',
   write_file: 'write',
   list_directory: 'ls',

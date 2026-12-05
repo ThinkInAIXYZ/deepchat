@@ -123,9 +123,6 @@ export const CONFIG_ENTRY_KEYS = [
   'input_enabledMcpTools'
 ] as const
 
-// Cached verification result for a provider's current connection configuration.
-// `fingerprint` is derived from non-secret config so credential/endpoint changes
-// invalidate the cached result without storing the secret itself.
 export const ProviderHealthEntrySchema = z.object({
   status: z.enum(['verified', 'needs_attention']),
   fingerprint: z.string(),
@@ -287,22 +284,18 @@ export const configSetThemeRoute = defineRouteContract({
   })
 })
 
+const enabledPayloadSchema = () => z.object({ enabled: z.boolean() })
+
 export const configGetFloatingButtonRoute = defineRouteContract({
   name: 'config.getFloatingButton',
   input: z.object({}).default({}),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  output: enabledPayloadSchema()
 })
 
 export const configSetFloatingButtonRoute = defineRouteContract({
   name: 'config.setFloatingButton',
-  input: z.object({
-    enabled: z.boolean()
-  }),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  input: enabledPayloadSchema(),
+  output: enabledPayloadSchema()
 })
 
 export const configGetSyncSettingsRoute = defineRouteContract({
@@ -390,19 +383,13 @@ export const configSetUpdateChannelRoute = defineRouteContract({
 export const configGetSkillDraftSuggestionsRoute = defineRouteContract({
   name: 'config.getSkillDraftSuggestions',
   input: z.object({}).default({}),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  output: enabledPayloadSchema()
 })
 
 export const configSetSkillDraftSuggestionsRoute = defineRouteContract({
   name: 'config.setSkillDraftSuggestions',
-  input: z.object({
-    enabled: z.boolean()
-  }),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  input: enabledPayloadSchema(),
+  output: enabledPayloadSchema()
 })
 
 const ProviderDbRefreshResultSchema = z.object({
@@ -504,48 +491,38 @@ export const configSetDefaultProjectPathRoute = defineRouteContract({
   })
 })
 
+const shortcutsPayloadSchema = () => z.object({ shortcuts: ShortcutKeySettingSchema })
+
 export const configGetShortcutKeysRoute = defineRouteContract({
   name: 'config.getShortcutKeys',
   input: z.object({}).default({}),
-  output: z.object({
-    shortcuts: ShortcutKeySettingSchema
-  })
+  output: shortcutsPayloadSchema()
 })
 
 export const configSetShortcutKeysRoute = defineRouteContract({
   name: 'config.setShortcutKeys',
-  input: z.object({
-    shortcuts: ShortcutKeySettingSchema
-  }),
-  output: z.object({
-    shortcuts: ShortcutKeySettingSchema
-  })
+  input: shortcutsPayloadSchema(),
+  output: shortcutsPayloadSchema()
 })
 
 export const configResetShortcutKeysRoute = defineRouteContract({
   name: 'config.resetShortcutKeys',
   input: z.object({}).default({}),
-  output: z.object({
-    shortcuts: ShortcutKeySettingSchema
-  })
+  output: shortcutsPayloadSchema()
 })
+
+const customPromptsPayloadSchema = () => z.object({ prompts: z.array(PromptSchema) })
 
 export const configListCustomPromptsRoute = defineRouteContract({
   name: 'config.listCustomPrompts',
   input: z.object({}).default({}),
-  output: z.object({
-    prompts: z.array(PromptSchema)
-  })
+  output: customPromptsPayloadSchema()
 })
 
 export const configSetCustomPromptsRoute = defineRouteContract({
   name: 'config.setCustomPrompts',
-  input: z.object({
-    prompts: z.array(PromptSchema)
-  }),
-  output: z.object({
-    prompts: z.array(PromptSchema)
-  })
+  input: customPromptsPayloadSchema(),
+  output: customPromptsPayloadSchema()
 })
 
 export const configAddCustomPromptRoute = defineRouteContract({
@@ -553,9 +530,7 @@ export const configAddCustomPromptRoute = defineRouteContract({
   input: z.object({
     prompt: PromptSchema
   }),
-  output: z.object({
-    prompts: z.array(PromptSchema)
-  })
+  output: customPromptsPayloadSchema()
 })
 
 export const configUpdateCustomPromptRoute = defineRouteContract({
@@ -564,9 +539,7 @@ export const configUpdateCustomPromptRoute = defineRouteContract({
     promptId: z.string().min(1),
     updates: PromptSchema.partial()
   }),
-  output: z.object({
-    prompts: z.array(PromptSchema)
-  })
+  output: customPromptsPayloadSchema()
 })
 
 export const configDeleteCustomPromptRoute = defineRouteContract({
@@ -574,18 +547,16 @@ export const configDeleteCustomPromptRoute = defineRouteContract({
   input: z.object({
     promptId: z.string().min(1)
   }),
-  output: z.object({
-    prompts: z.array(PromptSchema)
-  })
+  output: customPromptsPayloadSchema()
 })
+
+const systemPromptsResultSchema = () =>
+  z.object({ prompts: z.array(SystemPromptSchema), defaultPromptId: z.string() })
 
 export const configGetSystemPromptsRoute = defineRouteContract({
   name: 'config.getSystemPrompts',
   input: z.object({}).default({}),
-  output: z.object({
-    prompts: z.array(SystemPromptSchema),
-    defaultPromptId: z.string()
-  })
+  output: systemPromptsResultSchema()
 })
 
 export const configSetSystemPromptsRoute = defineRouteContract({
@@ -593,10 +564,7 @@ export const configSetSystemPromptsRoute = defineRouteContract({
   input: z.object({
     prompts: z.array(SystemPromptSchema)
   }),
-  output: z.object({
-    prompts: z.array(SystemPromptSchema),
-    defaultPromptId: z.string()
-  })
+  output: systemPromptsResultSchema()
 })
 
 export const configAddSystemPromptRoute = defineRouteContract({
@@ -604,10 +572,7 @@ export const configAddSystemPromptRoute = defineRouteContract({
   input: z.object({
     prompt: SystemPromptSchema
   }),
-  output: z.object({
-    prompts: z.array(SystemPromptSchema),
-    defaultPromptId: z.string()
-  })
+  output: systemPromptsResultSchema()
 })
 
 export const configUpdateSystemPromptRoute = defineRouteContract({
@@ -616,10 +581,7 @@ export const configUpdateSystemPromptRoute = defineRouteContract({
     promptId: z.string().min(1),
     updates: SystemPromptSchema.partial()
   }),
-  output: z.object({
-    prompts: z.array(SystemPromptSchema),
-    defaultPromptId: z.string()
-  })
+  output: systemPromptsResultSchema()
 })
 
 export const configDeleteSystemPromptRoute = defineRouteContract({
@@ -627,10 +589,7 @@ export const configDeleteSystemPromptRoute = defineRouteContract({
   input: z.object({
     promptId: z.string().min(1)
   }),
-  output: z.object({
-    prompts: z.array(SystemPromptSchema),
-    defaultPromptId: z.string()
-  })
+  output: systemPromptsResultSchema()
 })
 
 export const configGetDefaultSystemPromptRoute = defineRouteContract({
@@ -695,12 +654,8 @@ export const configGetAcpStateRoute = defineRouteContract({
 
 export const configSetAcpEnabledRoute = defineRouteContract({
   name: 'config.setAcpEnabled',
-  input: z.object({
-    enabled: z.boolean()
-  }),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  input: enabledPayloadSchema(),
+  output: enabledPayloadSchema()
 })
 
 export const configListAcpRegistryAgentsRoute = defineRouteContract({
@@ -745,11 +700,11 @@ export const configSetAcpAgentEnvOverrideRoute = defineRouteContract({
   })
 })
 
+const agentIdPayloadSchema = () => z.object({ agentId: z.string().min(1) })
+
 export const configEnsureAcpAgentInstalledRoute = defineRouteContract({
   name: 'config.ensureAcpAgentInstalled',
-  input: z.object({
-    agentId: z.string().min(1)
-  }),
+  input: agentIdPayloadSchema(),
   output: z.object({
     installState: AgentInstallStateSchema
   })
@@ -757,9 +712,7 @@ export const configEnsureAcpAgentInstalledRoute = defineRouteContract({
 
 export const configRepairAcpAgentRoute = defineRouteContract({
   name: 'config.repairAcpAgent',
-  input: z.object({
-    agentId: z.string().min(1)
-  }),
+  input: agentIdPayloadSchema(),
   output: z.object({
     installState: AgentInstallStateSchema
   })
@@ -767,9 +720,7 @@ export const configRepairAcpAgentRoute = defineRouteContract({
 
 export const configUninstallAcpRegistryAgentRoute = defineRouteContract({
   name: 'config.uninstallAcpRegistryAgent',
-  input: z.object({
-    agentId: z.string().min(1)
-  }),
+  input: agentIdPayloadSchema(),
   output: z.object({
     ok: z.boolean()
   })
@@ -804,9 +755,7 @@ export const configUpdateManualAcpAgentRoute = defineRouteContract({
 
 export const configRemoveManualAcpAgentRoute = defineRouteContract({
   name: 'config.removeManualAcpAgent',
-  input: z.object({
-    agentId: z.string().min(1)
-  }),
+  input: agentIdPayloadSchema(),
   output: z.object({
     removed: z.boolean()
   })
@@ -846,9 +795,7 @@ export const configUpdateDeepChatAgentRoute = defineRouteContract({
 
 export const configDeleteDeepChatAgentRoute = defineRouteContract({
   name: 'config.deleteDeepChatAgent',
-  input: z.object({
-    agentId: z.string().min(1)
-  }),
+  input: agentIdPayloadSchema(),
   output: z.object({
     removed: z.boolean(),
     cleanupPendingRestart: z.boolean()
@@ -857,40 +804,30 @@ export const configDeleteDeepChatAgentRoute = defineRouteContract({
 
 export const configResolveDeepChatAgentConfigRoute = defineRouteContract({
   name: 'config.resolveDeepChatAgentConfig',
-  input: z.object({
-    agentId: z.string().min(1)
-  }),
+  input: agentIdPayloadSchema(),
   output: z.object({
     config: DeepChatAgentConfigSchema
   })
 })
 
+const mcpSelectionsPayloadSchema = () => z.object({ selections: z.array(z.string()) })
+
 export const configGetAgentMcpSelectionsRoute = defineRouteContract({
   name: 'config.getAgentMcpSelections',
-  input: z.object({
-    agentId: z.string().min(1)
-  }),
-  output: z.object({
-    selections: z.array(z.string())
-  })
+  input: agentIdPayloadSchema(),
+  output: mcpSelectionsPayloadSchema()
 })
 
 export const configGetAcpSharedMcpSelectionsRoute = defineRouteContract({
   name: 'config.getAcpSharedMcpSelections',
   input: z.object({}).default({}),
-  output: z.object({
-    selections: z.array(z.string())
-  })
+  output: mcpSelectionsPayloadSchema()
 })
 
 export const configSetAcpSharedMcpSelectionsRoute = defineRouteContract({
   name: 'config.setAcpSharedMcpSelections',
-  input: z.object({
-    selections: z.array(z.string())
-  }),
-  output: z.object({
-    selections: z.array(z.string())
-  })
+  input: mcpSelectionsPayloadSchema(),
+  output: mcpSelectionsPayloadSchema()
 })
 
 export const configGetMcpServersRoute = defineRouteContract({

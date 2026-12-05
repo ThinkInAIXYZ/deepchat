@@ -13,7 +13,6 @@ import { SyncPeerService } from '@/sync/peer'
 import { createSyncPeerRoutes } from '@/sync/peer/routes'
 import { SyncHostSnapshotSource } from '@/sync/host/snapshot'
 
-/** Real host/client sockets and private profiles; only OS crypto and final database import are ports. */
 describe('tunnel sync transfer boundary', () => {
   let root: string
   let host: SyncHostService

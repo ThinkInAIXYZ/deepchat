@@ -1,6 +1,3 @@
-/**
- * Adapters Registry Unit Tests
- */
 import { describe, it, expect } from 'vitest'
 import {
   getAdapter,
@@ -86,7 +83,6 @@ describe('Adapters Registry', () => {
       const retrieved = getAdapter('cursor')
       expect(retrieved?.name).toBe('Override Cursor')
 
-      // Restore original
       if (originalAdapter) {
         registerAdapter(originalAdapter)
       }
@@ -95,9 +91,6 @@ describe('Adapters Registry', () => {
 
   describe('detectAdapter', () => {
     it('should detect Antigravity format', () => {
-      // Antigravity needs description-only frontmatter AND steps structure
-      // But Copilot also detects description-only frontmatter
-      // The detection order matters - testing the actual behavior
       const content = `---
 description: A workflow
 ---
@@ -109,8 +102,6 @@ description: A workflow
 Run command.`
 
       const adapter = detectAdapter(content)
-      // Note: Due to detection order, Copilot may match first
-      // This test documents the actual behavior
       expect(adapter?.id).toBe('copilot')
     })
   })

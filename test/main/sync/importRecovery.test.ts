@@ -57,7 +57,6 @@ it('recovers uncommitted product files and the installed Native profile before o
     await SyncImportRecovery.begin(f.root, f.prepared.recoveryDirectory)
     await mutate(f.root)
     await f.prepared.install()
-    // Only persisted state is used by the new startup owner.
     expect(await SyncImportRecovery.recover(f.root)).toBe(true)
     expect(await readFile(path.join(f.root, 'app_db/agent.db'), 'utf8')).toBe(
       'original product SQL'

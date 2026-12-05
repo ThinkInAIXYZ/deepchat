@@ -26,6 +26,7 @@ const localeLoaders: Record<SupportedLocale, LocaleLoader> = {
   'pt-BR': () => import('./pt-BR'),
   'da-DK': () => import('./da-DK'),
   'he-IL': () => import('./he-IL'),
+  'ar-SA': () => import('./ar-SA'),
   'es-ES': () => import('./es-ES'),
   'de-DE': () => import('./de-DE'),
   'tr-TR': () => import('./tr-TR'),

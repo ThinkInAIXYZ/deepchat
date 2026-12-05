@@ -1,6 +1,5 @@
 import type { UserMessageInlineItem } from './types/agent-interface'
 
-/** Metadata decorates text; stale spans must never replace unrelated user content. */
 export function getValidInlineItems(
   text: string,
   items: readonly UserMessageInlineItem[] = []
@@ -25,7 +24,6 @@ export function getValidInlineItems(
     })
 }
 
-/** Resolve all labels together, rather than scanning every peer for each reference. */
 export function getReferencePathLabels(paths: readonly string[]): Map<string, string> {
   const segments = new Map(
     paths.map((path) => [path, path.replace(/\\/g, '/').split('/').filter(Boolean)])

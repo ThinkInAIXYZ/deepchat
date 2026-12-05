@@ -197,7 +197,6 @@ describe('xAI Grok OAuth', () => {
     expect(pending.userCode).toBe('ABCD-EFGH')
     expect(shell.openExternal).toHaveBeenCalled()
 
-    // Wait for background poll to finish
     await vi.waitFor(() => {
       expect(auth.getStatus().authenticated).toBe(true)
     })

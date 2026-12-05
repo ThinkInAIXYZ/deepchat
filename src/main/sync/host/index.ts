@@ -47,20 +47,9 @@ export interface SyncHostServiceDeps {
   getUserDataPath: () => string
   getAppVersion: () => string
   logger?: SyncHostEndpointLogger
-  /** Overridable for tests. */
   requestReceiveTimeoutMs?: number
 }
 
-/**
- * Owns host mode: whether the endpoint runs, who may talk to it, and what a slave can fetch.
- *
- * The endpoint is deliberately loopback-only and started on demand. All host state (enabled flag,
- * host identity, device records) lives in a private machine-local file rather than the settings
- * store, because settings travel inside backup packages and are merged on import.
- *
- * Lifecycle transitions are serialized: an enable racing a disable can otherwise leave a listener
- * running while host mode reads as disabled.
- */
 export class SyncHostService {
   private readonly state: SyncHostStateStore
   private readonly devices: SyncHostDeviceStore
@@ -73,7 +62,6 @@ export class SyncHostService {
   private preparationError: string | null = null
   private lastPreparedAt = 0
   private lifecycle: Promise<unknown> = Promise.resolve()
-  /** Identity minted before the first load, so every caller sees the same value. */
   private pendingHostId: string | null = null
 
   constructor(private readonly deps: SyncHostServiceDeps) {
@@ -120,7 +108,6 @@ export class SyncHostService {
     })
   }
 
-  /** Loads machine-local state. Safe to call repeatedly. */
   async initialize(): Promise<void> {
     await this.serialize(async () => {
       await this.state.load()
@@ -128,8 +115,6 @@ export class SyncHostService {
         this.pendingHostId = null
         return
       }
-      // Reuse the identity a pre-initialize caller already saw, so the handshake, the pairing
-      // payload and the persisted file never disagree about who the host is.
       const created = this.pendingHostId ?? randomBytes(16).toString('hex')
       await this.state.update((state) => {
         state.hostId = state.hostId ?? created
@@ -145,11 +130,6 @@ export class SyncHostService {
   getHostId(): string {
     const existing = this.state.snapshot().hostId
     if (existing) return existing
-    // Before `initialize()` completes there is no persisted identity yet; generate one in memory so
-    // the handshake and pairing authority never observe an empty value. It is memoized (two callers
-    // in this window must not see two different identities) and deliberately not written here:
-    // `initialize()` persists it, so a failed write surfaces to its caller instead of leaving the
-    // cache and the file disagreeing about who this host is.
     const created = this.pendingHostId ?? randomBytes(16).toString('hex')
     this.pendingHostId = created
     return created
@@ -207,8 +187,6 @@ export class SyncHostService {
             state.tunnel = { mode: config.mode, publicUrl: config.publicUrl }
             state.wrappedTunnelToken = config.mode === 'named' ? wrappedToken : null
           })
-        // Start before persisting so a failed bind never leaves host mode marked enabled without a
-        // listener, and roll the listener back if the flag itself cannot be written.
         await this.startInternal(port)
         try {
           await this.state.update((state) => {
@@ -225,7 +203,6 @@ export class SyncHostService {
         }
         return
       }
-      // Stop after persisting so a crash mid-stop cannot resurrect the listener on next boot.
       await this.state.update((state) => {
         state.enabled = false
       })
@@ -242,7 +219,6 @@ export class SyncHostService {
     await this.serialize(() => this.stopInternal())
   }
 
-  /** Starts the endpoint only when host mode is enabled; safe to call unconditionally at boot. */
   async startIfEnabled(): Promise<void> {
     await this.tunnel?.initialize()
     await this.initialize()
@@ -259,7 +235,6 @@ export class SyncHostService {
     })
   }
 
-  /** Publish only a completed export; unrelated sync-folder packages are never served. */
   async publishSnapshot(): Promise<SyncHostServiceStatus> {
     await this.serialize(async () => {
       await this.state.load()
@@ -342,7 +317,6 @@ export class SyncHostService {
     }
   }
 
-  /** Creates a pairing code. Host mode must be running, otherwise there is nothing to pair with. */
   createPairingCode(): SyncHostPairingCode | null {
     if (!this.endpoint.isRunning()) return null
     return this.pairing.create()
@@ -416,7 +390,6 @@ export class SyncHostService {
     try {
       await this.writeEndpointDescriptor()
     } catch (error) {
-      // User-managed tunnels reach the configured port without a descriptor.
       this.deps.logger?.warn('[SyncHost] Failed to write optional endpoint descriptor', {
         error: error instanceof Error ? error.message : String(error)
       })
@@ -438,7 +411,6 @@ export class SyncHostService {
 
   private serialize<T>(step: () => Promise<T>, notify = true): Promise<T> {
     const next = this.lifecycle.then(step, step).finally(() => {
-      // Status reads initialize state too; notifying here would trigger another status read.
       if (notify) this.deps.changed?.()
     })
     this.lifecycle = next.catch(() => undefined)
@@ -449,10 +421,6 @@ export class SyncHostService {
     return path.join(this.deps.getUserDataPath(), ENDPOINT_DIRECTORY, ENDPOINT_DESCRIPTOR_FILENAME)
   }
 
-  /**
-   * Publishes the bound loopback port so the tunnel layer can point `cloudflared` at it without
-   * guessing. The file is private to the user, like every other local endpoint descriptor.
-   */
   private async writeEndpointDescriptor(): Promise<void> {
     const directory = path.dirname(this.descriptorPath())
     await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -478,7 +446,6 @@ export class SyncHostService {
       await chmod(tempPath, 0o600)
       await rename(tempPath, this.descriptorPath())
     } catch (error) {
-      // A failed write must not leave `.tmp` debris next to the descriptor.
       await unlink(tempPath).catch(() => undefined)
       throw error
     }

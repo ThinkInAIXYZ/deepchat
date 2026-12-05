@@ -4,8 +4,6 @@ import { createConfigClient } from '../../../api/ConfigClient'
 import { createSessionClient } from '../../../api/SessionClient'
 import type { Agent, AgentBootstrapItem } from '@shared/types/agent-interface'
 
-// --- Type Definitions ---
-
 export interface UIAgent {
   id: string
   name: string
@@ -21,25 +19,19 @@ export interface UIAgent {
   installState?: Agent['installState']
 }
 
-// --- Store ---
-
 export const useAgentStore = defineStore('agent', () => {
   const sessionClient = createSessionClient()
   const configClient = createConfigClient()
   let listenersRegistered = false
 
-  // --- State ---
   const agents = ref<UIAgent[]>([])
   const selectedAgentId = ref<string | null>(null)
-  const filterAgentId = ref<string | null>(null) // null = "All Agents"
+  const filterAgentId = ref<string | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
 
-  // --- Getters ---
   const enabledAgents = computed(() => agents.value.filter((a) => a.enabled))
   const selectedAgent = computed(() => agents.value.find((a) => a.id === selectedAgentId.value))
-
-  // --- Actions ---
 
   function mapAgentToUiAgent(agent: Agent | AgentBootstrapItem): UIAgent {
     return {

@@ -18,7 +18,5 @@ export function markChatSessionPerformance(
     performance.mark(`deepchat:chat-session:${phase}`, {
       detail: { sessionId, sessionEpoch }
     })
-  } catch {
-    // Performance instrumentation must never affect chat readiness.
-  }
+  } catch {}
 }

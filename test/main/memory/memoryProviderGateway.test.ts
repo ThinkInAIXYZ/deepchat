@@ -20,7 +20,6 @@ function makeGateway(overrides: Partial<MemoryProviderGatewayDeps> = {}): {
 
 describe('MemoryProviderGateway', () => {
   describe('adaptive query embedding deadline', () => {
-    /** Provider whose latency is scripted per call; `undefined` never settles. */
     function makeLatencyGateway(latenciesMs: Array<number | undefined>) {
       let call = 0
       const getEmbeddings = vi.fn(
@@ -58,7 +57,6 @@ describe('MemoryProviderGateway', () => {
           settle(gateway.getEmbeddings('a', 'p', 'm', ['q2'], 'query-embedding'), 1200)
         ).resolves.toEqual([[1, 2, 3]])
 
-        // One sample of 1200ms: deadline is clamp(1200 × 2) = 2000ms, no longer the relaxation.
         await expect(
           settle(gateway.getEmbeddings('a', 'p', 'm', ['q3'], 'query-embedding'), 2000)
         ).rejects.toMatchObject({ message: '[Memory] query-embedding deadline exceeded (2000ms)' })

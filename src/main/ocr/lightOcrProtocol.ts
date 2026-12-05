@@ -27,6 +27,25 @@ export interface LightOcrEngineStatus {
   recognition: LightOcrStageExecutionStatus
 }
 
+export function sameProviderChain(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((provider, index) => provider === right[index])
+}
+
+export function hasSameExecutionIdentity(
+  left: LightOcrEngineStatus,
+  right: LightOcrEngineStatus
+): boolean {
+  return (
+    sameProviderChain(left.detection.actualProviderChain, right.detection.actualProviderChain) &&
+    left.detection.precision === right.detection.precision &&
+    sameProviderChain(
+      left.recognition.actualProviderChain,
+      right.recognition.actualProviderChain
+    ) &&
+    left.recognition.precision === right.recognition.precision
+  )
+}
+
 export interface LightOcrPoint {
   x: number
   y: number

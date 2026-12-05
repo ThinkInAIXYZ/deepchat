@@ -26,9 +26,7 @@ playwright-report/
 test-results/
 .deepchat/
 
-# tsc incremental build info
 *.tsbuildinfo
 
-# Native dim plugin host build outputs
 native/**/target/
 native/dim-source/

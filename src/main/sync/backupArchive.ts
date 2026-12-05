@@ -42,7 +42,6 @@ function checksum(entry: Entry): Transform {
   })
 }
 
-/** ZIP64 is selected automatically for large offsets, files and entry counts. */
 export async function writeBackupArchive(
   target: string,
   entries: Iterable<BackupArchiveEntry>,
@@ -105,7 +104,6 @@ export async function writeBackupArchive(
   }
 }
 
-/** Read one entry at a time; output and decompression both respect filesystem backpressure. */
 export async function extractBackupArchive(file: string, directory: string): Promise<void> {
   const zip = await openPromise(file, {
     lazyEntries: true,
@@ -148,7 +146,6 @@ export async function extractBackupArchive(file: string, directory: string): Pro
   }
 }
 
-/** Central-directory lookup skips file contents and bounds the only buffered entry. */
 export async function readBackupManifest(file: string): Promise<Record<string, unknown> | null> {
   const limit = 1024 * 1024
   let zip: Awaited<ReturnType<typeof openPromise>> | undefined

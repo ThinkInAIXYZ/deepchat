@@ -51,29 +51,14 @@ const normalize = (status: DcStatusInput): DcStatus => {
 
 const status = computed(() => normalize(props.status))
 
-const dotClass = computed(() => {
-  switch (status.value) {
-    case 'success':
-      return 'bg-emerald-500'
-    case 'warning':
-      return 'bg-amber-500'
-    case 'danger':
-      return 'bg-red-500'
-    case 'active':
-      return 'bg-primary'
-    default:
-      return 'bg-muted-foreground/60'
-  }
-})
-
 const pillClass = computed(() => {
   switch (status.value) {
     case 'success':
-      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+      return 'border-(--dc-notification-success-border) bg-(--dc-notification-success-bg) text-(--dc-notification-success-text)'
     case 'warning':
-      return 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+      return 'border-(--dc-notification-warning-border) bg-(--dc-notification-warning-bg) text-(--dc-notification-warning-text)'
     case 'danger':
-      return 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'
+      return 'border-(--dc-notification-error-border) bg-(--dc-notification-error-bg) text-destructive'
     case 'active':
       return 'border-primary/30 bg-primary/10 text-primary'
     case 'disabled':
@@ -88,14 +73,17 @@ const pillClass = computed(() => {
   <span
     :class="
       cn(
-        'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 whitespace-nowrap',
+        'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 whitespace-nowrap',
         size === 'sm' ? 'text-xs' : 'text-[11px]',
         pillClass,
         props.class
       )
     "
   >
-    <span v-if="showDot" :class="cn('size-1.5 rounded-full', dotClass, pulse && 'animate-pulse')" />
+    <span
+      v-if="showDot"
+      :class="cn('size-1.5 rounded-full bg-current', pulse && 'animate-pulse')"
+    />
     <slot>{{ label }}</slot>
   </span>
 </template>

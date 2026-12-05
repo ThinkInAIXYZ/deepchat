@@ -26,7 +26,6 @@ interface CredentialOptions {
   grokAuth?: () => Pick<XaiGrokAuth, 'ensureAccessToken' | 'forceRefreshAccessToken'>
 }
 
-/** Authentication only. Native ProviderSecretHost owns each model connection. */
 export class DimProviderCredentials {
   private readonly copilot = new Map<string, { identity: string; value: CopilotTokenResponse }>()
   private readonly aws = new Map<
@@ -47,7 +46,6 @@ export class DimProviderCredentials {
       if (isChatGPT(provider)) {
         credential = (await this.chatgptConnection(signal)).bearer
       } else if (shouldUseXaiGrokOAuthFetch(provider)) {
-        // The native connection host replaces this marker before any provider request.
         credential = provider.apiKey || 'deepchat-grok-admission-v1'
       } else if (provider.apiType === 'aws-bedrock' || provider.id === 'aws-bedrock') {
         credential = await this.bedrock(provider as AWS_BEDROCK_PROVIDER)
@@ -103,7 +101,6 @@ export class DimProviderCredentials {
       : null
   }
 
-  /** The native recovery owner supplies a rejected lease only after an authorized 401. */
   async chatgptConnection(
     signal: AbortSignal,
     rejectedLease?: string
@@ -202,7 +199,6 @@ export class DimProviderCredentials {
       }
       this.aws.set(provider.id, cached)
     }
-    // Await the credential owner itself; no detached timeout race or inference runs in Node.
     const value = await cached.resolve()
     if (!value.accessKeyId || !value.secretAccessKey) throw new Error('Invalid AWS credential')
     return {

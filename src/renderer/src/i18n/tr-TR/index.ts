@@ -21,7 +21,6 @@ import tapeInspector from './tapeInspector.json'
 import plan from './plan.json'
 import chatgpt from './chatgpt.json'
 
-// Tekil ust duzey anahtarlar
 const others = {
   Silicon: 'SiliconFlow',
   Qiniu: 'Qiniu',

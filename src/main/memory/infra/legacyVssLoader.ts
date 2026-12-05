@@ -73,16 +73,12 @@ async function inflatePackagedVssExtension(
     if (fs.existsSync(targetPath)) {
       try {
         await fs.promises.rm(tempPath, { force: true })
-      } catch {
-        // Best-effort cleanup only.
-      }
+      } catch {}
       return targetPath
     }
     try {
       await fs.promises.rm(tempPath, { force: true })
-    } catch {
-      // Best-effort cleanup only.
-    }
+    } catch {}
     throw error
   }
   return targetPath

@@ -1,4 +1,3 @@
-/** One exact tool action dim asks DeepChat to review under `auto_approve`. */
 export interface ToolPermissionReviewRequest {
   sessionId: string
   messageId: string

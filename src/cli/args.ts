@@ -187,105 +187,146 @@ const VALUE_DOMAIN_OPTIONS: Readonly<Record<string, DomainValueParser>> = {
 }
 
 const FLAG_DOMAIN_OPTIONS = new Set(['overwrite', 'stdin', 'enabled-only'])
-const COMMAND_DOMAIN_OPTIONS = new Map<string, ReadonlySet<string>>([
-  ['artifact describe', new Set(['id'])],
-  ['artifact get', new Set(['id', 'out', 'overwrite'])],
-  ['artifact delete', new Set(['id'])],
-  [
-    'model invoke',
-    new Set(['provider', 'model', 'prompt', 'system', 'temperature', 'max-tokens', 'stdin'])
+const MEDIA_OPTIONS = {
+  'image generate': {
+    size: 'size',
+    quality: 'quality',
+    format: 'outputFormat',
+    compression: 'outputCompression',
+    background: 'background',
+    moderation: 'moderation'
+  },
+  'video generate': {
+    seconds: 'seconds',
+    size: 'size',
+    ratio: 'ratio',
+    duration: 'duration',
+    resolution: 'resolution',
+    watermark: 'watermark',
+    audio: 'generateAudio'
+  },
+  'audio speak': {
+    voice: 'voice',
+    format: 'responseFormat',
+    speed: 'speed',
+    instructions: 'instructions'
+  }
+}
+
+const PARAMETER_NAMES: Readonly<Record<string, string>> = {
+  provider: 'providerId',
+  model: 'modelId',
+  agent: 'agentId',
+  run: 'runId',
+  artifact: 'artifactId',
+  system: 'systemPrompt',
+  'project-dir': 'projectDir',
+  'api-type': 'apiType',
+  'base-url': 'baseUrl',
+  'max-turns': 'maxTurns',
+  'max-tokens': 'maxTokens',
+  'page-count': 'sourcePageCountHint'
+}
+
+type RpcInput = Readonly<{
+  required: readonly string[]
+  fields?: readonly string[]
+  aliases?: Readonly<Record<string, string>>
+  constants?: Readonly<Record<string, JsonValue>>
+  stdin?: boolean
+}>
+
+const providerInput = { required: ['provider'] }
+const modelInput = { required: ['provider', 'model'] }
+const skillInput = { required: ['name'], fields: ['agent', 'name'] }
+const serverInput = { required: ['name'], aliases: { name: 'serverName' } }
+const enable = { enabled: true }
+const disable = { enabled: false }
+const RPC_INPUTS: Readonly<Record<string, RpcInput>> = {
+  'provider test': { ...providerInput, fields: modelInput.required },
+  'provider remove': providerInput,
+  'provider set-credential': {
+    ...providerInput,
+    stdin: true,
+    constants: { action: 'set', kind: 'api-key' }
+  },
+  'provider clear-credential': {
+    ...providerInput,
+    constants: { action: 'clear', kind: 'api-key' }
+  },
+  'model list': providerInput,
+  'model config-get': modelInput,
+  'model config-set': { ...modelInput, stdin: true },
+  'model config-reset': modelInput,
+  'model enable': { ...modelInput, constants: enable },
+  'model disable': { ...modelInput, constants: disable },
+  'skill list': { required: [], fields: ['agent'] },
+  'skill enable': { ...skillInput, constants: enable },
+  'skill disable': { ...skillInput, constants: disable },
+  'skill remove': skillInput,
+  'mcp add': { ...serverInput, stdin: true },
+  'mcp update': { ...serverInput, stdin: true },
+  'mcp enable': { ...serverInput, constants: enable },
+  'mcp disable': { ...serverInput, constants: disable },
+  'mcp start': serverInput,
+  'mcp stop': serverInput,
+  'mcp remove': serverInput,
+  'tool describe': { required: ['target'] }
+}
+
+const PROVIDER_UPDATE_FIELDS = ['name', 'api-type', 'base-url', 'enabled']
+const COMMAND_DOMAIN_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  'artifact describe': ['id'],
+  'artifact get': ['id', 'out', 'overwrite'],
+  'artifact delete': ['id'],
+  'model invoke': ['provider', 'model', 'prompt', 'system', 'temperature', 'max-tokens', 'stdin'],
+  'image generate': [
+    'provider',
+    'model',
+    'prompt',
+    'stdin',
+    ...Object.keys(MEDIA_OPTIONS['image generate'])
   ],
-  [
-    'image generate',
-    new Set([
-      'provider',
-      'model',
-      'prompt',
-      'stdin',
-      'size',
-      'quality',
-      'format',
-      'compression',
-      'background',
-      'moderation'
-    ])
+  'video generate': [
+    'provider',
+    'model',
+    'prompt',
+    'stdin',
+    ...Object.keys(MEDIA_OPTIONS['video generate'])
   ],
-  [
-    'video generate',
-    new Set([
-      'provider',
-      'model',
-      'prompt',
-      'stdin',
-      'seconds',
-      'size',
-      'ratio',
-      'duration',
-      'resolution',
-      'watermark',
-      'audio'
-    ])
+  'audio speak': [
+    'provider',
+    'model',
+    'text',
+    'stdin',
+    ...Object.keys(MEDIA_OPTIONS['audio speak'])
   ],
-  [
-    'audio speak',
-    new Set(['provider', 'model', 'text', 'stdin', 'voice', 'format', 'speed', 'instructions'])
+  'audio transcribe': ['provider', 'model', 'file', 'artifact', 'mime'],
+  'ocr extract': ['file', 'artifact', 'mime', 'backend', 'page-count', 'max-tokens'],
+  'provider list': ['enabled-only'],
+  'provider add': PROVIDER_UPDATE_FIELDS,
+  'provider update': ['provider', ...PROVIDER_UPDATE_FIELDS],
+  'settings get': ['keys'],
+  'settings set': ['key', 'value'],
+  'skill install': ['agent', 'file', 'url', 'overwrite'],
+  'agent run': [
+    'prompt',
+    'stdin',
+    'agent',
+    'provider',
+    'model',
+    'system',
+    'title',
+    'project-dir',
+    'skills',
+    'disable-tools',
+    'max-turns'
   ],
-  ['audio transcribe', new Set(['provider', 'model', 'file', 'artifact', 'mime'])],
-  ['ocr extract', new Set(['file', 'artifact', 'mime', 'backend', 'page-count', 'max-tokens'])],
-  ['ocr status', new Set()],
-  ['ocr clear-cache', new Set()],
-  ['provider list', new Set(['enabled-only'])],
-  ['provider test', new Set(['provider', 'model'])],
-  ['provider add', new Set(['name', 'api-type', 'base-url', 'enabled'])],
-  ['provider update', new Set(['provider', 'name', 'api-type', 'base-url', 'enabled'])],
-  ['provider set-credential', new Set(['provider', 'stdin'])],
-  ['provider clear-credential', new Set(['provider'])],
-  ['provider remove', new Set(['provider'])],
-  ['model list', new Set(['provider'])],
-  ['model config-get', new Set(['provider', 'model'])],
-  ['model enable', new Set(['provider', 'model'])],
-  ['model disable', new Set(['provider', 'model'])],
-  ['model config-set', new Set(['provider', 'model', 'stdin'])],
-  ['model config-reset', new Set(['provider', 'model'])],
-  ['settings get', new Set(['keys'])],
-  ['settings set', new Set(['key', 'value'])],
-  ['skill list', new Set(['agent'])],
-  ['skill install', new Set(['agent', 'file', 'url', 'overwrite'])],
-  ['skill enable', new Set(['agent', 'name'])],
-  ['skill disable', new Set(['agent', 'name'])],
-  ['skill remove', new Set(['agent', 'name'])],
-  ['mcp list', new Set()],
-  ['mcp add', new Set(['name', 'stdin'])],
-  ['mcp update', new Set(['name', 'stdin'])],
-  ['mcp enable', new Set(['name'])],
-  ['mcp disable', new Set(['name'])],
-  ['mcp start', new Set(['name'])],
-  ['mcp stop', new Set(['name'])],
-  ['mcp remove', new Set(['name'])],
-  [
-    'agent run',
-    new Set([
-      'prompt',
-      'stdin',
-      'agent',
-      'provider',
-      'model',
-      'system',
-      'title',
-      'project-dir',
-      'skills',
-      'disable-tools',
-      'max-turns'
-    ])
-  ],
-  ['run get', new Set(['run', 'cursor', 'limit'])],
-  ['run watch', new Set(['run', 'cursor', 'limit'])],
-  ['run cancel', new Set(['run'])],
-  ['tool search', new Set(['query', 'limit'])],
-  ['tool describe', new Set(['target'])],
-  ['tool call', new Set()],
-  ['tool batch', new Set()]
-])
+  'run get': ['run', 'cursor', 'limit'],
+  'run watch': ['run', 'cursor', 'limit'],
+  'run cancel': ['run'],
+  'tool search': ['query', 'limit']
+}
 
 const AUDIO_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   '.aac': 'audio/aac',
@@ -426,7 +467,6 @@ export function parseCliArguments(
         : DEFAULT_CLI_TIMEOUT_MS
   let timeoutSeen = false
   let helpRequested = false
-  const domainOptions = new Set<string>()
   const domainValues = new Map<string, DomainOptionValue>()
 
   const readOptionValue = (
@@ -483,20 +523,18 @@ export function parseCliArguments(
       const equalsIndex = argument.indexOf('=')
       const optionName = argument.slice(2, equalsIndex >= 0 ? equalsIndex : undefined)
       if (FLAG_DOMAIN_OPTIONS.has(optionName) && equalsIndex < 0) {
-        if (domainOptions.has(optionName)) {
+        if (domainValues.has(optionName)) {
           throw new CliUsageError(`--${optionName} may be specified only once`)
         }
-        domainOptions.add(optionName)
         domainValues.set(optionName, true)
         continue
       }
       const parseValue = VALUE_DOMAIN_OPTIONS[optionName]
       if (parseValue) {
-        if (domainOptions.has(optionName)) {
+        if (domainValues.has(optionName)) {
           throw new CliUsageError(`--${optionName} may be specified only once`)
         }
         const parsedOption = readOptionValue(argument, index)
-        domainOptions.add(optionName)
         domainValues.set(optionName, parseValue(parsedOption.value))
         index = parsedOption.nextIndex
         continue
@@ -509,488 +547,249 @@ export function parseCliArguments(
     const value = domainValues.get(name)
     return typeof value === 'string' ? value : undefined
   }
-  const getNumber = (name: string): number | undefined => {
-    const value = domainValues.get(name)
-    return typeof value === 'number' ? value : undefined
-  }
-  const getBoolean = (name: string): boolean | undefined => {
-    const value = domainValues.get(name)
-    return typeof value === 'boolean' ? value : undefined
-  }
-  const artifactId = getString('id')
-  const inputArtifactId = getString('artifact')
   const inputPath = getString('file')
-  const mimeType = getString('mime')
   const outputPath = getString('out')
-  const overwrite = getBoolean('overwrite') ?? false
-  const providerId = getString('provider')
-  const modelId = getString('model')
-  const prompt = getString('prompt')
-  const textInput = getString('text')
-  const systemPrompt = getString('system')
-  const runId = getString('run')
-  const cursorValue = getString('cursor')
-  const title = getString('title')
-  const projectDir = getString('project-dir')
-  const skillsValue = getString('skills')
-  const disabledToolsValue = getString('disable-tools')
-  const maxTurns = getNumber('max-turns')
-  const messageLimit = getNumber('limit')
-  const temperature = getNumber('temperature')
-  const maxTokens = getNumber('max-tokens')
+  const overwrite = domainValues.has('overwrite')
   const readStdin =
-    (getBoolean('stdin') ?? false) || commandKey === 'tool call' || commandKey === 'tool batch'
-  const enabledOnly = getBoolean('enabled-only') ?? false
-  const size = getString('size')
-  const quality = getString('quality')
-  const format = getString('format')
-  const compression = getNumber('compression')
-  const background = getString('background')
-  const moderation = getString('moderation')
-  const seconds = getString('seconds')
-  const ratio = getString('ratio')
-  const duration = getNumber('duration')
-  const resolution = getString('resolution')
-  const watermark = getBoolean('watermark')
-  const generateAudio = getBoolean('audio')
-  const voice = getString('voice')
-  const speed = getNumber('speed')
-  const instructions = getString('instructions')
-  const backend = getString('backend')
-  const toolQuery = getString('query')
-  const toolTarget = getString('target')
-  const sourcePageCountHint = getNumber('page-count')
-  const settingKey = getString('key')
-  const settingKeys = getString('keys')
-  const settingValue = domainValues.get('value')
-  const providerName = getString('name')
-  const providerApiType = getString('api-type')
-  const providerBaseUrl = getString('base-url')
-  const providerEnabled = getBoolean('enabled')
-  const agentId = getString('agent')
-  const skillUrl = getString('url')
-  const skillName = getString('name')
-  const mcpServerName = getString('name')
-  const parsedSettingKeys = settingKeys
-    ?.split(',')
-    .map((key) => key.trim())
-    .filter(Boolean)
-
-  const isArtifactCommand = domain === 'artifact'
-  const isSkillInstall = commandKey === 'skill install'
-  if (!helpRequested && isArtifactCommand && !artifactId) {
-    throw new CliUsageError(`deepchat ${domain} ${verb} requires --id <artifact-id>`)
+    domainValues.has('stdin') || commandKey === 'tool call' || commandKey === 'tool batch'
+  const requires = (valid: boolean, requirement: string): boolean => {
+    if (!valid && !helpRequested)
+      throw new CliUsageError(`deepchat ${commandKey} requires ${requirement}`)
+    return valid
   }
-  if (!helpRequested && commandKey === 'artifact get' && !outputPath) {
-    throw new CliUsageError('deepchat artifact get requires --out <path>')
-  }
-  if (!isArtifactCommand && (artifactId !== undefined || outputPath !== undefined)) {
-    throw new CliUsageError(`Artifact options are not valid for deepchat ${domain} ${verb}`)
-  }
-  if (overwrite && commandKey !== 'artifact get' && !isSkillInstall) {
-    throw new CliUsageError(`--overwrite is not valid for deepchat ${domain} ${verb}`)
-  }
-  if (
-    isArtifactCommand &&
-    commandKey !== 'artifact get' &&
-    (outputPath !== undefined || overwrite)
-  ) {
-    throw new CliUsageError(`--out and --overwrite are only valid for deepchat artifact get`)
-  }
-
-  const isModelInvoke = commandKey === 'model invoke'
-  const isImageGenerate = commandKey === 'image generate'
-  const isVideoGenerate = commandKey === 'video generate'
-  const isSpeechGenerate = commandKey === 'audio speak'
-  const isAudioTranscribe = commandKey === 'audio transcribe'
-  const isOcrExtract = commandKey === 'ocr extract'
-  const isMediaGenerate = isImageGenerate || isVideoGenerate || isSpeechGenerate
-  const isProviderList = commandKey === 'provider list'
-  const isProviderTest = commandKey === 'provider test'
-  const isProviderAdd = commandKey === 'provider add'
-  const isProviderUpdate = commandKey === 'provider update'
-  const isProviderSetCredential = commandKey === 'provider set-credential'
-  const isProviderClearCredential = commandKey === 'provider clear-credential'
-  const isProviderRemove = commandKey === 'provider remove'
-  const isModelList = commandKey === 'model list'
-  const isModelConfigGet = commandKey === 'model config-get'
-  const isModelStatus = commandKey === 'model enable' || commandKey === 'model disable'
-  const isModelConfigSet = commandKey === 'model config-set'
-  const isModelConfigReset = commandKey === 'model config-reset'
-  const isSettingsGet = commandKey === 'settings get'
-  const isSettingsSet = commandKey === 'settings set'
-  const isSkillList = commandKey === 'skill list'
-  const isSkillStatus = commandKey === 'skill enable' || commandKey === 'skill disable'
-  const isSkillRemove = commandKey === 'skill remove'
-  const isMcpList = commandKey === 'mcp list'
-  const isMcpAdd = commandKey === 'mcp add'
-  const isMcpUpdate = commandKey === 'mcp update'
-  const isMcpStatus = commandKey === 'mcp enable' || commandKey === 'mcp disable'
-  const isMcpRuntime = commandKey === 'mcp start' || commandKey === 'mcp stop'
-  const isMcpRemove = commandKey === 'mcp remove'
-  const isAgentRun = commandKey === 'agent run'
-  const isRunGet = commandKey === 'run get'
-  const isRunWatch = commandKey === 'run watch'
-  const isRunCancel = commandKey === 'run cancel'
-  const isToolSearch = commandKey === 'tool search'
-  const isToolDescribe = commandKey === 'tool describe'
-  const allowedDomainOptions = COMMAND_DOMAIN_OPTIONS.get(commandKey) ?? new Set<string>()
-  const invalidDomainOption = Array.from(domainOptions).find(
-    (option) => !allowedDomainOptions.has(option)
-  )
-  if (invalidDomainOption) {
-    throw new CliUsageError(`--${invalidDomainOption} is not valid for deepchat ${domain} ${verb}`)
-  }
-  if (!helpRequested && isModelInvoke && (!providerId || !modelId)) {
-    throw new CliUsageError('deepchat model invoke requires --provider and --model')
-  }
-  if (!helpRequested && isModelInvoke && (prompt !== undefined) === readStdin) {
-    throw new CliUsageError('deepchat model invoke requires exactly one of --prompt or --stdin')
-  }
-  if (!helpRequested && isAgentRun && (prompt !== undefined) === readStdin) {
-    throw new CliUsageError('deepchat agent run requires exactly one of --prompt or --stdin')
-  }
-  if (!helpRequested && (isRunGet || isRunWatch || isRunCancel) && !runId) {
-    throw new CliUsageError(`deepchat run ${verb} requires --run <run-id>`)
-  }
-  if (!helpRequested && isMediaGenerate && (!providerId || !modelId)) {
-    throw new CliUsageError(`deepchat ${domain} ${verb} requires --provider and --model`)
-  }
-  if (
-    !helpRequested &&
-    (isImageGenerate || isVideoGenerate) &&
-    (prompt !== undefined) === readStdin
-  ) {
-    throw new CliUsageError(
-      `deepchat ${domain} ${verb} requires exactly one of --prompt or --stdin`
+  const requireAll = (...names: string[]) =>
+    requires(
+      names.every((name) => domainValues.has(name)),
+      names.map((name) => `--${name}`).join(' and ')
     )
-  }
-  if (!helpRequested && isSpeechGenerate && (textInput !== undefined) === readStdin) {
-    throw new CliUsageError('deepchat audio speak requires exactly one of --text or --stdin')
-  }
-  if (!helpRequested && isAudioTranscribe && (!providerId || !modelId)) {
-    throw new CliUsageError('deepchat audio transcribe requires --provider and --model')
-  }
-  if (
-    !helpRequested &&
-    (isAudioTranscribe || isOcrExtract) &&
-    (inputPath !== undefined) === (inputArtifactId !== undefined)
-  ) {
-    throw new CliUsageError(
-      `deepchat ${domain} ${verb} requires exactly one of --file or --artifact`
+  const requireOne = (left: string, right: string) =>
+    requires(
+      domainValues.has(left) !== domainValues.has(right),
+      `exactly one of --${left} or --${right}`
     )
+  const project = (names: readonly string[], aliases = PARAMETER_NAMES) => {
+    const selected: Record<string, JsonValue> = {}
+    for (const name of names) {
+      const value = domainValues.get(name)
+      if (value !== undefined) selected[aliases[name] ?? name] = value
+    }
+    return selected
   }
-  if (!helpRequested && inputArtifactId && mimeType) {
-    throw new CliUsageError('--mime is only valid together with --file')
+  const fields = (...names: string[]) => project(names)
+
+  if (domain === 'artifact') {
+    requires(domainValues.has('id'), '--id <artifact-id>')
+    if (verb === 'get') requires(!!outputPath, '--out <path>')
+  } else if (domainValues.has('id') || outputPath !== undefined) {
+    throw new CliUsageError(`Artifact options are not valid for deepchat ${commandKey}`)
   }
-  if (backend !== undefined && backend !== 'auto' && backend !== 'cpu') {
-    throw new CliUsageError('--backend must be auto or cpu')
+  if (overwrite && commandKey !== 'artifact get' && commandKey !== 'skill install') {
+    throw new CliUsageError(`--overwrite is not valid for deepchat ${commandKey}`)
   }
-  if (isOcrExtract && maxTokens !== undefined && maxTokens > ATTACHMENT_PDF_OCR_MAX_TOKENS) {
-    throw new CliUsageError(`--max-tokens must not exceed ${ATTACHMENT_PDF_OCR_MAX_TOKENS}`)
+  if (domain === 'artifact' && verb !== 'get' && (outputPath !== undefined || overwrite)) {
+    throw new CliUsageError('--out and --overwrite are only valid for deepchat artifact get')
   }
-  if (!helpRequested && isSettingsSet && (!settingKey || !domainOptions.has('value'))) {
-    throw new CliUsageError('deepchat settings set requires --key and --value')
-  }
-  if (!helpRequested && isSettingsGet && settingKeys !== undefined && !parsedSettingKeys?.length) {
-    throw new CliUsageError('--keys must contain at least one setting key')
-  }
-  if (!helpRequested && isProviderAdd && (!providerName || !providerApiType || !providerBaseUrl)) {
-    throw new CliUsageError('deepchat provider add requires --name, --api-type, and --base-url')
-  }
-  if (
-    !helpRequested &&
-    isProviderUpdate &&
-    (!providerId ||
-      (providerName === undefined &&
-        providerApiType === undefined &&
-        providerBaseUrl === undefined &&
-        providerEnabled === undefined))
-  ) {
-    throw new CliUsageError('deepchat provider update requires --provider and at least one update')
-  }
-  if (
-    !helpRequested &&
-    (isProviderTest ||
-      isProviderSetCredential ||
-      isProviderClearCredential ||
-      isProviderRemove ||
-      isModelList) &&
-    !providerId
-  ) {
-    throw new CliUsageError(`deepchat ${domain} ${verb} requires --provider`)
-  }
-  if (!helpRequested && isProviderSetCredential && !readStdin) {
-    throw new CliUsageError('deepchat provider set-credential requires --stdin')
-  }
-  if (
-    !helpRequested &&
-    (isModelConfigGet || isModelStatus || isModelConfigSet || isModelConfigReset) &&
-    (!providerId || !modelId)
-  ) {
-    throw new CliUsageError(`deepchat model ${verb} requires --provider and --model`)
-  }
-  if (!helpRequested && isModelConfigSet && !readStdin) {
-    throw new CliUsageError('deepchat model config-set requires --stdin')
-  }
-  if (!helpRequested && isSkillInstall && (inputPath !== undefined) === (skillUrl !== undefined)) {
-    throw new CliUsageError('deepchat skill install requires exactly one of --file or --url')
-  }
-  if (!helpRequested && (isSkillStatus || isSkillRemove) && !skillName) {
-    throw new CliUsageError(`deepchat skill ${verb} requires --name`)
-  }
-  if (
-    !helpRequested &&
-    (isMcpAdd || isMcpUpdate || isMcpStatus || isMcpRuntime || isMcpRemove) &&
-    !mcpServerName
-  ) {
-    throw new CliUsageError(`deepchat mcp ${verb} requires --name`)
-  }
-  if (!helpRequested && (isMcpAdd || isMcpUpdate) && !readStdin) {
-    throw new CliUsageError(`deepchat mcp ${verb} requires --stdin`)
-  }
-  if (!helpRequested && isToolSearch && !toolQuery) {
-    throw new CliUsageError('deepchat tool search requires --query')
-  }
-  if (
-    !helpRequested &&
-    isToolSearch &&
-    messageLimit !== undefined &&
-    messageLimit > PROGRAMMATIC_TOOL_SEARCH_MAX_RESULTS
-  ) {
-    throw new CliUsageError(
-      `deepchat tool search --limit must not exceed ${PROGRAMMATIC_TOOL_SEARCH_MAX_RESULTS}`
-    )
-  }
-  if (!helpRequested && isToolDescribe && !toolTarget) {
-    throw new CliUsageError('deepchat tool describe requires --target')
+  const rpcInput = RPC_INPUTS[commandKey]
+  const allowed = rpcInput?.fields ?? rpcInput?.required ?? COMMAND_DOMAIN_OPTIONS[commandKey] ?? []
+  for (const name of domainValues.keys()) {
+    if (!allowed.includes(name) && !(name === 'stdin' && rpcInput?.stdin)) {
+      throw new CliUsageError(`--${name} is not valid for deepchat ${commandKey}`)
+    }
   }
 
-  const activeSkills = skillsValue ? parseIdentifierList(skillsValue, '--skills') : undefined
-  const disabledAgentTools = disabledToolsValue
-    ? parseIdentifierList(disabledToolsValue, '--disable-tools')
-    : undefined
-  const runCursor =
-    cursorValue && isRunGet
-      ? parseMessagePageCursor(cursorValue)
-      : cursorValue && isRunWatch
-        ? (() => {
-            const parsed = RunEventCursorSchema.safeParse(cursorValue)
-            if (!parsed.success) throw new CliUsageError('--cursor is not a valid event cursor')
-            return parsed.data
-          })()
-        : undefined
-
-  let params: JsonValue = artifactId ? { id: artifactId } : {}
-  if (isProviderList) params = { enabledOnly }
-  if (isProviderTest && providerId) {
-    params = { providerId, ...(modelId ? { modelId } : {}) }
-  }
-  if (isProviderAdd && providerName && providerApiType && providerBaseUrl) {
-    params = {
-      name: providerName,
-      apiType: providerApiType,
-      baseUrl: providerBaseUrl,
-      ...(providerEnabled !== undefined ? { enabled: providerEnabled } : {})
-    }
-  }
-  if (isProviderUpdate && providerId) {
-    params = {
-      providerId,
-      updates: {
-        ...(providerName !== undefined ? { name: providerName } : {}),
-        ...(providerApiType !== undefined ? { apiType: providerApiType } : {}),
-        ...(providerBaseUrl !== undefined ? { baseUrl: providerBaseUrl } : {}),
-        ...(providerEnabled !== undefined ? { enabled: providerEnabled } : {})
-      }
-    }
-  }
-  if (isProviderSetCredential && providerId) {
-    params = { providerId, action: 'set', kind: 'api-key' }
-  }
-  if (isProviderClearCredential && providerId) {
-    params = { providerId, action: 'clear', kind: 'api-key' }
-  }
-  if (isProviderRemove && providerId) params = { providerId }
-  if (isModelList && providerId) params = { providerId }
-  if (isModelConfigGet && providerId && modelId) params = { providerId, modelId }
-  if (isModelStatus && providerId && modelId) {
-    params = { providerId, modelId, enabled: commandKey === 'model enable' }
-  }
-  if (isModelConfigSet && providerId && modelId) params = { providerId, modelId }
-  if (isModelConfigReset && providerId && modelId) params = { providerId, modelId }
-  if (isSettingsGet) {
-    params = parsedSettingKeys ? { keys: parsedSettingKeys } : {}
-  }
-  if (isSettingsSet && settingKey && domainOptions.has('value')) {
-    params = { changes: [{ key: settingKey, value: settingValue ?? null }] }
-  }
-  if (isSkillList) params = agentId ? { agentId } : {}
-  if (isSkillInstall) {
-    if (inputPath) {
-      contract = skillsInstallUploadRoute
-      params = {
-        ...(agentId ? { agentId } : {}),
-        filename: path.basename(inputPath),
-        overwrite
-      }
-    } else if (skillUrl) {
-      contract = skillsInstallPublicUrlRoute
-      params = {
-        ...(agentId ? { agentId } : {}),
-        url: skillUrl,
-        overwrite
-      }
-    }
-  }
-  if (isSkillStatus && skillName) {
-    params = {
-      ...(agentId ? { agentId } : {}),
-      name: skillName,
-      enabled: commandKey === 'skill enable'
-    }
-  }
-  if (isSkillRemove && skillName) {
-    params = { ...(agentId ? { agentId } : {}), name: skillName }
-  }
-  if (isMcpList) params = {}
-  if ((isMcpAdd || isMcpUpdate) && mcpServerName) params = { serverName: mcpServerName }
-  if (isMcpStatus && mcpServerName) {
-    params = { serverName: mcpServerName, enabled: commandKey === 'mcp enable' }
-  }
-  if ((isMcpRuntime || isMcpRemove) && mcpServerName) params = { serverName: mcpServerName }
-  if (isAgentRun) {
-    params = {
-      ...(prompt !== undefined ? { prompt } : {}),
-      ...(agentId ? { agentId } : {}),
-      ...(title ? { title } : {}),
-      ...(projectDir ? { projectDir } : {}),
-      ...(providerId ? { providerId } : {}),
-      ...(modelId ? { modelId } : {}),
-      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-      ...(activeSkills ? { activeSkills } : {}),
-      ...(disabledAgentTools ? { disabledAgentTools } : {}),
-      ...(maxTurns !== undefined ? { maxTurns } : {})
-    }
-  }
-  if (isRunGet && runId) {
-    params = {
-      runId,
-      ...(runCursor ? { cursor: runCursor } : {}),
-      ...(messageLimit !== undefined ? { limit: messageLimit } : {})
-    }
-  }
-  if (isRunWatch && runId) {
-    params = {
-      runId,
-      ...(runCursor ? { cursor: runCursor } : {}),
-      ...(messageLimit !== undefined ? { messageLimit } : {})
-    }
-  }
-  if (isRunCancel && runId) params = { runId }
-  if (isToolSearch && toolQuery) {
-    params = {
-      query: toolQuery,
-      ...(messageLimit !== undefined ? { limit: messageLimit } : {})
-    }
-  }
-  if (isToolDescribe && toolTarget) params = { target: toolTarget }
-  if (isModelInvoke && providerId && modelId) {
-    params = {
-      providerId,
-      modelId,
-      messages: [
-        ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
-        ...(prompt !== undefined ? [{ role: 'user', content: prompt }] : [])
-      ],
-      ...(temperature !== undefined ? { temperature } : {}),
-      ...(maxTokens !== undefined ? { maxTokens } : {})
-    }
-  }
-  if (isImageGenerate && providerId && modelId) {
-    const options = {
-      ...(size !== undefined ? { size } : {}),
-      ...(quality !== undefined ? { quality } : {}),
-      ...(format !== undefined ? { outputFormat: format } : {}),
-      ...(compression !== undefined ? { outputCompression: compression } : {}),
-      ...(background !== undefined ? { background } : {}),
-      ...(moderation !== undefined ? { moderation } : {})
-    }
-    params = {
-      providerId,
-      modelId,
-      ...(prompt !== undefined ? { prompt } : {}),
-      ...(Object.keys(options).length > 0 ? { options } : {})
-    }
-  }
-  if (isVideoGenerate && providerId && modelId) {
-    const options = {
-      ...(seconds !== undefined ? { seconds } : {}),
-      ...(size !== undefined ? { size } : {}),
-      ...(ratio !== undefined ? { ratio } : {}),
-      ...(duration !== undefined ? { duration } : {}),
-      ...(resolution !== undefined ? { resolution } : {}),
-      ...(watermark !== undefined ? { watermark } : {}),
-      ...(generateAudio !== undefined ? { generateAudio } : {})
-    }
-    params = {
-      providerId,
-      modelId,
-      ...(prompt !== undefined ? { prompt } : {}),
-      ...(Object.keys(options).length > 0 ? { options } : {})
-    }
-  }
-  if (isSpeechGenerate && providerId && modelId) {
-    const options = {
-      ...(voice !== undefined ? { voice } : {}),
-      ...(format !== undefined ? { responseFormat: format } : {}),
-      ...(speed !== undefined ? { speed } : {}),
-      ...(instructions !== undefined ? { instructions } : {})
-    }
-    params = {
-      providerId,
-      modelId,
-      ...(textInput !== undefined ? { text: textInput } : {}),
-      ...(Object.keys(options).length > 0 ? { options } : {})
-    }
-  }
-  if (isAudioTranscribe && providerId && modelId && (inputPath || inputArtifactId)) {
-    if (inputPath) {
-      contract = audioTranscribeUploadRoute
-      params = {
-        providerId,
-        modelId,
-        mimeType: resolveInputMimeType(inputPath, mimeType, AUDIO_MIME_BY_EXTENSION),
-        filename: path.basename(inputPath)
-      }
-    } else if (inputArtifactId) {
-      contract = audioTranscribeArtifactRoute
-      params = { providerId, modelId, artifactId: inputArtifactId }
-    }
-  }
-  if (isOcrExtract && (inputPath || inputArtifactId)) {
-    const options = {
-      ...(backend !== undefined ? { backend } : {}),
-      ...(sourcePageCountHint !== undefined ? { sourcePageCountHint } : {}),
-      ...(maxTokens !== undefined ? { generationTokenLimit: maxTokens } : {})
-    }
-    if (inputPath) {
-      const resolvedMimeType = resolveInputMimeType(inputPath, mimeType, OCR_MIME_BY_EXTENSION)
+  let operation: CliCommandOperation = 'rpc'
+  let uploadMaxBytes: number | undefined
+  let params: Record<string, JsonValue> = {}
+  switch (commandKey) {
+    case 'artifact get':
+      operation = 'download'
+      params = fields('id')
+      break
+    case 'artifact describe':
+    case 'artifact delete':
+      params = fields('id')
+      break
+    case 'provider list':
+      params = { enabledOnly: domainValues.has('enabled-only') }
+      break
+    case 'provider add':
       if (
-        resolvedMimeType !== 'application/pdf' &&
-        (sourcePageCountHint !== undefined || maxTokens !== undefined)
+        requires(
+          ['name', 'api-type', 'base-url'].every((key) => domainValues.has(key)),
+          '--name, --api-type, and --base-url'
+        )
       ) {
-        throw new CliUsageError('--page-count and --max-tokens are only valid for PDF input')
+        params = project(PROVIDER_UPDATE_FIELDS)
       }
-      contract = ocrExtractUploadRoute
-      params = {
-        ...options,
-        mimeType: resolvedMimeType
-      }
-    } else if (inputArtifactId) {
-      contract = ocrExtractArtifactRoute
-      params = { ...options, artifactId: inputArtifactId }
+      break
+    case 'provider update': {
+      const updates = project(PROVIDER_UPDATE_FIELDS)
+      requires(
+        domainValues.has('provider') && Object.keys(updates).length > 0,
+        '--provider and at least one update'
+      )
+      if (domainValues.has('provider')) params = { ...fields('provider'), updates }
+      break
     }
+    case 'settings get': {
+      const keys = getString('keys')
+        ?.split(',')
+        .map((key) => key.trim())
+        .filter(Boolean)
+      if (keys) {
+        if (!helpRequested && !keys.length)
+          throw new CliUsageError('--keys must contain at least one setting key')
+        params = { keys }
+      }
+      break
+    }
+    case 'settings set':
+      if (requireAll('key', 'value')) params = { changes: [fields('key', 'value')] }
+      break
+    case 'skill install': {
+      requireOne('file', 'url')
+      if (inputPath) {
+        contract = skillsInstallUploadRoute
+        operation = 'upload'
+        uploadMaxBytes = SKILL_ARCHIVE_MAX_INPUT_BYTES
+        params = { ...fields('agent'), filename: path.basename(inputPath), overwrite }
+      } else if (domainValues.has('url')) {
+        contract = skillsInstallPublicUrlRoute
+        params = { ...fields('agent', 'url'), overwrite }
+      }
+      break
+    }
+    case 'agent run':
+      requireOne('prompt', 'stdin')
+      params = fields('prompt', 'agent', 'title', 'project-dir', 'provider', 'model', 'system')
+      for (const [name, key] of [
+        ['skills', 'activeSkills'],
+        ['disable-tools', 'disabledAgentTools']
+      ]) {
+        const value = getString(name)
+        if (value) params[key] = parseIdentifierList(value, `--${name}`)
+      }
+      Object.assign(params, fields('max-turns'))
+      break
+    case 'run get':
+    case 'run watch':
+    case 'run cancel': {
+      const watch = verb === 'watch'
+      if (watch) operation = 'stream'
+      const hasRun = requires(domainValues.has('run'), '--run <run-id>')
+      const cursor = getString('cursor')
+      params = fields('run')
+      if (cursor) {
+        if (watch) {
+          const parsed = RunEventCursorSchema.safeParse(cursor)
+          if (!parsed.success) throw new CliUsageError('--cursor is not a valid event cursor')
+          params.cursor = parsed.data
+        } else {
+          params.cursor = parseMessagePageCursor(cursor)
+        }
+      }
+      const limit = domainValues.get('limit')
+      if (limit !== undefined) params[watch ? 'messageLimit' : 'limit'] = limit
+      if (!hasRun) params = {}
+      break
+    }
+    case 'tool search': {
+      const hasQuery = requireAll('query')
+      const limit = domainValues.get('limit')
+      if (
+        !helpRequested &&
+        typeof limit === 'number' &&
+        limit > PROGRAMMATIC_TOOL_SEARCH_MAX_RESULTS
+      ) {
+        throw new CliUsageError(
+          `deepchat tool search --limit must not exceed ${PROGRAMMATIC_TOOL_SEARCH_MAX_RESULTS}`
+        )
+      }
+      if (hasQuery) params = fields('query', 'limit')
+      break
+    }
+    case 'model invoke':
+    case 'image generate':
+    case 'video generate':
+    case 'audio speak': {
+      operation = 'stream'
+      const hasModel = requireAll('provider', 'model')
+      const promptFlag = verb === 'speak' ? 'text' : 'prompt'
+      requireOne(promptFlag, 'stdin')
+      if (!hasModel) break
+      if (commandKey === 'model invoke') {
+        const system = getString('system')
+        const prompt = getString('prompt')
+        params = {
+          ...fields('provider', 'model'),
+          messages: [
+            ...(system ? [{ role: 'system', content: system }] : []),
+            ...(prompt ? [{ role: 'user', content: prompt }] : [])
+          ],
+          ...fields('temperature', 'max-tokens')
+        }
+      } else {
+        params = fields('provider', 'model', promptFlag)
+        const aliases = MEDIA_OPTIONS[commandKey]
+        const options = project(Object.keys(aliases), aliases)
+        if (Object.keys(options).length) params.options = options
+      }
+      break
+    }
+    case 'audio transcribe':
+    case 'ocr extract': {
+      const audio = domain === 'audio'
+      const hasModel = !audio || requireAll('provider', 'model')
+      requireOne('file', 'artifact')
+      const mimeType = getString('mime')
+      if (!helpRequested && mimeType && domainValues.has('artifact')) {
+        throw new CliUsageError('--mime is only valid together with --file')
+      }
+      const backend = getString('backend')
+      if (backend !== undefined && backend !== 'auto' && backend !== 'cpu') {
+        throw new CliUsageError('--backend must be auto or cpu')
+      }
+      const maxTokens = domainValues.get('max-tokens')
+      if (typeof maxTokens === 'number' && maxTokens > ATTACHMENT_PDF_OCR_MAX_TOKENS) {
+        throw new CliUsageError(`--max-tokens must not exceed ${ATTACHMENT_PDF_OCR_MAX_TOKENS}`)
+      }
+      if (inputPath) {
+        operation = 'upload'
+        uploadMaxBytes = audio
+          ? AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES
+          : OCR_EXTRACTION_MAX_INPUT_BYTES
+      }
+      if (!hasModel || (!inputPath && !domainValues.has('artifact'))) break
+      params = audio ? fields('provider', 'model') : fields('backend', 'page-count')
+      if (maxTokens !== undefined) params.generationTokenLimit = maxTokens
+      if (inputPath) {
+        contract = audio ? audioTranscribeUploadRoute : ocrExtractUploadRoute
+        params.mimeType = resolveInputMimeType(
+          inputPath,
+          mimeType,
+          audio ? AUDIO_MIME_BY_EXTENSION : OCR_MIME_BY_EXTENSION
+        )
+        if (audio) {
+          params.filename = path.basename(inputPath)
+        } else if (
+          params.mimeType !== 'application/pdf' &&
+          (domainValues.has('page-count') || maxTokens !== undefined)
+        ) {
+          throw new CliUsageError('--page-count and --max-tokens are only valid for PDF input')
+        }
+      } else {
+        contract = audio ? audioTranscribeArtifactRoute : ocrExtractArtifactRoute
+        Object.assign(params, fields('artifact'))
+      }
+      break
+    }
+    default:
+      if (rpcInput) {
+        if (requireAll(...rpcInput.required)) {
+          params = { ...project(allowed, rpcInput.aliases), ...rpcInput.constants }
+        }
+        if (rpcInput.stdin) requireAll('stdin')
+      }
   }
 
   return {
@@ -1000,146 +799,109 @@ export function parseCliArguments(
     outputMode,
     timeoutMs,
     helpRequested,
-    operation:
-      commandKey === 'artifact get'
-        ? 'download'
-        : inputPath && (isAudioTranscribe || isOcrExtract || isSkillInstall)
-          ? 'upload'
-          : isModelInvoke || isMediaGenerate || isRunWatch
-            ? 'stream'
-            : 'rpc',
+    operation,
     params,
     ...(inputPath ? { inputPath } : {}),
-    ...(isAudioTranscribe && inputPath
-      ? { uploadMaxBytes: AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES }
-      : {}),
-    ...(isOcrExtract && inputPath ? { uploadMaxBytes: OCR_EXTRACTION_MAX_INPUT_BYTES } : {}),
-    ...(isSkillInstall && inputPath ? { uploadMaxBytes: SKILL_ARCHIVE_MAX_INPUT_BYTES } : {}),
+    ...(uploadMaxBytes !== undefined ? { uploadMaxBytes } : {}),
     ...(outputPath ? { outputPath } : {}),
     overwrite,
     readStdin
   }
 }
 
+const DOMAIN_USAGE = new Map<string, string>([
+  ['artifact', ' --id <artifact-id>'],
+  ['model', ' --provider <id> --model <id>'],
+  ['image', ' --provider <id> --model <id> (--prompt <text>|--stdin)'],
+  ['video', ' --provider <id> --model <id> (--prompt <text>|--stdin)'],
+  ['audio', ' --provider <id> --model <id> (--file <path>|--artifact <id>)'],
+  ['provider', ' --provider <id>'],
+  ['settings', ' --key <key> --value <json-scalar>'],
+  ['skill', ' --name <name> [--agent <id>]'],
+  ['mcp', ' --name <name>'],
+  ['agent', ' (--prompt <text>|--stdin) [--agent <id>] [--provider <id>] [--model <id>]'],
+  ['run', ' --run <run-id>'],
+  ['tool', ' <request JSON on stdin>']
+])
+
+const COMMAND_USAGE: Readonly<Record<string, string>> = {
+  'artifact get': ' --id <artifact-id> --out <path> [--overwrite]',
+  'model invoke': ' --provider <id> --model <id> (--prompt <text>|--stdin)',
+  'audio speak': ' --provider <id> --model <id> (--text <text>|--stdin)',
+  'ocr extract': ' (--file <path>|--artifact <id>)',
+  'provider list': ' [--enabled-only]',
+  'provider test': ' --provider <id> [--model <id>]',
+  'provider add': ' --name <name> --api-type <type> --base-url <url> [--enabled <bool>]',
+  'provider update':
+    ' --provider <id> [--name <name>] [--api-type <type>] [--base-url <url>] [--enabled <bool>]',
+  'provider set-credential': ' --provider <id> --stdin',
+  'model list': ' --provider <id>',
+  'model config-set': ' --provider <id> --model <id> --stdin',
+  'settings get': ' [--keys <key,key>]',
+  'skill list': ' [--agent <id>]',
+  'skill install': ' (--file <archive>|--url <https-url>) [--agent <id>] [--overwrite]',
+  'mcp list': '',
+  'mcp add': ' --name <name> --stdin',
+  'mcp update': ' --name <name> --stdin',
+  'run get': ' --run <run-id> [--cursor <json>] [--limit <n>]',
+  'run watch': ' --run <run-id> [--cursor <event-cursor>] [--limit <n>]',
+  'tool search': ' --query <text> [--limit <n>]',
+  'tool describe': ' --target <name>'
+}
+
+const COMMAND_HELP_LINES: Readonly<Record<string, readonly string[]>> = {
+  'model invoke': [
+    '  --system <text>       Add a system message',
+    '  --temperature <n>     Set sampling temperature (0..2)',
+    '  --max-tokens <n>      Set the output-token limit'
+  ],
+  'image generate': [
+    '  --size <value>       Set output dimensions',
+    '  --quality <value>    Set low, medium, high, or auto quality',
+    '  --format <value>     Set png, jpeg, or webp output',
+    '  --compression <n>    Set jpeg/webp compression (0..100)',
+    '  --background <value> Set auto or opaque background',
+    '  --moderation <value> Set auto or low moderation'
+  ],
+  'video generate': [
+    '  --seconds <value>    Set provider-specific clip seconds',
+    '  --size <value>       Set provider-specific dimensions',
+    '  --ratio <value>      Set aspect ratio',
+    '  --duration <n>       Set duration (-1..3600)',
+    '  --resolution <value> Set output resolution',
+    '  --watermark <bool>   Enable or disable watermarking',
+    '  --audio <bool>       Enable or disable generated audio'
+  ],
+  'audio speak': [
+    '  --voice <value>      Select a voice',
+    '  --format <value>     Set mp3, opus, aac, flac, wav, or pcm',
+    '  --speed <n>          Set playback speed (0.25..4)',
+    '  --instructions <text> Add provider-supported speech guidance'
+  ],
+  'audio transcribe': ['  --mime <type>        Override the MIME type inferred from --file'],
+  'ocr extract': [
+    '  --mime <type>        Override the MIME type inferred from --file',
+    '  --backend <value>    Select auto or cpu',
+    '  --page-count <n>     Provide a PDF page-count hint',
+    '  --max-tokens <n>     Limit PDF OCR output tokens'
+  ],
+  'agent run': [
+    '  --system <text>         Override the Agent system prompt',
+    '  --title <text>          Set the durable session title',
+    '  --project-dir <path>    Set the Agent working directory',
+    '  --skills <id,id>        Activate selected Skills',
+    '  --disable-tools <id,id> Disable selected Agent tools',
+    '  --max-turns <n>         Limit provider rounds (1..100)'
+  ],
+  'run get': ['  --cursor <json>        Read the next older message page'],
+  'run watch': ['  --cursor <value>       Resume after an event cursor']
+}
+
 export function formatCliHelp(command?: Pick<ParsedCliArguments, 'domain' | 'verb'>): string {
   if (command && command.domain !== 'help') {
-    const commandOptions =
-      command.domain === 'artifact'
-        ? command.verb === 'get'
-          ? ' --id <artifact-id> --out <path> [--overwrite]'
-          : ' --id <artifact-id>'
-        : command.domain === 'agent'
-          ? ' (--prompt <text>|--stdin) [--agent <id>] [--provider <id>] [--model <id>]'
-          : command.domain === 'tool'
-            ? command.verb === 'search'
-              ? ' --query <text> [--limit <n>]'
-              : command.verb === 'describe'
-                ? ' --target <name>'
-                : ' <request JSON on stdin>'
-            : command.domain === 'run'
-              ? command.verb === 'get'
-                ? ' --run <run-id> [--cursor <json>] [--limit <n>]'
-                : command.verb === 'watch'
-                  ? ' --run <run-id> [--cursor <event-cursor>] [--limit <n>]'
-                  : ' --run <run-id>'
-              : command.domain === 'model'
-                ? command.verb === 'invoke'
-                  ? ' --provider <id> --model <id> (--prompt <text>|--stdin)'
-                  : command.verb === 'list'
-                    ? ' --provider <id>'
-                    : ` --provider <id> --model <id>${command.verb === 'config-set' ? ' --stdin' : ''}`
-                : command.domain === 'image' || command.domain === 'video'
-                  ? ' --provider <id> --model <id> (--prompt <text>|--stdin)'
-                  : command.domain === 'audio' && command.verb === 'speak'
-                    ? ' --provider <id> --model <id> (--text <text>|--stdin)'
-                    : command.domain === 'audio'
-                      ? ' --provider <id> --model <id> (--file <path>|--artifact <id>)'
-                      : command.domain === 'ocr' && command.verb === 'extract'
-                        ? ' (--file <path>|--artifact <id>)'
-                        : command.domain === 'provider'
-                          ? command.verb === 'list'
-                            ? ' [--enabled-only]'
-                            : command.verb === 'add'
-                              ? ' --name <name> --api-type <type> --base-url <url> [--enabled <bool>]'
-                              : command.verb === 'update'
-                                ? ' --provider <id> [--name <name>] [--api-type <type>] [--base-url <url>] [--enabled <bool>]'
-                                : command.verb === 'set-credential'
-                                  ? ' --provider <id> --stdin'
-                                  : ` --provider <id>${command.verb === 'test' ? ' [--model <id>]' : ''}`
-                          : command.domain === 'settings' && command.verb === 'get'
-                            ? ' [--keys <key,key>]'
-                            : command.domain === 'settings'
-                              ? ' --key <key> --value <json-scalar>'
-                              : command.domain === 'skill'
-                                ? command.verb === 'list'
-                                  ? ' [--agent <id>]'
-                                  : command.verb === 'install'
-                                    ? ' (--file <archive>|--url <https-url>) [--agent <id>] [--overwrite]'
-                                    : ' --name <name> [--agent <id>]'
-                                : command.domain === 'mcp'
-                                  ? command.verb === 'list'
-                                    ? ''
-                                    : command.verb === 'add' || command.verb === 'update'
-                                      ? ' --name <name> --stdin'
-                                      : ' --name <name>'
-                                  : ''
-    const commandKey = `${command.domain} ${command.verb}`
-    const optionLines =
-      commandKey === 'model invoke'
-        ? [
-            '  --system <text>       Add a system message',
-            '  --temperature <n>     Set sampling temperature (0..2)',
-            '  --max-tokens <n>      Set the output-token limit'
-          ]
-        : commandKey === 'agent run'
-          ? [
-              '  --system <text>         Override the Agent system prompt',
-              '  --title <text>          Set the durable session title',
-              '  --project-dir <path>    Set the Agent working directory',
-              '  --skills <id,id>        Activate selected Skills',
-              '  --disable-tools <id,id> Disable selected Agent tools',
-              '  --max-turns <n>         Limit provider rounds (1..100)'
-            ]
-          : commandKey === 'run get'
-            ? ['  --cursor <json>        Read the next older message page']
-            : commandKey === 'run watch'
-              ? ['  --cursor <value>       Resume after an event cursor']
-              : commandKey === 'image generate'
-                ? [
-                    '  --size <value>       Set output dimensions',
-                    '  --quality <value>    Set low, medium, high, or auto quality',
-                    '  --format <value>     Set png, jpeg, or webp output',
-                    '  --compression <n>    Set jpeg/webp compression (0..100)',
-                    '  --background <value> Set auto or opaque background',
-                    '  --moderation <value> Set auto or low moderation'
-                  ]
-                : commandKey === 'video generate'
-                  ? [
-                      '  --seconds <value>    Set provider-specific clip seconds',
-                      '  --size <value>       Set provider-specific dimensions',
-                      '  --ratio <value>      Set aspect ratio',
-                      '  --duration <n>       Set duration (-1..3600)',
-                      '  --resolution <value> Set output resolution',
-                      '  --watermark <bool>   Enable or disable watermarking',
-                      '  --audio <bool>       Enable or disable generated audio'
-                    ]
-                  : commandKey === 'audio speak'
-                    ? [
-                        '  --voice <value>      Select a voice',
-                        '  --format <value>     Set mp3, opus, aac, flac, wav, or pcm',
-                        '  --speed <n>          Set playback speed (0.25..4)',
-                        '  --instructions <text> Add provider-supported speech guidance'
-                      ]
-                    : commandKey === 'audio transcribe'
-                      ? ['  --mime <type>        Override the MIME type inferred from --file']
-                      : commandKey === 'ocr extract'
-                        ? [
-                            '  --mime <type>        Override the MIME type inferred from --file',
-                            '  --backend <value>    Select auto or cpu',
-                            '  --page-count <n>     Provide a PDF page-count hint',
-                            '  --max-tokens <n>     Limit PDF OCR output tokens'
-                          ]
-                        : []
+    const commandKey = cliCommandKey(command.domain, command.verb)
+    const commandOptions = COMMAND_USAGE[commandKey] ?? DOMAIN_USAGE.get(command.domain) ?? ''
+    const optionLines = COMMAND_HELP_LINES[commandKey] ?? []
     return [
       `Usage: deepchat ${command.domain} ${command.verb}${commandOptions} [--json|--jsonl] [--timeout <ms>]`,
       '',

@@ -1,46 +1,36 @@
-/**
- * CopilotAdapter Unit Tests
- */
 import { describe, it, expect } from 'vitest'
 import { CopilotAdapter } from '../../../../../src/main/skill/sync/adapters/copilotAdapter'
-import type { CanonicalSkill, ParseContext } from '../../../../../src/shared/types/skillSync'
+import type { ParseContext } from '../../../../../src/shared/types/skillSync'
+import { checkRoundTrip, createSkill, describeDetection, markdown } from './adapterContract'
 
 describe('CopilotAdapter', () => {
   const adapter = new CopilotAdapter()
 
-  describe('detect', () => {
-    it('should detect content with tools array', () => {
-      const content = `---
-description: A prompt
-tools: ['read', 'edit']
----
-
-# Instructions`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-
-    it('should detect content with description but no name', () => {
-      const content = `---
-description: Just a description
----
-
-# Instructions`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-
-    it('should not detect Claude Code format (has name and description)', () => {
-      const content = `---
-name: my-skill
-description: Claude Code skill
----
-
-# Instructions`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-  })
+  describeDetection(adapter, [
+    [
+      'should detect content with tools array',
+      markdown(
+        `description: A prompt
+tools: ['read', 'edit']`,
+        '# Instructions'
+      ),
+      true
+    ],
+    [
+      'should detect content with description but no name',
+      markdown('description: Just a description', '# Instructions'),
+      true
+    ],
+    [
+      'should not detect Claude Code format (has name and description)',
+      markdown(
+        `name: my-skill
+description: Claude Code skill`,
+        '# Instructions'
+      ),
+      false
+    ]
+  ])
 
   describe('parse', () => {
     const baseContext: ParseContext = {
@@ -54,11 +44,7 @@ description: Claude Code skill
         filePath: '/path/my-prompt.prompt.md'
       }
 
-      const content = `---
-description: Test
----
-
-Content`
+      const content = markdown('description: Test', 'Content')
 
       const result = adapter.parse(content, context)
 
@@ -66,12 +52,11 @@ Content`
     })
 
     it('should map Copilot tools to DeepChat format', () => {
-      const content = `---
-description: Tool test
-tools: ['read', 'edit', 'runCommands', 'search/codebase']
----
-
-# Content`
+      const content = markdown(
+        `description: Tool test
+tools: ['read', 'edit', 'runCommands', 'search/codebase']`,
+        '# Content'
+      )
 
       const result = adapter.parse(content, baseContext)
 
@@ -82,12 +67,11 @@ tools: ['read', 'edit', 'runCommands', 'search/codebase']
     })
 
     it('should preserve unknown tool names', () => {
-      const content = `---
-description: Test
-tools: ['customTool', 'anotherTool']
----
-
-Content`
+      const content = markdown(
+        `description: Test
+tools: ['customTool', 'anotherTool']`,
+        'Content'
+      )
 
       const result = adapter.parse(content, baseContext)
 
@@ -96,12 +80,11 @@ Content`
     })
 
     it('should convert #file references to SKILL_ROOT paths', () => {
-      const content = `---
-description: Test
----
-
-Check #file:'docs/api.md' for API info.
+      const content = markdown(
+        'description: Test',
+        `Check #file:'docs/api.md' for API info.
 Also see #file:'rules/coding.md' for coding rules.`
+      )
 
       const result = adapter.parse(content, baseContext)
 
@@ -110,12 +93,11 @@ Also see #file:'rules/coding.md' for coding rules.`
     })
 
     it('should deduplicate mapped tools', () => {
-      const content = `---
-description: Test
-tools: ['read', 'read', 'edit']
----
-
-Content`
+      const content = markdown(
+        `description: Test
+tools: ['read', 'read', 'edit']`,
+        'Content'
+      )
 
       const result = adapter.parse(content, baseContext)
 
@@ -126,26 +108,15 @@ Content`
 
   describe('serialize', () => {
     it('should always add agent field', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test',
-        instructions: 'Content'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(createSkill())
 
       expect(result).toContain('agent: agent')
     })
 
     it('should map DeepChat tools to Copilot format', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test',
-        instructions: 'Content',
-        allowedTools: ['Read', 'Edit', 'Bash', 'Grep', 'Glob']
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({ allowedTools: ['Read', 'Edit', 'Bash', 'Grep', 'Glob'] })
+      )
 
       expect(result).toContain("'read'")
       expect(result).toContain("'edit'")
@@ -154,29 +125,23 @@ Content`
     })
 
     it('should convert SKILL_ROOT references to #file syntax', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test',
-        instructions: 'See ${SKILL_ROOT}/references/docs/api.md for details.'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({ instructions: 'See ${SKILL_ROOT}/references/docs/api.md for details.' })
+      )
 
       expect(result).toContain("#file:'docs/api.md'")
     })
 
     it('should add references as #file references', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test',
-        instructions: 'Main content.',
-        references: [
-          { name: 'guide.md', content: 'Guide', relativePath: 'references/guide.md' },
-          { name: 'rules.md', content: 'Rules', relativePath: 'references/rules.md' }
-        ]
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({
+          instructions: 'Main content.',
+          references: [
+            { name: 'guide.md', content: 'Guide', relativePath: 'references/guide.md' },
+            { name: 'rules.md', content: 'Rules', relativePath: 'references/rules.md' }
+          ]
+        })
+      )
 
       expect(result).toContain('## References')
       expect(result).toContain("#file:'references/guide.md'")
@@ -184,39 +149,23 @@ Content`
     })
 
     it('should quote description with special characters', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'A prompt: with special #chars',
-        instructions: 'Content'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({ description: 'A prompt: with special #chars' })
+      )
 
       expect(result).toContain('"A prompt: with special #chars"')
     })
 
     it('should output only content when no frontmatter needed', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: '',
-        instructions: 'Just content'
-      }
+      const result = adapter.serialize(
+        createSkill({ description: '', instructions: 'Just content' })
+      )
 
-      const result = adapter.serialize(skill)
-
-      // Should still have agent field
       expect(result).toContain('agent: agent')
     })
 
     it('should deduplicate mapped tools', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test',
-        instructions: 'Content',
-        allowedTools: ['Grep', 'Glob'] // Both map to search/codebase
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(createSkill({ allowedTools: ['Grep', 'Glob'] }))
 
       const matches = result.match(/'search\/codebase'/g)
       expect(matches?.length).toBe(1)
@@ -225,35 +174,28 @@ Content`
 
   describe('round-trip conversion', () => {
     it('should preserve data through parse and serialize cycle', () => {
-      const original = `---
-description: A code review prompt
+      const original = markdown(
+        `description: A code review prompt
 agent: agent
 model: gpt-4
-tools: ['read', 'edit']
----
-
-# Code Review
+tools: ['read', 'edit']`,
+        `# Code Review
 
 Review the code carefully.
 
 Check #file:'docs/standards.md' for coding standards.`
+      )
 
       const context: ParseContext = {
         toolId: 'copilot',
         filePath: '/path/to/review.prompt.md'
       }
 
-      const parsed = adapter.parse(original, context)
-      expect(parsed).toMatchObject({
+      const { parsed, reparsed } = checkRoundTrip(adapter, original, context, {
         name: 'review',
         description: 'A code review prompt',
         model: 'gpt-4'
       })
-      const serialized = adapter.serialize(parsed)
-      const reparsed = adapter.parse(serialized, context)
-
-      expect(reparsed.name).toBe(parsed.name)
-      expect(reparsed.description).toBe(parsed.description)
       expect(reparsed.model).toBe(parsed.model)
       expect(reparsed.allowedTools).toEqual(parsed.allowedTools)
     })

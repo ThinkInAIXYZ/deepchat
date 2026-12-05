@@ -40,29 +40,17 @@ function diffKnowledgeConfigs(
 }
 
 export class KnowledgeService implements KnowledgeServicePort {
-  /**
-   * 知识库存储目录
-   */
   private readonly storageDir
 
   private readonly configPort: KnowledgeServiceDeps['config']
 
-  /**
-   * File presenter for validation operations
-   */
   private readonly filePort: KnowledgeServiceDeps['files']
   private readonly dialogPort: KnowledgeServiceDeps['dialog']
   private readonly embeddingPort: KnowledgeServiceDeps['embeddings']
   private readonly events: KnowledgeEventPublisher
 
-  /**
-   * 全局任务调度器
-   */
   private readonly taskQueue: KnowledgeTaskQueue
 
-  /**
-   * 缓存 RAG 应用实例
-   */
   private readonly knowledgeBases: Map<string, KnowledgeBase>
   private readonly knowledgeBaseInitializations: Map<string, Promise<KnowledgeBase>>
 
@@ -84,9 +72,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     this.initStorageDir()
   }
 
-  /**
-   * 初始化知识库存储目录
-   */
   private initStorageDir = (): void => {
     if (!fs.existsSync(this.storageDir)) {
       fs.mkdirSync(this.storageDir, { recursive: true })
@@ -122,21 +107,12 @@ export class KnowledgeService implements KnowledgeServicePort {
     return isBuiltinKnowledgeSupported()
   }
 
-  /**
-   * Create a knowledge base (initialize RAG application)
-   * @param config Knowledge base configuration
-   */
   create = async (config: BuiltinKnowledgeConfig): Promise<void> => {
     await this.createKnowledgeBase(config)
   }
 
-  /**
-   * Update a knowledge base configuration
-   * @param config Knowledge base configuration
-   */
   update = async (config: BuiltinKnowledgeConfig): Promise<void> => {
     if (config.enabled) {
-      // 如果启用且缓存中存在，则更新配置
       const rag = this.getKnowledgeBase(config.id)
       if (rag) {
         rag.updateConfig(config)
@@ -150,15 +126,10 @@ export class KnowledgeService implements KnowledgeServicePort {
         initializingRag.updateConfig(config)
       }
     } else {
-      // 如果禁用且缓存中存在，关闭实例
       await this.closeKnowledgeBaseIfExists(config.id)
     }
   }
 
-  /**
-   * Delete a knowledge base (remove local storage)
-   * @param id Knowledge base ID
-   */
   delete = async (id: string): Promise<void> => {
     try {
       const initializingRag = await this.knowledgeBaseInitializations
@@ -186,11 +157,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     }
   }
 
-  /**
-   * 创建 RAG 应用实例
-   * @param params BuiltinKnowledgeConfig
-   * @returns KnowledgeBase
-   */
   private createKnowledgeBase = async (config: BuiltinKnowledgeConfig): Promise<KnowledgeBase> => {
     const cachedRag = this.getKnowledgeBase(config.id)
     if (cachedRag) {
@@ -242,11 +208,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     }
   }
 
-  /**
-   * 获取知识库实例
-   * @param id 知识库 ID
-   * @returns 知识库实例
-   */
   private getKnowledgeBase = (id: string): KnowledgeBase | null => {
     if (this.knowledgeBases.has(id)) {
       return this.knowledgeBases.get(id) as KnowledgeBase
@@ -254,16 +215,10 @@ export class KnowledgeService implements KnowledgeServicePort {
     return null
   }
 
-  /**
-   * 获取 RAG 应用实例
-   * @param id 知识库 ID
-   */
   private getOrCreateKnowledgeBase = async (id: string): Promise<KnowledgeBase> => {
-    // 缓存命中直接返回
     if (this.knowledgeBases.has(id)) {
       return this.knowledgeBases.get(id) as KnowledgeBase
     }
-    // 获取配置
     const configs = this.configPort.getKnowledgeConfigs()
     const config = configs.find((cfg) => cfg.id === id)
     if (!config) {
@@ -273,11 +228,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     return await this.createKnowledgeBase(config)
   }
 
-  /**
-   * 关闭 RAG 应用实例
-   * @param id 知识库 ID
-   * @returns void
-   */
   private closeKnowledgeBaseIfExists = async (id: string): Promise<void> => {
     const initializingRag = await this.knowledgeBaseInitializations.get(id)?.catch(() => undefined)
     const rag = this.getKnowledgeBase(id) ?? initializingRag
@@ -290,12 +240,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     }
   }
 
-  /**
-   * 获取向量数据库实例
-   * @param id 知识库 ID
-   * @param dimensions 向量维度
-   * @returns
-   */
   private openKnowledgeDatabase = async (
     id: string,
     dimensions: number,
@@ -307,7 +251,6 @@ export class KnowledgeService implements KnowledgeServicePort {
       await db.open()
       return db
     }
-    // 如果数据库不存在，则初始化
     const db = new KnowledgeDatabase(dbPath)
     await db.initialize(dimensions, {
       metric: getMetric(normalized)
@@ -367,9 +310,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     this.knowledgeBaseInitializations.clear()
   }
 
-  /**
-   * @returns return true if user confirmed to destroy knowledge, otherwise false
-   */
   async confirmShutdown(): Promise<boolean> {
     const status = this.taskQueue.getStatus()
     if (status.totalTasks === 0) {
@@ -399,9 +339,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     return await rag.similarityQuery(key)
   }
 
-  /**
-   * 获取知识库任务队列状态
-   */
   async getTaskQueueStatus() {
     return this.taskQueue.getStatus()
   }
@@ -432,11 +369,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     }
   }
 
-  /**
-   * Validates if a file is supported for knowledge base processing
-   * @param filePath Path to the file to validate
-   * @returns FileValidationResult with validation details
-   */
   async validateFile(filePath: string): Promise<FileValidationResult> {
     try {
       logger.info(`[RAG] Validating file for knowledge base: ${filePath}`)
@@ -463,10 +395,6 @@ export class KnowledgeService implements KnowledgeServicePort {
     }
   }
 
-  /**
-   * Gets all supported file extensions for knowledge base processing
-   * @returns Array of supported file extensions (without dots)
-   */
   async getSupportedFileExtensions(): Promise<string[]> {
     try {
       logger.info('[RAG] Getting supported file extensions')
@@ -477,7 +405,6 @@ export class KnowledgeService implements KnowledgeServicePort {
       const errorMessage = `Error getting supported extensions: ${error instanceof Error ? error.message : 'Unknown error'}`
       console.error(`[RAG] ${errorMessage}`, error)
 
-      // Return fallback extensions if service fails
       const fallbackExtensions = [
         'txt',
         'md',

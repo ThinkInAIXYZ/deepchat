@@ -23,7 +23,6 @@ interface Row {
   sealed_cursor: string | null
 }
 
-/** Import identity/progress only. The snapshot and its canonical receipt live in dim. */
 export class DimSessionImportsTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'dim_session_imports')

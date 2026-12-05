@@ -58,11 +58,11 @@ export const projectReorderEnvironmentsRoute = defineRouteContract({
   })
 })
 
+const projectPathInputSchema = () => z.object({ path: z.string().trim().min(1) })
+
 export const projectArchiveEnvironmentRoute = defineRouteContract({
   name: 'project.archiveEnvironment',
-  input: z.object({
-    path: z.string().trim().min(1)
-  }),
+  input: projectPathInputSchema(),
   output: z.object({
     updated: z.boolean(),
     version: RevisionSchema
@@ -71,9 +71,7 @@ export const projectArchiveEnvironmentRoute = defineRouteContract({
 
 export const projectRestoreEnvironmentRoute = defineRouteContract({
   name: 'project.restoreEnvironment',
-  input: z.object({
-    path: z.string().trim().min(1)
-  }),
+  input: projectPathInputSchema(),
   output: z.object({
     updated: z.boolean()
   })
@@ -81,9 +79,7 @@ export const projectRestoreEnvironmentRoute = defineRouteContract({
 
 export const projectRemoveEnvironmentRoute = defineRouteContract({
   name: 'project.removeEnvironment',
-  input: z.object({
-    path: z.string().trim().min(1)
-  }),
+  input: projectPathInputSchema(),
   output: z.object({
     clearedSessionIds: z.array(z.string())
   })
@@ -91,9 +87,7 @@ export const projectRemoveEnvironmentRoute = defineRouteContract({
 
 export const projectOpenDirectoryRoute = defineRouteContract({
   name: 'project.openDirectory',
-  input: z.object({
-    path: z.string().trim().min(1)
-  }),
+  input: projectPathInputSchema(),
   output: z.object({
     opened: z.boolean()
   })
@@ -101,9 +95,7 @@ export const projectOpenDirectoryRoute = defineRouteContract({
 
 export const projectPathExistsRoute = defineRouteContract({
   name: 'project.pathExists',
-  input: z.object({
-    path: z.string().trim().min(1)
-  }),
+  input: projectPathInputSchema(),
   output: z.object({
     exists: z.boolean()
   })

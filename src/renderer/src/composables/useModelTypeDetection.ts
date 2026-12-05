@@ -1,10 +1,7 @@
-// === Vue Core ===
 import { computed, watch, ref, type ComputedRef, type Ref } from 'vue'
 
-// === Stores ===
 import { useModelConfigStore } from '@/stores/modelConfigStore'
 
-// === Interfaces ===
 export interface UseModelTypeDetectionOptions {
   modelId: Ref<string | undefined>
   providerId: Ref<string | undefined>
@@ -20,44 +17,27 @@ export interface UseModelTypeDetectionReturn {
   modelReasoning: Ref<boolean>
 }
 
-/**
- * Composable for detecting model types and their special requirements
- * Handles model-specific UI logic and feature availability
- */
 export function useModelTypeDetection(
   options: UseModelTypeDetectionOptions
 ): UseModelTypeDetectionReturn {
   const { modelId, providerId, modelType } = options
   const modelConfigStore = useModelConfigStore()
 
-  // === Local State ===
   const modelReasoning = ref(false)
   let requestId = 0
 
-  // === Computed Properties ===
-
-  /**
-   * Checks if current model is an image generation model
-   */
   const isImageGenerationModel = computed(() => {
     return modelType.value === 'imageGeneration'
   })
 
-  /**
-   * Checks if current model is a video generation model
-   */
   const isVideoGenerationModel = computed(() => {
     return modelType.value === 'videoGeneration'
   })
 
-  /**
-   * Checks if current model is a TTS model
-   */
   const isTtsModel = computed(() => {
     return modelType.value === 'tts'
   })
 
-  // === Internal Methods ===
   const fetchModelReasoning = async () => {
     const currentRequestId = ++requestId
     const currentModelId = modelId.value
@@ -81,10 +61,8 @@ export function useModelTypeDetection(
     }
   }
 
-  // === Watchers ===
   watch(() => [modelId.value, providerId.value], fetchModelReasoning, { immediate: true })
 
-  // === Return Public API ===
   return {
     isImageGenerationModel,
     isVideoGenerationModel,

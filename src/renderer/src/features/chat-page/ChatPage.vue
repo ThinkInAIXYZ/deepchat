@@ -76,7 +76,7 @@
             >
               <span
                 data-testid="history-loading-label"
-                class="inline-flex rounded-full bg-background/80 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                class="inline-flex rounded-md border bg-card px-3 py-1 text-xs text-muted-foreground shadow-[var(--dc-panel-shadow)]"
               >
                 {{ t('common.loading') }}
               </span>
@@ -88,7 +88,7 @@
               role="alert"
             >
               <div
-                class="inline-flex items-center gap-2 rounded-full bg-background/80 px-2 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                class="inline-flex items-center gap-2 rounded-md border bg-card px-2 py-1 text-xs text-card-foreground shadow-[var(--dc-panel-shadow)]"
               >
                 <span>{{ t('common.error.requestFailed') }}</span>
                 <DcButton
@@ -144,7 +144,6 @@
             <div class="h-px w-full" aria-hidden="true" />
           </div>
         </div>
-        <!-- The rail stays fixed in the reserved space before the transcript's scrollbar. -->
         <ChatMinimap
           class="col-start-2 row-start-1"
           :visible="showChatMinimap"
@@ -180,7 +179,6 @@
           @respond="onToolInteractionRespond"
         />
       </div>
-      <!-- Composer is outside message scroll geometry. -->
       <div
         v-if="!isReadOnlySession"
         data-testid="chat-composer-region"
@@ -208,26 +206,18 @@
               @retry-queue="onPendingInputRetry"
               @resolve-blocked="onPendingInputResolve"
             />
-            <!-- Anchor the plan/question float to the outer .relative (which includes the queue lane)
-                 so bottom:calc(100%+0.75rem) lifts it above PendingInputLane instead of covering it. -->
             <div>
-              <!-- Always mounted: unmounting this container in the same tick the pill hides would
-                   skip the pill's leave transition. Its children are conditional and it has no size
-                   of its own while they are all hidden. -->
               <div
                 class="pointer-events-none absolute inset-x-0 bottom-[calc(100%+0.75rem)] flex w-full flex-col items-center gap-2"
                 style="z-index: var(--dc-z-float)"
                 data-testid="chat-interaction-layer"
               >
-                <!-- Slim dock bar with Question chip. -->
                 <ChatInteractionDock
                   :interaction="activePendingInteraction"
                   :elicitation="acpElicitation"
                   :processing="isHandlingInteraction"
                   @respond="onToolInteractionRespond"
                 />
-                <!-- Last child of the bottom-anchored column, so the pill stays directly above the
-                     composer instead of riding to the top of an expanded interaction panel. -->
                 <ScrollToLatestPill
                   :visible="showScrollToLatest"
                   :count="messagesBelowViewport.length"
@@ -239,8 +229,6 @@
                 data-testid="chat-input-memory-host"
                 class="mx-auto flex w-full max-w-[var(--dc-chat-content-width)] flex-col"
               >
-                <!-- Keep input/status mounted during permission/question so TipTap draft, IME,
-                     and StatusBar watchers are not torn down. Hide with v-show + inert. -->
                 <div
                   v-show="!activePendingInteraction"
                   class="flex w-full flex-col"
@@ -502,7 +490,6 @@ const INITIAL_MESSAGE_RESTORE_COUNT = 100
 const MESSAGE_WINDOWING_THRESHOLD = 160
 const MESSAGE_INITIAL_WINDOW_COUNT = 90
 const MESSAGE_WINDOW_OVERSCAN_PX = 2400
-/** After the user stops scrolling, wait this long before resuming windowing/measure. */
 const SCROLL_IDLE_MS = 140
 const isAcpWorkdirMissing = computed(() => {
   const activeSession = sessionStore.activeSession
@@ -530,7 +517,6 @@ const {
     recordChatSessionPerformance('secondary-state-ready', id, chatScrollSessionEpoch)
 })
 
-// --- Auto-scroll ---
 const scrollContainer = ref<HTMLDivElement | null>(null)
 const messageSearchRoot = ref<HTMLDivElement | null>(null)
 const chatInputHeroHostRef = ref<HTMLDivElement | null>(null)
@@ -554,9 +540,6 @@ const TOP_HISTORY_THRESHOLD = 80
 const MESSAGE_JUMP_RETRY_INTERVAL = 80
 const MESSAGE_HIGHLIGHT_DURATION = 2000
 const MAX_MESSAGE_JUMP_RETRIES = 8
-// Space is intentionally absent: it is composer input now (type-to-focus claims
-// it and prevents the native scroll), so it must not mark restore-time scroll
-// intent either.
 const SESSION_RESTORE_SCROLL_INTENT_KEYS = new Set([
   'ArrowUp',
   'ArrowDown',
@@ -567,23 +550,10 @@ const SESSION_RESTORE_SCROLL_INTENT_KEYS = new Set([
 ])
 const traceMessageId = ref<string | null>(null)
 const sidepanelStore = useSidepanelStore()
-/**
- * Scheduled retries, keyed by message. Each entry carries the resolver of the promise the caller is
- * awaiting, so cancelling a retry can report "not reached" instead of leaving that caller waiting
- * forever for a timer that will never fire.
- */
 const messageJumpTimers = new Map<string, { timer: number; resolve: (reached: boolean) => void }>()
 
-/**
- * Generation counter for message jumps. Every fresh jump bumps it, and a jump that awaited the DOM
- * compares it before acting, so a superseded jump stops instead of dragging the viewport back.
- */
 let messageJumpSeq = 0
 
-/**
- * Ends every pending jump: cancels the scheduled retries, tells their callers the target was not
- * reached, and moves the generation on so a jump still awaiting the DOM stops acting.
- */
 function cancelPendingMessageJumps(): void {
   messageJumpSeq += 1
   for (const pending of messageJumpTimers.values()) {
@@ -593,23 +563,14 @@ function cancelPendingMessageJumps(): void {
   messageJumpTimers.clear()
 }
 
-/**
- * Counts user gestures on the message list. `jumpToMessage` compares this before retrying so a
- * retry can never override a gesture that already cancelled the pending navigation.
- */
 let userGestureSeq = 0
 let scrollReadFrame: number | null = null
-// The immediate session watcher can call clearMessageWindowMeasurements before
-// messageWindow exists; keep this no-op forward reference and rebind it to
-// messageWindow.clearMeasurements after useMessageWindow is created below.
 let clearMessageWindowMeasurements = () => {}
 let captureMessageWindowMeasurements = (): MessageMeasurementSnapshot => ({})
 let pendingMessageWindowMeasurements: MessageMeasurementSnapshot | null = null
 let restoreMessageWindowMeasurements = (snapshot: MessageMeasurementSnapshot) => {
   pendingMessageWindowMeasurements = snapshot
 }
-// Rebound after useChatSearch is created below (it needs the message window, which
-// is set up after the session-change watch that calls these on first run).
 let clearChatSearchStateRef = () => {}
 let clearMessageActionsForSessionChange = () => {}
 let switchComposerSessionDraft = (_previousSessionId: string | undefined, _sessionId: string) => {}
@@ -654,33 +615,15 @@ function isBottomFollowingMode(): boolean {
   )
 }
 
-/**
- * The indicator appears whenever the viewport is not at the bottom. `nearBottom` is the controller's
- * own 80px proximity flag, so the indicator cannot disagree with auto-follow about where "the
- * bottom" is. Message count is separate because a single tall message can leave the viewport far
- * from the bottom with nothing below it.
- */
 const showScrollToLatest = computed(
   () => displayMessages.value.length > 0 && !chatScrollController.state.value.nearBottom
 )
 
-/**
- * Explicit user action: hand ownership back to the controller as a bottom request. `bottom` targets
- * always resolve, so unlike message targets this cannot be accepted and then dropped without a
- * write, which is why no retry loop is needed here.
- */
 function returnToLatest(): void {
-  // A pending jump retry would re-issue an explicit navigation, which the controller accepts
-  // unconditionally, and pull the viewport away from the bottom the user just asked for.
   cancelPendingMessageJumps()
   requestChatScroll('user-return-to-bottom', { kind: 'bottom' })
 }
 
-/**
- * Starts a new jump generation. Any jump still awaiting the DOM becomes superseded the moment this
- * is called, which is what keeps a rapid sequence of clicks on the message map from being undone by
- * a retry that belongs to an earlier one.
- */
 function startMessageJump(messageId: string, reason: ChatScrollReason): Promise<boolean> {
   cancelPendingMessageJumps()
   return jumpToMessage(messageId, reason, 0, userGestureSeq, messageJumpSeq)
@@ -862,10 +805,6 @@ async function loadOlderMessagesAtTop(options: { force?: boolean } = {}): Promis
   const requestId = currentRestoreRequestId()
   const previousScrollHeight = el.scrollHeight
   const previousEntryCount = messageWindow.entries.value.length
-  // Use a stable row in the virtual layout as the pagination anchor. DOM scrollHeight
-  // is not stable here: prepending changes the virtual window before it changes the
-  // viewport, so the old and new DOM can contain different rows with different
-  // estimate errors.
   const firstExistingEntry = messageWindow.entries.value[0]
   const historyAnchor: HistoryLayoutAnchor | null = firstExistingEntry
     ? { messageId: firstExistingEntry.id, layoutTop: firstExistingEntry.top }
@@ -900,8 +839,6 @@ async function loadOlderMessagesAtTop(options: { force?: boolean } = {}): Promis
     const updatedContainer = scrollContainer.value
     if (!updatedContainer) return
 
-    // A short list renders every row, so its DOM height delta is exact and avoids
-    // using estimated heights before media and rich content finish layout.
     requestChatScroll(
       'history-prepend',
       {
@@ -916,9 +853,6 @@ async function loadOlderMessagesAtTop(options: { force?: boolean } = {}): Promis
   const layoutDelta = nextAnchorEntry.top - historyAnchor.layoutTop
   const targetScrollTop = container.scrollTop + layoutDelta
 
-  // Point windowing at the post-prepend viewport before Vue commits the new DOM.
-  // This avoids rendering the newly prepended top window for one frame and then
-  // swapping back to the user's reading window after scroll compensation.
   scrollViewportTop.value = targetScrollTop
   scrollViewportHeight.value = container.clientHeight
 
@@ -933,13 +867,6 @@ async function loadOlderMessagesAtTop(options: { force?: boolean } = {}): Promis
   requestChatScroll('history-prepend', { kind: 'absolute', top: targetScrollTop }, true)
 }
 
-/**
- * Requests a controller navigation to a message and highlights it once it is on screen.
- *
- * Shared by the Spotlight deep link and the "scroll to latest" indicator. Returns whether the
- * target was reached: a caller with its own pending state keeps it until this resolves true.
- * Retries are keyed by message so a repeated request cannot stack timers.
- */
 async function jumpToMessage(
   messageId: string,
   reason: ChatScrollReason,
@@ -947,18 +874,12 @@ async function jumpToMessage(
   gestureSeqAtStart: number = userGestureSeq,
   jumpSeqAtStart: number = messageJumpSeq
 ): Promise<boolean> {
-  // Checked before any request: a retry that arrives after the user gestured must not re-issue an
-  // explicit navigation, which the controller would accept and use to pull the viewport back.
   if (!canAttemptMessageJump({ attempt, gestureSeqAtStart, currentGestureSeq: userGestureSeq })) {
     return false
   }
 
   await nextTick()
 
-  // Cancelling the pending jumps only covers the timers that existed at that moment. This jump may
-  // have been awaiting the DOM while a newer one started, so it re-checks its generation before it
-  // acts — otherwise it would register a fresh timer below and drag the viewport back to its own
-  // message.
   if (isSupersededMessageJump({ jumpSeqAtStart, currentJumpSeq: messageJumpSeq })) {
     return false
   }
@@ -981,9 +902,6 @@ async function jumpToMessage(
   const target = messageSearchRoot.value?.querySelector<HTMLElement>(messageIdSelector(messageId))
 
   if (!target) {
-    // Retry briefly while virtualized / async-rendered message content settles after session switch,
-    // but never after the user has taken the viewport back: re-issuing an explicit navigation would
-    // override the cancellation their gesture just performed.
     if (
       !shouldRetryMessageJump({
         attempt,
@@ -995,9 +913,6 @@ async function jumpToMessage(
       return false
     }
 
-    // The caller keeps its own pending state until this resolves, so a retry reports the outcome of
-    // the whole chain rather than an immediate "not yet" — otherwise a jump that succeeds on a later
-    // attempt leaves that pending state behind forever.
     const scheduled = messageJumpTimers.get(messageId)
     if (scheduled) {
       window.clearTimeout(scheduled.timer)
@@ -1059,7 +974,6 @@ const {
   messageStore,
   sessionStore,
   modelStore,
-  // Compaction keeps the session busy without starting an assistant reply.
   isGenerating: computed(
     () =>
       isGenerating.value &&
@@ -1166,25 +1080,14 @@ const minimapTicks = computed(() =>
 
 const minimapViewport = computed(() =>
   buildMinimapViewportWindow({
-    // Entries live in message-window coordinates, so the scroll offset is rebased exactly like the
-    // windowing range and the below-viewport count rebase it.
     viewportTop: Math.max(scrollViewportTop.value - messageWindowOriginTop.value, 0),
     viewportHeight: scrollViewportHeight.value,
     totalHeight: messageWindow.totalHeight.value
   })
 )
 
-/**
- * The rail is worth a column of its own as soon as there is more than one message to navigate. It
- * scrolls itself when the marks no longer fit, so it does not need the conversation to overflow the
- * viewport first.
- */
 const showChatMinimap = computed(() => minimapTicks.value.length > 0)
 
-/**
- * Text for the map's hover card. Only the hovered message is projected, so the preview costs one
- * message no matter how long the conversation is.
- */
 const hoveredMinimapMessageId = ref<string | null>(null)
 const minimapPreviewText = computed(() => {
   const messageId = hoveredMinimapMessageId.value
@@ -1220,7 +1123,6 @@ const {
 })
 clearChatSearchStateRef = clearChatSearchState
 
-// Load messages when sessionId changes, then scroll to bottom
 watch(
   () => props.sessionId,
   async (id, previousId) => {
@@ -1411,7 +1313,6 @@ async function onToolInteractionRespond(response: ToolInteractionResponse) {
   await submitToolInteraction(response)
   await nextTick()
   if (sessionId !== props.sessionId || activePendingInteraction.value) return
-  // Do not steal focus if the user moved elsewhere while the response was saving.
   const active = document.activeElement
   if (active !== document.body && !active?.closest('[data-testid="agent-interaction-dock"]')) {
     return
@@ -1438,11 +1339,6 @@ watch(
   { immediate: true, flush: 'post' }
 )
 
-/**
- * Type-to-focus only when the composer can actually take focus: a read-only
- * (subagent) session does not render it at all, and a pending tool interaction
- * leaves it inert.
- */
 const isComposerInputRoutingEnabled = computed(
   () =>
     !isReadOnlySession.value &&
@@ -1455,7 +1351,6 @@ useComposerInputRouting({
   chatInputRef
 })
 
-// Announce state transitions, not token updates; users read response content in the transcript.
 const generationAnnouncement = computed(() => {
   if (isSessionViewPreparing.value) return ''
   if (activePendingInteraction.value) {
@@ -1730,7 +1625,6 @@ function onMessageTapeInspector(messageId: string) {
 
 onMounted(() => {
   startChatPageEventBridge()
-  // 初始化滚动状态
   const el = scrollContainer.value
   if (el) {
     syncMessageViewportMetrics(el)
@@ -1779,8 +1673,6 @@ onUnmounted(() => {
 
 .message-list-container {
   scrollbar-gutter: stable both-edges;
-  /* Avoid will-change: scroll-position — it promotes a huge layer and hurts
-     scroll performance with windowed message rows. */
   overscroll-behavior: contain;
   overflow-anchor: none;
   scroll-behavior: auto;

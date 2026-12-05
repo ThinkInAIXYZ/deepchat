@@ -1,4 +1,3 @@
-// FileSystemServer has been removed - filesystem capabilities are now provided via Agent tools
 import { BochaSearchServer } from './bochaSearchServer'
 import { BraveSearchServer } from './braveSearchServer'
 import { ContextSearchServer } from './contextSearchServer'
@@ -43,7 +42,6 @@ function buildInMemoryServer(
   env?: Record<string, unknown>
 ) {
   switch (serverName) {
-    // buildInFileSystem has been removed - filesystem capabilities are now provided via Agent tools
     case 'bochaSearch':
       return new BochaSearchServer(env)
     case 'braveSearch':
@@ -75,7 +73,6 @@ function buildInMemoryServer(
         dependencies.settings
       )
     case 'deepchat/apple-server':
-      // 只在 macOS 上创建 AppleServer
       if (process.platform !== 'darwin') {
         throw new Error('Apple Server is only supported on macOS')
       }

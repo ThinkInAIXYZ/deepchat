@@ -85,7 +85,6 @@
     </div>
   </div>
 
-  <!-- 模型配置对话框 -->
   <ModelConfigDialog
     v-if="showConfigDialog"
     v-model:open="showConfigDialog"
@@ -156,7 +155,6 @@ const emit = defineEmits<{
   configChanged: []
 }>()
 
-// 配置对话框状态
 const showConfigDialog = ref(false)
 
 const onEnabledChange = (enabled: boolean) => emit('enabledChange', enabled)

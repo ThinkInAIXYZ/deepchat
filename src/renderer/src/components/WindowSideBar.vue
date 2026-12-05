@@ -10,7 +10,6 @@
         <div class="flex items-center gap-1">
           <DropdownMenu>
             <DropdownMenuTrigger as-child>
-              <!-- Keep the anchor DOM stable across sidebar states. -->
               <DcButton
                 data-testid="sidebar-agent-selector"
                 :data-selected-agent-id="sidebarSelectedAgentId ?? '__all__'"
@@ -40,7 +39,6 @@
                 />
               </DcButton>
             </DropdownMenuTrigger>
-            <!-- Available height limits scrolling without repositioning over the title bar. -->
             <DropdownMenuContent
               data-testid="sidebar-agent-menu"
               side="bottom"
@@ -89,13 +87,13 @@
         <div class="mt-2 flex flex-col gap-1">
           <DcButton
             data-testid="app-new-chat-button"
-            variant="ghost"
+            variant="outline"
             icon="lucide:square-pen"
             :label="t('common.newChat')"
             :tooltip="t('common.newChat')"
             :tooltip-delay-duration="200"
             tooltip-side="right"
-            class="h-8 justify-start px-2 has-[>svg]:px-2 text-sm font-normal"
+            class="h-8 justify-start bg-card px-2 text-sm font-medium has-[>svg]:px-2"
             @click="handleNewChat"
           >
             <span v-if="!collapsed">{{ t('common.newChat') }}</span>
@@ -138,7 +136,6 @@
           />
         </div>
 
-        <!-- Empty state -->
         <DcEmpty
           v-if="
             sessionStore.hasLoadedInitialPage &&
@@ -152,7 +149,6 @@
           :description="t('chat.sidebar.emptyDescription')"
         />
 
-        <!-- Session list -->
         <div
           ref="sessionListRef"
           class="session-list min-h-0 flex-1 overflow-y-auto px-2"
@@ -791,17 +787,13 @@ const spotlightStore = useSpotlightStore()
 const themeStore = useThemeStore()
 const pluginCatalogStore = usePluginCatalogStore()
 
-// line-md 过渡图标自带线条流动动画：切到该模式时，线条会绘制/morph 成对应形状
 const themeIcon = computed(() => {
   switch (themeStore.themeMode) {
     case 'light':
-      // 线条流动收拢成太阳（光线逐根画出）
       return 'line-md:moon-to-sunny-outline-transition'
     case 'dark':
-      // 太阳线条流动 morph 成月亮
       return 'line-md:sunny-outline-to-moon-transition'
     default:
-      // 显示器轮廓线条逐段绘制
       return 'line-md:monitor'
   }
 })
@@ -841,8 +833,6 @@ const selectedAgentName = computed(
 )
 
 const sessionListRef = ref<HTMLElement | null>(null)
-// Shared with the reorder/auto-fill/group composables: a group drag pauses collapse
-// sync, scroll pagination and viewport auto-fill until the drop settles.
 const isProjectGroupDragging = ref(false)
 const deleteTargetSession = ref<UISession | null>(null)
 
@@ -977,10 +967,6 @@ const {
 })
 
 const sessionRowsStatic = ref(sessionStore.loading || sessionStore.loadingMore)
-// A collapsed chat section hides its rows with `display: none`, so their layout boxes measure as
-// (0, 0) and TransitionGroup's FLIP would slide every row in from the viewport origin on expand.
-// This watcher runs pre-flush, so the patch that re-shows the section already renders the rows
-// static; motion resumes a frame later for regular list changes.
 const chatSectionVisibilityStatic = ref(false)
 const chatSessionRowsStatic = computed(
   () =>

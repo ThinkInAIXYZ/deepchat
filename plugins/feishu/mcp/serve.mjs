@@ -143,9 +143,7 @@ function startWarningServer() {
           continue
         }
         handleWarningRequest(message)
-      } catch {
-        // Ignore malformed frames and keep the warning server alive.
-      }
+      } catch {}
     }
   })
 

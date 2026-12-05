@@ -298,7 +298,6 @@ describe('MarkdownRenderer', () => {
     expect(prefix.attributes('data-custom-id')).toMatch(/::prefix$/)
     expect(tail.attributes('data-final')).toBe('false')
     expect(tail.attributes('data-custom-id')).toMatch(/::tail$/)
-    // Prefix + tail together reconstruct the whole document.
     expect(prefix.attributes('data-content') + tail.attributes('data-content')).toBe(longContent)
   })
 

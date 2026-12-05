@@ -32,7 +32,6 @@ export function convertDeepChatToNowledgeMemFormat(
       const userContent = message.content as UserMessageContent
       const messageText = getExportedUserMessageText(userContent)
 
-      // Store message-level metadata in array
       const messageMetadata: any = {
         index: i,
         timestamp: message.timestamp,
@@ -54,7 +53,6 @@ export function convertDeepChatToNowledgeMemFormat(
     } else if (message.role === 'assistant') {
       const assistantBlocks = message.content as AssistantMessageBlock[]
 
-      // Combine content blocks into a single message
       let content = ''
       const metadata: {
         tool_calls: any[]
@@ -128,10 +126,8 @@ export function convertDeepChatToNowledgeMemFormat(
         }
       }
 
-      // Add token usage and generation info from message metadata
       Object.assign(metadata, extractTokenMetadata(message))
 
-      // Store message-level metadata
       const assistantMessageMetadata: any = {
         index: i,
         timestamp: message.timestamp,
@@ -141,7 +137,6 @@ export function convertDeepChatToNowledgeMemFormat(
         artifacts: metadata.artifacts || []
       }
 
-      // Add token usage and generation info to per-message metadata
       const tokenMeta = extractTokenMetadata(message)
       if (tokenMeta.tokens) {
         assistantMessageMetadata.tokens = tokenMeta.tokens
@@ -157,7 +152,6 @@ export function convertDeepChatToNowledgeMemFormat(
         content: content.trim()
       })
     } else if (message.role === 'system') {
-      // Handle system messages if they exist
       nowledgeMessages.push({
         role: 'system',
         content:
@@ -224,7 +218,6 @@ function extractTokenMetadata(message: Message): {
       result.tokens = {
         input,
         output,
-        // Match usage stats: keep a recorded total, including 0; otherwise add the parts.
         total: typeof recordedTotal === 'number' ? recordedTotal || 0 : input + output
       }
     }
@@ -251,9 +244,6 @@ export function buildNowledgeMemExportContent(
   }
 }
 
-/**
- * Validates if the converted thread meets nowledge-mem API requirements
- */
 export function validateNowledgeMemThread(thread: NowledgeMemThread): {
   valid: boolean
   errors: string[]

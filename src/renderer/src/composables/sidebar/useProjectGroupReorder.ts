@@ -14,7 +14,6 @@ interface UseProjectGroupReorderOptions {
   collapsed: MaybeRefOrGetter<boolean>
   pinFlightSessionId: MaybeRefOrGetter<string | null>
   workspaceGroups: MaybeRefOrGetter<SidebarWorkspaceGroup[]>
-  /** Shared drag flag owned by the component so sibling composables can pause on it. */
   isProjectGroupDragging: Ref<boolean>
   isActiveProjectDirectoryGroup: (group: SessionGroup) => boolean
   getGroupIdentifier: (group: SessionGroup) => string
@@ -23,11 +22,6 @@ interface UseProjectGroupReorderOptions {
   onDragStart?: () => void
 }
 
-/**
- * Drag-and-drop plus menu-based reordering for active workspace groups. Reorders are
- * committed to the project store as a full environment order, preserving hidden
- * environments in their current slots.
- */
 export function useProjectGroupReorder(options: UseProjectGroupReorderOptions) {
   const { sessionStore, projectStore, sessionListRef, isProjectGroupDragging } = options
 

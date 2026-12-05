@@ -1,9 +1,3 @@
-/**
- * Pure helpers that map between cron expressions and the preset controls shown in
- * the scheduled-task editor. The editor keeps the cron expression as the single
- * source of truth, so every helper is total and never throws on user input.
- */
-
 export type CronScheduleKind =
   | 'every5Minutes'
   | 'hourly'

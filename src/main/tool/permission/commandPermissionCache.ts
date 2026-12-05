@@ -41,9 +41,6 @@ export class CommandPermissionCache {
     this.onceCache.delete(conversationId)
   }
 
-  /**
-   * Copy session-scoped approvals only (not one-shot). Used for parent → subagent inheritance.
-   */
   cloneConversation(sourceConversationId: string, targetConversationId: string): void {
     const sourceId = sourceConversationId?.trim()
     const targetId = targetConversationId?.trim()

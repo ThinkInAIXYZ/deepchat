@@ -101,7 +101,6 @@ export class ServerManager {
     }
   }
 
-  // Test npm registry speed and return best choice
   async testNpmRegistrySpeed(useCache: boolean = true): Promise<string> {
     const customRegistry = this.mcpSettings.getCustomNpmRegistry()
     if (customRegistry) {
@@ -132,7 +131,6 @@ export class ServerManager {
     const timeout = 10000
     const testPackage = 'tiny-runtime-injector'
 
-    // Get proxy configuration
     const proxyUrl = proxyConfig.getProxyUrl()
     const proxyOptions = (() => {
       if (!proxyUrl) return {}
@@ -177,7 +175,6 @@ export class ServerManager {
       })
     )
 
-    // Filter successful requests and sort by response time
     const successfulResults = results
       .filter((result) => result.success)
       .sort((a, b) => a.time - b.time)
@@ -205,14 +202,13 @@ export class ServerManager {
     return bestRegistry
   }
 
-  // Get npm registry
   getNpmRegistry(): string | null {
     return this.npmRegistry
   }
 
   async refreshNpmRegistry(): Promise<string> {
     logger.info('[NPM Registry] Manual refresh triggered')
-    return await this.testNpmRegistrySpeed(false) // Don't use cache
+    return await this.testNpmRegistrySpeed(false)
   }
 
   async updateNpmRegistryInBackground(): Promise<void> {
@@ -222,7 +218,6 @@ export class ServerManager {
         return
       }
 
-      // Check if update is needed
       if (this.mcpSettings.isNpmRegistryCacheValid()) {
         logger.info('[NPM Registry] Cache is still valid, skipping background update')
         return
@@ -235,12 +230,10 @@ export class ServerManager {
     }
   }
 
-  // Get uv registry
   getUvRegistry(): string | null {
     return this.uvRegistry
   }
 
-  // Get running clients
   async getRunningClients(): Promise<McpClient[]> {
     const clients: McpClient[] = []
     for (const [name, client] of this.clients.entries()) {
@@ -321,8 +314,6 @@ export class ServerManager {
       if (this.isStaleStart(name, epoch)) {
         return 'stopped'
       }
-      // Runtime adapters own every field they override. In particular, replacing env preserves the
-      // minimal child-process boundary instead of merging stale persisted variables back into it.
       serverConfig = options.configOverride
         ? {
             ...persistedServerConfig,
@@ -395,8 +386,6 @@ export class ServerManager {
 
       console.error(`Failed to start MCP server ${name}:`, error)
 
-      // Retain the inactive client so diagnostics can report the terminal lifecycle until the
-      // user restarts or stops it. A later start replaces this client through the normal path.
       this.setServerLastError(name, error)
       const authHandled =
         this.mcpOAuthManager?.handleConnectionError(name, serverConfig, error) ?? false
@@ -554,9 +543,6 @@ export class ServerManager {
     )
   }
 
-  /**
-   * Get client instance
-   */
   getClient(name: string): McpClient | undefined {
     return this.clients.get(name)
   }

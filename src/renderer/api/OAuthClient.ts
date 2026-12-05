@@ -1,99 +1,88 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  oauthChatGPTStatusChangedEvent,
-  oauthXaiGrokStatusChangedEvent
-} from '@shared/contracts/events'
-import {
-  oauthChatGPTCancelLoginRoute,
-  oauthChatGPTDismissNoticeRoute,
-  oauthChatGPTGetStatusRoute,
-  oauthChatGPTLogoutRoute,
-  oauthChatGPTReopenBrowserRoute,
-  oauthChatGPTStartLoginRoute,
-  oauthGithubCopilotStartDeviceFlowLoginRoute,
-  oauthGithubCopilotStartLoginRoute,
-  oauthXaiGrokCancelLoginRoute,
-  oauthXaiGrokGetStatusRoute,
-  oauthXaiGrokLogoutRoute,
-  oauthXaiGrokStartDeviceLoginRoute,
-  type ChatGPTAuthStatus,
-  type ChatGPTLogoutResult,
-  type XaiGrokAuthStatus
+import * as events from '@shared/contracts/events/oauth.events'
+import * as routes from '@shared/contracts/routes/oauth.routes'
+import type {
+  ChatGPTAuthStatus,
+  ChatGPTLogoutResult,
+  XaiGrokAuthStatus
 } from '@shared/contracts/routes'
+
 import { getDeepchatBridge } from './core'
 
 export function createOAuthClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function startGitHubCopilotLogin(providerId: string): Promise<boolean> {
-    const result = await bridge.invoke(oauthGithubCopilotStartLoginRoute.name, { providerId })
+    const result = await bridge.invoke(routes.oauthGithubCopilotStartLoginRoute.name, {
+      providerId
+    })
     return result.success
   }
 
   async function startGitHubCopilotDeviceFlowLogin(providerId: string): Promise<boolean> {
-    const result = await bridge.invoke(oauthGithubCopilotStartDeviceFlowLoginRoute.name, {
+    const result = await bridge.invoke(routes.oauthGithubCopilotStartDeviceFlowLoginRoute.name, {
       providerId
     })
     return result.success
   }
 
   async function getChatGPTStatus(): Promise<ChatGPTAuthStatus> {
-    const result = await bridge.invoke(oauthChatGPTGetStatusRoute.name, {})
+    const result = await bridge.invoke(routes.oauthChatGPTGetStatusRoute.name, {})
     return result.status
   }
 
   async function startChatGPTLogin(
     options: { requestPlanConsent?: boolean } = {}
   ): Promise<ChatGPTAuthStatus> {
-    const result = await bridge.invoke(oauthChatGPTStartLoginRoute.name, options)
+    const result = await bridge.invoke(routes.oauthChatGPTStartLoginRoute.name, options)
     return result.status
   }
 
   async function reopenChatGPTBrowser(): Promise<ChatGPTAuthStatus> {
-    const result = await bridge.invoke(oauthChatGPTReopenBrowserRoute.name, {})
+    const result = await bridge.invoke(routes.oauthChatGPTReopenBrowserRoute.name, {})
     return result.status
   }
 
   async function cancelChatGPTLogin(): Promise<ChatGPTAuthStatus> {
-    const result = await bridge.invoke(oauthChatGPTCancelLoginRoute.name, {})
+    const result = await bridge.invoke(routes.oauthChatGPTCancelLoginRoute.name, {})
     return result.status
   }
 
   async function logoutChatGPT(): Promise<ChatGPTLogoutResult> {
-    return await bridge.invoke(oauthChatGPTLogoutRoute.name, {})
+    return await bridge.invoke(routes.oauthChatGPTLogoutRoute.name, {})
   }
 
   async function dismissChatGPTNotice(notice: 'codexRetired'): Promise<ChatGPTAuthStatus> {
-    const result = await bridge.invoke(oauthChatGPTDismissNoticeRoute.name, { notice })
+    const result = await bridge.invoke(routes.oauthChatGPTDismissNoticeRoute.name, { notice })
     return result.status
   }
 
   function onChatGPTStatusChanged(listener: (status: ChatGPTAuthStatus) => void): () => void {
-    return bridge.on(oauthChatGPTStatusChangedEvent.name, (payload) => {
+    return bridge.on(events.oauthChatGPTStatusChangedEvent.name, (payload) => {
       listener(payload.status)
     })
   }
 
   async function getXaiGrokStatus(): Promise<XaiGrokAuthStatus> {
-    const result = await bridge.invoke(oauthXaiGrokGetStatusRoute.name, {})
+    const result = await bridge.invoke(routes.oauthXaiGrokGetStatusRoute.name, {})
     return result.status
   }
 
   async function startXaiGrokDeviceLogin(): Promise<XaiGrokAuthStatus> {
-    const result = await bridge.invoke(oauthXaiGrokStartDeviceLoginRoute.name, {})
+    const result = await bridge.invoke(routes.oauthXaiGrokStartDeviceLoginRoute.name, {})
     return result.status
   }
 
   async function cancelXaiGrokLogin(): Promise<XaiGrokAuthStatus> {
-    const result = await bridge.invoke(oauthXaiGrokCancelLoginRoute.name, {})
+    const result = await bridge.invoke(routes.oauthXaiGrokCancelLoginRoute.name, {})
     return result.status
   }
 
   async function logoutXaiGrok(): Promise<XaiGrokAuthStatus> {
-    const result = await bridge.invoke(oauthXaiGrokLogoutRoute.name, {})
+    const result = await bridge.invoke(routes.oauthXaiGrokLogoutRoute.name, {})
     return result.status
   }
 
   function onXaiGrokStatusChanged(listener: (status: XaiGrokAuthStatus) => void): () => void {
-    return bridge.on(oauthXaiGrokStatusChangedEvent.name, (payload) => {
+    return bridge.on(events.oauthXaiGrokStatusChangedEvent.name, (payload) => {
       listener(payload.status)
     })
   }

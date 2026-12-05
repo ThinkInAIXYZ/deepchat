@@ -394,8 +394,6 @@ export class LightOcrHelperServer {
         strategy === 'bounded-960' ? { strategy: 'bounded', maxSide: 960 } : { strategy: 'tiled' },
       execution: {
         provider: backend,
-        // `auto` already owns its provider fallback policy. Asking the facade for an additional
-        // session fallback is an invalid option combination in light-ocr.
         sessionFallback: 'error',
         precision: 'auto',
         performanceHint: 'latency'

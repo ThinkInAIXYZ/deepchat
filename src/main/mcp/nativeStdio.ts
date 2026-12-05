@@ -12,13 +12,10 @@ interface StdioOptions {
   uvRegistry?: string | null
 }
 
-/** Packaging and explicit variable bindings only. dim starts and owns the MCP process. */
 export function nativeMcpStdio(
   config: MCPServerConfig,
   options: StdioOptions
 ): DimMcpServer | null {
-  // Native temporary bindings pin stdio CWD to the owning Session and inherit the daemon's
-  // environment. Preserve explicit per-server CWD/isolation through the product compatibility owner.
   if (config.cwd || config.inheritEnv === 'minimal') return null
   const resolve = (value: string) =>
     options.expand(resolveMcpEnvironmentBinding(value, config.environmentVariables))

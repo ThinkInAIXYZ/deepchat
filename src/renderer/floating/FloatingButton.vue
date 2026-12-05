@@ -298,7 +298,7 @@ onUnmounted(() => {
             ($event.key === 'ContextMenu' || ($event.key === 'F10' && $event.shiftKey)) &&
             handleRightClick($event)
           "
-          class="collapsed-layer absolute inset-0 flex h-full w-full items-center justify-center overflow-hidden"
+          class="collapsed-layer absolute inset-0 flex h-full w-full items-center justify-center overflow-hidden rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           :class="[
             snapshot.expanded
               ? 'collapsed-layer-hidden pointer-events-none'
@@ -328,10 +328,7 @@ onUnmounted(() => {
                 class="status-orb-orbit-shell flex h-[46px] w-[46px] items-center justify-center rounded-full"
               >
                 <span class="relative flex h-8 w-8 items-center justify-center">
-                  <span class="busy-orbit-ring status-orb-ring"></span>
-                  <span
-                    class="busy-orbit-ring busy-orbit-ring-delayed status-orb-ring status-orb-ring-inner"
-                  ></span>
+                  <span class="busy-orbit-ring"></span>
                   <span
                     class="status-orb-count-shell inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1"
                   >
@@ -397,7 +394,7 @@ onUnmounted(() => {
               type="button"
               data-no-drag
               ref="collapseButton"
-              class="panel-close flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-200"
+              class="panel-close flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-ring"
               :aria-label="t('chat.floatingWidget.collapse')"
               @click.stop="setExpanded(false)"
             >
@@ -414,12 +411,7 @@ onUnmounted(() => {
             </div>
 
             <div v-else class="flex flex-col space-y-2">
-              <div
-                v-for="(session, index) in snapshot.sessions"
-                :key="session.id"
-                class="session-row"
-                :style="{ '--session-index': Math.min(index, 6) }"
-              >
+              <div v-for="session in snapshot.sessions" :key="session.id" class="session-row">
                 <FloatingSessionItem
                   :session="session"
                   :theme="props.theme"
@@ -436,7 +428,7 @@ onUnmounted(() => {
 
 <style scoped>
 .widget-stage {
-  --widget-radius: 16px;
+  --widget-radius: 10px;
   --transition-collapsed-layer:
     opacity var(--dc-motion-default) var(--dc-ease-out-soft),
     transform var(--dc-motion-slow) var(--dc-ease-out-express);
@@ -493,113 +485,13 @@ onUnmounted(() => {
     transform var(--dc-motion-fast) var(--dc-ease-out-soft);
 }
 
-.widget-stage[data-theme='dark'] {
-  --collapsed-orb-border: rgba(255, 255, 255, 0.09);
-  --collapsed-orb-idle-bg:
-    radial-gradient(circle at 30% 24%, rgba(16, 185, 129, 0.18), transparent 36%),
-    linear-gradient(160deg, #171e24 0%, #0d1115 52%, #07090b 100%);
-  --collapsed-orb-inner-ring-border: rgba(255, 255, 255, 0.08);
-  --collapsed-orb-overlay: transparent;
-  --collapsed-orb-busy-border: rgba(35, 67, 51, 0.96);
-  --collapsed-orb-busy-bg:
-    radial-gradient(circle at 32% 34%, rgba(16, 185, 129, 0.22), transparent 34%),
-    linear-gradient(160deg, #162019 0%, #0d1210 52%, #080a09 100%);
-  --collapsed-logo-shadow-busy: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.18));
-  --collapsed-orbit-shell-border: rgba(52, 211, 153, 0.12);
-  --collapsed-orbit-shell-bg:
-    radial-gradient(circle at 50% 50%, rgba(16, 185, 129, 0.18), transparent 68%),
-    linear-gradient(180deg, #18241d 0%, #101712 100%);
-  --collapsed-count-border: rgba(50, 91, 70, 0.94);
-  --collapsed-count-bg: linear-gradient(180deg, #193227 0%, #101a15 100%);
-  --collapsed-count-color: #f6faf7;
-  --expanded-shell-border: rgba(255, 255, 255, 0.14);
-  --expanded-shell-bg-color: #0b0f12;
-  --expanded-shell-bg-image: linear-gradient(180deg, #0f1418 0%, #080b0e 100%);
-  --expanded-shell-before:
-    radial-gradient(circle at top left, rgba(16, 185, 129, 0.16), transparent 34%),
-    radial-gradient(circle at 85% 0%, rgba(255, 255, 255, 0.08), transparent 24%);
-  --expanded-shell-after: linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 22%);
-  --panel-title-color: #ffffff;
-  --panel-meta-color: rgba(255, 255, 255, 0.52);
-  --panel-close-color: rgba(255, 255, 255, 0.72);
-  --panel-close-hover-color: #ffffff;
-  --panel-close-border: rgba(255, 255, 255, 0.08);
-  --panel-close-bg: linear-gradient(180deg, #171d23 0%, #10151a 100%);
-  --panel-close-hover-border: rgba(255, 255, 255, 0.14);
-  --panel-close-hover-bg: linear-gradient(180deg, #1c232a 0%, #12191f 100%);
-  --live-chip-border: rgba(16, 185, 129, 0.18);
-  --live-chip-bg: #0d2118;
-  --live-chip-color: rgba(209, 250, 229, 0.96);
-  --live-chip-dot: #6ee7b7;
-  --empty-panel-border: rgba(255, 255, 255, 0.07);
-  --empty-panel-bg: linear-gradient(180deg, #12181d 0%, #0c1014 100%), #12181d;
-  --empty-panel-color: rgba(255, 255, 255, 0.48);
-  --panel-scrollbar-thumb: rgba(255, 255, 255, 0.14);
-}
-
-.widget-stage[data-theme='light'] {
-  --collapsed-orb-border: rgba(148, 163, 184, 0.26);
-  --collapsed-orb-idle-bg:
-    radial-gradient(circle at 26% 22%, rgba(59, 130, 246, 0.22), transparent 34%),
-    radial-gradient(circle at 74% 78%, rgba(16, 185, 129, 0.14), transparent 42%),
-    linear-gradient(
-      165deg,
-      rgba(255, 255, 255, 0.99) 0%,
-      rgba(248, 250, 252, 0.99) 42%,
-      #e2e8f0 100%
-    );
-  --collapsed-orb-inner-ring-border: rgba(148, 163, 184, 0.22);
-  --collapsed-orb-overlay:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.86), transparent 46%),
-    radial-gradient(circle at 72% 82%, rgba(191, 219, 254, 0.24), transparent 38%);
-  --collapsed-orb-busy-border: rgba(5, 150, 105, 0.26);
-  --collapsed-orb-busy-bg:
-    radial-gradient(circle at 24% 22%, rgba(16, 185, 129, 0.22), transparent 34%),
-    radial-gradient(circle at 76% 74%, rgba(14, 165, 233, 0.16), transparent 42%),
-    linear-gradient(165deg, #ffffff 0%, #f7fef9 56%, #dcfce7 100%);
-  --collapsed-logo-shadow-busy: drop-shadow(0 3px 8px rgba(148, 163, 184, 0.18));
-  --collapsed-orbit-shell-border: rgba(16, 185, 129, 0.16);
-  --collapsed-orbit-shell-bg:
-    radial-gradient(circle at 50% 50%, rgba(16, 185, 129, 0.12), transparent 66%),
-    linear-gradient(180deg, #ffffff 0%, #ecfdf5 100%);
-  --collapsed-count-border: rgba(16, 185, 129, 0.22);
-  --collapsed-count-bg: linear-gradient(180deg, #ffffff 0%, #dcfce7 100%);
-  --collapsed-count-color: #065f46;
-  --expanded-shell-border: rgba(148, 163, 184, 0.28);
-  --expanded-shell-bg-color: #ffffff;
-  --expanded-shell-bg-image:
-    radial-gradient(circle at 0% 0%, rgba(59, 130, 246, 0.1), transparent 24%),
-    radial-gradient(circle at 100% 0%, rgba(16, 185, 129, 0.12), transparent 20%),
-    linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
-  --expanded-shell-before:
-    radial-gradient(circle at top left, rgba(59, 130, 246, 0.12), transparent 32%),
-    radial-gradient(circle at 86% 0%, rgba(16, 185, 129, 0.14), transparent 28%);
-  --expanded-shell-after: linear-gradient(180deg, rgba(255, 255, 255, 0.74), transparent 24%);
-  --panel-title-color: #0f172a;
-  --panel-meta-color: rgba(71, 85, 105, 0.88);
-  --panel-close-color: rgba(71, 85, 105, 0.82);
-  --panel-close-hover-color: #0f172a;
-  --panel-close-border: rgba(148, 163, 184, 0.22);
-  --panel-close-bg: linear-gradient(180deg, #ffffff 0%, #eef2f7 100%);
-  --panel-close-hover-border: rgba(100, 116, 139, 0.34);
-  --panel-close-hover-bg: linear-gradient(180deg, #ffffff 0%, #e2e8f0 100%);
-  --live-chip-border: rgba(16, 185, 129, 0.22);
-  --live-chip-bg: #ecfdf5;
-  --live-chip-color: #047857;
-  --live-chip-dot: #10b981;
-  --empty-panel-border: rgba(148, 163, 184, 0.18);
-  --empty-panel-bg: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
-  --empty-panel-color: rgba(100, 116, 139, 0.88);
-  --panel-scrollbar-thumb: rgba(148, 163, 184, 0.34);
-}
-
 .floating-shell {
   border-radius: var(--widget-radius);
   user-select: none;
   -webkit-user-select: none;
   backface-visibility: hidden;
   transform: translateZ(0);
-  will-change: transform, opacity, filter;
+  will-change: transform, opacity;
   transition:
     transform 160ms ease,
     border-color 200ms ease,
@@ -609,20 +501,14 @@ onUnmounted(() => {
 .collapsed-layer {
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
-  filter: blur(0);
   transform-origin: 36px 30px;
   transition: var(--transition-collapsed-layer);
-  will-change: transform, opacity, filter;
+  will-change: transform, opacity;
 }
 
 .collapsed-layer-hidden {
   opacity: 0;
   transform: translate3d(-18px, -12px, 0) scale(0.84);
-  filter: blur(10px);
-}
-
-.widget-stage[data-motion='closing'] .collapsed-layer-hidden {
-  filter: none;
 }
 
 .collapsed-layer.floating-shell-dragging {
@@ -637,24 +523,17 @@ onUnmounted(() => {
   position: relative;
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
-  filter: blur(0);
-  border: 1px solid var(--expanded-shell-border);
+  border: 1px solid var(--border);
   border-radius: var(--widget-radius);
-  background-color: var(--expanded-shell-bg-color);
-  background-image: var(--expanded-shell-bg-image);
+  background-color: var(--card);
   transform-origin: top center;
   transition: var(--transition-expanded-shell);
-  will-change: transform, opacity, filter;
+  will-change: transform, opacity;
 }
 
 .floating-shell-expanded-hidden {
   opacity: 0;
   transform: translate3d(0, 18px, 0) scale(0.972);
-  filter: blur(16px);
-}
-
-.widget-stage[data-motion='closing'] .floating-shell-expanded-hidden {
-  filter: none;
 }
 
 .floating-shell-expanded.floating-shell-dragging {
@@ -665,57 +544,19 @@ onUnmounted(() => {
   transform: translate3d(0, 18px, 0) scale(0.958);
 }
 
-.floating-shell-expanded::before,
-.floating-shell-expanded::after,
-.logo-orb::before,
-.logo-orb::after {
-  content: '';
-  position: absolute;
-  pointer-events: none;
-}
-
-.floating-shell-expanded::before {
-  inset: 0;
-  border-radius: inherit;
-  background: var(--expanded-shell-before);
-}
-
-.floating-shell-expanded::after {
-  inset: 1px;
-  border-radius: calc(var(--widget-radius) - 1px);
-  background: var(--expanded-shell-after);
-  opacity: 0.7;
-}
-
 .logo-orb-hero {
   transition: var(--transition-logo-hero);
-  will-change: transform, opacity, filter;
+  will-change: transform, opacity;
 }
 
 .logo-orb {
-  border: 1px solid var(--collapsed-orb-border);
-  background: var(--collapsed-orb-idle-bg);
+  border: 1px solid var(--border);
+  background: var(--card);
 }
 
 .collapsed-layer-hidden .logo-orb-hero {
   opacity: 0;
   transform: translate3d(-134px, -82px, 0) scale(0.44);
-  filter: blur(8px);
-}
-
-.widget-stage[data-motion='closing'] .collapsed-layer-hidden .logo-orb-hero {
-  filter: none;
-}
-
-.logo-orb::before {
-  inset: 6px;
-  border-radius: 9999px;
-}
-
-.logo-orb::after {
-  inset: 0;
-  border-radius: inherit;
-  background: var(--collapsed-orb-overlay);
 }
 
 .logo-orb-image {
@@ -730,40 +571,37 @@ onUnmounted(() => {
 }
 
 .status-orb-busy {
-  border-color: var(--collapsed-orb-busy-border);
-  background: var(--collapsed-orb-busy-bg);
+  border-color: var(--ring);
+  background: var(--muted);
 }
 
 .status-orb-face {
   transition: var(--transition-status-face);
-  will-change: opacity, transform, filter;
+  will-change: opacity, transform;
 }
 
 .status-orb-logo {
   opacity: 1;
   transform: scale(1);
-  filter: blur(0);
 }
 
 .status-orb-active {
   opacity: 0;
   transform: scale(0.64) rotate(-12deg);
-  filter: blur(10px);
 }
 
 .status-orb-busy .status-orb-logo {
   opacity: 0;
   transform: scale(0.54) rotate(-10deg);
-  filter: blur(8px);
 }
 
 .status-orb-busy .status-orb-active {
   opacity: 1;
   transform: scale(1);
-  filter: blur(0);
 }
 
-.status-orb-idle .status-orb-active .busy-orbit-ring {
+.collapsed-layer-hidden .busy-orbit-ring,
+.status-orb-idle .busy-orbit-ring {
   animation-play-state: paused;
 }
 
@@ -774,47 +612,28 @@ onUnmounted(() => {
 .status-orb-busy .status-orb-logo-image {
   opacity: 0.4;
   transform: scale(0.88) rotate(-4deg);
-  filter: var(--collapsed-logo-shadow-busy);
 }
 
 .status-orb-orbit-shell {
-  border: 1px solid var(--collapsed-orbit-shell-border);
-  background: var(--collapsed-orbit-shell-bg);
+  border: 1px solid var(--border);
+  background: var(--card);
 }
 
 .status-orb-count-shell {
-  border: 1px solid var(--collapsed-count-border);
-  background: var(--collapsed-count-bg);
+  background: var(--primary);
 }
 
 .status-orb-count {
-  color: var(--collapsed-count-color);
+  color: var(--primary-foreground);
 }
 
 .busy-orbit-ring {
   position: absolute;
   inset: 0;
   border-radius: 9999px;
-  border: 1px solid rgba(74, 222, 128, 0.25);
-  border-top-color: rgba(110, 231, 183, 0.95);
+  border: 1px solid var(--border);
+  border-top-color: var(--ring);
   animation: spin 1s linear infinite;
-}
-
-.busy-orbit-ring-delayed {
-  inset: 5px;
-  border-top-color: rgba(167, 243, 208, 0.85);
-  animation-duration: 1.4s;
-  animation-direction: reverse;
-}
-
-.status-orb-ring {
-  border-color: rgba(74, 222, 128, 0.22);
-  border-top-color: rgba(110, 231, 183, 0.95);
-}
-
-.status-orb-ring-inner {
-  border-color: rgba(167, 243, 208, 0.16);
-  border-top-color: rgba(167, 243, 208, 0.84);
 }
 
 .panel-header,
@@ -822,7 +641,6 @@ onUnmounted(() => {
 .session-row {
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
-  filter: blur(0);
 }
 
 .panel-header,
@@ -833,66 +651,47 @@ onUnmounted(() => {
 .floating-shell-expanded-hidden .panel-header {
   opacity: 0;
   transform: translate3d(0, -10px, 0) scale(0.986);
-  filter: blur(8px);
-}
-
-.widget-stage[data-motion='closing'] .floating-shell-expanded-hidden .panel-header {
-  filter: none;
 }
 
 .floating-shell-expanded-hidden .panel-list {
   opacity: 0;
   transform: translate3d(0, 14px, 0) scale(0.992);
-  filter: blur(10px);
-}
-
-.widget-stage[data-motion='closing'] .floating-shell-expanded-hidden .panel-list {
-  filter: none;
-}
-
-.floating-shell-expanded-active .panel-header {
-  transition-delay: 120ms;
-}
-
-.floating-shell-expanded-active .panel-list {
-  transition-delay: 180ms;
 }
 
 .panel-close {
-  color: var(--panel-close-color);
-  border: 1px solid var(--panel-close-border);
-  background: var(--panel-close-bg);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+  background: var(--card);
 }
 
 .panel-close:hover {
-  color: var(--panel-close-hover-color);
-  border-color: var(--panel-close-hover-border);
-  background: var(--panel-close-hover-bg);
+  color: var(--foreground);
+  border-color: var(--ring);
+  background: var(--accent);
 }
 
 .panel-title {
-  color: var(--panel-title-color);
+  color: var(--foreground);
 }
 
 .panel-meta {
-  color: var(--panel-meta-color);
+  color: var(--muted-foreground);
 }
 
 .live-chip {
-  border: 1px solid var(--live-chip-border);
-  background: var(--live-chip-bg);
-  color: var(--live-chip-color);
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
 }
 
 .live-chip-dot {
-  background: var(--live-chip-dot);
-  animation: pulse-dot 1.6s ease-in-out infinite;
+  background: currentColor;
 }
 
 .empty-panel {
-  color: var(--empty-panel-color);
-  border: 1px solid var(--empty-panel-border);
-  background: var(--empty-panel-bg);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+  background: var(--muted);
 }
 
 .session-row {
@@ -902,20 +701,11 @@ onUnmounted(() => {
 .floating-shell-expanded-hidden .session-row {
   opacity: 0;
   transform: translate3d(0, 14px, 0) scale(0.985);
-  filter: blur(8px);
-}
-
-.widget-stage[data-motion='closing'] .floating-shell-expanded-hidden .session-row {
-  filter: none;
-}
-
-.floating-shell-expanded-active .session-row {
-  transition-delay: calc(150ms + var(--session-index, 0) * 55ms);
 }
 
 .panel-list {
   scrollbar-width: thin;
-  scrollbar-color: var(--panel-scrollbar-thumb) transparent;
+  scrollbar-color: var(--border) transparent;
 }
 
 .panel-list::-webkit-scrollbar {
@@ -924,24 +714,11 @@ onUnmounted(() => {
 
 .panel-list::-webkit-scrollbar-thumb {
   border-radius: 9999px;
-  background: var(--panel-scrollbar-thumb);
+  background: var(--border);
 }
 
 .panel-list::-webkit-scrollbar-track {
   background: transparent;
-}
-
-@keyframes pulse-dot {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 1;
-  }
-
-  50% {
-    transform: scale(0.78);
-    opacity: 0.72;
-  }
 }
 
 @keyframes spin {
@@ -955,13 +732,19 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .busy-orbit-ring {
+    animation: none;
+  }
+
   .collapsed-layer,
   .floating-shell,
   .panel-header,
   .panel-list,
   .session-row,
   .logo-orb-hero,
-  .logo-orb-image {
+  .logo-orb-image,
+  .status-orb-face,
+  .status-orb-logo-image {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
     animation-duration: 1ms !important;

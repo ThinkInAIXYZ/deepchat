@@ -117,9 +117,6 @@ function toLifecycleRow(row: AgentMemoryRow): AgentMemoryLifecycleRow {
   }
 }
 
-// In-memory stand-in for the SQLite-backed repository. Mirrors the authoritative table's observable
-// behavior (provenance uniqueness, supersede/persona state machine, archive/decay) closely enough to
-// exercise the presenter without a native database.
 class FakeRepositoryBehavior implements MemoryRepositoryPort {
   rows = new MemoryRowMap()
   derivations = new Map<string, AgentMemoryDerivationRow>()
@@ -1828,8 +1825,6 @@ class FakeRepositoryBehavior implements MemoryRepositoryPort {
     }
   }
 
-  // Mirrors AgentMemoryTable.countConflictPairs / ConflictService.listConflicts's pair-validity
-  // predicate: keep all three in sync.
   countConflictPairs(agentId: string): number {
     return [...this.rows.values()].filter((challenger) => {
       if (
@@ -2800,7 +2795,6 @@ function cosine(a: number[], b: number[]): number {
   return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1)
 }
 
-// Maps text to a keyword-correlated toy vector so similarity ordering is assertable.
 export function textToVector(text: string): number[] {
   const t = text.toLowerCase()
   return [t.includes('redis') ? 1 : 0, t.includes('vue') ? 1 : 0, t.includes('简洁') ? 1 : 0, 0.01]
@@ -2831,7 +2825,6 @@ export function makePresenter(
   const getDimensions = vi.fn(async () => ({
     data: { dimensions: textToVector('').length, normalized: false }
   }))
-  // Models the on-disk reset: clearing memories deletes the agent's vector file.
   const resetVectorStore = vi.fn(async () => {
     store.vectors.clear()
   })

@@ -214,7 +214,7 @@ const handleAction = async () => {
   background: var(--notification-bg);
   border: 1px solid var(--notification-border);
   border-radius: 10px;
-  box-shadow: 0 8px 24px hsl(0 0% 0% / 0.12);
+  box-shadow: var(--dc-panel-shadow);
   font-family: var(--dc-font-family);
 }
 
@@ -277,7 +277,7 @@ const handleAction = async () => {
   min-width: 0;
   align-items: center;
   gap: 6px;
-  color: color-mix(in srgb, var(--notification-text) 72%, transparent);
+  color: var(--muted-foreground);
   font-size: 12px;
   line-height: 18px;
 }
@@ -319,15 +319,14 @@ const handleAction = async () => {
   height: 20px;
   padding: 0;
   place-items: center;
-  color: color-mix(in srgb, var(--notification-text) 64%, transparent);
+  color: var(--muted-foreground);
   background: transparent;
   border: 0;
   border-radius: 5px;
   cursor: pointer;
 }
 
-.notification-toast__close:hover,
-.notification-toast__close:focus-visible {
+.notification-toast__close:hover {
   color: var(--notification-text);
   background: color-mix(in srgb, var(--notification-text) 9%, transparent);
   outline: none;
@@ -350,11 +349,14 @@ const handleAction = async () => {
   line-height: 26px;
 }
 
-.notification-toast__action:hover,
-.notification-toast__action:focus-visible {
+.notification-toast__action:hover {
   opacity: 0.88;
-  outline: 2px solid color-mix(in srgb, var(--notification-text) 38%, transparent);
-  outline-offset: 1px;
+}
+
+.notification-toast__close:focus-visible,
+.notification-toast__action:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .notification-toast__action:disabled {

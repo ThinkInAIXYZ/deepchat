@@ -43,7 +43,6 @@ export function createRendererIpcAuthorizer(options: {
       routeName !== undefined &&
       PLUGIN_SETTINGS_ROUTES.has(routeName)
     ) {
-      // Plugin routes independently enforce ownership of the requested plugin ID.
       return
     }
     throw new Error('Native IPC is not available to this document')

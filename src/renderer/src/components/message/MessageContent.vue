@@ -4,10 +4,8 @@
     :dir="langStore.dir"
   >
     <template v-for="(block, index) in contentBlocks" :key="index">
-      <!-- 文本块 -->
       <span v-if="block.type === 'text'">{{ block.content }}</span>
 
-      <!-- Mention 块 -->
       <span
         v-else-if="block.type === 'mention'"
         class="cursor-pointer px-1.5 py-0.5 text-xs rounded-md bg-blue-200/80 dark:bg-secondary text-foreground inline-flex items-center gap-1 max-w-64 align-sub truncate"
@@ -18,7 +16,6 @@
         <span class="truncate">{{ getVisibleMentionLabel(block) }}</span>
       </span>
 
-      <!-- 代码块 -->
       <code
         v-else-if="block.type === 'code'"
         class="bg-muted px-1.5 py-0.5 rounded text-xs font-mono"
@@ -26,7 +23,6 @@
         {{ block.content }}
       </code>
 
-      <!-- Skill chip -->
       <span
         v-else-if="block.type === 'skill'"
         class="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-xs text-primary align-middle"
@@ -36,7 +32,6 @@
         <span class="truncate max-w-[160px]">{{ block.skillName }}</span>
       </span>
 
-      <!-- File chip -->
       <ChatAttachmentItem
         v-else-if="block.type === 'file'"
         :file="getBlockFile(block)"
@@ -120,17 +115,14 @@ const referenceLabels = computed(() =>
     props.content.flatMap((block) => (block.type === 'file-reference' ? [block.relativePath] : []))
   )
 )
-// 计算属性：处理内容块
 const contentBlocks = computed(() => {
   return props.content || []
 })
 
-// 处理 mention 点击事件
 const handleMentionClick = (block: DisplayUserMessageMentionBlock) => {
   emit('mentionClick', block)
 }
 
-// 根据 category 获取对应的图标
 const getMentionIcon = (category: string) => {
   return MENTION_ICON_MAP[category] || MENTION_ICON_MAP.default
 }

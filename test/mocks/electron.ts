@@ -1,4 +1,3 @@
-// Minimal Electron mock for Vitest in Node environment
 const defaultLoginItemSettings = { openAtLogin: false }
 let loginItemSettings = { ...defaultLoginItemSettings }
 
@@ -95,8 +94,6 @@ export const Tray = function () {
   }
 } as unknown as { new (...args: any[]): any }
 
-// Default export for dependencies that use `import electron from 'electron'`
-// (e.g. electron-store 11+); mirrors all named exports above.
 const electron = {
   app,
   ipcMain,

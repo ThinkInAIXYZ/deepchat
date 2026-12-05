@@ -1,22 +1,10 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
+import * as routes from '@shared/contracts/routes/cronJobs.routes'
+import type { cronJobsUpsertInputSchema } from '@shared/contracts/routes/cronJobs.routes'
 import {
   cronJobRunSchema,
   cronJobSchema,
-  cronJobsDeleteRoute,
-  cronJobsGetRunRoute,
-  cronJobsGetSchedulerStatusRoute,
-  cronJobsListDeliveriesRoute,
-  cronJobsListRoute,
-  cronJobsListRunsRoute,
-  cronJobsPreviewScheduleRoute,
-  cronJobsReconcileSchedulerRoute,
-  cronJobsRestartSchedulerRoute,
-  cronJobsRunNowRoute,
-  cronJobsSchedulerStatusSchema,
-  cronJobsToggleRoute,
-  cronJobsValidateScheduleRoute,
-  cronJobsUpsertRoute,
-  type cronJobsUpsertInputSchema
+  cronJobsSchedulerStatusSchema
 } from '@shared/contracts/routes/cronJobs.routes'
 import type { z } from 'zod'
 import { getDeepchatBridge } from './core'
@@ -78,81 +66,81 @@ const parseSchedulerStatusResponse = (routeName: string, result: unknown) => {
 
 export function createCronJobsClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function list() {
-    const result = await bridge.invoke(cronJobsListRoute.name, {})
+    const result = await bridge.invoke(routes.cronJobsListRoute.name, {})
     if (typeof result !== 'object' || result === null) {
       throw new Error('[CronJobsClient] Invalid response shape from cronJobs.list')
     }
     const jobs = cronJobSchema.array().parse((result as { jobs?: unknown }).jobs)
     return {
       jobs,
-      schedulerStatus: parseSchedulerStatusResponse(cronJobsListRoute.name, result)
+      schedulerStatus: parseSchedulerStatusResponse(routes.cronJobsListRoute.name, result)
     }
   }
 
   async function upsert(input: CronJobsUpsertInput) {
-    const result = await bridge.invoke(cronJobsUpsertRoute.name, toPlainIpcValue(input))
+    const result = await bridge.invoke(routes.cronJobsUpsertRoute.name, toPlainIpcValue(input))
     return {
-      job: parseJobResponse(cronJobsUpsertRoute.name, result),
-      schedulerStatus: parseSchedulerStatusResponse(cronJobsUpsertRoute.name, result)
+      job: parseJobResponse(routes.cronJobsUpsertRoute.name, result),
+      schedulerStatus: parseSchedulerStatusResponse(routes.cronJobsUpsertRoute.name, result)
     }
   }
 
   async function remove(id: string) {
-    const result = await bridge.invoke(cronJobsDeleteRoute.name, { id })
-    return parseSchedulerStatusResponse(cronJobsDeleteRoute.name, result)
+    const result = await bridge.invoke(routes.cronJobsDeleteRoute.name, { id })
+    return parseSchedulerStatusResponse(routes.cronJobsDeleteRoute.name, result)
   }
 
   async function toggle(id: string, enabled: boolean) {
-    const result = await bridge.invoke(cronJobsToggleRoute.name, { id, enabled })
+    const result = await bridge.invoke(routes.cronJobsToggleRoute.name, { id, enabled })
     return {
-      job: parseJobResponse(cronJobsToggleRoute.name, result),
-      schedulerStatus: parseSchedulerStatusResponse(cronJobsToggleRoute.name, result)
+      job: parseJobResponse(routes.cronJobsToggleRoute.name, result),
+      schedulerStatus: parseSchedulerStatusResponse(routes.cronJobsToggleRoute.name, result)
     }
   }
 
   async function runNow(id: string) {
-    const result = await bridge.invoke(cronJobsRunNowRoute.name, { id })
+    const result = await bridge.invoke(routes.cronJobsRunNowRoute.name, { id })
     return {
-      job: parseJobResponse(cronJobsRunNowRoute.name, result),
-      run: parseRunResponse(cronJobsRunNowRoute.name, result),
-      schedulerStatus: parseSchedulerStatusResponse(cronJobsRunNowRoute.name, result)
+      job: parseJobResponse(routes.cronJobsRunNowRoute.name, result),
+      run: parseRunResponse(routes.cronJobsRunNowRoute.name, result),
+      schedulerStatus: parseSchedulerStatusResponse(routes.cronJobsRunNowRoute.name, result)
     }
   }
 
   async function listRuns(jobId: string, limit?: number) {
-    const result = await bridge.invoke(cronJobsListRunsRoute.name, { jobId, limit })
-    return cronJobsListRunsRoute.output.parse(result).runs
+    const result = await bridge.invoke(routes.cronJobsListRunsRoute.name, { jobId, limit })
+    return routes.cronJobsListRunsRoute.output.parse(result).runs
   }
 
   async function getRun(runId: string) {
-    const result = await bridge.invoke(cronJobsGetRunRoute.name, { runId })
-    return parseRunResponse(cronJobsGetRunRoute.name, result)
+    const result = await bridge.invoke(routes.cronJobsGetRunRoute.name, { runId })
+    return parseRunResponse(routes.cronJobsGetRunRoute.name, result)
   }
 
   async function listDeliveries(runId: string) {
-    return cronJobsListDeliveriesRoute.output.parse(
-      await bridge.invoke(cronJobsListDeliveriesRoute.name, { runId })
+    return routes.cronJobsListDeliveriesRoute.output.parse(
+      await bridge.invoke(routes.cronJobsListDeliveriesRoute.name, { runId })
     ).deliveries
   }
 
   async function getSchedulerStatus() {
-    const result = await bridge.invoke(cronJobsGetSchedulerStatusRoute.name, {})
-    return parseSchedulerStatusResponse(cronJobsGetSchedulerStatusRoute.name, result)
+    const result = await bridge.invoke(routes.cronJobsGetSchedulerStatusRoute.name, {})
+    return parseSchedulerStatusResponse(routes.cronJobsGetSchedulerStatusRoute.name, result)
   }
 
   async function reconcileScheduler(reason?: string) {
-    const result = await bridge.invoke(cronJobsReconcileSchedulerRoute.name, { reason })
-    return parseSchedulerStatusResponse(cronJobsReconcileSchedulerRoute.name, result)
+    const result = await bridge.invoke(routes.cronJobsReconcileSchedulerRoute.name, { reason })
+    return parseSchedulerStatusResponse(routes.cronJobsReconcileSchedulerRoute.name, result)
   }
 
   async function restartScheduler() {
-    const result = await bridge.invoke(cronJobsRestartSchedulerRoute.name, {})
-    return parseSchedulerStatusResponse(cronJobsRestartSchedulerRoute.name, result)
+    const result = await bridge.invoke(routes.cronJobsRestartSchedulerRoute.name, {})
+    return parseSchedulerStatusResponse(routes.cronJobsRestartSchedulerRoute.name, result)
   }
 
   async function validateSchedule(input: { cronExpr: string; timezone: string; from?: number }) {
-    return cronJobsValidateScheduleRoute.output.parse(
-      await bridge.invoke(cronJobsValidateScheduleRoute.name, input)
+    return routes.cronJobsValidateScheduleRoute.output.parse(
+      await bridge.invoke(routes.cronJobsValidateScheduleRoute.name, input)
     )
   }
 
@@ -162,8 +150,8 @@ export function createCronJobsClient(bridge: DeepchatBridge = getDeepchatBridge(
     count?: number
     from?: number
   }) {
-    return cronJobsPreviewScheduleRoute.output.parse(
-      await bridge.invoke(cronJobsPreviewScheduleRoute.name, input)
+    return routes.cronJobsPreviewScheduleRoute.output.parse(
+      await bridge.invoke(routes.cronJobsPreviewScheduleRoute.name, input)
     )
   }
 

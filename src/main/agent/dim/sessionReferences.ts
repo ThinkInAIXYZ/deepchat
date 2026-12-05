@@ -3,7 +3,6 @@ import type { SessionReferenceContentSource } from '@/session/data/sessionRefere
 import { DimContent } from './content'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 
-/** Storage-plugin reads own raw detail; existing SQL tables remain bounded preview indexes. */
 export function createDimSessionReferenceSource(options: {
   database: SessionDatabase
   host: DimRuntimeSupervisor

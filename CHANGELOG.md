@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.0-beta.1 (2026-12-05)
+- Refreshed the desktop interface with the affectUI Clean visual language: solid primary actions, thin-bordered cards and inputs, compact tool call summaries, and a single approval panel. Light, dark, and system themes, keyboard focus, narrow windows, and large type were re-checked.
+- Added Arabic (ar-SA) as a right-to-left interface language, including native menus and database migration prompts.
+- Added API Store, Cysuo, and GenMagic as built-in providers. API Store lists only chat models and keeps the catalog's context and output limits.
+- Added LogBrew error monitoring and WebRouter search presets in MCP Center. WebRouter runs locally with uvx and needs no API key; LogBrew signs in through the browser for read-only access.
+- Fixed tool schemas that combine constraints with `allOf`, including Gemini intersection schemas, so tools keep their declared parameters.
+- 桌面界面改用 affectUI Clean 视觉语言：实心主操作、带细边框的卡片与输入框、紧凑的工具调用摘要，以及统一的审批面板。已重新核对浅色、深色和跟随系统主题，以及键盘焦点、窄窗口和大字号。
+- 新增阿拉伯语（ar-SA）界面语言，支持从右到左显示，包含原生菜单和数据库迁移提示。
+- 新增 API Store、Cysuo 和 GenMagic 内置服务商。API Store 只列出聊天模型，并保留目录中的上下文和输出上限。
+- MCP 中心新增 LogBrew 错误监控和 WebRouter 搜索预设。WebRouter 通过 uvx 在本地运行，无需 API 密钥；LogBrew 通过浏览器登录，默认只读访问。
+- 修复使用 `allOf` 组合约束的工具 schema（包括 Gemini 的交叉类型 schema），工具会保留声明的参数。
+
 ## v1.1.5 (2026-12-04)
 - **Database migration.** DeepChat now uses an unencrypted local SQLite database. After conversion, chat history and any provider API keys stored in that database are readable on disk and in new sync backups. You can quit at the migration prompt to keep the database encrypted. If you continue, DeepChat keeps the original encrypted database as a recovery copy.
 - The built-in Agent now runs on the Rust-based Dim runtime. Tool activity appears at the end of the conversation, approval decisions are retained, and you can answer a pending question after reopening a chat. Each chat also has its own terminal in the side panel.

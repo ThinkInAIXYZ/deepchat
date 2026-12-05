@@ -1,5 +1,3 @@
-// === Types for ChatConfig field definitions ===
-
 export type FieldType = 'slider' | 'input' | 'select' | 'switch' | 'textarea'
 
 export interface BaseFieldConfig {

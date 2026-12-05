@@ -20,7 +20,6 @@
               : ''
         }}
       </p>
-      <!-- 显示错误或成功消息 -->
       <div v-if="result" class="mb-4 shrink-0">
         <div
           v-if="result.isOk"
@@ -54,9 +53,7 @@
         </div>
       </div>
 
-      <!-- 主要内容区域 -->
       <div class="flex-1 min-h-0 overflow-y-auto">
-        <!-- 没有模型的提示 -->
         <div v-if="!hasModels && !result" class="py-6">
           <div class="text-center text-muted-foreground">
             <Icon icon="lucide:info" class="w-8 h-8 mx-auto mb-2" />
@@ -64,7 +61,6 @@
           </div>
         </div>
 
-        <!-- 模型选择表单 -->
         <div v-if="hasModels" class="grid gap-4 py-4">
           <div class="grid grid-cols-4 items-center gap-4">
             <Label :for="modelSelectId" class="text-right">
@@ -139,7 +135,6 @@
           </div>
         </div>
 
-        <!-- 进度指示器 -->
         <div v-if="isChecking" class="flex items-center justify-center py-6">
           <div class="flex items-center gap-3">
             <Spinner class="size-6 text-primary" />
@@ -219,7 +214,6 @@ const enabledOnly = ref(true)
 const result = ref<{ isOk: boolean; errorMsg: string | null } | null>(null)
 let checkVersion = 0
 
-// This dialog calls text completions, not media generation or embedding APIs.
 const availableModels = computed(() => {
   const providerModels = modelStore.allProviderModels.find((p) => p.providerId === props.providerId)
   const customModels = modelStore.customModels.find((p) => p.providerId === props.providerId)
@@ -232,8 +226,6 @@ const availableModels = computed(() => {
   return [...models.values()].filter((model) => !model.type || model.type === ModelType.Chat)
 })
 
-// Only enabled catalog models justify the enabled-only filter. A single enabled custom model
-// must not hide the provider's whole catalog, which is not enabled yet on first setup.
 const hasEnabledModels = computed(
   () =>
     modelStore.allProviderModels
@@ -241,7 +233,6 @@ const hasEnabledModels = computed(
       ?.models.some((model) => model.enabled) ?? false
 )
 
-// With no enabled models the enabled-only filter would leave nothing to pick, so show all.
 const visibleModels = computed(() => {
   const query = keyword.value.trim().toLowerCase()
   const filterEnabled = enabledOnly.value && hasEnabledModels.value
@@ -269,10 +260,8 @@ watch(
   () => resetDialog()
 )
 
-// 检查是否有可用的模型
 const hasModels = computed(() => availableModels.value.length > 0)
 
-// 监听 open 属性变化
 watch(
   () => props.open,
   (newVal) => {
@@ -283,7 +272,6 @@ watch(
   }
 )
 
-// 监听 isOpen 变化，同步更新到父组件
 watch(
   () => isOpen.value,
   (newVal) => {
@@ -325,7 +313,6 @@ const handleCheck = async () => {
     isChecking.value = true
     result.value = null
 
-    // 调用设置store的检查方法
     const checkResult = await providerStore.checkProvider(props.providerId, selectedModelId.value)
     if (version === checkVersion) result.value = checkResult
   } catch (error) {

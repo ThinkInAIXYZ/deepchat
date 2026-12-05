@@ -329,7 +329,6 @@ const modelListRoot = ref<HTMLElement | null>(null)
 const { accessibilityEnabled, accessibilityReady } = useAccessibilitySupport()
 const [DefineModelRow, ReuseModelRow] = createReusableTemplate<{ item: VirtualModelListItem }>()
 const modelSearchQuery = ref('')
-// Same 180ms debounce as before; replace manual ref + watch + useDebounceFn.
 const debouncedSearchQuery = refDebounced(modelSearchQuery, 180)
 const modelStore = useModelStore()
 const uiSettingsStore = useUiSettingsStore()
@@ -722,7 +721,6 @@ const getCachedVirtualItem = <TItem extends VirtualModelListItem>(item: TItem): 
     return existing
   }
 
-  // Changed rows need a new prop identity, including when the source model is mutated in place.
   virtualItemCache.set(item.id, item)
   return item
 }
@@ -959,7 +957,6 @@ const setSort = (sort: ModelSortKey) => {
   sortPopoverOpen.value = false
 }
 
-// 启用提供商下所有模型
 const enableAllModels = async (providerId: string) => {
   if (isProviderBatchPending(providerId)) {
     return
@@ -975,7 +972,6 @@ const enableAllModels = async (providerId: string) => {
   }
 }
 
-// 禁用提供商下所有模型
 const disableAllModels = async (providerId: string) => {
   if (isProviderBatchPending(providerId)) {
     return

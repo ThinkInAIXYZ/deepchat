@@ -68,10 +68,6 @@ type ImageGenerationModelSelection = {
   modelId: string
 }
 
-// Inline base64 payloads below this size are allowed to pass through uncached; anything larger
-// that could not be written to the image cache fails the tool call instead of flowing multi-MB
-// strings through message persistence, IPC and the renderer. The limit applies to the encoded
-// base64 character length of the payload (not its decoded byte size).
 const MAX_INLINE_IMAGE_BASE64_CHARS = 2 * 1024 * 1024
 
 const estimateBase64PayloadChars = (dataUrl: string): number => {
@@ -238,10 +234,6 @@ export class AgentImageGenerationTool {
     let resolved = source
     if (this.options.cacheImage) {
       try {
-        // Provider-returned HTTP(S) URLs are cached with private-network access disabled and the
-        // tool-call abort signal forwarded, so cancellation cannot leave an unmanaged download
-        // running. `allowPrivateNetwork: false` is passed unconditionally so an omitted signal
-        // cannot re-enable private-network access.
         resolved = await awaitWithAbort(
           this.options.cacheImage(source, { signal, allowPrivateNetwork: false }),
           signal
@@ -253,9 +245,6 @@ export class AgentImageGenerationTool {
     }
     signal?.throwIfAborted()
 
-    // A provider-returned HTTP(S) URL that could not be written to the cache must not flow through
-    // the tool-result pipeline as an unmanaged remote reference; fail the call instead so the
-    // agent can surface a recoverable error.
     if (/^https?:\/\//i.test(resolved)) {
       throw new Error('Generated image URL could not be written to the image cache.')
     }

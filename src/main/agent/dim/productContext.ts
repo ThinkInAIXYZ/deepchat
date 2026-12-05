@@ -17,7 +17,6 @@ interface ProductContextOptions {
   ): Promise<DimProductContextReply>
 }
 
-/** A desktop context port for a live native request, never an execution or history owner. */
 export class DimProductContext {
   constructor(private readonly options: ProductContextOptions) {}
 
@@ -49,9 +48,6 @@ export class DimProductContext {
     check()
     await this.options.authorize(scope, signal)
     check()
-    // ContextSource fixes a history prefix. Resolve the live native step independently of the
-    // desktop's asynchronous status projection. Internal branches/children first resolve their
-    // native owner and current root generation through the public delegation boundary.
     const current = await this.options.content.latest(
       resolved?.ref ?? {
         sessionId: scope.dimSessionId,
@@ -72,8 +68,6 @@ export class DimProductContext {
     check()
     await this.options.authorize(scope, signal)
     check()
-    // File ids remain immutable across a cold restore. The owner resolves their physical
-    // directories in this profile, so earlier absolute history paths can be located again.
     const roots = [
       ...new Set(
         (resolved?.description.ownedPaths ?? []).flatMap((value) => {

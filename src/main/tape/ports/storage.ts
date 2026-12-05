@@ -53,7 +53,6 @@ export interface TapeProvenanceEntryRef {
   provenanceKey: string
 }
 
-/** Append/read/query persistence only. Physical deletion belongs to TapeEntryLifecycleStore. */
 export interface TapeEntryStore {
   append(input: DeepChatTapeAppendInput): DeepChatTapeEntryRow
   appendAnchor(input: TapeAnchorAppendInput): DeepChatTapeEntryRow
@@ -87,9 +86,7 @@ export interface TapeEntryStore {
     limit: number
   ): DeepChatTapeEntryRow[]
   getBySessionExcludingContext(sessionId: string, name?: string): DeepChatTapeEntryRow[]
-  /** Rows selected by `isEffectiveViewInputRow`, ordered by entry_id. */
   getEffectiveViewInputRows(sessionId: string): DeepChatTapeEntryRow[]
-  /** Rows selected by `isEffectiveMessageInputRow`, ordered by entry_id. */
   getEffectiveMessageInputRows(sessionId: string): DeepChatTapeEntryRow[]
   getEffectiveMessageInputRowsAfter(sessionId: string, afterEntryId: number): DeepChatTapeEntryRow[]
   getByEntryIds(sessionId: string, entryIds: readonly number[]): DeepChatTapeEntryRow[]
@@ -156,19 +153,16 @@ export interface TapeTransactionRunner {
   isInTransaction(): boolean
 }
 
-/** Transitional bootstrap capability until bootstrap orchestration lives in application services. */
 export interface TapeBootstrapStore {
   ensureBootstrapAnchor(sessionId: string): void
 }
 
-/** Provider attempt observations have a dedicated namespace gate and writer capability. */
 export interface ProviderAttemptPersistenceStore extends TapeBootstrapStore {
   appendProviderAttemptEvent(
     input: TapeEventAppendInput & { name: TapeProviderAttemptEventName }
   ): DeepChatTapeEntryRow
 }
 
-/** Compaction usage observations have a dedicated namespace gate and writer capability. */
 export interface CompactionUsagePersistenceStore extends TapeTransactionRunner, TapeBootstrapStore {
   appendCompactionModelCallEvent(
     input: TapeEventAppendInput & { name: TapeCompactionModelCallEventName }
@@ -182,7 +176,6 @@ export interface CompactionUsagePersistenceStore extends TapeTransactionRunner, 
   ): number
 }
 
-/** Tool Surface provenance has a dedicated namespace gate and shares the host transaction. */
 export interface ToolSurfacePersistenceStore extends TapeTransactionRunner, TapeBootstrapStore {
   appendToolSurfaceEvent(
     input: TapeEventAppendInput & { name: ToolSurfaceTapeEventName }
@@ -194,7 +187,6 @@ export interface TapeBootstrapIncarnationReader {
   getBootstrapIncarnation(sessionId: string): string | undefined
 }
 
-/** Strict Journal persistence is intentionally absent from the generic Context Tape store port. */
 export interface ExecutionJournalPersistenceStore
   extends TapeTransactionRunner, TapeBootstrapStore {
   appendExecutionJournalEvent(
@@ -226,7 +218,6 @@ export interface ExecutionJournalPersistenceStore
   getByProvenanceKey(sessionId: string, provenanceKey: string): DeepChatTapeEntryRow | undefined
 }
 
-/** Strict contract facts share the caller's host transaction and have their own namespace gate. */
 export interface ContractPersistenceStore extends TapeTransactionRunner, TapeBootstrapStore {
   appendContractEvent(
     input: TapeEventAppendInput & { name: ContractTapeEventName }
@@ -235,7 +226,6 @@ export interface ContractPersistenceStore extends TapeTransactionRunner, TapeBoo
   getFirstEntriesBySessions(sessionIds: string[]): DeepChatTapeEntryRow[]
 }
 
-/** The reserved Skill context namespace is writable only through the strict materialization path. */
 export interface SkillMaterializationPersistenceStore
   extends TapeTransactionRunner, TapeBootstrapStore, TapeBootstrapIncarnationReader {
   appendSkillMaterialization(input: {

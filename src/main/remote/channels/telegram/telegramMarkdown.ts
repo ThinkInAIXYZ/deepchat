@@ -1,29 +1,3 @@
-/**
- * Markdown -> Telegram HTML conversion for remote-control outbound messages.
- *
- * Telegram Bot API accepts a small HTML subset (`parse_mode: 'HTML'`).
- * AI replies arriving as Markdown were previously sent verbatim, so
- * `**bold**`, `# heading`, and fenced code blocks rendered as raw symbols.
- *
- * Reference: https://core.telegram.org/bots/api#html-style
- *
- * Supported conversions:
- * - Fenced code blocks ``` lang\n...``` -> `<pre><code class="language-...">...</code></pre>`
- * - Inline code `code` -> `<code>code</code>`
- * - Bold `**text**` / `__text__` -> `<b>text</b>`
- * - Italic `*text*` (word-bounded) -> `<i>text</i>`
- * - Strikethrough `~~text~~` -> `<s>text</s>`
- * - Links `[label](url)` -> `<a href="url">label</a>`
- * - Headings `# … ######` -> `<b>text</b>`
- * - Unordered list markers `- / * / +` -> `• `
- * - GFM pipe tables -> fixed-width `<pre>` text
- * - Blockquote lines `> ` -> grouped into `<blockquote>...</blockquote>`
- * - Horizontal rules `---` / `***` -> `———`
- *
- * Chunk-safety: dangling fenced code blocks (when a chunk boundary lands
- * inside ``` … ```) are auto-closed so each emitted message still parses.
- */
-
 const PLACEHOLDER_PREFIX = '⁣CB⁣'
 const INLINE_PLACEHOLDER_PREFIX = '⁣CI⁣'
 const PLACEHOLDER_SUFFIX = '⁣'
@@ -164,7 +138,6 @@ const extractFencedCodeBlocks = (
     }
   )
 
-  // Auto-close a dangling fenced block so chunk boundaries stay renderable.
   const dangling = result.match(/(^|\n)```([^\n`]*)\n([\s\S]*)$/)
   if (dangling) {
     const [, prefix = '', lang = '', body = ''] = dangling
@@ -209,7 +182,6 @@ const renderLine = (line: string): { content: string; isBlockquote: boolean } =>
   escaped = escaped.replace(
     /\[([^\]\n]+)\]\(([^)\s]+?)\)/g,
     (_match, label: string, url: string) => {
-      // `escaped` already holds HTML-escaped text, so only the quote still needs escaping here.
       return `<a href="${url.replace(/"/g, '&quot;')}">${label}</a>`
     }
   )
@@ -261,12 +233,6 @@ const restoreCodeBlocks = (
 
 const collapseExcessNewlines = (text: string): string => text.replace(/\n{3,}/g, '\n\n')
 
-/**
- * Convert Markdown text into the Telegram HTML subset accepted by
- * `parse_mode: 'HTML'`. Safe for chunked streaming — partial Markdown
- * left at a chunk boundary degrades to escaped text rather than
- * breaking Telegram's parser.
- */
 export const convertMarkdownToTelegramHtml = (input: string): string => {
   if (!input) {
     return ''

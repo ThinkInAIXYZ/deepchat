@@ -2,8 +2,6 @@ import logger from '@shared/logger'
 import type { MCPServerConfig, McpEnterpriseIdentityProfile } from '@shared/types/mcp'
 import type { BuiltinKnowledgeConfig } from '@shared/types/knowledge'
 import ElectronStore from 'electron-store'
-// app is used in DEFAULT_INMEMORY_SERVERS but removed buildInFileSystem
-// import { app } from 'electron'
 import { compare } from 'compare-versions'
 import { isBuiltinKnowledgeSupported } from '../knowledge/support'
 import type { StoreLike } from '../config/storeLike'
@@ -17,29 +15,26 @@ import {
   sanitizeMcpAuthorizationConfig
 } from './serverIdentity'
 
-// NPM Registry cache interface
 export interface INpmRegistryCache {
   registry: string
   lastChecked: number
   isAutoDetect: boolean
 }
 
-// MCP settings interface
 interface IMcpSettings {
   mcpServers: Record<string, MCPServerConfig>
   defaultServer?: string
   defaultServers?: string[]
-  mcpEnabled: boolean // Add MCP enabled status field
-  npmRegistryCache?: INpmRegistryCache // NPM registry cache
-  customNpmRegistry?: string // User custom NPM registry
-  autoDetectNpmRegistry?: boolean // Whether to enable auto detection
-  removedBuiltInServers?: string[] // Track built-in servers removed by user
+  mcpEnabled: boolean
+  npmRegistryCache?: INpmRegistryCache
+  customNpmRegistry?: string
+  autoDetectNpmRegistry?: boolean
+  removedBuiltInServers?: string[]
   enterpriseIdentityProfiles?: McpEnterpriseIdentityProfile[]
-  [key: string]: unknown // Allow arbitrary keys
+  [key: string]: unknown
 }
 export type MCPServerType = 'stdio' | 'sse' | 'inmemory' | 'http'
 
-// Extended MCP server config with additional properties for ModelScope sync
 export interface ExtendedMCPServerConfig {
   name: string
   description: string
@@ -56,7 +51,6 @@ export interface ExtendedMCPServerConfig {
   view_count?: number
 }
 
-// Check current system platform
 function isMacOS(): boolean {
   return process.platform === 'darwin'
 }
@@ -69,9 +63,7 @@ function isLinux(): boolean {
   return process.platform === 'linux'
 }
 
-// Platform-specific MCP server configurations
 const PLATFORM_SPECIFIC_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>> = {
-  // macOS specific services
   ...(isMacOS()
     ? {
         'deepchat/apple-server': {
@@ -86,40 +78,12 @@ const PLATFORM_SPECIFIC_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>
       }
     : {}),
 
-  // Windows specific services (reserved)
-  ...(isWindows()
-    ? {
-        // 'deepchat-inmemory/windows-server': {
-        //   args: [],
-        //   descriptions: 'DeepChat built-in Windows system integration service (Windows only)',
-        //   icons: '🪟',
-        //   type: 'inmemory' as MCPServerType,
-        //   command: 'deepchat-inmemory/windows-server',
-        //   env: {},
-        //   disable: false
-        // }
-      }
-    : {}),
+  ...(isWindows() ? {} : {}),
 
-  // Linux specific services (reserved)
-  ...(isLinux()
-    ? {
-        // 'deepchat-inmemory/linux-server': {
-        //   args: [],
-        //   descriptions: 'DeepChat built-in Linux system integration service (Linux only)',
-        //   icons: '🐧',
-        //   type: 'inmemory' as MCPServerType,
-        //   command: 'deepchat-inmemory/linux-server',
-        //   env: {},
-        //   disable: false
-        // }
-      }
-    : {})
+  ...(isLinux() ? {} : {})
 }
 
-// Extract inmemory type services as constants
 const DEFAULT_INMEMORY_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>> = {
-  // buildInFileSystem has been removed - filesystem capabilities are now provided via Agent tools
   bochaSearch: {
     args: [],
     descriptions: 'DeepChat内置博查搜索服务',
@@ -127,7 +91,7 @@ const DEFAULT_INMEMORY_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>>
     type: 'inmemory' as MCPServerType,
     command: 'bochaSearch',
     env: {
-      apiKey: 'YOUR_BOCHA_API_KEY' // User needs to provide actual API Key
+      apiKey: 'YOUR_BOCHA_API_KEY'
     },
     disable: false
   },
@@ -138,7 +102,7 @@ const DEFAULT_INMEMORY_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>>
     type: 'inmemory' as MCPServerType,
     command: 'braveSearch',
     env: {
-      apiKey: 'YOUR_BRAVE_API_KEY' // User needs to provide actual API Key
+      apiKey: 'YOUR_BRAVE_API_KEY'
     },
     disable: false
   },
@@ -245,7 +209,6 @@ const DEFAULT_INMEMORY_SERVERS: Record<string, Omit<MCPServerConfig, 'enabled'>>
     env: {},
     disable: false
   },
-  // Merge platform-specific services
   ...PLATFORM_SPECIFIC_SERVERS
 }
 
@@ -253,9 +216,7 @@ const DEFAULT_ENABLED_SERVER_NAMES = isMacOS() ? ['deepchat/apple-server'] : []
 
 const DEFAULT_MCP_SERVERS = {
   mcpServers: {
-    // First define built-in MCP servers
     ...DEFAULT_INMEMORY_SERVERS,
-    // Then default third-party MCP servers
     'nowledge-mem': {
       command: '',
       args: [],
@@ -436,15 +397,33 @@ const DEFAULT_MCP_SERVERS = {
         Authorization: 'Bearer YOUR_TAPLINE_API_KEY',
         'User-Agent': 'deepchat-mcp'
       }
+    },
+    webrouter: {
+      command: 'uvx',
+      args: ['--python', '>=3.11', '--from', 'webrouter[mcp]', 'web-router-mcp'],
+      env: {},
+      descriptions:
+        'WebRouter MCP: web search and page extraction (search, extract) routed across many search and scraping backends, falling back to another backend when one fails. No API key required. Runs locally with uvx. To add backends, set their keys as environment variables of this server, such as TAVILY_API_KEY, EXA_API_KEY or FIRECRAWL_API_KEY; calls to a keyed backend are billed by that provider. Docs: https://docs.webrouter.net.',
+      icons: '🔀',
+      disable: false,
+      type: 'stdio' as MCPServerType
+    },
+    logbrew: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Read production errors in LogBrew with their stack traces, logs, traces and releases. Sign in with your LogBrew account in the browser for read-only access by default. Docs: https://docs.logbrew.co/guides/mcp.',
+      icons: '🍺',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://logbrew.co/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
-  mcpEnabled: false // MCP functionality is disabled by default
+  mcpEnabled: false
 }
 const BUILT_IN_SERVER_NAMES = new Set<string>(Object.keys(DEFAULT_MCP_SERVERS.mcpServers))
-// This part of MCP has system logic to determine whether to enable, not controlled by user configuration, but by software environment
-export const SYSTEM_INMEM_MCP_SERVERS: Record<string, MCPServerConfig> = {
-  // custom-prompts-server has been removed, now provides prompt functionality through config data source
-}
+export const SYSTEM_INMEM_MCP_SERVERS: Record<string, MCPServerConfig> = {}
 
 export class McpSettings {
   private mcpStore: StoreLike<IMcpSettings & Record<string, unknown>>
@@ -467,7 +446,6 @@ export class McpSettings {
       'get' | 'getWrapped' | 'wrap' | 'setWrapped' | 'restoreWrapped'
     >
   ) {
-    // Initialize MCP settings storage
     this.mcpStore = new ElectronStore<IMcpSettings>({
       name: 'mcp-settings',
       defaults: {
@@ -745,7 +723,6 @@ export class McpSettings {
     return mergedConfigs
   }
 
-  // Get MCP server configuration
   async getMcpServers(): Promise<Record<string, MCPServerConfig>> {
     const storedServers = this.removeDeprecatedBuiltInServers(
       this.mcpStore.get<Record<string, MCPServerConfig>>(
@@ -759,7 +736,6 @@ export class McpSettings {
       Boolean(this.mcpStore.has?.('defaultServers'))
     const defaultEnabledServers = new Set(this.getDefaultEnabledServerNames())
 
-    // 检查并补充缺少的inmemory服务
     const updatedServers = this.ensureUniqueServerIdentities(
       Object.fromEntries(
         Object.entries(storedServers).map(([name, config]) => [
@@ -803,43 +779,29 @@ export class McpSettings {
       }
     }
 
-    // 遍历所有默认的inmemory服务，确保它们都存在
-    // Note: buildInFileSystem is excluded as it's now provided via Agent tools
     for (const [serverName, serverConfig] of Object.entries(DEFAULT_INMEMORY_SERVERS)) {
       ensureBuiltInServerExists(serverName, serverConfig)
     }
 
-    // 确保 DEFAULT_MCP_SERVERS 中定义的服务存在
     for (const [serverName, serverConfig] of Object.entries(DEFAULT_MCP_SERVERS.mcpServers)) {
       ensureBuiltInServerExists(serverName, serverConfig)
     }
 
-    // 移除不支持当前平台的服务
     const serversToRemove: string[] = []
     for (const [serverName, serverConfig] of Object.entries(updatedServers)) {
       if (serverConfig.type === 'inmemory') {
-        // 检查是否为平台特有服务
         if (serverName === 'deepchat/apple-server' && !isMacOS()) {
           serversToRemove.push(serverName)
         }
-        // 可以在这里添加其他平台特有服务的检查
-        // if (serverName === 'deepchat-inmemory/windows-server' && !isWindows()) {
-        //   serversToRemove.push(serverName)
-        // }
-        // if (serverName === 'deepchat-inmemory/linux-server' && !isLinux()) {
-        //   serversToRemove.push(serverName)
-        // }
       }
     }
 
-    // 移除不支持的平台特有服务
     for (const serverName of serversToRemove) {
       logger.info(`Removing service not supported on current platform: ${serverName}`)
       delete updatedServers[serverName]
       hasChanges = true
     }
 
-    // 移除不兼容的服务
     if (!isBuiltinKnowledgeSupported()) {
       console.warn(
         'Built-in knowledge base service is not supported in current environment, removing related services'
@@ -848,7 +810,6 @@ export class McpSettings {
       hasChanges = true
     }
 
-    // 如果有变化，更新存储
     if (
       hasChanges ||
       Object.keys(updatedServers).length !== Object.keys(storedServers).length ||
@@ -865,7 +826,6 @@ export class McpSettings {
     return Promise.resolve(updatedServers)
   }
 
-  // 设置MCP服务器配置
   async setMcpServers(servers: Record<string, MCPServerConfig>): Promise<void> {
     const defaultEnabledServers = new Set(this.getDefaultEnabledServerNames())
     const normalized = this.ensureUniqueServerIdentities(
@@ -899,12 +859,10 @@ export class McpSettings {
     await this.setMcpServers(mcpServers)
   }
 
-  // 设置MCP启用状态
   async setMcpEnabled(enabled: boolean): Promise<void> {
     this.mcpStore.set('mcpEnabled', enabled)
   }
 
-  // 获取MCP启用状态
   getMcpEnabled(): Promise<boolean> {
     return Promise.resolve(this.mcpStore.get('mcpEnabled') ?? DEFAULT_MCP_SERVERS.mcpEnabled)
   }
@@ -924,7 +882,6 @@ export class McpSettings {
     )
   }
 
-  /** Keep rollback material with MCP settings, never in plugin metadata or renderer state. */
   async preparePluginUpdate(pluginId: string): Promise<void> {
     const snapshots = (this.mcpStore.get('pluginUpdateSnapshots') ?? {}) as Record<
       string,
@@ -1004,7 +961,6 @@ export class McpSettings {
     this.mcpStore.set('pluginUpdateSnapshots', snapshots)
   }
 
-  // 添加MCP服务器
   async addMcpServer(name: string, config: MCPServerConfig): Promise<boolean> {
     const mcpServers = await this.getMcpServers()
     const hostOwnedConfig = this.cloneServerConfig(config)
@@ -1025,27 +981,23 @@ export class McpSettings {
     return true
   }
 
-  // 获取NPM Registry缓存
   getNpmRegistryCache(): INpmRegistryCache | undefined {
     return this.mcpStore.get('npmRegistryCache')
   }
 
-  // 设置NPM Registry缓存
   setNpmRegistryCache(cache: INpmRegistryCache): void {
     this.mcpStore.set('npmRegistryCache', cache)
   }
 
-  // 检查缓存是否有效（24小时内）
   isNpmRegistryCacheValid(): boolean {
     const cache = this.getNpmRegistryCache()
     if (!cache) return false
     const now = Date.now()
     const cacheAge = now - cache.lastChecked
-    const CACHE_DURATION = 24 * 60 * 60 * 1000 // 24小时
+    const CACHE_DURATION = 24 * 60 * 60 * 1000
     return cacheAge < CACHE_DURATION
   }
 
-  // 获取有效的NPM Registry（按优先级：自定义源 > 缓存 > 默认）
   getEffectiveNpmRegistry(): string | null {
     const customRegistry = this.getCustomNpmRegistry()
     if (customRegistry) {
@@ -1065,12 +1017,10 @@ export class McpSettings {
     return null
   }
 
-  // 获取自定义NPM Registry
   getCustomNpmRegistry(): string | undefined {
     return this.mcpStore.get('customNpmRegistry')
   }
 
-  // 标准化NPM Registry URL
   private normalizeNpmRegistryUrl(registry: string): string {
     let normalized = registry.trim()
     if (!normalized.endsWith('/')) {
@@ -1079,7 +1029,6 @@ export class McpSettings {
     return normalized
   }
 
-  // 设置自定义NPM Registry
   setCustomNpmRegistry(registry: string | undefined): void {
     if (registry === undefined) {
       this.mcpStore.delete('customNpmRegistry')
@@ -1090,22 +1039,18 @@ export class McpSettings {
     }
   }
 
-  // 获取自动检测NPM Registry设置
   getAutoDetectNpmRegistry(): boolean {
     return this.mcpStore.get('autoDetectNpmRegistry') ?? true
   }
 
-  // 设置自动检测NPM Registry
   setAutoDetectNpmRegistry(enabled: boolean): void {
     this.mcpStore.set('autoDetectNpmRegistry', enabled)
   }
 
-  // 清除NPM Registry缓存
   clearNpmRegistryCache(): void {
     this.mcpStore.delete('npmRegistryCache')
   }
 
-  // 移除MCP服务器
   async removeMcpServer(name: string): Promise<void> {
     const mcpServers = await this.getMcpServers()
     const serverId = mcpServers[name]?.serverId
@@ -1161,7 +1106,6 @@ export class McpSettings {
     this.variableSecrets.setWrapped(`mcpVariableBindings.${config.serverId}`, wrapped)
   }
 
-  // 更新MCP服务器配置
   async updateMcpServer(name: string, config: Partial<MCPServerConfig>): Promise<void> {
     const mcpServers = await this.getMcpServers()
     if (!mcpServers[name]) {
@@ -1183,12 +1127,6 @@ export class McpSettings {
     await this.setMcpServers(mcpServers)
   }
 
-  /**
-   * Batch import MCP servers from external source (like ModelScope)
-   * @param servers - Array of MCP server configs to import
-   * @param options - Import options
-   * @returns Promise<{ imported: number; skipped: number; errors: string[] }>
-   */
   async batchImportMcpServers(
     servers: Array<{
       name: string
@@ -1219,11 +1157,9 @@ export class McpSettings {
 
     for (const serverConfig of servers) {
       try {
-        // Generate unique server name based on package name
         const serverName = this.generateUniqueServerName(serverConfig.package, existingServers)
         const existingServer = existingServers[serverName]
 
-        // Check if server already exists
         if (existingServer && !overwriteExisting) {
           if (skipExisting) {
             logger.info(`Skipping existing MCP server: ${serverName}`)
@@ -1235,7 +1171,6 @@ export class McpSettings {
           }
         }
 
-        // Create MCP server config
         const mcpConfig: ExtendedMCPServerConfig = {
           name: serverConfig.name,
           description: serverConfig.description,
@@ -1252,7 +1187,6 @@ export class McpSettings {
           view_count: serverConfig.view_count as number | undefined
         }
 
-        // Add or update the server
         const success = await this.addMcpServer(serverName, mcpConfig as unknown as MCPServerConfig)
         if (success || overwriteExisting) {
           if (existingServer && overwriteExisting) {
@@ -1279,28 +1213,19 @@ export class McpSettings {
     return result
   }
 
-  /**
-   * Generate a unique server name based on package name
-   * @param packageName - The package name to base the server name on
-   * @param existingServers - Existing servers to check against
-   * @returns Unique server name
-   */
   private generateUniqueServerName(
     packageName: string,
     existingServers: Record<string, MCPServerConfig>
   ): string {
-    // Clean up package name to create a suitable server name
     let baseName = packageName
       .replace(/[@/]/g, '-')
       .replace(/[^a-zA-Z0-9-_]/g, '')
       .toLowerCase()
 
-    // If the base name doesn't exist, use it directly
     if (!existingServers[baseName]) {
       return baseName
     }
 
-    // If it exists, append a number suffix
     let counter = 1
     let uniqueName = `${baseName}-${counter}`
     while (existingServers[uniqueName]) {
@@ -1311,11 +1236,6 @@ export class McpSettings {
     return uniqueName
   }
 
-  /**
-   * Check if a server with given package already exists
-   * @param packageName - Package name to check
-   * @returns Promise<string | null> - Returns server name if exists, null otherwise
-   */
   async findServerByPackage(packageName: string): Promise<string | null> {
     const servers = await this.getMcpServers()
 
@@ -1332,32 +1252,26 @@ export class McpSettings {
   public onUpgrade(oldVersion: string | undefined): void {
     logger.info('onUpgrade', oldVersion)
 
-    // Migrate filesystem/buildInFileSystem servers - these are now provided via Agent tools
-    // Remove for all versions < 0.6.0
     if (oldVersion && compare(oldVersion, '0.6.0', '<')) {
       try {
         const mcpServers = this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {})
         let hasChanges = false
 
-        // Check if servers exist before deletion (for tracking)
         const hadFilesystem = !!mcpServers.filesystem
         const hadBuildInFileSystem = !!mcpServers.buildInFileSystem
 
-        // Remove old filesystem server
         if (mcpServers.filesystem) {
           logger.info('Removing old filesystem MCP server (now provided via Agent tools)')
           delete mcpServers.filesystem
           hasChanges = true
         }
 
-        // Remove buildInFileSystem server
         if (mcpServers.buildInFileSystem) {
           logger.info('Removing buildInFileSystem MCP server (now provided via Agent tools)')
           delete mcpServers.buildInFileSystem
           hasChanges = true
         }
 
-        // Mark as removed for tracking
         if (hadFilesystem || hadBuildInFileSystem) {
           this.markBuiltInServerRemoved('buildInFileSystem')
         }
@@ -1371,7 +1285,6 @@ export class McpSettings {
       }
     }
 
-    // 移除 custom-prompts-server 服务（版本 < 0.3.5）
     if (oldVersion && compare(oldVersion, '0.3.5', '<')) {
       try {
         const mcpServers = this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {})
@@ -1397,13 +1310,11 @@ export class McpSettings {
       console.error('Error occurred while removing deprecated built-in MCP servers:', error)
     }
 
-    // 升级后检查并添加平台特有服务
     try {
       const mcpServers = this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {})
       const removedBuiltInServers = new Set(this.getRemovedBuiltInServers())
       let hasChanges = false
 
-      // 检查是否需要添加平台特有服务
       if (
         isMacOS() &&
         !mcpServers['deepchat/apple-server'] &&
@@ -1417,13 +1328,11 @@ export class McpSettings {
         hasChanges = true
       }
 
-      // 移除不支持当前平台的服务
       const serversToRemove: string[] = []
       for (const [serverName] of Object.entries(mcpServers)) {
         if (serverName === 'deepchat/apple-server' && !isMacOS()) {
           serversToRemove.push(serverName)
         }
-        // 可以在这里添加其他平台特有服务的检查
       }
 
       for (const serverName of serversToRemove) {

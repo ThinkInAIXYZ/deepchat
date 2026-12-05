@@ -14,6 +14,7 @@ import type {
   LightOcrRecognitionResult,
   LightOcrTimingUs
 } from '../../../src/main/ocr/lightOcrProtocol'
+import { engine } from './engine'
 
 const nullKeyProvider: OcrCacheKeyProvider = { loadOrCreateKey: async () => null }
 
@@ -29,25 +30,6 @@ const timing: LightOcrTimingUs = {
   recognitionPreprocess: 0,
   recognitionInference: 0,
   recognitionPostprocess: 0
-}
-
-function engine(): LightOcrEngineStatus {
-  return {
-    coreVersion: 'core-1',
-    modelBundleId: 'bundle-1',
-    requestedProvider: 'auto',
-    strategy: 'bounded-960',
-    detection: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'detection-q'
-    },
-    recognition: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'recognition-q'
-    }
-  }
 }
 
 function recognition(text = 'recognized text'): LightOcrRecognitionResult {

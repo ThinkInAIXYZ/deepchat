@@ -1,5 +1,5 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import { toolsListDefinitionsRoute } from '@shared/contracts/routes'
+import * as routes from '@shared/contracts/routes/tools.routes'
 import { getDeepchatBridge } from './core'
 
 export function createToolClient(bridge: DeepchatBridge = getDeepchatBridge()) {
@@ -11,7 +11,7 @@ export function createToolClient(bridge: DeepchatBridge = getDeepchatBridge()) {
     agentWorkspacePath?: string | null
     conversationId?: string
   }) {
-    const result = await bridge.invoke(toolsListDefinitionsRoute.name, context)
+    const result = await bridge.invoke(routes.toolsListDefinitionsRoute.name, context)
     return result.tools
   }
 

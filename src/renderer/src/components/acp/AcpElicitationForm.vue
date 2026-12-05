@@ -6,7 +6,7 @@ import { createBrowserClient } from '@api/BrowserClient'
 import type { AcpElicitationField, AcpElicitationView } from '@shared/types/acp-elicitation'
 import { useAcpExtensionsStore } from '@/stores/acpExtensions'
 
-const props = defineProps<{ request: AcpElicitationView }>()
+const props = defineProps<{ request: AcpElicitationView; hideMessage?: boolean }>()
 const store = useAcpExtensionsStore()
 const { t } = useI18n()
 const formId = useId()
@@ -69,7 +69,7 @@ async function openUrl() {
 
 <template>
   <form class="space-y-4 p-3" @submit.prevent="store.respond(request.requestId, 'accept')">
-    <p class="whitespace-pre-wrap text-sm">{{ request.message }}</p>
+    <p v-if="!hideMessage" class="whitespace-pre-wrap text-sm">{{ request.message }}</p>
     <p v-if="request.expiresAt" class="text-xs text-muted-foreground">
       {{
         t('chat.acpExtensions.expires', { time: new Date(request.expiresAt).toLocaleTimeString() })

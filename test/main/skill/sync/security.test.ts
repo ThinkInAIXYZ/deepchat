@@ -1,8 +1,3 @@
-/**
- * Security Module Unit Tests
- *
- * Tests for path safety, file size limits, permissions, and input validation
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -31,7 +26,6 @@ import {
   MAX_SUBFOLDER_FILE_SIZE
 } from '../../../../src/main/skill/sync/security'
 
-// Mock fs module
 vi.mock('fs', () => ({
   promises: {
     stat: vi.fn(),
@@ -52,13 +46,8 @@ describe('Security Module', () => {
     vi.clearAllMocks()
   })
 
-  // ============================================================================
-  // Path Security Tests
-  // ============================================================================
-
   describe('resolveSafePath', () => {
     it('should return null for path traversal attempts', () => {
-      // Mock realpathSync to throw (path doesn't exist)
       vi.mocked(fs.realpathSync).mockImplementation(() => {
         throw new Error('ENOENT')
       })
@@ -85,7 +74,7 @@ describe('Security Module', () => {
     it('should handle symlinks by resolving to real path', () => {
       const basePath = platformPath.resolve('/base')
       const symlinkPath = platformPath.join(basePath, 'symlink')
-      const realTarget = platformPath.resolve('/other/directory') // Outside base
+      const realTarget = platformPath.resolve('/other/directory')
 
       vi.mocked(fs.realpathSync).mockImplementation((p) => {
         if (String(p) === basePath) return basePath
@@ -93,7 +82,6 @@ describe('Security Module', () => {
         throw new Error('ENOENT')
       })
 
-      // Should return null because symlink resolves outside base
       expect(resolveSafePath('symlink', basePath)).toBeNull()
     })
 
@@ -158,10 +146,6 @@ describe('Security Module', () => {
       expect(isPathWithinBase('/other/path', '/base')).toBe(false)
     })
   })
-
-  // ============================================================================
-  // File Size Validation Tests
-  // ============================================================================
 
   describe('validateFileSize', () => {
     it('should return valid for files under limit', async () => {
@@ -247,10 +231,6 @@ describe('Security Module', () => {
     })
   })
 
-  // ============================================================================
-  // Permission Tests
-  // ============================================================================
-
   describe('checkReadPermission', () => {
     it('should return true when readable', async () => {
       vi.mocked(fs.promises.access).mockResolvedValue(undefined)
@@ -280,8 +260,8 @@ describe('Security Module', () => {
       const targetPath = platformPath.join(parentPath, 'newfile')
 
       vi.mocked(fs.promises.access)
-        .mockRejectedValueOnce(new Error('ENOENT')) // file doesn't exist
-        .mockResolvedValue(undefined) // parent is writable
+        .mockRejectedValueOnce(new Error('ENOENT'))
+        .mockResolvedValue(undefined)
       vi.mocked(fs.promises.stat).mockResolvedValue({
         isDirectory: () => true
       } as fs.Stats)
@@ -329,10 +309,6 @@ describe('Security Module', () => {
     })
   })
 
-  // ============================================================================
-  // Input Validation Tests
-  // ============================================================================
-
   describe('isValidToolId', () => {
     it('should return true for known tool IDs', () => {
       expect(isValidToolId('agents')).toBe(true)
@@ -347,7 +323,7 @@ describe('Security Module', () => {
     it('should return false for unknown tool IDs', () => {
       expect(isValidToolId('unknown-tool')).toBe(false)
       expect(isValidToolId('')).toBe(false)
-      expect(isValidToolId('CLAUDE-CODE')).toBe(false) // case sensitive
+      expect(isValidToolId('CLAUDE-CODE')).toBe(false)
     })
   })
 
@@ -450,10 +426,6 @@ describe('Security Module', () => {
     })
   })
 
-  // ============================================================================
-  // Content Validation Tests
-  // ============================================================================
-
   describe('isValidUtf8', () => {
     it('should return true for valid UTF-8', () => {
       expect(isValidUtf8('Hello World')).toBe(true)
@@ -485,10 +457,6 @@ describe('Security Module', () => {
       expect(stripBOM('Hello')).toBe('Hello')
     })
   })
-
-  // ============================================================================
-  // Comprehensive Validation Tests
-  // ============================================================================
 
   describe('validateImportOperation', () => {
     it('should return valid for correct parameters', async () => {
@@ -579,15 +547,11 @@ describe('Security Module', () => {
     })
   })
 
-  // ============================================================================
-  // Constants Tests
-  // ============================================================================
-
   describe('Constants', () => {
     it('should have appropriate size limits', () => {
-      expect(MAX_FILE_SIZE).toBe(10 * 1024 * 1024) // 10 MB
-      expect(MAX_SKILL_FOLDER_SIZE).toBe(50 * 1024 * 1024) // 50 MB
-      expect(MAX_SUBFOLDER_FILE_SIZE).toBe(5 * 1024 * 1024) // 5 MB
+      expect(MAX_FILE_SIZE).toBe(10 * 1024 * 1024)
+      expect(MAX_SKILL_FOLDER_SIZE).toBe(50 * 1024 * 1024)
+      expect(MAX_SUBFOLDER_FILE_SIZE).toBe(5 * 1024 * 1024)
     })
   })
 })

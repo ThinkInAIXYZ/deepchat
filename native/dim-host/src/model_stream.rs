@@ -1,5 +1,3 @@
-//! A single auxiliary stream over dim's public model and recovery owners.
-//! No session, tool dispatch, history or agent loop is created by this adapter.
 use dim_agent_capabilities::{
     auxiliary_model::AuxiliaryTarget,
     host::{

@@ -1,16 +1,15 @@
-/**
- * WindsurfAdapter Unit Tests
- */
 import { describe, it, expect } from 'vitest'
 import { WindsurfAdapter } from '../../../../../src/main/skill/sync/adapters/windsurfAdapter'
-import type { CanonicalSkill, ParseContext } from '../../../../../src/shared/types/skillSync'
+import type { ParseContext } from '../../../../../src/shared/types/skillSync'
+import { checkRoundTrip, createSkill, describeDetection, markdown } from './adapterContract'
 
 describe('WindsurfAdapter', () => {
   const adapter = new WindsurfAdapter()
 
-  describe('detect', () => {
-    it('should detect workflow with numbered steps only', () => {
-      const content = `# Build Workflow
+  describeDetection(adapter, [
+    [
+      'should detect workflow with numbered steps only',
+      `# Build Workflow
 
 Build the project.
 
@@ -20,39 +19,35 @@ Run npm install.
 
 ### 2. Run Build
 
-Run npm run build.`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-
-    it('should not detect content with frontmatter', () => {
-      const content = `---
-name: workflow
----
-
-# My Workflow
+Run npm run build.`,
+      true
+    ],
+    [
+      'should not detect content with frontmatter',
+      markdown(
+        'name: workflow',
+        `# My Workflow
 
 ## Steps
 
 ### 1. Step One`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-
-    it('should not detect plain markdown without steps', () => {
-      const content = `# My Command
+      ),
+      false
+    ],
+    [
+      'should not detect plain markdown without steps',
+      `# My Command
 
 This is just a command without steps.
 
 ## Guidelines
 
-Some guidelines.`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-
-    it('should detect content with "### 1." format without ## Steps header', () => {
-      const content = `# Test Workflow
+Some guidelines.`,
+      false
+    ],
+    [
+      'should detect content with "### 1." format without ## Steps header',
+      `# Test Workflow
 
 Description.
 
@@ -62,11 +57,10 @@ Do prep.
 
 ### 2. Execute
 
-Run it.`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-  })
+Run it.`,
+      true
+    ]
+  ])
 
   describe('parse', () => {
     const baseContext: ParseContext = {
@@ -124,25 +118,25 @@ Execute.`
 
   describe('serialize', () => {
     it('should add Workflow suffix to title', () => {
-      const skill: CanonicalSkill = {
-        name: 'code-review',
-        description: 'Review code quality',
-        instructions: '## Steps\n\n### 1. Review\n\nCheck code.'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({
+          name: 'code-review',
+          description: 'Review code quality',
+          instructions: '## Steps\n\n### 1. Review\n\nCheck code.'
+        })
+      )
 
       expect(result).toContain('# Code Review Workflow')
     })
 
     it('should wrap non-steps content in steps structure', () => {
-      const skill: CanonicalSkill = {
-        name: 'simple',
-        description: 'Simple workflow',
-        instructions: 'Just do this thing.'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({
+          name: 'simple',
+          description: 'Simple workflow',
+          instructions: 'Just do this thing.'
+        })
+      )
 
       expect(result).toContain('## Steps')
       expect(result).toContain('### 1. Execute')
@@ -150,27 +144,18 @@ Execute.`
     })
 
     it('should detect "### Step N" format as steps structure', () => {
-      const skill: CanonicalSkill = {
-        name: 'test',
-        description: 'Test',
-        instructions: '### Step 1\n\nDo something.\n\n### Step 2\n\nDo more.'
-      }
+      const result = adapter.serialize(
+        createSkill({ instructions: '### Step 1\n\nDo something.\n\n### Step 2\n\nDo more.' })
+      )
 
-      const result = adapter.serialize(skill)
-
-      // Should not wrap in additional steps
       expect(result).toContain('### Step 1')
       expect(result).not.toMatch(/## Steps[\s\S]*### 1. Execute/)
     })
 
     it('should convert kebab-case name to title case', () => {
-      const skill: CanonicalSkill = {
-        name: 'multi-word-workflow-name',
-        description: 'Test',
-        instructions: '## Steps\n\n### 1. Step'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({ name: 'multi-word-workflow-name', instructions: '## Steps\n\n### 1. Step' })
+      )
 
       expect(result).toContain('# Multi Word Workflow Name Workflow')
     })
@@ -201,16 +186,10 @@ Run npm test.`
         filePath: '/path/to/workflow.md'
       }
 
-      const parsed = adapter.parse(original, context)
-      expect(parsed).toMatchObject({
+      const { reparsed } = checkRoundTrip(adapter, original, context, {
         name: 'build-and-test',
         description: 'This workflow builds and tests the project.'
       })
-      const serialized = adapter.serialize(parsed)
-      const reparsed = adapter.parse(serialized, context)
-
-      expect(reparsed.name).toBe(parsed.name)
-      expect(reparsed.description).toBe(parsed.description)
       expect(reparsed.instructions).toContain('## Steps')
       expect(reparsed.instructions).toContain('### 1.')
       expect(reparsed.instructions).toContain('### 2.')

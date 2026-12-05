@@ -90,7 +90,6 @@ const execFileAsync = promisify(execFile)
 const READ_ONLY_BUNDLED_SKILL_NAMES = new Set(['deepchat-cli'])
 const MAX_METADATA_SNAPSHOT_ITEMS = 4_096
 const EFFECTIVE_SKILL_CONTENT_BUILDER_VERSION = 'skill-effective-content-v4'
-// SHA-256 values cover the canonical manifest and complete pre-declaration resource tree.
 const LEGACY_BUILTIN_EXECUTION_SUPPORT_MIGRATIONS = {
   docx: {
     manifestHash: '0bd90681fcab2e282025ee14acf508b60bbd6c41ac6c3bf83c0dc14d52c37933',
@@ -104,30 +103,20 @@ const LEGACY_BUILTIN_EXECUTION_SUPPORT_MIGRATIONS = {
   }
 } as const
 
-/**
- * Skill system configuration constants
- */
 export const SKILL_CONFIG = {
-  /** Maximum size for SKILL.md file (bytes) - prevents memory exhaustion */
-  SKILL_FILE_MAX_SIZE: 5 * 1024 * 1024, // 5MB
+  SKILL_FILE_MAX_SIZE: 5 * 1024 * 1024,
 
-  /** Maximum compressed ZIP input size (bytes) */
   ZIP_MAX_SIZE: SKILL_ARCHIVE_MAX_INPUT_BYTES,
 
-  /** Download timeout (milliseconds) - prevents hanging connections */
-  DOWNLOAD_TIMEOUT: 30 * 1000, // 30 seconds
+  DOWNLOAD_TIMEOUT: 30 * 1000,
 
-  /** Maximum depth for folder tree traversal - prevents stack overflow */
   FOLDER_TREE_MAX_DEPTH: 10,
 
-  /** File watcher debounce settings */
-  WATCHER_STABILITY_THRESHOLD: 300, // ms
-  WATCHER_POLL_INTERVAL: 100, // ms
+  WATCHER_STABILITY_THRESHOLD: 300,
+  WATCHER_POLL_INTERVAL: 100,
 
-  /** Sidecar configuration directory name */
   SIDECAR_DIR: '.deepchat-meta',
 
-  /** Draft skill configuration */
   DRAFT_ROOT_DIR: 'deepchat-skill-drafts',
   DRAFT_MAX_CONTENT_CHARS: 100000,
   DRAFT_RETENTION_MS: 7 * 24 * 60 * 60 * 1000,
@@ -217,9 +206,7 @@ export interface SkillAgentScopePort {
 export type RuntimeSkillContentIdentity = EffectiveSkillContentIdentity
 
 export type RuntimeSkillViewResult = SkillViewResult & {
-  /** Main-process evidence only. AgentToolManager removes it from the provider-visible result. */
   contentIdentity?: RuntimeSkillContentIdentity
-  /** Exact main-process snapshot that backs runtime activation and script authority. */
   contentResolution?: EffectiveSkillContentResolution
 }
 
@@ -354,16 +341,6 @@ function sanitizeSkillExtensionConfig(input: unknown): SkillExtensionConfig {
   }
 }
 
-/**
- * SkillService manages the skills system.
- *
- * Responsibilities:
- * - Discover and parse SKILL.md files from ~/.deepchat/skills/
- * - Progressive loading: metadata always in memory, full content on demand
- * - Hot-reload skill files when they change
- * - Manage skill activation state per conversation
- * - Install/uninstall skills from various sources
- */
 export class SkillService implements SkillServicePort {
   private skillsDir: string
   private sidecarDir: string
@@ -385,7 +362,6 @@ export class SkillService implements SkillServicePort {
   private stopped = false
   private initialized: boolean = false
   private builtinCatalogDiscovered: boolean = false
-  // Prevent concurrent discovery calls (race condition protection)
   private discoveryPromise: Promise<SkillMetadata[]> | null = null
   private legacySkillRetirementWarnings: Set<string> = new Set()
   private mutationTail: Promise<void> = Promise.resolve()
@@ -399,7 +375,6 @@ export class SkillService implements SkillServicePort {
     private readonly publishEvent: DeepchatEventPublisher,
     private readonly agentScopePort?: SkillAgentScopePort
   ) {
-    // Skills directory: ~/.deepchat/skills/
     this.skillsDir = this.resolveSkillsDir()
     this.sidecarDir = path.join(this.skillsDir, SKILL_CONFIG.SIDECAR_DIR)
     this.draftsRoot = path.join(app.getPath('temp'), SKILL_CONFIG.DRAFT_ROOT_DIR)
@@ -421,7 +396,6 @@ export class SkillService implements SkillServicePort {
       return repairedDefaultPath
     }
 
-    // Repair malformed paths like: C:\Users\name.deepchat\skills
     const brokenPrefix = `${homeDir}.deepchat`
     const compareResolved = process.platform === 'win32' ? resolved.toLowerCase() : resolved
     const compareBrokenPrefix =
@@ -452,9 +426,6 @@ export class SkillService implements SkillServicePort {
     return path.join(homeDir, '.deepchat', 'skills', ...suffixParts)
   }
 
-  /**
-   * Ensure the skills directory exists
-   */
   private ensureSkillsDir(): void {
     if (!fs.existsSync(this.skillsDir)) {
       fs.mkdirSync(this.skillsDir, { recursive: true })
@@ -581,17 +552,11 @@ export class SkillService implements SkillServicePort {
     await this.discoveryPromise
   }
 
-  /**
-   * Get the skills directory path
-   */
   async getSkillsDir(agentId: string = BUILTIN_SKILL_AGENT_ID): Promise<string> {
     await this.requireAgentScope(agentId)
     return this.skillsDir
   }
 
-  /**
-   * Initialize the skill system - discover skills and start watching
-   */
   async initialize(): Promise<void> {
     if (this.stopped || this.destroyPromise) {
       throw new Error('SkillService is shutting down')
@@ -638,9 +603,6 @@ export class SkillService implements SkillServicePort {
     }
   }
 
-  /**
-   * Discover all skills from the skills directory
-   */
   async discoverSkills(agentId: string = BUILTIN_SKILL_AGENT_ID): Promise<SkillMetadata[]> {
     const normalizedAgentId = await this.requireAgentScope(agentId)
     if (normalizedAgentId !== BUILTIN_SKILL_AGENT_ID) {
@@ -984,9 +946,7 @@ export class SkillService implements SkillServicePort {
         try {
           const normalizedAgentId = assertSafeSkillAgentId(agentId)
           agents[normalizedAgentId] = this.sanitizeAgentManagementState(normalizedAgentId, value)
-        } catch {
-          // Ignore unsafe legacy Agent IDs.
-        }
+        } catch {}
       }
     } else if (stored?.version === 1) {
       agents[BUILTIN_SKILL_AGENT_ID] = this.sanitizeAgentManagementState(BUILTIN_SKILL_AGENT_ID, {
@@ -1218,9 +1178,6 @@ export class SkillService implements SkillServicePort {
     return discovered
   }
 
-  /**
-   * Parse SKILL.md frontmatter to extract metadata
-   */
   private async parseSkillMetadata(
     skillPath: string,
     dirName: string,
@@ -1242,7 +1199,6 @@ export class SkillService implements SkillServicePort {
       const content = await fs.promises.readFile(confinedSkillPath, 'utf-8')
       const { data } = matter(content)
 
-      // Validate required fields
       if (
         typeof data.name !== 'string' ||
         typeof data.description !== 'string' ||
@@ -1260,7 +1216,6 @@ export class SkillService implements SkillServicePort {
         return null
       }
 
-      // Ensure name matches directory name
       if (data.name !== dirName) {
         console.warn(
           `[SkillService] Skill name "${data.name}" doesn't match directory "${dirName}"`
@@ -1292,7 +1247,6 @@ export class SkillService implements SkillServicePort {
     }
   }
 
-  /** Compose shared metadata with fresh workspace skills without changing the shared cache. */
   private async getScopedCatalog(
     agentId: string,
     scope?: SkillCatalogScope
@@ -1317,7 +1271,6 @@ export class SkillService implements SkillServicePort {
         projectSkills.set(metadata.name, { ...metadata, projectRoot })
       }
     }
-    // Request-local overlay: one conversation must never mutate another's catalog.
     return new Map([...this.getMetadataCacheForAgent(agentId), ...projectSkills])
   }
 
@@ -1334,9 +1287,6 @@ export class SkillService implements SkillServicePort {
     )
   }
 
-  /**
-   * Snapshot an already-discovered catalog without starting discovery or publishing catalog events.
-   */
   snapshotCachedMetadataList(
     agentId: string,
     options: { readonly maxItems: number }
@@ -1493,9 +1443,7 @@ export class SkillService implements SkillServicePort {
           }
         }
         agents[normalizedAgentId] = { bindings }
-      } catch {
-        // Ignore unsafe persisted Agent IDs.
-      }
+      } catch {}
     }
 
     const rawMigration =
@@ -1630,7 +1578,6 @@ export class SkillService implements SkillServicePort {
       throw new Error(`Skill "${name}" runtime environment changed while it was being resolved`)
     }
     if (!binding.runtimeBindingId) {
-      // One-time migration for pre-binding extension state. New writes always assign this eagerly.
       binding.runtimeBindingId = randomUUID()
       this.saveManagementState(state)
     }
@@ -1890,9 +1837,6 @@ export class SkillService implements SkillServicePort {
     })
   }
 
-  /**
-   * Load full skill content (lazy loading)
-   */
   async loadSkillContent(name: string): Promise<SkillContent | null>
   async loadSkillContent(agentId: string, name: string): Promise<SkillContent | null>
   async loadSkillContent(agentIdOrName: string, maybeName?: string): Promise<SkillContent | null> {
@@ -1903,14 +1847,12 @@ export class SkillService implements SkillServicePort {
     const contentCache = this.getContentCacheForAgent(agentId)
     await this.ensureAgentCatalogDiscovered(agentId)
 
-    // Get metadata to find the path
     const metadata = metadataCache.get(name)
     if (!metadata) {
       console.warn(`[SkillService] Skill not found: ${name}`)
       return null
     }
 
-    // Rendered content includes Agent-specific runtime configuration.
     if (contentCache.has(name)) {
       return contentCache.get(name)!
     }
@@ -1920,8 +1862,6 @@ export class SkillService implements SkillServicePort {
       if (!build) return null
       const skillContent = build.skillContent
 
-      // Discovery may have refreshed the caches while we were reading from disk;
-      // only cache when this skill's metadata entry is still the one we read from.
       if (metadataCache.get(name) === metadata) {
         contentCache.set(name, skillContent)
       }
@@ -2003,7 +1943,6 @@ export class SkillService implements SkillServicePort {
         )
       : undefined
     if (freshManifestBytes) {
-      // Both shared and project Skills must keep identical manifest bytes during package capture.
       const confirmedManifestBytes = await this.readStableRegularFile(
         confinedSkillPath,
         SKILL_CONFIG.SKILL_FILE_MAX_SIZE
@@ -2070,7 +2009,6 @@ export class SkillService implements SkillServicePort {
       }
 
       try {
-        // Intentionally bypass contentCache: materialization must describe current disk state.
         const build = await this.buildEffectiveSkillContent(normalizedAgentId, metadata, true)
         if (!build) {
           throw new Error('manifest could not be loaded safely')
@@ -3067,9 +3005,6 @@ export class SkillService implements SkillServicePort {
     return lines.join('\n')
   }
 
-  /**
-   * Install built-in skills from resources
-   */
   async installBuiltinSkills(): Promise<void> {
     const builtinDir = this.resolveBuiltinSkillsDir()
     if (!builtinDir || !fs.existsSync(builtinDir)) {
@@ -3327,9 +3262,6 @@ export class SkillService implements SkillServicePort {
     ]
   }
 
-  /**
-   * Install a skill from a folder path
-   */
   async installFromFolder(
     folderPath: string,
     options?: SkillInstallOptions
@@ -3384,9 +3316,6 @@ export class SkillService implements SkillServicePort {
     })
   }
 
-  /**
-   * Install a skill from a zip file
-   */
   async installFromZip(
     zipPath: string,
     options?: SkillInstallOptions
@@ -3436,9 +3365,6 @@ export class SkillService implements SkillServicePort {
     }
   }
 
-  /**
-   * Install a skill from a URL
-   */
   async installFromUrl(url: string, options?: SkillInstallOptions): Promise<SkillInstallResult> {
     return await this.installFromUrlWithAssignment(BUILTIN_SKILL_AGENT_ID, url, options, false)
   }
@@ -4771,9 +4697,6 @@ export class SkillService implements SkillServicePort {
     return files
   }
 
-  /**
-   * Uninstall a skill
-   */
   async uninstallSkill(name: string): Promise<SkillInstallResult> {
     return await this.uninstallSkillForAgent(BUILTIN_SKILL_AGENT_ID, name)
   }
@@ -4893,9 +4816,7 @@ export class SkillService implements SkillServicePort {
     } catch (error) {
       try {
         this.saveManagementState(previousState)
-      } catch {
-        // The filesystem restore below is still preferable to losing the package.
-      }
+      } catch {}
       for (const [sessionId, selection] of previousSelections) {
         this.setPersistedNewSessionSkills(sessionId, selection)
       }
@@ -4982,9 +4903,6 @@ export class SkillService implements SkillServicePort {
     }
   }
 
-  /**
-   * Update a skill's SKILL.md content
-   */
   async updateSkillFile(name: string, content: string): Promise<SkillInstallResult> {
     return await this.updateSkillFileForAgent(BUILTIN_SKILL_AGENT_ID, name, content)
   }
@@ -5271,9 +5189,6 @@ export class SkillService implements SkillServicePort {
     return await fs.promises.readFile(confinedSkillPath, 'utf-8')
   }
 
-  /**
-   * Get folder tree for a skill
-   */
   async getSkillFolderTree(name: string): Promise<SkillFolderNode[]> {
     return await this.getSkillFolderTreeForAgent(BUILTIN_SKILL_AGENT_ID, name)
   }
@@ -5286,9 +5201,6 @@ export class SkillService implements SkillServicePort {
     return metadata ? await this.buildFolderTree(metadata.skillRoot) : []
   }
 
-  /**
-   * Build folder tree recursively with depth limit and symlink protection
-   */
   private async buildFolderTree(
     dirPath: string,
     depth: number = 0,
@@ -5303,7 +5215,6 @@ export class SkillService implements SkillServicePort {
       const nodes: SkillFolderNode[] = []
 
       for (const entry of entries) {
-        // Skip symbolic links to prevent infinite recursion
         if (entry.isSymbolicLink?.() || entry.name === SKILL_CONFIG.SIDECAR_DIR) {
           continue
         }
@@ -5332,9 +5243,6 @@ export class SkillService implements SkillServicePort {
     }
   }
 
-  /**
-   * Open the skills folder in file explorer
-   */
   async openSkillsFolder(): Promise<void> {
     await this.openSkillsFolderForAgent(BUILTIN_SKILL_AGENT_ID)
   }
@@ -5464,9 +5372,7 @@ export class SkillService implements SkillServicePort {
       if (fs.existsSync(this.sidecarDir) && fs.readdirSync(this.sidecarDir).length === 0) {
         fs.rmSync(this.sidecarDir, { force: true, recursive: false })
       }
-    } catch {
-      // Keep legacy residue for the next migration attempt.
-    }
+    } catch {}
   }
 
   async saveSkillExtension(name: string, config: SkillExtensionConfig): Promise<void> {
@@ -5620,16 +5526,10 @@ export class SkillService implements SkillServicePort {
     })
   }
 
-  /**
-   * Snapshot persisted active names without validation, repair, or persistence.
-   */
   snapshotPersistedActiveSkillNames(conversationId: string): string[] {
     return [...this.sessionStatePort.getPersistedNewSessionSkills(conversationId)]
   }
 
-  /**
-   * Get active skills for a conversation
-   */
   async getActiveSkills(conversationId: string): Promise<string[]> {
     return await this.runActiveSkillMutation(conversationId, () =>
       this.getActiveSkillsUnlocked(conversationId)
@@ -5653,9 +5553,6 @@ export class SkillService implements SkillServicePort {
     return []
   }
 
-  /**
-   * Set active skills for a conversation
-   */
   async setActiveSkills(conversationId: string, skills: string[]): Promise<string[]> {
     return await this.runActiveSkillMutation(conversationId, () =>
       this.setActiveSkillsUnlocked(conversationId, skills)
@@ -5703,7 +5600,6 @@ export class SkillService implements SkillServicePort {
       if (this.retiredSessionSkillScopes.has(conversationId)) return []
       const isNewSession = await this.isNewAgentSession(conversationId)
       const agentId = await this.resolveSessionAgentId(conversationId)
-      // Validate skill names against the owning Agent's catalog.
       const validSkills = agentId
         ? await this.validateSkillNames(agentId, skills, { conversationId })
         : []
@@ -5748,8 +5644,6 @@ export class SkillService implements SkillServicePort {
   }
 
   async clearNewAgentSessionSkills(conversationId: string): Promise<void> {
-    // Session deletion is terminal for this service instance. Mark it before joining the mutation
-    // queue so an in-flight or newly queued validation cannot restore stale persistent state.
     this.retiredSessionSkillScopes.add(conversationId)
     await this.runActiveSkillMutation(conversationId, async () => {
       this.setPersistedNewSessionSkills(conversationId, [])
@@ -5757,9 +5651,6 @@ export class SkillService implements SkillServicePort {
   }
 
   completeNewAgentSessionSkillsDeletion(conversationId: string): void {
-    // The Session row is gone, so stale writers can no longer restore persistent state. Keep the
-    // tombstone until this explicit lifecycle boundary rather than retaining every deleted ID for
-    // the lifetime of the process.
     this.retiredSessionSkillScopes.delete(conversationId)
   }
 
@@ -5776,9 +5667,6 @@ export class SkillService implements SkillServicePort {
     })
   }
 
-  /**
-   * Validate skill names against available skills
-   */
   async validateSkillNames(names: string[]): Promise<string[]>
   async validateSkillNames(
     agentId: string,
@@ -5813,9 +5701,6 @@ export class SkillService implements SkillServicePort {
     return left.length === right.length && left.every((skill, index) => skill === right[index])
   }
 
-  /**
-   * Get allowed tools for active skills in a conversation
-   */
   async getActiveSkillsAllowedTools(
     conversationId: string,
     activeSkillNamesOverride?: string[]
@@ -5858,9 +5743,6 @@ export class SkillService implements SkillServicePort {
     })
   }
 
-  /**
-   * Watch skill files for changes (hot-reload)
-   */
   async watchSkillFiles(): Promise<void> {
     this.assertServiceActive()
 
@@ -5900,9 +5782,6 @@ export class SkillService implements SkillServicePort {
     return await this.watcherStartPromise
   }
 
-  /**
-   * Stop watching skill files
-   */
   async stopWatching(): Promise<void> {
     await this.watcherStartPromise
 
@@ -5915,7 +5794,6 @@ export class SkillService implements SkillServicePort {
     logger.info('[SkillService] File watcher stopped')
   }
 
-  // @parcel/watcher matches globs against paths relative to the watch root.
   private createSkillWatchExcludes(): string[] {
     return [
       `**/${SKILL_CONFIG.SIDECAR_DIR}/**`,
@@ -6100,9 +5978,6 @@ export class SkillService implements SkillServicePort {
     })
   }
 
-  /**
-   * Utility: Copy directory recursively (skips symbolic links)
-   */
   private copyDirectory(src: string, dest: string): void {
     fs.mkdirSync(dest, { recursive: true })
 
@@ -6127,9 +6002,6 @@ export class SkillService implements SkillServicePort {
     }
   }
 
-  /**
-   * Cleanup resources on shutdown
-   */
   async destroy(): Promise<void> {
     if (this.destroyPromise) {
       await this.destroyPromise
@@ -6638,9 +6510,7 @@ export class SkillService implements SkillServicePort {
       if (tempHandle !== null) {
         try {
           fs.closeSync(tempHandle)
-        } catch {
-          // Preserve the original write/close failure while still attempting cleanup.
-        }
+        } catch {}
       }
       if (ownsTemp) fs.rmSync(tempPath, { force: true })
     }

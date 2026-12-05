@@ -10,21 +10,19 @@
       props.embedded
         ? 'px-2 pb-3 pt-2'
         : [
-            'tool-interaction-overlay max-w-2xl rounded-xl p-4',
+            'max-w-2xl rounded-xl border border-border bg-card p-4 shadow-[var(--dc-panel-shadow)]',
             isPermission ? 'max-h-[min(70vh,calc(100vh-12rem))]' : ''
           ]
     ]"
   >
-    <div v-if="!props.embedded" class="tool-interaction-overlay__backdrop" aria-hidden="true" />
     <div v-if="!props.embedded" class="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
       <Icon :icon="headerIcon" class="h-4 w-4" />
       <span>{{ headerText }}</span>
     </div>
 
-    <!-- Embedded: indent into the dock icon column (44px) under the shared header. -->
     <div
       :class="[
-        props.embedded ? 'pl-9 pr-2.5' : '',
+        props.embedded ? 'ps-2.5 pe-2.5 sm:ps-9' : '',
         !props.embedded && isPermission ? 'flex min-h-0 flex-1 flex-col' : ''
       ]"
     >
@@ -38,7 +36,7 @@
 
       <div
         v-if="isSkillDraft && skillDraftPreview"
-        class="mt-3 rounded-md border bg-background/60 p-3"
+        class="mt-3 rounded-md border bg-background p-3"
       >
         <div class="text-[11px] uppercase tracking-wide text-muted-foreground">
           {{ t('chat.skillDraft.previewTitle') }}
@@ -59,12 +57,12 @@
             : 'dc-overscroll-contain min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1'
         ]"
       >
-        <div class="rounded-md border bg-muted/50 px-3 py-2">
-          <div class="text-[11px] uppercase tracking-wide text-muted-foreground">Tool</div>
+        <div class="rounded-md border bg-muted px-3 py-2">
+          <div class="text-xs text-muted-foreground">{{ t('toolCall.functionName') }}</div>
           <div class="text-xs font-medium break-all">{{ interaction.toolName || '-' }}</div>
         </div>
-        <div v-if="formattedToolArgs" class="rounded-md border bg-background/50 px-3 py-2">
-          <div class="text-[11px] uppercase tracking-wide text-muted-foreground">Arguments</div>
+        <div v-if="formattedToolArgs" class="rounded-md border bg-card px-3 py-2">
+          <div class="text-xs text-muted-foreground">{{ t('toolCall.params') }}</div>
           <pre class="mt-1 text-xs leading-5 whitespace-pre-wrap break-words">{{
             formattedToolArgs
           }}</pre>
@@ -111,7 +109,7 @@
             :disabled="processing"
             :placeholder="t('components.messageBlockQuestionRequest.customPlaceholder')"
             :aria-label="t('components.messageBlockQuestionRequest.customPlaceholder')"
-            class="h-8 min-w-0 flex-1 rounded-md border border-input bg-background/60 px-2.5 text-xs outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+            class="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-xs outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
             @keydown.enter.prevent="onCustomSubmit"
           />
           <DcButton
@@ -289,7 +287,6 @@ const allowOther = computed(() => props.interaction.block.extra?.questionCustom 
 
 const isMultiple = computed(() => props.interaction.block.extra?.questionMultiple === true)
 
-// Choice values are rawLabels (pre-translation) so i18n cannot split options.
 const choiceOptions = computed<DcChoiceOption[]>(() =>
   questionOptions.value.map((option) => ({
     value: option.rawLabel,
@@ -388,131 +385,3 @@ const onCustomSubmit = () => {
   emit('respond', { kind: 'question_custom', answerText: answer })
 }
 </script>
-
-<style scoped>
-.tool-interaction-overlay {
-  isolation: isolate;
-  border-color: transparent;
-  backdrop-filter: blur(var(--dc-blur-overlay));
-  -webkit-backdrop-filter: blur(var(--dc-blur-overlay));
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, white 92%, hsl(var(--background)) 8%) 0%,
-    color-mix(in srgb, white 84%, hsl(var(--background)) 16%) 100%
-  );
-  box-shadow:
-    0 24px 48px -12px rgb(15 23 42 / 0.16),
-    0 8px 20px -8px rgb(15 23 42 / 0.1),
-    0 2px 6px -2px rgb(15 23 42 / 0.08),
-    inset 0 1px 0 rgb(255 255 255 / 0.5);
-}
-
-.tool-interaction-overlay::before {
-  content: '';
-  position: absolute;
-  inset: 1px;
-  z-index: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background:
-    linear-gradient(
-      160deg,
-      rgb(255 255 255 / 0.58) 0%,
-      transparent 36%,
-      rgb(255 255 255 / 0.12) 100%
-    ),
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, white 92%, hsl(var(--background)) 8%) 0%,
-      color-mix(in srgb, white 72%, hsl(var(--muted)) 28%) 100%
-    );
-  opacity: 0.92;
-}
-
-.tool-interaction-overlay::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, white 10%, hsl(var(--border)) 90%),
-    inset 0 1px 0 rgb(255 255 255 / 0.3);
-}
-
-.tool-interaction-overlay > :not(.tool-interaction-overlay__backdrop) {
-  position: relative;
-  z-index: 3;
-}
-
-.tool-interaction-overlay__backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  background:
-    radial-gradient(
-      circle at 12% 14%,
-      color-mix(in srgb, white 78%, hsl(var(--primary)) 22%) 0%,
-      transparent 34%
-    ),
-    radial-gradient(circle at 88% 12%, rgb(255 255 255 / 0.62) 0%, transparent 26%),
-    radial-gradient(
-      circle at 72% 100%,
-      color-mix(in srgb, white 44%, hsl(var(--muted)) 56%) 0%,
-      transparent 42%
-    );
-  filter: saturate(1.06);
-  opacity: 0.7;
-  pointer-events: none;
-}
-
-.dark .tool-interaction-overlay {
-  border-color: transparent;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, hsl(var(--background)) 86%, rgb(51 65 85) 14%) 0%,
-    color-mix(in srgb, hsl(var(--background)) 94%, rgb(15 23 42) 6%) 100%
-  );
-  box-shadow:
-    0 24px 48px -12px rgb(0 0 0 / 0.6),
-    0 10px 24px -10px rgb(0 0 0 / 0.4),
-    0 2px 6px -2px rgb(0 0 0 / 0.3),
-    inset 0 1px 0 rgb(255 255 255 / 0.08);
-}
-
-.dark .tool-interaction-overlay::before {
-  background:
-    linear-gradient(
-      160deg,
-      rgb(255 255 255 / 0.12) 0%,
-      transparent 40%,
-      rgb(255 255 255 / 0.03) 100%
-    ),
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, hsl(var(--background)) 82%, rgb(30 41 59) 18%) 0%,
-      color-mix(in srgb, hsl(var(--background)) 92%, rgb(2 6 23) 8%) 100%
-    );
-  opacity: 0.94;
-}
-
-.dark .tool-interaction-overlay::after {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, white 14%, hsl(var(--border)) 86%),
-    inset 0 1px 0 rgb(255 255 255 / 0.1);
-}
-
-.dark .tool-interaction-overlay__backdrop {
-  background:
-    radial-gradient(
-      circle at 14% 16%,
-      color-mix(in srgb, hsl(var(--primary)) 30%, white 70%) 0%,
-      transparent 34%
-    ),
-    radial-gradient(circle at 88% 14%, rgb(255 255 255 / 0.12) 0%, transparent 24%),
-    radial-gradient(circle at 78% 100%, rgb(15 23 42 / 0.42) 0%, transparent 42%);
-  filter: saturate(1.08);
-  opacity: 0.6;
-}
-</style>

@@ -1,9 +1,7 @@
-/**
- * ClaudeCodeAdapter Unit Tests
- */
 import { describe, it, expect } from 'vitest'
 import { ClaudeCodeAdapter } from '../../../../../src/main/skill/sync/adapters/claudeCodeAdapter'
-import type { CanonicalSkill, ParseContext } from '../../../../../src/shared/types/skillSync'
+import type { ParseContext } from '../../../../../src/shared/types/skillSync'
+import { checkRoundTrip, createSkill, describeDetection, markdown } from './adapterContract'
 
 describe('ClaudeCodeAdapter', () => {
   const adapter = new ClaudeCodeAdapter()
@@ -23,57 +21,40 @@ describe('ClaudeCodeAdapter', () => {
     })
   })
 
-  describe('detect', () => {
-    it('should not detect content without frontmatter', () => {
-      const content = `# My Skill
+  describeDetection(adapter, [
+    [
+      'should not detect content without frontmatter',
+      `# My Skill
 
-Just some markdown content.`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-
-    it('should not detect content with invalid frontmatter', () => {
-      const content = `---
-invalid yaml: [
----
-
-# Content`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-
-    it('should not detect frontmatter without name', () => {
-      const content = `---
-description: A test skill
----
-
-# Instructions`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-
-    it('should not detect frontmatter without description', () => {
-      const content = `---
-name: my-skill
----
-
-# Instructions`
-
-      expect(adapter.detect(content)).toBe(false)
-    })
-
-    it('should detect frontmatter with allowed-tools', () => {
-      const content = `---
-name: git-skill
+Just some markdown content.`,
+      false
+    ],
+    [
+      'should not detect content with invalid frontmatter',
+      markdown('invalid yaml: [', '# Content'),
+      false
+    ],
+    [
+      'should not detect frontmatter without name',
+      markdown('description: A test skill', '# Instructions'),
+      false
+    ],
+    [
+      'should not detect frontmatter without description',
+      markdown('name: my-skill', '# Instructions'),
+      false
+    ],
+    [
+      'should detect frontmatter with allowed-tools',
+      markdown(
+        `name: git-skill
 description: Git helper
-allowed-tools: Read, Grep, Bash(git:*)
----
-
-# Git Helper`
-
-      expect(adapter.detect(content)).toBe(true)
-    })
-  })
+allowed-tools: Read, Grep, Bash(git:*)`,
+        '# Git Helper'
+      ),
+      true
+    ]
+  ])
 
   describe('parse', () => {
     const baseContext: ParseContext = {
@@ -83,13 +64,12 @@ allowed-tools: Read, Grep, Bash(git:*)
     }
 
     it('should parse allowed-tools as comma-separated string', () => {
-      const content = `---
-name: git-skill
+      const content = markdown(
+        `name: git-skill
 description: Git helper
-allowed-tools: Read, Grep, Bash(git:*)
----
-
-# Git Helper`
+allowed-tools: Read, Grep, Bash(git:*)`,
+        '# Git Helper'
+      )
 
       const result = adapter.parse(content, baseContext)
 
@@ -97,13 +77,12 @@ allowed-tools: Read, Grep, Bash(git:*)
     })
 
     it('should parse model field', () => {
-      const content = `---
-name: special-skill
+      const content = markdown(
+        `name: special-skill
 description: Uses specific model
-model: claude-3-opus
----
-
-# Content`
+model: claude-3-opus`,
+        '# Content'
+      )
 
       const result = adapter.parse(content, baseContext)
 
@@ -111,12 +90,11 @@ model: claude-3-opus
     })
 
     it('should include source information', () => {
-      const content = `---
-name: my-skill
-description: Test
----
-
-Content`
+      const content = markdown(
+        `name: my-skill
+description: Test`,
+        'Content'
+      )
 
       const result = adapter.parse(content, baseContext)
 
@@ -128,11 +106,7 @@ Content`
     })
 
     it('should extract name from folder path when not in frontmatter', () => {
-      const content = `---
-description: A skill without name
----
-
-Content`
+      const content = markdown('description: A skill without name', 'Content')
 
       const result = adapter.parse(content, baseContext)
 
@@ -140,11 +114,7 @@ Content`
     })
 
     it('should return unnamed-skill when no name available', () => {
-      const content = `---
-description: No name skill
----
-
-Content`
+      const content = markdown('description: No name skill', 'Content')
 
       const contextWithoutFolder: ParseContext = {
         toolId: 'claude-code',
@@ -157,14 +127,13 @@ Content`
     })
 
     it('fails closed when conversion would drop declared execution support files', () => {
-      const content = `---
-name: my-skill
+      const content = markdown(
+        `name: my-skill
 description: Test
 executionSupportPaths:
-  - ooxml
----
-
-Content`
+  - ooxml`,
+        'Content'
+      )
 
       expect(() => adapter.parse(content, baseContext)).toThrow(
         'cannot be converted until Skill Sync preserves their support files'
@@ -174,27 +143,15 @@ Content`
 
   describe('serialize', () => {
     it('should serialize single allowed tool as string', () => {
-      const skill: CanonicalSkill = {
-        name: 'my-skill',
-        description: 'Test',
-        instructions: 'Content',
-        allowedTools: ['Read']
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(createSkill({ name: 'my-skill', allowedTools: ['Read'] }))
 
       expect(result).toContain('allowed-tools: Read')
     })
 
     it('should serialize multiple allowed tools as array', () => {
-      const skill: CanonicalSkill = {
-        name: 'my-skill',
-        description: 'Test',
-        instructions: 'Content',
-        allowedTools: ['Read', 'Grep', 'Bash']
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({ name: 'my-skill', allowedTools: ['Read', 'Grep', 'Bash'] })
+      )
 
       expect(result).toContain('allowed-tools:')
       expect(result).toContain('  - Read')
@@ -203,63 +160,35 @@ Content`
     })
 
     it('should serialize model when present', () => {
-      const skill: CanonicalSkill = {
-        name: 'my-skill',
-        description: 'Test',
-        instructions: 'Content',
-        model: 'claude-3-sonnet'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(createSkill({ name: 'my-skill', model: 'claude-3-sonnet' }))
 
       expect(result).toContain('model: claude-3-sonnet')
     })
 
     it('should add license when provided in options', () => {
-      const skill: CanonicalSkill = {
-        name: 'my-skill',
-        description: 'Test',
-        instructions: 'Content'
-      }
-
-      const result = adapter.serialize(skill, { license: 'MIT' })
+      const result = adapter.serialize(createSkill({ name: 'my-skill' }), { license: 'MIT' })
 
       expect(result).toContain('license: MIT')
     })
 
     it('should quote values with special characters', () => {
-      const skill: CanonicalSkill = {
-        name: 'my-skill',
-        description: 'A skill with: colons and # hashes',
-        instructions: 'Content'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({ name: 'my-skill', description: 'A skill with: colons and # hashes' })
+      )
 
       expect(result).toContain('description: "A skill with: colons and # hashes"')
     })
 
     it('should escape quotes in values', () => {
-      const skill: CanonicalSkill = {
-        name: 'my-skill',
-        description: 'A skill with "quotes"',
-        instructions: 'Content'
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(
+        createSkill({ name: 'my-skill', description: 'A skill with "quotes"' })
+      )
 
       expect(result).toContain('A skill with \\"quotes\\"')
     })
 
     it('should not include empty allowedTools array', () => {
-      const skill: CanonicalSkill = {
-        name: 'my-skill',
-        description: 'Test',
-        instructions: 'Content',
-        allowedTools: []
-      }
-
-      const result = adapter.serialize(skill)
+      const result = adapter.serialize(createSkill({ name: 'my-skill', allowedTools: [] }))
 
       expect(result).not.toContain('allowed-tools')
     })
@@ -267,18 +196,16 @@ Content`
 
   describe('round-trip conversion', () => {
     it('should preserve data through parse and serialize cycle', () => {
-      const original = `---
-name: round-trip-skill
+      const original = markdown(
+        `name: round-trip-skill
 description: Testing round-trip conversion
 allowed-tools:
   - Read
   - Grep
 tags:
   - test
-  - conversion
----
-
-# Instructions
+  - conversion`,
+        `# Instructions
 
 This is a test skill with multiple features.
 
@@ -286,24 +213,19 @@ This is a test skill with multiple features.
 
 1. First step
 2. Second step`
+      )
 
       const context: ParseContext = {
         toolId: 'claude-code',
         filePath: '/path/to/SKILL.md'
       }
 
-      const parsed = adapter.parse(original, context)
-      expect(parsed).toMatchObject({
+      const { parsed, reparsed } = checkRoundTrip(adapter, original, context, {
         name: 'round-trip-skill',
         description: 'Testing round-trip conversion',
         allowedTools: ['Read', 'Grep'],
         tags: ['test', 'conversion']
       })
-      const serialized = adapter.serialize(parsed)
-      const reparsed = adapter.parse(serialized, context)
-
-      expect(reparsed.name).toBe(parsed.name)
-      expect(reparsed.description).toBe(parsed.description)
       expect(reparsed.allowedTools).toEqual(parsed.allowedTools)
       expect(reparsed.tags).toEqual(parsed.tags)
       expect(reparsed.instructions).toBe(parsed.instructions)

@@ -454,9 +454,7 @@ export class MemoryDiagnosticsCollector {
   private safely(operation: () => void): void {
     try {
       operation()
-    } catch {
-      // Diagnostics must never affect memory behavior.
-    }
+    } catch {}
   }
 }
 
@@ -471,18 +469,14 @@ export function createCompositeMemoryPerfObserver(
       for (const observer of active) {
         try {
           observer.increment(name, amount)
-        } catch {
-          // Observation is best-effort and must not affect the owner.
-        }
+        } catch {}
       }
     },
     observe(name, value) {
       for (const observer of active) {
         try {
           observer.observe(name, value)
-        } catch {
-          // Observation is best-effort and must not affect the owner.
-        }
+        } catch {}
       }
     }
   }

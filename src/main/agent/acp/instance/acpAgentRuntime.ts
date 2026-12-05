@@ -88,9 +88,7 @@ export class AcpAgentRuntime {
       if (previous) {
         try {
           await previous
-        } catch {
-          // A later hydration still gets an independent attempt after the prior one settles.
-        }
+        } catch {}
       }
       this.assertAccepting()
       return await this.hydrateNow(input, openOptions)
@@ -266,9 +264,7 @@ export class AcpAgentRuntime {
     if (!instance) {
       try {
         instance = await this.hydrations.get(sessionId)?.promise
-      } catch {
-        // Failed hydration leaves no live instance to close.
-      }
+      } catch {}
     }
     try {
       if (instance) {

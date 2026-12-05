@@ -346,7 +346,6 @@ import {
   systemNotificationClock
 } from '@shared/notifications'
 
-/** Settings value: opaque keys of the ChatGPT accounts whose default models were enabled. */
 const CHATGPT_DEFAULT_MODELS_APPLIED_KEY = 'chatgptDefaultModelsApplied'
 
 type ApplicationDatabaseMaintenancePort = SyncImportDatabasePort &
@@ -561,8 +560,6 @@ export async function createMainProcessControl(dependencies: {
     dependencies.onWindowCreated,
     startupWorkloadCoordinator
   )
-  // No CLI sessions can exist before AppSessionService is ready, so startup events retain the
-  // renderer compatibility path. The installed resolver below fails closed for missing sessions.
   let resolveSessionRunId = (_sessionId: string): string | null | undefined => null
   let resolveBoundRendererIds = (_sessionId: string): readonly number[] => []
   const typedEventHub = new TypedEventHub({
@@ -886,8 +883,6 @@ export async function createMainProcessControl(dependencies: {
           dependencies.settingsStore.get<boolean>(CODEX_RETIRED_NOTICE_PENDING_KEY) === true,
         dismiss: () => dependencies.settingsStore.set(CODEX_RETIRED_NOTICE_PENDING_KEY, false)
       },
-      // The catalog belongs to the signed-in account: enable and refresh on sign-in, empty on
-      // sign-out so no other account's models remain selectable.
       onAccountChanged: (signedIn, accountKey) => {
         const provider = providerSettings.getProviderById(CHATGPT_PROVIDER_ID)
         if (!provider) return
@@ -896,16 +891,12 @@ export async function createMainProcessControl(dependencies: {
           providerRuntime.replaceProviderCatalogFromSource(CHATGPT_PROVIDER_ID, [], 'config')
           return
         }
-        // Enabling rebuilds the instance and starts a config refresh; joining it keeps one fetch.
         if (!provider.enable) {
           providerRuntime.updateProviderAtomic(CHATGPT_PROVIDER_ID, { enable: true })
         }
         void providerRuntime
           .refreshProviderCatalog(CHATGPT_PROVIDER_ID, 'config')
           .then(async () => {
-            // An account's first sign-in should be ready to chat: enable its leading models, in
-            // server order. This happens once per account; later sign-ins of the same account
-            // keep the user's choices, including disabling every model.
             const account = accountKey ?? ''
             const applied = dependencies.settingsStore.get<unknown>(
               CHATGPT_DEFAULT_MODELS_APPLIED_KEY
@@ -1541,8 +1532,6 @@ export async function createMainProcessControl(dependencies: {
           return false
         return sessionDeletionGate.runWithSessionDeletion(id, async () => {
           if (syncActiveSessions.has(id)) return false
-          // Incoming LWW admission must not cancel an idle Native branch and create
-          // a new local business fact before deciding which history wins.
           if (sessionData.database.dimSessionBindingsTable.get(id)) await dimAgent.runtime.close(id)
           else await dimAgent.backend.cleanupSession(toAppSessionId(id))
           await acpAgentRuntime.cleanupSession(toAppSessionId(id))
@@ -1721,7 +1710,6 @@ export async function createMainProcessControl(dependencies: {
     agentPreviewCoordinator
   )
 
-  // Define the storage root for built-in knowledge databases.
   const dbDir = path.join(app.getPath('userData'), 'app_db')
   knowledgeService = new KnowledgeService({
     config: knowledgeSettings,
@@ -1830,7 +1818,6 @@ export async function createMainProcessControl(dependencies: {
     deeplinkActions.provider
   )
 
-  // Initialize generic Workspace presenter (for all Agent modes)
   workspaceService = new WorkspaceService(fileService, fileWatcherService, {
     publishInvalidated: (event) => publishDeepchatEvent('workspace.invalidated', event),
     publishWatchStatusChanged: (event) =>
@@ -2143,7 +2130,6 @@ export async function createMainProcessControl(dependencies: {
     }
   })
 
-  // Initialize the merged MCP and built-in Tool service.
   toolService = new ToolService({
     nativeToolDefinitions: () => dimToolCatalog.definitions(),
     mcpService: mcpService,
@@ -2171,7 +2157,6 @@ export async function createMainProcessControl(dependencies: {
     }
   })
 
-  // Plugin activation is a shared startup barrier for Skill migration and MCP startup.
   const pluginSettingsWindow = new PluginSettingsWindow()
   pluginService = new PluginService({
     nowledgeMem: nowledgeMemConnections,
@@ -2183,7 +2168,6 @@ export async function createMainProcessControl(dependencies: {
     runtimeSupervisor: pluginRuntimeSupervisor
   })
 
-  // Initialize Skill Sync service
   skillSyncService = new SkillSyncService(skillService, skillSettings, publishDeepchatEvent)
 
   hookService = new HookService(hookSettings, {
@@ -2210,7 +2194,6 @@ export async function createMainProcessControl(dependencies: {
     settingsPermissionService,
     toolPermissionBroker
   })
-  // Initialize agent memory layer (opt-in per agent; vectors stored separately from knowledge base)
   const memoryDbDir = path.join(dbDir, 'AgentMemory')
   MemoryVectorStore.recoverQuarantinedStores(memoryDbDir)
   const memoryVectorDbPaths = (agentId: string) =>
@@ -2227,7 +2210,6 @@ export async function createMainProcessControl(dependencies: {
         ? { providerId: model.providerId, modelId: model.modelId }
         : null
     },
-    // Management memory APIs only read/write real DeepChat agents.
     isManagedAgent: (agentId) => agentRepository.getDeepChatAgentConfig(agentId) !== null,
     listManagedAgentConfigs: () => agentRepository.listResolvedDeepChatAgentConfigs(),
     listManagedMemoryAgentIds: () =>
@@ -2508,8 +2490,6 @@ export async function createMainProcessControl(dependencies: {
     },
     failed: (sessionId, error) => {
       logger.error('[dim] Desktop projection failed', { sessionId, error })
-      // The reader is gone, so no later event can settle this session; leave no stale
-      // generating state behind. The next open re-attaches and projects the real status.
       publishDimSessionStatus({ sessionId, status: 'error', changed: true, updatedAt: Date.now() })
     },
     mcpServers: async (binding) => (await dimMcpConfiguration(binding.sessionId)).servers,
@@ -3170,7 +3150,7 @@ export async function createMainProcessControl(dependencies: {
     remoteDeliveryPort: remoteService
   })
 
-  desktopSettings.initializeTheme()
+  desktopSettings.listenForSystemThemeChanges()
 
   function setupTray() {
     console.info('setupTray', !!trayPresenter)
@@ -3538,8 +3518,6 @@ export async function createMainProcessControl(dependencies: {
     await runDestroyStep('backgroundExecSessionManager.shutdown', () =>
       backgroundExecSessionManager.shutdown()
     )
-    // Fence new ingestion synchronously, then let Memory disposal abort provider-bound work before
-    // awaiting the existing chains. This avoids both late SQLite writes and shutdown deadlocks.
     const memoryIngestionDrain = (() => {
       try {
         return dimMemory.coordinator.drainAndFence().then(
@@ -4249,8 +4227,6 @@ export async function createMainProcessControl(dependencies: {
       await suspendSessionRuntimes()
       await dimHost.withStopped(async () => {
         try {
-          // A completed device import may still have durable cleanup pending. Settle
-          // it against the current product SQL before another import can replace SQL.
           try {
             await NativeReplicaRecovery.recover(app.getPath('userData'), mainDatabase.getDatabase())
           } catch (error) {
@@ -4275,8 +4251,6 @@ export async function createMainProcessControl(dependencies: {
               legacyChatImportService.importFromSourceDb(sourceDbPath, mode)
           })
         } finally {
-          // Auxiliary/model owners also share the supervisor. Keep their starts fenced until
-          // the application database is usable again, including failed imports and rollback.
           if (!mainDatabase.getDatabase().open) reopenApplicationDatabase()
         }
       })
@@ -4348,8 +4322,6 @@ export async function createMainProcessControl(dependencies: {
       const binding = sessionData.database.dimSessionBindingsTable.get(session.id)
       if (!binding || agentRepository.getAgentType(session.agentId) !== 'deepchat') continue
       try {
-        // Only previously admitted native scopes are attached. Native owners resume their own
-        // queues; legacy sessions remain untouched until an explicit continuation or mutation.
         await dimAgent.runtime.open(session.id)
         await dimAgent.mcp.refresh(binding)
         await (
@@ -4494,8 +4466,6 @@ export async function createMainProcessControl(dependencies: {
     agentSettings,
     untracked: (write) => syncReplica!.untracked(write)
   })
-  // Migration must finish before any renderer or background runtime can read a manual Agent scope.
-  // A failed migration is startup-fatal; continuing would persist an empty active-Skill selection.
   await initializeSkills()
   await agentSettings.retryPendingDeletedAgentSkillCleanup()
 

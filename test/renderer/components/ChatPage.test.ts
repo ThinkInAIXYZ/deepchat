@@ -775,9 +775,6 @@ describe('ChatPage', () => {
       ]
     })
 
-    // A pending question blocks the turn until the user responds, so it opens
-    // expanded by default; its chip folds into the panel header and the bar
-    // disappears while the panel is open.
     expect(wrapper.find('.chat-tool-interaction-overlay-stub').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agent-interaction-dock-bar"]').exists()).toBe(false)
 
@@ -788,13 +785,11 @@ describe('ChatPage', () => {
       panel?.querySelector('.interaction-dock-panel__body.dc-overscroll-contain')
     ).not.toBeNull()
 
-    // Collapsing the panel trades it back for the chip on the bar.
     await wrapper.get('[data-testid="agent-interaction-dock-panel-header"]').trigger('click')
     expect(wrapper.find('.chat-tool-interaction-overlay-stub').exists()).toBe(false)
     const bar = wrapper.get('[data-testid="agent-interaction-dock-bar"]')
     expect(bar.find('[data-testid="agent-interaction-dock-question-chip"]').exists()).toBe(true)
 
-    // Expanding the chip swaps the bar back for the panel.
     await wrapper.get('[data-testid="agent-interaction-dock-question-chip"]').trigger('click')
     expect(wrapper.find('.chat-tool-interaction-overlay-stub').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agent-interaction-dock-question-chip"]').exists()).toBe(
@@ -1377,10 +1372,7 @@ describe('ChatPage', () => {
       await vi.advanceTimersByTimeAsync(140)
       await flushRaf()
 
-      // m0 grows from its 188px estimate to 300px. m1 is the logical viewport
-      // anchor, so the compensation must be committed before this frame ends.
       expect(scrollTop).toBe(362)
-      // One frame verifies the write and one expires the immediate-write guard.
       expect(rafCallbacks.size).toBe(2)
       await flushRaf()
       expect(rafCallbacks.size).toBe(0)
@@ -1476,7 +1468,6 @@ describe('ChatPage', () => {
       vi.spyOn(origin, 'getBoundingClientRect').mockImplementation(
         () =>
           ({
-            // The message window starts 80px into the scroll container's content.
             top: 180 - scrollTop
           }) as DOMRect
       )
@@ -1490,15 +1481,11 @@ describe('ChatPage', () => {
       const searchBar = wrapper.findComponent({ name: 'ChatSearchBar' })
       searchBar.vm.$emit('update:modelValue', 'needle')
       await flushPromises()
-      // Settle the 150ms query debounce (real timers in this test) before the
-      // highlight/jump frames run.
       await new Promise((resolve) => setTimeout(resolve, 180))
       await flushPromises()
       await flushRaf()
       await flushRaf()
 
-      // The first result is at the top. Its immediate programmatic scroll must not
-      // be interpreted as a user-triggered history request.
       expect(scrollTop).toBe(0)
       await wrapper.get('[data-testid="chat-page"]').trigger('scroll')
       expect(messageStore.loadOlderMessages).not.toHaveBeenCalled()
@@ -1508,8 +1495,6 @@ describe('ChatPage', () => {
       await flushRaf()
       await flushRaf()
 
-      // m20 starts after 20 * (184px estimate + 4px row spacing). Add the 80px
-      // message-window origin, then center it one third down the 500px viewport.
       expect(scrollTop).toBe(80 + 20 * 188 - Math.round(500 / 3))
       expect(scrollIntoView).not.toHaveBeenCalled()
 

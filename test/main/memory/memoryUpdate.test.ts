@@ -135,9 +135,6 @@ describe('MemoryService.updateMemory', () => {
       importance: 0.5
     })
 
-    // Simulate a concurrently-inserted owner: the primary provenance lookup misses it (pretends no
-    // owner existed yet), so the code proceeds to insertMemory, which hits the real UNIQUE constraint
-    // and falls back to the recovery branch's own lookup, which sees the real owner.
     const original = repo.getByProvenanceKey.bind(repo)
     const spy = vi
       .spyOn(repo, 'getByProvenanceKey')

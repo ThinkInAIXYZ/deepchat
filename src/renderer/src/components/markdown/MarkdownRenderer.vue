@@ -201,21 +201,12 @@ const resolvedSmoothStreaming = computed(() => {
   return 'auto' as const
 })
 const resolvedTypewriter = computed(() => (isStreaming.value ? ('simple' as const) : false))
-// Fade (per-node opacity reveal) only applies to content that is still growing:
-// freshly streamed nodes fade in, while historical thread messages (final) and
-// the committed prefix never fade even if something triggers a re-render.
 const resolvedFade = computed(() => isStreaming.value)
 const STREAM_INITIAL_RENDER_BATCH_SIZE = 10
 const STREAM_RENDER_BATCH_SIZE = 14
 const STREAM_RENDER_BATCH_DELAY_MS = 8
 const STREAM_RENDER_BATCH_BUDGET_MS = 3
 const STREAM_RENDER_BATCH_IDLE_TIMEOUT_MS = 24
-// Content-update coalescing scales with the accumulated document length.
-// Streaming updates bypass these debouncers entirely (they commit immediately
-// via commitImmediately: main already coalesces renderer snapshots and Markstream
-// owns visible pacing); the length-adaptive levels feed `parseCoalesceMs` during
-// streaming and keep the remaining content-update path debounced (profile:
-// 19-33fps, 1.8s main thread stalls on long streams).
 const CONTENT_UPDATE_COALESCE_LEVELS = [
   { maxLength: 8_000, debounceMs: 32, maxWaitMs: 64, parseCoalesceMs: 12 },
   { maxLength: 32_000, debounceMs: 64, maxWaitMs: 128, parseCoalesceMs: 28 },
@@ -230,9 +221,6 @@ const CONTENT_UPDATE_COALESCE_LEVELS = [
 const contentUpdateCoalesceLevel = (length: number) =>
   CONTENT_UPDATE_COALESCE_LEVELS.find((level) => length <= level.maxLength) ??
   CONTENT_UPDATE_COALESCE_LEVELS[CONTENT_UPDATE_COALESCE_LEVELS.length - 1]
-// Streaming render is split into a static committed prefix + a small live tail
-// (see findSafeSplit / renderSegments below). The tail must stay small so each
-// token only re-renders a bounded chunk instead of the whole document.
 const STREAM_TAIL_CAP_CHARS = 6000
 const STREAM_MIN_TAIL_CHARS = 2000
 const STATIC_INITIAL_RENDER_BATCH_SIZE = 96
@@ -243,10 +231,6 @@ const STATIC_RENDER_BATCH_IDLE_TIMEOUT_MS = 16
 const STATIC_PARSE_COALESCE_MS = 0
 const STATIC_MAX_LIVE_NODES = 260
 const STATIC_LIVE_NODE_BUFFER = 80
-// The committed prefix advances in ~6 KB chunks. Mounting a whole chunk at once
-// queued a burst of GPU rasterization (0.2-1 s stalls in profiles), so the
-// prefix renders with gentle, budget-capped batching that spreads the mount and
-// raster work across frames.
 const PREFIX_INITIAL_RENDER_BATCH_SIZE = 12
 const PREFIX_RENDER_BATCH_SIZE = 8
 const PREFIX_RENDER_BATCH_DELAY_MS = 12
@@ -281,13 +265,6 @@ const parseCoalesceMs = computed(() => {
   return contentUpdateCoalesceLevel(renderContent.value.length).parseCoalesceMs
 })
 
-// --- Streaming split-render (committed prefix + live tail) ---
-// Each token currently makes Markstream re-render the whole document, so long
-// streams stall the renderer. Instead, once the stream passes the tail cap we
-// render a static committed prefix (only re-rendered when the split advances,
-// with node virtualization limiting the cost) plus a small streaming tail that
-// is cheap to re-render per token. On completion everything re-renders once as
-// a single static document.
 const committedLength = ref(0)
 
 const fenceLineStarts = (s: string): { backtick: number[]; tilde: number[] } => {
@@ -308,15 +285,9 @@ const fenceLineStarts = (s: string): { backtick: number[]; tilde: number[] } => 
 const findSafeSplit = (content: string, preferred: number, current: number): number => {
   const minSplit = Math.max(0, content.length - STREAM_TAIL_CAP_CHARS)
   const maxSplit = Math.min(content.length, Math.max(0, preferred))
-  // Prefer a blank-line boundary so blocks/paragraphs aren't chopped mid-way.
   const blankLine = content.lastIndexOf('\n\n', maxSplit)
   let split = blankLine >= minSplit ? Math.min(maxSplit, blankLine + 2) : maxSplit
-  // No blank-line boundary in the window: advancing would chop a long
-  // paragraph/list mid-way. Keep the current split (no advance) until a safe
-  // boundary appears instead of rendering a half-paragraph in the prefix.
   if (blankLine < minSplit) return current
-  // Fences must be balanced per marker type (` vs ~): an odd count of either
-  // means the committed prefix ends inside an unclosed fence.
   const fenceStarts = fenceLineStarts(content.slice(0, split))
   const unbalanced =
     fenceStarts.backtick.length % 2 === 1
@@ -327,18 +298,12 @@ const findSafeSplit = (content: string, preferred: number, current: number): num
   if (unbalanced) {
     const opener = unbalanced[unbalanced.length - 1]
     const beforeFence = opener >= 0 ? content.lastIndexOf('\n\n', opener) : -1
-    // A single fenced block can be larger than the tail cap; committing a piece
-    // of it would leave an unterminated code block in the static prefix. Keep
-    // the current split (no advance) until the fence closes.
     if (beforeFence < minSplit || beforeFence < 0) return current
     split = Math.min(maxSplit, beforeFence + 2)
   }
   return split
 }
 
-// Split only once a committed prefix actually exists: a stream that cannot be
-// split safely (e.g. a single fenced block larger than the tail cap) keeps
-// `committedLength` at 0 and renders as a single streaming document.
 const usingSplitRender = computed(() => isStreaming.value && committedLength.value > 0)
 const committedContent = computed(() =>
   usingSplitRender.value ? renderContent.value.slice(0, committedLength.value) : ''
@@ -351,9 +316,6 @@ watch(
   renderContent,
   (content) => {
     if (!isStreaming.value) return
-    // A regenerated/interrupted stream can shrink below an already-advanced
-    // split; reset so the split restarts from scratch instead of keeping a
-    // stale prefix (which would eat the whole content into the prefix).
     if (content.length < committedLength.value) {
       committedLength.value = 0
     }
@@ -426,9 +388,6 @@ const renderSegments = computed<RenderSegment[]>(() => {
       typewriter: false,
       fade: false,
       nodeVirtual: canVirtualizeNodes.value ? 'auto' : false,
-      // Incremental batching only takes effect when virtual live-node limiting is
-      // off (markstream-vue gates batching on `maxLiveNodes <= 0`), so the prefix
-      // must not pin live nodes or the gentle raster spreading never happens.
       maxLiveNodes: 0,
       liveNodeBuffer: 0,
       initialBatch: PREFIX_INITIAL_RENDER_BATCH_SIZE,
@@ -554,9 +513,6 @@ function handleRendererMouseout(event: MouseEvent): void {
   referenceStore.hideReference()
 }
 
-// Shared revision guard so an older slow-path update can never land after a
-// newer fast-path update (or vice versa) when the routing condition flips,
-// which would repaint stale markdown and reintroduce the completion flash.
 let contentRevision = 0
 
 const contentUpdateDebouncers = CONTENT_UPDATE_COALESCE_LEVELS.map((level) =>
@@ -575,8 +531,6 @@ const updateContent = (value: string, commitImmediately: boolean) => {
   const revision = ++contentRevision
   const normalizedValue = normalizeMarkstreamCodeFenceLanguages(value)
 
-  // Main already coalesces renderer snapshots and Markstream owns visible pacing.
-  // Stream updates, including the final handoff, must not pass through a third timer.
   if (commitImmediately) {
     renderContent.value = normalizedValue
     return
@@ -623,8 +577,10 @@ defineEmits(['copy'])
 <style lang="css">
 @reference '../../assets/style.css';
 
-.prose {
+.markdown-renderer-root {
   contain: layout style paint;
+  min-width: 0;
+  color: var(--foreground);
 
   pre {
     margin-top: 0;
@@ -635,8 +591,39 @@ defineEmits(['copy'])
     margin: 0 !important;
   }
 
+  .markstream-vue {
+    --ms-font-sans: var(--dc-font-family);
+    --ms-font-mono: var(--dc-code-font-family);
+    --ms-text-body: 0.875rem;
+    --ms-leading-body: 1.72;
+    --ms-text-h1: 1.4375rem;
+    --ms-text-h2: 1.25rem;
+    --ms-text-h3: 1rem;
+    --ms-weight-h2: 640;
+    --ms-leading-h2: 1.45;
+    --ms-radius: var(--radius-md);
+    --ms-flow-paragraph-y: 0.45em;
+    --ms-flow-list-y: 0.5em;
+    --ms-flow-list-indent: 1.3em;
+    --ms-flow-table-y: 0.7em;
+    --ms-flow-table-cell: 0.48em 0.75em;
+    --ms-flow-heading-2-mt: 0.6em;
+    --ms-flow-heading-2-mb: 0.35em;
+    --inline-code-bg: var(--muted);
+    --inline-code-fg: var(--foreground);
+    --inline-code-border: var(--border);
+    --code-bg: var(--muted);
+    --code-fg: var(--foreground);
+    --code-header-bg: var(--card);
+    --code-border: var(--border);
+    --table-border: var(--border);
+    --table-header-bg: var(--muted);
+    --list-marker: var(--muted-foreground);
+    --link-color: var(--accent-foreground);
+  }
+
   p {
-    @apply my-2;
+    margin-block: var(--ms-flow-paragraph-y);
   }
 
   li p {
@@ -645,14 +632,12 @@ defineEmits(['copy'])
     margin-top: 0;
     margin-bottom: 0;
   }
-  h1 {
-    @apply text-2xl font-bold my-3 py-0;
-  }
-  h2 {
-    @apply text-xl font-medium my-3 py-0;
-  }
+  h1,
+  h2,
   h3 {
-    @apply text-base font-medium my-2 py-0;
+    padding-block: 0;
+    letter-spacing: -0.025em;
+    color: var(--foreground);
   }
   h4 {
     @apply text-sm font-medium my-2 py-0;
@@ -666,24 +651,40 @@ defineEmits(['copy'])
 
   ul,
   ol {
-    @apply my-1.5;
+    margin-block: var(--ms-flow-list-y);
+  }
+
+  blockquote {
+    border-inline-start-color: var(--border);
+    color: var(--muted-foreground);
+  }
+
+  .table-node th {
+    text-align: start;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-weight: 550;
+  }
+
+  .link-node[href] {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+
+  a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 
   hr {
     @apply my-8;
   }
 
-  /*
-    精准定位到那个被错误地渲染在 <a> 标签内部的 <div>，
-    并强制其以行内方式显示，从而修正换行 bug。
-    这可以保留链接组件原有的所有样式（包括颜色）。
-  */
   a .markdown-renderer {
     display: inline;
   }
 }
 
-/* Typography strips edge-cell padding; preserve Markstream's spacing and table controls. */
 .markdown-renderer-root .table-node :is(th, td) {
   padding: var(--ms-flow-table-cell, 0.5em 0.75em);
 }

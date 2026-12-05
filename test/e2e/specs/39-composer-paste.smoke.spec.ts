@@ -13,7 +13,6 @@ async function paste(target: Locator, formats: Record<string, string>) {
     }
     const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData })
     element.dispatchEvent(event)
-    // Let the editor's scheduled focus finish before the next interaction.
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     return event.defaultPrevented
   }, formats)
@@ -32,7 +31,6 @@ test('unfocused composer accepts text, links, images and files once @smoke', asy
   const pageHeight = await newThreadPage.evaluate((element) => element.clientHeight)
   await newThreadPage.click({ position: { x: 16, y: pageHeight - 16 } })
   await expect(editor).not.toBeFocused()
-  // Native paste can target the selection in the model button while the page has focus.
   await paste(app.page.getByTestId('app-model-switcher').locator('span').last(), {
     'text/plain': 'first  line\n<tag>second</tag>'
   })

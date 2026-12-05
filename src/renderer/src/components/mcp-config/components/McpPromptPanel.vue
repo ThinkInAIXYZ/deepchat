@@ -29,7 +29,6 @@ const open = defineModel<boolean>('open')
 const mcpStore = useMcpStore()
 const { t } = useI18n()
 
-// 本地状态
 const selectedPrompt = ref<string>('')
 const promptResult = ref<string | null>(null)
 const promptParams = ref<string>('{}')
@@ -39,7 +38,6 @@ const isParametersExpanded = ref(false)
 const resultRegion = ref<HTMLElement | null>(null)
 const inputErrorId = useId()
 
-// 计算属性：获取当前服务器的提示模板（如果指定了服务器）
 const serverPrompts = computed(() => {
   if (props.serverName) {
     return mcpStore.prompts.filter((prompt) => prompt.client.name === props.serverName)
@@ -56,14 +54,12 @@ watch(open, (newOpen) => {
   }
 })
 
-// 当选择提示模板时，初始化参数
 watch(selectedPrompt, () => {
   promptParams.value = defaultPromptParams.value
   promptResult.value = null
   isParametersExpanded.value = false
 })
 
-// 验证Prompt参数JSON格式
 const validatePromptJson = (input: string): boolean => {
   try {
     JSON.parse(input)
@@ -75,12 +71,10 @@ const validatePromptJson = (input: string): boolean => {
   }
 }
 
-// 选择Prompt
 const selectPrompt = (prompt: PromptListEntry) => {
   selectedPrompt.value = prompt.name
 }
 
-// 调用Prompt
 const callPrompt = async (prompt: PromptListEntry) => {
   if (!prompt) return
   if (!validatePromptJson(promptParams.value)) return
@@ -92,7 +86,6 @@ const callPrompt = async (prompt: PromptListEntry) => {
     const result = await mcpStore.getPrompt(prompt, params)
 
     if (selectedPrompt.value !== prompt.name) return
-    // 处理返回结果
     if (result && typeof result === 'object') {
       const typedResult = result as Record<string, unknown>
       if ('messages' in typedResult) {
@@ -121,7 +114,6 @@ const callPrompt = async (prompt: PromptListEntry) => {
   }
 }
 
-// 格式化JSON
 const formatJson = (input: string): string => {
   try {
     const obj = JSON.parse(input)
@@ -131,28 +123,23 @@ const formatJson = (input: string): string => {
   }
 }
 
-// 格式化提示参数
 const formatPromptParams = () => {
   promptParams.value = formatJson(promptParams.value)
 }
 
-// 添加计算属性：获取当前选中的提示模板对象
 const selectedPromptObj = computed(() => {
   return serverPrompts.value.find((p) => p.name === selectedPrompt.value)
 })
 
-// 添加计算属性：获取默认参数模板
 const defaultPromptParams = computed(() => {
   if (!selectedPromptObj.value) return '{}'
 
-  // 获取 arguments 字段
   const promptArgs = selectedPromptObj.value.arguments || {}
 
-  // 如果 arguments 是数组，将其转换为对象
   if (Array.isArray(promptArgs)) {
     const argsObject = promptArgs.reduce(
       (acc, arg) => {
-        acc[arg.name] = '' // 为每个参数设置空值
+        acc[arg.name] = ''
         return acc
       },
       {} as Record<string, string>
@@ -160,11 +147,9 @@ const defaultPromptParams = computed(() => {
     return JSON.stringify(argsObject, null, 2)
   }
 
-  // 如果已经是对象，直接返回
   return JSON.stringify(promptArgs, null, 2)
 })
 
-// 添加计算属性：获取参数描述
 const promptArgsDescription = computed(() => {
   if (!selectedPromptObj.value) return []
   const promptArgs = selectedPromptObj.value.arguments || {}
@@ -200,7 +185,6 @@ const promptArgsDescription = computed(() => {
               : ''
         }}
       </p>
-      <!-- 小屏幕：提示模板选择下拉菜单 -->
       <div class="shrink-0 px-4 py-4 lg:hidden">
         <Select v-model="selectedPrompt">
           <SelectTrigger class="w-full" :aria-label="t('settings.mcp.tabs.prompts')">
@@ -214,9 +198,7 @@ const promptArgsDescription = computed(() => {
         </Select>
       </div>
 
-      <!-- 大屏幕：左右分列布局 -->
       <div class="flex-1 flex overflow-hidden min-h-0">
-        <!-- 左侧提示模板列表 (仅大屏幕显示) -->
         <div class="hidden lg:flex lg:w-1/3 lg:border-r lg:flex-col">
           <ScrollArea class="flex-1 min-h-0">
             <div v-if="mcpStore.toolsLoading" class="flex justify-center py-8">
@@ -256,7 +238,6 @@ const promptArgsDescription = computed(() => {
           </ScrollArea>
         </div>
 
-        <!-- 右侧详情区域 -->
         <div class="flex-1 flex flex-col overflow-hidden lg:w-2/3 min-h-0">
           <div v-if="!selectedPromptObj" class="flex items-center justify-center h-full">
             <div class="text-center">
@@ -274,7 +255,6 @@ const promptArgsDescription = computed(() => {
           <div v-else class="h-full flex flex-col overflow-hidden min-h-0">
             <ScrollArea class="flex-1 min-h-0">
               <div class="px-4 py-4 space-y-4 pb-8">
-                <!-- 提示模板信息 -->
                 <div>
                   <div class="flex items-center space-x-2 mb-2">
                     <Icon icon="lucide:message-square-text" class="h-5 w-5 text-primary" />
@@ -287,7 +267,6 @@ const promptArgsDescription = computed(() => {
                   </p>
                 </div>
 
-                <!-- 参数说明（可折叠） -->
                 <div v-if="promptArgsDescription.length > 0" class="border rounded-lg">
                   <DcButton
                     variant="ghost"
@@ -328,7 +307,6 @@ const promptArgsDescription = computed(() => {
                   </div>
                 </div>
 
-                <!-- 参数输入（调试区域） -->
                 <div class="space-y-3">
                   <div class="flex items-center justify-between">
                     <h3 class="text-sm font-medium text-foreground">
@@ -381,7 +359,6 @@ const promptArgsDescription = computed(() => {
                     {{ t('mcp.prompts.parametersHint') }}
                   </p>
 
-                  <!-- 执行按钮 -->
                   <DcButton
                     class="w-full"
                     icon="lucide:play"
@@ -397,7 +374,6 @@ const promptArgsDescription = computed(() => {
                   </DcButton>
                 </div>
 
-                <!-- 结果显示 -->
                 <div
                   v-if="promptResult !== null"
                   ref="resultRegion"

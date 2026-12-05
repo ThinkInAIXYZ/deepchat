@@ -1,91 +1,80 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  type DeepchatEventPayload,
-  settingsCheckForUpdatesRequestedEvent,
-  settingsNavigateRequestedEvent,
-  settingsProviderInstallRequestedEvent,
-  windowStateChangedEvent
-} from '@shared/contracts/events'
-import {
-  windowCloseSettingsRoute,
-  windowConsumePendingSettingsProviderInstallRoute,
-  windowFocusMainRoute,
-  windowCloseCurrentRoute,
-  windowCloseFloatingCurrentRoute,
-  windowGetCurrentStateRoute,
-  windowMinimizeCurrentRoute,
-  windowNotifySettingsReadyRoute,
-  windowPreviewFileRoute,
-  windowRequeuePendingSettingsProviderInstallRoute,
-  windowResumeGuidedOnboardingRoute,
-  windowStartGuidedOnboardingRoute,
-  windowToggleMaximizeCurrentRoute
-} from '@shared/contracts/routes'
+import * as settingsEvents from '@shared/contracts/events/settings.events'
+import * as windowEvents from '@shared/contracts/events/window.events'
+import * as routes from '@shared/contracts/routes/window.routes'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
+
 import type { ProviderInstallPreview } from '@shared/providerDeeplink'
 import { getDeepchatBridge } from './core'
 import { getRuntimeWindowId } from './runtime'
 
 export function createWindowClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function getCurrentState() {
-    const result = await bridge.invoke(windowGetCurrentStateRoute.name, {})
+    const result = await bridge.invoke(routes.windowGetCurrentStateRoute.name, {})
     return result.state
   }
 
   async function minimizeCurrent() {
-    const result = await bridge.invoke(windowMinimizeCurrentRoute.name, {})
+    const result = await bridge.invoke(routes.windowMinimizeCurrentRoute.name, {})
     return result.state
   }
 
   async function toggleMaximizeCurrent() {
-    const result = await bridge.invoke(windowToggleMaximizeCurrentRoute.name, {})
+    const result = await bridge.invoke(routes.windowToggleMaximizeCurrentRoute.name, {})
     return result.state
   }
 
   async function closeCurrent() {
-    return await bridge.invoke(windowCloseCurrentRoute.name, {})
+    return await bridge.invoke(routes.windowCloseCurrentRoute.name, {})
   }
 
   async function closeFloatingCurrent() {
-    return await bridge.invoke(windowCloseFloatingCurrentRoute.name, {})
+    return await bridge.invoke(routes.windowCloseFloatingCurrentRoute.name, {})
   }
 
   async function previewFile(filePath: string) {
-    return await bridge.invoke(windowPreviewFileRoute.name, { filePath })
+    return await bridge.invoke(routes.windowPreviewFileRoute.name, { filePath })
   }
 
   async function closeSettings() {
-    const result = await bridge.invoke(windowCloseSettingsRoute.name, {})
+    const result = await bridge.invoke(routes.windowCloseSettingsRoute.name, {})
     return result.closed
   }
 
   async function focusMainWindow() {
-    const result = await bridge.invoke(windowFocusMainRoute.name, {})
+    const result = await bridge.invoke(routes.windowFocusMainRoute.name, {})
     return result.focused
   }
 
   async function notifySettingsReady() {
-    const result = await bridge.invoke(windowNotifySettingsReadyRoute.name, {})
+    const result = await bridge.invoke(routes.windowNotifySettingsReadyRoute.name, {})
     return result.notified
   }
 
   async function consumePendingSettingsProviderInstall() {
-    const result = await bridge.invoke(windowConsumePendingSettingsProviderInstallRoute.name, {})
+    const result = await bridge.invoke(
+      routes.windowConsumePendingSettingsProviderInstallRoute.name,
+      {}
+    )
     return result.preview as ProviderInstallPreview | null
   }
 
   async function requeuePendingSettingsProviderInstall(preview: ProviderInstallPreview) {
-    const result = await bridge.invoke(windowRequeuePendingSettingsProviderInstallRoute.name, {
-      preview
-    })
+    const result = await bridge.invoke(
+      routes.windowRequeuePendingSettingsProviderInstallRoute.name,
+      {
+        preview
+      }
+    )
     return result.queued
   }
 
   async function startGuidedOnboarding() {
-    return await bridge.invoke(windowStartGuidedOnboardingRoute.name, {})
+    return await bridge.invoke(routes.windowStartGuidedOnboardingRoute.name, {})
   }
 
   async function resumeGuidedOnboarding() {
-    return await bridge.invoke(windowResumeGuidedOnboardingRoute.name, {})
+    return await bridge.invoke(routes.windowResumeGuidedOnboardingRoute.name, {})
   }
 
   function onStateChanged(
@@ -98,7 +87,7 @@ export function createWindowClient(bridge: DeepchatBridge = getDeepchatBridge())
       version: number
     }) => void
   ) {
-    return bridge.on(windowStateChangedEvent.name, listener)
+    return bridge.on(windowEvents.windowStateChangedEvent.name, listener)
   }
 
   function onCurrentStateChanged(
@@ -142,25 +131,31 @@ export function createWindowClient(bridge: DeepchatBridge = getDeepchatBridge())
   }
 
   function onSettingsNavigate(
-    listener: (payload: DeepchatEventPayload<typeof settingsNavigateRequestedEvent.name>) => void
+    listener: (
+      payload: DeepchatEventPayload<typeof settingsEvents.settingsNavigateRequestedEvent.name>
+    ) => void
   ) {
-    return bridge.on(settingsNavigateRequestedEvent.name, listener)
+    return bridge.on(settingsEvents.settingsNavigateRequestedEvent.name, listener)
   }
 
   function onSettingsProviderInstall(
     listener: (
-      payload: DeepchatEventPayload<typeof settingsProviderInstallRequestedEvent.name>
+      payload: DeepchatEventPayload<
+        typeof settingsEvents.settingsProviderInstallRequestedEvent.name
+      >
     ) => void
   ) {
-    return bridge.on(settingsProviderInstallRequestedEvent.name, listener)
+    return bridge.on(settingsEvents.settingsProviderInstallRequestedEvent.name, listener)
   }
 
   function onSettingsCheckForUpdates(
     listener: (
-      payload: DeepchatEventPayload<typeof settingsCheckForUpdatesRequestedEvent.name>
+      payload: DeepchatEventPayload<
+        typeof settingsEvents.settingsCheckForUpdatesRequestedEvent.name
+      >
     ) => void
   ) {
-    return bridge.on(settingsCheckForUpdatesRequestedEvent.name, listener)
+    return bridge.on(settingsEvents.settingsCheckForUpdatesRequestedEvent.name, listener)
   }
 
   return {

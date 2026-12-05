@@ -73,13 +73,11 @@ defineEmits<{
 const handleBeforeLeave = (el: Element) => {
   const element = el as HTMLElement
   const rect = element.getBoundingClientRect()
-  // 只写入四个 CSS 变量，减少重排/回流次数
   element.style.setProperty('--leave-w', `${rect.width}px`)
   element.style.setProperty('--leave-h', `${rect.height}px`)
   element.style.setProperty('--leave-l', `${rect.left}px`)
   element.style.setProperty('--leave-t', `${rect.top}px`)
   element.classList.add('message-action-leaving')
-  // 强制回流，确保样式变更被浏览器采纳（触发过渡）
   void element.offsetWidth
 }
 
@@ -98,7 +96,6 @@ const handleAfterLeave = (el: Element) => {
   transition: transform var(--dc-motion-default) var(--dc-ease-out-express);
 }
 
-/* 当元素离开时切换到这个 class，由 CSS 控制定位与过渡 */
 .message-action-leaving {
   position: absolute;
   width: var(--leave-w);
@@ -106,7 +103,6 @@ const handleAfterLeave = (el: Element) => {
   left: var(--leave-l);
   top: var(--leave-t);
   pointer-events: none;
-  /* 控制离场的属性过渡（和 template 中的 leave-* class 一起工作） */
   transition:
     opacity var(--dc-motion-default) var(--dc-ease-out-express),
     translate var(--dc-motion-default) var(--dc-ease-out-express);

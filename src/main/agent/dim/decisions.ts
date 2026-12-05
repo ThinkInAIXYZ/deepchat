@@ -2,7 +2,6 @@ import type { JevJudgmentRequest, JevJudgmentResult } from '@shared/jevProtocol'
 import type { DimModelCatalog } from './modelCatalog'
 import type { DimModelBridge } from './modelBridge'
 
-/** Product admission only; native decision models own validation, retries and HTTP. */
 export class DimDecisions {
   constructor(
     private readonly options: {

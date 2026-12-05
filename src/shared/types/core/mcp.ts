@@ -1,5 +1,3 @@
-// MCP related core types (simplified, strong-typed)
-
 export type McpServerLifecycleStatus =
   | 'connecting'
   | 'connected'
@@ -316,17 +314,8 @@ export type McpSamplingMessageType = 'text' | 'image' | 'audio'
 export interface McpSamplingMessage {
   role: 'user' | 'assistant'
   type: McpSamplingMessageType
-  /**
-   * Plain text content when the message type is `text`.
-   */
   text?: string
-  /**
-   * Base64 payload rendered as a data URL in the renderer when type is `image` or `audio`.
-   */
   dataUrl?: string
-  /**
-   * MIME type of the binary payload when available.
-   */
   mimeType?: string
 }
 

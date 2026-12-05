@@ -1,5 +1,4 @@
 <template>
-  <!-- One-time notice for users who relied on the retired OpenAI Codex sign-in. -->
   <AlertDialog :open="open">
     <AlertDialogContent class="w-[calc(100vw-2rem)] max-w-md" data-testid="chatgpt-notice">
       <AlertDialogHeader>

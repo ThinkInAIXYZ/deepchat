@@ -2,13 +2,13 @@
   <div ref="workspaceRoot" class="flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
     <div
       v-if="!isSingleItemViewerActive"
-      class="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-muted/20"
+      class="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-card"
     >
       <div class="flex h-full min-h-0 flex-col">
         <div class="dc-overscroll-contain min-h-0 flex-1 overflow-auto pb-2">
           <section data-testid="agent-activity-panel">
             <button
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium"
+              class="flex min-h-8 w-full items-center gap-2 border-b bg-muted px-3 py-1.5 text-start text-xs font-medium hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
               type="button"
               :aria-expanded="sessionState.sections.subagents"
               :aria-controls="`${sectionId}-subagents`"
@@ -40,7 +40,7 @@
 
           <section>
             <button
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium"
+              class="flex min-h-8 w-full items-center gap-2 border-b bg-muted px-3 py-1.5 text-start text-xs font-medium hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
               type="button"
               :aria-expanded="sessionState.sections.files"
               :aria-controls="`${sectionId}-files`"
@@ -78,7 +78,7 @@
                   {{ t('chat.workspace.files.noWorkspace.button') }}
                 </DcButton>
               </div>
-              <div v-else-if="loadingFiles" class="px-3 py-2 text-[11px] text-muted-foreground/70">
+              <div v-else-if="loadingFiles" class="px-3 py-2 text-[11px] text-muted-foreground">
                 {{ t('chat.workspace.files.loading') }}
               </div>
               <div
@@ -95,6 +95,7 @@
                   :key="node.path"
                   :node="node"
                   :depth="0"
+                  :selected-path="sessionState.selectedFilePath"
                   @toggle="toggleNode"
                   @append-path="handleFileSelect"
                   @insert-path="handleInsertFileReference"
@@ -105,7 +106,7 @@
 
           <section v-if="gitState">
             <button
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium"
+              class="flex min-h-8 w-full items-center gap-2 border-b bg-muted px-3 py-1.5 text-start text-xs font-medium hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
               type="button"
               :aria-expanded="sessionState.sections.git"
               :aria-controls="`${sectionId}-git`"
@@ -124,6 +125,7 @@
                 v-for="change in gitState.changes"
                 :key="change.path"
                 :data-workspace-path="change.path"
+                :aria-current="sessionState.selectedDiffPath === change.path ? 'true' : undefined"
                 class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors"
                 :class="
                   sessionState.selectedDiffPath === change.path
@@ -140,7 +142,7 @@
               </button>
               <div
                 v-if="gitState.changes.length === 0"
-                class="px-3 py-2 text-[11px] text-muted-foreground/70"
+                class="px-3 py-2 text-[11px] text-muted-foreground"
               >
                 {{ t('chat.workspace.git.clean') }}
               </div>
@@ -302,7 +304,6 @@ function handleDragOver(event: DragEvent) {
 }
 
 function handleDragLeave(event: DragEvent) {
-  // Only reset dragging if we're leaving the drop zone entirely, not entering a child element
   const relatedTarget = event.relatedTarget as EventTarget | null
   if (
     !relatedTarget ||

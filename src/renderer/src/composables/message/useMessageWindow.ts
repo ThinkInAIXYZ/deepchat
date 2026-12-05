@@ -26,9 +26,6 @@ const USER_BASE = 112
 const ASSISTANT_BASE = 136
 const PENDING_ASSISTANT_PLACEHOLDER_HEIGHT = 80
 const PENDING_ASSISTANT_PLACEHOLDER_ID_PREFIX = '__pending_assistant_'
-// Collapsed UI defaults (tool pill / think header / activity group). Expanded
-// rows correct via ResizeObserver; over-estimating collapsed blocks causes
-// spacer jump when windowing.
 const TOOL_CALL_COLLAPSED_HEIGHT = 40
 const THINKING_COLLAPSED_HEIGHT = 28
 const PLAN_BLOCK_HEIGHT = 120
@@ -38,7 +35,6 @@ const ACTION_BLOCK_HEIGHT = 100
 const DEFAULT_BLOCK_HEIGHT = 72
 const CHARS_PER_LINE = 72
 const LINE_H = 22
-/** Ignore sub-pixel / sub-threshold measure noise so scroll doesn't re-anchor. */
 const MEASURE_DELTA_EPSILON_PX = 4
 
 function clamp(v: number) {
@@ -81,12 +77,10 @@ function estimateHeight(msg: MessageListItem): number {
         )
         break
       case 'tool_call':
-        // Default UI is collapsed pill; expanded details measure later.
         h += TOOL_CALL_COLLAPSED_HEIGHT
         break
       case 'reasoning_content':
       case 'artifact-thinking':
-        // Think header line when collapsed (common settled state).
         h += THINKING_COLLAPSED_HEIGHT
         break
       case 'plan':
@@ -148,8 +142,6 @@ export function useMessageWindow(options: UseMessageWindowOptions) {
   const scheduleMeasuredHeightsFlush = () => {
     if (measureFlushQueued) return
     measureFlushQueued = true
-    // Coalesce many ResizeObserver measures (common while windowing mounts rows
-    // during scroll) into one layout recompute.
     queueMicrotask(flushMeasuredHeights)
   }
 
@@ -210,7 +202,6 @@ export function useMessageWindow(options: UseMessageWindowOptions) {
   const totalHeight = computed(() => entries.value[entries.value.length - 1]?.bottom ?? 0)
 
   function getEntry(messageId: string): MessageLayoutEntry | undefined {
-    // Ensure callers see the latest measurements even if a microtask flush is pending.
     flushMeasuredHeights()
     void entries.value
     return peekEntry(messageId)
@@ -223,23 +214,15 @@ export function useMessageWindow(options: UseMessageWindowOptions) {
   function setMeasuredHeight(messageId: string, height: number): number {
     if (!Number.isFinite(height) || height <= 0) return 0
     const rounded = Math.ceil(height)
-    // Read the last computed layout maps directly: flushing the pending measure
-    // batch here would recompute the full layout once per row, defeating the
-    // coalescing that scheduleMeasuredHeightsFlush provides. Rows only measure
-    // after they rendered from a computed layout, so the maps cover them.
     const entry = peekEntry(messageId)
     const measurementKey = entry?.measurementKey ?? messageId
     const map = measuredHeights.value
     const prev = map[measurementKey]
     if (prev === rounded) return 0
-    // Use map baseline when present; otherwise use the current layout entry. This
-    // avoids a second linear message search and reuses the cached estimate.
     const baseline = prev ?? entry?.estimatedHeight ?? rounded
     const delta = rounded - baseline
     map[measurementKey] = rounded
     scheduleMeasuredHeightsFlush()
-    // Keep the map accurate but suppress tiny deltas so ChatPage does not
-    // re-run bottom-follow / anchor-restore for sub-threshold noise.
     if (Math.abs(delta) < MEASURE_DELTA_EPSILON_PX) return 0
     return delta
   }

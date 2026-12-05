@@ -9,8 +9,6 @@ const isDevHiddenApiEnabled =
   process.env.NODE_ENV === 'development' || Boolean(process.env.ELECTRON_RENDERER_URL)
 const DEV_WELCOME_OVERRIDE_KEY = '__deepchat_dev_force_welcome'
 
-// Electron 44 removed the clipboard module from renderer processes, so the
-// clipboard APIs below are bridged to main-process handlers.
 const reportClipboardError = (operation: string, error: unknown) => {
   console.error(`Failed to ${operation}:`, error)
 }
@@ -67,18 +65,15 @@ const api = Object.freeze({
       return filePath
     }
 
-    // Prefer double quotes; escape any existing ones
     if (hasDoubleQuote) {
       const escaped = filePath.replace(/"/g, '\\"')
       return `"${escaped}"`
     }
 
-    // Use double quotes when only spaces
     if (containsSpace) {
       return `"${filePath}"`
     }
 
-    // Fallback: no spaces but contains single quotes
     return `'${filePath.replace(/'/g, `'\\''`)}'`
   }
 })
@@ -116,7 +111,6 @@ const matchDocument = createAppDocumentMatcher(
 )
 const document = matchDocument(window.location.href)
 
-// Navigating a window must not grant its preload's native APIs to unrelated documents.
 if (
   process.contextIsolated &&
   process.isMainFrame &&
@@ -133,6 +127,6 @@ if (
   }
 }
 window.addEventListener('DOMContentLoaded', () => {
-  webFrame.setVisualZoomLevelLimits(1, 1) // Disable trackpad zooming
+  webFrame.setVisualZoomLevelLimits(1, 1)
   webFrame.setZoomFactor(1)
 })

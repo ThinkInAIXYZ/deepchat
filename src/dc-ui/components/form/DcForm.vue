@@ -29,7 +29,6 @@ const { status, run, reset } = useDcFormSubmit({
 
 provide<DcFormContext>(DC_FORM_INJECTION_KEY, { status, run, reset })
 
-// 调用方的 @submit 监听器留在 attrs 中（未声明为 emit），包一层 run() 驱动提交状态
 const attrs = useAttrs()
 const { onSubmit: onSubmitAttr, ...formAttrs } = attrs
 const handleSubmit = (values: unknown, ctx: unknown) => {

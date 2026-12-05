@@ -28,22 +28,18 @@ import type { DeepChatAgentMemoryRetrieval } from '@shared/types/agent-interface
 import { parseAgentMemorySourceEntryIds } from '@shared/lib/agentMemoryLineage'
 import { evaluateNormalizedMemoryTemporalPolicy, temporalMetadataFromRow } from './temporal'
 
-// Recency half-life per cognitive layer: reflections persist longest, episodic summaries next,
-// everything else on the semantic default. persona/working never reach recall, so they fall through.
 export function halfLifeForKind(kind: AgentMemoryKind): number {
   if (kind === 'reflection') return REFLECTION_HALF_LIFE_MS
   if (kind === 'episodic') return EPISODIC_HALF_LIFE_MS
   return DEFAULT_RECENCY_HALF_LIFE_MS
 }
 
-/** Maps distance-like scores to a clamped similarity range. */
 export function distanceToSimilarity(distance: number): number {
   const similarity = 1 - distance
   if (!Number.isFinite(similarity)) return 0
   return Math.min(1, Math.max(0, similarity))
 }
 
-/** Exponential recency decay: newer timestamps stay closer to 1. */
 export function recencyScore(
   createdAt: number,
   now: number,
@@ -53,8 +49,6 @@ export function recencyScore(
   return Math.pow(0.5, age / halfLifeMs)
 }
 
-// Clamps a configured positive integer into [1, max], falling back to `fallback` for anything
-// non-finite, non-positive, or otherwise malformed (NaN, Infinity, strings via untyped config).
 function resolvePositiveInt(value: number | undefined, fallback: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   const floored = Math.floor(value)
@@ -62,8 +56,6 @@ function resolvePositiveInt(value: number | undefined, fallback: number, max: nu
   return Math.min(floored, max)
 }
 
-// Accepts the weights only when all three are finite and non-negative; a single bad field would
-// otherwise produce NaN scores and corrupt the ranking, so fall back to the defaults wholesale.
 function resolveWeights(weights: DeepChatAgentMemoryRetrieval['weights']): {
   similarity: number
   recency: number
@@ -166,14 +158,6 @@ function toRecallItem(
   }
 }
 
-/**
- * Reciprocal Rank Fusion of the keyword (FTS) and vector candidate lists, reranked by a combined
- * score. The final order is `retrievalScore + RRF`: retrievalScore (which carries the real vector
- * similarity vs. the FTS baseline) is the dominant term, so a strong vector hit is never displaced
- * by a weak keyword-only hit that merely sits at a better keyword rank (AC-1.1). RRF adds a small
- * additive boost on top, accumulated for a memory surfaced by both paths so dual-path evidence
- * lifts it above equally-scored single-path hits (AC-1.2). Returns the top-K items in that order.
- */
 export function fuse(
   fts: AgentMemoryRow[],
   vec: { row: AgentMemoryRow; similarity: number }[],
@@ -224,7 +208,6 @@ export function fuse(
         opts.halfLifeMs ?? halfLifeForKind(candidate.row.kind)
       )
       const score = baseScore * temporalPolicy.scoreFactor
-      // retrievalScore is the primary signal; RRF is folded in as a small additive boost.
       return [
         {
           combined: (baseScore + candidate.rrf) * temporalPolicy.scoreFactor,
@@ -269,7 +252,6 @@ export function fuse(
     .map((entry) => entry.item)
 }
 
-/** Legacy v1 normalization, kept only for compatibility lookups. */
 export function normalizeForProvenance(content: string): string {
   return content.trim().toLowerCase().replace(/\s+/g, ' ')
 }
@@ -278,7 +260,6 @@ export function normalizeForProvenanceV2(content: string): string {
   return content.trim().replace(/\s+/gu, ' ').normalize('NFC')
 }
 
-/** Lightweight stable hash for provenance keys without depending on crypto. */
 export function stableHash(input: string): string {
   let hash = 0x811c9dc5
   for (let i = 0; i < input.length; i += 1) {
@@ -316,8 +297,6 @@ export function buildScopedMemoryProvenanceKey(
   }
   const normalizedContent = normalizeForProvenanceV2(content)
   const digest = createHash('sha256')
-    // JSON array framing keeps every field boundary unambiguous even if a caller-controlled scope
-    // id or claim contains a NUL character.
     .update(
       JSON.stringify([agentId, kind, normalizedScope.type, normalizedScope.id, normalizedContent]),
       'utf8'

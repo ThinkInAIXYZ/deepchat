@@ -126,7 +126,6 @@ const handleProfileSubmit = async (): Promise<void> => {
     }
     await loadProfiles()
     clientSecret.value = ''
-    // 让提交按钮展示成功 ✅ 后再退出编辑态
     setTimeout(() => {
       editingProfile.value = null
     }, 600)

@@ -24,7 +24,6 @@ ln -s /opt/cargo-cache/{registry,git} "$CARGO_HOME/"
 test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.28'
 node scripts/build-dim-host.mjs
 
-# N-API is shared by the bundled Node and Electron. Use the package's own cipher flags.
 sqlite="$(realpath node_modules/better-sqlite3-multiple-ciphers)"
 node /opt/build-node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js \
   rebuild --directory="$sqlite" --nodedir=/opt/build-node -- -Dforce_build=1

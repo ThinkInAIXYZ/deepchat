@@ -210,7 +210,6 @@ describe('ChildProcessRegistry', () => {
 
     expect(result.refused).toEqual(['bg_test'])
     expect(terminate).not.toHaveBeenCalled()
-    // The recorded process is demonstrably gone; the stale record is dropped.
     expect(recordFileCount('background-exec')).toBe(0)
   })
 
@@ -304,7 +303,6 @@ describe('ChildProcessRegistry', () => {
     })
     const [record] = realRegistry.list('mcp-stdio')
     expect(record.startedAtMs).toEqual(expect.any(Number))
-    // A separate observer must report the same OS timestamp, not a Date.now()-based estimate.
     await realRegistry.record({
       subsystem: 'mcp-stdio',
       recordId: 'second-observation',

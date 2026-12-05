@@ -190,7 +190,6 @@ it('backfills history before accepting live index updates and counts tool comple
   ]
   const { inspector, binding, data, sqlite } = fixture(events)
   const projection = new DimProjectionStore(data)
-  // An upgraded desktop already has a transcript cursor, but no inspector cache yet.
   data.dimSessionBindingsTable.advance(binding, { ...binding, cursor: '3' })
   projection.apply(data.dimSessionBindingsTable.get('app')!, events[3])
   expect(data.dimTimelineInspectorTable.head(binding).cursor).toBe('0')

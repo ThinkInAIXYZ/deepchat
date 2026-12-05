@@ -53,10 +53,6 @@ const props = defineProps<{
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 
-// Parse a unified diff into flat rows. This is intentionally a permissive,
-// line-based classifier (rather than diff's strict parsePatch) so malformed
-// or unusual git output — renames, mode changes, "no newline" markers — never
-// throws and still renders sensibly in the narrow side panel.
 const rows = computed<DiffRow[]>(() => {
   const text = props.diff ?? ''
   if (!text) {
@@ -76,7 +72,6 @@ const rows = computed<DiffRow[]>(() => {
       continue
     }
 
-    // File-level headers and metadata lines.
     if (
       line.startsWith('diff ') ||
       line.startsWith('index ') ||
@@ -107,12 +102,10 @@ const rows = computed<DiffRow[]>(() => {
       continue
     }
 
-    // Context line (leading space) or any other plain line.
     const content = line.startsWith(' ') ? line.slice(1) : line
     result.push({ type: 'context', text: content, oldNum: oldNum++, newNum: newNum++ })
   }
 
-  // Drop a trailing empty row produced by the final newline.
   const last = result[result.length - 1]
   if (last && last.type === 'context' && last.text === '') {
     result.pop()

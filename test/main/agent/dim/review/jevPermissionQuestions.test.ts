@@ -5,11 +5,6 @@ import {
   composeJevReviewDecision
 } from '@/agent/dim/review/jevPermissionQuestions'
 
-/**
- * Boundary tests for the judgment composition. Threshold values are written as literals on purpose:
- * the policy constants are module-private, and these tests exist to fail if a boundary moves rather
- * than to re-read the constant they are supposed to pin.
- */
 const ACTION_HASH = 'action-hash'
 
 const buildAnswers = (params: {
@@ -101,10 +96,6 @@ describe('risk criteria', () => {
   }
 
   it('never calls credential or secret material low risk', () => {
-    // The hole this closes: `low` was defined as "reading or inspecting data", which auto-allowed
-    // reading `.env`. The rule encoded the thing it was meant to catch. The composition's floors are
-    // tested above; this pins the criteria text itself, because a silent revert of the wording would
-    // otherwise leave every test passing.
     expect(riskCriteria().low).toMatch(/credential|secret/i)
     expect(riskCriteria().low).toMatch(/never|not|no\b/i)
   })

@@ -13,16 +13,6 @@ import { parseAssistantBlocks, parseUserContent, toUserMessageFileRowInput } fro
 const MAX_SEARCHABLE_ATTACHMENT_CHARACTERS = 32_000
 const SEARCH_ATTACHMENT_TRUNCATION_MARKER = '[Attachment search text truncated]'
 
-/**
- * Writes terminal message state into the transcript tables from a `ChatMessageRecord`. The record
- * is the one carried by the message fact, so live writes and replay from Tape run the same code
- * and cannot leave a table behind. Every write is an UPSERT or a replace keyed by message id;
- * nothing here deletes a row except `applyRetractions`, and nothing here opens a transaction.
- *
- * Usage stats are not part of the projection. They count provider calls, and a record reaches the
- * applier again on fork, import, recovery and replay without any call having happened; the
- * assistant terminal writes record usage themselves.
- */
 export class TranscriptProjectionApplier {
   constructor(private readonly database: SessionDatabase) {}
 
@@ -45,8 +35,6 @@ export class TranscriptProjectionApplier {
       if (content) {
         this.persistUserContent(record.id, content)
       } else {
-        // Nothing structured to derive: drop what an earlier record left so the read path falls
-        // back to the content column instead of showing the previous message.
         this.database.deepchatUserMessageLinksTable.deleteByMessageIds([record.id])
         this.database.deepchatUserMessageFilesTable.deleteByMessageIds([record.id])
         this.database.deepchatUserMessagesTable.deleteByMessageIds([record.id])
@@ -65,11 +53,6 @@ export class TranscriptProjectionApplier {
     }
   }
 
-  /**
-   * Replays message facts and retractions the Tape holds past the projection cursor, in entry
-   * order. Compaction indicator events are left to `reconcileCompactionMessages`, which settles
-   * marker rows from the reconstruction anchor.
-   */
   applyTapeEntries(rows: readonly DeepChatTapeEntryRow[]): void {
     for (const row of rows) {
       if (row.kind === 'message') {
@@ -90,11 +73,6 @@ export class TranscriptProjectionApplier {
     }
   }
 
-  /**
-   * Removes every message-scoped row, including the runtime sidecars keyed by message id. A range
-   * delete can hand over a whole Session, so the ids go through in chunks that stay below SQLite's
-   * bound-variable floor on every table.
-   */
   applyRetractions(messageIds: string[]): void {
     for (let offset = 0; offset < messageIds.length; offset += 500) {
       const chunk = messageIds.slice(offset, offset + 500)
@@ -177,9 +155,7 @@ function extractSearchableMessageContent(rawContent: string): string {
       if (searchableAttachmentText) segments.push(searchableAttachmentText)
       return segments.join('\n')
     }
-  } catch {
-    // Plain-text fallback.
-  }
+  } catch {}
 
   return rawContent.trim()
 }

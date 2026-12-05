@@ -40,16 +40,14 @@
             <Input
               v-model="searchQueryBase"
               :placeholder="t('settings.provider.search')"
-              class="h-9 pr-8 text-sm backdrop-blur-lg border-border"
+              class="h-9 pr-8 text-sm border-border"
               @keydown.esc="clearSearch"
             />
-            <!-- 搜索图标：在无内容时显示 -->
             <Icon
               v-if="!showClearButton"
               icon="lucide:search"
               class="absolute right-2 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none"
             />
-            <!-- 清除按钮：在有内容时显示 -->
             <Icon
               v-else
               icon="lucide:x"
@@ -203,7 +201,7 @@
           <DcButton
             data-testid="provider-add-button"
             variant="outline"
-            class="w-full flex flex-row items-center gap-2 rounded-lg p-2 backdrop-blur-lg hover:bg-accent"
+            class="w-full flex flex-row items-center gap-2 rounded-lg p-2 hover:bg-accent"
             @click="openAddProviderFlow"
           >
             <Icon icon="lucide:plus" class="w-4 h-4 text-muted-foreground" />
@@ -575,16 +573,12 @@ const filterProviders = (providers: LLM_PROVIDER[]) => {
   return providers.filter((provider) => t(provider.name).toLowerCase().includes(query))
 }
 
-// Sidebar membership: configured providers only. The full catalog lives behind
-// "Browse all providers" and never adds unconfigured rows to the daily sidebar.
 const configuredList = computed(() =>
   filterProviders(providerStore.configuredProviders.filter((provider) => provider.id !== 'acp'))
 )
 const catalogProviders = computed(() =>
   providerStore.sortedProviders.filter((provider) => provider.id !== 'acp')
 )
-// Guided onboarding needs a clickable provider row; before anything is
-// configured those rows live in the catalog view instead of the sidebar.
 const guideCandidateProviders = computed(() =>
   configuredList.value.length > 0 ? configuredList.value : catalogProviders.value
 )
@@ -632,7 +626,14 @@ let guideTargetSyncPending = false
 let providerDetailMutationObserver: MutationObserver | null = null
 
 const scheduleGuideTargetSync = () => {
-  if (guideTargetSyncPending) {
+  if (
+    guideTargetSyncPending ||
+    !(
+      selectProviderGuide.showGuide.value ||
+      providerApiKeyGuide.showGuide.value ||
+      providerModelGuide.showGuide.value
+    )
+  ) {
     return
   }
 
@@ -709,8 +710,6 @@ const syncGuideTargets = () => {
     (document.querySelector('[data-testid="provider-models-section"]') as HTMLElement | null)
 }
 
-// Reordering the sidebar only rearranges configured providers; unconfigured
-// catalog entries keep their relative order at the end of the persisted order.
 const sidebarProviders = computed({
   get: () => configuredList.value,
   set: (newProviders) => {
@@ -797,7 +796,6 @@ const handleProviderRowClick = async (providerId: string) => {
 const scrollToProvider = (providerId: string) => {
   const element = document.querySelector(`[data-provider-id="${providerId}"]`)
   if (element) {
-    // 滚动到该服务商的位置
     element.scrollIntoView({
       behavior: 'smooth',
       block: 'end'
@@ -813,10 +811,8 @@ const toggleProviderStatus = async (provider: LLM_PROVIDER) => {
     console.error('Failed to update provider status:', error)
     return
   }
-  // 切换状态后，同时打开该服务商的详情页面
   setActiveProvider(provider.id)
 
-  // 仅在开启服务商时滚动
   if (willEnable) {
     await nextTick()
     scrollToProvider(provider.id)
@@ -862,14 +858,11 @@ const showCatalog = computed(() => {
   if (route.query.view === 'catalog') {
     return true
   }
-  // Use the unfiltered configured set so a no-match search does not replace
-  // the detail pane with the catalog view.
   const hasConfigured = providerStore.configuredProviders.some((p) => p.id !== 'acp')
   return !activeProvider.value && !hasConfigured
 })
 
 const showAddFlow = computed(() => route.query.view === 'add-custom')
-// A fresh key per entry gives every add attempt its own draft id.
 const addFlowKey = computed(() => `add-provider-${addFlowCounter.value}`)
 
 const openAddProviderFlow = () => {
@@ -882,7 +875,6 @@ const openAddProviderFlow = () => {
 }
 
 const handleProviderAdded = (provider: LLM_PROVIDER) => {
-  // 添加成功后，自动选择新添加的provider
   setActiveProvider(provider.id)
 }
 
@@ -916,13 +908,13 @@ watch(
   () =>
     [
       route.params.providerId,
-      guideCandidateProviders.value.map((provider) => provider.id).join('|'),
+      selectProviderGuide.showGuide.value && guideCandidateProviders.value[0]?.id,
       showCatalog.value,
       selectProviderGuide.showGuide.value,
       providerApiKeyGuide.showGuide.value,
       providerModelGuide.showGuide.value,
-      activeProvider.value?.apiKey ?? '',
-      currentProviderModelGuideSignature.value
+      providerApiKeyGuide.showGuide.value && activeProvider.value?.apiKey,
+      providerModelGuide.showGuide.value && currentProviderModelGuideSignature.value
     ] as const,
   () => {
     scheduleGuideTargetSync()
@@ -945,10 +937,7 @@ watch(
   { flush: 'post', immediate: true }
 )
 
-// 处理拖拽结束事件
-const handleDragEnd = () => {
-  // 可以在这里添加额外的处理逻辑
-}
+const handleDragEnd = () => {}
 </script>
 
 <style scoped>

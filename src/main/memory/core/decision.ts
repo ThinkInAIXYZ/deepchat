@@ -6,9 +6,7 @@ export type MemoryDecisionKind = 'ADD' | 'UPDATE' | 'SUPERSEDE' | 'NOOP' | 'CHAL
 
 export interface MemoryDecision {
   decision: MemoryDecisionKind
-  // Index into the neighbor list for UPDATE/SUPERSEDE/NOOP/CHALLENGE; null for ADD.
   targetIndex: number | null
-  // Merged wording for UPDATE/SUPERSEDE; null otherwise.
   mergedContent: string | null
 }
 
@@ -29,7 +27,6 @@ const DECISION_KINDS: ReadonlySet<string> = new Set([
   'NOOP',
   'CHALLENGE'
 ])
-// Decisions that act on an existing memory and therefore require a valid targetIndex.
 const TARGETED_KINDS: ReadonlySet<MemoryDecisionKind> = new Set([
   'UPDATE',
   'SUPERSEDE',
@@ -37,7 +34,6 @@ const TARGETED_KINDS: ReadonlySet<MemoryDecisionKind> = new Set([
   'CHALLENGE'
 ])
 
-// Safe default when the model output cannot be trusted: keep the candidate as a new memory.
 export const ADD_DECISION: MemoryDecision = {
   decision: 'ADD',
   targetIndex: null,
@@ -87,9 +83,6 @@ export function buildDecisionPrompt(
   ].join('\n')
 }
 
-// Tolerant parse mirroring extraction.ts: fences, surrounding noise, and bad fields all degrade to
-// ADD. A targeted decision whose targetIndex is missing or out of range also degrades to ADD so a
-// hallucinated index can never touch the wrong row.
 export function parseDecision(raw: string, neighborCount: number): MemoryDecision {
   return parseDecisionResult(raw, neighborCount).decision
 }

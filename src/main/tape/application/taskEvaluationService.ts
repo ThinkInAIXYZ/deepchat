@@ -4,7 +4,7 @@ import {
   type DeepChatTaskContractRef,
   type DeepChatTaskEvaluation
 } from '@shared/types/task-contract'
-import { canonicalJsonStringifyData } from '../domain/canonicalJson'
+import { canonicalEventRowMatches } from './common'
 import { computeTapeIdentity } from '../domain/tapeIdentity'
 import type { DeepChatTapeEntryRow, TapeEventAppendInput } from '../domain/entry'
 import { isDeepChatTaskEvaluation, serializeEvaluationRef } from '../domain/taskEvaluation'
@@ -164,7 +164,7 @@ export class TaskEvaluationService implements TaskEvaluationWriter {
 
       const existing = store.getByProvenanceKey(input.parentSessionId, provenanceKey)
       if (existing) {
-        if (!rowMatchesTaskEvaluationFact(existing, event)) {
+        if (!canonicalEventRowMatches(existing, event, 'ignore')) {
           throw new TaskEvaluationPersistenceError(
             `Stored Task evaluation conflicts with turn ${input.evaluation.turnId}.`,
             'corruption'
@@ -178,7 +178,7 @@ export class TaskEvaluationService implements TaskEvaluationWriter {
       }
 
       const row = store.appendContractEvent({ ...event, idempotent: false })
-      if (!rowMatchesTaskEvaluationFact(row, event)) {
+      if (!canonicalEventRowMatches(row, event, 'ignore')) {
         throw new TaskEvaluationPersistenceError(
           `Contract writer returned a conflicting evaluation for turn ${input.evaluation.turnId}.`,
           'corruption'
@@ -238,23 +238,6 @@ function rowMatchesTaskContractReference(
   }
 }
 
-function rowMatchesTaskEvaluationFact(
-  row: DeepChatTapeEntryRow,
-  input: StrictTaskEvaluationEventInput
-): boolean {
-  return (
-    row.session_id === input.sessionId &&
-    row.kind === 'event' &&
-    row.name === input.name &&
-    row.source_type === input.source.type &&
-    row.source_id === input.source.id &&
-    row.source_seq === (input.source.seq ?? null) &&
-    row.provenance_key === input.provenanceKey &&
-    canonicalJsonEquals(row.payload_json, { name: input.name, data: input.data }) &&
-    canonicalJsonEquals(row.meta_json, input.meta ?? {})
-  )
-}
-
 function buildEvaluationRef(
   row: DeepChatTapeEntryRow,
   tapeIdentity: string,
@@ -269,12 +252,4 @@ function buildEvaluationRef(
   }
   serializeEvaluationRef(ref)
   return Object.freeze(ref)
-}
-
-function canonicalJsonEquals(raw: string, expected: unknown): boolean {
-  try {
-    return canonicalJsonStringifyData(JSON.parse(raw)) === canonicalJsonStringifyData(expected)
-  } catch {
-    return false
-  }
 }

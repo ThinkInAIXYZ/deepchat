@@ -32,7 +32,6 @@ function desktopToolRisk(definition: MCPToolDefinition): DimDesktopTool['risk'] 
   return definition.execution.effect === 'read' ? 'session' : 'network'
 }
 
-/** Native filesystem, process, search, skills, agent and schedule tools are never collected here. */
 export function createDimDesktopTools(options: DesktopToolsOptions) {
   return async (binding: Readonly<DimSessionBinding>): Promise<DimDesktopTool[]> => {
     const id = binding.sessionId
@@ -113,7 +112,6 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
         const { managed, decision } = policy()
         if (managed && decision !== 'allow' && decision !== 'ask') continue
         const pinnedDefinition = JSON.stringify(definition)
-        // Product MCP namespaces cannot shadow either a native tool or another desktop server.
         const name = `deepchat_mcp_${createHash('sha256')
           .update(JSON.stringify([definition.server.name, definition.function.name]))
           .digest('hex')

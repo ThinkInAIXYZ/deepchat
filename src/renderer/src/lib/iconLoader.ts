@@ -1,7 +1,3 @@
-/**
- * Load Iconify collections after app initialization to reduce startup cost.
- */
-
 import { GENERATED_ICON_WHITELIST } from './icons/icon-whitelist.generated'
 
 interface IconLoadState {

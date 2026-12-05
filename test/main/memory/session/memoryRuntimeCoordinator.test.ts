@@ -816,8 +816,6 @@ describe('MemoryRuntimeCoordinator', () => {
         })
         const realExtractAndStore = memoryService.extractAndStore.bind(memoryService)
         vi.spyOn(memoryService, 'extractAndStore').mockImplementation(async (input) => {
-          // Keep the runtime port pending after the real write coordinator observes disposal. This
-          // models an adapter/provider that ignores abort while retaining the real operation fence.
           const result = realExtractAndStore(input)
           await provider.promise
           return await result

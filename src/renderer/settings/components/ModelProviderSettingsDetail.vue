@@ -139,13 +139,12 @@ interface ProviderWebsites {
   defaultBaseUrl: string
 }
 
-// Value to level mapping for Gemini safety settings
 const valueToLevelMap: Record<SafetySettingValue, number> = {
   BLOCK_NONE: 0,
   BLOCK_LOW_AND_ABOVE: 1,
   BLOCK_MEDIUM_AND_ABOVE: 2,
   BLOCK_ONLY_HIGH: 3,
-  HARM_BLOCK_THRESHOLD_UNSPECIFIED: 2 // Default to level 2 if unspecified
+  HARM_BLOCK_THRESHOLD_UNSPECIFIED: 2
 }
 
 const props = defineProps<{
@@ -198,7 +197,6 @@ const refreshCatalogSnapshot = async (providerId: string) => {
   }
 }
 
-// Background revalidation updates the snapshot outside this page's refresh button.
 const unsubscribeCatalogChanged = providerCatalogClient.onCatalogChanged((payload) => {
   if (payload.providerId !== props.provider.id || payload.status === 'refreshing') {
     return
@@ -232,8 +230,6 @@ const checkResult = ref<boolean>(false)
 const showCheckModelDialog = ref(false)
 const providerHealth = computed(() => providerStore.getProviderHealth(props.provider.id))
 const canConfigureCustomHeaders = computed(() => supportsProviderCustomHeaders(props.provider))
-// The vertical page keeps every section mounted; onboarding steps scroll to the
-// relevant section instead of switching tabs.
 const scrollToOnboardingSection = (stepId?: string | null) => {
   if (stepId !== 'provider-model') {
     return
@@ -296,9 +292,7 @@ const validateApiKey = async () => {
       if (import.meta.env.DEV) console.debug('Provider verification succeeded')
       checkResult.value = true
       showCheckModelDialog.value = true
-      // 验证成功后刷新当前provider的模型列表
       await modelStore.refreshProviderCatalog(props.provider.id, 'user')
-      // 首次配置成功且用户尚未勾选任何模型时，应用确定性的初始推荐
       await modelStore.applyInitialModelRecommendations(props.provider.id)
       return true
     } else {
@@ -349,22 +343,19 @@ const initProviderSettings = async () => {
     if (import.meta.env.DEV) console.debug('Failed to read provider catalog state:', error)
   }
 
-  // Fetch Azure API Version if applicable
   if (props.provider.id === 'azure-openai') {
     try {
       azureApiVersion.value = await providerStore.getAzureApiVersion()
       if (import.meta.env.DEV) console.debug('Azure API Version fetched:', azureApiVersion.value)
     } catch (error) {
       console.error('Failed to fetch Azure API Version:', error)
-      azureApiVersion.value = '2024-02-01' // Default value on error
+      azureApiVersion.value = '2024-02-01'
     }
   }
 
-  // Fetch Gemini Safety Settings if applicable
   if (props.provider.id === 'gemini') {
     if (import.meta.env.DEV) console.debug('Fetching Gemini safety settings...')
 
-    // 先清空现有数据
     Object.keys(geminiSafetyLevels).forEach((key) => {
       delete geminiSafetyLevels[key]
     })
@@ -385,7 +376,7 @@ const initProviderSettings = async () => {
       } catch (error) {
         console.error(`Failed to fetch Gemini safety setting for ${categoryKey}:`, error)
         geminiSafetyLevels[categoryKey] =
-          safetyCategories[categoryKey as SafetyCategoryKey].defaultLevel // Default on error
+          safetyCategories[categoryKey as SafetyCategoryKey].defaultLevel
       }
     }
 
@@ -541,47 +532,39 @@ const confirmDeleteProvider = async () => {
   }
 }
 
-// Handler for Azure API Version change
 const handleAzureApiVersionChange = async (value: string) => {
   const trimmedValue = value.trim()
   if (trimmedValue) {
-    azureApiVersion.value = trimmedValue // Update local ref immediately
+    azureApiVersion.value = trimmedValue
     await providerStore.setAzureApiVersion(trimmedValue)
     if (import.meta.env.DEV) console.debug('Azure API Version updated:', trimmedValue)
   }
 }
 
-// Handler for Gemini Safety Settings change
 const handleSafetySettingChange = async (key: SafetyCategoryKey, level: number) => {
   const value = levelToValueMap[level]
   if (value) {
-    geminiSafetyLevels[key] = level // Update local state immediately when slider changes
+    geminiSafetyLevels[key] = level
     await providerStore.setGeminiSafety(key, value)
     if (import.meta.env.DEV)
       console.debug(`Gemini safety setting for ${key} updated to level ${level} (${value})`)
   }
 }
 
-// Handler for OAuth success
 const handleOAuthSuccess = async () => {
   if (import.meta.env.DEV) console.debug('OAuth authentication successful')
   await initProviderSettings()
   syncModels()
-  // 可以自动验证一次
   if (await validateApiKey()) {
     emit('provider-configured')
   }
 }
 
-// Handler for OAuth error
 const handleOAuthError = (error: string) => {
   console.error('OAuth authentication failed:', error)
-  // 可以在这里显示错误提示
 }
 
-// Handler for config changes
 const handleConfigChanged = () => {
-  // 模型配置变更后先刷新provider模型数据，确保能看到最新的模型能力
   return modelStore.refreshProviderModels(props.provider.id)
 }
 
@@ -600,13 +583,10 @@ const handleRefreshModels = async () => {
       'user'
     )
     applyCatalogState(catalog)
-    // `superseded` means a newer refresh took over; the catalog is not in an error state.
     refreshed = result.status !== 'failed'
   } catch {
-    // Do not expose upstream errors, which can contain connection credentials.
   } finally {
     try {
-      // The catalog refresh owns upstream discovery; the store re-reads the persisted projection.
       await modelStore.refreshProviderModels(props.provider.id, false)
     } catch {
       refreshed = false
@@ -626,6 +606,5 @@ const handleRefreshModels = async () => {
 
 const handleAddModelSaved = () => modelStore.refreshProviderModels(props.provider.id)
 
-// 使用 computed 确保响应性正确传递
 const geminiSafetyLevelsForChild = computed(() => ({ ...geminiSafetyLevels }))
 </script>

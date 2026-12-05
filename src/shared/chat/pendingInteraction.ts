@@ -1,4 +1,3 @@
-/** Common eligibility and identity only; payloads and ordering belong to each consumer. */
 export function projectPendingInteraction(block: {
   type: string
   action_type?: string

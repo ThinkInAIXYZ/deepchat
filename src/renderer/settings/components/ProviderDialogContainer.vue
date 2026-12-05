@@ -1,6 +1,5 @@
 <template>
   <div>
-    <!-- 禁用模型确认对话框 -->
     <Dialog v-model:open="showConfirmDialog">
       <DialogContent>
         <DialogHeader>
@@ -20,7 +19,6 @@
       </DialogContent>
     </Dialog>
 
-    <!-- API验证结果对话框 -->
     <Dialog v-model:open="showCheckModelDialog">
       <DialogContent>
         <DialogHeader>
@@ -49,7 +47,6 @@
       </DialogContent>
     </Dialog>
 
-    <!-- 禁用所有模型确认对话框 -->
     <Dialog v-model:open="showDisableAllConfirmDialog">
       <DialogContent>
         <DialogHeader>
@@ -69,7 +66,6 @@
       </DialogContent>
     </Dialog>
 
-    <!-- 删除供应商确认对话框 -->
     <Dialog v-model:open="showDeleteProviderDialog">
       <DialogContent>
         <DialogHeader>
@@ -112,7 +108,6 @@ defineProps<{
   checkResult: boolean
 }>()
 
-// 使用 defineModel 来处理双向绑定的对话框状态
 const showConfirmDialog = defineModel<boolean>('showConfirmDialog', { default: false })
 const showCheckModelDialog = defineModel<boolean>('showCheckModelDialog', { default: false })
 const showDisableAllConfirmDialog = defineModel<boolean>('showDisableAllConfirmDialog', {

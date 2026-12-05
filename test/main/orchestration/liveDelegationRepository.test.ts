@@ -314,7 +314,9 @@ describeIfSqlite('LiveDelegationRepository', () => {
         evaluation_json: null,
         evaluation_ref_json: null
       })
-      expect(turns.getMigrationSQL(CONTRACT_SCHEMA_VERSION)).toContain('already present')
+      const repeatedMigration = legacyDb.prepare(turns.getMigrationSQL(CONTRACT_SCHEMA_VERSION)!)
+      expect(repeatedMigration.readonly).toBe(true)
+      expect(repeatedMigration.pluck().get()).toBe(1)
     } finally {
       legacyDb.close()
     }

@@ -37,23 +37,18 @@ export function createAcpPromptTerminalEvents(
 export interface MappedContent {
   events: LLMCoreStreamEvent[]
   blocks: AssistantMessageBlock[]
-  /** Current mode ID from mode change notification (optional) */
   currentModeId?: string
-  /** Available slash commands from ACP session (optional) */
   availableCommands?: Array<{
     name: string
     description: string
     input?: { hint: string } | null
   }>
-  /** Unified ACP session config state */
   configState?: AcpConfigState
-  /** ACP session metadata update */
   sessionInfo?: {
     title?: string | null
     updatedAt?: string | null
     meta?: Record<string, unknown> | null
   }
-  /** ACP session usage/context update */
   usage?: {
     used: number
     size: number
@@ -113,7 +108,6 @@ export class AcpContentMapper {
       case 'plan':
       case 'plan_update':
       case 'plan_removed':
-        // Ignored: DeepChat does not advertise the optional ACP plan client capability.
         break
       case 'current_mode_update':
         console.info('[ACP] Mode update received:', update)
@@ -136,10 +130,8 @@ export class AcpContentMapper {
         this.handleUsageUpdate(update, payload)
         break
       case 'user_message_chunk':
-        // ignore echo
         break
       default:
-        // Handle any unrecognized session update types
         const sessionUpdate = (update as { sessionUpdate?: string }).sessionUpdate
         console.warn('[ACP] Unhandled session update type:', sessionUpdate)
         console.debug('[ACP] Full update data:', JSON.stringify(update))
@@ -255,8 +247,6 @@ export class AcpContentMapper {
 
     this.emitToolCallStartIfNeeded(state, payload)
 
-    // Tool progress is narrative only. Never emit tool_call_permission action blocks here —
-    // those are reserved for real session/request_permission interactions.
     const shouldEmitReasoning =
       update.sessionUpdate === 'tool_call' || (status && status !== previousStatus)
     if (shouldEmitReasoning) {
@@ -294,10 +284,8 @@ export class AcpContentMapper {
     const modeId = update.currentModeId
     if (!modeId) return
 
-    // Store mode change
     payload.currentModeId = modeId
 
-    // Emit as reasoning for visibility
     const text = `Mode changed to: ${modeId}`
     payload.events.push(createStreamEvent.reasoning(text))
     payload.blocks.push(

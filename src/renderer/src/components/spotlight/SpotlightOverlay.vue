@@ -4,20 +4,21 @@
       <Transition name="dc-spotlight">
         <DialogOverlay v-if="spotlightStore.open" as-child>
           <div
-            class="spotlight-overlay window-no-drag-region fixed inset-0 z-[var(--dc-z-spotlight)] flex items-start justify-center bg-foreground/10 px-4 pt-[min(16vh,8rem)] backdrop-blur-sm"
+            class="spotlight-overlay window-no-drag-region fixed inset-0 z-[var(--dc-z-spotlight)] flex items-start justify-center bg-black/25 px-4 pt-[min(16vh,8rem)] pb-4"
             @mousedown.self="spotlightStore.closeSpotlight()"
           >
             <DialogContent
               as-child
-              :aria-describedby="hintsId"
               @open-auto-focus.prevent="focusInput"
               @close-auto-focus.prevent="restoreFocus"
             >
               <div
-                class="spotlight-panel window-no-drag-region flex w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-lg"
+                class="spotlight-panel window-no-drag-region flex max-h-full w-full max-w-3xl flex-col overflow-hidden rounded-[10px] border border-border bg-popover text-popover-foreground shadow-[var(--dc-panel-shadow)]"
               >
                 <DialogTitle class="sr-only">{{ t('chat.spotlight.placeholder') }}</DialogTitle>
-                <div class="flex items-center gap-3 border-b border-border/60 px-4 py-3">
+                <div
+                  class="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2 focus-within:border-ring"
+                >
                   <Icon icon="lucide:search" class="h-4 w-4 shrink-0 text-muted-foreground" />
                   <input
                     ref="inputRef"
@@ -38,7 +39,7 @@
                   <DialogClose as-child>
                     <button
                       type="button"
-                      class="rounded-sm p-1 text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      class="grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       :aria-label="t('common.close')"
                     >
                       <Icon icon="lucide:x" class="h-4 w-4" />
@@ -48,7 +49,7 @@
 
                 <div
                   ref="resultsContainerRef"
-                  class="dc-overscroll-contain min-h-[min(24rem,45vh)] max-h-[55vh] overflow-y-auto p-2"
+                  class="dc-overscroll-contain min-h-0 h-[clamp(12rem,50vh,28rem)] overflow-y-auto p-2"
                 >
                   <div :id="resultsId" role="listbox" :aria-label="t('chat.spotlight.placeholder')">
                     <template v-if="spotlightStore.results.length > 0">
@@ -61,7 +62,7 @@
                         :aria-selected="index === spotlightStore.activeIndex"
                         v-memo="[item, index === spotlightStore.activeIndex, spotlightStore.query]"
                         type="button"
-                        class="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left"
+                        class="flex w-full items-center gap-3 rounded-md px-3 py-2 text-start"
                         :class="
                           index === spotlightStore.activeIndex
                             ? 'bg-accent text-accent-foreground'
@@ -74,9 +75,7 @@
                         @mousedown="handleItemMouseDown($event, item)"
                         @click="handleItemClick(item)"
                       >
-                        <span
-                          class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-background"
-                        >
+                        <span class="flex size-6 shrink-0 items-center justify-center">
                           <Icon :icon="item.icon" class="h-4 w-4 text-muted-foreground" />
                         </span>
 
@@ -134,18 +133,17 @@
                           : t('chat.spotlight.emptyTitle')
                       }}
                     </p>
-                    <p class="text-xs">
+                    <p v-if="!spotlightStore.loading" class="text-xs">
                       {{ t('chat.spotlight.emptyDescription') }}
                     </p>
                   </div>
                 </div>
 
-                <div
-                  :id="hintsId"
-                  class="border-t border-border/60 px-4 py-2 text-[11px] text-muted-foreground"
+                <DialogDescription
+                  class="shrink-0 border-t border-border px-4 py-2 text-xs text-muted-foreground"
                 >
                   {{ t('chat.spotlight.hints') }}
-                </div>
+                </DialogDescription>
               </div>
             </DialogContent>
           </div>
@@ -164,6 +162,7 @@ import {
   DialogPortal,
   DialogOverlay,
   DialogContent,
+  DialogDescription,
   DialogTitle,
   DialogClose
 } from 'reka-ui'
@@ -173,7 +172,6 @@ import { useSpotlightStore, type SpotlightItem } from '@/stores/ui/spotlight'
 const spotlightStore = useSpotlightStore()
 const { t } = useI18n()
 const resultsId = useId()
-const hintsId = useId()
 const optionId = (index: number) => `${resultsId}-option-${index}`
 const activeOptionId = computed(() =>
   spotlightStore.results[spotlightStore.activeIndex]

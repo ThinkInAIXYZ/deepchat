@@ -1,4 +1,3 @@
-//! Bounded reads and non-context facts owned by the DeepChat plugins.
 use dim_agent_capabilities::methods::RpcError;
 use dim_agent_runtime::{QueryOutput, Timeline, TimelineQuery};
 use dim_agent_types::{AgentEvent, EventKind, ExtensionEvent};
@@ -57,8 +56,6 @@ pub(crate) fn append(timeline: &Timeline, name: &str, data: Value) -> Result<(),
     Ok(())
 }
 
-/// Timeline.append allocates a fact before its store publishes it. A durable product receipt
-/// must cross this owner barrier before desktop may discard caches or change generation.
 pub(crate) async fn published(timeline: &Timeline, through: u64) -> Result<(), RpcError> {
     let mut changed = timeline.watch();
     loop {

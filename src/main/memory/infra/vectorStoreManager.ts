@@ -52,14 +52,6 @@ interface VectorStoreLeaseState {
   configFingerprint: string | null | undefined
   logicalIdentity: string | null
   accepting: boolean
-  /**
-   * Number of in-flight owners that closed admission (identity transition,
-   * in-lease identity switch, suspect observation, drain-and-close). Admission
-   * reopens only when the last owner releases while the state is healthy and
-   * the open store matches the logical identity, so owners never have to guess
-   * whether a concurrent epoch bump was theirs or who converges a stale store.
-   * A permanent close never releases its hold; the state is settled away.
-   */
   admissionHolds: number
   health: 'healthy' | 'suspect' | 'quarantined'
   active: number
@@ -193,9 +185,6 @@ export class VectorStoreManager implements VectorStoreRetrievalPort {
       .catch(() => undefined)
       .then(async () => {
         await this.waitForLeaseDrain(state)
-        // Another owner (later transition, reset, suspect observation) closes
-        // the store or converges it once it settles; do not wait on it here,
-        // because leases parked on this transition are part of that observation.
         if (!this.isSoleAdmissionOwner(state)) return
         await this.withAgentLock(agentId, async (locked) => {
           if (!this.isSoleAdmissionOwner(state)) return
@@ -218,13 +207,6 @@ export class VectorStoreManager implements VectorStoreRetrievalPort {
     state.admissionHolds += 1
   }
 
-  /**
-   * Drops one hold and reopens admission once no owner is left. Reopening is
-   * a no-op while the state is stopped, suspect or quarantined, so callers that
-   * must not resume only have to settle health before releasing. An owner that
-   * yielded to a concurrent one may have left the previous identity's store
-   * open; converge it first instead of admitting leases onto a stale store.
-   */
   private releaseAdmission(agentId: string, state: VectorStoreLeaseState): void {
     state.admissionHolds -= 1
     if (state.admissionHolds > 0 || this.stopped || state.health !== 'healthy') return
@@ -545,9 +527,6 @@ export class VectorStoreManager implements VectorStoreRetrievalPort {
             this.holdAdmission(state)
             try {
               await this.waitForLeaseDrain(state)
-              // Admission is closed by this hold, so the assertion always throws
-              // here; it yields the reason matching the concurrent owner, the
-              // health, or a config change that made this lease's identity stale.
               if (
                 !this.isSoleAdmissionOwner(state) ||
                 state.configGeneration !== configGeneration
@@ -730,9 +709,6 @@ export class VectorStoreManager implements VectorStoreRetrievalPort {
     now: number
   ): Promise<boolean> {
     const state = this.leaseStates.get(agentId)
-    // While an admission owner (transition, reset, observation) controls the
-    // store lifecycle, evicting underneath it would close a store the owner is
-    // about to converge and invalidate the observation's epoch snapshot.
     const evictable = (): boolean =>
       state !== undefined &&
       state.health === 'healthy' &&
@@ -830,8 +806,6 @@ export class VectorStoreManager implements VectorStoreRetrievalPort {
     if (observation.graceTimer) clearTimeout(observation.graceTimer)
     observation.graceTimer = null
     if (state.suspectObservation === observation) state.suspectObservation = null
-    // Quarantine and shutdown finish the observation while health is still
-    // suspect, so releasing here can only reopen admission for a settled one.
     this.releaseAdmission(agentId, state)
     observation.resolveCompletion()
   }
@@ -1094,8 +1068,6 @@ export class VectorStoreManager implements VectorStoreRetrievalPort {
       const deferredAfterLock = this.deferQuarantinedCleanup(agentId)
       if (deferredAfterLock) return deferredAfterLock
     } finally {
-      // A permanent close keeps its hold: admission stays closed until the
-      // lease state is settled away, even if a concurrent owner releases later.
       if (!permanent) this.releaseAdmission(agentId, state)
     }
     return 'completed'

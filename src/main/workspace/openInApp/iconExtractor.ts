@@ -6,7 +6,6 @@ import { tmpdir } from 'os'
 
 const execFileAsync = promisify(execFile)
 
-/** 64px keeps the payload small while staying crisp at the renderer's 16px on Retina. */
 const ICON_SIZE = 64
 const EXEC_TIMEOUT_MS = 5_000
 
@@ -19,16 +18,6 @@ async function ensureTmpDir(): Promise<string | null> {
   return tmpDirPromise
 }
 
-/**
- * Render an app bundle's icon via `plutil` + `sips`.
- *
- * Both ship with every macOS install. This is preferred over drawing an
- * `NSImage` in JXA because it needs no graphics context, so it also works when
- * the process has no window server connection.
- *
- * Returns null when the bundle declares no `CFBundleIconFile` (asset-catalog
- * only apps), which is the case the JXA fallback covers.
- */
 async function extractIconWithSips(bundlePath: string): Promise<string | null> {
   const tmpDir = await ensureTmpDir()
   if (!tmpDir) {
@@ -68,10 +57,6 @@ async function extractIconWithSips(bundlePath: string): Promise<string | null> {
   }
 }
 
-/**
- * JXA fallback that renders the Launch Services icon for bundles `sips` cannot
- * resolve. Batched into one subprocess, keyed by bundle path.
- */
 const MACOS_ICON_FALLBACK_SCRIPT = `ObjC.import('AppKit')
 function run(argv) {
   const size = parseInt(argv[1], 10)
@@ -137,10 +122,6 @@ async function extractIconsWithJxa(bundlePaths: string[]): Promise<Map<string, s
   return icons
 }
 
-/**
- * Resolve icons for the given macOS bundle paths: `sips` first, then one batched
- * JXA pass for whatever it could not resolve.
- */
 export async function extractMacOSIcons(bundlePaths: string[]): Promise<Map<string, string>> {
   const icons = new Map<string, string>()
 

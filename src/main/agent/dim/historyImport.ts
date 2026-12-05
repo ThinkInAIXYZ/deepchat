@@ -32,7 +32,6 @@ export interface DimHistoryPlan {
 export const dimHistoryHash = (payload: string): string =>
   createHash('sha256').update(payload).digest('hex')
 
-/** Chunks preserve exact JSON bytes, including surrogate pairs; Rust verifies each and the whole. */
 export function dimHistoryPlan(snapshot: DimHistorySnapshot): DimHistoryPlan {
   const payload = JSON.stringify(snapshot)
   const digest = dimHistoryHash(payload)
@@ -51,7 +50,6 @@ export function dimHistoryPlan(snapshot: DimHistorySnapshot): DimHistoryPlan {
   return { migrationId: digest, productSessionId: snapshot.productSessionId, digest, chunks }
 }
 
-/** Old pending UI is history; only new dim facts can establish a live interaction or turn. */
 export function normalizeDimImportedMessage(message: ChatMessageRecord): ChatMessageRecord {
   let content = message.content
   if (message.role === 'assistant') {
@@ -81,18 +79,14 @@ export function normalizeDimImportedMessage(message: ChatMessageRecord): ChatMes
     try {
       const parsed = JSON.parse(content)
       if (typeof parsed === 'string') text = parsed
-    } catch {
-      /* Legacy plain-text messages remain text. */
-    }
+    } catch {}
     content = JSON.stringify({ text, files: [], links: [], search: false, think: false })
   }
   let metadata: MessageMetadata = {}
   try {
     const parsed = JSON.parse(message.metadata)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed
-  } catch {
-    /* Preserve readable legacy content without treating malformed metadata as authority. */
-  }
+  } catch {}
   if (message.status === 'pending' && message.role === 'assistant') metadata.runOutcome = 'aborted'
   return {
     ...message,
@@ -102,7 +96,6 @@ export function normalizeDimImportedMessage(message: ChatMessageRecord): ChatMes
   }
 }
 
-/** Rebuild a sealed imported view solely from namespaced native facts. */
 export function projectDimHistory(
   binding: DimSessionBinding,
   seal: DimEvent,

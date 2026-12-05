@@ -36,7 +36,6 @@ interface NativePermission {
   policy: { preset: string; allowedTools: string[]; disallowedTools: string[] }
 }
 
-/** Product preferences are adopted by dim's model, prompt and permission owners. */
 export class DimSessionSettings {
   private readonly lanes = new Map<string, Promise<unknown>>()
   constructor(private readonly options: SettingsOptions) {}
@@ -53,7 +52,6 @@ export class DimSessionSettings {
     return { ...creation, model: { ...model } }
   }
 
-  /** Registers the creation profile with a history-only model even when the provider is disabled. */
   async creation(sessionId: string, model?: DimModelId): Promise<DimScopeCreation> {
     const row = this.require(sessionId)
     const generation = (await this.options.state.getGenerationSettings(sessionId))!
@@ -215,8 +213,6 @@ export class DimSessionSettings {
   async setSessionProjectDir(sessionId: string, projectDir: string | null): Promise<void> {
     await this.run(sessionId, async () => {
       await this.options.state.setSessionProjectDir(sessionId, projectDir)
-      // CWD and mount lists are creation-time configuration. This callback marks the
-      // scope dirty; replacement runs outside this lane at the next admission boundary.
       await this.options.configurationChanged(sessionId)
     })
   }

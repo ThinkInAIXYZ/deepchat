@@ -1,25 +1,19 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
 import type { AgentCommandShellConfig } from '@shared/commandShell'
-import { settingsChangedEvent, settingsCommandShellChangedEvent } from '@shared/contracts/events'
-import type { SettingsNavigationPayload } from '@shared/settingsNavigation'
-import {
-  configGetEntriesRoute,
-  configUpdateEntriesRoute,
-  settingsCheckCommandShellRoute,
-  settingsGetCommandShellRoute,
-  settingsGetSnapshotRoute,
-  settingsActivityListRoute,
-  settingsListSystemFontsRoute,
-  settingsUpdateRoute,
-  settingsUpdateCommandShellRoute,
-  systemOpenSettingsRoute,
-  type ConfigEntryChange,
-  type ConfigEntryKey,
-  type ConfigEntryValues,
-  type SettingsChange,
-  type SettingsKey,
-  type SettingsSnapshotValues
+import * as events from '@shared/contracts/events/settings.events'
+import * as configRoutes from '@shared/contracts/routes/config.routes'
+import * as settingsRoutes from '@shared/contracts/routes/settings.routes'
+import * as systemRoutes from '@shared/contracts/routes/system.routes'
+import type {
+  ConfigEntryChange,
+  ConfigEntryKey,
+  ConfigEntryValues,
+  SettingsChange,
+  SettingsKey,
+  SettingsSnapshotValues
 } from '@shared/contracts/routes'
+import type { SettingsNavigationPayload } from '@shared/settingsNavigation'
+
 import { getDeepchatBridge } from './core'
 
 const normalizeSettingsNavigationPayload = (
@@ -47,37 +41,41 @@ const normalizeSettingsNavigationPayload = (
 
 export function createSettingsClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function getSnapshot(keys?: SettingsKey[]): Promise<Partial<SettingsSnapshotValues>> {
-    const result = await bridge.invoke(settingsGetSnapshotRoute.name, { keys })
+    const result = await bridge.invoke(settingsRoutes.settingsGetSnapshotRoute.name, { keys })
     return result.values
   }
 
   async function getSystemFonts(): Promise<string[]> {
-    const result = await bridge.invoke(settingsListSystemFontsRoute.name, {})
+    const result = await bridge.invoke(settingsRoutes.settingsListSystemFontsRoute.name, {})
     return result.fonts
   }
 
   async function getCommandShell() {
-    const result = await bridge.invoke(settingsGetCommandShellRoute.name, {})
+    const result = await bridge.invoke(settingsRoutes.settingsGetCommandShellRoute.name, {})
     return result.config
   }
 
   async function updateCommandShell(config: AgentCommandShellConfig) {
-    const result = await bridge.invoke(settingsUpdateCommandShellRoute.name, { config })
+    const result = await bridge.invoke(settingsRoutes.settingsUpdateCommandShellRoute.name, {
+      config
+    })
     return result.config
   }
 
   async function checkCommandShell(forceRefresh = false) {
-    const result = await bridge.invoke(settingsCheckCommandShellRoute.name, { forceRefresh })
+    const result = await bridge.invoke(settingsRoutes.settingsCheckCommandShellRoute.name, {
+      forceRefresh
+    })
     return result.gitBash
   }
 
   async function getConfigEntries(keys?: ConfigEntryKey[]): Promise<Partial<ConfigEntryValues>> {
-    const result = await bridge.invoke(configGetEntriesRoute.name, { keys })
+    const result = await bridge.invoke(configRoutes.configGetEntriesRoute.name, { keys })
     return result.values
   }
 
   async function updateConfigEntries(changes: ConfigEntryChange[]) {
-    return await bridge.invoke(configUpdateEntriesRoute.name, { changes })
+    return await bridge.invoke(configRoutes.configUpdateEntriesRoute.name, { changes })
   }
 
   async function getConfigEntry<K extends ConfigEntryKey>(
@@ -93,17 +91,17 @@ export function createSettingsClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function update(changes: SettingsChange[]) {
-    return await bridge.invoke(settingsUpdateRoute.name, { changes })
+    return await bridge.invoke(settingsRoutes.settingsUpdateRoute.name, { changes })
   }
 
   async function listRecentActivity(limit = 200) {
-    const result = await bridge.invoke(settingsActivityListRoute.name, { limit })
+    const result = await bridge.invoke(settingsRoutes.settingsActivityListRoute.name, { limit })
     return result.activities
   }
 
   async function openSettings(navigation?: SettingsNavigationPayload) {
     return await bridge.invoke(
-      systemOpenSettingsRoute.name,
+      systemRoutes.systemOpenSettingsRoute.name,
       normalizeSettingsNavigationPayload(navigation) ?? {}
     )
   }
@@ -115,13 +113,13 @@ export function createSettingsClient(bridge: DeepchatBridge = getDeepchatBridge(
       values: Partial<SettingsSnapshotValues>
     }) => void
   ) {
-    return bridge.on(settingsChangedEvent.name, listener)
+    return bridge.on(events.settingsChangedEvent.name, listener)
   }
 
   function onCommandShellChanged(
     listener: (payload: { config: AgentCommandShellConfig; version: number }) => void
   ) {
-    return bridge.on(settingsCommandShellChangedEvent.name, listener)
+    return bridge.on(events.settingsCommandShellChangedEvent.name, listener)
   }
 
   return {

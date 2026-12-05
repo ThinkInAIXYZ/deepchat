@@ -16,7 +16,6 @@ const runtimePlatform = getRuntimePlatform()
 const runtimeArch = getRuntimeArch()
 const settingsRouteItems = getSettingsRouteItems(runtimePlatform, runtimeArch, import.meta.env.DEV)
 
-// Create router instance specifically for settings
 const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
   routes: [
@@ -77,7 +76,6 @@ async function bootstrap() {
   app.use(router)
   app.mount('#app')
 
-  // Preload icons asynchronously after app mount to improve perceived startup time
   setTimeout(() => {
     preloadIcons().catch((error) => {
       console.error('Failed to preload icons:', error)

@@ -43,9 +43,6 @@ describe('DEFAULT_PROVIDERS', () => {
         id: 'cloudflare',
         name: 'Cloudflare',
         apiType: 'workers-ai',
-        // The account id is a path segment, so the profile ships the format as the field hint rather
-        // than a base URL that would resolve to another vendor. It is the OpenAI-compatible base the
-        // chat and embedding models use; the run and catalog endpoints derive from it.
         baseUrl: '',
         enable: false,
         websites: expect.objectContaining({
@@ -137,6 +134,45 @@ describe('DEFAULT_PROVIDERS', () => {
           apiKey: 'https://www.kimi.com/code/console',
           docs: 'https://www.kimi.com/code/docs/en/third-party-tools/other-coding-agents.html',
           defaultBaseUrl: 'https://api.kimi.com/coding/'
+        })
+      })
+    )
+  })
+
+  it('includes GenMagic as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'genmagic',
+        name: 'GenMagic',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://www.genmagic.co/api/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://genmagic.co',
+          apiKey: 'https://genmagic.co/get-api-key',
+          docs: 'https://genmagic.co/developers',
+          models: 'https://genmagic.co/models'
+        })
+      })
+    )
+  })
+
+  it('includes Brocoding as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'brocoding',
+        name: 'Brocoding',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://brocod.ing/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://brocod.ing',
+          apiKey: 'https://brocod.ing/keys',
+          docs: 'https://brocod.ing/docs',
+          models: 'https://brocod.ing/models',
+          defaultBaseUrl: 'https://brocod.ing/v1'
         })
       })
     )

@@ -1,10 +1,3 @@
-/**
- * Trailing-edge throttle utility.
- *
- * On invoke: if enough time has elapsed since last run, execute immediately;
- * otherwise schedule execution for when the interval expires.
- * `flush()` runs the callback immediately. `cancel()` clears any pending timeout.
- */
 export interface ThrottleHandle {
   (): void
   flush(): void

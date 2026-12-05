@@ -67,10 +67,6 @@ function parseImportedMemoryScope(row: Record<string, unknown>): MemoryScope | n
   }
 }
 
-/**
- * 数据导入类
- * 用于从外部SQLite数据库导入数据到当前数据库
- */
 export class DataImporter {
   private sourceDb: Database.Database
   private targetDb: Database.Database
@@ -97,9 +93,6 @@ export class DataImporter {
     configureSQLiteConnection(db, password)
   }
 
-  /**
-   * 开始导入数据
-   */
   public async importData(): Promise<ImportSummary> {
     const tableCounts: Record<string, number> = {}
     const repairedRowCounts: Record<string, number> = {}
@@ -151,11 +144,6 @@ export class DataImporter {
       )
       .all() as { name: string; sql: string | null }[]
 
-    // Virtual tables (e.g. FTS5) and their shadow tables cannot be written by a plain column-copy
-    // INSERT — SQLite raises "table X may not be modified". Note FTS5 shadow tables
-    // (<vtab>_data/_idx/_docsize/_config/_content) DO carry a real CREATE TABLE sql in
-    // sqlite_master, so they must be excluded by name prefix, not by inspecting their sql.
-    // For external-content FTS the index is rebuilt by triggers when the content table is imported.
     const virtualTableNames = allTables
       .filter((table) => typeof table.sql === 'string' && /^CREATE VIRTUAL TABLE/i.test(table.sql))
       .map((table) => table.name)

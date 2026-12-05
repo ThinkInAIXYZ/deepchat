@@ -15,14 +15,6 @@ import type {
   TapeSearchProjectionStore
 } from '@/tape/ports/application'
 
-// Version 3 invalidates projections that may predate atomic Tape generation transitions. A
-// matching entry-id head alone cannot prove that a version 2 row belongs to the current
-// incarnation after a previously interrupted reset.
-// Version 4 rebuilds user-message projections with bounded OCR attachment snapshot text.
-// Version 6 derives tool order refs from the corresponding effective message.
-// Version 7 excludes Tool Surface provenance from ordinary Tape search.
-// Version 8 excludes Programmatic Tool Surface provenance from ordinary Tape search.
-// Version 9 excludes provider View manifests and their ExecutionContract provenance.
 export const DEEPCHAT_TAPE_SEARCH_PROJECTION_VERSION = 9
 
 export type DeepChatTapeSearchProjectionInput = TapeSearchProjectionInput
@@ -400,9 +392,7 @@ export class DeepChatTapeSearchProjectionTable
       if (ftsSources.length === coveredSources.length) {
         try {
           collect(this.searchFtsSourcesReadOnly(ftsSources, normalizedQuery, options, limit))
-        } catch {
-          // The base projection remains a complete read-only fallback.
-        }
+        } catch {}
       }
     }
     if (ordered.length < limit) {

@@ -132,7 +132,6 @@
           </span>
         </div>
 
-        <!-- 运行中模型列表 -->
         <div class="flex flex-col w-full gap-2">
           <h3 class="text-sm font-medium text-muted-foreground">
             {{ t('settings.provider.runningModels') }}
@@ -154,7 +153,6 @@
           </div>
         </div>
 
-        <!-- 本地模型列表 -->
         <div class="flex flex-col w-full gap-2 mt-2">
           <h3 class="text-sm font-medium text-muted-foreground">
             {{ t('settings.provider.localModels') }}
@@ -211,7 +209,6 @@
       </div>
     </div>
 
-    <!-- 拉取模型对话框 -->
     <Dialog v-model:open="showPullModelDialog">
       <DialogContent class="max-w-2xl">
         <DialogHeader>
@@ -252,7 +249,6 @@
       </DialogContent>
     </Dialog>
 
-    <!-- 检查模型对话框 -->
     <Dialog v-model:open="showCheckModelDialog">
       <DialogContent>
         <DialogHeader>
@@ -385,7 +381,6 @@ const maybeEmitProviderConfigured = (provider: LLM_PROVIDER) => {
   }
 }
 
-// 模型列表 - 从 settings store 获取
 const runningModels = computed(() => ollamaStore.getOllamaRunningModels(props.provider.id))
 const localModels = computed(() => ollamaStore.getOllamaLocalModels(props.provider.id))
 const pullingModels = computed(
@@ -487,7 +482,6 @@ const effectiveLocalModels = computed<OllamaModel[]>(() => {
   )
 })
 
-// 可拉取的模型（排除已有的和正在拉取的）
 type PullModelCatalogItem = { name: string }
 const pullModelCatalog = ref<MODEL_META[]>([])
 const isPullModelCatalogLoading = ref(false)
@@ -507,7 +501,6 @@ const availableModels = computed<PullModelCatalogItem[]>(() => {
     .map((modelName) => ({ name: modelName }))
 })
 
-// 显示的本地模型（包括正在拉取的）
 const displayLocalModels = computed(() => {
   const metaMap = new Map<string, RENDERER_MODEL_META & { ollamaModel?: any }>(
     providerModelMetas.value.map((meta) => [
@@ -594,7 +587,6 @@ const displayLocalModels = computed(() => {
   })
 })
 
-// 初始化
 onMounted(() => {
   void ensureModelsReady()
 })
@@ -624,7 +616,6 @@ const openPullModelDialog = () => {
   void loadPullModelCatalog()
 }
 
-// 刷新模型列表 - 使用 settings store
 const refreshModels = async () => {
   const refreshed = await ollamaStore.refreshOllamaModels(props.provider.id)
   if (!refreshed) {
@@ -637,13 +628,10 @@ const refreshModels = async () => {
   }
 }
 
-// 拉取模型 - 使用 settings store
 const pullModel = async (modelName: string) => {
   try {
-    // 开始拉取
     const success = await ollamaStore.pullOllamaModel(props.provider.id, modelName)
 
-    // 成功开始拉取后关闭对话框
     if (success) {
       showPullModelDialog.value = false
     }
@@ -672,7 +660,6 @@ const handleModelEnabledChange = async (modelName: string, enabled: boolean) => 
   }
 }
 
-// 工具函数
 const formatModelSize = (sizeInBytes: number): string => {
   if (!sizeInBytes) return ''
 
@@ -690,7 +677,6 @@ const formatModelSize = (sizeInBytes: number): string => {
   return `${(sizeInBytes / KB).toFixed(2)} KB`
 }
 
-// 使用 settings store 的辅助函数
 const isModelLocal = (modelName: string): boolean => {
   return (
     ollamaStore.isOllamaModelLocal(props.provider.id, modelName) ||
@@ -698,7 +684,6 @@ const isModelLocal = (modelName: string): boolean => {
   )
 }
 
-// API URL 处理
 const handleApiHostChange = async (value: string) => {
   const result = await providerStore.updateProviderApi(props.provider.id, undefined, value)
   maybeEmitProviderConfigured(result.updated as LLM_PROVIDER)
@@ -710,7 +695,6 @@ const fillDefaultBaseUrl = async () => {
   await handleApiHostChange(defaultBaseUrl.value)
 }
 
-// API Key 处理
 const handleApiKeyChange = async (value: string) => {
   const result = await providerStore.updateProviderApi(props.provider.id, value, undefined)
   maybeEmitProviderConfigured(result.updated as LLM_PROVIDER)
@@ -737,7 +721,6 @@ const validateApiKey = async () => {
       console.log('验证成功')
       checkResult.value = true
       showCheckModelDialog.value = true
-      // 验证成功后刷新模型列表
       await refreshModels()
     } else {
       console.log('验证失败', resp.errorMsg)
@@ -768,7 +751,6 @@ const confirmDeleteProvider = async () => {
   }
 }
 
-// 监听 provider 变化
 watch(
   () => props.provider,
   () => {

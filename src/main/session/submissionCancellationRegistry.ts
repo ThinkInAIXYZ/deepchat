@@ -5,10 +5,6 @@ export interface SubmissionCancellationRegistration {
 
 const MAX_ACTIVE_SUBMISSIONS_PER_OWNER = 32
 
-/**
- * Owns renderer-scoped cancellation for attachment acceptance. Submission IDs are intentionally
- * namespaced by webContents so one renderer cannot cancel another renderer's work.
- */
 export class SubmissionCancellationRegistry {
   private readonly controllersByOwner = new Map<number, Map<string, AbortController>>()
 

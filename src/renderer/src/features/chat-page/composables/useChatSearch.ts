@@ -28,12 +28,6 @@ type UseChatSearchOptions = {
   waitForNextAnimationFrame: () => Promise<void>
 }
 
-/**
- * Owns in-session find (Cmd/Ctrl+F): open state, query, active match index,
- * highlight application, and rAF-coalesced refresh. Navigation reuses the shared
- * scroll controller via `requestChatScroll('search-navigation', …)` so it never
- * fights auto-follow for the scrollbar.
- */
 export function useChatSearch(options: UseChatSearchOptions) {
   const {
     messageSearchRoot,
@@ -47,8 +41,6 @@ export function useChatSearch(options: UseChatSearchOptions) {
   const isChatSearchOpen = ref(false)
   const chatSearchQuery = ref('')
   const activeChatSearchIndex = ref(0)
-  // Keep the input untouched, but debounce and compare one canonical query everywhere else.
-  // This avoids a whitespace-only edit briefly mixing the old and new search state.
   const canonicalChatSearchQuery = computed(() => chatSearchQuery.value.trim())
   const debouncedChatSearchQuery = refDebounced(canonicalChatSearchQuery, 150)
   const chatSearchBarRef = ref<ChatSearchBarHandle | null>(null)
@@ -237,10 +229,6 @@ export function useChatSearch(options: UseChatSearchOptions) {
     return Boolean(element.closest('input, textarea, select, [contenteditable="true"]'))
   }
 
-  /**
-   * Handles the search-specific keyboard shortcuts. Returns true when the event
-   * was consumed so the caller can skip its own handling.
-   */
   function handleSearchKeydown(event: KeyboardEvent): boolean {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault()

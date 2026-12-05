@@ -19,7 +19,6 @@
         </DialogHeader>
 
         <div v-if="store.request" class="flex flex-1 flex-col gap-4 overflow-hidden px-6 pb-4">
-          <!-- System Prompt (Collapsible) -->
           <Collapsible v-if="store.request.systemPrompt" :default-open="false">
             <CollapsibleTrigger as-child>
               <div
@@ -43,7 +42,6 @@
             </CollapsibleContent>
           </Collapsible>
 
-          <!-- Conversation Context (Always expanded) -->
           <div class="flex min-h-0 flex-1 flex-col space-y-3 overflow-hidden">
             <h4 class="text-sm font-semibold text-muted-foreground">
               {{ t('mcp.sampling.messagesTitle') }}
@@ -95,7 +93,6 @@
             </ScrollArea>
           </div>
 
-          <!-- Model Preferences (Collapsible) -->
           <Collapsible v-if="preferenceSummary.length > 0" :default-open="false">
             <CollapsibleTrigger as-child>
               <div
@@ -126,7 +123,6 @@
             </CollapsibleContent>
           </Collapsible>
 
-          <!-- Max Tokens Info -->
           <div
             v-if="store.request.maxTokens"
             class="text-xs text-muted-foreground bg-muted/20 rounded-md p-2"
@@ -155,7 +151,6 @@
           </div>
 
           <template v-else>
-            <!-- Model Selection (Compact Popover) -->
             <div class="flex items-center gap-3">
               <span class="text-sm font-medium text-muted-foreground">{{
                 t('mcp.sampling.respondWith')
@@ -194,7 +189,6 @@
               </Popover>
             </div>
 
-            <!-- Model Status Messages -->
             <div v-if="!store.hasEligibleModel" class="text-sm text-destructive">
               {{
                 store.requiresVision ? t('mcp.sampling.noVisionModels') : t('mcp.sampling.noModels')

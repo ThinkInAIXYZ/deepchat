@@ -38,7 +38,6 @@ export class DimSubmissionUnknownError extends Error {
   }
 }
 
-/** Desktop admission and projection. dim owns the agent, queue and every model/tool step. */
 export class DimSessionRuntime {
   private readonly readers = new Map<string, Promise<OpenSession>>()
   private readonly scopes = new Map<string, object>()
@@ -277,7 +276,6 @@ export class DimSessionRuntime {
     await (await this.open(sessionId)).reader.synchronize()
   }
 
-  /** A native fence orders late product submissions before a generation change. */
   async retire(sessionId: string, operationId: string, requireEmptyQueue = false): Promise<void> {
     const binding = this.options.database.dimSessionBindingsTable.get(sessionId)
     if (!binding) return
@@ -288,7 +286,6 @@ export class DimSessionRuntime {
       operationId,
       requireEmptyQueue
     })
-    // After the owner acknowledges the fence, an absent submission can no longer arrive late.
     for (const intent of this.options.database.dimInputIntentsTable.pending(sessionId)) {
       if (intent.dimSessionId !== binding.dimSessionId || intent.branchId !== binding.branchId)
         continue
@@ -305,7 +302,6 @@ export class DimSessionRuntime {
     await this.options.closed?.(sessionId)
   }
 
-  /** Detach desktop observers for an idle snapshot without revoking input admission scopes. */
   async withSuspendedReaders<T>(operation: () => Promise<T>): Promise<T> {
     if (this.suspended) {
       await this.suspended
@@ -318,7 +314,6 @@ export class DimSessionRuntime {
     const captured = [...this.readers.entries()]
     const restore: Array<{ id: string; scope: object }> = []
     try {
-      // Let pending hydration/metadata attachments finish before fencing host.start().
       for (const [id, opening] of captured) {
         const opened = await opening.catch(() => null)
         if (!opened || this.readers.get(id) !== opening) continue
@@ -367,7 +362,6 @@ export class DimSessionRuntime {
       if (this.scopes.get(sessionId) !== scope)
         throw new Error('dim session closed before native launch')
       const created = await client.call<{ sessionId: string }>('deepchat.host.launch', config)
-      // No input is sent until the product-to-native identity is durably recorded.
       if (this.scopes.get(sessionId) !== scope) {
         await client.call('deepchat.host.delete', { sessionId: created.sessionId }).catch(() => {})
         throw new Error('dim session closed during native launch')

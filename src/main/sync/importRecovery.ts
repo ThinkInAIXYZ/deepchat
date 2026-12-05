@@ -82,7 +82,6 @@ function validate(value: unknown): RecoveryJournal {
   return journal
 }
 
-/** Desktop import transaction journal; recovery runs before settings, SQL or Native are opened. */
 export class SyncImportRecovery {
   private constructor(
     private readonly root: string,
@@ -130,6 +129,10 @@ export class SyncImportRecovery {
     }
   }
 
+  static hasPending(root: string): Promise<boolean> {
+    return exists(path.join(root, journalName))
+  }
+
   static async recover(root: string): Promise<boolean> {
     const file = path.join(root, journalName)
     if (!(await exists(file))) return false
@@ -144,7 +147,6 @@ export class SyncImportRecovery {
   }
 
   async commit(): Promise<void> {
-    // A durable commit precedes cleanup; startup must never undo a committed Native profile.
     const committed: RecoveryJournal = { ...this.journal, phase: 'committed' }
     try {
       for (const target of targets) {
@@ -165,7 +167,6 @@ export class SyncImportRecovery {
       const info = await lstat(directory)
       if (!info.isDirectory() || info.isSymbolicLink())
         throw new Error('Invalid import rollback directory')
-      // Validate every original before replacing either side of the transaction.
       for (let index = 0; index < this.journal.files.length; index++) {
         const file = this.journal.files[index]
         if (file.sha256 === null) continue

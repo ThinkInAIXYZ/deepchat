@@ -221,7 +221,6 @@ export class DatabaseSecurityService {
     }
   }
 
-  /** Called before desktop services are constructed. No new session uses an encrypted database. */
   async migrateLegacyEncryption(
     database: DatabaseSecurityMigrationDatabasePort & { getDatabasePassword(): string | undefined },
     notify?: () => Promise<void>
@@ -245,7 +244,6 @@ export class DatabaseSecurityService {
     })
   }
 
-  /** Decrypt an extracted legacy backup before it can replace the active plaintext database. */
   decryptLegacyBackup(sourcePath: string, targetPath: string, password: string): void {
     this.assertPassword(password)
     const counts = this.collectValidationCounts(sourcePath, password)

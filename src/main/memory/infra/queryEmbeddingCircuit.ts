@@ -51,13 +51,6 @@ interface InFlightEntry {
   circuitSettled: boolean
 }
 
-/**
- * Per-Agent, per-embedding-identity breaker for warm recall query embeddings. Consecutive
- * deadline/transport failures inside a short window open the circuit; after the cooldown exactly
- * one half-open probe may run and its result decides whether the circuit closes again. Concurrent
- * recalls for the same query share one in-flight provider call, and cancellation by every consumer
- * never counts as provider health. Timing uses the infrastructure clock, not the domain clock.
- */
 export class QueryEmbeddingCircuitBreaker {
   private readonly inFlight = new Map<string, Map<string, InFlightEntry>>()
   private readonly circuits = new Map<string, CircuitState>()
@@ -175,7 +168,6 @@ export class QueryEmbeddingCircuitBreaker {
     return circuit.openUntil > 0 ? 'open' : 'closed'
   }
 
-  // Embedding identity changes and Agent cleanup drop both the breaker and any shared call.
   reset(agentId: string): void {
     this.clearInFlight(agentId)
     this.circuits.delete(agentId)
@@ -274,12 +266,6 @@ function consumersCancelled(entry: InFlightEntry): boolean {
   )
 }
 
-/**
- * Every provider failure except a cancellation counts, including 4xx rejections: a persistent
- * 400 from a misconfigured model or proxy costs a failed round trip on every turn, and only the
- * breaker bounds that to one probe per cooldown. Query truncation already keeps well-formed
- * requests inside provider input limits, so a rejection is a health signal, not a request quirk.
- */
 function isCircuitFailure(error: unknown): boolean {
   if (isMemoryProviderDeadlineError(error)) return true
   return (error as { name?: string } | null)?.name !== 'AbortError'

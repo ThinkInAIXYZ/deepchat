@@ -522,7 +522,6 @@ describe('Execution Journal domain and strict persistence', () => {
     const { table, entries } = createTapeTableMock()
     const service = createTapeService(table)
 
-    // Hex letters, so the upper-case spelling really differs from the canonical one.
     const canonical = 'abcdef01-2345-4678-8abc-def012345678'
     const upperCase = canonical.toUpperCase()
     expect(upperCase).not.toBe(canonical)

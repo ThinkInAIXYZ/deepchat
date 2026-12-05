@@ -258,7 +258,6 @@ describe('ChatGPT account owner', () => {
       await h.signIn('code=code-1&client_id=oaiapp_issued')
       expect(h.auth.getStatus()).toMatchObject({ state: 'error', planUsageEnabled: false })
       expect(h.store.state!.registrations).toHaveLength(0)
-      // The issued client is kept so the next attempt does not register again.
       expect(h.store.state!.pendingClientId).toBe('oaiapp_issued')
     }
   })
@@ -304,7 +303,6 @@ describe('ChatGPT account owner', () => {
     expect(refreshes[0].get('scope')).toBeNull()
     expect(h.store.state!.registrations[0].tokens?.refreshToken).toBe('refresh-2')
 
-    // A rejected lease that is no longer current does not refresh again.
     await expect(h.auth.forceRefreshAccessToken(chatGPTAccessLease('access-1'))).resolves.toBe(
       'access-2'
     )
@@ -377,7 +375,6 @@ describe('ChatGPT account owner', () => {
     h.setTokenReply(() => h.grant({ expires_in: 30 }))
     await h.signIn('code=code-1&client_id=oaiapp_issued')
 
-    // Sign out while the refresh request is in flight; the token endpoint answers afterwards.
     let refreshRequested!: () => void
     const requested = new Promise<void>((resolve) => (refreshRequested = resolve))
     let answer!: () => void

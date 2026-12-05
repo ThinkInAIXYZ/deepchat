@@ -41,7 +41,6 @@ export interface DimAuxiliaryReply {
   }
 }
 
-/** Configuration goes to the injected plugin; all inference stays in dim's Rust owners. */
 export class DimModelBridge {
   constructor(private readonly host: DimRuntimeSupervisor) {}
 
@@ -110,7 +109,6 @@ export class DimModelBridge {
     }
   }
 
-  /** One caller connection per stream keeps cancellation and notices scoped to this invocation. */
   async *stream(
     model: DimModelId,
     request: DimAuxiliaryRequest,

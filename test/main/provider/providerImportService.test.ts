@@ -374,9 +374,6 @@ describe('ProviderImportService', () => {
   it.each(['jev', 'workers-ai'] as const)(
     'tags imported models as judgment models when the target api type is %s',
     async (targetApiType) => {
-      // Imported sources carry no model type, and the picker filters read "no type" as "not a
-      // judgment model" — so an untagged import would land in every chat picker and fail only at
-      // request time.
       homeDir = createHome()
       writeFile(
         path.join(homeDir, '.hermes/config.yaml'),
@@ -417,7 +414,6 @@ describe('ProviderImportService', () => {
         ]
       })
 
-      // Imported models land in the custom-model store, which `getModels()` merges into the catalog.
       expect(providerSettings.addCustomModel).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({ id: 'jev-1.13.0', type: ModelType.Judgment })

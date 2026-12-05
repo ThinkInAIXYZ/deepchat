@@ -52,7 +52,6 @@ const DirectiveTopicSchema = z
     message: `topic must be at most ${AGENT_MEMORY_DIRECTIVE_TOPIC_MAX_CHARS} Unicode code points`
   })
 
-/** URL-safe agent ids, matching the main-process memory storage guard. */
 const AgentIdSchema = z.string().regex(AGENT_MEMORY_AGENT_ID_PATTERN, 'invalid agentId')
 
 const CanonicalMemoryScopeIdSchema = z
@@ -208,8 +207,6 @@ const MemoryItemBaseSchema = z.object({
   temporalTimeZone: CanonicalMemoryTimeZoneSchema.nullable(),
   conflictState: z.string().nullable().optional(),
   conflictWith: z.string().nullable().optional(),
-  // Persona lifecycle (null for non-persona rows). isAnchor surfaces the drift guard; needsReview is
-  // computed per draft against the active self-model and only set on the persona-drafts route.
   personaState: z.enum(['draft', 'active', 'superseded', 'rejected']).nullable().optional(),
   isAnchor: z.boolean().optional(),
   needsReview: z.boolean().optional()
@@ -217,8 +214,6 @@ const MemoryItemBaseSchema = z.object({
 
 export const MemoryItemSchema = MemoryItemBaseSchema.superRefine(enforceProjectedMemoryInvariant)
 
-// Search results reuse the management DTO and add the retrieval score plus which path(s) surfaced
-// the row. Persona/working/archived/conflicted rows are excluded by the retrieval semantics.
 export const MemorySearchResultSchema = MemoryItemBaseSchema.extend({
   score: z.number(),
   sources: z.object({ vec: z.boolean().optional(), fts: z.boolean().optional() }).optional(),
@@ -227,8 +222,6 @@ export const MemorySearchResultSchema = MemoryItemBaseSchema.extend({
 
 const NonnegativeCountSchema = z.number().int().nonnegative()
 
-// Flattened write outcome for a user-added memory: the decision ring may create, dedupe-update,
-// supersede, challenge a conflicting row, or no-op on an exact duplicate.
 export const MemoryAddResultSchema = z.object({
   action: z.enum(['created', 'updated', 'superseded', 'challenged', 'noop']),
   memoryId: z.string().optional(),
@@ -242,7 +235,6 @@ export const MemoryUpdateResultSchema = z.object({
   action: z.enum(['updated', 'superseded', 'folded', 'noop']),
   memoryId: z.string().optional(),
   supersededId: z.string().optional(),
-  // Only populated on a 'noop' outcome, explaining why the edit was refused/ignored.
   reason: z
     .enum([
       'not-editable',
@@ -934,7 +926,6 @@ export const memorySearchRoute = defineRouteContract({
   input: z.object({
     agentId: AgentIdSchema,
     query: z.string(),
-    // Search-only retrieval depth/result cap. Defaults to 50 and is clamped by the presenter to 100.
     limit: z.number().int().positive().max(100).optional(),
     scopeContext: MemoryScopeContextSchema.optional()
   }),

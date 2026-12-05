@@ -66,8 +66,6 @@ const placeholderHeight = props.height ?? HTML_RENDER_DEFAULT_HEIGHT
 
 const colorContext = document.createElement('canvas').getContext('2d')
 
-// App tokens use CSS Color 4 syntax such as `hsl(210 100% 43%)`, which chart libraries (d3.color,
-// Chart.js helpers) fail to parse; the canvas serializes any color to #rrggbb or rgba().
 const toLegacyColor = (value: string): string => {
   if (!colorContext) return value
   colorContext.fillStyle = '#000000'
@@ -95,7 +93,6 @@ const buildHostStyle = (): string => {
     .filter(([, value]) => !/[<>{};]/.test(value))
     .map(([name, value]) => `${name}:${value}`)
   declarations.push(`color-scheme:${themeStore.isDark ? 'dark' : 'light'}`)
-  // `html:root` outranks the `:root` fallbacks pages often declare, so the app theme wins.
   return `<style data-dc-host-vars>html:root{${declarations.join(';')}}</style>`
 }
 
@@ -107,8 +104,6 @@ const sourceRef = {
   blockId: props.blockId
 }
 
-// The stream shows a block as successful up to 600 ms before writing it to the database (its DB
-// flush interval), so a panel that mounts right away retries until its shell is stored.
 const PREPARE_RETRIES = 5
 const PREPARE_RETRY_DELAY_MS = 200
 
@@ -128,12 +123,9 @@ const sendSections = async () => {
   try {
     const sections = await mcpClient.readHtmlRenderSections(sourceRef)
     await frame.value?.notify(HTML_RENDER_SECTIONS_METHOD, { sections })
-  } catch {
-    // The next section change or reload sends the list again.
-  }
+  } catch {}
 }
 
-// Sections are read from the database, which can trail the change signal by the same 600 ms.
 const syncSections = useDebounceFn(sendSections, 700)
 
 const handleNotification = (method: string) => {
@@ -175,7 +167,6 @@ const handleKeydown = (event: KeyboardEvent) => {
   }
 }
 
-// Each frame is its own renderer process, so offscreen pages wait until they near the viewport.
 const { stop: stopVisibilityWatch } = useIntersectionObserver(
   container,
   ([entry]) => {
@@ -188,7 +179,6 @@ const { stop: stopVisibilityWatch } = useIntersectionObserver(
 
 watch(sectionRevision, syncSections)
 
-// Canvas and SVG charts bake colors in when drawn, so a theme change re-renders the page.
 watch(
   () => themeStore.isDark,
   async () => {

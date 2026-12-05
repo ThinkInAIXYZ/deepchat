@@ -518,7 +518,6 @@ const normalizeImportedPrompt = (value: unknown, timestamp: number): PromptItem 
             name: item.name,
             type: item.type,
             size: Number.isFinite(item.size) && (item.size ?? 0) >= 0 ? (item.size ?? 0) : 0,
-            // Imported paths are untrusted and must never become deferred local-file reads.
             path: '',
             ...(item.description !== undefined ? { description: item.description } : {}),
             ...(item.content !== undefined ? { content: item.content } : {}),

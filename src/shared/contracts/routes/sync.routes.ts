@@ -79,8 +79,6 @@ export const syncOpenFolderRoute = defineRouteContract({
   })
 })
 
-// === Cloud sync (S3-compatible) ===
-
 export const syncGetCloudConfigRoute = defineRouteContract({
   name: 'sync.getCloudConfig',
   input: z.object({}).default({}),

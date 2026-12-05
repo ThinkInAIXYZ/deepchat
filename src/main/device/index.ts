@@ -27,7 +27,6 @@ export class DeviceService implements DeviceServicePort {
     const platform = process.platform
     const osVersion = os.release()
 
-    // Build version metadata based on current platform
     let osVersionMetadata: Array<{ name: string; build: number }> = []
 
     if (platform === 'win32') {
@@ -49,7 +48,6 @@ export class DeviceService implements DeviceServicePort {
     }
 
     return {
-      // Electron cannot report assistive-technology detection on Linux.
       accessibilitySupportEnabled:
         process.platform === 'linux' || app.isAccessibilitySupportEnabled(),
       platform,
@@ -64,7 +62,6 @@ export class DeviceService implements DeviceServicePort {
   async getCPUUsage(): Promise<number> {
     const startMeasure = os.cpus().map((cpu) => cpu.times)
 
-    // Wait for 100ms to get a meaningful CPU usage measurement
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     const endMeasure = os.cpus().map((cpu) => cpu.times)
@@ -82,7 +79,6 @@ export class DeviceService implements DeviceServicePort {
       return 1 - idle / total
     })
 
-    // Return average CPU usage across all cores
     return (idleDifferences.reduce((sum, idle) => sum + idle, 0) / idleDifferences.length) * 100
   }
 
@@ -100,7 +96,6 @@ export class DeviceService implements DeviceServicePort {
 
   async getDiskSpace(): Promise<DiskInfo> {
     if (process.platform === 'win32') {
-      // Windows implementation
       const { stdout } = await execAsync('wmic logicaldisk get size,freespace')
       const lines = stdout.trim().split('\n').slice(1)
       let total = 0
@@ -120,7 +115,6 @@ export class DeviceService implements DeviceServicePort {
         used: total - free
       }
     } else {
-      // Unix-like systems implementation
       const { stdout } = await execAsync('df -k /')
       const [, line] = stdout.trim().split('\n')
       const [, total, , used, free] = line.split(/\s+/)
@@ -133,11 +127,6 @@ export class DeviceService implements DeviceServicePort {
     }
   }
 
-  /**
-   * 缓存图片到本地文件系统
-   * @param imageData 图片数据，可以是URL或Base64编码
-   * @returns 返回以imgcache://协议的图片URL或原始URL（下载失败时）
-   */
   async cacheImage(imageData: string, options?: CacheImageOptions): Promise<string> {
     return cacheImage(imageData, options)
   }
@@ -181,10 +170,6 @@ export class DeviceService implements DeviceServicePort {
     })
   }
 
-  /**
-   * 根据类型重置数据
-   * @param resetType 重置类型：'chat' | 'knowledge' | 'config' | 'all'
-   */
   async resetDataByType(resetType: 'chat' | 'knowledge' | 'config' | 'all'): Promise<void> {
     try {
       const userDataPath = app.getPath('userData')
@@ -237,7 +222,6 @@ export class DeviceService implements DeviceServicePort {
         }
 
         case 'knowledge': {
-          // 删除知识库数据
           logger.info('Resetting knowledge base data...')
           const knowledgeDbPath = path.join(userDataPath, 'app_db', 'KnowledgeBase')
           logger.info('Removing knowledge base directory:', knowledgeDbPath)
@@ -246,7 +230,6 @@ export class DeviceService implements DeviceServicePort {
         }
 
         case 'config': {
-          // 删除配置文件
           logger.info('Resetting configuration files')
           const configFiles = [
             path.join(userDataPath, 'app-settings.json'),
@@ -274,7 +257,6 @@ export class DeviceService implements DeviceServicePort {
         }
 
         case 'all': {
-          // 删除整个用户数据目录
           logger.info('Performing complete reset of user data...')
           logger.info('Removing user data directory:', userDataPath)
           removeDirectory(userDataPath)
@@ -307,21 +289,12 @@ export class DeviceService implements DeviceServicePort {
     })
   }
 
-  /**
-   * 选择目录
-   * @returns 返回所选目录的路径，如果用户取消则返回null
-   */
   async selectDirectory(): Promise<{ canceled: boolean; filePaths: string[] }> {
     return dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory']
     })
   }
 
-  /**
-   * 选择文件
-   * @param options 文件选择选项
-   * @returns 返回所选文件的路径，如果用户取消则返回空数组
-   */
   async selectFiles(options?: {
     filters?: { name: string; extensions: string[] }[]
     multiple?: boolean
@@ -336,9 +309,6 @@ export class DeviceService implements DeviceServicePort {
     })
   }
 
-  /**
-   * 重启应用程序
-   */
   restartApp(): Promise<void> {
     logger.info('restartApp')
     app.relaunch()
@@ -346,18 +316,11 @@ export class DeviceService implements DeviceServicePort {
     return Promise.resolve()
   }
 
-  /**
-   * 安全净化SVG内容
-   * @param svgContent 原始SVG内容
-   * @returns 净化后的SVG内容，如果净化失败则返回null
-   */
   async sanitizeSvgContent(svgContent: string): Promise<string | null> {
     try {
       logger.info('Sanitizing SVG content, length:', svgContent.length)
-      // Debug: 显示SVG前100个字符
       logger.info('SVG preview:', svgContent.substring(0, 100) + '...')
 
-      // 使用SVG净化器处理内容
       const sanitizedContent = svgSanitizer.sanitize(svgContent)
 
       if (sanitizedContent) {
@@ -366,7 +329,6 @@ export class DeviceService implements DeviceServicePort {
         return sanitizedContent
       } else {
         console.warn('SVG content was rejected by sanitizer')
-        // Debug: 检查具体是哪一步失败了
         logger.info('Debug: SVG starts with <svg:', svgContent.trim().startsWith('<svg'))
         logger.info('Debug: SVG contains dangerous content:', svgContent.includes('<script'))
         return null

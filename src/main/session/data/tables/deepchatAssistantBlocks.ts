@@ -39,10 +39,6 @@ type McpAppSourceRow = Pick<
   'tool_call_id' | 'tool_params' | 'extra_json'
 >
 
-// Streaming flushes call replaceForMessage every ~600ms with the full block list, and
-// projection/migration rebuilds call it with an explicit source timestamp. SessionDatabase
-// exposes tables via getters that construct a fresh table instance per access, so statements
-// are cached per underlying Database instance instead.
 const replaceStatementsCache = new WeakMap<
   Database.Database,
   {
@@ -52,8 +48,6 @@ const replaceStatementsCache = new WeakMap<
   }
 >()
 
-// Null-safe (`IS NOT`) comparisons skip rewriting rows whose compared columns did not
-// change, so untouched blocks produce no WAL writes.
 function buildUpsertStatement(db: Database.Database, includeUpdatedAtGuard: boolean) {
   return db.prepare(
     `INSERT INTO deepchat_assistant_blocks (
@@ -165,15 +159,6 @@ export class DeepChatAssistantBlocksTable extends BaseTable {
     return NORMALIZATION_SCHEMA_VERSION
   }
 
-  /**
-   * `updatedAt` is what a block without its own timestamp reports back; the projection passes the
-   * record's time so replaying a fact reproduces the rows it wrote the first time.
-   *
-   * - Without `updatedAt` (streaming persistence): rows whose visible columns are unchanged keep
-   *   their stored `updated_at`; changed rows are stamped with the current time.
-   * - With `updatedAt` (projection/migration rebuilds): the row set reproduces the source record
-   *   exactly, including `updated_at`; a fully identical rebuild writes nothing.
-   */
   replaceForMessage(messageId: string, blocks: AssistantMessageBlock[], updatedAt?: number): void {
     const { upsertStream, upsertExact, pruneFromIndex } = getReplaceStatements(this.db)
     const exact = updatedAt !== undefined
@@ -200,8 +185,6 @@ export class DeepChatAssistantBlocksTable extends BaseTable {
           row.updated_at
         )
       })
-      // Drop rows beyond the new block list (cleared rate-limit placeholder, regenerated
-      // shorter content). block_index >= blocks.length also covers the empty case.
       pruneFromIndex.run(messageId, blocks.length)
     })()
   }

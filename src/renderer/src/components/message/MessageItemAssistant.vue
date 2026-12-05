@@ -8,7 +8,7 @@
         ref="rootRef"
         data-testid="chat-message-assistant"
         :data-message-id="message.id"
-        class="flex flex-row pl-4 pt-5 pr-11 group gap-2 w-full justify-start assistant-message-item"
+        class="flex w-full flex-row justify-start gap-2 pt-5 pe-3 sm:pe-11 group assistant-message-item"
         @contextmenu.capture="handleContextMenuOpen"
       >
         <div class="shrink-0 w-5 h-5 flex items-center justify-center">
@@ -29,7 +29,10 @@
 
         <div class="flex min-w-0 flex-col w-full space-y-1.5">
           <MessageInfo :name="currentMessage.model_name" :timestamp="currentMessage.timestamp" />
-          <div class="flex flex-col w-full gap-1.5" data-message-content="true">
+          <div
+            class="assistant-message-content flex flex-col w-full gap-1.5"
+            data-message-content="true"
+          >
             <template v-for="item in currentRenderItems" :key="item.key">
               <MessageBlockActivityGroup
                 v-if="item.kind === 'activity-group'"
@@ -151,9 +154,9 @@
               data-testid="message-activity-indicator"
               aria-hidden="true"
             >
-              <span class="block h-1 w-10 rounded-full bg-black/10 dark:bg-white/10">
+              <span class="block h-1 w-10 rounded-full bg-muted">
                 <span
-                  class="message-activity-marker block h-full w-3 rounded-full bg-black/65 dark:bg-white/65"
+                  class="message-activity-marker block h-full w-3 rounded-full bg-muted-foreground"
                 />
               </span>
             </div>
@@ -230,7 +233,6 @@
     </ContextMenuContent>
   </ContextMenu>
 
-  <!-- 分支会话确认对话框 -->
   <Dialog v-if="useLegacyActions" v-model:open="isForkDialogOpen">
     <DialogContent>
       <DialogHeader>
@@ -379,7 +381,6 @@ const isVideoBlock = (block: DisplayAssistantMessageBlock): boolean => {
   return false
 }
 
-// 定义事件
 const emit = defineEmits<{
   copyImage: [
     messageId: string,
@@ -397,7 +398,6 @@ const emit = defineEmits<{
   switchProvider: []
 }>()
 
-// 获取当前会话ID
 const currentThreadId = computed(() => props.message.conversationId || '')
 const useLegacyActions = computed(() => props.useLegacyActions !== false)
 const resolvedIsInGeneratingThread = computed(() => props.isInGeneratingThread ?? false)
@@ -408,7 +408,6 @@ const showSelectionMenu = ref(false)
 const lastSelectionText = ref('')
 const contextMenuPosition = ref<{ x?: number; y?: number }>({})
 
-// currentVariantIndex: 0 = 主消息, 1-N = 对应的变体索引
 const selectedVariantId = ref<string | null>(null)
 
 const currentVariantIndex = computed(() => {
@@ -419,7 +418,6 @@ const currentVariantIndex = computed(() => {
   return variantIndex !== -1 ? variantIndex + 1 : 0
 })
 
-// 获取当前显示的消息（根据变体索引）
 const currentMessage = computed(() => {
   if (currentVariantIndex.value === 0) {
     return props.message
@@ -429,12 +427,10 @@ const currentMessage = computed(() => {
   return variant || props.message
 })
 
-// 计算当前消息的所有变体（包括缓存中的，过滤掉主消息本身）
 const allVariants = computed(() => {
   const messageVariants = props.message.variants || []
   const variantsById = new Map<string, DisplayAssistantMessage>()
 
-  // 只添加真正的变体（is_variant !== 0），过滤掉主消息本身
   messageVariants.forEach((variant) => {
     if (variant.role === 'assistant' && variant.is_variant !== 0) {
       variantsById.set(variant.id, variant)
@@ -444,10 +440,8 @@ const allVariants = computed(() => {
   return Array.from(variantsById.values())
 })
 
-// 计算变体总数
 const totalVariants = computed(() => allVariants.value.length + 1)
 
-// 获取当前显示的内容
 const currentContent = computed(() => {
   const blocks =
     currentVariantIndex.value === 0
@@ -500,15 +494,11 @@ const promotedImageSources = computed(() =>
 )
 
 const shouldGroupActivity = computed(() => {
-  // Row-level: only the actively streaming row stays ungrouped so its activity
-  // renders live; thread-level generating must not ungroup settled history.
   if (props.isStreamingMessage) return false
   return currentMessage.value.status !== 'pending'
 })
 
-// Keep a manually toggled row in place when a stream finishes and when it closes.
 const standaloneActivityExpansion = ref(new Map<string, boolean>())
-// Disclosure inside an existing group must not change that group's membership.
 const groupedActivityExpansion = ref(new Map<string, boolean>())
 
 watch(
@@ -523,8 +513,6 @@ const permissionStatusByToolCallId = computed(() =>
   buildResolvedPermissionStatusByToolCallId(currentContent.value)
 )
 
-// Resolved permission outcomes merge into their tool card; the standalone
-// action card only remains as a fallback when the tool card is missing.
 const guardStopReason = computed(() => {
   const stopReason = currentMessage.value.runStopReason
   return isGuardRunStopReason(stopReason) ? stopReason : undefined
@@ -549,7 +537,6 @@ const currentRenderItems = computed(() =>
   })
 )
 
-// 监听 allVariants 长度变化，用于新变体生成时的自动切换和持久化
 watch(
   () => allVariants.value.length,
   (newLength, oldLength) => {
@@ -557,13 +544,9 @@ watch(
       return
     }
 
-    // 仅当新变体被添加时触发
-    // 并且当前会话不是正在生成中的消息，避免在生成过程中频繁切换
     if (newLength > oldLength && !resolvedIsInGeneratingThread.value) {
-      // 获取最后一个变体（数组最后一个元素）
       const lastVariant = allVariants.value[newLength - 1]
 
-      // 只有当 lastVariant 存在时才调用 updateSelectedVariant，确保是有效的变体
       selectedVariantId.value = lastVariant?.id ?? null
       emit('variantChanged', props.message.id)
     }
@@ -588,20 +571,16 @@ const isSearchResult = computed(() => {
   )
 })
 
-// 分支会话对话框
 const isForkDialogOpen = ref(false)
 
-// 显示分支对话框
 const showForkDialog = () => {
   isForkDialogOpen.value = true
 }
 
-// 取消分支
 const cancelFork = () => {
   isForkDialogOpen.value = false
 }
 
-// 确认分支
 const confirmFork = () => {
   emit('fork', currentMessage.value.id)
   isForkDialogOpen.value = false
@@ -772,13 +751,11 @@ const handleAction = (action: HandleActionType) => {
     selectedVariantId.value = newIndex > 0 ? (allVariants.value[newIndex - 1]?.id ?? null) : null
     emit('variantChanged', props.message.id)
   } else if (action === 'copyImage') {
-    // 使用原始消息的ID，因为DOM中的data-message-id使用的是message.id
     emit('copyImage', props.message.id, currentMessage.value.parentId, false, {
       model_name: currentMessage.value.model_name,
       model_provider: currentMessage.value.model_provider
     })
   } else if (action === 'copyImageFromTop') {
-    // 使用原始消息的ID，因为DOM中的data-message-id使用的是message.id
     emit('copyImage', props.message.id, currentMessage.value.parentId, true, {
       model_name: currentMessage.value.model_name,
       model_provider: currentMessage.value.model_provider
@@ -796,13 +773,16 @@ const handleAction = (action: HandleActionType) => {
   }
 }
 
-// Expose the handleAction method to parent components
 defineExpose({
   handleAction
 })
 </script>
 
 <style scoped>
+.assistant-message-content > :deep([data-collapsed-activity] + .markdown-renderer-root) {
+  margin-block-start: -0.25rem;
+}
+
 .message-activity-marker {
   transform: translateX(0.875rem);
 }

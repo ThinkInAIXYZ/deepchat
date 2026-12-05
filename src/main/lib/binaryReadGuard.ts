@@ -80,7 +80,6 @@ export function shouldRejectAgentBinaryRead(mimeType: string): boolean {
 
 export function decodeAgentFileBytes(bytes: Buffer): AgentFileDecodeResult {
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-    // Node Buffer has utf16le but no utf16be.
     return { kind: 'text', content: bytes.subarray(2).toString('utf16le') }
   }
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {

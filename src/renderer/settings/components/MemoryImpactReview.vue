@@ -222,7 +222,6 @@ async function archiveSelected(): Promise<void> {
   if (!current(agentId, memoryId, batchId)) return
   archiving.value = false
   emit('busy', false)
-  // Results describe this explicit operation, not the next preview's eligible rows.
   selected.value = new Set()
 }
 
@@ -271,7 +270,6 @@ watch(
 watch(
   () => [props.refreshToken, props.disabled, archiving.value],
   () => {
-    // Resume invalidation after either operation, including refreshes received while busy.
     if (archiving.value || props.disabled) return
     requestId += 1
     loading.value = false

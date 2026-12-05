@@ -85,19 +85,6 @@ import {
 } from '../../core/scope'
 import type { MemoryTombstoneDeleteInput, MemoryTombstoneReason } from '../../domain/types'
 
-// 'working' is an internal session-open injection cache (a single blob row per agent); it is never
-// recalled, embedded, reflected on, or archived. A 'crystal' kind (3+ corroborated sources) is a
-// reserved future layer with no read/write path yet.
-
-// Global migration version shared across all tables (see MainDatabase.migrate). v32 backfilled
-// embedding_model + source_entry_ids; v33 adds the consolidation/forgetting columns; v34 adds the
-// persona lifecycle column; v35 adds conflict linkage; v37 adds agentic category; v41 adds
-// optimistic concurrency control for semantic decision writes; v42 normalizes lifecycle and
-// embedding state while retaining the legacy status shadow; v46 adds temporal claim metadata; v47
-// adds privacy-preserving exact-forgetting tombstones; v48 adds durable derivation edges and the
-// rebuildable dirty-work index; v49 extends dirty work to reflection claims; v51 introduces typed
-// applicability scopes while retaining user_scope as a write-only compatibility shadow; v52 makes
-// Agent-wide clear resumable and bounds each synchronous deletion transaction.
 const AGENT_MEMORY_STATE_MODEL_SCHEMA_VERSION = 42
 const AGENT_MEMORY_TEMPORAL_SCHEMA_VERSION = 46
 const AGENT_MEMORY_TOMBSTONE_SCHEMA_VERSION = 47
@@ -202,9 +189,6 @@ const AGENT_MEMORY_CLEAR_ARTIFACT_SQL = `
   ${AGENT_MEMORY_CLEAR_GUARD_TRIGGER_SQL}
 `
 
-// Read and maintenance work can finish after a durable clear job has fenced its Agent. Keep
-// bookkeeping updates atomic with that fence so stale completions become no-ops; the triggers
-// remain the final defense for domain writes that bypass their runtime gate.
 const AGENT_MEMORY_CLEAR_BOOKKEEPING_FENCE_SQL = `
   NOT EXISTS (
     SELECT 1
@@ -524,12 +508,6 @@ export function buildManagementPageSelectSql(hasCursor: boolean): string {
           LIMIT ?`
 }
 
-/**
- * FTS recall runs the MATCH once and materializes the agent-scoped hits with their BM25 score. The
- * lexical leg ranks those hits by score after the authoritative row filter; the importance leg
- * intersects the same hits with the top importance candidates. Both legs used to repeat the MATCH,
- * which walked the posting lists twice per recall.
- */
 export function buildFtsSearchSql(
   agentId: string,
   match: string,
@@ -612,10 +590,6 @@ export function buildFtsSearchSql(
   }
 }
 
-/**
- * Working-blob candidates in their stable ordering. The pinned partial index carries the same
- * predicate and sort, so each page is an index range read rather than a sort of every active claim.
- */
 export function buildWorkingCandidatesSelectSql(hasCursor: boolean): string {
   const cursorPredicate = hasCursor
     ? `AND (
@@ -692,11 +666,6 @@ function isTransientFtsError(error: unknown): boolean {
   return code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED' || code === 'SQLITE_INTERRUPT'
 }
 
-/**
- * Query failures that prove the FTS mirror itself is unusable, as opposed to I/O, memory or disk
- * pressure that would fail a rebuild just the same. Only these may mark the mirror dirty; other
- * failures fall back to LIKE and re-validate the existing index after the recovery cooldown.
- */
 function isFtsIndexBrokenError(error: unknown): boolean {
   const code = String((error as { code?: string } | null)?.code ?? '')
   if (code.startsWith('SQLITE_CORRUPT')) return true
@@ -1178,12 +1147,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     })()
   }
 
-  /**
-   * Runs a startup repair in one transaction with the clear-job guard suspended.
-   * The guard is the last defense against domain writes during a pending Agent
-   * clear; a schema repair is not a domain write, and letting the guard veto it
-   * would keep the app from starting until a clear that needs the app to start.
-   */
   private runRepairWithClearGuardSuspended<T>(repair: () => T): T {
     return this.db.transaction(() => {
       this.db.exec(AGENT_MEMORY_CLEAR_GUARD_TRIGGER_DROP_SQL)
@@ -1276,15 +1239,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     }
   }
 
-  /**
-   * Repairs persisted scope pairs the triggers would reject, then rebuilds the
-   * triggers and scope index. Repairs never widen applicability: an Agent row
-   * drops a stray id, a User row resyncs its shadow from the authoritative
-   * `scope_id` (or recovers the id from the shadow), Project/Session rows drop
-   * a stray shadow. A narrow-scope row whose identity cannot be recovered is
-   * deleted: it is unrecallable under every scope, and keeping it would make
-   * `memoryScopeFromRow` throw on any listing, forget or restore that reads it.
-   */
   private ensureScopeArtifacts(): void {
     if (this.scopeArtifactsEnsured) return
     const columns = new Set(
@@ -1294,8 +1248,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
         }>
       ).map((column) => column.name)
     )
-    // The pair invariant spans all three columns; `user_scope` has shipped with the
-    // table since its first version, so this only skips synthetic partial schemas.
     if (!['scope_type', 'scope_id', 'user_scope'].every((column) => columns.has(column))) return
 
     const repair = this.runRepairWithClearGuardSuspended(() => {
@@ -1330,11 +1282,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     }
   }
 
-  /**
-   * Runs inside `ensureScopeArtifacts`' transaction with the scope triggers
-   * dropped. Returns null when every row already satisfies the invariant, which
-   * is the common case and costs a single scan.
-   */
   private repairInvalidScopeRows(): {
     detachedAgentRows: number
     recoveredUserRows: number
@@ -1358,8 +1305,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
          WHERE scope_type = 'agent' AND scope_id IS NOT NULL`
       )
       .run().changes
-    // Only User-scope writes populate the shadow, so a well-formed shadow is the
-    // row's own id whenever the authoritative column is missing or malformed.
     const recoveredUserRows = this.db
       .prepare(
         `UPDATE agent_memory
@@ -1396,8 +1341,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     ).map((row) => row.id)
     let deletedRows = 0
     if (deletedIds.length) {
-      // A pending clear still owns exact forgetting for these rows. Provenance
-      // survives scope loss; inventing a content scope would widen suppression.
       const insertTombstone = this.db.prepare(
         `INSERT OR IGNORE INTO agent_memory_tombstone (
            agent_id, identity_kind, identity_hash, created_at, reason
@@ -1446,9 +1389,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
            WHERE (${AGENT_MEMORY_SCOPE_INVALID_ROW_SQL})`
         )
         .run().changes
-      // The FTS mirror is external-content: a raw DELETE leaves the old tokens on
-      // a rowid the next insert reuses, so force the index to rebuild before any
-      // recall mutation could stamp the current generation as indexed.
       this.ftsReady = false
       this.markFtsDirty()
     }
@@ -1975,10 +1915,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
 
   getMigrationSQL(version: number): string | null {
     if (version === 32) {
-      // FTS5 objects are (re)built idempotently in ensureFtsIndex() because the tokenizer is
-      // chosen from runtime capabilities; only columns land here for existing databases.
-      // source_entry_ids first shipped without its own migration, so older tables lack it; it is
-      // backfilled alongside embedding_model. Duplicate ADD COLUMN is ignored by the runner.
       return [
         'ALTER TABLE agent_memory ADD COLUMN embedding_model TEXT;',
         'ALTER TABLE agent_memory ADD COLUMN source_entry_ids TEXT;'
@@ -2096,9 +2032,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     }
   }
 
-  // Detects the best available FTS5 tokenizer once per connection. trigram gives substring
-  // matching across languages (including CJK) but only indexes >=3 character fragments;
-  // unicode61 is the word-boundary fallback; neither means FTS5 is unavailable.
   private detectFtsCapability(): FtsCapability {
     if (this.ftsCapability) return this.ftsCapability
     const probe = (tokenizer: string): boolean => {
@@ -2280,8 +2213,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     `)
   }
 
-  // Creates a filtered external-content FTS5 mirror. Authoritative mutations maintain the mirror
-  // explicitly behind a nested savepoint so a rebuildable FTS failure cannot abort the main row.
   private ensureFtsIndex(): void {
     const capability = this.detectFtsCapability()
     if (!capability.available) {
@@ -2335,8 +2266,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
           this.dropFtsIndex()
         }
         const shouldBackfill = !this.ftsTableExists()
-        // Retired trigger names are removed idempotently so older derived schemas cannot keep
-        // mutating FTS outside the authoritative transaction/savepoint boundary.
         this.db.exec(`
           DROP TRIGGER IF EXISTS agent_memory_fts_ai;
           DROP TRIGGER IF EXISTS agent_memory_fts_ad;
@@ -2362,9 +2291,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
       })()
       this.ftsReady = true
     } catch (error) {
-      // The transaction already rolled back any partial build. Dropping the surviving mirror is
-      // only a repair when the mirror itself is broken; after I/O or disk pressure it would just
-      // force a full backfill on the recall path once the pressure clears.
       if (isFtsIndexBrokenError(error)) {
         try {
           this.dropFtsIndex()
@@ -2899,8 +2825,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
       where.push(`kind IN (${options.kinds.map(() => '?').join(', ')})`)
       params.push(...options.kinds)
     } else {
-      // The working-memory cache row is internal; hide it from every generic listing (recall feeds,
-      // consolidation, decay, management UI). Callers that need it ask for it via `kinds`.
       where.push("kind != 'working'")
     }
     if (options.statuses?.length) {
@@ -2947,10 +2871,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
       .all(agentId, ...uniqueIds) as AgentMemoryRow[]
   }
 
-  // Active = the approved self-model. A draft persona also has superseded_by IS NULL, so the state
-  // must be checked explicitly; legacy rows (persona_state NULL) stay active only while not
-  // superseded. The superseded_by guard on legacy rows is load-bearing: a row left with a later
-  // created_at by an old rollback must not resurface, so COALESCE(persona_state,'active') alone is wrong.
   getActivePersona(agentId: string): AgentMemoryRow | undefined {
     return this.db
       .prepare(
@@ -2979,8 +2899,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
       .get(agentId) as AgentMemoryRow | undefined
   }
 
-  // Persona state-machine transition. superseded_by is only written when supersededBy is passed
-  // (including an explicit null to clear it on re-activation); omitting it leaves the link untouched.
   setPersonaState(id: string, state: AgentMemoryPersonaState, supersededBy?: string | null): void {
     if (supersededBy === undefined) {
       this.db
@@ -3016,9 +2934,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
       .all(agentId) as AgentMemoryRow[]
   }
 
-  // Safe trigram queries stay entirely on the FTS index: BM25 supplies lexical ranking and a
-  // second query with the exact same MATCH supplies the importance/recency candidates used by
-  // downstream fusion. Every other tokenizer/query shape takes exactly one bounded LIKE path.
   search(
     agentId: string,
     query: string,
@@ -3077,8 +2992,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     } catch (error) {
       if (!isTransientFtsError(error)) {
         this.ftsReady = false
-        // A dirty generation makes the next recovery drop and backfill the whole mirror for every
-        // Agent, so reserve it for a mirror that is actually broken.
         if (isFtsIndexBrokenError(error)) this.markFtsDirty()
       }
       return finish({
@@ -3089,12 +3002,8 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
   }
 
   private buildFtsMatch(agentId: string, terms: string[], matchMode: SearchMatchMode): string {
-    // Quote each token so user text cannot inject FTS5 operators; the caller chooses whether
-    // all terms or any term must match.
     const operator = matchMode === 'any' ? ' OR ' : ' AND '
     const contentMatch = terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(operator)
-    // Keep the selective content postings first. FTS5 evaluates the expression left-to-right for
-    // this shape; leading with the per-agent scope would walk every row for a large single agent.
     return `content : (${contentMatch}) AND agent_id : "${agentFtsScope(agentId)}"`
   }
 
@@ -3615,14 +3524,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     return rows.map((row) => row.id)
   }
 
-  // Resets the embedding state of the agent's non-superseded rows in `statuses` back to
-  // pending_embedding in a single statement (no per-row round trips), so a reindex/backfill can
-  // re-queue a whole corpus without blocking. persona and working rows are excluded: the self-model
-  // is injected verbatim and the working blob is an internal open-session cache, so neither is
-  // vector-recalled and both must stay out of the vector store. Requeuing them would strand the row
-  // in pending_embedding forever, since listPendingEmbedding never returns those kinds. Status
-  // changes do not affect recallability or content, so derived FTS maintenance is unnecessary.
-  // Returns the number of rows changed.
   requeueForEmbedding(
     agentId: string,
     states: AgentMemoryEmbeddingState[],
@@ -3680,7 +3581,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
 
   requeueReadyEmbeddingsByIds(agentId: string, ids: readonly string[]): number {
     if (!ids.length) return 0
-    // One JSON parameter keeps a full-coverage id list clear of the bound-parameter limit.
     return this.db
       .prepare(
         `UPDATE agent_memory
@@ -3820,8 +3720,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
       .run(accessedAt, ...uniqueIds)
   }
 
-  // Omitting `consolidatedAt` (COALESCE keeps the prior value) leaves the LLM consolidation marker
-  // untouched for callers that only refresh decay.
   updateDecayScore(
     id: string,
     decayScore: number | null,
@@ -4022,7 +3920,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     return result.changes === 1
   }
 
-  // Confidence only ever rises: NULL seeds the first value, otherwise keep the larger.
   setConfidence(id: string, confidence: number): void {
     this.db
       .prepare(
@@ -4063,7 +3960,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
       .run(at, id)
   }
 
-  // Most recent row-level LLM consolidation timestamp across the agent's rows.
   getLastConsolidatedAt(agentId: string): number | null {
     const row = this.db
       .prepare(
@@ -4200,7 +4096,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     return row?.count ?? 0
   }
 
-  // Soft delete: archived rows stay on disk (and in the vector store) but drop out of recall.
   archiveActiveMemory(input: MemoryTransitionTarget): boolean {
     const before = this.getFtsMirrorRow(input.id)
     if (
@@ -4659,9 +4554,6 @@ export class AgentMemoryTable extends BaseTable implements MemoryRepositoryPort 
     }
   }
 
-  // Mirrors the pair-validity predicate in ConflictService.listConflicts exactly (challenger is a
-  // live 'conflicted' row; its conflict_with target belongs to the same agent, is still
-  // 'challenged', and hasn't itself been superseded). Keep both in sync.
   countConflictPairs(agentId: string): number {
     const row = this.db
       .prepare(

@@ -143,8 +143,6 @@ describe('MessageBlockContent', () => {
       expect(markdown.attributes('data-smooth-streaming')).toBe('true')
       expect(markdown.attributes('data-streaming')).toBe('true')
       expect(markdown.attributes('data-final')).toBe('false')
-      // MarkdownRenderer disables its node window while live, but keeps this capability
-      // enabled so Markstream can still defer heavy offscreen nodes.
       expect(markdown.attributes('data-virtualize-nodes')).toBe('true')
     }
   )

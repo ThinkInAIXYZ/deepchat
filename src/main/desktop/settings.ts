@@ -12,6 +12,11 @@ import {
   type SupportedLocale
 } from '@shared/locales'
 
+export function getStoredTheme(settings: SettingsStore): 'dark' | 'light' | 'system' {
+  const theme = settings.get('appTheme')
+  return theme === 'dark' || theme === 'light' ? theme : 'system'
+}
+
 export class DesktopSettings {
   constructor(
     private readonly settings: SettingsStore,
@@ -44,8 +49,7 @@ export class DesktopSettings {
     this.effects.refreshLanguage()
   }
 
-  initializeTheme(): void {
-    nativeTheme.themeSource = this.getTheme()
+  listenForSystemThemeChanges(): void {
     nativeTheme.on('updated', () => {
       if (nativeTheme.themeSource !== 'system') return
       this.publishEvent('config.systemTheme.changed', {
@@ -69,7 +73,7 @@ export class DesktopSettings {
   }
 
   getTheme(): 'dark' | 'light' | 'system' {
-    return this.settings.get<'dark' | 'light' | 'system'>('appTheme') || 'system'
+    return getStoredTheme(this.settings)
   }
 
   getCurrentThemeIsDark(): boolean {

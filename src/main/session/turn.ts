@@ -354,7 +354,6 @@ export class SessionTurn implements SessionTurnPort, SessionInitialTurnPort {
   ): Promise<PendingSessionInputRecord> {
     this.requireSession(sessionId)
     const normalizedInput = normalizeSendMessageInput(content)
-    // Queue edits distinguish omitted references from an explicit removal of every reference.
     if (typeof content !== 'string' && Array.isArray(content.inlineItems)) {
       normalizedInput.inlineItems = content.inlineItems
     }
@@ -424,8 +423,6 @@ export class SessionTurn implements SessionTurnPort, SessionInitialTurnPort {
     const runtime = this.dependencies.runtime.resolveSession(toAppSessionId(sessionId))
     const prepared = await this.dependencies.transcript.prepareRetryMessage(sessionId, messageId)
     if (runtime.kind === 'acp') {
-      // ACP re-creates the user message on send, so truncate from the source
-      // user message (inclusive) to avoid a stale duplicate.
       await this.dependencies.transcript.commitRetryMessage(sessionId, prepared.sourceOrderSeq)
       return await runtime.send({
         content: prepared.content,

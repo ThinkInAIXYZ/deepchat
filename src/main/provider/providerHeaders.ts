@@ -187,8 +187,6 @@ export async function fetchWithProviderHeaders(
       body: nextBody,
       headers: nextHeaders,
       redirect: 'manual',
-      // Streaming request bodies are not buffered. As with native fetch, another
-      // body-preserving redirect can fail after the stream has been consumed.
       ...(nextBody instanceof ReadableStream ? { duplex: 'half' as const } : {})
     }
   }

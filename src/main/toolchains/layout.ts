@@ -137,15 +137,11 @@ export function gcUnreachableToolchainTrees(
       if (keep.has(fullPath)) continue
       try {
         rmSync(fullPath, { recursive: true, force: true })
-      } catch {
-        // Leave the tree for the next startup.
-      }
+      } catch {}
     }
   }
   if (options?.collectDownload === false) return
   try {
     rmSync(downloadRootDir(userDataDir), { recursive: true, force: true })
-  } catch {
-    // Leave leftover staging for the next startup.
-  }
+  } catch {}
 }

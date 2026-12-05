@@ -131,7 +131,6 @@ export class DeepChatSessionsTable extends BaseTable {
       )
     }
 
-    // Retain the retired harness column for legacy databases; current settings never read/write it.
     if (version >= 19) {
       columns.push('force_interleaved_thinking_compat INTEGER')
     }

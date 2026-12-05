@@ -24,7 +24,6 @@ export type DimSessionOperation =
   | 'native_identity'
   | 'native_configure'
 
-/** Fixed commands exposed by the injected plugin; dim owns validation and mutations. */
 export class DimSessionControls {
   constructor(private readonly host: DimRuntimeSupervisor) {}
 

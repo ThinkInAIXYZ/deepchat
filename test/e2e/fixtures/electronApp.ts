@@ -17,6 +17,7 @@ import {
 import { arch, homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { ProviderAggregate } from '../../../src/shared/types/model-db'
 import {
   GUIDED_ONBOARDING_REQUIRED_STEP_IDS,
   GUIDED_ONBOARDING_STEP_IDS,
@@ -56,8 +57,6 @@ const isMainAppWindow = async (page: Page): Promise<boolean> => {
     url.includes('/renderer/index.html') ||
     (url.includes('/renderer/') && url.endsWith('/index.html'))
   if (!knownMainUrl && (await page.title().catch(() => '')) !== 'DeepChat') return false
-  // Startup and fallback windows can share the application title/renderer entry. Wait for
-  // the actual chat root before returning a Page that tests will retain across startup.
   return page
     .getByTestId('app-root')
     .isVisible()
@@ -91,6 +90,7 @@ export type ElectronAppInstance = {
 }
 
 type ElectronFixtures = {
+  providerDb: ProviderAggregate | null
   app: ElectronAppInstance
   launchApp: () => Promise<ElectronAppInstance>
 }
@@ -181,7 +181,7 @@ const readMainProcessLogs = (): string => {
   return files.map((filePath) => `== ${filePath} ==\n${readTextFileTail(filePath)}`).join('\n\n')
 }
 
-const seedE2eUserDataDir = (userDataDir: string): void => {
+const seedE2eUserDataDir = (userDataDir: string, providerDb: ProviderAggregate | null): void => {
   mkdirSync(userDataDir, { recursive: true })
 
   const appSettingsPath = join(userDataDir, 'app-settings.json')
@@ -189,6 +189,11 @@ const seedE2eUserDataDir = (userDataDir: string): void => {
     return
   }
 
+  if (providerDb) {
+    const catalogDir = join(userDataDir, 'provider-db')
+    mkdirSync(catalogDir, { recursive: true })
+    writeFileSync(join(catalogDir, 'providers.json'), JSON.stringify(providerDb), 'utf-8')
+  }
   const now = Date.now()
   const requiredStepIds = new Set<string>(GUIDED_ONBOARDING_REQUIRED_STEP_IDS)
   writeFileSync(
@@ -197,6 +202,7 @@ const seedE2eUserDataDir = (userDataDir: string): void => {
       {
         init_complete: true,
         loggingEnabled: true,
+        ...(providerDb && { privacyModeEnabled: true }),
         guidedOnboardingState: {
           version: GUIDED_ONBOARDING_VERSION,
           status: 'completed',
@@ -244,7 +250,8 @@ const ensureLaunchTargetExists = (): void => {
 }
 
 export const test = base.extend<ElectronFixtures>({
-  launchApp: async ({}, use, testInfo) => {
+  providerDb: [null, { option: true }],
+  launchApp: async ({ providerDb }, use, testInfo) => {
     ensureLaunchTargetExists()
 
     const consoleLogs: string[] = []
@@ -253,10 +260,10 @@ export const test = base.extend<ElectronFixtures>({
     const launchedApps = new Set<ElectronAppInstance>()
     let launchCount = 0
     const originalE2eUserDataDir = process.env.DEEPCHAT_E2E_USER_DATA_DIR
-    const userDataDir =
-      originalE2eUserDataDir ?? mkdtempSync(join(tmpdir(), 'deepchat-e2e-user-data-'))
-    const ownsUserDataDir = !originalE2eUserDataDir
-    seedE2eUserDataDir(userDataDir)
+    const sharedUserDataDir = providerDb ? undefined : originalE2eUserDataDir
+    const userDataDir = sharedUserDataDir ?? mkdtempSync(join(tmpdir(), 'deepchat-e2e-user-data-'))
+    const ownsUserDataDir = !sharedUserDataDir
+    seedE2eUserDataDir(userDataDir, providerDb)
     process.env.DEEPCHAT_E2E_USER_DATA_DIR = userDataDir
 
     const attachPageListeners = (page: Page, label: string) => {
@@ -337,7 +344,6 @@ export const test = base.extend<ElectronFixtures>({
         const page = await waitForMainAppWindow(electronApp)
         attachPageListeners(page, `main-${currentLaunch}`)
         await page.waitForLoadState('domcontentloaded')
-        // Development-only panels change native content bounds and can intercept UI automation.
         await electronApp.evaluate(({ app, webContents }) => {
           const closeDevTools = (contents: Electron.WebContents) => {
             contents.on('devtools-opened', () => {

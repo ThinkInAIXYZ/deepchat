@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import type { HostViewKind } from '../hostViews'
 import type { FileItem } from './file'
 import type {
@@ -120,18 +119,11 @@ export interface MCPServerConfig {
   ownerPluginId?: string
   inheritEnv?: 'legacy' | 'minimal'
   cwd?: string
-  /** Explicitly reviewed process-environment bindings for imported configurations. */
   environmentVariables?: string[]
-  /**
-   * Host-owned identity. Importers must not use a mutable display name as durable identity.
-   */
   serverId?: string
   configGeneration?: number
   bindingHash?: string
   authorization?: McpAuthorizationConfig
-  /**
-   * Temporary compatibility diagnostic. It must not be exposed as a new-server setting.
-   */
   forceLegacyWire?: boolean
 }
 

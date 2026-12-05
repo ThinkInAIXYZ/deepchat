@@ -136,9 +136,7 @@ function runPhase(
       if (Array.isArray(blocks) && hasWaitingInteraction(blocks)) {
         return 'awaiting_interaction'
       }
-    } catch {
-      // A malformed transcript cannot manufacture an interaction wait.
-    }
+    } catch {}
   }
   return 'running'
 }
@@ -261,7 +259,6 @@ export class CliRunService {
       ...(input.providerId ? { providerId: input.providerId } : {}),
       ...(input.modelId ? { modelId: input.modelId } : {}),
       permissionMode: 'default',
-      // Code mode needs full access, so CLI runs keep the model default instead of the agent's.
       toolModeOverride: null,
       ...(input.activeSkills ? { activeSkills: input.activeSkills } : {}),
       ...(input.disabledAgentTools ? { disabledAgentTools: input.disabledAgentTools } : {}),

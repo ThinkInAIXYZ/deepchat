@@ -16,7 +16,6 @@ export const TerminalSnapshotSchema = z.object({
   cwd: z.string().min(1),
   shell: z.string().min(1),
   replay: z.string(),
-  // Character offset just past `replay`; output events at or before it are already included.
   outputEnd: z.number().int().nonnegative(),
   status: TerminalStatusSchema,
   exitCode: z.number().int().optional()
@@ -24,7 +23,6 @@ export const TerminalSnapshotSchema = z.object({
 
 const TerminalOpenInputSchema = TerminalDimensionSchema.extend({
   sessionId: z.string().min(1),
-  // Honored only for an unsent draft owned by the caller; persisted sessions use their record.
   draftWorkdir: z.string().min(1).max(4_096).optional()
 })
 

@@ -9,7 +9,6 @@ import { createContextMenuClient } from '@api/ContextMenuClient'
 const contextMenuClient = createContextMenuClient()
 const cleanupContextMenuListeners: Array<() => void> = []
 
-// 处理翻译事件
 const handleTranslate = (text: string, x?: number, y?: number) => {
   window.dispatchEvent(
     new CustomEvent('context-menu-translate-text', {
@@ -18,7 +17,6 @@ const handleTranslate = (text: string, x?: number, y?: number) => {
   )
 }
 
-// 处理AI询问事件
 const handleAskAI = (text: string) => {
   window.dispatchEvent(new CustomEvent('context-menu-ask-ai', { detail: text }))
 }

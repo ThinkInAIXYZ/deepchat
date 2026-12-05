@@ -192,7 +192,6 @@ describe('AddProviderFlow', () => {
 
     expect(wrapper.emitted('created')).toBeUndefined()
     expect(wrapper.find('[data-testid="add-provider-success"]').exists()).toBe(true)
-    // No models loaded → the fallback copy renders instead of "Loaded 0...".
     expect(wrapper.get('[data-testid="add-provider-success-description"]').text()).toBe(
       'settings.provider.addFlow.successNoModels'
     )

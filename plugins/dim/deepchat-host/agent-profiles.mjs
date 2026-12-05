@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto'
 import { withNativeClient } from './native-client.mjs'
 
-// Profiles are immutable native Agent records. Reopening the same product configuration finds
-// its stable content identity through the Rust owner; no desktop copy becomes an execution profile.
 export async function registerAgentProfiles(ctx, address, profile) {
   const creating = new Map()
   await ctx.use('managementMethods').register(

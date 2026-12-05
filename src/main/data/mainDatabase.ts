@@ -247,7 +247,6 @@ export class MainDatabase {
   }
 
   private createDatabaseBackup(reason?: string): string | null {
-    // Bypass mocked node:fs so recovery always copies the real database file.
     const nativeFs = process.getBuiltinModule('fs')
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
     const suffix = reason ? `.${reason}.bak` : '.bak'
@@ -295,11 +294,9 @@ export class MainDatabase {
   }
 
   private migrate() {
-    // 获取所有表的迁移脚本
     const migrations = new Map<number, string[]>()
     const tables = this.schemaCatalog.migrationTables
 
-    // 获取最新的迁移版本
     const latestVersion = this.getLatestSchemaVersion()
 
     if (!this.databaseFileExistedBeforeOpen && this.currentVersion === 0 && latestVersion > 0) {
@@ -310,7 +307,6 @@ export class MainDatabase {
       return
     }
 
-    // 只迁移未执行的版本
     tables.forEach((table) => {
       for (let version = this.currentVersion + 1; version <= latestVersion; version++) {
         const sql = table.getMigrationSQL?.(version)
@@ -323,8 +319,6 @@ export class MainDatabase {
       }
     })
 
-    // Schema versions are a monotonic high-water mark. Record intentionally empty versions too so
-    // a removed or abandoned migration number can never be reused after a newer version ships.
     for (let version = this.currentVersion + 1; version <= latestVersion; version++) {
       const migrationSQLs = migrations.get(version) || []
       this.db.transaction(() => {
@@ -354,7 +348,6 @@ export class MainDatabase {
     }
   }
 
-  // 关闭数据库连接
   public close() {
     try {
       this.db.close()

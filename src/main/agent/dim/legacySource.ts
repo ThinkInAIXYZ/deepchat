@@ -27,7 +27,6 @@ interface LegacySourceOptions {
   images?(messages: ChatMessageRecord[]): Promise<Record<string, JsonValue[]>>
 }
 
-/** Convert persisted legacy user image representations to native image blocks. */
 export function legacyImageBlocks(messages: ChatMessageRecord[]): Record<string, JsonValue[]> {
   const images: Record<string, JsonValue[]> = {}
   for (const message of messages) {
@@ -48,21 +47,16 @@ export function legacyImageBlocks(messages: ChatMessageRecord[]): Record<string,
       if (typeof content === 'string') continue
       const blocks = dimContentBlocks(content).filter((block) => block.type === 'image')
       if (blocks.length) images[message.id] = blocks
-    } catch {
-      // A malformed historical attachment must not block migration of the conversation.
-    }
+    } catch {}
   }
   return images
 }
 
-/** Readable historical data only; original content remains available to the transcript/archive. */
 export function legacyContextText(message: ChatMessageRecord): string {
   const normalized = normalizeDimImportedMessage(message)
   if (message.role === 'user') {
     const input = parseUserContent(normalized.content)
     if (!input) throw new Error(`Invalid legacy user content: ${message.id}`)
-    // The canonical formatter retains non-data-URL audio content as a transcript. Old imports
-    // can also contain bare base64 there, so keep historical audio metadata only.
     const files = input.files.map((file) =>
       [file.mimeType, file.type].some((type) => type?.startsWith('audio/')) ||
       /\.(mp3|wav|flac|m4a|mp4|ogg)$/i.test(file.path || file.name || '')
@@ -99,7 +93,6 @@ export function legacyContextText(message: ChatMessageRecord): string {
     .join('\n\n')
 }
 
-/** Read-only legacy conversion source. Browsing and startup never call this boundary. */
 export class DimLegacySource {
   constructor(private readonly options: LegacySourceOptions) {}
 
@@ -118,8 +111,6 @@ export class DimLegacySource {
       const effective = buildEffectiveTapeView(rows, { includePending: true }).messageRecords
       const removed = new Set(rows.map(readTapeMessageRetractionId).filter((id) => id !== null))
       const messages = new Map(effective.map((message) => [message.id, message]))
-      // Pending assistants and pre-Tape rows may only exist in the old transcript. Explicit
-      // retractions must still win over a stale cache; canonical Tape edits win over that cache.
       for (const message of this.options.transcript.getMessages(sessionId))
         if (!messages.has(message.id) && !removed.has(message.id)) messages.set(message.id, message)
       const summary = this.options.summary.getSummaryState(sessionId)
@@ -172,8 +163,6 @@ export class DimLegacySource {
         }
       }
     })()
-    // Selected inline image representations become part of the import digest. Path-only images
-    // degrade to metadata; this boundary does not read arbitrary historical paths.
     if (this.options.images) snapshot.images = await this.options.images(snapshot.messages)
     return snapshot
   }

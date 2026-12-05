@@ -6,29 +6,24 @@ import {
   type NowledgeExportInput
 } from '@shared/types/nowledgeMemPlugin'
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  nowledgeMemGetConfigRoute,
-  nowledgeMemTestConnectionRoute,
-  nowledgeMemUpdateConfigRoute,
-  type NowledgeMemConfig,
-  type NowledgeMemConnectionResult
-} from '@shared/contracts/routes'
+import * as routes from '@shared/contracts/routes/nowledgeMem.routes'
+import type { NowledgeMemConfig, NowledgeMemConnectionResult } from '@shared/contracts/routes'
 import { getDeepchatBridge } from './core'
 
 export function createNowledgeMemClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function getConfig(): Promise<NowledgeMemConfig> {
-    const result = await bridge.invoke(nowledgeMemGetConfigRoute.name, {})
+    const result = await bridge.invoke(routes.nowledgeMemGetConfigRoute.name, {})
     return result.config
   }
 
   async function updateConfig(config: Partial<NowledgeMemConfig>): Promise<NowledgeMemConfig> {
-    const result = await bridge.invoke(nowledgeMemUpdateConfigRoute.name, { config })
+    const result = await bridge.invoke(routes.nowledgeMemUpdateConfigRoute.name, { config })
     return result.config
   }
 
   async function testConnection(config?: NowledgeMemConfig): Promise<NowledgeMemConnectionResult> {
     const result = await bridge.invoke(
-      nowledgeMemTestConnectionRoute.name,
+      routes.nowledgeMemTestConnectionRoute.name,
       config ? { config } : {}
     )
     return result.result

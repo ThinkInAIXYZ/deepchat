@@ -128,8 +128,6 @@ describeIfNativeSqlite('Agent Memory #28 recall scale', () => {
           largeScaleRatio
         })}`
       )
-      // The 10k legacy median can jitter independently on shared runners. Bound indexed scaling
-      // directly, then use the 50k pair only to catch material overhead against the legacy path.
       expect(indexedGrowth).toBeLessThanOrEqual(RECALL_MAX_10K_TO_50K_INDEXED_GROWTH)
       expect(largeScaleRatio).toBeLessThanOrEqual(RECALL_MAX_50K_OVER_LEGACY_RATIO)
     } finally {

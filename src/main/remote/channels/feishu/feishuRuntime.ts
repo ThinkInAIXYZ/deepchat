@@ -1,4 +1,12 @@
 import {
+  getSnapshotDeliverySegments,
+  getFinalDeliveryText,
+  appendTerminalDeliverySegment,
+  isDeliveryStateCompatible,
+  prepareDeliveryStateForSource,
+  createDeliveryState
+} from '../../delivery/segments'
+import {
   FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
   FEISHU_INBOUND_DEDUP_LIMIT,
   FEISHU_INBOUND_DEDUP_TTL_MS,
@@ -11,10 +19,10 @@ import {
   type FeishuRuntimeStatusSnapshot,
   type FeishuTransportTarget
 } from '../../types'
-import { RemoteBindingStore } from '../../binding/store'
+import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import { FeishuCommandRouter } from './commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
-import { REMOTE_NO_RESPONSE_TEXT } from '../../conversation/blockRenderer'
 import {
   buildFeishuPendingInteractionCard,
   buildFeishuPendingInteractionText
@@ -55,15 +63,7 @@ type FeishuProcessedInboundEntry = {
   eventId: string | null
 }
 
-type FeishuRemoteDeliveryState = {
-  sourceMessageId: string
-  segments: Array<{
-    key: string
-    kind: 'process' | 'answer' | 'terminal'
-    messageIds: Array<string | null>
-    lastText: string
-  }>
-}
+type FeishuRemoteDeliveryState = RemoteDeliveryState<string | null>
 
 type FeishuStreamingCardDeliveryState = {
   cardId: string
@@ -84,7 +84,9 @@ export class FeishuRuntime {
   }
   private readonly processedInboundByMessage = new Map<string, FeishuProcessedInboundEntry>()
   private readonly processedEventToMessage = new Map<string, string>()
-  private readonly endpointOperations = new Map<string, Promise<void>>()
+  private readonly endpointOperations = new EndpointOperationQueue((runId) =>
+    this.isCurrentRun(runId)
+  )
 
   constructor(private readonly deps: FeishuRuntimeDeps) {}
 
@@ -188,7 +190,7 @@ export class FeishuRuntime {
       return
     }
 
-    this.enqueueEndpointOperation(endpointKey, runId, async () => {
+    this.endpointOperations.enqueue(endpointKey, runId, async () => {
       await this.processInboundMessage(parsed, runId)
     })
   }
@@ -249,30 +251,6 @@ export class FeishuRuntime {
     if (entry.eventId) {
       this.processedEventToMessage.delete(entry.eventId)
     }
-  }
-
-  private enqueueEndpointOperation(
-    endpointKey: string,
-    runId: number,
-    operation: () => Promise<void>
-  ): void {
-    const previous = this.endpointOperations.get(endpointKey) ?? Promise.resolve()
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        if (!this.isCurrentRun(runId)) {
-          return
-        }
-
-        await operation()
-      })
-      .finally(() => {
-        if (this.endpointOperations.get(endpointKey) === next) {
-          this.endpointOperations.delete(endpointKey)
-        }
-      })
-
-    this.endpointOperations.set(endpointKey, next)
   }
 
   private async processInboundMessage(parsed: FeishuInboundMessage, runId: number): Promise<void> {
@@ -352,8 +330,6 @@ export class FeishuRuntime {
         return
       }
 
-      // Keep the runtime running but surface the failure in the status snapshot
-      // (settings page and /status), since the user otherwise sees nothing.
       this.setStatus({ lastError: FEISHU_INBOUND_MESSAGE_ERROR })
 
       try {
@@ -455,15 +431,16 @@ export class FeishuRuntime {
       }
       const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
       let deliveryState = this.getStoredDeliveryState(endpointKey)
-      deliveryState = await this.prepareDeliveryStateForSource(
+      deliveryState = await prepareDeliveryStateForSource(
+        this.deps.bindingStore,
         endpointKey,
         sourceMessageId,
         deliveryState
       )
-      let deliverySegments = this.getSnapshotDeliverySegments(snapshot, sourceMessageId)
+      let deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
 
       if (sourceMessageId) {
-        deliveryState = deliveryState ?? this.createDeliveryState(sourceMessageId)
+        deliveryState = deliveryState ?? createDeliveryState(sourceMessageId)
       }
 
       if (snapshot.completed) {
@@ -493,8 +470,8 @@ export class FeishuRuntime {
           return
         }
 
-        const finalText = this.getFinalDeliveryText(snapshot)
-        deliverySegments = this.appendTerminalDeliverySegment(
+        const finalText = getFinalDeliveryText(snapshot)
+        deliverySegments = appendTerminalDeliverySegment(
           deliverySegments,
           sourceMessageId,
           finalText
@@ -526,7 +503,7 @@ export class FeishuRuntime {
             target,
             endpointKey,
             deliveryState,
-            this.appendTerminalDeliverySegment(deliverySegments, sourceMessageId, timeoutText)
+            appendTerminalDeliverySegment(deliverySegments, sourceMessageId, timeoutText)
           )
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
         } else {
@@ -576,7 +553,7 @@ export class FeishuRuntime {
         }
 
         const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
-        let deliverySegments = this.getSnapshotDeliverySegments(snapshot, sourceMessageId)
+        let deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
 
         if (snapshot.completed) {
           if (snapshot.pendingInteraction) {
@@ -600,8 +577,8 @@ export class FeishuRuntime {
             return true
           }
 
-          const finalText = this.getFinalDeliveryText(snapshot)
-          deliverySegments = this.appendTerminalDeliverySegment(
+          const finalText = getFinalDeliveryText(snapshot)
+          deliverySegments = appendTerminalDeliverySegment(
             deliverySegments,
             sourceMessageId,
             finalText
@@ -622,7 +599,7 @@ export class FeishuRuntime {
           }
           const timeoutText =
             'The current conversation timed out before finishing. Please try again.'
-          const timeoutSegments = this.appendTerminalDeliverySegment(
+          const timeoutSegments = appendTerminalDeliverySegment(
             deliverySegments,
             sourceMessageId,
             timeoutText
@@ -814,85 +791,6 @@ export class FeishuRuntime {
     return state
   }
 
-  private createDeliveryState(sourceMessageId: string): FeishuRemoteDeliveryState {
-    return {
-      sourceMessageId,
-      segments: []
-    }
-  }
-
-  private async prepareDeliveryStateForSource(
-    endpointKey: string,
-    sourceMessageId: string | null,
-    state: FeishuRemoteDeliveryState | null
-  ): Promise<FeishuRemoteDeliveryState | null> {
-    if (!state) {
-      return sourceMessageId ? this.createDeliveryState(sourceMessageId) : null
-    }
-
-    if (sourceMessageId && state.sourceMessageId === sourceMessageId) {
-      return state
-    }
-
-    this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-
-    if (!sourceMessageId) {
-      return null
-    }
-
-    return this.createDeliveryState(sourceMessageId)
-  }
-
-  private getSnapshotDeliverySegments(
-    snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>,
-    sourceMessageId: string | null
-  ): RemoteDeliverySegment[] {
-    if (snapshot.deliverySegments !== undefined) {
-      return snapshot.deliverySegments.filter((segment) => segment.text.trim().length > 0)
-    }
-
-    if (!sourceMessageId) {
-      return []
-    }
-
-    const segments: RemoteDeliverySegment[] = []
-    const traceText = snapshot.traceText?.trim() || ''
-    const answerText = snapshot.text?.trim() || ''
-
-    if (traceText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:process`,
-        kind: 'process',
-        text: traceText,
-        sourceMessageId
-      })
-    }
-
-    if (answerText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:answer`,
-        kind: 'answer',
-        text: answerText,
-        sourceMessageId
-      })
-    }
-
-    return segments
-  }
-
-  private getFinalDeliveryText(
-    snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
-  ): string {
-    const finalText = snapshot.finalText?.trim() ?? ''
-    if (finalText) {
-      return finalText
-    }
-    if ((snapshot.generatedImages?.length ?? 0) > 0) {
-      return ''
-    }
-    return (snapshot.fullText ?? snapshot.text).trim()
-  }
-
   private async sendGeneratedImages(
     target: FeishuTransportTarget,
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
@@ -913,47 +811,6 @@ export class FeishuRuntime {
     }
   }
 
-  private appendTerminalDeliverySegment(
-    segments: RemoteDeliverySegment[],
-    sourceMessageId: string | null,
-    finalText: string
-  ): RemoteDeliverySegment[] {
-    const normalized = finalText.trim()
-    if (!sourceMessageId || !normalized) {
-      return segments
-    }
-
-    const lastAnswerSegment = [...segments].reverse().find((segment) => segment.kind === 'answer')
-    if (lastAnswerSegment?.text === normalized) {
-      return segments
-    }
-
-    if (normalized === REMOTE_NO_RESPONSE_TEXT && segments.length > 0) {
-      return segments
-    }
-
-    return [
-      ...segments,
-      {
-        key: `${sourceMessageId}:terminal`,
-        kind: 'terminal',
-        text: normalized,
-        sourceMessageId
-      }
-    ]
-  }
-
-  private isDeliveryStateCompatible(
-    state: FeishuRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
-  ): boolean {
-    if (segments.length < state.segments.length) {
-      return false
-    }
-
-    return state.segments.every((segment, index) => segments[index]?.key === segment.key)
-  }
-
   private async syncDeliverySegments(
     target: FeishuTransportTarget,
     endpointKey: string,
@@ -965,9 +822,9 @@ export class FeishuRuntime {
     }
 
     let nextState = state
-    if (!this.isDeliveryStateCompatible(nextState, segments)) {
+    if (!isDeliveryStateCompatible(nextState, segments)) {
       this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-      nextState = this.createDeliveryState(state.sourceMessageId)
+      nextState = createDeliveryState(state.sourceMessageId)
     }
 
     const syncedSegments: FeishuRemoteDeliveryState['segments'] = []

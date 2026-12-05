@@ -1,7 +1,3 @@
-/**
- * Starter templates offered from the scheduled-tasks empty state. Selecting one
- * prefills the create form; nothing is persisted until the user confirms.
- */
 export interface CronJobTemplate {
   id: 'dailyDigest' | 'repositoryDigest' | 'knowledgeTidy'
   nameKey: string

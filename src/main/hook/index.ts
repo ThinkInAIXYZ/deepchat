@@ -46,25 +46,21 @@ export interface HookQueryPort {
   getSession(sessionId: string): Promise<HookSessionLookup | null>
 }
 
-/** Configuration and its derived subscription index, rebuilt as one unit so they cannot disagree. */
 type HookConfigSnapshot = {
   readonly config: HooksNotificationsSettings
   readonly subscribedEvents: ReadonlySet<HookEventName>
 }
 
-/** Identity of a hook as it stood when the event was accepted. */
 type AcceptedHook = {
   readonly id: string
   readonly command: string
 }
 
-/** An accepted event together with the subscribers that were eligible at that moment. */
 type HookDelivery = {
   readonly projection: HookEventProjection
   readonly accepted: readonly AcceptedHook[]
 }
 
-/** One event reduced to detached, already-truncated wire facts. */
 type HookEventProjection = {
   readonly event: HookEventName
   readonly time: string
@@ -103,10 +99,6 @@ export const expandHookCommandPlaceholders = (
     return platform === 'win32' ? `"%${envName}%"` : `"\${${envName}}"`
   })
 
-/**
- * Diagnostics are truncated to DIAGNOSTIC_TEXT_LIMIT anyway, so a command that streams for its
- * whole timeout window must not be able to hold more than that in the main process.
- */
 const captureDiagnostic = (current: string, chunk: unknown): string =>
   current.length >= DIAGNOSTIC_TEXT_LIMIT ? current : current + String(chunk)
 
@@ -154,7 +146,6 @@ const projectTool = (tool: {
   error: tool.error ? truncateText(tool.error, PREVIEW_TEXT_LIMIT) : undefined
 })
 
-/** Truncates before the only clone, so a multi-megabyte tool argument never reaches structuredClone. */
 const projectHookEvent = (event: HookEvent, time: string): HookEventProjection => {
   const base = {
     event: event.event,
@@ -200,7 +191,6 @@ const projectHookEvent = (event: HookEvent, time: string): HookEventProjection =
 export class HookService implements HookObserver {
   private accepting = true
   private readonly activeChildren = new Set<ChildProcess>()
-  /** Per-session delivery chain: emission order within a session, no coupling across sessions. */
   private readonly sessionChains = new Map<string, Promise<void>>()
   private snapshot: HookConfigSnapshot | null = null
 
@@ -213,14 +203,12 @@ export class HookService implements HookObserver {
     return cloneConfig(this.readSnapshot().config)
   }
 
-  /** Store write and subscription refresh happen together so the index is never behind the config. */
   updateConfig(config: HooksNotificationsSettings): HooksNotificationsSettings {
     const stored = this.settings.setHooksNotificationsConfig(config)
     this.snapshot = buildConfigSnapshot(stored)
     return stored
   }
 
-  /** Drops the cached snapshot for writers that reach the settings store directly. */
   refreshSubscriptions(): void {
     this.snapshot = null
   }
@@ -235,9 +223,7 @@ export class HookService implements HookObserver {
     for (const child of this.activeChildren) {
       try {
         child.kill('SIGKILL')
-      } catch {
-        // Process may already be closing.
-      }
+      } catch {}
     }
     await Promise.allSettled(Array.from(this.sessionChains.values()))
   }
@@ -337,7 +323,6 @@ export class HookService implements HookObserver {
       return
     }
 
-    // Skip enrichment entirely when nothing can run any more.
     if (this.runnableHooks(projection.event, accepted).length === 0) {
       return
     }
@@ -347,21 +332,13 @@ export class HookService implements HookObserver {
       return
     }
 
-    // Authoritative revalidation: enrichment is asynchronous, so eligibility is settled here
-    // rather than before it.
     for (const hook of this.runnableHooks(projection.event, accepted)) {
-      // Per-command isolation: one failing hook must not affect its siblings or the next event.
       void this.runHookCommand(hook, payload).catch((error) => {
         console.warn(`[HooksNotifications] Hook "${hook.name}" failed:`, error)
       })
     }
   }
 
-  /**
-   * A hook runs only if it was eligible when the event happened and is still eligible now under
-   * the same command, so a hook enabled or edited afterwards never receives an earlier event and
-   * one disabled meanwhile stops receiving queued ones.
-   */
   private runnableHooks(
     event: HookEventName,
     accepted: readonly AcceptedHook[]
@@ -380,7 +357,6 @@ export class HookService implements HookObserver {
     let resolvedModelId = modelId
     let resolvedWorkdir = projectDir
 
-    // Only an unanswered field triggers a lookup; an explicit null is already a resolved answer.
     if (
       sessionId &&
       (providerId === undefined || modelId === undefined || projectDir === undefined)
@@ -499,8 +475,6 @@ export class HookService implements HookObserver {
         resolve(result)
       }
 
-      // Every settlement path reports diagnostics through here, so redaction cannot be forgotten
-      // on one of them.
       const diagnostics = () => ({
         stdout: redactSensitiveText(truncateText(stdout, DIAGNOSTIC_TEXT_LIMIT), secrets),
         stderr: redactSensitiveText(truncateText(stderr, DIAGNOSTIC_TEXT_LIMIT), secrets)
@@ -510,11 +484,7 @@ export class HookService implements HookObserver {
         timedOut = true
         try {
           child.kill('SIGKILL')
-        } catch {
-          // ignore
-        }
-        // A killed shell can keep its process tree alive and never emit `close`, so the timeout
-        // settles the result itself instead of waiting for an exit that may never arrive.
+        } catch {}
         finalize({
           success: false,
           durationMs: Date.now() - start,
@@ -561,14 +531,10 @@ export class HookService implements HookObserver {
       } catch (error) {
         try {
           child.stdin?.end()
-        } catch {
-          // ignore
-        }
+        } catch {}
         try {
           child.kill('SIGKILL')
-        } catch {
-          // ignore
-        }
+        } catch {}
         clearTimeout(timeout)
         finalize({
           success: false,
@@ -592,7 +558,6 @@ const cloneConfig = (config: HooksNotificationsSettings): HooksNotificationsSett
   hooks: config.hooks.map((hook) => ({ ...hook, events: [...hook.events] }))
 })
 
-// Owns a private copy so the settings port never observes the delivery path freezing its result.
 const buildConfigSnapshot = (source: HooksNotificationsSettings): HookConfigSnapshot => {
   const config = cloneConfig(source)
   const subscribedEvents = new Set<HookEventName>()

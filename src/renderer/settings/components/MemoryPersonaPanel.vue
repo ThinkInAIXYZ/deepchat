@@ -233,7 +233,6 @@ async function confirmRollback(): Promise<void> {
       }
       return
     }
-    // Main broadcasts memory.updated for applied mutations.
     rollbackRequest.value = { status: 'idle' }
   } catch (error) {
     if (props.agentId === pendingRequest.agentId && rollbackRequest.value === pendingRequest) {

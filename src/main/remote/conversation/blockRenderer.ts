@@ -388,9 +388,6 @@ export const buildRemoteRenderableBlocks = async (
   const rendered: RemoteRenderableBlock[] = []
 
   for (const [index, block] of blocks.entries()) {
-    // Remote rendering intentionally leaves `plan`, `action`, `audio`, and
-    // `artifact-thinking` out of the transcript path: remote control is private-chat
-    // only, and action blocks are handled separately by `collectPendingInteraction`.
     if (block.type === 'content' && isRenderableNarrativeBlock(block)) {
       rendered.push({
         key: `${messageId}:${index}:answer`,

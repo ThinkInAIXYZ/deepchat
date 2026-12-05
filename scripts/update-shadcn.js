@@ -8,7 +8,6 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 const projectRoot = join(__dirname, '..')
 
-// 这里放你要维护的shadcn组件列表
 const components = [
   "accordion",
   "alert",
@@ -59,7 +58,6 @@ const components = [
   'spinner'
 ]
 
-// 批量更新组件
 function updateComponents() {
   if (components.length === 0) {
     console.log('组件列表为空，请在脚本中配置组件')
@@ -77,5 +75,4 @@ function updateComponents() {
   }
 }
 
-// 执行更新
 updateComponents()

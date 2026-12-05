@@ -1,7 +1,7 @@
 <template>
   <section
     v-if="loading || loadError || delegations.length > 0"
-    class="space-y-2 rounded-lg border bg-muted/10 p-2.5"
+    class="space-y-2 py-2"
     data-testid="live-delegation-panel"
   >
     <div class="flex items-center gap-2">
@@ -31,7 +31,7 @@
       <article
         v-for="delegation in delegations"
         :key="delegation.id"
-        class="rounded-md border bg-background px-2.5 py-2"
+        class="rounded-lg border bg-card px-2.5 py-2"
         :data-testid="`live-delegation-${delegation.id}`"
       >
         <div class="flex items-start gap-2">
@@ -44,11 +44,11 @@
               <p class="min-w-0 flex-1 truncate text-[11px] font-medium">
                 {{ delegation.title }}
               </p>
-              <span class="text-[9px] text-muted-foreground">
+              <span class="text-[11px] text-muted-foreground">
                 {{ statusLabel(delegation.status) }}
               </span>
             </div>
-            <p class="mt-0.5 truncate text-[9px] text-muted-foreground">
+            <p class="mt-0.5 truncate text-[11px] text-muted-foreground">
               {{ delegation.slotId }}
             </p>
             <p
@@ -191,8 +191,6 @@ watch(
   () => {
     actionError.value = null
     openingId.value = null
-    // Reconcile with the durable repository whenever the activity surface is mounted or switches
-    // Session. IPC events are an optimization, not the sole terminal-state delivery path.
     void liveDelegationStore.ensureLoaded(props.sessionId, { revalidate: true })
   },
   { immediate: true }

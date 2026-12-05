@@ -31,7 +31,6 @@ test('workspace HTML keeps modules but cannot access the app bridge @smoke', asy
     await app.page.evaluate(async (workspacePath) => {
       await window.deepchat.invoke('workspace.register', { mode: 'workspace', workspacePath })
     }, workspacePath)
-    // Exercise the real registered protocol independently of attachment MIME classification.
     const rootId = createHash('sha256').update(realpathSync(workspacePath)).digest('hex')
     const previewUrl = `workspace-preview://${rootId}/index.html`
 
@@ -116,7 +115,6 @@ test('main process rejects direct IPC from an unrelated document @smoke', async 
   const file = join(directory, 'untrusted.html')
   const preload = join(directory, 'probe.cjs')
   writeFileSync(file, '<!doctype html><html><body>IPC probe</body></html>')
-  // Deliberately bypass the normal preload gate to exercise the main-process boundary itself.
   writeFileSync(
     preload,
     `

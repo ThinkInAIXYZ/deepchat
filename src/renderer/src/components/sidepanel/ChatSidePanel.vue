@@ -50,14 +50,14 @@
         @mousedown="startResize"
       ></button>
 
-      <div class="flex h-11 items-center justify-between border-b px-3">
-        <div class="flex min-w-0 items-center gap-1 overflow-x-auto">
+      <div class="flex h-11 shrink-0 items-center justify-between gap-1 border-b bg-card px-2">
+        <div class="flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg bg-muted p-0.5">
           <button
-            class="rounded-md px-2.5 py-1 text-xs transition-colors duration-200 ease-out"
+            class="h-7 shrink-0 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             :class="
               sidepanelStore.activeTab === 'workspace'
-                ? 'bg-accent text-foreground'
-                : 'text-muted-foreground'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             type="button"
             :aria-pressed="sidepanelStore.activeTab === 'workspace'"
@@ -66,11 +66,11 @@
             {{ t('chat.workspace.title') }}
           </button>
           <button
-            class="rounded-md px-2.5 py-1 text-xs transition-colors duration-200 ease-out"
+            class="h-7 shrink-0 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             :class="
               sidepanelStore.activeTab === 'browser'
-                ? 'bg-accent text-foreground'
-                : 'text-muted-foreground'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             type="button"
             :aria-pressed="sidepanelStore.activeTab === 'browser'"
@@ -80,11 +80,11 @@
           </button>
           <button
             data-testid="terminal-sidepanel-tab"
-            class="rounded-md px-2.5 py-1 text-xs transition-colors duration-200 ease-out"
+            class="h-7 shrink-0 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             :class="
               sidepanelStore.activeTab === 'terminal'
-                ? 'bg-accent text-foreground'
-                : 'text-muted-foreground'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             type="button"
             :aria-pressed="sidepanelStore.activeTab === 'terminal'"
@@ -95,11 +95,11 @@
           <button
             v-if="sidepanelStore.mcpAppPreviewOwnerId"
             data-testid="mcp-app-sidepanel-tab"
-            class="rounded-md px-2.5 py-1 text-xs transition-colors duration-200 ease-out"
+            class="h-7 shrink-0 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             :class="
               sidepanelStore.activeTab === 'mcp-app'
-                ? 'bg-accent text-foreground'
-                : 'text-muted-foreground'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             type="button"
             :aria-pressed="sidepanelStore.activeTab === 'mcp-app'"
@@ -110,11 +110,11 @@
           <button
             v-if="uiSettingsStore.traceDebugEnabled"
             data-testid="tape-inspector-sidepanel-tab"
-            class="rounded-md px-2.5 py-1 text-xs transition-colors duration-200 ease-out"
+            class="h-7 shrink-0 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             :class="
               sidepanelStore.activeTab === 'tape-inspector'
-                ? 'bg-accent text-foreground'
-                : 'text-muted-foreground'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             type="button"
             :aria-pressed="sidepanelStore.activeTab === 'tape-inspector'"

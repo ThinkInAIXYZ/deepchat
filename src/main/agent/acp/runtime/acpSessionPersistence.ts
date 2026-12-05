@@ -401,7 +401,6 @@ export class AcpSessionPersistence {
         return home
       }
     } catch {
-      // fall through to process fallbacks
     }
 
     if (this.isWorkdirUsable(process.env.HOME)) {

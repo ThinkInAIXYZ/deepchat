@@ -1,6 +1,7 @@
 import { electronApp } from '@electron-toolkit/utils'
-import { app } from 'electron'
+import { app, nativeTheme } from 'electron'
 import { createSettingsStore } from '@/config/settingsStore'
+import { getStoredTheme } from '@/desktop/settings'
 import { SecretStore } from '@/config/secretStore'
 import { DatabaseSecurityService } from './databaseSecurity'
 import { proxyConfig } from '@/platform/proxy'
@@ -34,12 +35,19 @@ export async function startMainProcess(
   let mainProcess: MainProcessControl | undefined
   let database: Awaited<ReturnType<typeof initializeMainDatabaseWithRecovery>> | undefined
 
-  await splashWindow.create()
-
   try {
     electronApp.setAppUserModelId('com.wefonk.deepchat')
-    await SyncImportRecovery.recover(app.getPath('userData'))
+    const userDataPath = app.getPath('userData')
+    const earlySplash = (await SyncImportRecovery.hasPending(userDataPath))
+      ? splashWindow.create().catch(() => {
+          console.warn('Startup splash unavailable during import recovery')
+        })
+      : undefined
+    await SyncImportRecovery.recover(userDataPath)
     const settingsStore = createSettingsStore()
+    nativeTheme.themeSource = getStoredTheme(settingsStore)
+    await earlySplash
+    await splashWindow.create()
     setMainLoggingEnabled(settingsStore.get<boolean>('loggingEnabled') ?? false)
     const secretStore = new SecretStore(settingsStore)
     const privacySettings = new PrivacySettings(settingsStore)

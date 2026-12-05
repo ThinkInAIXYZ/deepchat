@@ -6,16 +6,17 @@ import type {
   WeixinIlinkInboundMessage,
   WeixinIlinkRuntimeStatusSnapshot
 } from '../../types'
-import { buildWeixinIlinkBindingMeta, buildWeixinIlinkEndpointKey } from '../../types'
-import type { RemoteConversationExecution } from '../../conversation/runner'
+import {
+  WEIXIN_ILINK_REMOTE_COMMANDS,
+  buildWeixinIlinkBindingMeta,
+  buildWeixinIlinkEndpointKey
+} from '../../types'
+import { TextCommandRouter, type TextCommandResult } from '../textCommandRouter'
 import { RemoteBindingStore } from '../../binding/store'
 import { RemoteConversationRunner } from '../../conversation/runner'
 import { WeixinIlinkAuthGuard } from './authGuard'
 
-export interface WeixinIlinkCommandRouteResult {
-  replies: string[]
-  conversation?: RemoteConversationExecution
-}
+export type WeixinIlinkCommandRouteResult = TextCommandResult
 
 type WeixinIlinkCommandRouterDeps = {
   authGuard: WeixinIlinkAuthGuard
@@ -26,59 +27,7 @@ type WeixinIlinkCommandRouterDeps = {
 
 const PENDING_ALLOWED_COMMANDS = new Set(['start', 'help', 'status', 'open', 'pending'])
 
-const COMMANDS: Array<{
-  command: string
-  description: string
-}> = [
-  {
-    command: 'start',
-    description: 'Show remote control status'
-  },
-  {
-    command: 'help',
-    description: 'Show available commands'
-  },
-  {
-    command: 'new',
-    description: 'Start a new session'
-  },
-  {
-    command: 'sessions',
-    description: 'List recent sessions'
-  },
-  {
-    command: 'use',
-    description: 'Bind a listed session'
-  },
-  {
-    command: 'stop',
-    description: 'Stop the active generation'
-  },
-  {
-    command: 'open',
-    description: 'Open the current session on desktop'
-  },
-  {
-    command: 'pending',
-    description: 'Show the current pending interaction'
-  },
-  {
-    command: 'model',
-    description: 'View or switch the current model'
-  },
-  {
-    command: 'agent',
-    description: 'View or switch the current agent'
-  },
-  {
-    command: 'status',
-    description: 'Show runtime and session status'
-  }
-]
-
-export class WeixinIlinkCommandRouter {
-  constructor(private readonly deps: WeixinIlinkCommandRouterDeps) {}
-
+export class WeixinIlinkCommandRouter extends TextCommandRouter<WeixinIlinkCommandRouterDeps> {
   async handleMessage(message: WeixinIlinkInboundMessage): Promise<WeixinIlinkCommandRouteResult> {
     const endpointKey = buildWeixinIlinkEndpointKey(message.accountId, message.userId)
     const bindingMeta = buildWeixinIlinkBindingMeta({
@@ -255,194 +204,7 @@ export class WeixinIlinkCommandRouter {
     }
   }
 
-  private async handleModelCommand(
-    message: WeixinIlinkInboundMessage,
-    endpointKey: string
-  ): Promise<WeixinIlinkCommandRouteResult> {
-    const session = await this.deps.runner.getCurrentSession(endpointKey)
-    if (!session) {
-      return {
-        replies: ['No bound session. Send a message, /new, or /use first.']
-      }
-    }
-
-    if (await this.deps.runner.isSessionModelLocked(session)) {
-      return {
-        replies: ['ACP sessions lock the model. Change the channel default agent instead.']
-      }
-    }
-
-    const providers = await this.deps.runner.listAvailableModelProviders()
-    if (providers.length === 0) {
-      return {
-        replies: ['No enabled providers or models are available.']
-      }
-    }
-
-    const rawArgs = message.command?.args?.trim() ?? ''
-    if (!rawArgs) {
-      return {
-        replies: [this.formatModelOverview(session, providers)]
-      }
-    }
-
-    const [providerId, ...modelParts] = rawArgs.split(/\s+/)
-    const modelId = modelParts.join(' ').trim()
-    if (!providerId || !modelId) {
-      return {
-        replies: ['Usage: /model <providerId> <modelId>']
-      }
-    }
-
-    const provider = providers.find((item) => item.providerId === providerId)
-    const model = provider?.models.find((item) => item.modelId === modelId)
-    if (!provider || !model) {
-      return {
-        replies: [
-          `Model "${providerId} ${modelId}" is not enabled.\n\n${this.formatModelOverview(session, providers)}`
-        ]
-      }
-    }
-
-    const updatedSession = await this.deps.runner.setSessionModel(
-      endpointKey,
-      provider.providerId,
-      model.modelId
-    )
-
-    return {
-      replies: [
-        [
-          'Model updated.',
-          `Session: ${this.formatSessionLabel(updatedSession)}`,
-          `Provider: ${provider.providerName}`,
-          `Model: ${model.modelName}`
-        ].join('\n')
-      ]
-    }
-  }
-
-  private async handleAgentCommand(
-    message: WeixinIlinkInboundMessage,
-    endpointKey: string
-  ): Promise<WeixinIlinkCommandRouteResult> {
-    const session = await this.deps.runner.getCurrentSession(endpointKey)
-    if (!session) {
-      return {
-        replies: ['No bound session. Send a message, /new, or /use first.']
-      }
-    }
-
-    const agents = await this.deps.runner.listAvailableAgents()
-    if (agents.length === 0) {
-      return {
-        replies: ['No enabled agents are available.']
-      }
-    }
-
-    const rawArgs = message.command?.args?.trim() ?? ''
-    if (!rawArgs) {
-      return {
-        replies: [this.formatAgentOverview(session, agents)]
-      }
-    }
-
-    const result = await this.deps.runner.setChannelDefaultAgent(endpointKey, rawArgs)
-    return {
-      replies: [
-        [
-          `Agent switched to ${result.agent.agentName} [${result.agent.agentId}] (${result.agent.agentType === 'acp' ? 'ACP' : 'DeepChat'}).`,
-          `Started a new session: ${this.formatSessionLabel(result.session)}`,
-          result.session.providerId
-            ? `Provider / Model: ${result.session.providerId} / ${result.session.modelId || 'none'}`
-            : 'Provider / Model: none'
-        ].join('\n')
-      ]
-    }
-  }
-
-  private async handlePendingTextResponse(
-    endpointKey: string,
-    text: string,
-    interaction: RemotePendingInteraction
-  ): Promise<WeixinIlinkCommandRouteResult> {
-    const response = this.resolvePendingTextResponse(text, interaction)
-    if (!response) {
-      return {
-        replies: [this.formatPendingTextReplyHint(interaction)]
-      }
-    }
-
-    const result = await this.deps.runner.respondToPendingInteraction(endpointKey, response)
-    return {
-      replies: [
-        result.waitingForUserMessage
-          ? 'Reply with your answer in your next message.'
-          : this.describeInteractionResponse(interaction, response)
-      ],
-      ...(result.execution ? { conversation: result.execution } : {})
-    }
-  }
-
-  private resolvePendingTextResponse(
-    text: string,
-    interaction: RemotePendingInteraction
-  ): ToolInteractionResponse | null {
-    const normalized = text.trim()
-    if (!normalized) {
-      return null
-    }
-
-    if (interaction.type === 'permission') {
-      const lowered = normalized.toLowerCase()
-      if (lowered === 'allow') {
-        return { kind: 'permission', granted: true }
-      }
-      if (lowered === 'deny') {
-        return { kind: 'permission', granted: false }
-      }
-      return null
-    }
-
-    const question = interaction.question
-    if (!question) {
-      return null
-    }
-
-    if (!question.multiple) {
-      if (/^\d+$/.test(normalized)) {
-        const optionIndex = Number.parseInt(normalized, 10)
-        if (optionIndex > 0 && optionIndex <= question.options.length) {
-          return {
-            kind: 'question_option',
-            optionLabel: question.options[optionIndex - 1].label
-          }
-        }
-      }
-
-      const matchedOption = question.options.find(
-        (option) =>
-          option.label.localeCompare(normalized, undefined, { sensitivity: 'accent' }) === 0
-      )
-      if (matchedOption) {
-        return {
-          kind: 'question_option',
-          optionLabel: matchedOption.label
-        }
-      }
-    }
-
-    if (question.multiple || question.custom !== false) {
-      return {
-        kind: 'question_custom',
-        answerText: normalized
-      }
-    }
-
-    return null
-  }
-
-  private describeInteractionResponse(
+  protected override describeInteractionResponse(
     interaction: RemotePendingInteraction,
     response: ToolInteractionResponse
   ): string {
@@ -473,21 +235,23 @@ export class WeixinIlinkCommandRouter {
     ].join('\n')
   }
 
-  private formatPendingCommandBlockedMessage(interaction: RemotePendingInteraction): string {
+  protected override formatPendingCommandBlockedMessage(
+    interaction: RemotePendingInteraction
+  ): string {
     return [
       'Finish the current pending interaction first.',
       this.formatPendingInteraction(interaction)
     ].join('\n\n')
   }
 
-  private formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
+  protected override formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
     return [
       'That reply could not be matched to the pending interaction.',
       this.formatPendingInteraction(interaction)
     ].join('\n\n')
   }
 
-  private formatPendingStatus(interaction: RemotePendingInteraction): string {
+  protected override formatPendingStatus(interaction: RemotePendingInteraction): string {
     return interaction.type === 'permission'
       ? interaction.permission?.description || interaction.toolName
       : interaction.question?.question || interaction.toolName
@@ -507,19 +271,19 @@ export class WeixinIlinkCommandRouter {
   private formatHelpMessage(): string {
     return [
       'Available commands:',
-      ...COMMANDS.map((item) => `/${item.command} - ${item.description}`)
+      ...WEIXIN_ILINK_REMOTE_COMMANDS.map((item) => `/${item.command} - ${item.description}`)
     ].join('\n')
   }
 
-  private formatSessionLabel(session: SessionWithState): string {
+  protected override formatSessionLabel(session: SessionWithState): string {
     return `${session.title || 'Untitled'} (${session.id})`
   }
 
-  private formatSessionLine(session: SessionWithState, index: number): string {
+  protected override formatSessionLine(session: SessionWithState, index: number): string {
     return `${index}. ${this.formatSessionLabel(session)}`
   }
 
-  private formatModelOverview(
+  protected override formatModelOverview(
     session: SessionWithState,
     providers: TelegramModelProviderOption[]
   ): string {
@@ -533,7 +297,10 @@ export class WeixinIlinkCommandRouter {
     ].join('\n')
   }
 
-  private formatAgentOverview(session: SessionWithState, agents: TelegramAgentOption[]): string {
+  protected override formatAgentOverview(
+    session: SessionWithState,
+    agents: TelegramAgentOption[]
+  ): string {
     return [
       `Current agent: ${session.agentId || 'none'}`,
       'Usage: /agent <id>',

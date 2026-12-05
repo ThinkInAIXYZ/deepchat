@@ -1,5 +1,3 @@
-//! Product configuration is a plugin concern. Selection, connection resolution,
-//! retries, cancellation and inference remain dim's native operations.
 use dim_agent_capabilities::{
     auxiliary_model::{self, AuxiliaryTarget},
     file_storage::FileStorage,
@@ -132,7 +130,6 @@ impl DynPlugin for Models {
                         result = &mut operation => result,
                         _ = closed => {
                             run_cancel.cancel();
-                            // Join native cancellation; do not detach a model request.
                             operation.await
                         }
                     }

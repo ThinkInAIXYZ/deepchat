@@ -22,7 +22,6 @@ import {
   type OwnedSkillExecutionPackageTree
 } from '@/skill/skillExecutionPackageTree'
 
-// Configuration with environment variable support
 const FOREGROUND_PREVIEW_CHARS = 12000
 const FINISHED_SESSION_RETENTION_MS = 5 * 60 * 1000
 const COMPLETED_SESSION_RECONCILIATION_MS = 5 * 60 * 1000
@@ -39,7 +38,7 @@ export const getBackgroundExecConfig = () => ({
         '500',
       10
     ) || 500,
-  offloadThresholdChars: 10000 // Offload to file when output exceeds this
+  offloadThresholdChars: 10000
 })
 
 const getConfig = getBackgroundExecConfig
@@ -78,7 +77,6 @@ export interface BackgroundExecStartOptions {
   previewChars?: number
   offloadThresholdChars?: number
   maxOutputBytes?: number
-  /** Ownership transfers to the background manager as soon as start is called. */
   ownedSkillExecutionPackageTree?: OwnedSkillExecutionPackageTree
 }
 

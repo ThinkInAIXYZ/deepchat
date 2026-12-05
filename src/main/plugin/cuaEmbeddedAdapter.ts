@@ -391,8 +391,6 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
         'serve',
         '--embedded',
         '--parent-liveness-stdio',
-        // This skips only upstream's macOS TCC onboarding UI. Agent/tool
-        // authorization remains fixed by --permission-mode standard.
         '--no-permissions-gate',
         '--socket',
         endpoint,
@@ -551,8 +549,6 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
           { cause: error }
         )
       }
-      // A missing/refused endpoint does not attest any process. Never trust
-      // the persisted PID for termination; POSIX identity cleanup is safe.
     }
 
     if (this.options.platform === 'win32') {

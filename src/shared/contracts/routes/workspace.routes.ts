@@ -53,11 +53,11 @@ export const workspaceUnwatchRoute = defineRouteContract({
   })
 })
 
+const workspacePathInputSchema = () => z.object({ path: z.string().min(1) })
+
 export const workspaceReadDirectoryRoute = defineRouteContract({
   name: 'workspace.readDirectory',
-  input: z.object({
-    path: z.string().min(1)
-  }),
+  input: workspacePathInputSchema(),
   output: z.object({
     nodes: z.array(WorkspaceFileNodeSchema)
   })
@@ -65,9 +65,7 @@ export const workspaceReadDirectoryRoute = defineRouteContract({
 
 export const workspaceExpandDirectoryRoute = defineRouteContract({
   name: 'workspace.expandDirectory',
-  input: z.object({
-    path: z.string().min(1)
-  }),
+  input: workspacePathInputSchema(),
   output: z.object({
     nodes: z.array(WorkspaceFileNodeSchema)
   })
@@ -75,9 +73,7 @@ export const workspaceExpandDirectoryRoute = defineRouteContract({
 
 export const workspaceRevealFileInFolderRoute = defineRouteContract({
   name: 'workspace.revealFileInFolder',
-  input: z.object({
-    path: z.string().min(1)
-  }),
+  input: workspacePathInputSchema(),
   output: z.object({
     revealed: z.boolean()
   })
@@ -85,9 +81,7 @@ export const workspaceRevealFileInFolderRoute = defineRouteContract({
 
 export const workspaceOpenFileRoute = defineRouteContract({
   name: 'workspace.openFile',
-  input: z.object({
-    path: z.string().min(1)
-  }),
+  input: workspacePathInputSchema(),
   output: z.object({
     opened: z.boolean()
   })
@@ -95,9 +89,7 @@ export const workspaceOpenFileRoute = defineRouteContract({
 
 export const workspaceListFileOpenAppsRoute = defineRouteContract({
   name: 'workspace.listFileOpenApps',
-  input: z.object({
-    path: z.string().min(1)
-  }),
+  input: workspacePathInputSchema(),
   output: z.object({
     apps: z.array(WorkspaceFileOpenAppSchema)
   })
@@ -116,9 +108,7 @@ export const workspaceOpenFileWithAppRoute = defineRouteContract({
 
 export const workspaceReadFilePreviewRoute = defineRouteContract({
   name: 'workspace.readFilePreview',
-  input: z.object({
-    path: z.string().min(1)
-  }),
+  input: workspacePathInputSchema(),
   output: z.object({
     preview: WorkspaceFilePreviewSchema.nullable()
   })

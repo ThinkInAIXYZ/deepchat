@@ -32,7 +32,6 @@ type ConversationRow = {
   parent_selection: string | null
 }
 
-// 解析 JSON 字段
 function getJsonField<T>(val: string | null | undefined, fallback: T): T {
   try {
     return val ? JSON.parse(val) : fallback
@@ -137,53 +136,43 @@ export class ConversationsTable extends BaseTable {
   getMigrationSQL(version: number): string | null {
     if (version === 1) {
       return `
-        -- 添加 is_new 字段
         ALTER TABLE conversations ADD COLUMN is_new INTEGER DEFAULT 1;
 
-        -- 移除 user_id 字段
         ALTER TABLE conversations DROP COLUMN user_id;
 
-        -- 更新所有现有会话的 is_new 为 0
         UPDATE conversations SET is_new = 0;
       `
     }
     if (version === 2) {
       return `
-        -- 添加 artifacts 开关
         ALTER TABLE conversations ADD COLUMN artifacts INTEGER DEFAULT 0;
         UPDATE conversations SET artifacts = 0;
       `
     }
     if (version === 3) {
       return `
-        --- 添加 enabled_mcp_tools 字段
         ALTER TABLE conversations ADD COLUMN enabled_mcp_tools TEXT DEFAULT '[]';
       `
     }
     if (version === 4) {
       return `
-        -- 添加 thinking_budget 字段
         ALTER TABLE conversations ADD COLUMN thinking_budget INTEGER DEFAULT NULL;
       `
     }
     if (version === 5) {
       return `
-        -- 回滚脏数据 enabled_mcp_tools
         UPDATE conversations SET enabled_mcp_tools = NULL WHERE enabled_mcp_tools = '[]';
       `
     }
     if (version === 6) {
       return `
-        -- 添加 reasoning_effort 字段
         ALTER TABLE conversations ADD COLUMN reasoning_effort TEXT DEFAULT NULL;
 
-        -- 添加 verbosity 字段
         ALTER TABLE conversations ADD COLUMN verbosity TEXT DEFAULT NULL;
       `
     }
     if (version === 7) {
       return `
-        -- 添加搜索相关字段
         ALTER TABLE conversations ADD COLUMN enable_search INTEGER DEFAULT NULL;
         ALTER TABLE conversations ADD COLUMN forced_search INTEGER DEFAULT NULL;
         ALTER TABLE conversations ADD COLUMN search_strategy TEXT DEFAULT NULL;
@@ -191,15 +180,12 @@ export class ConversationsTable extends BaseTable {
     }
     if (version === 8) {
       return `
-        -- 添加 agent_workspace_path 字段
         ALTER TABLE conversations ADD COLUMN agent_workspace_path TEXT DEFAULT NULL;
-        -- 添加 acp_workdir_map 字段
         ALTER TABLE conversations ADD COLUMN acp_workdir_map TEXT DEFAULT NULL;
       `
     }
     if (version === 9) {
       return `
-        -- 添加 parent 相关字段
         ALTER TABLE conversations ADD COLUMN parent_conversation_id TEXT DEFAULT NULL;
         ALTER TABLE conversations ADD COLUMN parent_message_id TEXT DEFAULT NULL;
         ALTER TABLE conversations ADD COLUMN parent_selection TEXT DEFAULT NULL;
@@ -209,7 +195,6 @@ export class ConversationsTable extends BaseTable {
     }
     if (version === 10) {
       return `
-        -- 添加 active_skills 字段
         ALTER TABLE conversations ADD COLUMN active_skills TEXT DEFAULT '[]';
         UPDATE conversations SET active_skills = '[]' WHERE active_skills IS NULL;
       `
@@ -270,7 +255,7 @@ export class ConversationsTable extends BaseTable {
       settings.modelId || 'gpt-4',
       1,
       settings.artifacts || 0,
-      0, // Default is_pinned to 0
+      0,
       settings.enabledMcpTools ? JSON.stringify(settings.enabledMcpTools) : 'NULL',
       settings.thinkingBudget !== undefined ? settings.thinkingBudget : null,
       settings.reasoningEffort !== undefined ? settings.reasoningEffort : null,
@@ -765,13 +750,11 @@ export class ConversationsTable extends BaseTable {
   }
 
   async rename(conversationId: string, title: string): Promise<void> {
-    // 新增 updatedAt 更新
     const updateStmt = this.db.prepare(`
       UPDATE conversations
       SET title = ?, is_new = 0, updated_at = ?
       WHERE conv_id = ?
     `)
-    // 传入当前时间
     updateStmt.run(title, Date.now(), conversationId)
   }
 

@@ -19,19 +19,17 @@
           @click="sidepanelStore.toggleWorkspace(workspaceSessionId)"
         />
       </div>
-      <!-- Main content area (centered) -->
       <div class="flex-1 flex flex-col items-center justify-center px-4 pb-12 sm:px-6">
-        <!-- Logo -->
-        <div class="mb-5">
-          <img src="@/assets/logo-dark.png" class="size-9" loading="lazy" />
+        <div class="mb-4">
+          <img src="@/assets/logo-dark.png" class="size-9" alt="" loading="lazy" />
         </div>
 
-        <!-- Heading -->
-        <h1 class="text-2xl font-semibold text-foreground mb-7">
+        <h1
+          class="mb-6 text-center text-2xl font-semibold tracking-tight text-balance text-foreground"
+        >
           {{ t('chat.newThread.title') }}
         </h1>
 
-        <!-- Input area -->
         <div
           ref="firstChatGuideHostRef"
           :class="['w-full max-w-[var(--dc-chat-content-width)] flex justify-center']"
@@ -39,7 +37,7 @@
           <ChatInputBox
             ref="chatInputRef"
             max-width-class="max-w-none"
-            :class="activeChatGuide?.key === 'first-chat' ? 'relative z-30 rounded-2xl' : ''"
+            :class="activeChatGuide?.key === 'first-chat' ? 'relative z-30' : ''"
             :model-value="message"
             :files="attachedFiles"
             :session-id="acpDraftSessionId"
@@ -118,7 +116,6 @@
 
         <div class="mt-2 w-full max-w-[var(--dc-chat-content-width)]">
           <div data-testid="new-thread-context-selectors" class="flex min-w-0 items-center gap-1">
-            <!-- Project selector -->
             <DropdownMenu>
               <DropdownMenuTrigger as-child>
                 <DcButton
@@ -452,8 +449,6 @@ const chatInputRef = ref<
 const isResolvingSessionReferences = computed(
   () => chatInputRef.value?.isResolvingSessionReferences?.() ?? false
 )
-// Same typing and paste routing as the chat page; the composer is the only
-// editable surface here, and it locks while a submission is in flight.
 useComposerInputRouting({
   isEnabled: () => !isSubmittingInput.value,
   chatInputRef
@@ -1314,7 +1309,6 @@ async function submitText(
 
   const agentId = submission.agentId
   if (!isAcp) await workspaceDraftTask
-  // Draft settings are only final once agent defaults apply; a failed load keeps the fallbacks.
   await currentDraftDefaultsTask?.catch(() => undefined)
   const targetLocalDraftId = !isAcp ? localDraftSessionId.value : null
   const projectDir = selectedSessionProjectDir.value

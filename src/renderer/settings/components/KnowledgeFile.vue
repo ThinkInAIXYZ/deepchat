@@ -1,8 +1,6 @@
 <template>
   <div class="w-full h-full flex flex-col gap-1.5 p-2">
-    <!-- 顶部 -->
     <div class="flex flex-row justify-between items-center gap-2">
-      <!-- 知识库信息 -->
       <div class="flex flex-row items-center gap-2">
         <Icon icon="lucide:book-marked" class="w-4 h-4 text-muted-foreground" />
         <span class="text-sm font-bold">
@@ -14,7 +12,6 @@
           </span>
         </span>
       </div>
-      <!-- 操作按钮 -->
       <div class="flex flex-row gap-2 shrink-0">
         <DcButton
           v-if="ctrlBtn === 'paused'"
@@ -54,7 +51,6 @@
       </div>
     </div>
     <DcInlineError v-if="pageError" :error="pageError" />
-    <!-- 文件上传 -->
     <div class="bg-card border border-border rounded-lg px-4 pb-2">
       <div class="text-sm p-2">
         {{ t('settings.knowledgeBase.file') }}
@@ -141,30 +137,32 @@
         </div>
       </div>
     </div>
-    <!-- 搜索弹窗 -->
     <Dialog v-model:open="isSearchDialogOpen">
       <DialogContent>
         <DialogHeader>
           <DialogTitle> {{ t('settings.knowledgeBase.searchKnowledge') }} </DialogTitle>
         </DialogHeader>
-        <div class="flex w-full items-center gap-1 relative">
-          <Input
-            v-model="searchKey"
-            :aria-label="t('settings.knowledgeBase.searchKnowledge')"
-            :disabled="loading"
-            :placeholder="t('settings.knowledgeBase.searchKnowledgePlaceholder')"
-            @update:model-value="searchError = null"
-          />
-          <DcButton
-            v-if="searchKey"
-            size="icon-xs"
-            variant="ghost"
-            icon="lucide:x"
-            :label="t('common.clear')"
-            :tooltip="t('common.clear')"
-            class="absolute right-16 text-xs text-muted-foreground rounded-full w-6 h-6 hover:bg-zinc-200"
-            @click.stop="clearSearchKey"
-          />
+        <div class="flex w-full items-center gap-2">
+          <div class="relative min-w-0 flex-1">
+            <Input
+              class="pe-9"
+              v-model="searchKey"
+              :aria-label="t('settings.knowledgeBase.searchKnowledge')"
+              :disabled="loading"
+              :placeholder="t('settings.knowledgeBase.searchKnowledgePlaceholder')"
+              @update:model-value="searchError = null"
+            />
+            <DcButton
+              v-if="searchKey"
+              size="icon-xs"
+              variant="ghost"
+              icon="lucide:x"
+              :label="t('common.clear')"
+              :tooltip="t('common.clear')"
+              class="absolute end-1 top-1/2 size-6 -translate-y-1/2 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+              @click.stop="clearSearchKey"
+            />
+          </div>
           <DcButton
             icon="lucide:search"
             :label="t('settings.knowledgeBase.searchKnowledge')"
@@ -186,39 +184,41 @@
               <div
                 v-for="item in searchResult"
                 :key="item.id"
-                class="relative px-6 py-4 mt-2 bg-card border border-border rounded-sm bg-secondary"
+                class="mt-2 min-w-0 space-y-2 rounded-lg border bg-card px-3 py-2"
               >
-                <div
-                  class="absolute right-10 top-1 text-xs text-white p-1 rounded-sm bg-primary-600"
-                >
-                  score:{{ (item.distance * 100).toFixed(2) + '%' }}
+                <div class="flex items-center justify-end gap-2">
+                  <span
+                    class="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
+                  >
+                    score: {{ (item.distance * 100).toFixed(2) + '%' }}
+                  </span>
+                  <TooltipProvider>
+                    <Tooltip :delay-duration="200">
+                      <TooltipTrigger as-child>
+                        <DcButton
+                          variant="ghost"
+                          size="sm"
+                          class="size-7 shrink-0 p-0"
+                          :aria-label="`${t(copyId === item.id ? 'common.copied' : 'common.copy')}: ${item.metadata.from}`"
+                          @click="handleCopy(item.metadata.content, item.id)"
+                        >
+                          <Icon v-if="copyId === item.id" icon="lucide:check" />
+                          <Icon v-else icon="lucide:copy" />
+                        </DcButton>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        <div v-if="copyId === item.id">
+                          {{ t('settings.knowledgeBase.copySuccess') }}
+                        </div>
+                        <div v-else>{{ t('settings.knowledgeBase.copy') }}</div>
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
                 </div>
-                <TooltipProvider>
-                  <Tooltip :delay-duration="200">
-                    <TooltipTrigger as-child>
-                      <DcButton
-                        variant="ghost"
-                        size="sm"
-                        class="absolute right-2 top-1 h-6 w-6 flex items-center justify-center rounded-sm hover:bg-primary/80 hover:text-white transition-colors"
-                        :aria-label="`${t(copyId === item.id ? 'common.copied' : 'common.copy')}: ${item.metadata.from}`"
-                        @click="handleCopy(item.metadata.content, item.id)"
-                      >
-                        <Icon v-if="copyId === item.id" icon="lucide:check" />
-                        <Icon v-else icon="lucide:copy" />
-                      </DcButton>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <div v-if="copyId === item.id">
-                        {{ t('settings.knowledgeBase.copySuccess') }} <
-                      </div>
-                      <div v-else>{{ t('settings.knowledgeBase.copy') }}</div>
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-                <div class="text-xs">
+                <div class="break-words text-xs leading-relaxed">
                   {{ item.metadata.content }}
                 </div>
-                <div class="border-t border-gray-300 pt-2 mt-2 text-xs text-muted-foreground">
+                <div class="break-words border-t pt-2 text-xs text-muted-foreground">
                   {{ t('settings.knowledgeBase.source') }} ：{{ item.metadata.from }}
                 </div>
               </div>
@@ -290,7 +290,6 @@ const ctrlBtn = computed(() => {
 })
 
 const { t } = useI18n()
-// 文件列表
 const fileList = ref<KnowledgeFileMessage[]>([])
 const pageError = ref<string | null>(null)
 const pageActionPending = ref(false)
@@ -303,7 +302,6 @@ const fileProgressById = reactive(
 const uploadInput = ref<HTMLInputElement | null>(null)
 const surfaceReady = ref(false)
 let uploadFailureSequence = 0
-// 允许的文件扩展名 - 动态加载
 const defaultSupported = ['txt', 'md', 'markdown', 'docx', 'pptx', 'pdf']
 const acceptExts = ref<string[]>([...defaultSupported])
 const deviceClient = createDeviceClient()
@@ -311,10 +309,8 @@ const fileClient = createFileClient()
 const knowledgeClient = createKnowledgeClient()
 let stopFileUpdated: (() => void) | null = null
 let stopFileProgress: (() => void) | null = null
-// 弹窗状态
 const isSearchDialogOpen = ref(false)
 
-// 打开搜索弹窗
 const openSearchDialog = () => {
   isSearchDialogOpen.value = true
   searchKey.value = ''
@@ -324,7 +320,6 @@ const openSearchDialog = () => {
   searchError.value = null
 }
 
-// 返回知识库页面
 const onReturn = () => {
   emit('hideKnowledgeFile')
 }
@@ -335,7 +330,6 @@ const searchResult = ref<QueryResult[]>([])
 const copyId = ref<string>('')
 const searchError = ref<string | null>(null)
 
-// 查询知识库
 const handleSearch = async () => {
   const query = searchKey.value.trim()
   if (!query || loading.value) return
@@ -354,7 +348,6 @@ const handleSearch = async () => {
   }
 }
 
-// 复制文本
 const handleCopy = (content: string, id: string) => {
   copyId.value = id
   deviceClient.copyText(content)
@@ -365,23 +358,19 @@ const clearSearchKey = () => {
   searchError.value = null
 }
 
-// 加载支持的文件扩展名
 const loadSupportedExtensions = async () => {
   try {
     const extensions = await knowledgeClient.getSupportedFileExtensions()
-    // 保证 defaultSupported 排在最前，且不重复
     const uniqueExts = Array.from(
       new Set(extensions.filter((ext) => !defaultSupported.includes(ext)))
     )
     acceptExts.value = [...defaultSupported, ...uniqueExts]
   } catch (error) {
     console.error('[KnowledgeFile] Failed to load supported extensions', error)
-    // 使用回退扩展名列表
     acceptExts.value = [...defaultSupported]
   }
 }
 
-// 文件点击上传
 const handleChange = async (event: Event) => {
   const input = event.target as HTMLInputElement
   const files = input.files
@@ -394,7 +383,6 @@ const handleChange = async (event: Event) => {
   }
 }
 
-// 加载文件列表
 const loadList = async () => {
   try {
     fileList.value = (await knowledgeClient.listFiles(props.builtinKnowledgeDetail.id)) || []
@@ -427,7 +415,6 @@ const toggleStatus = async (run: boolean) => {
   }
 }
 
-// 处理文件上传的通用方法
 const handleFileUpload = async (files: File[]) => {
   if (!surfaceReady.value || uploading.value || files.length === 0) return
   uploading.value = true
@@ -482,14 +469,12 @@ const handleFileUpload = async (files: File[]) => {
   }
 }
 
-// 上传文件到内置知识库 - 拖拽处理
 const handleDrop = async (e: DragEvent) => {
   if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
     await handleFileUpload(Array.from(e.dataTransfer.files))
   }
 }
 
-// 刪除文件
 const deleteFile = async (fileId: string) => {
   if (pendingFileActions.value.has(fileId)) return
   pendingFileActions.value.add(fileId)
@@ -510,7 +495,6 @@ const deleteFile = async (fileId: string) => {
   }
 }
 
-// 重新上传文件
 const reAddFile = async (file: KnowledgeFileMessage) => {
   if (pendingFileActions.value.has(file.id)) return
   pendingFileActions.value.add(file.id)
@@ -546,14 +530,12 @@ const reAddFile = async (file: KnowledgeFileMessage) => {
   }
 }
 
-// 初始化文件列表和支持的扩展名
 onMounted(() => {
   stopFileUpdated = knowledgeClient.onFileUpdated((data) => {
     const file = fileList.value.find((file) => file.id === data.id)
     if (!file) {
       return
     }
-    // 合并所有属性
     Object.assign(file, data)
     if (data.status !== 'processing') {
       fileProgressById.delete(data.id)

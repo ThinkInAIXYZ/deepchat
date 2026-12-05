@@ -27,7 +27,6 @@ export function writeDimProfileRecovery(
   return writeDurableJson(path.join(directory, 'recovery.json'), state)
 }
 
-/** Runs before Native starts. Repeating after an interrupted rollback preserves the original. */
 export async function recoverDimProfile(profileRoot: string, name: string): Promise<void> {
   if (!/^\.dim-restore-[a-zA-Z0-9]+$/.test(name))
     throw new Error('Invalid native recovery identity')

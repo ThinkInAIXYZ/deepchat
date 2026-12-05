@@ -15,9 +15,11 @@ export type AiSdkModelSourceStrategy =
   | 'runcrate'
   | 'cloudgpu'
   | 'obscurify'
+  | 'genmagic'
   | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
+  | 'apistore'
   | 'apimart'
   | 'chatgpt'
   | 'opencode-go'
@@ -52,6 +54,7 @@ export type AiSdkKeyStatusStrategy =
   | '302ai'
   | 'cherryin'
   | 'modelscope'
+  | 'genmagic'
   | 'uberllm'
 
 export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
@@ -79,7 +82,6 @@ export interface AiSdkProviderDefinition {
   checkMaxTokens?: number
   defaultHeadersPatch?: Record<string, string>
   anthropicBaseUrl?: string
-  /** The endpoint accepts text input only, whichever catalog a model id resolves against. */
   textOnlyInput?: boolean
 }
 
@@ -96,12 +98,6 @@ const OPENAI_BASE = createDefinition({
   embeddingStrategy: 'openai'
 })
 
-/**
- * Workers AI serves ordinary chat and embedding models through the OpenAI-compatible endpoints, so
- * the chat transport is the shared one. Its catalog is the Workers AI model search and its check is
- * the authenticated variant of it, both of which the provider class overrides: the `openai` catalog
- * path would ask for a `/models` route the OpenAI-compatible endpoint does not serve.
- */
 const WORKERS_AI = createDefinition({
   ...OPENAI_BASE,
   modelSource: 'workers-ai',
@@ -123,10 +119,6 @@ const CHINESE_SUMMARY_OPENAI = createDefinition({
   behaviorPreset: 'chinese-summary'
 })
 
-/**
- * Sign in with ChatGPT: the account owner supplies the bearer, the catalog is the account's own
- * `/v1/models`, and inference uses the public Responses API under the plan's preview rules.
- */
 const CHATGPT = createDefinition({
   runtimeKind: 'openai-responses',
   behaviorPreset: 'openai',
@@ -356,13 +348,27 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'synap',
-    // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
       checkStrategy: 'generate-text',
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none',
       checkModelId: 'qwen3-coder-30b',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
+    })
+  ],
+  [
+    'apistore',
+    // The public /v1/models catalog answers without a key, so check with a chat request.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'apistore',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'claude-haiku-5-5',
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
@@ -386,7 +392,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'llmtr',
-    // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
       checkStrategy: 'generate-text',
@@ -712,7 +717,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'trustedrouter',
-    // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
       checkStrategy: 'generate-text',
@@ -726,7 +730,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'straitly',
-    // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
       checkStrategy: 'generate-text',
@@ -740,7 +743,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'morse',
-    // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
       checkStrategy: 'generate-text',
@@ -753,11 +755,40 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
-    'atlara',
+    'brocoding',
     // GET /v1/models needs a valid key, so the default model-list check validates it.
     createDefinition({
       ...OPENAI_BASE,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'cysuo',
+    // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'atlara',
+    createDefinition({
+      ...OPENAI_BASE,
       credentialStrategy: 'api-key'
+    })
+  ],
+  [
+    'genmagic',
+    // /api/v1/models is public; verify credentials against authenticated GET /api/v1/usage.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'genmagic',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'genmagic',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [
@@ -770,7 +801,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'uncensoredlabs',
-    // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
       modelSource: 'uncensoredlabs',
@@ -794,7 +824,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'standardcompute',
-    // The public /v1/models catalog answers without a key, so check with a chat request.
     createDefinition({
       ...OPENAI_BASE,
       checkStrategy: 'generate-text',
@@ -858,7 +887,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'wiro',
-    // /v1/models needs the key, so listing models also checks the credential.
     createDefinition({
       ...OPENAI_BASE,
       modelSource: 'wiro',
@@ -905,7 +933,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'litellm',
-    // Self-hosted proxy: the key is optional (master or virtual key only when auth is on).
     createDefinition({
       ...OPENAI_BASE,
       modelSource: 'litellm',
@@ -914,7 +941,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'rapid-mlx',
-    // Local OpenAI-compatible server; API-key authentication is optional.
     createDefinition({
       ...OPENAI_BASE,
       modelSource: 'rapid-mlx'
@@ -922,7 +948,6 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'openllm',
-    // Local daemon at 127.0.0.1: the key is optional and the daemon uses the saved login.
     createDefinition({
       ...OPENAI_BASE,
       modelSource: 'openllm',
@@ -1153,14 +1178,11 @@ export function resolveAiSdkProviderDefinition(
   return PROVIDER_ID_REGISTRY.get(providerId) || PROVIDER_API_TYPE_REGISTRY.get(apiType) || null
 }
 
-// Catalog facts belong to a provider profile, not every provider sharing its transport.
 export function isProviderDbBackedProvider(providerId: string | undefined | null): boolean {
   const source = PROVIDER_ID_REGISTRY.get(providerId?.trim().toLowerCase() ?? '')?.modelSource
   return source === 'provider-db' || source === 'kimi-for-coding'
 }
 
-// Input modalities belong to the endpoint: model ids on a text-only provider must not inherit
-// image or audio input from the vendor catalog they resolve against.
 export function isTextOnlyInputProvider(providerId: string | undefined | null): boolean {
   return PROVIDER_ID_REGISTRY.get(providerId?.trim().toLowerCase() ?? '')?.textOnlyInput === true
 }

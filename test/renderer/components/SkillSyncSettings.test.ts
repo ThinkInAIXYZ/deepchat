@@ -469,7 +469,6 @@ describe('skill sync settings components', () => {
     await (wrapper.vm as any).executeExport()
     await flushPromises()
     expect((wrapper.vm as any).exportConfirmOpen).toBe(true)
-    // 部分失败走按钮 ⚠ + 内联错误，不再弹 toast
     expect(notifyRenderer).not.toHaveBeenCalled()
     expect((wrapper.vm as any).exportStatus).toBe('error')
     expect(wrapper.text()).toContain('settings.skills.importExport.result')

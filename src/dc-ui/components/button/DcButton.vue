@@ -18,7 +18,6 @@ const props = withDefaults(defineProps<DcButtonProps>(), {
   disabled: false,
   active: false,
   tooltipSideOffset: 4,
-  // The original DcButton tooltip rendered immediately; retain that default.
   tooltipDelayDuration: 0,
   tooltipIgnoreNonKeyboardFocus: true
 })
@@ -45,7 +44,7 @@ const buttonClass = computed(() =>
     isIconOnly.value &&
       (props.variant ?? 'default') === 'ghost' &&
       'text-muted-foreground hover:text-foreground',
-    props.active && 'text-[color:var(--text-primary)]',
+    props.active && 'bg-sidebar-accent text-sidebar-accent-foreground',
     props.class
   )
 )
@@ -65,6 +64,7 @@ if (import.meta.env.DEV && !accessibleName.value && isIconOnly.value && !slots.d
       <TooltipTrigger as-child>
         <Primitive
           data-slot="dc-button"
+          :aria-busy="loading || undefined"
           v-bind="$attrs"
           :as="as"
           :as-child="asChild"
@@ -88,6 +88,7 @@ if (import.meta.env.DEV && !accessibleName.value && isIconOnly.value && !slots.d
     <Primitive
       v-else
       data-slot="dc-button"
+      :aria-busy="loading || undefined"
       v-bind="$attrs"
       :as="as"
       :as-child="asChild"

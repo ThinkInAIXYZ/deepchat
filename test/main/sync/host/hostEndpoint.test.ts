@@ -7,8 +7,6 @@ import path from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// This suite exercises a real loopback listener against real files on disk, so the global
-// partial `fs` mock from test/setup.ts must not apply here.
 vi.unmock('fs')
 vi.unmock('node:fs')
 
@@ -21,10 +19,6 @@ const BACKUP_FORMAT_VERSION = 3
 const DB_PAYLOAD_BYTES = 1_500_000
 const REQUEST_RECEIVE_TIMEOUT_MS = 400
 
-/**
- * Exercises the real loopback listener: host mode is a security boundary, so these tests assert
- * observable HTTP behavior rather than internal wiring.
- */
 describe('SyncHostService endpoint', () => {
   let tempDir: string
   let syncDir: string
@@ -39,8 +33,6 @@ describe('SyncHostService endpoint', () => {
     syncDir = path.join(tempDir, 'sync')
     await mkdir(syncDir, { recursive: true })
 
-    // Random (and therefore incompressible) so the package keeps its real size; a repetitive
-    // payload compresses to a few kilobytes and hides streaming and resume behaviour.
     const payload = randomBytes(DB_PAYLOAD_BYTES)
     const archive = zipSync({
       'manifest.json': strToU8(
@@ -370,15 +362,12 @@ describe('SyncHostService endpoint', () => {
       const socket = connect({ host: '127.0.0.1', port })
       stalled.push(socket)
       await new Promise<void>((resolve) => socket.once('connect', () => resolve()))
-      // Announce a body that never arrives: these occupy slots without ever completing a request.
       socket.write(
         `POST ${SYNC_HOST_PATH_PREFIX}/pair HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n` +
           `Content-Type: application/json\r\nContent-Length: 100000\r\n\r\n`
       )
     }
     try {
-      // The newcomer must be admitted by evicting a stalled connection, not refused: otherwise
-      // anyone who learns the hostname can deny the user's own pairing with idle sockets.
       const response = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/handshake`, {
         signal: AbortSignal.timeout(3_000)
       })
@@ -397,15 +386,12 @@ describe('SyncHostService endpoint', () => {
         getUserDataPath: () => userData,
         getAppVersion: () => '9.9.9'
       })
-      // Two callers before the first load must not observe two different host identities: this is
-      // the value a slave compares against the pairing payload.
       const first = uninitialized.getHostId()
       const second = uninitialized.getHostId()
       expect(second).toBe(first)
 
       await uninitialized.initialize()
       expect(uninitialized.getHostId()).toBe(first)
-      // Flush the queued write before asserting durability from a second instance.
       await uninitialized.stop()
 
       const reloaded = new SyncHostService({
@@ -425,8 +411,6 @@ describe('SyncHostService endpoint', () => {
     const { token } = await pairDevice()
     await rm(publicationDir, { recursive: true })
 
-    // A storage failure is a transient condition a slave retries: it must see "no snapshot", never
-    // a 500 that looks like a broken host.
     const status = await fetch(`${baseUrl}${SYNC_HOST_PATH_PREFIX}/status`, {
       headers: { authorization: `Bearer ${token}` }
     })
@@ -457,7 +441,6 @@ describe('SyncHostService endpoint', () => {
     authority.restore(created.code, created.expiresAt, 1_003)
     expect(authority.consume(created.code, 1_004)).toBe('accepted')
 
-    // Never clobbers a code the user generated in the meantime, and never revives an expired one.
     const fresh = authority.create({ now: 2_000, ttlMs: 600_000 })
     authority.restore(created.code, created.expiresAt, 2_001)
     expect(authority.current(2_002)?.code).toBe(fresh.code)
@@ -471,7 +454,6 @@ describe('SyncHostService endpoint', () => {
     const authority = new SyncHostPairingAuthority(() => 'host-1')
     const created = authority.create({ now: 1_000, ttlMs: 600_000 })
 
-    // Far more failures than any per-code budget: the code must still be intact and usable.
     for (let attempt = 0; attempt < 200; attempt += 1) {
       expect(authority.consume('WRONGCODE', 1_000 + attempt)).toBe('invalid')
     }
@@ -497,7 +479,6 @@ describe('SyncHostService endpoint', () => {
     }
     expect(throttled).toBe(true)
 
-    // A fresh code minted for the user must still pair: the attacker only spent their own budget.
     const fresh = service.createPairingCode()
     expect(fresh).not.toBeNull()
   })
@@ -544,12 +525,8 @@ describe('SyncHostService endpoint', () => {
         consent: true
       })
       expect(firstToken.enabled).toBe(true)
-      // Release the listener seed.setEnabled(true) started before the files are removed.
       await seed.stop()
 
-      // A second instance that mutates before any explicit initialize() must not wipe the file.
-      // The mutation has to be a real one: with the read-modify-write bug this persisted the empty
-      // default state over the file, discarding the enabled flag and every device record.
       const late = new SyncHostService({
         createBackup: async () => null,
         getFolderPath: () => syncDir,

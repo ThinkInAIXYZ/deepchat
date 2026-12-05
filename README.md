@@ -528,8 +528,16 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://atlara.ai">Atlara</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/cysuo.svg" width="50" height="50" alt="Cysuo Icon"><br/>
+      <a href="https://cysuo.com">Cysuo</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/lazu.svg" width="50" height="50" alt="Lazu Icon"><br/>
       <a href="https://lazu.ai">Lazu</a>
+    </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/genmagic.svg" width="50" height="50" alt="GenMagic Icon"><br/>
+      <a href="https://genmagic.co">GenMagic</a>
     </td>
     <td>
       <img src="./src/renderer/src/assets/llm-icons/uncensoredlabs.svg" width="50" height="50" alt="UncensoredLabs Icon"><br/>
@@ -538,6 +546,14 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
     <td>
       <img src="./src/renderer/src/assets/llm-icons/infer.svg" width="50" height="50" alt="Infer Icon"><br/>
       <a href="https://infer.flow7.org">Infer</a>
+    </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/apistore.svg" width="50" height="50" alt="API Store Icon"><br/>
+      <a href="https://apistore.cloud/">API Store</a>
+    </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/brocoding.svg" width="50" height="50" alt="Brocoding Icon"><br/>
+      <a href="https://brocod.ing">Brocoding</a>
     </td>
   </tr>
 

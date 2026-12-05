@@ -3,7 +3,7 @@
     <div
       v-if="showRendererPip"
       ref="pipRef"
-      class="group pointer-events-auto absolute touch-none select-none overflow-hidden border bg-background shadow-2xl"
+      class="group pointer-events-auto absolute touch-none select-none overflow-hidden border border-border bg-card shadow-md"
       :class="[
         compact
           ? 'h-10 rounded-full'
@@ -65,7 +65,7 @@
           <Icon icon="lucide:bot" class="size-7 text-muted-foreground" />
         </div>
         <div
-          class="absolute inset-x-0 top-0 flex h-11 items-center gap-2 bg-gradient-to-b from-black/75 to-black/20 px-2 text-white transition-opacity motion-reduce:transition-none"
+          class="absolute inset-x-0 top-0 flex h-11 items-center gap-2 bg-black/80 px-2 text-white transition-opacity motion-reduce:transition-none"
           :class="
             toolbarVisible
               ? 'pointer-events-auto opacity-100'
@@ -101,7 +101,7 @@
           </DcButton>
         </div>
         <div
-          class="pointer-events-none absolute left-1/2 top-1/2 grid -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/55 p-2.5 text-white shadow-lg backdrop-blur-sm transition-opacity motion-reduce:transition-none"
+          class="pointer-events-none absolute left-1/2 top-1/2 grid -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/55 p-2.5 text-white shadow-sm transition-opacity motion-reduce:transition-none"
           :class="
             toolbarVisible
               ? 'opacity-100'

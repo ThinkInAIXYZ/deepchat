@@ -52,7 +52,6 @@ interface DimAgentOptions {
   titleChanged(sessionId: string, title: string): void
 }
 
-/** One composition of native owners behind the existing desktop backend contract. */
 export function createDimAgent(options: DimAgentOptions) {
   const { database, host, state } = options
   if (!host.usesNativePlugins)
@@ -87,8 +86,6 @@ export function createDimAgent(options: DimAgentOptions) {
     profiles,
     controls,
     identity: options.identity,
-    // The next admission compares the actual immutable native creation identity. No second
-    // desktop CWD or tool-mount authority is maintained.
     configurationChanged: async () => {}
   })
   const migration = new DimLegacyMigration({
@@ -118,7 +115,6 @@ export function createDimAgent(options: DimAgentOptions) {
     database,
     host,
     launch: (id) => settings.launch(id, true),
-    // A reader can hydrate and convert historical content without granting model execution.
     prepare: (binding) => migration.prepare(binding),
     opened: (binding) => titles.open(binding),
     closed: (id) => titles.close(id),
@@ -156,7 +152,6 @@ export function createDimAgent(options: DimAgentOptions) {
   const prepareNative = async (sessionId: string): Promise<void> => {
     await prepareHistory(sessionId)
     const binding = await transitions.ensureCreation(sessionId, await settings.creation(sessionId))
-    // This is the inference admission check. History-only model registration above cannot skip it.
     await settings.prepare(binding)
     await mcp.refresh(binding)
     await options.refreshTools(binding)

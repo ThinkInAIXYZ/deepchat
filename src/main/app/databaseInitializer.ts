@@ -47,17 +47,11 @@ type StartupSchemaDiagnosisResult =
     }
   | { outcome: 'unavailable' }
 
-/**
- * Database initialization interface
- */
 export interface IDatabaseInitializer {
   initialize(): Promise<MainDatabase>
   validateConnection(): Promise<boolean>
 }
 
-/**
- * DatabaseInitializer opens and validates the main database before module construction.
- */
 export class DatabaseInitializer implements IDatabaseInitializer {
   private dbPath: string
   private password?: string
@@ -66,7 +60,6 @@ export class DatabaseInitializer implements IDatabaseInitializer {
   private readonly now?: MonotonicClock
 
   constructor(options?: DatabaseInitializerOptions) {
-    // Initialize database path
     const dbDir = path.join(app.getPath('userData'), 'app_db')
     this.dbPath = options?.dbPath ?? path.join(dbDir, 'agent.db')
     this.password = options?.password
@@ -74,9 +67,6 @@ export class DatabaseInitializer implements IDatabaseInitializer {
     this.now = options?.now
   }
 
-  /**
-   * Initialize the database connection and perform setup
-   */
   async initialize(): Promise<MainDatabase> {
     const startedAt = readMonotonicNow(this.now)
     let repairAttempted = false
@@ -99,8 +89,6 @@ export class DatabaseInitializer implements IDatabaseInitializer {
             throw new Error('Database connection validation failed')
           }
 
-          // Startup checks use the fresh-install catalog so automatic repair does not create
-          // retired legacy conversation tables. Manual settings repair still uses the full catalog.
           const startupDiagnosis = await this.diagnoseStartupSchema()
           if (startupDiagnosis.outcome === 'unavailable') {
             schemaDiagnosis = 'unavailable'
@@ -184,8 +172,6 @@ export class DatabaseInitializer implements IDatabaseInitializer {
           console.warn(
             `DatabaseInitializer: Attempting one-off schema repair for ${classified.dedupeKey}`
           )
-          // Construction-time schema failures use the same startup catalog for the same reason:
-          // keep boot-time repair scoped to tables that fresh initialization owns.
           this.repairStartupSchema(getStartupSchemaCatalog())
         }
       }
@@ -204,16 +190,12 @@ export class DatabaseInitializer implements IDatabaseInitializer {
     }
   }
 
-  /**
-   * Validate database connection
-   */
   async validateConnection(): Promise<boolean> {
     if (!this.database) {
       return false
     }
 
     try {
-      // Test basic database functionality without relying on any specific table.
       await this.database.runTransaction(() => {})
       return true
     } catch (error) {
@@ -291,9 +273,7 @@ export class DatabaseInitializer implements IDatabaseInitializer {
   private notifyInitializationObserver(observation: DatabaseInitializationObservation): void {
     try {
       void Promise.resolve(this.observe(observation)).catch(() => undefined)
-    } catch {
-      // Diagnostics must not alter database initialization or recovery behavior.
-    }
+    } catch {}
   }
 
   private classifyInitializationFailure(

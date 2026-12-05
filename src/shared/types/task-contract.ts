@@ -134,7 +134,6 @@ export interface DeepChatLegacyTaskEvaluation {
   readonly evaluationHash: string
 }
 
-// Persistence readers accept the legacy arm; current writers use DeepChatTaskEvaluation only.
 export type DeepChatStoredTaskEvaluation = DeepChatTaskEvaluation | DeepChatLegacyTaskEvaluation
 
 export interface DeepChatTaskEvaluationSummary {
@@ -358,8 +357,6 @@ const DeepChatHandoffFormatRequirementSchema = z
   })
   .strict()
 
-// This validates the persisted/transport shape only. The main-process TaskContract domain owns
-// canonical normalization and contractHash verification.
 export const DeepChatTaskContractProjectionSchema: z.ZodType<DeepChatTaskContract> = z
   .object({
     schemaVersion: z.literal(DEEPCHAT_TASK_CONTRACT_SCHEMA_VERSION),

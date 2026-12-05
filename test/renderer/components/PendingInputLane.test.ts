@@ -146,7 +146,6 @@ function buildPendingInput(
 
 describe('PendingInputLane', () => {
   it('retains a failed draft and blocks duplicate saves until the callback resolves', async () => {
-    // jsdom lacks the Range geometry used by Tiptap's deferred focus scrolling.
     const createRange = document.createRange.bind(document)
     vi.spyOn(document, 'createRange').mockImplementation(() =>
       Object.assign(createRange(), {

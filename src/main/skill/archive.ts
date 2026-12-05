@@ -32,7 +32,6 @@ type ResolvedArchiveEntry = Readonly<{
 
 const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 
-/** Plugin snapshots cannot contain links or special files, including ZIP Unix attributes. */
 export async function assertRegularZipEntries(archivePath: string): Promise<string[]> {
   const executables: string[] = []
   const file = await fs.promises.open(archivePath, 'r')
@@ -197,9 +196,7 @@ export async function extractSkillArchive(
     if (fd !== undefined) {
       try {
         closeFile(fd)
-      } catch {
-        // Preserve the extraction or write failure that caused cleanup.
-      }
+      } catch {}
     }
   }
   const unzip = new Unzip((file) => {
@@ -259,9 +256,7 @@ export async function extractSkillArchive(
           if (final) {
             try {
               closeFile(fd)
-            } catch {
-              // Preserve the first extraction failure.
-            }
+            } catch {}
           }
           return
         }
@@ -309,9 +304,7 @@ export async function extractSkillArchive(
     for (const fd of openFiles) {
       try {
         closeFile(fd)
-      } catch {
-        // The original extraction error remains the actionable failure.
-      }
+      } catch {}
     }
   }
 }

@@ -19,7 +19,6 @@ async function writeUnattestableRecord(address: string, recordedAt: number): Pro
     .update(address)
     .digest('hex')
     .slice(0, 8)}.json`
-  // A live, unrelated pid with no recorded start time: the registry cannot attest it.
   await writeFile(
     path.join(records, name),
     JSON.stringify({

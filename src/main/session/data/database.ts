@@ -96,7 +96,6 @@ export class SessionDatabase {
     return new DimInputIntentsTable(this.getDatabase())
   }
 
-  /** Read-only archive port for first-continuation migration; never bootstraps a Tape. */
   get legacyTape() {
     return {
       getEffectiveViewInputRows: (sessionId: string) =>

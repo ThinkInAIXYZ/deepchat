@@ -11,15 +11,6 @@ import {
   type FakeRepository
 } from './support/memoryFakes'
 
-// Offline persona-evolution eval probes (US-6). Deterministic: a stub model stands in for the
-// distillation call and a keyword-vector stub for embeddings, so the guarded loop
-// (evolve -> draft -> approve -> inject) is reproducible with no real services. These guard the two
-// release-gate contracts before the experimental flag is ever recommended on:
-//   AC-6.1 cross-session self-model consistency + preference recall surviving evolution;
-//   AC-6.2 no drift of the active self-model without an explicit approval.
-// Runtime injection-seam coverage (resume / recovery) is owned by the stabilization injection
-// unification; here the contract is exercised at the presenter's single buildInjection source.
-
 const MODEL = { providerId: 'p', modelId: 'm' }
 const PERSONA_ON: DeepChatAgentConfig = {
   memoryEnabled: true,
@@ -46,8 +37,6 @@ function makeAgent(generateText: MemoryServiceDeps['generateText']) {
   return { presenter, repo }
 }
 
-// The distiller answers with `text` only for the persona-evolution prompt (keyed off its stable
-// marker), so an unrelated model call can never accidentally satisfy it.
 function distiller(text: string): MemoryServiceDeps['generateText'] {
   return async (_p: string, _m: string, prompt: string) =>
     prompt.includes('stable self-model') ? text : ''
@@ -77,15 +66,12 @@ describe('persona evolution eval probes (US-6)', () => {
     const baseline = (await presenter.buildInjection('a', 'q'))?.payload.selfModel
     expect(baseline).toBe('the approved baseline self-model')
 
-    // Several evolution rounds, each adding fresh high-importance units; none of them approved.
     for (let round = 0; round < 3; round += 1) {
       seedUnits(repo, 'a', 6, 3000 + round * 100)
       await presenter.maybeEvolvePersona('a', MODEL)
-      // The injected self-model is byte-for-byte unchanged on every round.
       expect((await presenter.buildInjection('a', 'q'))?.payload.selfModel).toBe(baseline)
       expect(repo.getActivePersona('a')?.content).toBe(baseline)
     }
-    // At most one outstanding draft accumulates; the rest are throttled before any model call.
     expect(presenter.listPersonaDrafts('a').length).toBeLessThanOrEqual(1)
   })
 })

@@ -16,13 +16,11 @@ export interface DimMediaSubmission {
   model?: DimModelId
   params?: { [key: string]: JsonValue }
   files?: DimMediaFile[]
-  // Reuse an identity only for the same admission; dim retains its original task.
   client_task_id?: string
 }
 export interface DimMediaTask {
   task_id: string
   client_task_id: string | null
-  // Original SDK replies may include a handle; the desktop port exposes its presence only.
   remote_handle?: string | null
   has_remote_handle?: boolean
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
@@ -42,13 +40,11 @@ export class DimMediaSubmissionError extends Error {
   }
 }
 
-/** Commands and bounded result reads only. dim owns scheduling, persistence and provider I/O. */
 export class DimModality {
   constructor(private readonly host: DimRuntimeSupervisor) {}
 
   async submit(input: DimMediaSubmission, signal?: AbortSignal): Promise<DimMediaTask> {
     signal?.throwIfAborted()
-    // A scoped caller keeps idle backup admission from stopping input preparation.
     const client = await this.host.openConnection()
     const clientTaskId = input.client_task_id ?? randomUUID()
     const submission = { ...input, client_task_id: clientTaskId } as unknown as JsonValue
@@ -134,7 +130,6 @@ export class DimModality {
       if (signal?.aborted) cancel()
       signal?.throwIfAborted()
       for (;;) {
-        // A long wait observes the native task. It never advances or re-submits it.
         const { task } = await client.call<{ task: DimMediaTask }>(
           this.method('wait'),
           { task_id: taskId, timeout_ms: 600_000 },
@@ -144,8 +139,6 @@ export class DimModality {
         if (task.state !== 'queued' && task.state !== 'running') return task
       }
     } catch (error) {
-      // Cancellation acknowledgement can race the wait reply. Preserve an unknown outcome
-      // instead of reporting a confirmed stop when the native cancel command failed.
       await cancelling
       signal?.throwIfAborted()
       throw error

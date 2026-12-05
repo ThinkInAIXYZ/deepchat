@@ -3,7 +3,6 @@ import { EMBEDDING_TEST_KEY, isNormalized } from '@/utils/vector'
 import type { DimModelCatalog } from './modelCatalog'
 import type { DimModelBridge } from './modelBridge'
 
-/** Bounded transport pages only; dim resolves connections, batches and executes inference. */
 export class DimEmbeddingModels {
   constructor(
     private readonly options: {

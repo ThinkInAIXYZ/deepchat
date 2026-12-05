@@ -123,7 +123,6 @@ export class UserPlugins {
     const pending = this.deps.store.pending()
     if (pending) {
       try {
-        // Publication was interrupted. Restore the complete prior revision before any execution.
         await this.deps.mcpSettings.restorePluginUpdate(pending.previous.pluginId)
         this.save({
           ...pending.previous,
@@ -195,9 +194,7 @@ export class UserPlugins {
         if (fs.existsSync(target)) {
           try {
             validTarget = (await snapshotPluginTree(target)) === record.digest
-          } catch {
-            /* Repair only inactive snapshots below. */
-          }
+          } catch {}
           if (!validTarget && previous?.enabled && previous.digest === record.digest)
             throw new Error('Disable the plugin before repairing its corrupted snapshot')
         }
@@ -241,7 +238,6 @@ export class UserPlugins {
               })
             }
             if (previous) await this.deps.mcpSettings.restorePluginUpdate(previous.pluginId)
-            // Restore persisted settings even when runtime cleanup prevents reactivation.
             if (cleanup.status === 'rejected') throw cleanup.reason
             if (restored.enabled) await this.activate(restored)
             this.save(restored)
@@ -300,7 +296,6 @@ export class UserPlugins {
   }
 
   disable(pluginId: string): Promise<PluginActionResult> {
-    // Revoke context and in-flight command eligibility synchronously, ahead of queued cleanup.
     this.revoked.add(pluginId)
     this.deps.hooks.unregister(pluginId)
     return this.result(async () => {
@@ -457,7 +452,6 @@ export class UserPlugins {
             }
           }
         })
-      // Connection failures remain component diagnostics; they do not discard enabled intent.
       if (registered.length && this.deps.mcpService.isReady())
         await this.deps.supervisor.reconcilePlugin(record.pluginId).catch(() => undefined)
       assertEnabled()

@@ -13,12 +13,10 @@ export function useMessageCapture() {
 
   const appVersion = ref('')
 
-  // Initialize app version
   deviceClient.getAppVersion().then((version) => {
     appVersion.value = version
   })
 
-  // Cache container element
   let containerCache: Element | null = null
 
   const getContainer = () => {
@@ -52,7 +50,6 @@ export function useMessageCapture() {
     captureHiddenElements.value = []
   }
 
-  // Clear cache on unmount
   onUnmounted(() => {
     containerCache = null
     restoreCaptureOverlays()

@@ -57,7 +57,6 @@ function runCommand(command, args, options) {
     throw new Error(`${command} ${args.join(' ')} failed`, { cause: result.error })
 }
 
-/** Prepare build-time dependencies before starting Electron, never during application startup. */
 export async function prepareDevRuntime({
   projectDir = repository,
   run = runCommand,
@@ -83,7 +82,6 @@ export async function prepareDevRuntime({
       return
     }
   } catch {
-    // Missing, outdated or damaged generated assets must be prepared before Electron starts.
   }
 
   const toolchain = await readFile(
@@ -135,7 +133,6 @@ export async function prepareDevRuntime({
     )
     releaseReady = manifest.version === lock.version && manifest.sourceCommit === lock.sourceCommit
   } catch {
-    // The verified official release supplies the native host's legal assets as well.
   }
   await run(
     process.execPath,

@@ -7,7 +7,6 @@ describe('isJevJudgmentModelId', () => {
     expect(isJevJudgmentModelId(' JEV ')).toBe(true)
     expect(isJevJudgmentModelId('jev-latest')).toBe(true)
     expect(isJevJudgmentModelId('jev-1.13.0')).toBe(true)
-    // A versioned third-party id stays in the family.
     expect(isJevJudgmentModelId('typesafe/jev-1.14.0')).toBe(true)
   })
 })

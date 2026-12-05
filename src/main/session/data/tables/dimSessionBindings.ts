@@ -26,7 +26,6 @@ interface Row {
   status: SessionStatus
 }
 
-/** Product identity and rebuildable projection cursor. Agent facts remain in dim's store. */
 export class DimSessionBindingsTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'dim_session_bindings')
@@ -87,7 +86,6 @@ export class DimSessionBindingsTable extends BaseTable {
       return binding
     })()
   }
-  /** The caller must atomically install the corresponding desktop read model. */
   replace(previous: DimSessionBinding, next: DimSessionBinding): void {
     if (
       previous.sessionId !== next.sessionId ||
@@ -121,7 +119,6 @@ export class DimSessionBindingsTable extends BaseTable {
       ownership.register(next)
     })()
   }
-  /** Must share the transaction of the associated transcript projection writes. */
   advance(previous: DimSessionBinding, next: DimSessionBinding): void {
     if (
       previous.sessionId !== next.sessionId ||

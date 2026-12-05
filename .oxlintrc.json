@@ -22,6 +22,10 @@
   ],
   "overrides": [
     {
+      "files": ["src/main/exporter/formats/userMessageText.ts", "src/main/skill/sync/security.ts"],
+      "rules": { "no-control-regex": "off" }
+    },
+    {
       "files": ["src/main/**/*.ts"],
       "rules": {
         "no-console": ["error", { "allow": ["warn", "error", "info", "debug", "trace"] }]

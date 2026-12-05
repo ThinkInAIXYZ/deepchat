@@ -4,6 +4,8 @@ description: Creating algorithmic art using p5.js with seeded randomness and int
 license: Complete terms in LICENSE.txt
 ---
 
+*DeepChat adapted this guide to identify the templates’ editing points by name.*
+
 Algorithmic philosophies are computational aesthetic movements that are then expressed through code. Output .md files (philosophy), .html files (interactive viewer), and .js files (generative algorithms).
 
 This happens in two steps:
@@ -110,7 +112,7 @@ With the philosophy AND conceptual framework established, express it through cod
 2. **Study** the exact structure, styling, and Anthropic branding
 3. **Use that file as the LITERAL STARTING POINT** - not just inspiration
 4. **Keep all FIXED sections exactly as shown** (header, sidebar structure, Anthropic colors/fonts, seed controls, action buttons)
-5. **Replace only the VARIABLE sections** marked in the file's comments (algorithm, parameters, UI controls for parameters)
+5. **Locate the editable parts by name** using the guide under “What's Fixed vs Variable” below.
 
 **Avoid:**
 - ❌ Creating HTML from scratch
@@ -134,27 +136,21 @@ To create gallery-quality computational art that lives and breathes, use the alg
 
 **Seeded Randomness (Art Blocks Pattern)**:
 ```javascript
-// ALWAYS use a seed for reproducibility
-let seed = 12345; // or hash from user input
+let seed = 12345;
 randomSeed(seed);
 noiseSeed(seed);
 ```
 
 **Parameter Structure - FOLLOW THE PHILOSOPHY**:
 
-To establish parameters that emerge naturally from the algorithmic philosophy, consider: "What qualities of this system can be adjusted?"
+Keep tunable values in `params` so the controls, reset action, and saved configurations share the same names. Always include `seed`, using an integer or a hash derived from user input. Choose quantities, scales, probabilities, ratios, angles, thresholds, and colors that express this artwork. For example:
 
 ```javascript
 let params = {
-  seed: 12345,  // Always include seed for reproducibility
-  // colors
-  // Add parameters that control YOUR algorithm:
-  // - Quantities (how many?)
-  // - Scales (how big? how fast?)
-  // - Probabilities (how likely?)
-  // - Ratios (what proportions?)
-  // - Angles (what direction?)
-  // - Thresholds (when does behavior change?)
+  seed: 12345,
+  branches: 6,
+  angle: Math.PI / 4,
+  colorPalette: ['#d97757', '#6a9bcc', '#788c5d']
 };
 ```
 
@@ -185,18 +181,7 @@ If the philosophy is about **controlled chaos**, consider using:
 
 To guide the implementation, let the conceptual essence inform creative and original choices. Build something that expresses the vision for this particular request.
 
-**Canvas Setup**: Standard p5.js structure:
-```javascript
-function setup() {
-  createCanvas(1200, 1200);
-  // Initialize your system
-}
-
-function draw() {
-  // Your generative algorithm
-  // Can be static (noLoop) or animated
-}
-```
+**Canvas setup.** In `setup()`, create the canvas, attach it to `#canvas-container`, and call `initializeSystem()`. Seed both random generators before creating any entities or sampling noise. For static art, generate once and call `noLoop()`. For animation, advance the simulation in `draw()` each frame and optionally stop after a fixed frame count. For control-driven redraws, use `noLoop()` with `redraw()` when inputs change.
 
 ### CRAFTSMANSHIP REQUIREMENTS
 
@@ -229,30 +214,20 @@ To allow exploration of the generative art, create a single, self-contained HTML
 The `templates/viewer.html` file is the foundation. It contains the exact structure and styling needed.
 
 **FIXED (always include exactly as shown):**
-- Layout structure (header, sidebar, main canvas area)
-- Anthropic branding (UI colors, fonts, gradients)
-- Seed section in sidebar:
-  - Seed display
-  - Previous/Next buttons
-  - Random button
-  - Jump to seed input + Go button
-- Actions section in sidebar:
-  - Regenerate button
-  - Reset button
+- Keep `.sidebar`, `.canvas-area`, `#canvas-container`, and the existing Anthropic UI colors, fonts, and gradients.
+- Keep the Seed block containing `#seed-input`, `updateSeedDisplay()`, `updateSeed()`, `previousSeed()`, `nextSeed()`, and `randomSeedAndUpdate()`. The input accepts a positive seed on change and restores the current seed on invalid input. Wire the finished artwork's Go button to `updateSeed()`.
+- Keep the Actions block and `resetParameters()` button. Adapt its control bindings when parameters change. Complete the regeneration and download actions described below for the finished artwork.
 
 **VARIABLE (customize for each artwork):**
-- The entire p5.js algorithm (setup/draw/classes)
-- The parameters object (define what the art needs)
-- The Parameters section in sidebar:
+- Set `.sidebar h1` and `.subtitle` to the artwork's title and description.
+- Implement the sketch in `initializeSystem()` and `draw()`. The starting template has empty `generateFlowField()`, `Particle`, and `draw()` definitions. Replace them with the fields, entities, and rendering your philosophy calls for.
+- Define the art's values in `params`. Keep `defaultParams` suitable for reset, including a separate copy of any palette you mutate in place.
+- Edit the `.control-group` elements under the **Parameters** heading and implement `updateParam()`. Match each control's `id` to its parameter key and its display to `<id>-value`. Update the display and apply the value live or rebuild the seeded system as needed.
   - Number of parameter controls
   - Parameter names
   - Min/max/step values for sliders
   - Control types (sliders, inputs, etc.)
-- Colors section (optional):
-  - Some art needs color pickers
-  - Some art might use fixed colors
-  - Some art might be monochrome (no color controls needed)
-  - Decide based on the art's needs
+- The optional **Colors** block contains `.color-group` elements. For adjustable colors, implement `updateColor()` to update the matching `params.colorPalette` entry and `<id>-value`. For a fixed palette or monochrome artwork, remove the block and its reset bindings.
 
 **Every artwork should have unique parameters and algorithm!** The fixed parts provide consistent UX - everything else expresses the unique vision.
 
@@ -272,34 +247,7 @@ The `templates/viewer.html` file is the foundation. It contains the exact struct
 - Generate 100 variations when requested (seeds 1-100)
 
 **3. Single Artifact Structure**
-```html
-<!DOCTYPE html>
-<html>
-<head>
-  <!-- p5.js from CDN - always available -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.7.0/p5.min.js"></script>
-  <style>
-    /* All styling inline - clean, minimal */
-    /* Canvas on top, controls below */
-  </style>
-</head>
-<body>
-  <div id="canvas-container"></div>
-  <div id="controls">
-    <!-- All parameter controls -->
-  </div>
-  <script>
-    // ALL p5.js code inline here
-    // Parameter objects, classes, functions
-    // setup() and draw()
-    // UI handlers
-    // Everything self-contained
-  </script>
-</body>
-</html>
-```
-
-**CRITICAL**: This is a single artifact. No external files, no imports (except p5.js CDN). Everything inline.
+Use the viewer's existing `<style>` for the layout and the final inline `<script>` for parameters, classes, `setup()`, `draw()`, and UI handlers. Keep p5.js 1.7.0 loaded from the template's CDN URL. A recipient can open the HTML file directly without companion scripts or stylesheets.
 
 **4. Implementation Details - BUILD THE SIDEBAR**
 
@@ -391,12 +339,15 @@ This skill includes helpful templates and documentation:
   - This is the foundation - contains the exact structure and Anthropic branding
   - **Keep unchanged**: Layout structure, sidebar organization, Anthropic colors/fonts, seed controls, action buttons
   - **Replace**: The p5.js algorithm, parameter definitions, and UI controls in Parameters section
-  - The extensive comments in the file mark exactly what to keep vs replace
+  - Use the selectors and function names under “What's Fixed vs Variable” to locate each edit.
 
 - **templates/generator_template.js**: Reference for p5.js best practices and code structure principles.
-  - Shows how to organize parameters, use seeded randomness, structure classes
-  - NOT a pattern menu - use these principles to build unique algorithms
-  - Embed algorithms inline in the HTML artifact (don't create separate .js files)
+  - `initializeSeed()` seeds both p5 generators. After seeding in `setup()` or `regenerate()`, rebuild the arrays, grids, starting positions, or other state your algorithm needs.
+  - For many interacting objects, initialize each `Entity` in its constructor. Use `update()` for physics, behavior, or neighbor interactions and `display()` for drawing.
+  - `hexToRgb()` and `colorFromPalette()` work with palette colors. Define a nonempty `params.colorPalette` before using `colorFromPalette()`. `mapRange()`, `easeInOutCubic()`, and `wrapAround()` handle numeric ranges and boundaries.
+  - `fadeBackground()` layers translucent trails, `getNoiseValue()` samples organic variation, and `vectorFromAngle()` converts an angle into motion. `exportImage()` saves a PNG with the seed in its name.
+  - Profile animated sketches against a 60 fps target. For large populations, precompute repeated work, use spatial hashing for neighbor checks where appropriate, and limit vector allocations, square roots, or trigonometry in inner loops. Reduce object counts if needed.
+  - Choose the pieces your philosophy needs and embed them in the viewer's inline script.
 
 **Critical reminder**:
 - The **template is the STARTING POINT**, not inspiration

@@ -250,9 +250,7 @@ export class BrowserProfileImportService {
           result.set(directoryName, value.name.trim())
         }
       }
-    } catch {
-      // Directory names remain usable when Local State is absent or malformed.
-    }
+    } catch {}
     return result
   }
 
@@ -262,9 +260,7 @@ export class BrowserProfileImportService {
         if ((await stat(path)).isFile()) {
           return path
         }
-      } catch {
-        // Continue to the next known path.
-      }
+      } catch {}
     }
     return null
   }

@@ -20,7 +20,6 @@ export interface DimQuestionAnswer {
   custom?: string
 }
 
-/** A view of ask_user arguments; the Rust owner validates the actual tool invocation/answers. */
 export function dimQuestions(value: unknown): DimQuestion[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 4) return []
   const result: DimQuestion[] = []

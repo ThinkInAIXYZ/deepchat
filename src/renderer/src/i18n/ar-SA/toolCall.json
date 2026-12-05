@@ -1,0 +1,26 @@
+{
+  "calling": "جارٍ الاستدعاء...",
+  "response": "جارٍ التشغيل...",
+  "end": "تم",
+  "error": "خطأ",
+  "title": "استدعاء الأداة",
+  "clickToView": "انقر لعرض التفاصيل",
+  "functionName": "اسم الدالة",
+  "permission": "جارٍ طلب الصلاحية...",
+  "params": "معاملات الدالة",
+  "responseData": "الاستجابة",
+  "imagePreview": "معاينة الصورة",
+  "imagePreviewCount": "لا توجد معاينات للصور | معاينة صورة واحدة | معاينتان للصور | {count} معاينات للصور | {count} معاينةً للصور | {count} معاينة للصور",
+  "terminalOutput": "مخرجات الطرفية",
+  "badge": {
+    "allowed": "مسموح",
+    "denied": "مرفوض"
+  },
+  "replacementsCount": "عدد الاستبدالات المكتملة: {count}",
+  "fileOperation": "عملية الملف",
+  "fileRead": "قراءة الملف",
+  "fileWrite": "كتابة الملف",
+  "filePath": "مسار الملف",
+  "success": "تم بنجاح",
+  "failed": "فشل"
+}

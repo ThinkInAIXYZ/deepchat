@@ -10,7 +10,7 @@
   "compilerOptions": {
     "composite": true,
     "resolveJsonModule": true,
-    "types": ["electron-vite/node"],
+    "types": ["electron-vite/node", "vite/client"],
     "moduleResolution": "bundler",
     "paths": {
       "@/*": [

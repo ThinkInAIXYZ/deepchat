@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, vi, Mock } from 'vitest'
 import { FileService } from '../../../src/main/file'
 import { IFileValidationService } from '../../../src/main/file/validation'
 
-// Mock all external dependencies
 const mockSettings = { get: vi.fn() }
 
 vi.mock('electron', () => ({
@@ -47,7 +46,6 @@ describe('FileService Integration with FileValidationService', () => {
   beforeEach(() => {
     vi.clearAllMocks()
 
-    // Create mock FileValidationService
     mockValidateFile = vi.fn()
     mockGetSupportedExtensions = vi.fn()
 
@@ -57,7 +55,6 @@ describe('FileService Integration with FileValidationService', () => {
       getSupportedMimeTypes: vi.fn()
     }
 
-    // Create FileService with mocked service
     fileService = new FileService(mockSettings, mockFileValidationService)
   })
 

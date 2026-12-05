@@ -83,10 +83,10 @@ const frameAllow = computed(() =>
 )
 const frameClass = computed(() => {
   if (displayMode.value === 'fullscreen') {
-    return 'fixed inset-4 z-[90] flex flex-col overflow-hidden rounded-xl border bg-background shadow-2xl'
+    return 'fixed inset-4 z-[90] flex flex-col overflow-hidden rounded-[10px] border bg-card shadow-md'
   }
   if (displayMode.value === 'pip') {
-    return 'fixed bottom-5 right-5 z-[80] flex h-[min(640px,75vh)] w-[min(520px,85vw)] flex-col overflow-hidden rounded-xl border bg-background shadow-2xl'
+    return 'fixed bottom-5 right-5 z-[80] flex h-[min(640px,75vh)] w-[min(520px,85vw)] flex-col overflow-hidden rounded-[10px] border bg-card shadow-md'
   }
   if (isSidepanelPreview.value) {
     return 'flex h-full min-h-0 w-full flex-col overflow-hidden bg-background'
@@ -461,10 +461,11 @@ onBeforeUnmount(() => {
   </div>
   <div
     v-else-if="status === 'error'"
-    class="mt-3 rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground"
+    role="alert"
+    class="mt-3 rounded-lg border bg-card p-4 text-sm text-foreground"
   >
     <p>{{ t('mcp.apps.loadError') }}</p>
-    <p class="mt-1 break-words text-xs">{{ errorMessage }}</p>
+    <p class="mt-1 break-words text-xs text-muted-foreground">{{ errorMessage }}</p>
     <DcButton variant="outline" size="sm" class="mt-3" @click="prepare">
       {{ t('mcp.apps.retry') }}
     </DcButton>
@@ -472,7 +473,7 @@ onBeforeUnmount(() => {
 
   <Teleport v-else-if="prepared" :to="teleportTarget" :disabled="teleportDisabled">
     <section data-testid="mcp-app-surface" :class="frameClass" :aria-label="t('mcp.apps.title')">
-      <header class="flex h-10 shrink-0 items-center justify-between border-b px-3">
+      <header class="flex h-10 shrink-0 items-center justify-between gap-2 border-b bg-card px-3">
         <div class="min-w-0">
           <span class="block truncate text-sm font-medium">{{ descriptor.serverName }}</span>
           <span class="block truncate text-[11px] text-muted-foreground">
@@ -551,7 +552,7 @@ onBeforeUnmount(() => {
           </DcButton>
         </div>
       </header>
-      <div v-if="detailsExpanded" class="shrink-0 space-y-2 border-b bg-muted/30 px-3 py-2 text-xs">
+      <div v-if="detailsExpanded" class="shrink-0 space-y-2 border-b bg-muted px-3 py-2 text-xs">
         <div>
           <span class="font-medium">{{ t('mcp.apps.allowedOrigins') }}</span>
           <p class="mt-0.5 break-all text-muted-foreground">
@@ -589,7 +590,7 @@ onBeforeUnmount(() => {
       </div>
       <div
         v-if="toolAccessSuspended"
-        class="flex items-center justify-between gap-3 border-t bg-muted/40 px-3 py-2 text-xs"
+        class="flex items-center justify-between gap-3 border-t bg-muted px-3 py-2 text-xs"
       >
         <span>{{ t('mcp.apps.toolAccessSuspended') }}</span>
         <DcButton size="sm" variant="outline" @click="retryToolAccess">

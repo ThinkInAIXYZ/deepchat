@@ -93,7 +93,6 @@ export type CliSurfaceEntry = Readonly<{
   scopes: readonly LocalControlScope[]
   transport: LocalControlTransport
   approval: LocalControlApprovalMode
-  // Agent mutations fail closed unless the operation explicitly opts into a narrow policy path.
   agentPolicy?: 'allow' | 'approval'
   auditProjection?: (input: unknown) => JsonValue
   approvalDisplay?: (
@@ -101,7 +100,6 @@ export type CliSurfaceEntry = Readonly<{
     caller: Readonly<{ principal: LocalControlPrincipal }>
   ) => JsonValue
   agentInputAllowed?: (input: unknown) => boolean
-  /** Exact V3 operation grants are the sole authority for these Agent-only entries. */
   programmaticOnly?: true
   limits: CliRouteLimits
 }>
@@ -566,7 +564,6 @@ const CLI_SURFACE_V2_ENTRIES = [
         systemPromptPresent: typeof source.systemPrompt === 'string'
       }
     },
-    // Covers worst-case JSON escaping for both bounded prompt fields and all option lists.
     limits: { maxBodyBytes: 5 * 1024 * 1024, timeoutMs: 5 * 60_000 }
   },
   {

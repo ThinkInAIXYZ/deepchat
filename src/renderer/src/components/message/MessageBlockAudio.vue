@@ -2,7 +2,6 @@
   <div class="my-1">
     <div class="rounded-lg border bg-card text-card-foreground p-4 w-fit">
       <div class="flex flex-col space-y-2">
-        <!-- Audio area -->
         <div class="flex justify-center">
           <template v-if="resolvedAudioData">
             <div class="flex min-w-90 flex-col gap-3">

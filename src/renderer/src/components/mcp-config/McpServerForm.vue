@@ -51,7 +51,6 @@ const emit = defineEmits<{
   'name-change': []
 }>()
 
-// 表单状态
 const name = ref(props.serverName || '')
 const command = ref(props.initialConfig?.command || 'npx')
 const args = ref(props.initialConfig?.args?.join('\n') || '')
@@ -92,9 +91,7 @@ watch(name, () => {
   emit('name-change')
 })
 
-// 判断是否是inmemory类型
 const isInMemoryType = computed(() => type.value === 'inmemory')
-// 判断是否是buildInFileSystem
 const isBuildInFileSystem = computed(
   () => isInMemoryType.value && name.value === 'buildInFileSystem'
 )
@@ -119,17 +116,14 @@ const hasStaticAuthorizationHeader = computed(() =>
     .split(/\r?\n/)
     .some((line) => line.trim().toLowerCase().startsWith('authorization='))
 )
-// 判断字段是否只读(inmemory类型除了args和env外都是只读的)
 const isFieldReadOnly = computed(() => props.editMode && isInMemoryType.value)
 
-// 格式化 JSON 对象为 Key=Value 文本
 const formatJsonHeaders = (headers: Record<string, string>): string => {
   return Object.entries(headers)
     .map(([key, value]) => `${key}=${value}`)
     .join('\n')
 }
 
-// 获取内置服务器的本地化名称和描述
 const getLocalizedName = computed(() => {
   const name = props.serverName
   if (isInMemoryType.value && name) {
@@ -145,30 +139,23 @@ const getLocalizedDesc = computed(() => {
   return descriptions.value
 })
 
-// 简单表单状态
 const currentStep = ref(props.editMode ? 'detailed' : 'simple')
 const jsonConfig = ref('')
 const jsonConfigError = ref<string | null>(null)
 const folderSelectionError = ref<string | null>(null)
 
-// 当type变更时处理baseUrl的显示逻辑
 const showBaseUrl = computed(() => isRemoteType.value)
-// 添加计算属性来控制命令相关字段的显示
 const showCommandFields = computed(() => type.value === 'stdio')
-// 控制参数输入框的显示 (stdio 或 非buildInFileSystem的inmemory)
 const showArgsInput = computed(
   () => showCommandFields.value || (isInMemoryType.value && !isBuildInFileSystem.value)
 )
 
-// 控制文件夹选择界面的显示 (仅针对 buildInFileSystem)
 const showFolderSelector = computed(() => isBuildInFileSystem.value)
 
-// 当命令是npx或node时，显示npmRegistry输入框
 const showNpmRegistryInput = computed(() => {
   return type.value === 'stdio' && ['npx', 'node'].includes(command.value.toLowerCase())
 })
 
-// JSON配置解析
 const parseJsonConfig = (): void => {
   jsonConfigError.value = null
   try {
@@ -177,16 +164,13 @@ const parseJsonConfig = (): void => {
       throw new Error('Invalid MCP server configuration format')
     }
 
-    // 获取第一个服务器的配置
     const serverEntries = Object.entries(parsedConfig.mcpServers)
     if (serverEntries.length === 0) {
       throw new Error('No MCP servers found in configuration')
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const [serverName, serverConfig] = serverEntries[0] as [string, any]
 
-    // 填充表单数据
     name.value = serverName
     command.value = serverConfig.command || 'npx'
     env.value = JSON.stringify(serverConfig.env || {}, null, 2)
@@ -198,7 +182,6 @@ const parseJsonConfig = (): void => {
     const fallbackType: MCPServerTypeOption = baseUrl.value ? 'http' : 'stdio'
     type.value =
       incomingType && VALID_MCP_TYPES.includes(incomingType) ? incomingType : fallbackType
-    // 根据类型填充参数
     if (isBuildInFileSystem.value) {
       foldersList.value = incomingArgs
       args.value = incomingArgs.join('\n')
@@ -206,14 +189,13 @@ const parseJsonConfig = (): void => {
       setArgsRowsFromArray(incomingArgs)
     }
 
-    // 填充 customHeaders (如果存在)
     const headersFromConfig =
       (serverConfig.customHeaders as Record<string, string> | undefined) ||
       (serverConfig.headers as Record<string, string> | undefined)
     if (headersFromConfig) {
-      customHeaders.value = formatJsonHeaders(headersFromConfig) // 加载时格式化为 Key=Value
+      customHeaders.value = formatJsonHeaders(headersFromConfig)
     } else {
-      customHeaders.value = '' // 默认空字符串
+      customHeaders.value = ''
     }
 
     authorizationMode.value = serverConfig.authorization?.mode || 'interactive'
@@ -225,7 +207,6 @@ const parseJsonConfig = (): void => {
     identityProfileId.value = serverConfig.authorization?.identityProfileId || ''
     keyAlgorithm.value = serverConfig.authorization?.keyAlgorithm || 'RS256'
 
-    // 切换到详细表单
     currentStep.value = 'detailed'
   } catch (error) {
     console.error('解析JSON配置失败:', error)
@@ -233,17 +214,13 @@ const parseJsonConfig = (): void => {
   }
 }
 
-// 切换到详细表单
 const goToDetailedForm = (): void => {
   currentStep.value = 'detailed'
 }
 
-// 验证
 const isNameValid = computed(() => name.value.trim().length > 0)
 const isCommandValid = computed(() => {
-  // 对于SSE类型，命令不是必需的
   if (isRemoteType.value) return true
-  // 对于STDIO 或 inmemory 类型，命令是必需的
   if (type.value === 'stdio' || isInMemoryType.value) {
     return command.value.trim().length > 0
   }
@@ -251,7 +228,7 @@ const isCommandValid = computed(() => {
 })
 const isEnvValid = computed(() => {
   try {
-    if (!env.value.trim()) return true // Allow empty env
+    if (!env.value.trim()) return true
     JSON.parse(env.value)
     return true
   } catch {
@@ -297,17 +274,14 @@ const isAuthorizationValid = computed(() => {
   return Boolean(credentialSecret.value)
 })
 
-// 新增：验证 Key=Value 格式的函数
 const validateKeyValueHeaders = (text: string): boolean => {
-  if (!text.trim()) return true // 允许为空
+  if (!text.trim()) return true
   const lines = text.split('\n')
   for (const line of lines) {
     const trimmedLine = line.trim()
     if (trimmedLine === '') {
-      // 只允许空行
       continue
     }
-    // 简单的检查，确保包含 = 并且 key 不为空
     const parts = trimmedLine.split('=')
     if (parts.length < 2 || !parts[0].trim()) {
       return false
@@ -316,14 +290,11 @@ const validateKeyValueHeaders = (text: string): boolean => {
   return true
 }
 
-// 新增：计算属性用于验证 Key=Value 格式
 const isCustomHeadersFormatValid = computed(() => validateKeyValueHeaders(customHeaders.value))
 
 const isFormValid = computed(() => {
-  // 基本验证：名称必须有效
   if (!isNameValid.value) return false
 
-  // 对于SSE类型，只需要名称和baseUrl有效
   if (isRemoteType.value) {
     return (
       isNameValid.value &&
@@ -333,11 +304,9 @@ const isFormValid = computed(() => {
     )
   }
 
-  // 对于STDIO类型，需要名称和命令有效，以及环境变量格式正确
   return isNameValid.value && isCommandValid.value && isEnvValid.value
 })
 
-// 参数输入相关状态 (列表式输入)
 const argsRows = ref<Array<{ id: string; value: string }>>([])
 const createArgsRows = (values: string[]): Array<{ id: string; value: string }> =>
   values.map((value) => ({
@@ -365,10 +334,8 @@ const removeArgsRow = (id: string): void => {
   argsRows.value = argsRows.value.filter((row) => row.id !== id)
 }
 
-// 文件夹选择相关状态 (用于 buildInFileSystem)
 const foldersList = ref<string[]>([])
 
-// 添加文件夹选择方法
 const addFolder = async (): Promise<void> => {
   folderSelectionError.value = null
   try {
@@ -386,17 +353,14 @@ const addFolder = async (): Promise<void> => {
   }
 }
 
-// 移除文件夹
 const removeFolder = (index: number): void => {
   foldersList.value.splice(index, 1)
 }
 
-// 监听外部 args 变化，更新内部列表
 watch(
   args,
   (newArgs) => {
     if (isBuildInFileSystem.value) {
-      // 对于 buildInFileSystem，args 是文件夹路径列表
       if (newArgs) {
         foldersList.value = newArgs.split(/\r?\n/).filter((item) => item.trim().length > 0)
       } else {
@@ -409,7 +373,6 @@ watch(
   { immediate: true }
 )
 
-// 监听内部列表变化，更新外部 args 字符串
 watch(
   argsRows,
   (newRows) => {
@@ -420,7 +383,6 @@ watch(
   { deep: true }
 )
 
-// 监听文件夹列表变化，更新外部 args 字符串
 watch(
   foldersList,
   (newList) => {
@@ -514,11 +476,9 @@ watch(
   }
 )
 
-// 提交表单
 const handleSubmit = (): void => {
   if (!isFormValid.value) return
 
-  // 创建基本配置（必需的字段）
   const baseConfig = {
     descriptions: descriptions.value.trim(),
     icons: icons.value.trim(),
@@ -526,10 +486,8 @@ const handleSubmit = (): void => {
     enabled: props.initialConfig?.enabled ?? false
   }
 
-  // 创建符合MCPServerConfig接口的配置对象
   let serverConfig: MCPServerConfig
 
-  // 解析 env
   let parsedEnv = {}
   try {
     if ((type.value === 'stdio' || isInMemoryType.value) && env.value.trim()) {
@@ -539,21 +497,19 @@ const handleSubmit = (): void => {
     return
   }
 
-  // 解析 customHeaders
   const parsedCustomHeaders =
     isRemoteType.value && customHeaders.value.trim()
       ? parseKeyValueHeaders(customHeaders.value)
       : {}
 
   if (isRemoteType.value) {
-    // SSE 或 HTTP 类型的服务器
     serverConfig = {
       ...baseConfig,
-      command: '', // 提供空字符串作为默认值
-      args: [], // 提供空数组作为默认值
-      env: {}, // 提供空对象作为默认值
+      command: '',
+      args: [],
+      env: {},
       baseUrl: baseUrl.value.trim(),
-      customHeaders: parsedCustomHeaders, // 使用解析后的 Key=Value
+      customHeaders: parsedCustomHeaders,
       authorization:
         type.value === 'http'
           ? {
@@ -576,7 +532,6 @@ const handleSubmit = (): void => {
           : props.initialConfig?.authorization
     }
   } else {
-    // STDIO 或 inmemory 类型的服务器
     const normalizedArgs = isBuildInFileSystem.value
       ? foldersList.value.filter((folder) => folder.trim().length > 0)
       : argsRows.value.map((row) => row.value.trim()).filter((value) => value.length > 0)
@@ -589,14 +544,12 @@ const handleSubmit = (): void => {
     }
   }
 
-  // 填充 customHeaders (如果存在)
   if (serverConfig.customHeaders) {
-    customHeaders.value = formatJsonHeaders(serverConfig.customHeaders) // 加载时格式化为 Key=Value
+    customHeaders.value = formatJsonHeaders(serverConfig.customHeaders)
   } else {
-    customHeaders.value = '' // 默认空字符串
+    customHeaders.value = ''
   }
 
-  // 添加 customNpmRegistry 字段（仅当显示npm registry输入框且有值时）
   if (showNpmRegistryInput.value && npmRegistry.value.trim()) {
     serverConfig.customNpmRegistry = npmRegistry.value.trim()
   } else {
@@ -640,7 +593,6 @@ const placeholder = `mcp配置示例
 
 }`
 
-// 监听 defaultJsonConfig 变化
 watch(
   () => props.defaultJsonConfig,
   (newConfig) => {
@@ -656,19 +608,14 @@ watch(jsonConfig, () => {
   jsonConfigError.value = null
 })
 
-// 遮蔽敏感内容的函数
 const maskSensitiveValue = (value: string): string => {
-  // 只遮蔽等号后面的值，保留键名
   return value.replace(/=(.+)/g, (_, val) => {
     const trimmedVal = val.trim()
     if (trimmedVal.length <= 4) {
-      // 很短的值完全遮蔽
       return '=' + '*'.repeat(trimmedVal.length)
     } else if (trimmedVal.length <= 12) {
-      // 中等长度：显示前1个字符，其余用固定数量星号
       return '=' + trimmedVal.substring(0, 1) + '*'.repeat(6)
     } else {
-      // 长值：显示前2个和后2个字符，中间用固定8个星号
       const start = trimmedVal.substring(0, 2)
       const end = trimmedVal.substring(trimmedVal.length - 2)
       return '=' + start + '*'.repeat(8) + end
@@ -676,12 +623,10 @@ const maskSensitiveValue = (value: string): string => {
   })
 }
 
-// 生成用于显示的 customHeaders 值
 const updateCustomHeadersDisplay = (): void => {
   if (customHeadersFocused.value || !customHeaders.value.trim()) {
     customHeadersDisplayValue.value = customHeaders.value
   } else {
-    // 遮蔽敏感内容
     const lines = customHeaders.value.split('\n')
     const maskedLines = lines.map((line) => {
       const trimmedLine = line.trim()
@@ -694,19 +639,16 @@ const updateCustomHeadersDisplay = (): void => {
   }
 }
 
-// 处理 customHeaders 获得焦点
 const handleCustomHeadersFocus = (): void => {
   customHeadersFocused.value = true
   updateCustomHeadersDisplay()
 }
 
-// 处理 customHeaders 失去焦点
 const handleCustomHeadersBlur = (): void => {
   customHeadersFocused.value = false
   updateCustomHeadersDisplay()
 }
 
-// 监听 customHeaders 变化以更新显示值
 watch(
   customHeaders,
   () => {
@@ -715,13 +657,10 @@ watch(
   { immediate: true }
 )
 
-// Watch for initial config changes (primarily for edit mode)
 watch(
   () => props.initialConfig,
   (newConfig) => {
-    // Check if we are in edit mode and have a new valid config, but avoid overwriting if defaultJsonConfig was also provided and parsed
     if (newConfig && props.editMode && !props.defaultJsonConfig) {
-      // Reset fields based on initialConfig
       command.value = newConfig.command || 'npx'
       const incomingArgs = Array.isArray(newConfig.args) ? newConfig.args : []
       env.value = JSON.stringify(newConfig.env || {}, null, 2)
@@ -737,7 +676,6 @@ watch(
         setArgsRowsFromArray(incomingArgs)
       }
 
-      // Format customHeaders from initialConfig
       if (newConfig.customHeaders) {
         customHeaders.value = formatJsonHeaders(newConfig.customHeaders)
       } else {
@@ -756,15 +694,12 @@ watch(
       privateKey.value = ''
       void loadAuthorizationMetadata()
 
-      // Ensure we are in the detailed view for edit mode
       currentStep.value = 'detailed'
     }
   },
-  { immediate: true } // Run immediately on component mount
+  { immediate: true }
 )
 
-// --- 新增辅助函数 ---
-// 解析 Key=Value 格式为 JSON 对象
 const parseKeyValueHeaders = (text: string): Record<string, string> => {
   const headers: Record<string, string> = {}
   if (!text) return headers
@@ -772,7 +707,6 @@ const parseKeyValueHeaders = (text: string): Record<string, string> => {
   for (const line of lines) {
     const trimmedLine = line.trim()
     if (trimmedLine === '') {
-      // 跳过空行
       continue
     }
     const separatorIndex = trimmedLine.indexOf('=')
@@ -787,13 +721,11 @@ const parseKeyValueHeaders = (text: string): Record<string, string> => {
   return headers
 }
 
-// 定义 customHeaders 的 placeholder
 const customHeadersPlaceholder = `Authorization=Bearer your_token
 HTTP-Referer=deepchatai.cn`
 </script>
 
 <template>
-  <!-- 简单表单 -->
   <form v-if="currentStep === 'simple'" class="space-y-4 h-full flex flex-col">
     <ScrollArea class="h-0 grow">
       <div class="space-y-4 px-4 pb-4">
@@ -828,7 +760,6 @@ HTTP-Referer=deepchatai.cn`
     </div>
   </form>
 
-  <!-- 详细表单 -->
   <form
     v-else
     class="space-y-2 h-full flex flex-col"
@@ -838,8 +769,6 @@ HTTP-Referer=deepchatai.cn`
   >
     <ScrollArea class="h-0 grow">
       <div class="space-y-2 px-4 pb-4">
-        <!-- 服务器名称 -->
-        <!-- 本地化名称 (针对inmemory类型) -->
         <div v-if="isInMemoryType && name" class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="localized-name">{{
             t('settings.mcp.serverForm.name')
@@ -865,7 +794,6 @@ HTTP-Referer=deepchatai.cn`
         </div>
         <DcInlineError v-if="nameError" :error="nameError" />
 
-        <!-- 图标 -->
         <div class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="server-icon">{{
             t('settings.mcp.serverForm.icons')
@@ -875,7 +803,6 @@ HTTP-Referer=deepchatai.cn`
           </div>
         </div>
 
-        <!-- 服务器类型 -->
         <div class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="server-type">{{
             t('settings.mcp.serverForm.type')
@@ -905,7 +832,6 @@ HTTP-Referer=deepchatai.cn`
           </p>
         </div>
 
-        <!-- 基础URL，仅在类型为SSE或HTTP时显示 -->
         <div v-if="showBaseUrl" class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="server-base-url">{{
             t('settings.mcp.serverForm.baseUrl')
@@ -1107,7 +1033,6 @@ HTTP-Referer=deepchatai.cn`
           </template>
         </div>
 
-        <!-- 命令 -->
         <div v-if="showCommandFields" class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="server-command">{{
             t('settings.mcp.serverForm.command')
@@ -1121,13 +1046,11 @@ HTTP-Referer=deepchatai.cn`
           />
         </div>
 
-        <!-- 文件夹选择 (特殊处理 buildInFileSystem) -->
         <div v-if="showFolderSelector" class="space-y-2">
           <Label class="text-xs text-muted-foreground">
             {{ t('settings.mcp.serverForm.folders') }}
           </Label>
           <div class="space-y-2">
-            <!-- 文件夹列表 -->
             <div
               v-for="(folder, index) in foldersList"
               :key="index"
@@ -1145,7 +1068,6 @@ HTTP-Referer=deepchatai.cn`
               </DcButton>
             </div>
 
-            <!-- 添加文件夹按钮 -->
             <DcButton
               type="button"
               variant="outline"
@@ -1158,7 +1080,6 @@ HTTP-Referer=deepchatai.cn`
             </DcButton>
             <DcInlineError v-if="folderSelectionError" :error="folderSelectionError" />
 
-            <!-- 空状态提示 -->
             <div
               v-if="foldersList.length === 0"
               class="text-xs text-muted-foreground text-center py-4"
@@ -1167,7 +1088,6 @@ HTTP-Referer=deepchatai.cn`
             </div>
           </div>
         </div>
-        <!-- 参数 (标签式输入 for stdio/inmemory) -->
         <div v-else-if="showArgsInput" class="space-y-2">
           <div class="flex items-center justify-between">
             <Label class="text-xs text-muted-foreground" for="server-args">
@@ -1195,11 +1115,9 @@ HTTP-Referer=deepchatai.cn`
               </DcButton>
             </div>
           </div>
-          <!-- 隐藏原始Input，但保留v-model绑定以利用其验证状态或原有逻辑(如果需要) -->
           <Input id="server-args" v-model="args" class="hidden" />
         </div>
 
-        <!-- 环境变量 -->
         <div v-if="showCommandFields || isInMemoryType" class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="server-env">{{
             t('settings.mcp.serverForm.env')
@@ -1220,8 +1138,6 @@ HTTP-Referer=deepchatai.cn`
           />
         </div>
 
-        <!-- 描述 -->
-        <!-- 本地化描述 (针对inmemory类型) -->
         <div v-if="isInMemoryType && name" class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="localized-desc">{{
             t('settings.mcp.serverForm.descriptions')
@@ -1246,7 +1162,6 @@ HTTP-Referer=deepchatai.cn`
             :disabled="isFieldReadOnly"
           />
         </div>
-        <!-- NPM Registry 自定义设置 (仅在命令为 npx 或 node 时显示) -->
         <div v-if="showNpmRegistryInput" class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="npm-registry">
             {{ t('settings.mcp.serverForm.npmRegistry') }}
@@ -1257,7 +1172,6 @@ HTTP-Referer=deepchatai.cn`
             :placeholder="t('settings.mcp.serverForm.npmRegistryPlaceholder')"
           />
         </div>
-        <!-- Custom Headers，仅在类型为SSE或HTTP时显示 -->
         <div v-if="showBaseUrl" class="space-y-2">
           <Label class="text-xs text-muted-foreground" for="server-custom-headers">{{
             t('settings.mcp.serverForm.customHeaders')
@@ -1276,7 +1190,6 @@ HTTP-Referer=deepchatai.cn`
               @focus="handleCustomHeadersFocus"
               @blur="handleCustomHeadersBlur"
             />
-            <!-- 遮罩层，仅在失去焦点且有内容时显示 -->
             <div
               v-if="!customHeadersFocused && customHeaders.trim()"
               class="absolute inset-0 bg-background rounded-md border pointer-events-none"
@@ -1303,7 +1216,6 @@ HTTP-Referer=deepchatai.cn`
       </div>
     </ScrollArea>
 
-    <!-- 提交按钮 -->
     <div class="flex items-center justify-between gap-3 pt-2 border-t px-4">
       <DcInlineError class="min-w-0" :error="submissionError" />
       <DcButton type="submit" size="sm" class="ml-auto" :disabled="!isFormValid || submitting">

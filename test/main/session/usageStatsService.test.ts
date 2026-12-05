@@ -466,7 +466,6 @@ function createMockSqlitePresenter() {
       ensureBootstrapAnchor: vi.fn(),
       getBootstrapIncarnation: vi.fn(() => undefined),
       getMaxEntryId: vi.fn(() => 0),
-      // The store contract returns the appended row; the fact writer reads its payload back.
       append: vi.fn(
         (input: {
           sessionId: string

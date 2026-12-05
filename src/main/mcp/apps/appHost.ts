@@ -430,7 +430,6 @@ export class McpAppHost implements McpAppHostPort {
         serverName: bound.serverName,
         toolName: name,
         arguments: args,
-        // App-visible server annotations remain advisory and cannot weaken host policy.
         permissionType: 'write',
         permissionMode
       },

@@ -83,11 +83,8 @@ const props = defineProps<{
   providerId?: string
 }>()
 
-// A message's provider never changes; only ChatGPT messages need the account status.
 const chatgpt = props.providerId === 'chatgpt' ? useChatGPTAuth() : null
 
-// The native turn reports only a message: Aimux's ChatGPT usage-limit reason links the usage page,
-// and plan error codes are carried through verbatim. Sign-in state comes from the account owner.
 const chatgptRecovery = computed<'usageLimit' | 'notEligible' | 'reconnect' | null>(() => {
   if (!chatgpt) return null
   const content = props.block.content || ''

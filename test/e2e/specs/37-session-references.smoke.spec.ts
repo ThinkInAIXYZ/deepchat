@@ -389,7 +389,6 @@ test('session references survive drafts and retrieve evidence without injecting 
       })
     ).toHaveCount(0)
 
-    // Restore the legacy inline representation without changing its backing uploaded material.
     await expect
       .poll(async () =>
         app.page.evaluate(async (sessionId) => {
@@ -569,7 +568,6 @@ test('session references survive drafts and retrieve evidence without injecting 
     await expect(chip).toHaveText('Cross-workspace notes')
     await expect(app.page.getByTestId('chat-send-button')).toBeEnabled()
 
-    // Keep a real turn active while editing queued references through the UI.
     await chip.getByRole('button', { name: /Delete|删除/ }).click()
     holdNextStream = true
     await sendMessage(app.page, 'Keep this turn open for queue editing.')
@@ -643,7 +641,6 @@ test('session references survive drafts and retrieve evidence without injecting 
       'false'
     )
 
-    // Exercise native attachment rejection and the renderer's initial-draft handoff together.
     const recovery = await app.page.evaluate(
       async ({ providerId, sourceId, missingFile }) => {
         const { reference } = (await window.deepchat.invoke('sessions.resolveReference', {
@@ -696,8 +693,6 @@ test('session references survive drafts and retrieve evidence without injecting 
         animations: 'disabled'
       })
 
-    // Revoke the stored grant while an editor still holds it. A rejected IPC save must retain
-    // the local draft, rather than silently close it and discard the user's changes.
     const recoveryMessage = app.page.getByTestId('chat-message-user').last()
     await recoveryMessage.hover()
     await recoveryMessage.getByRole('button', { name: /Edit|编辑/ }).click()

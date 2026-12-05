@@ -4,9 +4,23 @@ import { openSettings, openSettingsTab, selectProvider } from '../helpers/settin
 import { waitForAppReady } from '../helpers/wait'
 import { DEEPCHAT_ROUTE_INVOKE_CHANNEL } from '../../../src/shared/contracts/channels'
 
-test('connection saving does not depend on the fixed probe model @smoke', async ({
-  app
-}, testInfo) => {
+const fixedProbeTest = test.extend({
+  providerDb: {
+    providers: {
+      'alibaba-token-plan-cn': {
+        id: 'alibaba-token-plan-cn',
+        models: [
+          { id: 'catalog-denied-fixture', type: 'chat' },
+          { id: 'catalog-video-fixture', modalities: { output: ['video'] } }
+        ]
+      }
+    }
+  }
+})
+
+const fixedProbeTitle = 'connection saving does not depend on the fixed probe model @smoke'
+
+fixedProbeTest(fixedProbeTitle, async ({ app }, testInfo) => {
   const calls: Array<{ model: string; authorization: string | undefined }> = []
   const server = createServer(async (request, response) => {
     let body = ''
@@ -89,6 +103,10 @@ test('connection saving does not depend on the fixed probe model @smoke', async 
       isOk: false,
       errorMsg: 'Native auxiliary model request failed'
     })
+    expect(calls.at(-1)).toEqual({
+      model: expect.stringMatching(/\S/),
+      authorization: 'Bearer replacement-fixture-key'
+    })
 
     const page = await openSettings(app)
     await page.setViewportSize({ width: 1440, height: 1000 })
@@ -140,19 +158,28 @@ test('connection saving does not depend on the fixed probe model @smoke', async 
 
     await page.getByTestId('provider-verify-button').click()
     await page.getByTestId('model-check-select').click()
+    const { catalog } = await page.evaluate(() =>
+      window.deepchat.invoke('providers.catalog.get', { providerId: 'alibaba-token-plan-cn' })
+    )
+    expect(catalog.models).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'catalog-denied-fixture', enabled: false, isCustom: false }),
+        expect.objectContaining({ id: 'catalog-video-fixture', type: 'videoGeneration' })
+      ])
+    )
     await expect(
-      page.locator('[data-testid="model-check-option"][data-model-id="happyhorse-1.1-r2v"]')
+      page.locator('[data-testid="model-check-option"][data-model-id="catalog-video-fixture"]')
     ).toHaveCount(0)
     await expect(
       page.locator('[data-testid="model-check-option"][data-model-id="custom-text-fixture"]')
     ).toBeVisible()
     await page
-      .locator('[data-testid="model-check-option"][data-model-id="deepseek-v4-flash"]')
+      .locator('[data-testid="model-check-option"][data-model-id="catalog-denied-fixture"]')
       .click()
     await page.getByTestId('model-check-submit').click()
     await expect(page.getByTestId('model-check-result')).toHaveAttribute('data-success', 'false')
     expect(calls.at(-1)).toEqual({
-      model: 'deepseek-v4-flash',
+      model: 'catalog-denied-fixture',
       authorization: 'Bearer replacement-fixture-key'
     })
     await page.screenshot({ path: testInfo.outputPath('connection-model-denied.png') })
@@ -219,7 +246,6 @@ test('connection saving does not depend on the fixed probe model @smoke', async 
     await page.getByTestId('provider-connection-save').click()
     await expect(page.getByTestId('provider-api-key-summary')).toBeVisible()
 
-    // Simulate a rejected persistence call only in this disposable Electron process.
     await app.electronApp.evaluate(({ ipcMain }, channel) => {
       ipcMain.removeHandler(channel)
     }, DEEPCHAT_ROUTE_INVOKE_CHANNEL)
@@ -360,7 +386,6 @@ test('refresh discovers models added to the upstream catalog @smoke', async ({ a
     await lastSynced.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('catalog-first-refresh.png') })
 
-    // The reported defect: after one cached discovery, later upstream additions never appeared.
     catalogIds = ['fixture-alpha', 'fixture-beta']
     await page.getByTestId('provider-models-refresh-button').click()
     await modelSection.getByRole('textbox').fill('fixture-beta')

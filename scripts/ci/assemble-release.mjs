@@ -433,11 +433,6 @@ function normalizeLinuxMetadata(packageEntry, version) {
 
 async function writeMetadata(outputDirectory, name, metadata) {
   const outputPath = path.join(outputDirectory, name)
-  // electron-updater parses updater yml with js-yaml, which turns an unquoted ISO
-  // timestamp into a Date object. The app's typed-IPC zod contract requires
-  // releaseDate to be a string, so force-quote it to guarantee a string round-trip
-  // under js-yaml. The `yaml` package used here does not quote ISO timestamps by
-  // default, unlike js-yaml's dump — this mismatch previously broke auto-update.
   if (typeof metadata.releaseDate !== 'string') {
     throw new Error(`${name} releaseDate must be a string before serialization`)
   }
@@ -462,8 +457,6 @@ async function validateFinalMetadata(
 ) {
   const metadataPath = path.join(outputDirectory, name)
   const rawMetadata = await readFile(metadataPath, 'utf8')
-  // Retain the release-side warning and alias policy as a separate syntax gate.
-  // Semantic validation below intentionally uses electron-updater's parsed result.
   parseYamlObject(rawMetadata, name)
   const metadata = parseElectronUpdaterMetadata(
     rawMetadata,

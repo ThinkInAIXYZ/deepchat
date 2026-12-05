@@ -5,7 +5,6 @@ import { TERMINAL_OUTPUT_CHUNK_MAX } from '@shared/contracts/routes'
 
 export const TERMINAL_REPLAY_LIMIT = 256 * 1024
 export const TERMINAL_MAX_LIVE = 8
-/** Exited terminals keep their replay for the panel; older ones are evicted beyond this count. */
 export const TERMINAL_MAX_EXITED = 8
 const OUTPUT_FLUSH_MS = 8
 const KILL_GRACE_MS = 2_000
@@ -32,7 +31,6 @@ export class SessionTerminalError extends Error {
     readonly code: SessionTerminalErrorCode,
     message: string
   ) {
-    // Electron IPC keeps only the message, so the code is encoded for renderer mapping.
     super(`[terminal:${code}] ${message}`)
     this.name = 'SessionTerminalError'
   }
@@ -55,10 +53,6 @@ export interface SessionTerminalOpenInput {
 }
 
 export interface SessionTerminalDependencies {
-  /**
-   * Returns the trusted working directory. `draftWorkdir` may only be honored for an unsent draft
-   * owned by `ownerWebContentsId`, whose record is not updated until the first message is sent.
-   */
   resolveWorkdir(
     sessionId: string,
     ownerWebContentsId: number,
@@ -102,9 +96,7 @@ export class SessionTerminalService {
   private readonly bySession = new Map<string, TerminalRecord>()
   private readonly byId = new Map<string, TerminalRecord>()
   private readonly rendererListeners = new Map<number, () => void>()
-  /** Records whose PTY is still alive, including detached ones that are still terminating. */
   private readonly livePtys = new Set<TerminalRecord>()
-  /** In-flight creates; deletion and shutdown cancel them before they can spawn. */
   private readonly pendingCreates = new Map<string, PendingCreate>()
   private shuttingDown = false
   private readonly platform: NodeJS.Platform
@@ -240,9 +232,7 @@ export class SessionTerminalService {
     if (pending.cancelled || this.shuttingDown) {
       throw new SessionTerminalError('not_found', 'Terminal request was cancelled')
     }
-    // Revalidate after the await: the session or its directory may be gone.
     const cwd = this.resolveCwd(sessionId, ownerWebContentsId, input)
-    // This create reserved its slot before awaiting, so the reservation already covers it.
 
     const { shell, args } = this.dependencies.resolveShell()
     const pty = spawn(shell, args, {
@@ -297,7 +287,6 @@ export class SessionTerminalService {
   }
 
   private assertCapacity(replacing?: TerminalRecord): void {
-    // A restart reserves the old PTY's slot and waits for it to be released before spawning.
     let occupied = this.livePtys.size - Number(Boolean(replacing?.pty))
     for (const pending of this.pendingCreates.values()) {
       if (!pending.replacing?.pty) occupied += 1
@@ -325,7 +314,6 @@ export class SessionTerminalService {
     let offset = 0
     while (offset < pending.length) {
       let end = Math.min(offset + TERMINAL_OUTPUT_CHUNK_MAX, pending.length)
-      // Keep UTF-16 surrogate pairs in one event.
       if (end < pending.length && isHighSurrogate(pending.charCodeAt(end - 1))) end -= 1
       this.dependencies.sendOutput(
         record.ownerWebContentsId,
@@ -387,7 +375,6 @@ export class SessionTerminalService {
     if (record.flushTimer) clearTimeout(record.flushTimer)
     record.flushTimer = null
     record.pendingOutput = ''
-    // Detached records no longer publish; terminate still escalates if the shell ignores SIGHUP.
     this.terminate(record)
     this.releaseRendererListener(record.ownerWebContentsId)
   }
@@ -471,7 +458,6 @@ function isHighSurrogate(code: number): boolean {
 const REPLAY_RESET = '\x1b[0m'
 const REPLAY_BOUNDARY_SEARCH = 4_096
 
-/** Bounded output tail kept as chunks so appends do not copy the whole buffer. */
 class ReplayBuffer {
   private chunks: string[] = []
   private length = 0
@@ -482,7 +468,6 @@ class ReplayBuffer {
   append(data: string): void {
     this.chunks.push(data)
     this.length += data.length
-    // Drop whole chunks that fall entirely outside the window; read() trims the remainder.
     while (this.chunks.length > 1 && this.length - this.chunks[0].length >= this.limit) {
       this.length -= this.chunks.shift()!.length
       this.trimmed = true
@@ -499,8 +484,6 @@ class ReplayBuffer {
       this.trimmed = true
     }
     if (!this.trimmed) return text
-    // Start replay at a line boundary so it does not begin inside an escape sequence or a
-    // surrogate pair, and reset attributes left over from the dropped prefix.
     const newline = text.indexOf('\n')
     let start = newline >= 0 && newline < REPLAY_BOUNDARY_SEARCH ? newline + 1 : 0
     const code = text.charCodeAt(start)

@@ -93,7 +93,6 @@ export class SessionAssignmentPolicy implements SessionAssignmentPolicyPort {
         descriptor.kind === 'deepchat'
           ? normalizeDisabledAgentTools(input.disabledAgentTools ?? agentConfig?.disabledAgentTools)
           : [],
-      // An explicit null means the caller chose the model default, so only undefined inherits.
       toolModeOverride:
         descriptor.kind === 'deepchat'
           ? normalizeToolModeOverride(

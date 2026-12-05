@@ -35,7 +35,6 @@ test('ChatPage restores virtualized history and keeps exclusive scrollbar owners
   const securityPath = join(initial.userDataDir, 'database-security.json')
   if (existsSync(securityPath))
     expect(JSON.parse(readFileSync(securityPath, 'utf8')).metadata?.enabled).not.toBe(true)
-  // Seed only the closed, disposable profile; application reads use the production transcript adapter.
   const db = new Database(join(initial.userDataDir, 'app_db', 'agent.db'))
   const firstToken = 'history-row-000'
   try {

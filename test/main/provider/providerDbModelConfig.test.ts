@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
-// Mock electron-store with in-memory storage to persist user configs across helper instances
 const state = vi.hoisted(() => ({
   mockStores: new Map<string, Record<string, any>>(),
   mockDb: null as any
@@ -40,7 +39,6 @@ vi.mock('electron-store', () => {
   }
 })
 
-// Mock providerDbLoader with a mutable in-memory aggregate
 vi.mock('../../../src/main/provider/providerDbLoader', () => {
   return {
     providerDbLoader: {
@@ -57,7 +55,6 @@ import { resolveCapabilityIdentity } from '../../../src/main/provider/capability
 
 describe('Provider DB strict matching and user overrides', () => {
   beforeEach(() => {
-    // Reset stores and mock DB before each test
     state.mockStores.clear()
     state.mockDb = {
       providers: {
@@ -106,7 +103,7 @@ describe('Provider DB strict matching and user overrides', () => {
             },
             {
               id: 'partial-limit',
-              limit: { context: 16000 }, // output missing -> fallback 4096
+              limit: { context: 16000 },
               modalities: { input: ['text'] }
             },
             {
@@ -115,7 +112,7 @@ describe('Provider DB strict matching and user overrides', () => {
               modalities: { input: ['text'] }
             },
             {
-              id: 'no-limit' // both missing -> fallback 16000/4096
+              id: 'no-limit'
             },
             {
               id: 'tool-call-disabled',
@@ -361,7 +358,6 @@ describe('Provider DB strict matching and user overrides', () => {
   it('matches DB with case-insensitive provider/model IDs for provider data (strictly lowercase in DB)', () => {
     const helper = new ModelConfigHelper()
     const cfg = helper.getModelConfig('TEST-MODEL', 'TEST-PROVIDER')
-    // DB lookup lowercases internally
     expect(cfg.contextLength).toBe(10000)
     expect(cfg.maxTokens).toBe(2000)
   })

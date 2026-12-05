@@ -116,8 +116,6 @@ export class MainShutdownCoordinator {
   private observe(callback: () => void): void {
     try {
       callback()
-    } catch {
-      // Diagnostics must not affect teardown or terminal-action ownership.
-    }
+    } catch {}
   }
 }

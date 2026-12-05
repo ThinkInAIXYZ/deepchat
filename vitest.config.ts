@@ -20,15 +20,11 @@ const TEST_MAX_WORKERS = 2
 export default defineConfig({
   test: {
     globals: true,
-    // electron-store 11 is ESM-only and gets externalized; inline it so its
-    // `electron` import resolves to the test mock instead of the real package.
     server: {
       deps: {
         inline: ['electron-store']
       }
     },
-    // Use projects to define different configurations for main and renderer tests
-    // This allows each test suite to use the correct alias resolution
     projects: [
       {
         plugins: [vuePlugin()],
@@ -44,7 +40,6 @@ export default defineConfig({
         },
         resolve: {
           alias: [
-            // Renderer process aliases (match electron.vite.config.ts renderer config)
             { find: '@/', replacement: resolve('src/renderer/src/') + '/' },
             { find: '@api', replacement: resolve('src/renderer/api') },
             {
@@ -70,8 +65,6 @@ export default defineConfig({
           testTimeout: TEST_TIMEOUT_MS,
           hookTimeout: TEST_TIMEOUT_MS,
           maxWorkers: TEST_MAX_WORKERS,
-          // electron-store 11 is ESM-only and would be externalized; inline it so
-          // its `electron` import resolves to the test mock, not the real package.
           server: {
             deps: {
               inline: ['electron-store']
@@ -80,7 +73,6 @@ export default defineConfig({
         },
         resolve: {
           alias: [
-            // Main process aliases (match electron.vite.config.ts main config)
             { find: '@/', replacement: resolve('src/main/') + '/' },
             { find: '@shared', replacement: resolve('src/shared') },
             { find: 'electron', replacement: resolve('test/mocks/electron.ts') },

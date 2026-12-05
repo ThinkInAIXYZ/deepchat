@@ -10,17 +10,7 @@ import { nanoid } from 'nanoid'
 import axios, { type AxiosRequestConfig } from 'axios'
 
 const IMGCACHE_URL_PREFIX = 'imgcache://'
-// Write side: how large a generated/downloaded image may be and still land on disk. Anything
-// larger stays an inline base64 payload, which then flows through the main process and renderer.
-// NOTE: this intentionally exceeds the read-side budget below — an image cached in the
-// 8–32 MiB band is displayable via its `imgcache://` reference but can never be expanded back
-// into model/MCP input (oversized inline payloads are instead rejected at the tool boundary,
-// e.g. `cacheGeneratedImageData`). The asymmetry is deliberate: writes are cheap and bounded,
-// while reads must stay within provider input limits.
 export const MAX_CACHED_IMAGE_BYTES = 32 * 1024 * 1024
-// Read side: how large a cached image may be when expanded back into a base64 data URL as model
-// or MCP tool input. Providers reject much smaller payloads; keep this tight independently of
-// the on-disk cache budget.
 const MAX_CACHED_IMAGE_INPUT_BYTES = 8 * 1024 * 1024
 export const IMAGE_CACHE_TIMEOUT_MS = 10_000
 const MAX_IMAGE_REDIRECTS = 5
@@ -177,7 +167,6 @@ export async function fetchRemoteFile(
         ? {}
         : {
             proxy: false,
-            // An existing socket in the global pool would skip our DNS lookup.
             httpAgent: false,
             httpsAgent: false,
             lookup: lookupPublicImageAddress as NonNullable<AxiosRequestConfig['lookup']>

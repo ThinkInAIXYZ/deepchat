@@ -2,7 +2,6 @@
   <div
     class="p-2 border rounded-lg bg-card/70 backdrop-blur supports-[backdrop-filter]:bg-card/60 shadow-sm"
   >
-    <!-- 标题行 -->
     <div class="flex items-center justify-between mb-2">
       <div class="flex items-center gap-2">
         <Icon icon="lucide:cloud-download" class="h-4 w-4 text-primary" />
@@ -12,13 +11,11 @@
       </div>
     </div>
 
-    <!-- 描述和控件行 -->
     <div class="space-y-2">
       <p class="text-xs text-muted-foreground">
         {{ t('settings.provider.modelscope.mcpSync.description') }}
       </p>
 
-      <!-- 内联控件行 -->
       <div class="flex items-center gap-2 text-xs">
         <span class="text-muted-foreground whitespace-nowrap">{{
           t('settings.provider.modelscope.mcpSync.pageSize')
@@ -57,7 +54,6 @@
         </DcButton>
       </div>
 
-      <!-- 同步状态与结果 -->
       <div v-if="syncResult" class="flex items-center gap-1 text-xs">
         <DcBadge variant="success" class="text-xs h-5">
           {{ t('settings.provider.modelscope.mcpSync.imported', { count: syncResult.imported }) }}
@@ -72,7 +68,6 @@
         </DcBadge>
       </div>
 
-      <!-- 错误信息显示 -->
       <div
         v-if="errorMessage"
         class="p-2 bg-destructive/10 border border-destructive/20 rounded text-xs text-destructive"
@@ -80,7 +75,6 @@
         {{ errorMessage }}
       </div>
 
-      <!-- 同步结果详情 -->
       <div v-if="syncResult && syncResult.errors.length > 0" class="space-y-1">
         <div class="text-xs font-medium text-destructive">
           {{ t('settings.provider.modelscope.mcpSync.errorDetails') }}
@@ -125,7 +119,6 @@ const syncResult = ref<{
   errors: string[]
 } | null>(null)
 
-// 同步选项
 const syncOptions = reactive({
   page_number: 1,
   page_size: 50
@@ -142,7 +135,6 @@ const handleSync = async () => {
   syncResult.value = null
 
   try {
-    // 调用简化的同步API，所有的格式转换和导入都在服务端处理
     const result = await providerClient.syncModelScopeMcpServers(props.provider.id, syncOptions)
 
     syncResult.value = result

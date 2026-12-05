@@ -19,7 +19,6 @@ const Journal = z
   .strict()
 type State = z.infer<typeof Journal>
 
-/** A per-admission product SQL receipt distinguishes a commit from another batch's cursor. */
 export class NativeReplicaRecovery {
   private constructor(
     private readonly root: string,
@@ -49,7 +48,6 @@ export class NativeReplicaRecovery {
     database.prepare('DELETE FROM _sync_native_receipts WHERE token=?').run(this.state.token)
   }
 
-  /** Runs after product SQL opens and before any Native owner can start. */
   static async recover(root: string, database: Database.Database): Promise<void> {
     let value: unknown
     try {
@@ -75,12 +73,9 @@ export class NativeReplicaRecovery {
         throw new Error('Committed Native profile is missing')
     } else if (state.phase !== 'rolled-back') {
       await recoverDimProfile(root, state.profile)
-      // The rollback is durable before cleanup can remove its per-profile state.
-      // A restart after directory removal must not attempt that rollback again.
       await writeDurableJson(path.join(root, name), { ...state, phase: 'rolled-back' })
     }
     await rm(directory, { recursive: true, force: true })
-    // The marker disappears durably before its SQL receipt can be removed.
     await rm(path.join(root, name), { force: true })
     await syncDirectory(root)
     if (hasReceipts)

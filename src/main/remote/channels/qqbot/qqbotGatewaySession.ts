@@ -1,4 +1,5 @@
 import { WebSocket } from 'undici'
+import { ReconnectDelay } from '../reconnectDelay'
 import type { QQBotRuntimeStatusSnapshot } from '../../types'
 import { QQBOT_GROUP_AND_C2C_INTENT } from '../../types'
 import { QQBotApiRequestError, QQBotClient } from './qqbotClient'
@@ -93,7 +94,7 @@ export class QQBotGatewaySession {
   private stopRequested = false
   private ws: WebSocket | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  private cancelReconnectDelay: (() => void) | null = null
+  private readonly reconnectDelay = new ReconnectDelay()
   private sessionId: string | null = null
   private seq: number | null = null
   private resumeGatewayUrl: string | null = null
@@ -126,7 +127,7 @@ export class QQBotGatewaySession {
       })
       .finally(() => {
         this.cleanupHeartbeat()
-        this.cancelReconnectDelay = null
+        this.reconnectDelay.cancel = null
         this.ws = null
         this.runPromise = null
         this.firstConnectedPromise = null
@@ -140,7 +141,7 @@ export class QQBotGatewaySession {
   async stop(): Promise<void> {
     this.stopRequested = true
     this.cleanupHeartbeat()
-    this.cancelReconnectDelay?.()
+    this.reconnectDelay.cancel?.()
     this.ws?.close()
     this.ws = null
     await this.runPromise
@@ -187,7 +188,7 @@ export class QQBotGatewaySession {
           state: 'backoff',
           lastError
         })
-        await this.waitForReconnectDelay(delayMs, signal)
+        await this.reconnectDelay.wait(delayMs, this.stopRequested, signal)
       }
     }
 
@@ -217,15 +218,11 @@ export class QQBotGatewaySession {
             terminable.terminate()
             return
           }
-        } catch {
-          // Fall back to close below.
-        }
+        } catch {}
 
         try {
           ws.close()
-        } catch {
-          // Ignore close errors during teardown.
-        }
+        } catch {}
       }
       const handleAbort = () => {
         settleReject(new DOMException('Aborted', 'AbortError'))
@@ -336,9 +333,7 @@ export class QQBotGatewaySession {
                 this.heartbeatTimer = setInterval(() => {
                   try {
                     sendHeartbeat()
-                  } catch {
-                    // The close handler will take over.
-                  }
+                  } catch {}
                 }, heartbeatInterval)
               }
 
@@ -451,43 +446,6 @@ export class QQBotGatewaySession {
 
     this.firstConnectedSettled = true
     this.rejectFirstConnected?.(reason)
-  }
-
-  private async waitForReconnectDelay(ms: number, signal?: AbortSignal): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      if (this.stopRequested) {
-        resolve()
-        return
-      }
-
-      if (signal?.aborted) {
-        reject(new DOMException('Aborted', 'AbortError'))
-        return
-      }
-
-      const finishResolve = () => {
-        cleanup()
-        resolve()
-      }
-      const finishReject = (error: unknown) => {
-        cleanup()
-        reject(error)
-      }
-      const handleAbort = () => {
-        finishReject(new DOMException('Aborted', 'AbortError'))
-      }
-      const timeout = setTimeout(finishResolve, ms)
-      const cleanup = () => {
-        clearTimeout(timeout)
-        signal?.removeEventListener('abort', handleAbort)
-        if (this.cancelReconnectDelay === finishResolve) {
-          this.cancelReconnectDelay = null
-        }
-      }
-
-      this.cancelReconnectDelay = finishResolve
-      signal?.addEventListener('abort', handleAbort, { once: true })
-    })
   }
 
   private cleanupHeartbeat(): void {

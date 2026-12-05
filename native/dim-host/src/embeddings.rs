@@ -1,5 +1,3 @@
-//! Embeddings use the catalog's public non-chat connection owner and dim's
-//! pinned Aimux implementation. No credentials or provider HTTP cross to Node.
 use aimux_core::embedding_model::{EmbeddingCallOptions, embed};
 use aimux_core::{AbortSignal, AiMuxError};
 use aimux_provider_utils::Resolvable;
@@ -69,8 +67,6 @@ impl DynPlugin for Embeddings {
                     let (connection, providers) = (connection.clone(), providers.clone());
                     Box::pin(async move {
                         let input: Input = params(call.params)?;
-                        // A transport page, not a provider batch limit. Rust applies each
-                        // model's own limit below. This bounds the response frame as well.
                         if input.values.is_empty() || input.values.len() > 32 {
                             return Err(RpcError::invalid(
                                 "Embedding page requires 1 to 32 values",
@@ -229,8 +225,6 @@ async fn run(
 }
 
 fn failed() -> RpcError {
-    // Vendor errors may echo request headers. Never serialize the connection
-    // or raw vendor error across the product boundary.
     RpcError::service("embedding_failed", "Native embedding request failed")
 }
 fn batch_rejected(error: &AiMuxError) -> bool {

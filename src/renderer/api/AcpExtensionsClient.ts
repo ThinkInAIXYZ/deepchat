@@ -1,49 +1,39 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  acpElicitationChangedEvent,
-  acpExtensionsChangedEvent,
-  type DeepchatEventPayload
-} from '@shared/contracts/events'
-import {
-  acpElicitationListRoute,
-  acpElicitationRespondRoute,
-  acpExtensionsInspectRoute,
-  acpRateLimitsRefreshRoute,
-  acpTasksListRoute,
-  acpTaskControlRoute,
-  acpGoalControlRoute,
-  acpHistoryReadRoute,
-  acpHistoryImportRoute
-} from '@shared/contracts/routes'
+import * as events from '@shared/contracts/events/acp-extensions.events'
+import * as routes from '@shared/contracts/routes/acp-extensions.routes'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
+
 import type { AcpElicitationDecision } from '@shared/types/acp-elicitation'
 import { getDeepchatBridge } from './core'
 
 export function createAcpExtensionsClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   return {
     inspect: (sessionId: string, agentId: string) =>
-      bridge.invoke(acpExtensionsInspectRoute.name, { sessionId, agentId }),
+      bridge.invoke(routes.acpExtensionsInspectRoute.name, { sessionId, agentId }),
     refreshRateLimits: (sessionId: string) =>
-      bridge.invoke(acpRateLimitsRefreshRoute.name, { sessionId }),
-    listTasks: (sessionId: string) => bridge.invoke(acpTasksListRoute.name, { sessionId }),
+      bridge.invoke(routes.acpRateLimitsRefreshRoute.name, { sessionId }),
+    listTasks: (sessionId: string) => bridge.invoke(routes.acpTasksListRoute.name, { sessionId }),
     controlTask: (sessionId: string, taskId: string, action: 'output' | 'cancel') =>
-      bridge.invoke(acpTaskControlRoute.name, { sessionId, taskId, action }),
-    readHistory: (sessionId: string) => bridge.invoke(acpHistoryReadRoute.name, { sessionId }),
-    importHistory: (sessionId: string) => bridge.invoke(acpHistoryImportRoute.name, { sessionId }),
+      bridge.invoke(routes.acpTaskControlRoute.name, { sessionId, taskId, action }),
+    readHistory: (sessionId: string) =>
+      bridge.invoke(routes.acpHistoryReadRoute.name, { sessionId }),
+    importHistory: (sessionId: string) =>
+      bridge.invoke(routes.acpHistoryImportRoute.name, { sessionId }),
     controlGoal: (
       sessionId: string,
       action: 'set' | 'pause' | 'resume' | 'clear',
       objective?: string
-    ) => bridge.invoke(acpGoalControlRoute.name, { sessionId, action, objective }),
+    ) => bridge.invoke(routes.acpGoalControlRoute.name, { sessionId, action, objective }),
     onExtensionsChanged: (
-      listener: (event: DeepchatEventPayload<typeof acpExtensionsChangedEvent.name>) => void
-    ) => bridge.on(acpExtensionsChangedEvent.name, listener),
-    listElicitations: () => bridge.invoke(acpElicitationListRoute.name, {}),
+      listener: (event: DeepchatEventPayload<typeof events.acpExtensionsChangedEvent.name>) => void
+    ) => bridge.on(events.acpExtensionsChangedEvent.name, listener),
+    listElicitations: () => bridge.invoke(routes.acpElicitationListRoute.name, {}),
     respond: (decision: AcpElicitationDecision) =>
       bridge.invoke(
-        acpElicitationRespondRoute.name,
-        acpElicitationRespondRoute.input.parse(decision)
+        routes.acpElicitationRespondRoute.name,
+        routes.acpElicitationRespondRoute.input.parse(decision)
       ),
     onElicitationChanged: (listener: () => void) =>
-      bridge.on(acpElicitationChangedEvent.name, listener)
+      bridge.on(events.acpElicitationChangedEvent.name, listener)
   }
 }

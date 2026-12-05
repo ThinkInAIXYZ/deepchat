@@ -378,6 +378,18 @@ const mountSettingsApp = async (options?: {
   }
 }
 
+function builtinImportPayload() {
+  return {
+    kind: 'builtin' as const,
+    id: 'deepseek',
+    baseUrl: 'https://deepseek.example.com/v1',
+    apiKey: 'sk-deepseek-demo-key',
+    maskedApiKey: 'sk-d...-key',
+    iconModelId: 'deepseek',
+    willOverwrite: true
+  }
+}
+
 describe('SettingsApp provider deeplink', () => {
   it('confirms built-in provider imports from the settings root', async () => {
     const {
@@ -392,15 +404,7 @@ describe('SettingsApp provider deeplink', () => {
       routeName: 'settings-common'
     })
 
-    const payload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
+    const payload = builtinImportPayload()
 
     queuePendingProviderInstall(payload)
     await installHandler?.({})
@@ -492,15 +496,7 @@ describe('SettingsApp provider deeplink', () => {
         failImport: true
       })
 
-    const payload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
+    const payload = builtinImportPayload()
 
     queuePendingProviderInstall(payload)
     await installHandler?.({})
@@ -564,15 +560,7 @@ describe('SettingsApp provider deeplink', () => {
         providerId: 'deepseek'
       })
 
-    const payload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
+    const payload = builtinImportPayload()
 
     queuePendingProviderInstall(payload)
     window.dispatchEvent(new Event('focus'))
@@ -594,15 +582,7 @@ describe('SettingsApp provider deeplink', () => {
       providerId: 'deepseek'
     })
 
-    const firstPayload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
+    const firstPayload = builtinImportPayload()
     const secondPayload = {
       kind: 'custom' as const,
       name: 'minimax Proxy',
@@ -647,15 +627,7 @@ describe('SettingsApp provider deeplink', () => {
       providerId: 'deepseek'
     })
 
-    const firstPayload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
+    const firstPayload = builtinImportPayload()
     const secondPayload = {
       kind: 'custom' as const,
       name: 'minimax Proxy',
@@ -728,15 +700,7 @@ describe('SettingsApp provider deeplink', () => {
       failConsumeOnce: true
     })
 
-    const payload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
+    const payload = builtinImportPayload()
     const initialConsumeCount = consumePendingSettingsProviderInstall.mock.calls.length
 
     await installHandler?.({})
@@ -766,24 +730,8 @@ describe('SettingsApp provider deeplink', () => {
       failRequeue: true
     })
 
-    const firstPayload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
-    const secondPayload = {
-      kind: 'builtin' as const,
-      id: 'deepseek',
-      baseUrl: 'https://deepseek.example.com/v1',
-      apiKey: 'sk-deepseek-demo-key',
-      maskedApiKey: 'sk-d...-key',
-      iconModelId: 'deepseek',
-      willOverwrite: true
-    }
+    const firstPayload = builtinImportPayload()
+    const secondPayload = builtinImportPayload()
 
     queuePendingProviderInstall(firstPayload)
     await installHandler?.({})

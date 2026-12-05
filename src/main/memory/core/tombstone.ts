@@ -69,9 +69,6 @@ export function buildMemoryTombstoneIdentities(input: {
   const normalizedContent = normalizeForProvenanceV2(input.content)
   identities.push({
     identityKind: 'content',
-    // Keep the original identity for agent-scoped rows so tombstones created before typed scopes
-    // remain effective. Narrower scopes use an explicit v2 domain to avoid suppressing identical
-    // content in an unrelated user, project, or session scope.
     identityHash:
       scope.type === 'agent'
         ? hashMemoryTombstoneIdentity(input.agentId, 'content', normalizedContent)

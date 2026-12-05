@@ -3,8 +3,6 @@ import { test, expect } from '../fixtures/electronApp'
 import { selectAgent, selectModel, sendMessage } from '../helpers/chat'
 import { waitForAppReady } from '../helpers/wait'
 
-// The icon is an inline SVG resource that AntV parses and inserts without sanitizing; its error
-// handler marks whichever document it runs in.
 const invalidSource = 'not a valid infographic definition'
 const markdown = [
   '```infographic',
@@ -134,8 +132,6 @@ test('infographic blocks render AntV output outside the app origin @smoke', asyn
       .toEqual({ xss: '1', svg: expect.any(Number) })
     expect(await app.page.evaluate(() => document.documentElement.dataset.xss ?? null)).toBeNull()
 
-    // Playwright sees no download event in Electron, so the test reads the file from the blob the
-    // block hands to its download link.
     await app.page.evaluate(() => {
       const blobs = new Map<string, Blob>()
       const createObjectURL = URL.createObjectURL.bind(URL)

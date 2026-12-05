@@ -537,9 +537,7 @@ export class SessionQuery implements SessionProjectionReadPort, SessionProjectio
     let status: SessionListItem['status'] = 'idle'
     try {
       status = (await this.dependencies.runtime.snapshotIfHydrated(record.id))?.status ?? 'idle'
-    } catch {
-      // Lightweight reads remain available when an Agent is unavailable.
-    }
+    } catch {}
     return {
       ...record,
       status

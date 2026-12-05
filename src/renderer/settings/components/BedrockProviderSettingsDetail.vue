@@ -10,7 +10,6 @@
   >
     <template #connection>
       <div class="flex flex-col gap-4">
-        <!-- Auth mode selector -->
         <div class="flex flex-col items-start gap-2">
           <Label class="flex-1">{{ t('settings.provider.authMode') }}</Label>
           <RadioGroup
@@ -33,7 +32,6 @@
           </RadioGroup>
         </div>
 
-        <!-- Access Keys mode fields -->
         <template v-if="authMode === 'accessKeys'">
           <div class="flex flex-col items-start gap-2">
             <Label :for="`${provider.id}-accessKeyId`" class="flex-1">AWS Access Key Id</Label>
@@ -94,7 +92,6 @@
           </div>
         </template>
 
-        <!-- Profile mode field -->
         <template v-else>
           <div class="flex flex-col items-start gap-2">
             <Label :for="`${provider.id}-profile`" class="flex-1">
@@ -111,7 +108,6 @@
           </div>
         </template>
 
-        <!-- Region (shared by both modes) -->
         <div class="flex flex-col items-start gap-2">
           <Label :for="`${provider.id}-region`" class="flex-1">AWS Region</Label>
           <Input

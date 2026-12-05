@@ -350,7 +350,6 @@ describe('MCP interactive OAuth', () => {
         const authorization = new URL(url)
         expect(authorization.searchParams.get('client_id')).toBe(publishedMetadata.client_id)
         const redirect = new URL(authorization.searchParams.get('redirect_uri')!)
-        // Native loopback redirects allow the listening port to vary.
         redirect.port = new URL(publishedMetadata.redirect_uris[0]).port
         expect(publishedMetadata.redirect_uris).toContain(redirect.href)
       })

@@ -85,7 +85,6 @@ export function mapPersistedGenerationPatch(
       modelId: sessionRow.model_id
     })
   if (snapshot.reasoningPortrait?.budgetExclusiveWithEffort) {
-    // Persisted null means no session override, not a new model-level default.
     patch.thinkingBudget = undefined
     patch.reasoningEffort = undefined
   }
@@ -112,8 +111,6 @@ export function mapPersistedGenerationPatch(
     patch.thinkingBudget = normalizeLegacyThinkingBudgetValue(sessionRow.thinking_budget)
   }
   if (sessionRow.reasoning_effort === PERSISTED_REASONING_EFFORT_RESET) {
-    // Explicit "Use default" reset overrides any model-level saved default across reloads,
-    // while NULL preserves model-default inheritance for untouched chats.
     patch.reasoningEffort = undefined
   } else if (
     sessionRow.reasoning_effort !== null &&
@@ -178,7 +175,6 @@ export function buildPersistedGenerationSettingsPatch(
   const hasThinkingBudget = Object.prototype.hasOwnProperty.call(requestedPatch, 'thinkingBudget')
   const hasReasoningEffort = Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningEffort')
   if (hasThinkingBudget || hasReasoningEffort) {
-    // Sanitization can clear the counterpart for budgetExclusiveWithEffort; persist the pair atomically.
     const persistPair =
       !capabilitySnapshot ||
       Boolean(capabilitySnapshot.reasoningPortrait?.budgetExclusiveWithEffort)
@@ -723,8 +719,6 @@ export async function resolveForkSessionGenerationSettings(
 
   return {
     ...settings,
-    // Copy explicit overrides and cleared states, while keeping untouched NULL
-    // reasoning_effort rows inheriting future model-level defaults.
     thinkingBudget: settings.thinkingBudget,
     ...(copyReasoningEffort ? { reasoningEffort: settings.reasoningEffort } : {})
   }

@@ -53,11 +53,6 @@ defineEmits<{
 </script>
 
 <style scoped>
-/* Single SVG element with evenodd-filled path — driver.js technique.
-   The dim path catches clicks on the dim area; the cutout has no fill so
-   clicks fall through naturally to the highlighted target. The optional
-   border path renders inside the same SVG so it paints in lockstep with
-   the dim — no inter-element lag during resize. */
 .onboarding-spotlight-svg {
   position: fixed;
   inset: 0;

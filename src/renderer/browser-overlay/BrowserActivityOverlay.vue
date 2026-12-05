@@ -101,55 +101,18 @@ onBeforeUnmount(() => {
 .halo {
   position: absolute;
   inset: 2px;
-  border: 1px solid transparent;
+  border: 2px solid #56565c;
   border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #f6f6f7;
   opacity: 0;
-  box-shadow: inset 0 0 0 1px transparent;
-  transition:
-    opacity 180ms ease,
-    border-color 180ms ease,
-    box-shadow 180ms ease;
-}
-
-.halo::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  border: 2px solid transparent;
-  background: linear-gradient(90deg, rgb(56 189 248), rgb(52 211 153), rgb(56 189 248)) border-box;
-  mask:
-    linear-gradient(#000 0 0) padding-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  opacity: 0;
+  transition: opacity 140ms ease-out;
 }
 
 .halo.active {
-  border-color: rgb(186 230 253 / 0.85);
   opacity: 1;
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.45),
-    inset 0 0 24px rgb(56 189 248 / 0.18),
-    0 0 20px rgb(56 189 248 / 0.38),
-    0 0 42px rgb(52 211 153 / 0.2);
 }
 
-.halo.active::before {
-  opacity: 0.78;
-  animation: halo-flow 2.8s linear infinite;
-}
-
-@keyframes halo-flow {
-  from {
-    filter: hue-rotate(0deg);
-  }
-  to {
-    filter: hue-rotate(360deg);
-  }
-}
-
-.reduced .halo::before {
-  animation: none;
+.reduced .halo {
+  transition: none;
 }
 </style>

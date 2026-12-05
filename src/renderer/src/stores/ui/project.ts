@@ -150,15 +150,9 @@ export const useProjectStore = defineStore('project', () => {
               if (requestedSnapshotVersion > targetVersion) {
                 continue
               }
-              // Events can become visible before their corresponding snapshot
-              // projection. Do not spin on a successful but incomplete read;
-              // leave the last committed state intact until a later refresh.
               return
             }
           } catch (cause) {
-            // A versioned notification may arrive while the older read fails. In
-            // that case this single refresh owner must consume the newer target
-            // instead of publishing a stale failure that strands the store.
             if (requestedSnapshotVersion > targetVersion) {
               continue
             }
@@ -224,7 +218,6 @@ export const useProjectStore = defineStore('project', () => {
       return
     }
 
-    // A delayed bootstrap response must not roll back a committed Project snapshot.
     defaultChatWorkspacePath.value = normalizePath(chatWorkspacePath)
     defaultProjectPath.value = normalizePath(path)
     projects.value = reconcileProjects(projects.value)

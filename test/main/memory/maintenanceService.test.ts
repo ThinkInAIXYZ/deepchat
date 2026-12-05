@@ -408,7 +408,6 @@ describe('MemoryService offline consolidation (T-B4..T-B6)', () => {
   })
 
   it('aborts an in-flight pass on stop so the maintenance window drains promptly', async () => {
-    // The decision request never settles on its own; only the provider abort can free the pass.
     const decision = createControlledPromise<string>()
     const generateText = vi.fn(async (_p: string, _m: string, prompt: string) =>
       prompt.includes('Choose exactly ONE decision') ? decision.promise : ''
@@ -426,8 +425,6 @@ describe('MemoryService offline consolidation (T-B4..T-B6)', () => {
     presenter.stopBackgroundMaintenance()
     await expect(presenter.drainBackgroundMaintenance(500)).resolves.toEqual([])
     await pass
-    // The fenced pass neither merged nor issued another decision after the abort,
-    // and a late provider settlement changes nothing.
     decision.resolve(
       '{"decision":"SUPERSEDE","targetIndex":0,"mergedContent":"user prefers redis"}'
     )
@@ -437,7 +434,6 @@ describe('MemoryService offline consolidation (T-B4..T-B6)', () => {
     expect(repo.getById(secondId)?.superseded_by).toBeNull()
     expect(auditRepo.getLatestCompletedEventAt('a', 'memory/maintenance_llm')).toBeNull()
 
-    // Stopped maintenance admits no new pass, even when requested directly.
     await presenter.runConsolidationPass('a', now + 60 * 1000)
     expect(decisionCalls(generateText)).toBe(1)
 
@@ -499,8 +495,6 @@ describe('MemoryService offline consolidation (T-B4..T-B6)', () => {
       presenter.stopBackgroundMaintenance()
       await expect(presenter.drainBackgroundMaintenance(20)).resolves.toEqual(['a'])
       const complete = vi.spyOn(repo, 'completeMemoryClear')
-      // A failed drain prevents database replacement. Resuming that unchanged database can
-      // finish the accepted clear; it must not be tied to a model/config execution fence.
       if (resumeEarly) presenter.startBackgroundMaintenance()
       reset.resolve()
       await expect(presenter.drainBackgroundMaintenance()).resolves.toEqual([])

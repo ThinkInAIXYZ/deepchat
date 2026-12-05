@@ -22,7 +22,7 @@ function readPluginId(): string {
   return pluginId
 }
 
-const bridge = createBridge(ipcRenderer)
+const bridge = createBridge(ipcRenderer, { jitless: true })
 
 const deepchatPluginApi = Object.freeze({
   getPluginId(): string {

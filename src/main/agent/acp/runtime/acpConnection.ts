@@ -5,7 +5,6 @@ import type { AcpLegacyModelState } from './acpConfigState'
 export type AcpSetSessionModelRequest = { sessionId: string; modelId: string }
 export type AcpSetSessionModelResponse = Record<string, unknown>
 
-// Preserve the runtime's method surface while the SDK owns dispatch and cancellation.
 export function connectAcpClient(app: ClientApp, stream: Stream) {
   const connection = app.connect(stream)
   const agent = connection.agent
@@ -37,7 +36,6 @@ export function connectAcpClient(app: ClientApp, stream: Stream) {
       agent.request('session/set_mode', params),
     setSessionConfigOption: (params: schema.SetSessionConfigOptionRequest) =>
       agent.request('session/set_config_option', params),
-    // Pre-config-option agents still use this removed experimental method.
     unstable_setSessionModel: (params: AcpSetSessionModelRequest) =>
       agent.request<AcpSetSessionModelResponse>('session/set_model', params),
     extMethod: (method: string, params: Record<string, unknown>) =>

@@ -1,51 +1,43 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  skillSyncDiscoveriesChangedEvent,
-  skillSyncScanCompletedEvent,
-  skillSyncScanStartedEvent
-} from '@shared/contracts/events'
-import {
-  skillSyncAcknowledgeDiscoveriesRoute,
-  skillSyncGetNewDiscoveriesRoute,
-  skillSyncGetRegisteredToolsRoute,
-  skillSyncScanExternalToolsRoute
-} from '@shared/contracts/routes'
+import * as events from '@shared/contracts/events/skillSync.events'
+import * as routes from '@shared/contracts/routes/skillSync.routes'
+
 import type { ExternalToolConfig, NewDiscovery, ScanResult } from '@shared/types/skillSync'
 import { getDeepchatBridge } from './core'
 
 export function createSkillSyncClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function scanExternalTools(): Promise<ScanResult[]> {
-    const result = await bridge.invoke(skillSyncScanExternalToolsRoute.name, {})
+    const result = await bridge.invoke(routes.skillSyncScanExternalToolsRoute.name, {})
     return result.results as ScanResult[]
   }
 
   async function getNewDiscoveries(): Promise<NewDiscovery[]> {
-    const result = await bridge.invoke(skillSyncGetNewDiscoveriesRoute.name, {})
+    const result = await bridge.invoke(routes.skillSyncGetNewDiscoveriesRoute.name, {})
     return result.discoveries as NewDiscovery[]
   }
 
   async function acknowledgeDiscoveries(): Promise<boolean> {
-    const result = await bridge.invoke(skillSyncAcknowledgeDiscoveriesRoute.name, {})
+    const result = await bridge.invoke(routes.skillSyncAcknowledgeDiscoveriesRoute.name, {})
     return result.acknowledged
   }
 
   async function getRegisteredTools(): Promise<ExternalToolConfig[]> {
-    const result = await bridge.invoke(skillSyncGetRegisteredToolsRoute.name, {})
+    const result = await bridge.invoke(routes.skillSyncGetRegisteredToolsRoute.name, {})
     return result.tools as ExternalToolConfig[]
   }
 
   function onDiscoveriesChanged(listener: (discoveries: NewDiscovery[]) => void): () => void {
-    return bridge.on(skillSyncDiscoveriesChangedEvent.name, (payload) => {
+    return bridge.on(events.skillSyncDiscoveriesChangedEvent.name, (payload) => {
       listener(payload.discoveries as NewDiscovery[])
     })
   }
 
   function onScanStarted(listener: () => void): () => void {
-    return bridge.on(skillSyncScanStartedEvent.name, listener)
+    return bridge.on(events.skillSyncScanStartedEvent.name, listener)
   }
 
   function onScanCompleted(listener: (results: ScanResult[]) => void): () => void {
-    return bridge.on(skillSyncScanCompletedEvent.name, (payload) => {
+    return bridge.on(events.skillSyncScanCompletedEvent.name, (payload) => {
       listener(payload.results as ScanResult[])
     })
   }

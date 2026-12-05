@@ -55,7 +55,6 @@ export class NewSessionsTable extends BaseTable {
     if (this.unicodeLowerRegistered) {
       return
     }
-    // SQLite lower() only folds ASCII; toLowerCase().toUpperCase() also normalizes contextual forms like Greek sigma.
     this.db.function('deepchat_session_lower', { deterministic: true }, (text: unknown) =>
       typeof text === 'string' ? foldSearchText(text) : null
     )
@@ -139,8 +138,6 @@ export class NewSessionsTable extends BaseTable {
       return ADD_REVISION_COLUMN_SQL
     }
     if (version === 44) {
-      // The original v21 migration shipped after existing databases had already advanced past
-      // that global version, so they need a forward recovery migration.
       return ADD_REVISION_COLUMN_SQL
     }
     if (version === SESSION_ORCHESTRATION_POLICY_SCHEMA_VERSION) {

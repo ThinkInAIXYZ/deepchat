@@ -35,12 +35,12 @@ export const guidedOnboardingStateSchema = z.object({
   steps: z.array(guidedOnboardingStepStateSchema)
 })
 
+const onboardingStateResultSchema = () => z.object({ state: guidedOnboardingStateSchema })
+
 export const onboardingGetStateRoute = defineRouteContract({
   name: 'onboarding.getState',
   input: z.object({}),
-  output: z.object({
-    state: guidedOnboardingStateSchema
-  })
+  output: onboardingStateResultSchema()
 })
 
 export const onboardingStartRoute = defineRouteContract({
@@ -49,9 +49,7 @@ export const onboardingStartRoute = defineRouteContract({
     force: z.boolean().optional(),
     stepId: guidedOnboardingStepIdSchema.optional()
   }),
-  output: z.object({
-    state: guidedOnboardingStateSchema
-  })
+  output: onboardingStateResultSchema()
 })
 
 export const onboardingSetStepStatusRoute = defineRouteContract({
@@ -60,9 +58,7 @@ export const onboardingSetStepStatusRoute = defineRouteContract({
     stepId: guidedOnboardingStepIdSchema,
     status: z.enum(['in_progress', 'completed', 'skipped'])
   }),
-  output: z.object({
-    state: guidedOnboardingStateSchema
-  })
+  output: onboardingStateResultSchema()
 })
 
 export const onboardingCompleteRoute = defineRouteContract({
@@ -70,17 +66,13 @@ export const onboardingCompleteRoute = defineRouteContract({
   input: z.object({
     force: z.boolean().optional()
   }),
-  output: z.object({
-    state: guidedOnboardingStateSchema
-  })
+  output: onboardingStateResultSchema()
 })
 
 export const onboardingResetRoute = defineRouteContract({
   name: 'onboarding.reset',
   input: z.object({}),
-  output: z.object({
-    state: guidedOnboardingStateSchema
-  })
+  output: onboardingStateResultSchema()
 })
 
 export type GuidedOnboardingStepId = z.infer<typeof guidedOnboardingStepIdSchema>

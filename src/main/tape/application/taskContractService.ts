@@ -8,7 +8,8 @@ import {
   isDeepChatTaskContractRef,
   serializeTaskContractRef
 } from '../domain/taskContract'
-import { canonicalJsonStringifyData } from '../domain/canonicalJson'
+import { canonicalJsonEquals, canonicalJsonStringifyData } from '../domain/canonicalJson'
+import { canonicalEventRowMatches } from './common'
 import { computeTapeIdentity } from '../domain/tapeIdentity'
 import type { DeepChatTapeEntryRow, TapeEventAppendInput } from '../domain/entry'
 import type { ContractPersistenceStore } from '../ports/storage'
@@ -80,31 +81,6 @@ export class TaskContractPersistenceError extends Error {
     super(message, options)
     this.name = 'TaskContractPersistenceError'
   }
-}
-
-function canonicalJsonEquals(raw: string, expected: unknown): boolean {
-  try {
-    return canonicalJsonStringifyData(JSON.parse(raw)) === canonicalJsonStringifyData(expected)
-  } catch {
-    return false
-  }
-}
-
-function rowMatchesTaskContractFact(
-  row: DeepChatTapeEntryRow,
-  input: StrictTaskContractEventInput
-): boolean {
-  return (
-    row.session_id === input.sessionId &&
-    row.kind === 'event' &&
-    row.name === input.name &&
-    row.source_type === input.source.type &&
-    row.source_id === input.source.id &&
-    row.source_seq === (input.source.seq ?? null) &&
-    row.provenance_key === input.provenanceKey &&
-    canonicalJsonEquals(row.payload_json, { name: input.name, data: input.data }) &&
-    canonicalJsonEquals(row.meta_json, input.meta ?? {})
-  )
 }
 
 function rowContainsReferencedTaskContractFact(
@@ -331,7 +307,7 @@ export class TaskContractService implements TaskContractWriter {
           input.currentRef.tapeIdentity === tapeIdentity &&
           input.currentRef.entryId === existing.entry_id
         if (
-          !rowMatchesTaskContractFact(existing, event) &&
+          !canonicalEventRowMatches(existing, event, 'ignore') &&
           (!currentRefNamesExisting ||
             !rowContainsReferencedTaskContractFact(existing, input, provenanceKey))
         ) {
@@ -365,7 +341,7 @@ export class TaskContractService implements TaskContractWriter {
       }
 
       const row = store.appendContractEvent({ ...event, idempotent: false })
-      if (!rowMatchesTaskContractFact(row, event)) {
+      if (!canonicalEventRowMatches(row, event, 'ignore')) {
         throw new TaskContractPersistenceError(
           `Contract writer returned a conflicting fact for turn ${description.turnId}.`,
           'corruption'

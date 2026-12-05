@@ -1,4 +1,3 @@
-//! Read-only archive metadata through native owners, without restoring Agents.
 use dim_agent_capabilities::{
     file_storage::FileStorage,
     methods::{Interruption, MethodDecl, RpcError, params, reply},
@@ -244,7 +243,6 @@ async fn catalog(
     Ok(value)
 }
 
-/// Fixed native-store location, checked before any owner opens it.
 pub(crate) async fn root(directory: &Path) -> Result<PathBuf, RpcError> {
     if !directory.is_absolute() {
         return Err(RpcError::invalid("Archive requires an absolute directory"));

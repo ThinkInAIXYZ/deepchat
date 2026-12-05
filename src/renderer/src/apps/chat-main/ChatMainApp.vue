@@ -220,25 +220,20 @@ const ensureStartupWelcomeState = async () => {
   }
 }
 
-// Handle font scaling
 const handleZoomIn = () => {
-  // Font size increase logic
   const currentLevel = uiSettingsStore.fontSizeLevel
   uiSettingsStore.updateFontSizeLevel(currentLevel + 1)
 }
 
 const handleZoomOut = () => {
-  // Font size decrease logic
   const currentLevel = uiSettingsStore.fontSizeLevel
   uiSettingsStore.updateFontSizeLevel(currentLevel - 1)
 }
 
 const handleZoomResume = () => {
-  // Reset font size
-  uiSettingsStore.updateFontSizeLevel(1) // 1 corresponds to 'text-base', default font size
+  uiSettingsStore.updateFontSizeLevel(1)
 }
 
-// Handle creating new conversation
 const handleCreateNewConversation = async () => {
   try {
     await chatSessionStore.startNewConversation({ refresh: true })
@@ -246,8 +241,6 @@ const handleCreateNewConversation = async () => {
     console.error('Failed to create new conversation:', error)
   }
 }
-
-// Removed GO_SETTINGS handler; now handled in main via tab logic
 
 const activatePendingStartDeeplink = async () => {
   const pendingStartDeeplink = draftStore.pendingStartDeeplink
@@ -452,14 +445,12 @@ const { setup: setupAppIpcRuntime, cleanup: cleanupAppIpcRuntime } = useAppIpcRu
   getCurrentRouteName: () => router.currentRoute.value.name
 })
 
-// Handle ESC key - close floating chat window
 const handleEscKey = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
     void windowClient.closeFloatingCurrent()
   }
 }
 
-// Same listeners as before; VueUse owns register/unregister with the component scope.
 useEventListener(window, 'keydown', handleEscKey)
 useEventListener(
   window,
@@ -467,9 +458,6 @@ useEventListener(
   handleGuidedOnboardingResumeRequested as EventListener
 )
 
-// 窄窗口（≤1024px）下自动折叠左侧会话栏，避免内容区被过度压缩。
-// 仅在进入窄屏时折叠，恢复宽屏时保持用户手动选择的状态，不做反向自动展开。
-// immediate 覆盖"窄窗口下启动"的初始折叠，无需额外的 onMounted 检查。
 const isNarrowWindow = useMediaQuery('(max-width: 1024px)')
 watch(
   isNarrowWindow,
@@ -508,10 +496,8 @@ onMounted(() => {
       console.error('[Notification] Failed to register main renderer', error)
     })
 
-  // Ensure icons are loaded (load asynchronously, can happen in parallel with store init)
   void ensureIconsLoaded()
 
-  // Start shell-critical data directly from the main window so it does not depend on settings.
   void initAppStores()
     .then(() => {
       performanceReporter.setEnabled(uiSettingsStore.loggingEnabled)
@@ -547,17 +533,16 @@ onBeforeUnmount(() => {
         {{ t('common.skipToContent') }}
       </button>
       <AppBar />
-      <div class="flex flex-row h-0 grow relative overflow-hidden px-px py-px" :dir="langStore.dir">
+      <div class="relative flex h-0 grow overflow-hidden pb-1.5 pe-1.5" :dir="langStore.dir">
         <div class="flex flex-row w-full h-full">
           <WindowSideBar></WindowSideBar>
 
-          <!-- Main content area -->
           <main
             ref="mainContent"
             tabindex="-1"
             :aria-label="t(String(route.meta.titleKey || 'routes.chat'))"
             data-testid="app-main"
-            class="flex h-full min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-ss-xl border-s border-t border-border bg-background"
+            class="flex h-full min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-background shadow-[var(--dc-panel-shadow)]"
           >
             <ToolchainMissingBanner />
             <div class="min-h-0 flex-1">
@@ -566,7 +551,6 @@ onBeforeUnmount(() => {
           </main>
         </div>
       </div>
-      <!-- Global message dialog -->
       <MessageDialog />
       <McpSamplingDialog />
       <McpElicitationDialog />
@@ -578,7 +562,6 @@ onBeforeUnmount(() => {
       <SelectedTextContextMenu />
       <TranslatePopup />
       <SpotlightOverlay />
-      <!-- Global model check dialog -->
       <ModelCheckDialog
         :open="modelCheckStore.isDialogOpen"
         :provider-id="modelCheckStore.currentProviderId"

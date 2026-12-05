@@ -43,11 +43,15 @@
 
     <template v-else>
       <div
-        ref="terminalHost"
-        class="terminal-host min-h-0 flex-1 overflow-hidden px-2 pt-2"
+        class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2 pt-2"
         :style="{ backgroundColor: terminalTheme.background }"
-        data-testid="terminal-host"
-      />
+      >
+        <div
+          ref="terminalHost"
+          class="terminal-host min-h-0 min-w-0 flex-1 overflow-hidden"
+          data-testid="terminal-host"
+        />
+      </div>
       <div
         class="flex h-8 shrink-0 items-center gap-2 border-t px-3 text-[11px] text-muted-foreground"
       >
@@ -91,7 +95,7 @@ import { DcButton } from '@dc-ui/components/button'
 import { createProjectClient } from '@api/ProjectClient'
 import { createTerminalClient } from '@api/TerminalClient'
 import type { DeepchatRouteOutput } from '@shared/contracts/routes'
-import { TERMINAL_INPUT_CHUNK_MAX } from '@shared/contracts/routes'
+import { TERMINAL_INPUT_CHUNK_MAX } from '@shared/contracts/routes/terminal.routes'
 import { useAccessibilitySupport } from '@/composables/useAccessibilitySupport'
 import { useShortcutKeyStore } from '@/stores/shortcutKey'
 import { useSidepanelStore } from '@/stores/ui/sidepanel'
@@ -109,7 +113,6 @@ type PanelState =
   | 'workdir-missing'
   | 'error'
 
-/** The subset of the xterm.js API shared by ghostty-web and @xterm/xterm. */
 interface TerminalView {
   cols: number
   rows: number
@@ -126,7 +129,6 @@ interface TerminalView {
 const props = defineProps<{
   sessionId: string
   workspacePath: string | null
-  /** The side panel is open on this tab. Terminals are only created or attached while active. */
   active: boolean
 }>()
 const emit = defineEmits<{ 'update:workspacePath': [path: string | null] }>()
@@ -154,7 +156,6 @@ let inputBuffer = ''
 let inputTimer: ReturnType<typeof setTimeout> | null = null
 let attachGeneration = 0
 let renderedOutputEnd = 0
-/** Output that arrived while an attach was in flight, before its snapshot was applied. */
 let attachInFlight = false
 let earlyOutput: OutputEvent[] = []
 let earlyOutputLength = 0
@@ -168,7 +169,6 @@ const DARK_THEME = {
   cursor: '#e5e7eb',
   selectionBackground: '#3b4252'
 }
-// Light backgrounds need a palette whose white/yellow entries stay readable.
 const LIGHT_THEME = {
   background: '#fbfbfc',
   foreground: '#1f2328',
@@ -243,7 +243,6 @@ async function loadGhostty() {
 const isToggleShortcut = (event: KeyboardEvent) =>
   matchesAccelerator(event, shortcutKeyStore.shortcutKeys?.ToggleTerminal)
 
-/** False while the host is collapsed (closing animation, hidden tab). */
 function hostHasSize(): boolean {
   const host = terminalHost.value
   return Boolean(host && host.clientWidth > 0 && host.clientHeight > 0)
@@ -252,7 +251,6 @@ function hostHasSize(): boolean {
 async function createView(): Promise<{ terminal: TerminalView; addon: { fit(): void } }> {
   const fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
   if (accessibilityEnabled.value) {
-    // ghostty-web renders to canvas without an accessible buffer; xterm keeps screen readers working.
     const [{ Terminal }, { FitAddon }] = await Promise.all([
       import('@xterm/xterm'),
       import('@xterm/addon-fit'),
@@ -336,15 +334,11 @@ async function ensureView(generation: number): Promise<TerminalView | null> {
   }
   view = created
   fitView = () => {
-    // The xterm fit addon clamps a collapsed host to 2x1.
     if (!hostHasSize()) return undefined
     addon.fit()
     return { cols: created.cols, rows: created.rows }
   }
   const host = terminalHost.value
-  // Keep the toggle shortcut away from the terminal so the shell never sees it. This runs before
-  // either backend's own handler (their custom key handlers use opposite return semantics) and
-  // does not cancel the event, so the native menu accelerator still fires.
   const stopToggleShortcut = (event: KeyboardEvent) => {
     if (isToggleShortcut(event)) event.stopImmediatePropagation()
   }
@@ -368,8 +362,6 @@ async function ensureView(generation: number): Promise<TerminalView | null> {
   return created
 }
 
-// ghostty-web 0.4 throws on empty writes: its WASM allocator returns an out-of-range pointer
-// for zero-length buffers.
 function writeView(data: string) {
   if (data) view?.write(data)
 }
@@ -377,7 +369,6 @@ function writeView(data: string) {
 function writeOutput(payload: OutputEvent) {
   const end = payload.offset + payload.data.length
   if (end <= renderedOutputEnd) return
-  // Skip the part already delivered through the attach replay.
   const start = Math.max(0, renderedOutputEnd - payload.offset)
   writeView(start > 0 ? payload.data.slice(start) : payload.data)
   renderedOutputEnd = end
@@ -412,12 +403,10 @@ async function open(mode: 'attach' | 'restart') {
   const generation = ++attachGeneration
   errorMessage.value = null
   if (state.value !== 'running') state.value = 'connecting'
-  // Snapshot-era events are now replaced by the coming snapshot; collect fresh ones from here.
   snapshot.value = null
   clearEarlyOutput()
   attachInFlight = true
   try {
-    // The renderer choice depends on the native accessibility status; wait for it once.
     if (!accessibilityReady.value) await until(accessibilityReady).toBe(true)
     if (disposed || generation !== attachGeneration) return
     const terminal = await ensureView(generation)
@@ -427,7 +416,6 @@ async function open(mode: 'attach' | 'restart') {
       sessionId: props.sessionId,
       cols: size.cols,
       rows: size.rows,
-      // Main honors this only for an unsent draft owned by this window.
       ...(props.workspacePath ? { draftWorkdir: props.workspacePath } : {})
     }
     const next = mode === 'restart' ? await client.restart(input) : await client.attach(input)
@@ -444,7 +432,6 @@ async function open(mode: 'attach' | 'restart') {
   }
 }
 
-/** Detach the view (the PTY keeps running) and drop any in-flight attach. */
 function detach() {
   attachGeneration += 1
   attachInFlight = false
@@ -480,7 +467,6 @@ async function selectFolder() {
 
 const stopOutput = client.onOutput((payload) => {
   if (!snapshot.value) {
-    // An attach is in flight: keep events until its snapshot says which terminal and offset apply.
     if (!attachInFlight) return
     earlyOutput.push(payload)
     earlyOutputLength += payload.data.length
@@ -526,7 +512,6 @@ watch(
 watch(
   () => props.workspacePath,
   (path, previous) => {
-    // A working directory chosen from the empty state starts the shell immediately.
     if (
       path &&
       path !== previous &&
@@ -540,8 +525,6 @@ watch(
 watch([accessibilityEnabled, () => themeStore.isDark], () => {
   if (state.value === 'idle' || state.value === 'no-workdir' || state.value === 'workdir-missing')
     return
-  // Renderer choice and ghostty-web theme are fixed at creation; rebuild and replay. This also
-  // supersedes an attach still creating its view.
   disposeView()
   void open('attach')
 })
@@ -561,7 +544,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .terminal-host {
-  /* Ghostty makes the host editable for IME and draws its own cursor on the canvas. */
   caret-color: transparent;
 }
 

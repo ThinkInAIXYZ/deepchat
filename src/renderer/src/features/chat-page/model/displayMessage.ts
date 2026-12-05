@@ -270,11 +270,6 @@ export function getResolvedPermissionStatus(
   return block.status === 'granted' || block.status === 'denied' ? block.status : null
 }
 
-/**
- * Maps tool call ids to their broker-resolved permission outcome, restricted to
- * permission blocks whose tool card exists in the same block list so the outcome
- * can be merged into that card instead of rendering a separate action card.
- */
 export function buildResolvedPermissionStatusByToolCallId(
   blocks: DisplayAssistantMessageBlock[]
 ): Record<string, ResolvedPermissionStatus> {

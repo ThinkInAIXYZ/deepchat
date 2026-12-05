@@ -12,7 +12,6 @@ import {
 interface MigrationOptions {
   database: SessionDatabase
   host: DimRuntimeSupervisor
-  // The effective legacy view, or the view selected by an explicit edit/retry/fork.
   snapshot(binding: DimSessionBinding): Promise<DimHistorySnapshot>
   isCurrentScope?(binding: DimSessionBinding): boolean
 }
@@ -30,7 +29,6 @@ export class DimMigrationSourceChangedError extends Error {
   }
 }
 
-/** Runs only at a continuation/mutation boundary, never during legacy browsing or startup. */
 export class DimLegacyMigration {
   private readonly lanes = new Map<string, Promise<void>>()
   constructor(private readonly options: MigrationOptions) {}

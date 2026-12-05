@@ -91,7 +91,6 @@ it('decrypts once, preserves an encrypted recovery copy and resumes without a pa
     expect(
       readdirSync(fixture.directory).filter((name) => name.includes('.legacy-encrypted.'))
     ).toHaveLength(1)
-    // Simulate an exit after the file replacement, before metadata persistence.
     state.metadata = { version: 1, enabled: true, cipher: 'sqlcipher', passwordStorage: 'manual' }
     const unlock = vi.fn()
     await expect(fixture.security.resolveStartupPassword(unlock)).resolves.toBeUndefined()
@@ -118,7 +117,6 @@ it('restores the encrypted database if the decrypted replacement cannot reopen',
       id: 'preserved'
     })
     expect(fixture.security.getStatus().enabled).toBe(true)
-    // The encrypted original stays active, so a failed attempt leaves no extra copy behind.
     expect(readdirSync(fixture.directory).some((name) => name.includes('.legacy-encrypted.'))).toBe(
       false
     )

@@ -41,7 +41,6 @@ export interface SyncReplicaNativePort {
   ): Promise<boolean>
 }
 
-/** File transport is opaque; all canonical admission belongs to the Native profile port. */
 export class SyncNativeBatches {
   readonly files: SyncNativeFiles
   constructor(
@@ -77,7 +76,6 @@ export class SyncNativeBatches {
       transfer = undefined
     }
     if (!transfer) {
-      // The SQL batch was collected first. Native owners export at least those committed facts.
       const snapshot = await this.owner.exportSessions(batch, ids)
       try {
         transfer = await this.files.prepare(snapshot)
