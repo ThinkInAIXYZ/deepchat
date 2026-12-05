@@ -20,8 +20,6 @@ type SkillSyncWorkerOutput = {
   discoveries: NewDiscovery[]
 }
 
-// Only module loading belongs in the inline bootstrap. The bundled entry shares
-// all scanning rules with the fallback and uses structured clone (including Date).
 const SCAN_WORKER_SOURCE = `
 void import(${JSON.stringify(pathToFileURL(workerPath).href)}).catch((error) => {
   const requireFromBundle = globalThis.__inlineWorkerRequire || require

@@ -19,18 +19,11 @@ interface UseSidebarSessionShortcutsOptions {
   visibleGroups: MaybeRefOrGetter<SessionGroup[]>
   isPinnedSectionCollapsed: MaybeRefOrGetter<boolean>
   isGroupCollapsed: (group: SessionGroup) => boolean
-  /** Session currently animated by the pin flight; excluded from the shortcut rows. */
   excludedSessionId: MaybeRefOrGetter<string | null>
-  /** App-level overlays (spotlight, dialogs owned by the caller) that own the keyboard. */
   hasOwnOverlayOpen: () => boolean
   selectSession: (sessionId: string) => void
 }
 
-/**
- * Cmd/Alt+digit shortcuts for the first visible sidebar rows: tracks the platform
- * modifier, shows numbered badges after a short hold, and activates the matching
- * session on digit press. All listeners are window-level and auto-disposed.
- */
 export function useSidebarSessionShortcuts(options: UseSidebarSessionShortcutsOptions) {
   const deviceClient = createDeviceClient()
 

@@ -1,10 +1,3 @@
-/**
- * SkillSyncService Unit Tests
- *
- * Tests for the main presenter including:
- * - External snapshot preview security validation
- * - Tool scanning integration
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -18,14 +11,12 @@ const scanWorkerMock = vi.hoisted(() => ({
 }))
 const publishDeepchatEvent = vi.fn()
 
-// Mock electron app
 vi.mock('electron', () => ({
   app: {
     getPath: vi.fn().mockReturnValue('/tmp')
   }
 }))
 
-// Mock fs module
 vi.mock('fs', () => ({
   promises: {
     stat: vi.fn(),
@@ -51,7 +42,6 @@ vi.mock('fs', () => ({
   realpathSync: vi.fn((p) => String(p))
 }))
 
-// Mock security module
 vi.mock('../../../../src/main/skill/sync/security', () => ({
   isValidToolId: vi.fn((id) =>
     [
@@ -80,7 +70,6 @@ vi.mock('../../../../src/main/skill/sync/security', () => ({
   validateFolderSize: vi.fn().mockResolvedValue({ valid: true, totalSize: 1024 })
 }))
 
-// Mock toolScanner
 vi.mock('../../../../src/main/skill/sync/toolScanner', () => ({
   toolScanner: {
     scanExternalTools: vi.fn(),
@@ -101,7 +90,6 @@ vi.mock('../../../../src/main/skill/sync/toolScanner', () => ({
   })
 }))
 
-// Mock formatConverter
 vi.mock('../../../../src/main/skill/sync/formatConverter', () => ({
   formatConverter: {
     parseExternal: vi.fn(),
@@ -187,7 +175,6 @@ describe('SkillSyncService', () => {
       new Error('worker unavailable')
     )
 
-    // Create mock skill presenter
     mockSkillService = {
       getMetadataList: vi.fn().mockResolvedValue([]),
       getAllSkills: vi.fn().mockResolvedValue([]),
@@ -208,7 +195,6 @@ describe('SkillSyncService', () => {
       getSkillManagementState: vi.fn().mockResolvedValue({ version: 1, skills: {} })
     } as unknown as SkillServicePort
 
-    // Create mock config presenter
     mockProviderSettings = {
       getScanCache: vi.fn().mockReturnValue(null),
       setScanCache: vi.fn()
@@ -220,10 +206,6 @@ describe('SkillSyncService', () => {
       publishDeepchatEvent
     )
   })
-
-  // ============================================================================
-  // Scanning Tests
-  // ============================================================================
 
   describe('scanExternalTools', () => {
     it.each([null, {}, { tools: null }, { tools: [{ toolId: 'claude-code' }] }])(
@@ -290,10 +272,6 @@ describe('SkillSyncService', () => {
       expect(toolScanner.scanTool).toHaveBeenCalledWith('cursor', '/project')
     })
   })
-
-  // ============================================================================
-  // Import Tests
-  // ============================================================================
 
   describe('previewImport', () => {
     it.skipIf(process.platform === 'win32')(
@@ -585,10 +563,6 @@ describe('SkillSyncService', () => {
       expect(toolScanner.isToolAvailable).toHaveBeenCalledWith('claude-code', undefined)
     })
   })
-
-  // ============================================================================
-  // Project Root Tests
-  // ============================================================================
 
   describe('setProjectRoot', () => {
     it('should set project root for project-level tools', async () => {

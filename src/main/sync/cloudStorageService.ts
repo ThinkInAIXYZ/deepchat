@@ -6,17 +6,11 @@ import type { ResolvedCloudSyncConfig, SyncBackupInfo } from '@shared/types/sync
 
 const BACKUP_FILE_NAME_REGEX = /^backup-\d+\.zip$/
 
-/**
- * Thin wrapper around an S3-compatible object store (Cloudflare R2 / MinIO / AWS S3 / B2).
- * Only the minimal operations needed for "upload the latest backup" and
- * "pull the latest backup" are implemented — it does not manage local backups.
- */
 export class CloudStorageService {
   private readonly operator: Operator
   private readonly prefix: string
 
   constructor(config: ResolvedCloudSyncConfig) {
-    // Normalize the prefix to a trailing-slash-free key segment (empty means bucket root).
     this.prefix = config.prefix.replace(/^\/+|\/+$/g, '')
     this.operator = new Operator('s3', {
       root: this.toOpendalRoot(this.prefix),
@@ -25,7 +19,6 @@ export class CloudStorageService {
       region: config.region || 'auto',
       access_key_id: config.accessKeyId,
       secret_access_key: config.secretAccessKey,
-      // Cloudflare R2 requires exact multipart chunk sizes for non-trailing parts.
       enable_exact_buf_write: 'true'
     })
 
@@ -44,21 +37,16 @@ export class CloudStorageService {
     return prefix ? `/${prefix}` : '/'
   }
 
-  /** Lightweight list probe used by the settings "test connection" button. */
   public async testConnection(): Promise<void> {
-    // Cap the underlying request to a single key — we only need to confirm the
-    // bucket is reachable and the credentials are accepted, not enumerate it.
     const lister = await this.operator.lister('/', { limit: 1 })
     await lister.next()
   }
 
-  /** Upload a single local backup zip under the configured prefix. */
   public async uploadBackup(localZipPath: string, fileName: string): Promise<void> {
     const writer = await this.operator.writer(fileName, { contentType: 'application/zip' })
     await pipeline(fs.createReadStream(localZipPath), writer.createWriteStream())
   }
 
-  /** List remote `backup-*.zip` objects, newest first. */
   public async listRemoteBackups(): Promise<SyncBackupInfo[]> {
     const backups: SyncBackupInfo[] = []
     const lister = await this.operator.lister('/', { recursive: true })
@@ -93,10 +81,6 @@ export class CloudStorageService {
     return { fileName, createdAt, size: Number(metadata.contentLength ?? 0n) }
   }
 
-  /**
-   * Download the newest remote backup into `targetDir` (the local sync folder).
-   * Returns the landed file name, or null when the bucket has no backup yet.
-   */
   public async downloadLatest(targetDir: string): Promise<string | null> {
     const remoteBackups = await this.listRemoteBackups()
     if (remoteBackups.length === 0) {

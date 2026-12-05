@@ -1,9 +1,5 @@
 import { materializeNativeMedia } from '@/platform/nativeMediaCache'
 import logger from '@shared/logger'
-/**
- * Protocol handlers used by the main process
- * Registers deepcdn, imgcache, and workspace preview protocols
- */
 
 import { protocol, app } from 'electron'
 import path from 'path'
@@ -157,9 +153,7 @@ const findDeepCdnResourcesDir = async (candidates: string[]): Promise<string> =>
     try {
       await fsp.access(path.join(candidate, 'cdn'))
       return candidate
-    } catch {
-      // Try the next packaged resource location.
-    }
+    } catch {}
   }
 
   return candidates[0]
@@ -181,7 +175,6 @@ export async function registerProtocols(
 ): Promise<void> {
   logger.info('registerProtocols: Registering application protocols')
 
-  // Register 'deepcdn' protocol for loading built-in resources (simulating CDN)
   protocol.handle('deepcdn', async (request) => {
     try {
       const filePath = request.url.slice('deepcdn://'.length)
@@ -225,10 +218,8 @@ export async function registerProtocols(
     }
   })
 
-  // Register 'imgcache' protocol for handling image cache
   protocol.handle('imgcache', async (request) => {
     const filePath = request.url.slice('imgcache://'.length)
-    // Images are stored in the images subfolder of user data directory
     const fullPath = resolvePathInsideRoot(path.join(app.getPath('userData'), 'images'), filePath)
     if (!fullPath) {
       return new Response('Forbidden', {

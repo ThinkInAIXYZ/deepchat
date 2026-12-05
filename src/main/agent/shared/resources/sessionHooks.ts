@@ -28,7 +28,6 @@ export interface RuntimeHookScopeInput {
   readonly messageId?: string
   readonly providerId?: string
   readonly modelId?: string
-  /** Omit to resolve from session settings; pass null to state that the session has none. */
   readonly projectDir?: string | null
 }
 
@@ -59,7 +58,6 @@ export class RuntimeHookScope {
     }
   }
 
-  /** The single terminal projection: every settled turn reports Stop then SessionEnd. */
   terminal(facts: RuntimeTerminalFacts): void {
     this.emit({ event: 'Stop', stop: { reason: facts.reason, userStop: facts.userStop } })
     this.emit({ event: 'SessionEnd', usage: facts.usage ?? null, error: facts.error ?? null })
@@ -102,7 +100,6 @@ export class RuntimeHookScope {
     return this.facts
   }
 
-  /** Leaves the directory unanswered on failure so delivery can still resolve it from the session. */
   private resolveProjectDir(): string | null | undefined {
     try {
       return this.deps.sessionSettings.resolveProjectDir(this.input.sessionId)

@@ -61,8 +61,6 @@ export default defineConfig({
       exclude: ['markstream-vue', 'stream-diffs'],
       include: [
         '@antv/infographic',
-        // The stream-diffs editor lazily imports Pierre's editor, whose CJS
-        // dependencies need prebundling even though stream-diffs is excluded.
         '@pierre/diffs > lru_map',
         'axios'
       ]
@@ -79,7 +77,7 @@ export default defineConfig({
       }
     },
     server: {
-      host: '0.0.0.0' // 防止代理干扰，导致vite-electron之间ws://localhost:5713和http://localhost:5713通信失败、页面组件无法加载
+      host: '0.0.0.0'
     },
     plugins: [
       tailwindcss(),
@@ -104,9 +102,6 @@ export default defineConfig({
     },
     build: {
       minify: 'esbuild',
-      // Ensure CSS order in build matches import order in dev
-      // This prevents extracted CSS from async chunks from reordering
-      // and breaking cascade precedence (e.g. markdown renderer vs app styles)
       cssCodeSplit: false,
       rollupOptions: {
         input: {

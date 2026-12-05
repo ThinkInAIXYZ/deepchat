@@ -92,7 +92,6 @@ describe('composerDraftState', () => {
       clearText: true
     }
 
-    // Deleting and pasting the same reference restores identical content, but not the revision.
     expect(applyAcceptedComposerSubmission(current, submitted).document).toEqual(current.document)
     expect(
       applyAcceptedComposerSubmission(current, { ...submitted, revision: 2 }).document

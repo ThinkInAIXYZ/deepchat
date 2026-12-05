@@ -1,14 +1,7 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  guidedOnboardingStateSchema,
-  onboardingCompleteRoute,
-  onboardingGetStateRoute,
-  onboardingResetRoute,
-  onboardingSetStepStatusRoute,
-  onboardingStartRoute,
-  type GuidedOnboardingState,
-  type GuidedOnboardingStepId
-} from '@shared/contracts/routes'
+import * as routes from '@shared/contracts/routes/onboarding.routes'
+import type { GuidedOnboardingState, GuidedOnboardingStepId } from '@shared/contracts/routes'
+import { guidedOnboardingStateSchema } from '@shared/contracts/routes/onboarding.routes'
 import { getDeepchatBridge } from './core'
 
 export function createOnboardingClient(bridge: DeepchatBridge = getDeepchatBridge()) {
@@ -33,20 +26,20 @@ export function createOnboardingClient(bridge: DeepchatBridge = getDeepchatBridg
 
   async function getState() {
     try {
-      const result = await bridge.invoke(onboardingGetStateRoute.name, {})
-      return parseStateResponse(onboardingGetStateRoute.name, result).state
+      const result = await bridge.invoke(routes.onboardingGetStateRoute.name, {})
+      return parseStateResponse(routes.onboardingGetStateRoute.name, result).state
     } catch (error) {
-      console.error(`[OnboardingClient] ${onboardingGetStateRoute.name} failed:`, error)
+      console.error(`[OnboardingClient] ${routes.onboardingGetStateRoute.name} failed:`, error)
       throw error
     }
   }
 
   async function start(options: { force?: boolean; stepId?: GuidedOnboardingStepId } = {}) {
     try {
-      const result = await bridge.invoke(onboardingStartRoute.name, options)
-      return parseStateResponse(onboardingStartRoute.name, result).state
+      const result = await bridge.invoke(routes.onboardingStartRoute.name, options)
+      return parseStateResponse(routes.onboardingStartRoute.name, result).state
     } catch (error) {
-      console.error(`[OnboardingClient] ${onboardingStartRoute.name} failed:`, error)
+      console.error(`[OnboardingClient] ${routes.onboardingStartRoute.name} failed:`, error)
       throw error
     }
   }
@@ -56,30 +49,30 @@ export function createOnboardingClient(bridge: DeepchatBridge = getDeepchatBridg
     status: 'in_progress' | 'completed' | 'skipped'
   }) {
     try {
-      const result = await bridge.invoke(onboardingSetStepStatusRoute.name, input)
-      return parseStateResponse(onboardingSetStepStatusRoute.name, result).state
+      const result = await bridge.invoke(routes.onboardingSetStepStatusRoute.name, input)
+      return parseStateResponse(routes.onboardingSetStepStatusRoute.name, result).state
     } catch (error) {
-      console.error(`[OnboardingClient] ${onboardingSetStepStatusRoute.name} failed:`, error)
+      console.error(`[OnboardingClient] ${routes.onboardingSetStepStatusRoute.name} failed:`, error)
       throw error
     }
   }
 
   async function complete(input: { force?: boolean } = {}) {
     try {
-      const result = await bridge.invoke(onboardingCompleteRoute.name, input)
-      return parseStateResponse(onboardingCompleteRoute.name, result).state
+      const result = await bridge.invoke(routes.onboardingCompleteRoute.name, input)
+      return parseStateResponse(routes.onboardingCompleteRoute.name, result).state
     } catch (error) {
-      console.error(`[OnboardingClient] ${onboardingCompleteRoute.name} failed:`, error)
+      console.error(`[OnboardingClient] ${routes.onboardingCompleteRoute.name} failed:`, error)
       throw error
     }
   }
 
   async function reset() {
     try {
-      const result = await bridge.invoke(onboardingResetRoute.name, {})
-      return parseStateResponse(onboardingResetRoute.name, result).state
+      const result = await bridge.invoke(routes.onboardingResetRoute.name, {})
+      return parseStateResponse(routes.onboardingResetRoute.name, result).state
     } catch (error) {
-      console.error(`[OnboardingClient] ${onboardingResetRoute.name} failed:`, error)
+      console.error(`[OnboardingClient] ${routes.onboardingResetRoute.name} failed:`, error)
       throw error
     }
   }

@@ -34,10 +34,6 @@ export const RendererStartupWorkloadTaskIdSchema = z.enum([
 
 export const RendererStartupWorkloadTaskStateSchema = z.enum(['completed', 'failed', 'cancelled'])
 
-/**
- * The renderer never sends user content, persistent entity IDs, paths, errors, or arbitrary metadata
- * through this contract. Keep this allowlist narrow because records are persisted to the local log.
- */
 export const RendererPerformanceRecordSchema = z
   .object({
     schemaVersion: z.literal(1),

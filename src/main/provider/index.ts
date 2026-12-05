@@ -94,9 +94,7 @@ const createAbortPromise = (
       abortHandled = true
       try {
         onAbort?.()
-      } catch {
-        // Abort cleanup is best effort; the caller must still receive the cancellation error.
-      }
+      } catch {}
       reject(createAbortError())
     }
     signal.addEventListener('abort', abortHandler, { once: true })
@@ -136,7 +134,6 @@ export class ProviderRuntime
   private nativeMedia?: DimMediaModels
   private nativeDecisions?: DimDecisions
 
-  /** Desktop catalog administration remains here; production text inference belongs to dim. */
   setNativeEmbedding(embedding: DimEmbeddingModels): void {
     this.nativeEmbedding = embedding
   }
@@ -413,7 +410,6 @@ export class ProviderRuntime
     }
 
     this.currentProviderId = providerId
-    // 确保新的 provider 实例已经初始化
     this.getProviderInstance(providerId)
   }
 
@@ -500,16 +496,10 @@ export class ProviderRuntime
     await this.modelManager.batchUpdateModelStatusQuiet(providerId, statusMap)
   }
 
-  /**
-   * 更新 provider 的速率限制配置
-   */
   updateProviderRateLimit(providerId: string, enabled: boolean, qpsLimit: number): void {
     this.rateLimitManager.updateProviderRateLimit(providerId, enabled, qpsLimit)
   }
 
-  /**
-   * 获取 provider 的速率限制状态
-   */
   getProviderRateLimitStatus(providerId: string): {
     config: { enabled: boolean; qpsLimit: number }
     currentQps: number
@@ -519,9 +509,6 @@ export class ProviderRuntime
     return this.rateLimitManager.getProviderRateLimitStatus(providerId)
   }
 
-  /**
-   * 获取所有 provider 的速率限制状态
-   */
   getAllProviderRateLimitStatus(): Record<
     string,
     {
@@ -545,7 +532,6 @@ export class ProviderRuntime
     await this.rateLimitManager.executeWithRateLimit(providerId, options)
   }
 
-  // 非流式方法
   async generateCompletion(
     providerId: string,
     messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
@@ -556,7 +542,6 @@ export class ProviderRuntime
     if (this.providerSettings.getProviderById(providerId)?.apiType !== 'acp')
       return (await this.nativeCompletion(providerId, modelId, messages, temperature, maxTokens))
         .content
-    // Record input messages to the large model
     logger.info('generateCompletion', providerId, modelId, temperature, maxTokens, messages)
     const provider = this.acpExecution(providerId)
     const response = await provider.completions(messages, modelId, temperature, maxTokens)
@@ -649,10 +634,6 @@ export class ProviderRuntime
     }
   }
 
-  /**
-   * Evaluates typed questions against a state on a System One provider. Deliberately separate from
-   * `generateCompletionStandalone`: the result is typed answers consumed by code, not text.
-   */
   async runJudgment(
     providerId: string,
     modelId: string,
@@ -829,7 +810,6 @@ export class ProviderRuntime
         const definition = resolveAiSdkProviderDefinition(configured)
         if (definition?.checkStrategy === 'generate-text') modelId = definition.checkModelId
       }
-      // Explicit model tests follow the same native inference boundary as production calls.
       if (modelId) {
         try {
           if (
@@ -861,7 +841,6 @@ export class ProviderRuntime
               setTimeout(() => resolve(null), PROVIDER_CONNECTION_TIMEOUT_MS)
             )
           ])
-          // 检查响应是否有效
           if (
             response &&
             (response.content || response.content === '' || response.reasoning_content)
@@ -876,7 +855,6 @@ export class ProviderRuntime
           return { isOk: false, errorMsg: `Model test failed: ${errorMessage}` }
         }
       } else {
-        // 如果没有提供modelId，使用provider自己的check方法进行基本验证
         logger.info(
           `[ProviderRuntime] No modelId provided, using provider's own check method for ${providerId}`
         )
@@ -900,13 +878,6 @@ export class ProviderRuntime
     return provider.getKeyStatus()
   }
 
-  /**
-   * Validates a draft provider configuration and loads its model catalog in one
-   * operation, without persisting the provider or toggling any enable flag.
-   * Used by the add-provider "Connect and load models" flow; with
-   * `loadModels: false` it only probes the draft without fetching its catalog.
-   * Saving an existing provider is independent of this remote probe.
-   */
   async validateDraft(
     draft: LLM_PROVIDER,
     options?: { loadModels?: boolean }
@@ -918,8 +889,6 @@ export class ProviderRuntime
     const loadModels = options?.loadModels ?? true
     let instance: BaseLLMProvider | undefined
     try {
-      // enable:false keeps the base-provider constructor from kicking off its
-      // background init fetch; check() and fetchModels() below are explicit.
       instance = this.providerInstanceManager.createDraftInstance({ ...draft, enable: false })
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
@@ -953,9 +922,6 @@ export class ProviderRuntime
       const models = await instance.fetchModels({ suppressErrors: false })
       return { isOk: true, errorMsg: null, models }
     } catch (error) {
-      // fetchModels with suppressErrors:false rethrows before any persisted
-      // write, so there is no partial catalog to clean up. Clearing here would
-      // erase an existing provider's saved models if draft.id matches it.
       const errorMessage = error instanceof Error ? error.message : String(error)
       return { isOk: false, errorMsg: errorMessage, models: [] }
     } finally {
@@ -975,7 +941,6 @@ export class ProviderRuntime
   async refreshModels(providerId: string): Promise<void> {
     const result = await this.providerCatalogService.refresh(providerId, 'user')
     if (result.status === 'failed') {
-      // Never surface upstream errors here: they can contain connection credentials.
       throw new Error(`Model refresh failed: ${result.errorCode ?? 'unknown'}`)
     }
   }
@@ -1032,11 +997,9 @@ export class ProviderRuntime
     return provider.summaryTitles(messages, modelId)
   }
 
-  // 获取 OllamaProvider 实例
   getOllamaProviderInstance(providerId: string): OllamaProvider | null {
     return this.ollamaManager.getOllamaProviderInstance(providerId)
   }
-  // ollama api
   listOllamaModels(providerId: string): Promise<OllamaModel[]> {
     return this.ollamaManager.listOllamaModels(providerId)
   }
@@ -1049,13 +1012,6 @@ export class ProviderRuntime
   pullOllamaModels(providerId: string, modelName: string): Promise<boolean> {
     return this.ollamaManager.pullOllamaModels(providerId, modelName)
   }
-  /**
-   * 获取文本的 embedding 表示
-   * @param providerId 提供商ID
-   * @param modelId 模型ID
-   * @param texts 文本数组
-   * @returns embedding 数组
-   */
   async getEmbeddings(
     providerId: string,
     modelId: string,
@@ -1065,12 +1021,6 @@ export class ProviderRuntime
     return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal)
   }
 
-  /**
-   * 获取指定模型的 embedding 维度
-   * @param providerId 提供商ID
-   * @param modelId 模型ID
-   * @returns 模型的 embedding 维度
-   */
   async getDimensions(
     providerId: string,
     modelId: string,
@@ -1188,7 +1138,6 @@ export class ProviderRuntime
     await provider.resolvePermissionRequest(requestId, granted)
   }
 
-  /** Only the direct ACP client exposes a Node-side execution interface. */
   private acpExecution(providerId: string): AcpProvider {
     if (this.providerSettings.getProviderById(providerId)?.apiType !== 'acp')
       throw new Error('Provider inference belongs to native dim')

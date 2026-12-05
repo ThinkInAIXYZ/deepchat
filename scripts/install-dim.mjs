@@ -105,8 +105,6 @@ export async function installDim({
     )
     if (hash.digest('hex') !== artifact.archiveSha256)
       throw new Error('dim archive checksum mismatch')
-    // Git Bash can put GNU tar before Windows' ZIP-capable bsdtar. Relative
-    // archive names also avoid interpreting a Windows drive as a remote host.
     const tar =
       process.platform === 'win32'
         ? path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'tar.exe')
@@ -143,7 +141,6 @@ export async function installDim({
     ) {
       throw new Error('dim executable version mismatch')
     }
-    // Versioned installations are immutable; never replace a potentially running host.
     const destination = path.join(target, 'releases', `${lock.version}-${platform}-${arch}`)
     await mkdir(path.dirname(destination), { recursive: true })
     try {
@@ -172,7 +169,6 @@ export async function installDim({
 }
 
 export async function installDimPlugins(target = path.join(root, 'runtime/dim/plugins')) {
-  // Keep the Node dependency tree outside app.asar for the foreign runtime process.
   await mkdir(target, { recursive: true })
   for (const filename of ['package.json', 'pnpm-lock.yaml']) {
     await cp(path.join(root, 'resources/dim-plugin-runtime', filename), path.join(target, filename))
@@ -198,7 +194,6 @@ export async function installDimPlugins(target = path.join(root, 'runtime/dim/pl
     path.join(root, 'resources/dim-native-host-lock.json'),
     path.join(target, 'native-host-lock.json')
   )
-  // dim's --js-runtime takes the package directory, not the runner filename.
   const entry = run(
     process.execPath,
     [

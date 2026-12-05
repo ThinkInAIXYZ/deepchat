@@ -4,8 +4,6 @@ import type { AssistantMessageBlock } from '@shared/types/agent-interface'
 
 export const useStreamStateStore = defineStore('streamState', () => {
   const isStreaming = ref(false)
-  // Stream snapshots are schema-validated whole-array replacements. Avoid recursively
-  // proxying an ever-growing payload that is never mutated in place.
   const streamingBlocks = shallowRef<AssistantMessageBlock[]>([])
   const currentStreamSessionId = ref<string | null>(null)
   const currentStreamRequestId = ref<string | null>(null)

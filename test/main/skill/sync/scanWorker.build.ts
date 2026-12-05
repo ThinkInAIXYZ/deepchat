@@ -1,7 +1,6 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 
-// Exercise electron-vite's real modulePath transform, not a mocked Worker entry.
 export default defineConfig({
   main: {
     resolve: {

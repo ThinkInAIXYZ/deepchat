@@ -29,9 +29,6 @@ const handleUpdate = (value: unknown) => {
   }
 }
 
-// The row handles mouse selection itself instead of relying on native label
-// forwarding, which misfires against reka-ui's button-based radio item. Clicks
-// that land on the item are ignored here and handled by the group's emit.
 const onRowClick = (option: DcChoiceOption, event: MouseEvent) => {
   if ((event.target as HTMLElement).closest('[data-slot="radio-group-item"]')) return
   if (props.disabled || option.disabled) return

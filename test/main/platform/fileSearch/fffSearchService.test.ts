@@ -278,12 +278,7 @@ export const FileFinder = {
   it('aborts while waiting for the initial scan and destroys the finder', async () => {
     const controller = new AbortController()
     const mock = createMockModule({
-      waitForScan: vi.fn(
-        () =>
-          new Promise(() => {
-            // Intentionally unresolved until the AbortSignal wins the race.
-          })
-      )
+      waitForScan: vi.fn(() => new Promise(() => {}))
     })
     const service = new FffSearchService({
       moduleLoader: vi.fn().mockResolvedValue({ FileFinder: mock.FileFinder } as any),

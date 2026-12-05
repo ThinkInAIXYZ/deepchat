@@ -53,7 +53,6 @@ describe('useKnowledgeConfigOperation', () => {
 
     expect(commit).not.toHaveBeenCalled()
     expect(operation.snapshot.value.status).toBe('error')
-    // 对话框保存：失败走按钮 ⚠ + 内联错误，不弹 toast
     expect(operation.lastError.value).toEqual({ title: 'common.error.operationFailed' })
     expect(notifyRenderer).not.toHaveBeenCalled()
 
@@ -63,7 +62,6 @@ describe('useKnowledgeConfigOperation', () => {
     expect(perform).toHaveBeenCalledTimes(2)
     expect(commit).toHaveBeenCalledTimes(1)
     expect(operation.lastError.value).toBeNull()
-    // 成功走按钮 ✅，不弹 toast
     expect(notifyRenderer).not.toHaveBeenCalled()
     expect(operation.snapshot.value.status).toBe('idle')
     expect(operation.source.value).toBeNull()

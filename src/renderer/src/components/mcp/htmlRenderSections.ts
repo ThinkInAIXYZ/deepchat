@@ -2,7 +2,6 @@ import type { ComputedRef, InjectionKey } from 'vue'
 import { HTML_RENDER_SECTION_TOOL_NAME } from '@shared/agentHtmlRenderTool'
 import type { DisplayMessage } from '@/features/chat-page/model/displayMessage'
 
-/** panelId → a key that changes whenever a successful section block of that panel is added or removed. */
 export type HtmlRenderSectionRevisions = ReadonlyMap<string, string>
 
 export const HTML_RENDER_SECTIONS_KEY: InjectionKey<ComputedRef<HtmlRenderSectionRevisions>> =
@@ -18,7 +17,6 @@ const readPanelId = (params: string): string | null => {
 }
 
 export const createHtmlRenderSectionCollector = () => {
-  // The list recomputes on every streaming flush; reuse parses of unchanged params.
   let parseCache = new Map<string, { params: string; panelId: string | null }>()
 
   return (messages: readonly DisplayMessage[]): HtmlRenderSectionRevisions => {

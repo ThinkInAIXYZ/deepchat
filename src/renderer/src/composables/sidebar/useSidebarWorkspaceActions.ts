@@ -21,11 +21,6 @@ interface UseSidebarWorkspaceActionsOptions {
   t: (key: string, values?: Record<string, unknown>) => string
 }
 
-/**
- * Workspace management actions surfaced in the sidebar: registering a directory via the
- * folder picker (with a scroll-into-view highlight on the new group) and archiving an
- * active workspace behind a confirm dialog.
- */
 export function useSidebarWorkspaceActions(options: UseSidebarWorkspaceActionsOptions) {
   const { sessionStore, projectStore, sessionListRef, t } = options
 

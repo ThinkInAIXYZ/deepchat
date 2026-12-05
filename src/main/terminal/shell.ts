@@ -12,7 +12,6 @@ export function resolveInteractiveShell(platform: NodeJS.Platform = process.plat
   }
   const { shell } = getUserShell()
   const name = path.basename(shell).toLowerCase()
-  // Login shells load the same profile the user gets in their own terminal app.
   const loginCapable = ['zsh', 'bash', 'fish', 'sh', 'ksh'].some((candidate) =>
     name.includes(candidate)
   )

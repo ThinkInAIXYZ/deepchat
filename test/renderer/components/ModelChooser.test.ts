@@ -145,8 +145,6 @@ describe('ModelChooser', () => {
   })
 
   it('hides judgment models from a type-less picker and shows them when the type is requested', async () => {
-    // The MCP sampling dialog is the caller that passes no type, and a judgment model selected
-    // there only fails once the request reaches the provider.
     const withoutType = await setup({ props: { type: undefined } })
     expect(withoutType.text()).not.toContain('jev-1.13.0')
 

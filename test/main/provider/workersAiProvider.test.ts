@@ -113,7 +113,6 @@ describe('WorkersAiProvider', () => {
           result: [{ name: '@cf/meta/llama-3.1-8b-instruct', task: { name: 'Text Generation' } }]
         })
       ).toEqual([{ name: '@cf/meta/llama-3.1-8b-instruct', task: 'text generation' }])
-      // The task may also arrive as a hyphenated id.
       expect(
         extractWorkersAiModelRecords({
           result: [{ name: '@cf/meta/llama-3.1-8b-instruct', task: { id: 'text-generation' } }]
@@ -182,7 +181,6 @@ describe('WorkersAiProvider', () => {
         'typesafe/jev'
       ])
 
-      // The last-known catalog wins over the bundled seed once discovery has succeeded once.
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ detail: 'boom' }, 500)))
       expect((await provider.fetchModels()).map((model) => model.id)).toEqual([
         '@cf/meta/llama-3.1-8b-instruct',

@@ -47,7 +47,6 @@ type UseToolInteractionOptions = {
   applyRestoredSessionSummary: (session: unknown) => void
   currentRestoreRequestId: () => number
   canWriteSessionView: (sessionId: string, requestId: number) => boolean
-  /** Reports a response the main process refused to accept. */
   onResponseFailed?: (interaction: PendingInteractionView, error: unknown) => void
 }
 
@@ -70,11 +69,6 @@ function isStaleDimInteraction(error: unknown): boolean {
   return Object.values(staleDimInteractionMessages).some((message) => reason === message)
 }
 
-/**
- * Owns pending tool/question interaction discovery and response submission.
- * It preserves the page's current-session refresh semantics after a response,
- * while the page composes the returned state into its plan and composer gates.
- */
 export function useToolInteraction(options: UseToolInteractionOptions) {
   const { acknowledgedInteractions, inFlightInteractions } = options.messageStore
 
@@ -82,7 +76,6 @@ export function useToolInteraction(options: UseToolInteractionOptions) {
     () => options.messageStore.messages,
     (messages) => {
       const session = options.messageStore.committedSession
-      // Child approvals can still appear in an older parent progress snapshot.
       if (
         !acknowledgedInteractions.size ||
         session?.sessionKind !== 'regular' ||
@@ -102,10 +95,6 @@ export function useToolInteraction(options: UseToolInteractionOptions) {
     { immediate: true }
   )
 
-  // Interactions the main process could not resolve (their backing run is gone,
-  // the session was replaced mid-response, or the subagent session vanished).
-  // Keeping them in the list would trap the approval UI on an interaction that
-  // can never close and block access to newer pending approvals.
   const staleInteractionKeys = ref<Set<string>>(new Set())
 
   const interactionKey = ({ sessionId, messageId, toolCallId, block }: PendingInteractionView) =>

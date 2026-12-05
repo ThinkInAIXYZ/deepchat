@@ -1,6 +1,5 @@
 import { Server, Transport } from '@modelcontextprotocol/server'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { z } from 'zod'
 import { toDeepChatJsonSchema } from '@shared/lib/zodJsonSchema'
 import { isSafeRegexPattern } from '@shared/regexValidator'
@@ -9,7 +8,6 @@ import type { AppSessionService } from '@/agent/shared/appSessionService'
 import type { SessionTranscript } from '@/session/data/transcript'
 import type { SessionSettingsStore } from '@/session/data/settings'
 
-// Schema definitions
 const SearchConversationsArgsSchema = z.object({
   query: z
     .string()
@@ -75,7 +73,6 @@ export class ConversationSearchServer {
     private readonly transcript: Pick<SessionTranscript, 'getMessages'>,
     private readonly settings: Pick<SessionSettingsStore, 'get'>
   ) {
-    // 创建服务器实例
     this.server = new Server(
       {
         name: 'conversation-search-server',
@@ -88,16 +85,13 @@ export class ConversationSearchServer {
       }
     )
 
-    // 设置请求处理器
     this.setupRequestHandlers()
   }
 
-  // 启动服务器
   public startServer(transport: Transport): void {
     this.server.connect(transport)
   }
 
-  // 搜索对话
   private async searchConversations(
     query: string,
     limit: number = 10,
@@ -174,7 +168,6 @@ export class ConversationSearchServer {
     }
   }
 
-  // 搜索消息
   private async searchMessages(
     query: string,
     conversationId?: string,
@@ -267,7 +260,6 @@ export class ConversationSearchServer {
     }
   }
 
-  // 获取对话历史
   private async getConversationHistory(conversationId: string, includeSystem: boolean = false) {
     try {
       const session = this.sessions.get(conversationId)
@@ -308,7 +300,6 @@ export class ConversationSearchServer {
     }
   }
 
-  // 获取对话统计信息
   private async getConversationStats(days: number = 30) {
     try {
       const db = this.sqlitePresenter.getDatabase()
@@ -404,9 +395,7 @@ export class ConversationSearchServer {
       } else if (parsed && typeof parsed === 'object' && typeof parsed.text === 'string') {
         return parsed.text
       }
-    } catch {
-      // Keep raw content fallback.
-    }
+    } catch {}
     return rawContent
   }
 
@@ -419,13 +408,10 @@ export class ConversationSearchServer {
       if (typeof metadata.outputTokens === 'number') {
         return metadata.outputTokens
       }
-    } catch {
-      // Ignore parse error.
-    }
+    } catch {}
     return null
   }
 
-  // 创建搜索片段
   private createSnippet(content: string, query: string, maxLength: number = 200): string {
     const lowerContent = content.toLowerCase()
     const lowerQuery = query.toLowerCase()
@@ -442,11 +428,9 @@ export class ConversationSearchServer {
     if (start > 0) snippet = '...' + snippet
     if (end < content.length) snippet = snippet + '...'
 
-    // 高亮关键词 - 转义特殊字符并验证安全性
     const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const pattern = `(${escapedQuery})`
     if (!isSafeRegexPattern(pattern)) {
-      // If pattern is unsafe, return snippet without highlighting
       return snippet
     }
     const regex = new RegExp(pattern, 'gi')
@@ -455,9 +439,7 @@ export class ConversationSearchServer {
     return snippet
   }
 
-  // 设置请求处理器
   private setupRequestHandlers(): void {
-    // 列出工具
     this.server.setRequestHandler('tools/list', async () => {
       return {
         tools: [
@@ -503,7 +485,6 @@ export class ConversationSearchServer {
       }
     })
 
-    // 调用工具
     this.server.setRequestHandler('tools/call', async (request) => {
       const { name, arguments: args } = request.params
 

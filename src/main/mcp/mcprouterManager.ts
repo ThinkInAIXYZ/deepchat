@@ -88,9 +88,6 @@ export class McpRouterManager {
     return emojis[idx]
   }
 
-  /**
-   * Install a server from McpRouter to local MCP config as HTTP (Streamable) server
-   */
   async installServer(serverKey: string): Promise<boolean> {
     const detail = await this.getServer(serverKey)
     if (!detail) throw new Error('Server detail not found')
@@ -98,7 +95,6 @@ export class McpRouterManager {
     const apiKey = this.mcpSettings.getRouterApiKey()
     if (!apiKey) throw new Error('McpRouter API key missing')
 
-    // Build MCPServerConfig
     const config: MCPServerConfig = {
       command: '',
       args: [],

@@ -45,8 +45,6 @@ export { JsonValueSchema, TimestampMsSchema, type JsonValue } from './json'
 export const EntityIdSchema = z.string().min(1)
 export const SubmissionIdSchema = z.string().min(1).max(128)
 
-// A monotonically increasing state token. Unlike TimestampMsSchema, this is not
-// tied to wall-clock time and is safe for ordered snapshot/event application.
 export const RevisionSchema = z.number().int().nonnegative()
 
 export const ToolCallImagePreviewSchema = z.object({

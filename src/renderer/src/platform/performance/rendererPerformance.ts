@@ -36,10 +36,6 @@ function clampElapsed(elapsedMs: number): number {
   return Math.max(0, Math.min(MAX_ELAPSED_MS, elapsedMs))
 }
 
-/**
- * App-scoped renderer diagnostic reporter. It owns no Vue state and only accepts allowlisted
- * metadata, so feature code cannot accidentally persist user content through performance logs.
- */
 export class RendererPerformanceReporter {
   private readonly startedAt = getMonotonicNow()
   private enabled = false

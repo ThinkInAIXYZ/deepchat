@@ -53,10 +53,8 @@ export class GithubCopilotProvider extends BaseLLMProvider {
   }
 
   protected async fetchProviderModels(): Promise<MODEL_META[]> {
-    // Try to get models from publicdb first
     const dbModels = this.providerSettings.getDbProviderModels(this.provider.id)
     if (dbModels.length > 0) {
-      // Convert RENDERER_MODEL_META to MODEL_META format
       return dbModels.map((m) => ({
         id: m.id,
         name: m.name,
@@ -66,7 +64,6 @@ export class GithubCopilotProvider extends BaseLLMProvider {
       }))
     }
 
-    // Fallback to hardcoded models if publicdb doesn't have copilot models yet
     console.warn(
       `[GitHub Copilot] No models found in publicdb for provider ${this.provider.id}, using fallback models`
     )

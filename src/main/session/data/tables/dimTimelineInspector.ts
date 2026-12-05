@@ -25,7 +25,6 @@ interface HeadRow {
   cursor: string
 }
 
-/** Rebuildable inspector metadata only. Canonical payloads remain with dim's storage owner. */
 export class DimTimelineInspectorTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'dim_timeline_inspector_heads')
@@ -69,7 +68,6 @@ export class DimTimelineInspectorTable extends BaseTable {
       WHERE session_id=? AND native_session_id=? AND branch_id=? AND generation=?`)
     const values = [scope.sessionId, scope.dimSessionId, scope.branchId, scope.generation]
     let row = read.get(...values) as HeadRow | undefined
-    // Every committed native event yields a row. Losing the entire derived index resets cursors.
     if (
       row &&
       row.cursor !== '0' &&

@@ -5,14 +5,12 @@ import { createConfigClient } from '../../api/ConfigClient'
 export const useFloatingButtonStore = defineStore('floatingButton', () => {
   const configClient = createConfigClient()
 
-  // 悬浮按钮是否启用的状态
   const enabled = ref<boolean>(false)
   let listenerRegistered = false
   let stateRevision = 0
   let initialization: Promise<void> | null = null
   let removeFloatingButtonListener: (() => void) | null = null
 
-  // 获取悬浮按钮启用状态
   const getFloatingButtonEnabled = async (): Promise<boolean> => {
     try {
       return await configClient.getFloatingButtonEnabled()
@@ -34,7 +32,6 @@ export const useFloatingButtonStore = defineStore('floatingButton', () => {
     })
   }
 
-  // 设置悬浮按钮启用状态
   const setFloatingButtonEnabled = async (value: boolean) => {
     const previousEnabled = enabled.value
     const requestRevision = ++stateRevision
@@ -49,7 +46,6 @@ export const useFloatingButtonStore = defineStore('floatingButton', () => {
     }
   }
 
-  // 初始化状态
   const initializeState = async () => {
     if (initialization) {
       return initialization
@@ -57,7 +53,6 @@ export const useFloatingButtonStore = defineStore('floatingButton', () => {
 
     const task = (async () => {
       try {
-        // Subscribe before reading the snapshot so an IPC update cannot be lost.
         setupFloatingButtonListener()
         const snapshotRevision = stateRevision
         const currentEnabled = await getFloatingButtonEnabled()
@@ -73,7 +68,6 @@ export const useFloatingButtonStore = defineStore('floatingButton', () => {
     return task
   }
 
-  // 在 store setup 顶层初始化（不依赖组件生命周期钩子）
   void initializeState()
 
   onScopeDispose(() => {
@@ -85,10 +79,8 @@ export const useFloatingButtonStore = defineStore('floatingButton', () => {
   })
 
   return {
-    // 状态
     enabled,
 
-    // 方法
     getFloatingButtonEnabled,
     setFloatingButtonEnabled,
     initializeState

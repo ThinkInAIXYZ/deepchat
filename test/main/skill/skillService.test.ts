@@ -31,7 +31,6 @@ const skillArchiveMock = vi.hoisted(() => ({
   extractSkillArchive: vi.fn()
 }))
 
-// Mock external dependencies
 vi.mock('electron', () => ({
   app: {
     getPath: vi.fn().mockImplementation((name: string) => {
@@ -72,7 +71,6 @@ vi.mock('fs', () => {
     }),
     mkdtempSync: vi.fn().mockReturnValue('/mock/temp/deepchat-skill-123')
   }
-  // fs.promises delegates to the sync mocks so per-test sync stubs drive both code paths
   const promises = {
     stat: vi.fn(async (...args: unknown[]) => fsMock.statSync(...(args as [string]))),
     lstat: vi.fn(async (...args: unknown[]) => fsMock.lstatSync(...(args as [string]))),
@@ -191,7 +189,6 @@ vi.mock('@shared/logger', () => ({
 vi.mock('../../../src/main/skill/discoveryWorker', () => discoveryWorkerMock)
 vi.mock('../../../src/main/skill/archive', () => skillArchiveMock)
 
-// Import mocked modules
 import fs from 'fs'
 import path from 'path'
 import matter from 'gray-matter'
@@ -379,7 +376,6 @@ describe('SkillService', () => {
     } as unknown as SkillSettingsPort
     fakeWatcherService = createFakeWatcherService()
 
-    // Setup default mocks
     ;(fs.existsSync as Mock).mockReturnValue(true)
     ;(fs.mkdirSync as Mock).mockReturnValue(undefined)
     ;(fs.mkdtempSync as Mock).mockReturnValue('/mock/temp/deepchat-skill-123')
@@ -1502,18 +1498,14 @@ describe('SkillService', () => {
 
   describe('installFromZip', () => {
     it('should fail if SKILL.md not found in zip', async () => {
-      // Reset path mock to default behavior
       ;(path.resolve as Mock).mockImplementation((...args: string[]) => {
         const last = args[args.length - 1]
         if (last && last.startsWith('/')) return last
         return '/' + args.filter(Boolean).join('/')
       })
       ;(fs.existsSync as Mock).mockImplementation((p: string) => {
-        // Zip file exists
         if (p === '/path/to/skill.zip') return true
-        // SKILL.md doesn't exist in extracted dir
         if (p.endsWith('SKILL.md')) return false
-        // Temp dir exists
         return true
       })
       ;(fs.readdirSync as Mock).mockReturnValue([])
@@ -2046,7 +2038,6 @@ describe('SkillService', () => {
       await skillService.watchSkillFiles()
       await skillService.stopWatching()
 
-      // Watcher should be null after stopping
       await skillService.watchSkillFiles()
       expect(fakeWatcherService.service.watch).toHaveBeenCalledTimes(2)
     })

@@ -323,9 +323,7 @@ export class ToolchainService {
       if (this.ensureState()[kind].source === 'unconfigured') continue
       try {
         binDirs.push(this.resolve(kind).binDir)
-      } catch {
-        // Keep PATH unchanged for kinds that are not configured.
-      }
+      } catch {}
     }
     return binDirs
   }
@@ -681,9 +679,7 @@ export class ToolchainService {
         this.resolve(kind, {
           purpose: purpose === 'generic' ? undefined : (purpose as ToolchainPurpose)
         })
-      } catch {
-        // resolve() records typed missing notices.
-      }
+      } catch {}
     }
     this.emitMissing()
   }

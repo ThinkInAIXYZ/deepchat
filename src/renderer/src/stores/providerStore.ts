@@ -75,7 +75,6 @@ export const useProviderStore = defineStore('provider', () => {
 
   const ensureOrderIncludesProviders = (order: string[], list: LLM_PROVIDER[]) => {
     const seen = new Set<string>()
-    // Keep existing order (including ids that may be temporarily missing from the current list)
     const cleanedOrder: string[] = []
     order.forEach((id) => {
       if (!id || seen.has(id)) return
@@ -83,7 +82,6 @@ export const useProviderStore = defineStore('provider', () => {
       cleanedOrder.push(id)
     })
 
-    // Append any providers that are not yet in the order
     list.forEach((provider) => {
       if (!seen.has(provider.id)) {
         seen.add(provider.id)
@@ -118,8 +116,6 @@ export const useProviderStore = defineStore('provider', () => {
   const hasStoredCredentials = (provider: LLM_PROVIDER) =>
     Boolean(provider.apiKey?.trim() || provider.oauthToken)
 
-  // "Configured" is sidebar membership: it is sticky (kept while disabled or failing)
-  // and only ever leaves through an explicit removal, never through a transient failure.
   const isProviderConfiguredByState = (provider: LLM_PROVIDER) =>
     provider.enable || Boolean(provider.custom) || hasStoredCredentials(provider)
 
@@ -198,7 +194,6 @@ export const useProviderStore = defineStore('provider', () => {
       provider.apiKey ? hashString(provider.apiKey) : '',
       provider.oauthToken ? hashString(provider.oauthToken) : '',
       customHeaders ? hashString(customHeaders) : '',
-      // Bedrock keeps its secrets in provider.credential, not apiKey.
       bedrock.credential
         ? hashString(
             [
@@ -210,7 +205,6 @@ export const useProviderStore = defineStore('provider', () => {
             ].join('|')
           )
         : '',
-      // Vertex keeps its secrets in dedicated fields.
       vertex.projectId ? hashString(vertex.projectId) : '',
       vertex.accountPrivateKey ? hashString(vertex.accountPrivateKey) : '',
       vertex.accountClientEmail ?? '',
@@ -238,9 +232,6 @@ export const useProviderStore = defineStore('provider', () => {
     }
   }
 
-  // Health is a cached verification result for the current configuration, not a live
-  // connection state: a stale fingerprint (config changed since the check) degrades to
-  // not_checked instead of showing a misleading verified/failed result.
   const getProviderHealth = (providerId: string): ProviderHealthView => {
     if (activeProviderChecks.value.has(providerId)) {
       return { status: 'checking' }
@@ -291,13 +282,9 @@ export const useProviderStore = defineStore('provider', () => {
   const loadProviderOrder = async () => {
     try {
       const savedOrder = await configClient.getSetting(PROVIDER_ORDER_KEY)
-      // Only use ensureOrderIncludesProviders if we have a valid savedOrder or if providerOrder is empty
       if (savedOrder && savedOrder.length > 0) {
-        // If we have a saved order, valid or not, we trust it as the base and append missing ones
-        // This prevents resetting to default list order when provider list is temporarily incomplete
         providerOrder.value = ensureOrderIncludesProviders(savedOrder, providers.value)
       } else if (providerOrder.value.length === 0 && providers.value.length > 0) {
-        // Only if we have no saved order AND no current order, we initialize from current list
         providerOrder.value = providers.value.map((provider) => provider.id)
       }
     } catch (error) {
@@ -337,7 +324,6 @@ export const useProviderStore = defineStore('provider', () => {
   }
 
   const refreshProviders = async () => {
-    // Load order first to ensure we have the latest saved order before processing provider list updates
     await loadProviderOrder()
     await providersQuery.refetch()
   }
@@ -389,8 +375,6 @@ export const useProviderStore = defineStore('provider', () => {
 
   const updateProvidersOrder = async (newProviders: LLM_PROVIDER[]) => {
     try {
-      // Preserve the caller-supplied sequence (including interleaved enabled
-      // and disabled entries) instead of re-partitioning into groups.
       const newOrder = newProviders.map((provider) => provider.id)
       const allIds = providers.value.map((provider) => provider.id)
       const missingIds = allIds.filter((id) => !newOrder.includes(id))
@@ -431,15 +415,10 @@ export const useProviderStore = defineStore('provider', () => {
     await refreshProviders()
   }
 
-  // Runs "Connect and load models" against a draft configuration. Nothing is
-  // persisted and no enable flag is toggled; the typed main-process boundary
-  // validates the draft with a transient provider instance.
   const validateDraftProvider = async (draft: LLM_PROVIDER, options?: { loadModels?: boolean }) => {
     return await providerClient.validateDraftProvider(draft, options)
   }
 
-  // Persists a successfully validated draft as a configured, available provider
-  // and records its verified health for the validated configuration.
   const commitValidatedDraft = async (draft: LLM_PROVIDER) => {
     const provider = { ...draft, enable: true }
     await addCustomProvider(provider)
@@ -451,8 +430,6 @@ export const useProviderStore = defineStore('provider', () => {
     providerId: string,
     customHeaders?: Record<string, string>
   ): Promise<{ isOk: boolean; errorMsg: string | null }> => {
-    // Saving configuration does not assert remote model access. The changed
-    // fingerprint invalidates previous health until an explicit model check.
     await updateProviderConfig(providerId, { customHeaders })
     return { isOk: true, errorMsg: null }
   }
@@ -483,8 +460,6 @@ export const useProviderStore = defineStore('provider', () => {
 
   const checkProvider = async (providerId: string, modelId?: string) => {
     const provider = providers.value.find((item) => item.id === providerId)
-    // Capture the fingerprint of the configuration actually being tested so a
-    // mid-flight config change cannot attach this result to the new configuration.
     const fingerprint = provider ? computeHealthFingerprint(provider) : null
     const checkId = Symbol()
     activeProviderChecks.value.set(providerId, checkId)
@@ -613,7 +588,6 @@ export const useProviderStore = defineStore('provider', () => {
     await loadConfiguredProviders()
   }
 
-  // Equivalent to the previous 80ms setTimeout debounce; only the API changes.
   const syncProviderOrderFromList = useDebounceFn((list: LLM_PROVIDER[]) => {
     const ensured = ensureOrderIncludesProviders(providerOrder.value, list)
 
@@ -631,9 +605,7 @@ export const useProviderStore = defineStore('provider', () => {
     (list) => {
       if (!list || list.length === 0) return
       void syncConfiguredFromProviders(list)
-      // Only update order if we already have an order established
       if (providerOrder.value.length === 0) {
-        // If no order yet, try to load it first (or init from list if load fails/empty)
         void loadProviderOrder()
         return
       }

@@ -218,13 +218,6 @@ function buildAutoApproveReviewUserPrompt(params: {
   ].join('\n\n')
 }
 
-/**
- * Reviews one action with the agent's configured System One (Jev) model.
- *
- * The verdict is bound to the action by the caller: the hash identifies this exact action and its
- * arguments, and the returned result is only ever applied to it. There is no hash echo, because Jev
- * does not generate text and cannot echo anything.
- */
 async function reviewWithJudgmentModel(
   dependencies: ToolPermissionReviewerDependencies,
   request: ToolPermissionReviewRequest,
@@ -236,8 +229,6 @@ async function reviewWithJudgmentModel(
   const fitted = fitJevReviewState({ request, recentMessages: context.messages })
 
   if (!fitted) {
-    // Sending an oversized request would only produce a 422 that degrades to the same answer, and the
-    // judgement could not have been made anyway. Escalate directly and say why.
     console.warn('[DeepChatAgent] judgment review state exceeded its budget:', {
       sessionId: request.sessionId,
       toolCallId: request.toolCallId,
@@ -268,15 +259,6 @@ async function reviewWithJudgmentModel(
   const composed = composeJevReviewDecision({ actionHash, answers: result.answers })
   const signals = describeJevReviewSignals(result.answers)
 
-  /**
-   * A truncated action cannot be auto-allowed.
-   *
-   * `actionTruncated` means the reviewer was shown less of the action than will run — the whole
-   * `toolArgs` still executes, but only its first `toolArgsChars` characters were judged. An
-   * `auto_allow` from that is a verdict on a partial view, so it is downgraded to asking the user.
-   * This is the other half of bounding the state: fitting it keeps the request from failing, and this
-   * keeps the request from succeeding on the wrong thing.
-   */
   const decision: ToolPermissionReviewResult =
     composed.decision === 'auto_allow' && fitted.actionTruncated
       ? {
@@ -302,7 +284,6 @@ async function reviewWithJudgmentModel(
     decision: decision.decision,
     riskLevel: decision.riskLevel,
     userAuthorization: decision.userAuthorization,
-    // Raw signals: without these there is no way to tell which gate caused an escalation.
     riskConfidence: signals.riskConfidence,
     authorizationProbability: signals.authorization,
     injectionProbability: signals.injectionPressure,
@@ -351,12 +332,9 @@ export async function reviewAutoApproveToolPermission(
     const agentId = dependencies.getSessionAgentId(request.sessionId) ?? 'deepchat'
     const config = await dependencies.agentSettings.resolveDeepChatAgentConfig(agentId)
 
-    // Opt-in System One review. Unset means today's behaviour, unchanged.
     const judgmentProviderId = config.judgmentModel?.providerId?.trim()
     const judgmentModelId = config.judgmentModel?.modelId?.trim()
     if (judgmentProviderId && judgmentModelId) {
-      // Bound by the same review timeout as the generative path so a stalled judgment still falls
-      // back to asking the user instead of hanging the permission flow.
       const judgmentDecision = await reviewWithJudgmentModel(
         dependencies,
         request,
@@ -364,8 +342,6 @@ export async function reviewAutoApproveToolPermission(
         actionHash,
         { providerId: judgmentProviderId, modelId: judgmentModelId }
       )
-      // Mirror the generative path's post-call re-check: if the caller cancelled while the judgment
-      // was in flight, do not return a verdict for a turn that was already cancelled.
       throwIfAbortRequested(context.signal)
       return judgmentDecision
     }

@@ -1,20 +1,8 @@
-;Inspired by:
-; https://gist.github.com/bogdibota/062919938e1ed388b3db5ea31f52955c
-; https://stackoverflow.com/questions/34177547/detect-if-visual-c-redistributable-for-visual-studio-2013-is-installed
-; https://stackoverflow.com/a/54391388
-; https://github.com/GitCommons/cpp-redist-nsis/blob/main/installer.nsh
-
-;Find latests downloads here:
-; https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
-
 !include LogicLib.nsh
 !include x64.nsh
 
-; https://github.com/electron-userland/electron-builder/issues/1122
 !ifndef BUILD_UNINSTALLER
   Function checkVCRedist
-    ; $1: arch (e.g., "x64", "arm64")
-    ; returns $0: "1" if installed, "0" otherwise
     ${If} $1 == "arm64"
       ReadRegDWORD $0 HKLM "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\arm64" "Installed"
     ${Else}
@@ -23,14 +11,10 @@
   FunctionEnd
 
   Function checkArchitectureCompatibility
-    ; returns $0: "1" if compatible, "0" otherwise
-    ; returns $1: system architecture ("x64", "arm64", "x86")
-    ; returns $3: app architecture ("x64", "arm64", "universal")
     StrCpy $0 "0"
     StrCpy $1 ""
     StrCpy $3 ""
 
-    ; Check system architecture
     ${If} ${RunningX64}
       ReadEnvStr $2 "PROCESSOR_ARCHITECTURE"
       ReadEnvStr $4 "PROCESSOR_ARCHITEW6432"
@@ -44,7 +28,6 @@
       StrCpy $1 "x86"
     ${EndIf}
 
-    ; Determine app architecture from build variables
     !ifdef APP_ARM64_NAME
       !ifdef APP_64_NAME
         StrCpy $3 "universal"
@@ -57,12 +40,10 @@
       !endif
     !endif
 
-    ; Default to x64 if no specific app architecture is defined
     ${If} $3 == ""
       StrCpy $3 "x64"
     ${EndIf}
 
-    ; Compare system and app architectures
     ${If} $3 == "universal"
       StrCpy $0 "1"
     ${ElseIf} $1 == $3
@@ -79,12 +60,10 @@
   Push $2
   Push $3
   Push $4
-  Push $5 ; For redist URL
-  Push $6 ; For redist file path
+  Push $5
+  Push $6
 
-  ; 1. Check architecture compatibility
   Call checkArchitectureCompatibility
-  ; $0="1" for compatible, $1=system arch, $3=app arch
   ${If} $0 != "1"
     MessageBox MB_ICONEXCLAMATION "\
       Architecture Mismatch$\r$\n$\r$\n\
@@ -97,27 +76,23 @@
     Abort
   ${EndIf}
 
-  ; 2. Check for VC++ Redistributable based on the determined architecture
-  ; If the app is universal, check based on the system arch. Otherwise, app arch.
   ${If} $3 == "universal"
     StrCpy $2 $1
   ${Else}
     StrCpy $2 $3
   ${EndIf}
 
-  ; Don't check for x86 systems as we don't ship redist for it
   ${If} $2 == "x86"
     Goto ContinueInstall
   ${EndIf}
 
-  Push $2 ; Pass arch to checkVCRedist
+  Push $2
   Call checkVCRedist
   Pop $2
   ${If} $0 == "1"
     Goto ContinueInstall
   ${EndIf}
 
-  ; 3. If not installed, prompt to download and install
   MessageBox MB_YESNO "\
     NOTE: ${PRODUCT_NAME} requires $\r$\n\
     'Microsoft Visual C++ Redistributable' ($2)$\r$\n\
@@ -129,9 +104,8 @@
     StrCpy $6 "$TEMP\vc_redist.$2.exe"
     inetc::get /CAPTION " " /BANNER "Downloading Microsoft Visual C++ Redistributable ($2)..." "$5" "$6"
     ExecWait "$6 /install /norestart"
-    ; vc_redist exit code is unreliable, so we re-check registry
 
-    Push $2 ; Pass arch to checkVCRedist again
+    Push $2
     Call checkVCRedist
     Pop $2
     ${If} $0 == "1"
@@ -142,10 +116,10 @@
       There was an unexpected error installing$\r$\n\
       Microsoft Visual C++ Redistributable.$\r$\n\
       The installation of ${PRODUCT_NAME} cannot continue."
-    Abort ; Abort if installation failed
+    Abort
 
   DontInstall:
-    Abort ; Abort if user chose not to install
+    Abort
 
   ContinueInstall:
     Pop $6

@@ -1,4 +1,3 @@
-// Historical tool-call display only. This name is not a tool registration or runtime contract.
 export const LEGACY_UPDATE_PLAN_TOOL_NAME = 'update_plan'
 
 type LegacyPlanStatus = 'pending' | 'in_progress' | 'completed'
@@ -32,32 +31,23 @@ export function normalizeLegacyPlanEntries(value: unknown): LegacyPlanItem[] {
   return entries
 }
 
-export function resolveStepPresentation(status: LegacyPlanStatus) {
-  if (status === 'completed') {
-    return {
-      icon: 'lucide:circle-check',
-      iconClass: 'text-muted-foreground',
-      badgeClass: 'border-border/70 bg-muted/45',
-      textClass: 'text-foreground'
-    }
-  }
-
-  if (status === 'in_progress') {
-    return {
-      icon: 'lucide:loader-circle',
-      iconClass: 'animate-spin text-primary',
-      badgeClass: 'border-primary/25 bg-primary/10',
-      textClass: 'text-foreground'
-    }
-  }
-
-  return {
+export const stepPresentation = {
+  completed: {
+    icon: 'lucide:circle-check',
+    iconClass: 'text-muted-foreground',
+    badgeClass: 'border-border/70 bg-muted/45'
+  },
+  in_progress: {
+    icon: 'lucide:loader-circle',
+    iconClass: 'animate-spin text-primary',
+    badgeClass: 'border-primary/25 bg-primary/10'
+  },
+  pending: {
     icon: 'lucide:circle',
     iconClass: 'text-muted-foreground',
-    badgeClass: 'border-border/70',
-    textClass: 'text-foreground'
+    badgeClass: 'border-border/70'
   }
-}
+} as const
 
 export function entryAriaLabel(t: Translate, entry: LegacyPlanItem): string {
   return t('chat.workspace.plan.itemAriaLabel', {

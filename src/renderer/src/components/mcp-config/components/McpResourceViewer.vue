@@ -29,13 +29,11 @@ const open = defineModel<boolean>('open')
 const mcpStore = useMcpStore()
 const { t } = useI18n()
 
-// 本地状态
 const selectedResource = ref<string>('')
 const resourceContent = ref<string | null>(null)
 const resourceLoading = ref(false)
 const resultRegion = ref<HTMLElement | null>(null)
 
-// 计算属性：获取当前服务器的资源（如果指定了服务器）
 const serverResources = computed(() => {
   if (props.serverName) {
     return mcpStore.resources.filter((resource) => resource.client.name === props.serverName)
@@ -50,17 +48,14 @@ watch(open, (newOpen) => {
   }
 })
 
-// 当选择资源时，清空内容
 watch(selectedResource, () => {
   resourceContent.value = null
 })
 
-// 选择Resource
 const selectResource = (resource: ResourceListEntry) => {
   selectedResource.value = resource.uri
 }
 
-// 加载资源内容
 const loadResourceContent = async (resource: ResourceListEntry) => {
   if (!resource) return
 
@@ -70,7 +65,6 @@ const loadResourceContent = async (resource: ResourceListEntry) => {
     const result = await mcpStore.readResource(resource)
 
     if (selectedResource.value !== resource.uri) return
-    // 处理返回结果
     if (result && typeof result === 'object') {
       if ('text' in result && result.text) {
         resourceContent.value = result.text
@@ -104,12 +98,10 @@ const loadResourceContent = async (resource: ResourceListEntry) => {
   }
 }
 
-// 添加计算属性：获取当前选中的资源对象
 const selectedResourceObj = computed(() => {
   return serverResources.value.find((r) => r.uri === selectedResource.value)
 })
 
-// 获取资源类型图标
 const getResourceIcon = (uri: string) => {
   if (uri.endsWith('.json')) return 'lucide:file-json'
   if (uri.endsWith('.txt')) return 'lucide:file-text'
@@ -120,7 +112,6 @@ const getResourceIcon = (uri: string) => {
   return 'lucide:file'
 }
 
-// 获取资源类型
 const getResourceType = (uri: string) => {
   if (uri.endsWith('.json')) return 'JSON'
   if (uri.endsWith('.txt')) return 'Text'
@@ -151,7 +142,6 @@ const getResourceType = (uri: string) => {
               : ''
         }}
       </p>
-      <!-- 小屏幕：资源选择下拉菜单 -->
       <div class="shrink-0 px-4 py-4 lg:hidden">
         <Select v-model="selectedResource">
           <SelectTrigger class="w-full" :aria-label="t('settings.mcp.tabs.resources')">
@@ -169,9 +159,7 @@ const getResourceType = (uri: string) => {
         </Select>
       </div>
 
-      <!-- 大屏幕：左右分列布局 -->
       <div class="flex-1 flex overflow-hidden min-h-0">
-        <!-- 左侧资源列表 (仅大屏幕显示) -->
         <div class="hidden lg:flex lg:w-1/3 lg:border-r lg:flex-col">
           <ScrollArea class="flex-1 min-h-0">
             <div v-if="mcpStore.toolsLoading" class="flex justify-center py-8">
@@ -224,7 +212,6 @@ const getResourceType = (uri: string) => {
           </ScrollArea>
         </div>
 
-        <!-- 右侧详情区域 -->
         <div class="flex-1 flex flex-col overflow-hidden lg:w-2/3 min-h-0">
           <div v-if="!selectedResourceObj" class="flex items-center justify-center h-full">
             <div class="text-center">
@@ -242,7 +229,6 @@ const getResourceType = (uri: string) => {
           <div v-else class="h-full flex flex-col overflow-hidden min-h-0">
             <ScrollArea class="flex-1 min-h-0">
               <div class="px-4 py-4 space-y-4 pb-8">
-                <!-- 资源信息 -->
                 <div>
                   <div class="flex items-center space-x-2 mb-2">
                     <Icon
@@ -261,7 +247,6 @@ const getResourceType = (uri: string) => {
                   </div>
                 </div>
 
-                <!-- 资源URI -->
                 <div class="space-y-2">
                   <h3 class="text-sm font-medium text-foreground">Resource URI</h3>
                   <div class="p-2 bg-muted/30 rounded-md border border-border/30">
@@ -271,7 +256,6 @@ const getResourceType = (uri: string) => {
                   </div>
                 </div>
 
-                <!-- 加载资源按钮 -->
                 <div>
                   <DcButton
                     class="w-full"
@@ -286,7 +270,6 @@ const getResourceType = (uri: string) => {
                   </DcButton>
                 </div>
 
-                <!-- 资源内容显示 -->
                 <div
                   v-if="resourceContent !== null || resourceLoading"
                   ref="resultRegion"
@@ -303,7 +286,6 @@ const getResourceType = (uri: string) => {
                   />
                 </div>
 
-                <!-- 空状态 -->
                 <DcEmpty
                   v-else
                   icon="lucide:file-text"

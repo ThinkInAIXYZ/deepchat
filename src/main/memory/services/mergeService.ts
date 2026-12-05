@@ -152,8 +152,6 @@ export class MergeService {
       }
 
       for (const seed of dirtySeeds) {
-        // A fenced pass must not issue another decision request after its
-        // in-flight one was aborted.
         if (!this.ctx.canContinueOperation(operationFence)) return result
         if (budget.snapshot().inputTokens >= MAINTENANCE_MAX_INPUT_TOKENS) break
         if (processedMemoryIds.has(seed.memoryId)) {

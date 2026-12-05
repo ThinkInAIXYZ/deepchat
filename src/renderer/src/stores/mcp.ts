@@ -27,26 +27,19 @@ const ENABLED_MCP_TOOLS_KEY = 'input_enabledMcpTools'
 
 export const useMcpStore = defineStore('mcp', () => {
   const { t } = useI18n()
-  // 获取MCP相关的presenter
   const mcpClient = createMcpClient()
-  // 获取配置相关的client
   const configClient = createConfigClient()
 
-  // ==================== 状态定义 ====================
-  // MCP配置
   const config = ref<MCPConfig>({
     mcpServers: {},
-    mcpEnabled: false, // 添加MCP启用状态
-    ready: false // if init finished, the ready will be true
+    mcpEnabled: false,
+    ready: false
   })
 
-  // 深链安装缓存
   const mcpInstallCache = ref<string | null>(null)
 
-  // MCP全局启用状态
   const mcpEnabled = computed(() => config.value.mcpEnabled)
 
-  // 服务器状态
   const serverStatuses = ref<Record<string, boolean>>({})
   const serverLifecycleStatuses = ref<Record<string, McpServerLifecycleStatus>>({})
   const serverStatusMessages = ref<Record<string, string>>({})
@@ -65,7 +58,6 @@ export const useMcpStore = defineStore('mcp', () => {
   const isCurrentServerLifecycleRevision = (serverName: string, revision: number): boolean =>
     serverLifecycleRevisions.get(serverName) === revision
 
-  // 工具相关状态
   const toolLoadingStates = ref<Record<string, boolean>>({})
   const toolInputs = ref<Record<string, Record<string, string>>>({})
   const toolResults = ref<Record<string, string | MCPContentItem[]>>({})
@@ -327,7 +319,6 @@ export const useMcpStore = defineStore('mcp', () => {
     const previousMcpEnabled = config.value.mcpEnabled
     const previousReady = config.value.ready
 
-    // Avoid overriding an already-enabled state with a transient disabled value while queries refresh
     const maybeQuery = configQuery as unknown as {
       isFetching?: { value: boolean }
       isLoading?: { value: boolean }
@@ -341,7 +332,6 @@ export const useMcpStore = defineStore('mcp', () => {
       return
     }
 
-    // Check if mcpEnabled status really changed
     const mcpEnabledChanged = previousMcpEnabled !== data.mcpEnabled
 
     if (mcpEnabledChanged) {
@@ -355,10 +345,8 @@ export const useMcpStore = defineStore('mcp', () => {
     }
     void loadAllServerAuthStatuses()
 
-    // If mcpEnabled state changed, trigger query refreshes
     if (previousReady && mcpEnabledChanged) {
       if (data.mcpEnabled) {
-        // MCP enabled: refresh tools, clients, resources
         Promise.all([
           loadTools({ force: true }),
           loadClients({ force: true }),
@@ -367,7 +355,6 @@ export const useMcpStore = defineStore('mcp', () => {
           console.error('Failed to refresh MCP queries after enabling:', error)
         })
       } else {
-        // MCP disabled: clear state and refresh queries to get empty results
         serverStatuses.value = {}
         serverLifecycleStatuses.value = {}
         serverStatusMessages.value = {}
@@ -447,7 +434,6 @@ export const useMcpStore = defineStore('mcp', () => {
       }
     }
   )
-  // ==================== 计算属性 ====================
   const applyServerLifecycle = (
     serverName: string,
     lifecycleStatus: McpServerLifecycleStatus,
@@ -470,7 +456,6 @@ export const useMcpStore = defineStore('mcp', () => {
     applyServerLifecycle(payload.serverName, payload.lifecycleStatus, payload.message)
   }
 
-  // 服务器列表
   const allServerList = computed(() => {
     const servers = Object.entries(config.value.mcpServers ?? {}).map(([name, serverConfig]) => ({
       name,
@@ -484,7 +469,6 @@ export const useMcpStore = defineStore('mcp', () => {
       isLoading: serverLoadingStates.value[name] || false
     }))
 
-    // Sort enabled servers first, then keep built-in servers ahead within each state.
     return servers.sort((a, b) => {
       const aIsInmemory = a.type === 'inmemory' || a.source === 'deepchat'
       const bIsInmemory = b.type === 'inmemory' || b.source === 'deepchat'
@@ -508,12 +492,9 @@ export const useMcpStore = defineStore('mcp', () => {
   )
   const enabledServerCount = computed(() => enabledServers.value.length)
 
-  // 工具数量
   const toolCount = computed(() => visibleTools.value.length)
   const hasTools = computed(() => toolCount.value > 0)
 
-  // ==================== Mutations ====================
-  // Mutation wrappers for write operations
   const addServerMutation = useIpcMutation({
     mutation: (serverName: string, serverConfig: MCPServerConfig) =>
       mcpClient.addMcpServer(serverName, serverConfig)
@@ -555,8 +536,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // ==================== 方法 ====================
-  // 加载MCP配置
   const loadConfig = async (options?: QueryExecuteOptions) => {
     configLoading.value = true
     try {
@@ -572,7 +551,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 设置MCP启用状态
   const startEnabledServers = async () => {
     for (const [serverName, serverConfig] of Object.entries(config.value.mcpServers)) {
       if (!serverConfig.enabled || isPluginOwnedServerConfig(serverConfig)) {
@@ -591,31 +569,23 @@ export const useMcpStore = defineStore('mcp', () => {
 
   const setMcpEnabled = async (enabled: boolean) => {
     try {
-      // Optimistically set local state so toggle updates immediately
       config.value.mcpEnabled = enabled
-      // Ensure config is ready so queries can execute
       if (!config.value.ready) {
         config.value.ready = true
       }
 
       await setMcpEnabledMutation.mutateAsync([enabled])
-      // Force refresh config to keep presenter query state in sync
       await runQuery(configQuery, { force: true })
 
-      // Wait a bit for config to sync, then refresh queries
       if (enabled) {
         await startEnabledServers()
-        // Update server statuses first, then refresh tools
         await updateAllServerStatuses()
-        // Wait a bit for servers to fully start and register tools
         await new Promise((resolve) => setTimeout(resolve, 300))
-        // Ensure queries are refreshed after enabling - force refresh multiple times to ensure tools are loaded
         await Promise.all([
           loadTools({ force: true }),
           loadClients({ force: true }),
           loadPrompts({ force: true })
         ])
-        // Refresh again after a short delay to ensure all tools are loaded
         setTimeout(async () => {
           if (config.value.mcpEnabled) {
             await Promise.all([loadTools({ force: true }), loadClients({ force: true })])
@@ -627,7 +597,6 @@ export const useMcpStore = defineStore('mcp', () => {
             .filter(([, serverConfig]) => !isPluginOwnedServerConfig(serverConfig))
             .map(([serverName]) => mcpClient.stopServer(serverName))
         )
-        // clearing server/tool state when disabling
         serverStatuses.value = Object.fromEntries(
           Object.entries(serverStatuses.value).filter(([serverName]) =>
             isPluginOwnedServerName(serverName)
@@ -645,7 +614,6 @@ export const useMcpStore = defineStore('mcp', () => {
         )
         toolInputs.value = {}
         toolResults.value = {}
-        // Force refresh queries to get empty results
         await Promise.all([
           toolsQuery.refetch(),
           clientsQuery.refetch(),
@@ -657,24 +625,19 @@ export const useMcpStore = defineStore('mcp', () => {
       return true
     } catch (error) {
       console.error(t('mcp.errors.setEnabledFailed'), error)
-      // Rollback on error
       config.value.mcpEnabled = !enabled
       return false
     }
   }
 
-  // 更新所有服务器状态
   const updateAllServerStatuses = async () => {
     for (const serverName of Object.keys(config.value.mcpServers)) {
       await updateServerStatus(serverName, true)
     }
-    // Wait a bit for servers to register their tools
     await new Promise((resolve) => setTimeout(resolve, 100))
-    // Force refresh tools and clients after updating all server statuses
     await Promise.all([loadTools({ force: true }), loadClients({ force: true })])
   }
 
-  // 更新单个服务器状态
   const updateServerStatus = async (serverName: string, noRefresh: boolean = false) => {
     let revision = advanceServerLifecycleRevision(serverName)
     try {
@@ -694,20 +657,17 @@ export const useMcpStore = defineStore('mcp', () => {
         diagnostics.lastError
       )
       if (!noRefresh) {
-        // Refresh tools and clients when server status changes
         await Promise.all([loadTools({ force: true }), loadClients({ force: true })])
         if (!isCurrentServerLifecycleRevision(serverName, revision)) {
           return
         }
       }
-      // 根据服务器的状态，关闭或者开启该服务器的所有工具
       const isRunning = serverStatuses.value[serverName] || false
       if (!config.value.mcpEnabled) {
         return
       }
 
       if (isRunning) {
-        // Get server tools after refresh
         const serverTools = tools.value
           .filter((tool) => tool.server.name === serverName)
           .map((tool) => tool.function.name)
@@ -742,7 +702,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 添加服务器
   const addServer = async (serverName: string, serverConfig: MCPServerConfig) => {
     try {
       const result = await addServerMutation.mutateAsync([serverName, serverConfig])
@@ -760,7 +719,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 更新服务器
   const updateServer = async (serverName: string, serverConfig: Partial<MCPServerConfig>) => {
     try {
       await updateServerMutation.mutateAsync([serverName, serverConfig])
@@ -782,7 +740,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 删除服务器
   const removeServer = async (serverName: string) => {
     try {
       await removeServerMutation.mutateAsync([serverName])
@@ -925,7 +882,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 加载提示模板
   const loadPrompts = async (options?: QueryExecuteOptions) => {
     try {
       await runQuery(promptsQuery, options)
@@ -934,7 +890,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 加载资源列表
   const loadResources = async (options?: QueryExecuteOptions) => {
     try {
       await runQuery(resourcesQuery, options)
@@ -943,7 +898,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 更新工具输入
   const updateToolInput = (toolName: string, paramName: string, value: string) => {
     if (!toolInputs.value[toolName]) {
       toolInputs.value[toolName] = {}
@@ -951,15 +905,12 @@ export const useMcpStore = defineStore('mcp', () => {
     toolInputs.value[toolName][paramName] = value
   }
 
-  // 调用工具
   const callTool = async (toolName: string): Promise<CallToolResult> => {
     toolLoadingStates.value[toolName] = true
     try {
-      // 准备工具参数
       const rawParams = toolInputs.value[toolName] || {}
       const params = { ...rawParams } as Record<string, unknown>
 
-      // 特殊处理 glob_search 工具
       if (toolName === 'glob_search') {
         const pattern = typeof params.pattern === 'string' ? params.pattern.trim() : ''
         if (!pattern) {
@@ -996,7 +947,6 @@ export const useMcpStore = defineStore('mcp', () => {
         }
       }
 
-      // 创建工具调用请求
       const request: CallToolRequest = {
         id: Date.now().toString(),
         type: 'function',
@@ -1012,17 +962,14 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 获取提示模板详情
   const getPrompt = async (
     prompt: PromptListEntry,
     args?: Record<string, unknown>
   ): Promise<unknown> => {
     try {
-      // 检查是否是自定义 prompt（来自 config）
       const isCustomPrompt = prompt.client?.name === 'deepchat/custom-prompts-server'
 
       if (isCustomPrompt) {
-        // 自定义 prompt 从 config 获取，不需要 MCP 启用
         const customPrompts: Prompt[] = await configClient.getCustomPrompts()
         const matchedPrompt = customPrompts.find((p) => p.name === prompt.name)
 
@@ -1030,16 +977,13 @@ export const useMcpStore = defineStore('mcp', () => {
           throw new Error(t('mcp.errors.promptNotFound', { name: prompt.name }))
         }
 
-        // 验证 prompt 内容
         if (!matchedPrompt.content || matchedPrompt.content.trim() === '') {
           throw new Error(t('mcp.errors.emptyPromptContent', { name: prompt.name }))
         }
 
         let content = matchedPrompt.content
 
-        // 验证参数
         if (args && matchedPrompt.parameters) {
-          // 检查必需参数
           const requiredParams = matchedPrompt.parameters
             .filter((param) => param.required)
             .map((param) => param.name)
@@ -1049,14 +993,12 @@ export const useMcpStore = defineStore('mcp', () => {
             throw new Error(t('mcp.errors.missingParameters', { params: missingParams.join(', ') }))
           }
 
-          // 验证提供的参数都是有效的
           const validParamNames = matchedPrompt.parameters.map((param) => param.name)
           const invalidParams = Object.keys(args).filter((key) => !validParamNames.includes(key))
           if (invalidParams.length > 0) {
             throw new Error(t('mcp.errors.invalidParameters', { params: invalidParams.join(', ') }))
           }
 
-          // 安全的参数替换，使用字符串方法而非正则表达式
           for (const [key, value] of Object.entries(args)) {
             if (value !== null && value !== undefined) {
               const placeholder = `{{${key}}}`
@@ -1077,12 +1019,10 @@ export const useMcpStore = defineStore('mcp', () => {
         return { messages: [{ role: 'user', content: { type: 'text', text: content } }] }
       }
 
-      // MCP prompt 需要检查 MCP 是否启用
       if (!config.value.mcpEnabled && !isPluginOwnedServerName(prompt.client?.name)) {
         throw new Error(t('mcp.errors.mcpDisabled'))
       }
 
-      // Keep the full prompt descriptor so the route can resolve the source correctly.
       return await mcpClient.getPrompt(prompt, args)
     } catch (error) {
       console.error(t('mcp.errors.getPromptFailed'), error)
@@ -1090,14 +1030,12 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // 读取资源内容
   const readResource = async (resource: ResourceListEntry): Promise<Resource> => {
     if (!config.value.mcpEnabled && !isPluginOwnedServerName(resource.client?.name)) {
       throw new Error(t('mcp.errors.mcpDisabled'))
     }
 
     try {
-      // Keep the full resource descriptor so the route can resolve the source correctly.
       return await mcpClient.readResource(resource)
     } catch (error) {
       console.error(t('mcp.errors.readResourceFailed'), error)
@@ -1105,7 +1043,6 @@ export const useMcpStore = defineStore('mcp', () => {
     }
   }
 
-  // ==================== 事件监听 ====================
   const eventCleanups: Array<() => void> = []
   let eventsBound = false
 
@@ -1167,24 +1104,19 @@ export const useMcpStore = defineStore('mcp', () => {
     )
   }
 
-  // 初始化
   const init = async () => {
     initEvents()
     await loadEnabledToolNames()
     await loadConfig()
 
-    // 总是加载提示模板（包含config数据源）
     await loadPrompts()
 
-    // 如果MCP已启用，加载工具、客户端和资源
     if (config.value.mcpEnabled) {
       await loadTools()
       await loadClients()
     }
   }
 
-  // 立即初始化：订阅与数据加载下沉到 store setup 顶层（不挂在组件生命周期钩子上），
-  // 避免首个消费组件卸载后丢失全局事件。
   void init()
   if (getCurrentScope()) {
     onScopeDispose(() => {
@@ -1195,32 +1127,26 @@ export const useMcpStore = defineStore('mcp', () => {
     })
   }
 
-  // 获取NPM Registry状态
   const getNpmRegistryStatus = async () => {
     return await mcpClient.getNpmRegistryStatus()
   }
 
-  // 手动刷新NPM Registry
   const refreshNpmRegistry = async (): Promise<string> => {
     return await mcpClient.refreshNpmRegistry()
   }
 
-  // 设置自定义NPM Registry
   const setCustomNpmRegistry = async (registry: string | undefined): Promise<void> => {
     await mcpClient.setCustomNpmRegistry(registry)
   }
 
-  // 设置自动检测NPM Registry
   const setAutoDetectNpmRegistry = async (enabled: boolean): Promise<void> => {
     await mcpClient.setAutoDetectNpmRegistry(enabled)
   }
 
-  // 清除NPM Registry缓存
   const clearNpmRegistryCache = async (): Promise<void> => {
     await mcpClient.clearNpmRegistryCache()
   }
 
-  // MCP 安装缓存管理（用于 deeplink）
   const setMcpInstallCache = (value: string | null) => {
     mcpInstallCache.value = value
   }
@@ -1241,7 +1167,6 @@ export const useMcpStore = defineStore('mcp', () => {
   }
 
   return {
-    // 状态
     config,
     serverStatuses,
     serverLifecycleStatuses,
@@ -1266,7 +1191,6 @@ export const useMcpStore = defineStore('mcp', () => {
     mcpEnabled,
     mcpInstallCache,
 
-    // 计算属性
     serverList,
     pluginServerList,
     enabledServers,
@@ -1276,7 +1200,6 @@ export const useMcpStore = defineStore('mcp', () => {
     hasTools,
     clients,
 
-    // 服务器管理方法
     loadConfig,
     updateAllServerStatuses,
     updateServerStatus,
@@ -1290,7 +1213,6 @@ export const useMcpStore = defineStore('mcp', () => {
     logoutServerAuth,
     setMcpEnabled,
 
-    // 工具和资源方法
     loadTools,
     loadClients,
     loadPrompts,
@@ -1302,7 +1224,6 @@ export const useMcpStore = defineStore('mcp', () => {
     getPrompt,
     readResource,
 
-    // NPM Registry 管理方法
     getNpmRegistryStatus,
     refreshNpmRegistry,
     setCustomNpmRegistry,

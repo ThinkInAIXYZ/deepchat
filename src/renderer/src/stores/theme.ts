@@ -6,7 +6,6 @@ import { createConfigClient } from '../../api/ConfigClient'
 export type ThemeMode = 'dark' | 'light' | 'system'
 
 export const useThemeStore = defineStore('theme', () => {
-  // Each window starts with its media preference. Electron owns subsequent theme changes.
   const isDark = ref(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const toggleDark = useToggle(isDark)
   const configClient = createConfigClient()
@@ -50,7 +49,6 @@ export const useThemeStore = defineStore('theme', () => {
     }
   }
 
-  // Register listeners before reading the snapshot so updates from another window cannot be lost.
   const initTheme = async () => {
     if (themeInitialization) {
       return themeInitialization
@@ -87,7 +85,6 @@ export const useThemeStore = defineStore('theme', () => {
     toggleDark(isDarkMode)
   }
 
-  // 循环切换主题：light -> dark -> system -> light
   const cycleTheme = async () => {
     if (themeMode.value === 'light') await setThemeMode('dark')
     else if (themeMode.value === 'dark') await setThemeMode('system')

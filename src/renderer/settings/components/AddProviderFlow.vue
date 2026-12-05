@@ -220,8 +220,6 @@ const providerStore = useProviderStore()
 const modelStore = useModelStore()
 const windowClient = createWindowClient()
 
-// One draft id per form session so retries and the final commit share the same
-// provider id, and a cancelled attempt never leaves a second half-created id.
 const draftId = nanoid()
 
 const form = ref<{
@@ -240,8 +238,6 @@ const form = ref<{
 const successPanel = ref<HTMLElement | null>(null)
 const phase = ref<'idle' | 'validating' | 'committing' | 'saving' | 'success'>('idle')
 const connectError = ref('')
-// Monotonic attempt counter: a cancelled or superseded attempt's result is
-// ignored instead of committing a stale draft.
 let attemptCounter = 0
 let activeAttempt = 0
 
@@ -261,7 +257,6 @@ const apiEndpointSuffix = computed(() => {
   if (!normalizedBaseUrl.value) return ''
   if (form.value.apiType === 'openai') return '/responses'
   if (form.value.apiType === 'openai-completions') return '/chat/completions'
-  // `jev` (System One) takes the endpoint URL itself, so there is no suffix to show.
   return ''
 })
 
@@ -340,8 +335,6 @@ const startChatting = async () => {
 }
 
 const cancelAttempt = () => {
-  // Only the validation phase is cancellable; once committing starts the
-  // persisted state must land atomically.
   if (phase.value !== 'validating') {
     return
   }
@@ -415,13 +408,9 @@ const connectAndLoad = async () => {
     await providerStore.commitValidatedDraft(draft)
     let selectedCount = 0
     try {
-      // Committing starts the catalog refresh in the background; wait for that catalog before
-      // recommending models, otherwise the first setup would see an empty snapshot.
       await modelStore.refreshProviderCatalog(draft.id, 'config')
       selectedCount = await modelStore.applyInitialModelRecommendations(draft.id)
     } catch (error) {
-      // The provider is already persisted and available; a recommendation
-      // failure must not roll the flow back to an error state.
       console.error('Failed to apply initial model recommendations:', error)
     }
     if (activeAttempt !== attempt) {

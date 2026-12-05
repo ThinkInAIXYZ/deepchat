@@ -156,7 +156,6 @@ export function useChatScrollController(options: ChatScrollControllerOptions) {
     }
     options.onCommitted?.(targetTop, request)
     scheduleVerification(request)
-    // Expire the write guard at the next frame boundary even without a queued request.
     if (moved) scheduleCommit()
   }
 
@@ -279,8 +278,6 @@ export function useChatScrollController(options: ChatScrollControllerOptions) {
       })
     }
     if (state.value.mode === 'following') {
-      // ResizeObserver runs after animation-frame callbacks. Pin before the changed
-      // content paints, subject to the same one-write-per-frame guard as navigation.
       return requestImmediate({
         sessionEpoch: state.value.sessionEpoch,
         reason: 'auto-follow',

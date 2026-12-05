@@ -1081,7 +1081,6 @@ export class LiveDelegationService {
           generationSettings: executionSnapshot.generationSettings
             ? {
                 ...executionSnapshot.generationSettings,
-                // The inherited snapshot includes the parent's cleared reasoning overrides.
                 thinkingBudget: executionSnapshot.generationSettings.thinkingBudget,
                 reasoningEffort: executionSnapshot.generationSettings.reasoningEffort
               }
@@ -1138,8 +1137,6 @@ export class LiveDelegationService {
     childSessionId: string,
     handoff: string
   ): Promise<void> {
-    // Write the dispatch intent before crossing the delivery boundary so restart recovery can
-    // correlate a child answer even if the host exits immediately after the child accepts it.
     const started = this.options.repository.markTurnStarted(turn.id)
     this.publishChanged(started.delegation)
     const delivery = (async () => {
@@ -2215,9 +2212,7 @@ function estimateTokens(value: string): number {
     if (Number.isFinite(estimated) && estimated >= 0) {
       return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(estimated))
     }
-  } catch {
-    // Byte-based fallback keeps result delivery available if token estimation fails.
-  }
+  } catch {}
   return Math.ceil(Buffer.byteLength(value, 'utf8') / 4)
 }
 

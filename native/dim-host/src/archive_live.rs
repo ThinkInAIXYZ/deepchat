@@ -1,4 +1,3 @@
-//! Export only a stable, settled ownership closure; unrelated Sessions remain live.
 use crate::facts::{and, equal, field, one_of};
 use dim_agent_capabilities::methods::RpcError;
 use dim_agent_runtime::{

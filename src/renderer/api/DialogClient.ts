@@ -1,16 +1,17 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import { dialogRequestedEvent } from '@shared/contracts/events'
-import { dialogErrorRoute, dialogRespondRoute } from '@shared/contracts/routes'
+import * as events from '@shared/contracts/events/dialog.events'
+import * as routes from '@shared/contracts/routes/dialog.routes'
+
 import type { DialogResponse } from '@shared/types/dialog'
 import { getDeepchatBridge } from './core'
 
 export function createDialogClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function handleDialogResponse(response: DialogResponse) {
-    await bridge.invoke(dialogRespondRoute.name, response)
+    await bridge.invoke(routes.dialogRespondRoute.name, response)
   }
 
   async function handleDialogError(id: string) {
-    await bridge.invoke(dialogErrorRoute.name, { id })
+    await bridge.invoke(routes.dialogErrorRoute.name, { id })
   }
 
   function onRequested(
@@ -25,7 +26,7 @@ export function createDialogClient(bridge: DeepchatBridge = getDeepchatBridge())
       version: number
     }) => void
   ) {
-    return bridge.on(dialogRequestedEvent.name, listener)
+    return bridge.on(events.dialogRequestedEvent.name, listener)
   }
 
   return {

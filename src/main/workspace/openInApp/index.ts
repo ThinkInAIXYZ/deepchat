@@ -9,15 +9,12 @@ import { launchApp } from './launchers'
 const execFileAsync = promisify(execFile)
 
 const PROBE_TIMEOUT_MS = 8_000
-/** Re-probe occasionally so apps installed while running eventually show up. */
 const CACHE_TTL_MS = 60_000
 
 type Cached<T> = { probedAt: number; value: Promise<T> }
 
-/** Detection is expensive but machine-global, so cache it behind a short TTL. */
 let installedCache: Cached<DetectedApp[]> | null = null
 
-/** OS handler lists depend only on file type, so cache them per extension. */
 const handlerCache = new Map<string, Cached<Set<string>>>()
 
 const isFresh = (cached: Cached<unknown> | null | undefined): boolean =>
@@ -34,10 +31,6 @@ async function listInstalledApps(): Promise<DetectedApp[]> {
       return [] as DetectedApp[]
     })
     .then((apps) => {
-      // Never cache an empty result. It means either a failed probe, which must
-      // be retried, or genuinely nothing installed, where one extra subprocess
-      // costs little. Windows and Linux probes swallow per-app errors, so an
-      // empty list is the only signal that detection went wrong there.
       if (apps.length === 0) {
         installedCache = null
       }
@@ -48,10 +41,6 @@ async function listInstalledApps(): Promise<DetectedApp[]> {
   return value
 }
 
-/**
- * Bundle ids Launch Services registers as handlers for a file, used only to rank
- * the picker. macOS only; elsewhere ranking falls back to registry order.
- */
 const MACOS_HANDLERS_SCRIPT = `ObjC.import('AppKit')
 function run(argv) {
   const url = $.NSURL.fileURLWithPath(argv[0])
@@ -113,13 +102,6 @@ async function listRegisteredHandlerIds(filePath: string): Promise<Set<string>> 
   return value
 }
 
-/**
- * List the installed editors, IDEs and terminals offered for a file.
- *
- * Editors the OS registers for this file type come first, then the remaining
- * installed editors, then terminals. Terminals never register as file handlers,
- * so they are always included when installed.
- */
 export async function listFileOpenApps(filePath: string): Promise<WorkspaceFileOpenApp[]> {
   const [installed, registeredIds] = await Promise.all([
     listInstalledApps(),
@@ -143,12 +125,6 @@ export async function listFileOpenApps(filePath: string): Promise<WorkspaceFileO
   ]
 }
 
-/**
- * Open a file with one of the apps reported by {@link listFileOpenApps}.
- *
- * The id must belong to an installed registry app, so a renderer cannot turn
- * this into an arbitrary command launcher.
- */
 export async function openFileWithApp(filePath: string, appId: string): Promise<void> {
   const installed = await listInstalledApps()
   const target = installed.find((entry) => entry.definition.id === appId)

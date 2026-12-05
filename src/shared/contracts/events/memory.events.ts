@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { TimestampMsSchema, defineEventContract } from '../common'
 
-/** Memory update reasons used by the renderer to refresh scoped UI state. */
 export const MemoryUpdateReasonSchema = z.enum([
   'extract',
   'delete',
@@ -23,12 +22,6 @@ export const MemoryUpdateReasonSchema = z.enum([
 
 export type MemoryUpdateReason = z.infer<typeof MemoryUpdateReasonSchema>
 
-/**
- * Lightweight memory update notification; payload never includes memory content.
- * memoryId is content-free id-only context for targeted reconciliation.
- * Only extract events with both sessionId and createdIds describe chip-safe newly-created rows.
- * Other extract events are generic refresh signals for memory views.
- */
 export const memoryUpdatedEvent = defineEventContract({
   name: 'memory.updated',
   payload: z.object({

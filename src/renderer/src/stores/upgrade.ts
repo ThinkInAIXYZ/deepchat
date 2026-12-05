@@ -333,7 +333,6 @@ export const useUpgradeStore = defineStore('upgrade', () => {
     )
   }
 
-  // --- Task-running check & update confirmation dialog ---
   const showTaskRunningDialog = ref(false)
   const pendingUpdateAction = ref<(() => void) | null>(null)
   let taskCompletionStopWatch: (() => void) | null = null

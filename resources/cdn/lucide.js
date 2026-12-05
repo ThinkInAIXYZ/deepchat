@@ -13159,1767 +13159,1770 @@
     ["line", { x1: "8", x2: "14", y1: "11", y2: "11" }]
   ];
 
-  var iconAndAliases = /*#__PURE__*/Object.freeze({
-    __proto__: null,
-    AArrowDown: AArrowDown,
-    AArrowUp: AArrowUp,
-    ALargeSmall: ALargeSmall,
-    Accessibility: Accessibility,
-    Activity: Activity,
-    ActivitySquare: SquareActivity,
-    AirVent: AirVent,
-    Airplay: Airplay,
-    AlarmCheck: AlarmClockCheck,
-    AlarmClock: AlarmClock,
-    AlarmClockCheck: AlarmClockCheck,
-    AlarmClockMinus: AlarmClockMinus,
-    AlarmClockOff: AlarmClockOff,
-    AlarmClockPlus: AlarmClockPlus,
-    AlarmMinus: AlarmClockMinus,
-    AlarmPlus: AlarmClockPlus,
-    AlarmSmoke: AlarmSmoke,
-    Album: Album,
-    AlertCircle: CircleAlert,
-    AlertOctagon: OctagonAlert,
-    AlertTriangle: TriangleAlert,
-    AlignCenter: AlignCenter,
-    AlignCenterHorizontal: AlignCenterHorizontal,
-    AlignCenterVertical: AlignCenterVertical,
-    AlignEndHorizontal: AlignEndHorizontal,
-    AlignEndVertical: AlignEndVertical,
-    AlignHorizontalDistributeCenter: AlignHorizontalDistributeCenter,
-    AlignHorizontalDistributeEnd: AlignHorizontalDistributeEnd,
-    AlignHorizontalDistributeStart: AlignHorizontalDistributeStart,
-    AlignHorizontalJustifyCenter: AlignHorizontalJustifyCenter,
-    AlignHorizontalJustifyEnd: AlignHorizontalJustifyEnd,
-    AlignHorizontalJustifyStart: AlignHorizontalJustifyStart,
-    AlignHorizontalSpaceAround: AlignHorizontalSpaceAround,
-    AlignHorizontalSpaceBetween: AlignHorizontalSpaceBetween,
-    AlignJustify: AlignJustify,
-    AlignLeft: AlignLeft,
-    AlignRight: AlignRight,
-    AlignStartHorizontal: AlignStartHorizontal,
-    AlignStartVertical: AlignStartVertical,
-    AlignVerticalDistributeCenter: AlignVerticalDistributeCenter,
-    AlignVerticalDistributeEnd: AlignVerticalDistributeEnd,
-    AlignVerticalDistributeStart: AlignVerticalDistributeStart,
-    AlignVerticalJustifyCenter: AlignVerticalJustifyCenter,
-    AlignVerticalJustifyEnd: AlignVerticalJustifyEnd,
-    AlignVerticalJustifyStart: AlignVerticalJustifyStart,
-    AlignVerticalSpaceAround: AlignVerticalSpaceAround,
-    AlignVerticalSpaceBetween: AlignVerticalSpaceBetween,
-    Ambulance: Ambulance,
-    Ampersand: Ampersand,
-    Ampersands: Ampersands,
-    Amphora: Amphora,
-    Anchor: Anchor,
-    Angry: Angry,
-    Annoyed: Annoyed,
-    Antenna: Antenna,
-    Anvil: Anvil,
-    Aperture: Aperture,
-    AppWindow: AppWindow,
-    AppWindowMac: AppWindowMac,
-    Apple: Apple,
-    Archive: Archive,
-    ArchiveRestore: ArchiveRestore,
-    ArchiveX: ArchiveX,
-    AreaChart: ChartArea,
-    Armchair: Armchair,
-    ArrowBigDown: ArrowBigDown,
-    ArrowBigDownDash: ArrowBigDownDash,
-    ArrowBigLeft: ArrowBigLeft,
-    ArrowBigLeftDash: ArrowBigLeftDash,
-    ArrowBigRight: ArrowBigRight,
-    ArrowBigRightDash: ArrowBigRightDash,
-    ArrowBigUp: ArrowBigUp,
-    ArrowBigUpDash: ArrowBigUpDash,
-    ArrowDown: ArrowDown,
-    ArrowDown01: ArrowDown01,
-    ArrowDown10: ArrowDown10,
-    ArrowDownAZ: ArrowDownAZ,
-    ArrowDownAz: ArrowDownAZ,
-    ArrowDownCircle: CircleArrowDown,
-    ArrowDownFromLine: ArrowDownFromLine,
-    ArrowDownLeft: ArrowDownLeft,
-    ArrowDownLeftFromCircle: CircleArrowOutDownLeft,
-    ArrowDownLeftFromSquare: SquareArrowOutDownLeft,
-    ArrowDownLeftSquare: SquareArrowDownLeft,
-    ArrowDownNarrowWide: ArrowDownNarrowWide,
-    ArrowDownRight: ArrowDownRight,
-    ArrowDownRightFromCircle: CircleArrowOutDownRight,
-    ArrowDownRightFromSquare: SquareArrowOutDownRight,
-    ArrowDownRightSquare: SquareArrowDownRight,
-    ArrowDownSquare: SquareArrowDown,
-    ArrowDownToDot: ArrowDownToDot,
-    ArrowDownToLine: ArrowDownToLine,
-    ArrowDownUp: ArrowDownUp,
-    ArrowDownWideNarrow: ArrowDownWideNarrow,
-    ArrowDownZA: ArrowDownZA,
-    ArrowDownZa: ArrowDownZA,
-    ArrowLeft: ArrowLeft,
-    ArrowLeftCircle: CircleArrowLeft,
-    ArrowLeftFromLine: ArrowLeftFromLine,
-    ArrowLeftRight: ArrowLeftRight,
-    ArrowLeftSquare: SquareArrowLeft,
-    ArrowLeftToLine: ArrowLeftToLine,
-    ArrowRight: ArrowRight,
-    ArrowRightCircle: CircleArrowRight,
-    ArrowRightFromLine: ArrowRightFromLine,
-    ArrowRightLeft: ArrowRightLeft,
-    ArrowRightSquare: SquareArrowRight,
-    ArrowRightToLine: ArrowRightToLine,
-    ArrowUp: ArrowUp,
-    ArrowUp01: ArrowUp01,
-    ArrowUp10: ArrowUp10,
-    ArrowUpAZ: ArrowUpAZ,
-    ArrowUpAz: ArrowUpAZ,
-    ArrowUpCircle: CircleArrowUp,
-    ArrowUpDown: ArrowUpDown,
-    ArrowUpFromDot: ArrowUpFromDot,
-    ArrowUpFromLine: ArrowUpFromLine,
-    ArrowUpLeft: ArrowUpLeft,
-    ArrowUpLeftFromCircle: CircleArrowOutUpLeft,
-    ArrowUpLeftFromSquare: SquareArrowOutUpLeft,
-    ArrowUpLeftSquare: SquareArrowUpLeft,
-    ArrowUpNarrowWide: ArrowUpNarrowWide,
-    ArrowUpRight: ArrowUpRight,
-    ArrowUpRightFromCircle: CircleArrowOutUpRight,
-    ArrowUpRightFromSquare: SquareArrowOutUpRight,
-    ArrowUpRightSquare: SquareArrowUpRight,
-    ArrowUpSquare: SquareArrowUp,
-    ArrowUpToLine: ArrowUpToLine,
-    ArrowUpWideNarrow: ArrowUpWideNarrow,
-    ArrowUpZA: ArrowUpZA,
-    ArrowUpZa: ArrowUpZA,
-    ArrowsUpFromLine: ArrowsUpFromLine,
-    Asterisk: Asterisk,
-    AsteriskSquare: SquareAsterisk,
-    AtSign: AtSign,
-    Atom: Atom,
-    AudioLines: AudioLines,
-    AudioWaveform: AudioWaveform,
-    Award: Award,
-    Axe: Axe,
-    Axis3D: Axis3d,
-    Axis3d: Axis3d,
-    Baby: Baby,
-    Backpack: Backpack,
-    Badge: Badge,
-    BadgeAlert: BadgeAlert,
-    BadgeCent: BadgeCent,
-    BadgeCheck: BadgeCheck,
-    BadgeDollarSign: BadgeDollarSign,
-    BadgeEuro: BadgeEuro,
-    BadgeHelp: BadgeHelp,
-    BadgeIndianRupee: BadgeIndianRupee,
-    BadgeInfo: BadgeInfo,
-    BadgeJapaneseYen: BadgeJapaneseYen,
-    BadgeMinus: BadgeMinus,
-    BadgePercent: BadgePercent,
-    BadgePlus: BadgePlus,
-    BadgePoundSterling: BadgePoundSterling,
-    BadgeRussianRuble: BadgeRussianRuble,
-    BadgeSwissFranc: BadgeSwissFranc,
-    BadgeX: BadgeX,
-    BaggageClaim: BaggageClaim,
-    Ban: Ban,
-    Banana: Banana,
-    Bandage: Bandage,
-    Banknote: Banknote,
-    BarChart: ChartNoAxesColumnIncreasing,
-    BarChart2: ChartNoAxesColumn,
-    BarChart3: ChartColumn,
-    BarChart4: ChartColumnIncreasing,
-    BarChartBig: ChartColumnBig,
-    BarChartHorizontal: ChartBar,
-    BarChartHorizontalBig: ChartBarBig,
-    Barcode: Barcode,
-    Baseline: Baseline,
-    Bath: Bath,
-    Battery: Battery,
-    BatteryCharging: BatteryCharging,
-    BatteryFull: BatteryFull,
-    BatteryLow: BatteryLow,
-    BatteryMedium: BatteryMedium,
-    BatteryPlus: BatteryPlus,
-    BatteryWarning: BatteryWarning,
-    Beaker: Beaker,
-    Bean: Bean,
-    BeanOff: BeanOff,
-    Bed: Bed,
-    BedDouble: BedDouble,
-    BedSingle: BedSingle,
-    Beef: Beef,
-    Beer: Beer,
-    BeerOff: BeerOff,
-    Bell: Bell,
-    BellDot: BellDot,
-    BellElectric: BellElectric,
-    BellMinus: BellMinus,
-    BellOff: BellOff,
-    BellPlus: BellPlus,
-    BellRing: BellRing,
-    BetweenHorizonalEnd: BetweenHorizontalEnd,
-    BetweenHorizonalStart: BetweenHorizontalStart,
-    BetweenHorizontalEnd: BetweenHorizontalEnd,
-    BetweenHorizontalStart: BetweenHorizontalStart,
-    BetweenVerticalEnd: BetweenVerticalEnd,
-    BetweenVerticalStart: BetweenVerticalStart,
-    BicepsFlexed: BicepsFlexed,
-    Bike: Bike,
-    Binary: Binary,
-    Binoculars: Binoculars,
-    Biohazard: Biohazard,
-    Bird: Bird,
-    Bitcoin: Bitcoin,
-    Blend: Blend,
-    Blinds: Blinds,
-    Blocks: Blocks,
-    Bluetooth: Bluetooth,
-    BluetoothConnected: BluetoothConnected,
-    BluetoothOff: BluetoothOff,
-    BluetoothSearching: BluetoothSearching,
-    Bold: Bold,
-    Bolt: Bolt,
-    Bomb: Bomb,
-    Bone: Bone,
-    Book: Book,
-    BookA: BookA,
-    BookAudio: BookAudio,
-    BookCheck: BookCheck,
-    BookCopy: BookCopy,
-    BookDashed: BookDashed,
-    BookDown: BookDown,
-    BookHeadphones: BookHeadphones,
-    BookHeart: BookHeart,
-    BookImage: BookImage,
-    BookKey: BookKey,
-    BookLock: BookLock,
-    BookMarked: BookMarked,
-    BookMinus: BookMinus,
-    BookOpen: BookOpen,
-    BookOpenCheck: BookOpenCheck,
-    BookOpenText: BookOpenText,
-    BookPlus: BookPlus,
-    BookTemplate: BookDashed,
-    BookText: BookText,
-    BookType: BookType,
-    BookUp: BookUp,
-    BookUp2: BookUp2,
-    BookUser: BookUser,
-    BookX: BookX,
-    Bookmark: Bookmark,
-    BookmarkCheck: BookmarkCheck,
-    BookmarkMinus: BookmarkMinus,
-    BookmarkPlus: BookmarkPlus,
-    BookmarkX: BookmarkX,
-    BoomBox: BoomBox,
-    Bot: Bot,
-    BotMessageSquare: BotMessageSquare,
-    BotOff: BotOff,
-    Box: Box,
-    BoxSelect: SquareDashed,
-    Boxes: Boxes,
-    Braces: Braces,
-    Brackets: Brackets,
-    Brain: Brain,
-    BrainCircuit: BrainCircuit,
-    BrainCog: BrainCog,
-    BrickWall: BrickWall,
-    Briefcase: Briefcase,
-    BriefcaseBusiness: BriefcaseBusiness,
-    BriefcaseConveyorBelt: BriefcaseConveyorBelt,
-    BriefcaseMedical: BriefcaseMedical,
-    BringToFront: BringToFront,
-    Brush: Brush,
-    Bug: Bug,
-    BugOff: BugOff,
-    BugPlay: BugPlay,
-    Building: Building,
-    Building2: Building2,
-    Bus: Bus,
-    BusFront: BusFront,
-    Cable: Cable,
-    CableCar: CableCar,
-    Cake: Cake,
-    CakeSlice: CakeSlice,
-    Calculator: Calculator,
-    Calendar: Calendar,
-    Calendar1: Calendar1,
-    CalendarArrowDown: CalendarArrowDown,
-    CalendarArrowUp: CalendarArrowUp,
-    CalendarCheck: CalendarCheck,
-    CalendarCheck2: CalendarCheck2,
-    CalendarClock: CalendarClock,
-    CalendarCog: CalendarCog,
-    CalendarDays: CalendarDays,
-    CalendarFold: CalendarFold,
-    CalendarHeart: CalendarHeart,
-    CalendarMinus: CalendarMinus,
-    CalendarMinus2: CalendarMinus2,
-    CalendarOff: CalendarOff,
-    CalendarPlus: CalendarPlus,
-    CalendarPlus2: CalendarPlus2,
-    CalendarRange: CalendarRange,
-    CalendarSearch: CalendarSearch,
-    CalendarSync: CalendarSync,
-    CalendarX: CalendarX,
-    CalendarX2: CalendarX2,
-    Camera: Camera,
-    CameraOff: CameraOff,
-    CandlestickChart: ChartCandlestick,
-    Candy: Candy,
-    CandyCane: CandyCane,
-    CandyOff: CandyOff,
-    Cannabis: Cannabis,
-    Captions: Captions,
-    CaptionsOff: CaptionsOff,
-    Car: Car,
-    CarFront: CarFront,
-    CarTaxiFront: CarTaxiFront,
-    Caravan: Caravan,
-    Carrot: Carrot,
-    CaseLower: CaseLower,
-    CaseSensitive: CaseSensitive,
-    CaseUpper: CaseUpper,
-    CassetteTape: CassetteTape,
-    Cast: Cast,
-    Castle: Castle,
-    Cat: Cat,
-    Cctv: Cctv,
-    ChartArea: ChartArea,
-    ChartBar: ChartBar,
-    ChartBarBig: ChartBarBig,
-    ChartBarDecreasing: ChartBarDecreasing,
-    ChartBarIncreasing: ChartBarIncreasing,
-    ChartBarStacked: ChartBarStacked,
-    ChartCandlestick: ChartCandlestick,
-    ChartColumn: ChartColumn,
-    ChartColumnBig: ChartColumnBig,
-    ChartColumnDecreasing: ChartColumnDecreasing,
-    ChartColumnIncreasing: ChartColumnIncreasing,
-    ChartColumnStacked: ChartColumnStacked,
-    ChartGantt: ChartGantt,
-    ChartLine: ChartLine,
-    ChartNetwork: ChartNetwork,
-    ChartNoAxesColumn: ChartNoAxesColumn,
-    ChartNoAxesColumnDecreasing: ChartNoAxesColumnDecreasing,
-    ChartNoAxesColumnIncreasing: ChartNoAxesColumnIncreasing,
-    ChartNoAxesCombined: ChartNoAxesCombined,
-    ChartNoAxesGantt: ChartNoAxesGantt,
-    ChartPie: ChartPie,
-    ChartScatter: ChartScatter,
-    ChartSpline: ChartSpline,
-    Check: Check,
-    CheckCheck: CheckCheck,
-    CheckCircle: CircleCheckBig,
-    CheckCircle2: CircleCheck,
-    CheckSquare: SquareCheckBig,
-    CheckSquare2: SquareCheck,
-    ChefHat: ChefHat,
-    Cherry: Cherry,
-    ChevronDown: ChevronDown,
-    ChevronDownCircle: CircleChevronDown,
-    ChevronDownSquare: SquareChevronDown,
-    ChevronFirst: ChevronFirst,
-    ChevronLast: ChevronLast,
-    ChevronLeft: ChevronLeft,
-    ChevronLeftCircle: CircleChevronLeft,
-    ChevronLeftSquare: SquareChevronLeft,
-    ChevronRight: ChevronRight,
-    ChevronRightCircle: CircleChevronRight,
-    ChevronRightSquare: SquareChevronRight,
-    ChevronUp: ChevronUp,
-    ChevronUpCircle: CircleChevronUp,
-    ChevronUpSquare: SquareChevronUp,
-    ChevronsDown: ChevronsDown,
-    ChevronsDownUp: ChevronsDownUp,
-    ChevronsLeft: ChevronsLeft,
-    ChevronsLeftRight: ChevronsLeftRight,
-    ChevronsLeftRightEllipsis: ChevronsLeftRightEllipsis,
-    ChevronsRight: ChevronsRight,
-    ChevronsRightLeft: ChevronsRightLeft,
-    ChevronsUp: ChevronsUp,
-    ChevronsUpDown: ChevronsUpDown,
-    Chrome: Chrome,
-    Church: Church,
-    Cigarette: Cigarette,
-    CigaretteOff: CigaretteOff,
-    Circle: Circle,
-    CircleAlert: CircleAlert,
-    CircleArrowDown: CircleArrowDown,
-    CircleArrowLeft: CircleArrowLeft,
-    CircleArrowOutDownLeft: CircleArrowOutDownLeft,
-    CircleArrowOutDownRight: CircleArrowOutDownRight,
-    CircleArrowOutUpLeft: CircleArrowOutUpLeft,
-    CircleArrowOutUpRight: CircleArrowOutUpRight,
-    CircleArrowRight: CircleArrowRight,
-    CircleArrowUp: CircleArrowUp,
-    CircleCheck: CircleCheck,
-    CircleCheckBig: CircleCheckBig,
-    CircleChevronDown: CircleChevronDown,
-    CircleChevronLeft: CircleChevronLeft,
-    CircleChevronRight: CircleChevronRight,
-    CircleChevronUp: CircleChevronUp,
-    CircleDashed: CircleDashed,
-    CircleDivide: CircleDivide,
-    CircleDollarSign: CircleDollarSign,
-    CircleDot: CircleDot,
-    CircleDotDashed: CircleDotDashed,
-    CircleEllipsis: CircleEllipsis,
-    CircleEqual: CircleEqual,
-    CircleFadingArrowUp: CircleFadingArrowUp,
-    CircleFadingPlus: CircleFadingPlus,
-    CircleGauge: CircleGauge,
-    CircleHelp: CircleHelp,
-    CircleMinus: CircleMinus,
-    CircleOff: CircleOff,
-    CircleParking: CircleParking,
-    CircleParkingOff: CircleParkingOff,
-    CirclePause: CirclePause,
-    CirclePercent: CirclePercent,
-    CirclePlay: CirclePlay,
-    CirclePlus: CirclePlus,
-    CirclePower: CirclePower,
-    CircleSlash: CircleSlash,
-    CircleSlash2: CircleSlash2,
-    CircleSlashed: CircleSlash2,
-    CircleSmall: CircleSmall,
-    CircleStop: CircleStop,
-    CircleUser: CircleUser,
-    CircleUserRound: CircleUserRound,
-    CircleX: CircleX,
-    CircuitBoard: CircuitBoard,
-    Citrus: Citrus,
-    Clapperboard: Clapperboard,
-    Clipboard: Clipboard,
-    ClipboardCheck: ClipboardCheck,
-    ClipboardCopy: ClipboardCopy,
-    ClipboardEdit: ClipboardPen,
-    ClipboardList: ClipboardList,
-    ClipboardMinus: ClipboardMinus,
-    ClipboardPaste: ClipboardPaste,
-    ClipboardPen: ClipboardPen,
-    ClipboardPenLine: ClipboardPenLine,
-    ClipboardPlus: ClipboardPlus,
-    ClipboardSignature: ClipboardPenLine,
-    ClipboardType: ClipboardType,
-    ClipboardX: ClipboardX,
-    Clock: Clock,
-    Clock1: Clock1,
-    Clock10: Clock10,
-    Clock11: Clock11,
-    Clock12: Clock12,
-    Clock2: Clock2,
-    Clock3: Clock3,
-    Clock4: Clock4,
-    Clock5: Clock5,
-    Clock6: Clock6,
-    Clock7: Clock7,
-    Clock8: Clock8,
-    Clock9: Clock9,
-    ClockAlert: ClockAlert,
-    ClockArrowDown: ClockArrowDown,
-    ClockArrowUp: ClockArrowUp,
-    Cloud: Cloud,
-    CloudAlert: CloudAlert,
-    CloudCog: CloudCog,
-    CloudDownload: CloudDownload,
-    CloudDrizzle: CloudDrizzle,
-    CloudFog: CloudFog,
-    CloudHail: CloudHail,
-    CloudLightning: CloudLightning,
-    CloudMoon: CloudMoon,
-    CloudMoonRain: CloudMoonRain,
-    CloudOff: CloudOff,
-    CloudRain: CloudRain,
-    CloudRainWind: CloudRainWind,
-    CloudSnow: CloudSnow,
-    CloudSun: CloudSun,
-    CloudSunRain: CloudSunRain,
-    CloudUpload: CloudUpload,
-    Cloudy: Cloudy,
-    Clover: Clover,
-    Club: Club,
-    Code: Code,
-    Code2: CodeXml,
-    CodeSquare: SquareCode,
-    CodeXml: CodeXml,
-    Codepen: Codepen,
-    Codesandbox: Codesandbox,
-    Coffee: Coffee,
-    Cog: Cog,
-    Coins: Coins,
-    Columns: Columns2,
-    Columns2: Columns2,
-    Columns3: Columns3,
-    Columns4: Columns4,
-    Combine: Combine,
-    Command: Command,
-    Compass: Compass,
-    Component: Component,
-    Computer: Computer,
-    ConciergeBell: ConciergeBell,
-    Cone: Cone,
-    Construction: Construction,
-    Contact: Contact,
-    Contact2: ContactRound,
-    ContactRound: ContactRound,
-    Container: Container,
-    Contrast: Contrast,
-    Cookie: Cookie,
-    CookingPot: CookingPot,
-    Copy: Copy,
-    CopyCheck: CopyCheck,
-    CopyMinus: CopyMinus,
-    CopyPlus: CopyPlus,
-    CopySlash: CopySlash,
-    CopyX: CopyX,
-    Copyleft: Copyleft,
-    Copyright: Copyright,
-    CornerDownLeft: CornerDownLeft,
-    CornerDownRight: CornerDownRight,
-    CornerLeftDown: CornerLeftDown,
-    CornerLeftUp: CornerLeftUp,
-    CornerRightDown: CornerRightDown,
-    CornerRightUp: CornerRightUp,
-    CornerUpLeft: CornerUpLeft,
-    CornerUpRight: CornerUpRight,
-    Cpu: Cpu,
-    CreativeCommons: CreativeCommons,
-    CreditCard: CreditCard,
-    Croissant: Croissant,
-    Crop: Crop,
-    Cross: Cross,
-    Crosshair: Crosshair,
-    Crown: Crown,
-    Cuboid: Cuboid,
-    CupSoda: CupSoda,
-    CurlyBraces: Braces,
-    Currency: Currency,
-    Cylinder: Cylinder,
-    Dam: Dam,
-    Database: Database,
-    DatabaseBackup: DatabaseBackup,
-    DatabaseZap: DatabaseZap,
-    Delete: Delete,
-    Dessert: Dessert,
-    Diameter: Diameter,
-    Diamond: Diamond,
-    DiamondMinus: DiamondMinus,
-    DiamondPercent: DiamondPercent,
-    DiamondPlus: DiamondPlus,
-    Dice1: Dice1,
-    Dice2: Dice2,
-    Dice3: Dice3,
-    Dice4: Dice4,
-    Dice5: Dice5,
-    Dice6: Dice6,
-    Dices: Dices,
-    Diff: Diff,
-    Disc: Disc,
-    Disc2: Disc2,
-    Disc3: Disc3,
-    DiscAlbum: DiscAlbum,
-    Divide: Divide,
-    DivideCircle: CircleDivide,
-    DivideSquare: SquareDivide,
-    Dna: Dna,
-    DnaOff: DnaOff,
-    Dock: Dock,
-    Dog: Dog,
-    DollarSign: DollarSign,
-    Donut: Donut,
-    DoorClosed: DoorClosed,
-    DoorOpen: DoorOpen,
-    Dot: Dot,
-    DotSquare: SquareDot,
-    Download: Download,
-    DownloadCloud: CloudDownload,
-    DraftingCompass: DraftingCompass,
-    Drama: Drama,
-    Dribbble: Dribbble,
-    Drill: Drill,
-    Droplet: Droplet,
-    DropletOff: DropletOff,
-    Droplets: Droplets,
-    Drum: Drum,
-    Drumstick: Drumstick,
-    Dumbbell: Dumbbell,
-    Ear: Ear,
-    EarOff: EarOff,
-    Earth: Earth,
-    EarthLock: EarthLock,
-    Eclipse: Eclipse,
-    Edit: SquarePen,
-    Edit2: Pen,
-    Edit3: PenLine,
-    Egg: Egg,
-    EggFried: EggFried,
-    EggOff: EggOff,
-    Ellipsis: Ellipsis,
-    EllipsisVertical: EllipsisVertical,
-    Equal: Equal,
-    EqualApproximately: EqualApproximately,
-    EqualNot: EqualNot,
-    EqualSquare: SquareEqual,
-    Eraser: Eraser,
-    EthernetPort: EthernetPort,
-    Euro: Euro,
-    Expand: Expand,
-    ExternalLink: ExternalLink,
-    Eye: Eye,
-    EyeClosed: EyeClosed,
-    EyeOff: EyeOff,
-    Facebook: Facebook,
-    Factory: Factory,
-    Fan: Fan,
-    FastForward: FastForward,
-    Feather: Feather,
-    Fence: Fence,
-    FerrisWheel: FerrisWheel,
-    Figma: Figma,
-    File: File,
-    FileArchive: FileArchive,
-    FileAudio: FileAudio,
-    FileAudio2: FileAudio2,
-    FileAxis3D: FileAxis3d,
-    FileAxis3d: FileAxis3d,
-    FileBadge: FileBadge,
-    FileBadge2: FileBadge2,
-    FileBarChart: FileChartColumnIncreasing,
-    FileBarChart2: FileChartColumn,
-    FileBox: FileBox,
-    FileChartColumn: FileChartColumn,
-    FileChartColumnIncreasing: FileChartColumnIncreasing,
-    FileChartLine: FileChartLine,
-    FileChartPie: FileChartPie,
-    FileCheck: FileCheck,
-    FileCheck2: FileCheck2,
-    FileClock: FileClock,
-    FileCode: FileCode,
-    FileCode2: FileCode2,
-    FileCog: FileCog,
-    FileCog2: FileCog,
-    FileDiff: FileDiff,
-    FileDigit: FileDigit,
-    FileDown: FileDown,
-    FileEdit: FilePen,
-    FileHeart: FileHeart,
-    FileImage: FileImage,
-    FileInput: FileInput,
-    FileJson: FileJson,
-    FileJson2: FileJson2,
-    FileKey: FileKey,
-    FileKey2: FileKey2,
-    FileLineChart: FileChartLine,
-    FileLock: FileLock,
-    FileLock2: FileLock2,
-    FileMinus: FileMinus,
-    FileMinus2: FileMinus2,
-    FileMusic: FileMusic,
-    FileOutput: FileOutput,
-    FilePen: FilePen,
-    FilePenLine: FilePenLine,
-    FilePieChart: FileChartPie,
-    FilePlus: FilePlus,
-    FilePlus2: FilePlus2,
-    FileQuestion: FileQuestion,
-    FileScan: FileScan,
-    FileSearch: FileSearch,
-    FileSearch2: FileSearch2,
-    FileSignature: FilePenLine,
-    FileSliders: FileSliders,
-    FileSpreadsheet: FileSpreadsheet,
-    FileStack: FileStack,
-    FileSymlink: FileSymlink,
-    FileTerminal: FileTerminal,
-    FileText: FileText,
-    FileType: FileType,
-    FileType2: FileType2,
-    FileUp: FileUp,
-    FileUser: FileUser,
-    FileVideo: FileVideo,
-    FileVideo2: FileVideo2,
-    FileVolume: FileVolume,
-    FileVolume2: FileVolume2,
-    FileWarning: FileWarning,
-    FileX: FileX,
-    FileX2: FileX2,
-    Files: Files,
-    Film: Film,
-    Filter: Filter,
-    FilterX: FilterX,
-    Fingerprint: Fingerprint,
-    FireExtinguisher: FireExtinguisher,
-    Fish: Fish,
-    FishOff: FishOff,
-    FishSymbol: FishSymbol,
-    Flag: Flag,
-    FlagOff: FlagOff,
-    FlagTriangleLeft: FlagTriangleLeft,
-    FlagTriangleRight: FlagTriangleRight,
-    Flame: Flame,
-    FlameKindling: FlameKindling,
-    Flashlight: Flashlight,
-    FlashlightOff: FlashlightOff,
-    FlaskConical: FlaskConical,
-    FlaskConicalOff: FlaskConicalOff,
-    FlaskRound: FlaskRound,
-    FlipHorizontal: FlipHorizontal,
-    FlipHorizontal2: FlipHorizontal2,
-    FlipVertical: FlipVertical,
-    FlipVertical2: FlipVertical2,
-    Flower: Flower,
-    Flower2: Flower2,
-    Focus: Focus,
-    FoldHorizontal: FoldHorizontal,
-    FoldVertical: FoldVertical,
-    Folder: Folder,
-    FolderArchive: FolderArchive,
-    FolderCheck: FolderCheck,
-    FolderClock: FolderClock,
-    FolderClosed: FolderClosed,
-    FolderCode: FolderCode,
-    FolderCog: FolderCog,
-    FolderCog2: FolderCog,
-    FolderDot: FolderDot,
-    FolderDown: FolderDown,
-    FolderEdit: FolderPen,
-    FolderGit: FolderGit,
-    FolderGit2: FolderGit2,
-    FolderHeart: FolderHeart,
-    FolderInput: FolderInput,
-    FolderKanban: FolderKanban,
-    FolderKey: FolderKey,
-    FolderLock: FolderLock,
-    FolderMinus: FolderMinus,
-    FolderOpen: FolderOpen,
-    FolderOpenDot: FolderOpenDot,
-    FolderOutput: FolderOutput,
-    FolderPen: FolderPen,
-    FolderPlus: FolderPlus,
-    FolderRoot: FolderRoot,
-    FolderSearch: FolderSearch,
-    FolderSearch2: FolderSearch2,
-    FolderSymlink: FolderSymlink,
-    FolderSync: FolderSync,
-    FolderTree: FolderTree,
-    FolderUp: FolderUp,
-    FolderX: FolderX,
-    Folders: Folders,
-    Footprints: Footprints,
-    ForkKnife: Utensils,
-    ForkKnifeCrossed: UtensilsCrossed,
-    Forklift: Forklift,
-    FormInput: RectangleEllipsis,
-    Forward: Forward,
-    Frame: Frame,
-    Framer: Framer,
-    Frown: Frown,
-    Fuel: Fuel,
-    Fullscreen: Fullscreen,
-    FunctionSquare: SquareFunction,
-    GalleryHorizontal: GalleryHorizontal,
-    GalleryHorizontalEnd: GalleryHorizontalEnd,
-    GalleryThumbnails: GalleryThumbnails,
-    GalleryVertical: GalleryVertical,
-    GalleryVerticalEnd: GalleryVerticalEnd,
-    Gamepad: Gamepad,
-    Gamepad2: Gamepad2,
-    GanttChart: ChartNoAxesGantt,
-    GanttChartSquare: SquareChartGantt,
-    Gauge: Gauge,
-    GaugeCircle: CircleGauge,
-    Gavel: Gavel,
-    Gem: Gem,
-    Ghost: Ghost,
-    Gift: Gift,
-    GitBranch: GitBranch,
-    GitBranchPlus: GitBranchPlus,
-    GitCommit: GitCommitHorizontal,
-    GitCommitHorizontal: GitCommitHorizontal,
-    GitCommitVertical: GitCommitVertical,
-    GitCompare: GitCompare,
-    GitCompareArrows: GitCompareArrows,
-    GitFork: GitFork,
-    GitGraph: GitGraph,
-    GitMerge: GitMerge,
-    GitPullRequest: GitPullRequest,
-    GitPullRequestArrow: GitPullRequestArrow,
-    GitPullRequestClosed: GitPullRequestClosed,
-    GitPullRequestCreate: GitPullRequestCreate,
-    GitPullRequestCreateArrow: GitPullRequestCreateArrow,
-    GitPullRequestDraft: GitPullRequestDraft,
-    Github: Github,
-    Gitlab: Gitlab,
-    GlassWater: GlassWater,
-    Glasses: Glasses,
-    Globe: Globe,
-    Globe2: Earth,
-    GlobeLock: GlobeLock,
-    Goal: Goal,
-    Grab: Grab,
-    GraduationCap: GraduationCap,
-    Grape: Grape,
-    Grid: Grid3x3,
-    Grid2X2: Grid2x2,
-    Grid2X2Check: Grid2x2Check,
-    Grid2X2Plus: Grid2x2Plus,
-    Grid2X2X: Grid2x2X,
-    Grid2x2: Grid2x2,
-    Grid2x2Check: Grid2x2Check,
-    Grid2x2Plus: Grid2x2Plus,
-    Grid2x2X: Grid2x2X,
-    Grid3X3: Grid3x3,
-    Grid3x3: Grid3x3,
-    Grip: Grip,
-    GripHorizontal: GripHorizontal,
-    GripVertical: GripVertical,
-    Group: Group,
-    Guitar: Guitar,
-    Ham: Ham,
-    Hammer: Hammer,
-    Hand: Hand,
-    HandCoins: HandCoins,
-    HandHeart: HandHeart,
-    HandHelping: HandHelping,
-    HandMetal: HandMetal,
-    HandPlatter: HandPlatter,
-    Handshake: Handshake,
-    HardDrive: HardDrive,
-    HardDriveDownload: HardDriveDownload,
-    HardDriveUpload: HardDriveUpload,
-    HardHat: HardHat,
-    Hash: Hash,
-    Haze: Haze,
-    HdmiPort: HdmiPort,
-    Heading: Heading,
-    Heading1: Heading1,
-    Heading2: Heading2,
-    Heading3: Heading3,
-    Heading4: Heading4,
-    Heading5: Heading5,
-    Heading6: Heading6,
-    HeadphoneOff: HeadphoneOff,
-    Headphones: Headphones,
-    Headset: Headset,
-    Heart: Heart,
-    HeartCrack: HeartCrack,
-    HeartHandshake: HeartHandshake,
-    HeartOff: HeartOff,
-    HeartPulse: HeartPulse,
-    Heater: Heater,
-    HelpCircle: CircleHelp,
-    HelpingHand: HandHelping,
-    Hexagon: Hexagon,
-    Highlighter: Highlighter,
-    History: History,
-    Home: House,
-    Hop: Hop,
-    HopOff: HopOff,
-    Hospital: Hospital,
-    Hotel: Hotel,
-    Hourglass: Hourglass,
-    House: House,
-    HousePlug: HousePlug,
-    HousePlus: HousePlus,
-    HouseWifi: HouseWifi,
-    IceCream: IceCreamCone,
-    IceCream2: IceCreamBowl,
-    IceCreamBowl: IceCreamBowl,
-    IceCreamCone: IceCreamCone,
-    IdCard: IdCard,
-    Image: Image,
-    ImageDown: ImageDown,
-    ImageMinus: ImageMinus,
-    ImageOff: ImageOff,
-    ImagePlay: ImagePlay,
-    ImagePlus: ImagePlus,
-    ImageUp: ImageUp,
-    ImageUpscale: ImageUpscale,
-    Images: Images,
-    Import: Import,
-    Inbox: Inbox,
-    Indent: IndentIncrease,
-    IndentDecrease: IndentDecrease,
-    IndentIncrease: IndentIncrease,
-    IndianRupee: IndianRupee,
-    Infinity: Infinity,
-    Info: Info,
-    Inspect: SquareMousePointer,
-    InspectionPanel: InspectionPanel,
-    Instagram: Instagram,
-    Italic: Italic,
-    IterationCcw: IterationCcw,
-    IterationCw: IterationCw,
-    JapaneseYen: JapaneseYen,
-    Joystick: Joystick,
-    Kanban: Kanban,
-    KanbanSquare: SquareKanban,
-    KanbanSquareDashed: SquareDashedKanban,
-    Key: Key,
-    KeyRound: KeyRound,
-    KeySquare: KeySquare,
-    Keyboard: Keyboard,
-    KeyboardMusic: KeyboardMusic,
-    KeyboardOff: KeyboardOff,
-    Lamp: Lamp,
-    LampCeiling: LampCeiling,
-    LampDesk: LampDesk,
-    LampFloor: LampFloor,
-    LampWallDown: LampWallDown,
-    LampWallUp: LampWallUp,
-    LandPlot: LandPlot,
-    Landmark: Landmark,
-    Languages: Languages,
-    Laptop: Laptop,
-    Laptop2: LaptopMinimal,
-    LaptopMinimal: LaptopMinimal,
-    LaptopMinimalCheck: LaptopMinimalCheck,
-    Lasso: Lasso,
-    LassoSelect: LassoSelect,
-    Laugh: Laugh,
-    Layers: Layers,
-    Layers2: Layers2,
-    Layers3: Layers,
-    Layout: PanelsTopLeft,
-    LayoutDashboard: LayoutDashboard,
-    LayoutGrid: LayoutGrid,
-    LayoutList: LayoutList,
-    LayoutPanelLeft: LayoutPanelLeft,
-    LayoutPanelTop: LayoutPanelTop,
-    LayoutTemplate: LayoutTemplate,
-    Leaf: Leaf,
-    LeafyGreen: LeafyGreen,
-    Lectern: Lectern,
-    LetterText: LetterText,
-    Library: Library,
-    LibraryBig: LibraryBig,
-    LibrarySquare: SquareLibrary,
-    LifeBuoy: LifeBuoy,
-    Ligature: Ligature,
-    Lightbulb: Lightbulb,
-    LightbulbOff: LightbulbOff,
-    LineChart: ChartLine,
-    Link: Link,
-    Link2: Link2,
-    Link2Off: Link2Off,
-    Linkedin: Linkedin,
-    List: List,
-    ListCheck: ListCheck,
-    ListChecks: ListChecks,
-    ListCollapse: ListCollapse,
-    ListEnd: ListEnd,
-    ListFilter: ListFilter,
-    ListFilterPlus: ListFilterPlus,
-    ListMinus: ListMinus,
-    ListMusic: ListMusic,
-    ListOrdered: ListOrdered,
-    ListPlus: ListPlus,
-    ListRestart: ListRestart,
-    ListStart: ListStart,
-    ListTodo: ListTodo,
-    ListTree: ListTree,
-    ListVideo: ListVideo,
-    ListX: ListX,
-    Loader: Loader,
-    Loader2: LoaderCircle,
-    LoaderCircle: LoaderCircle,
-    LoaderPinwheel: LoaderPinwheel,
-    Locate: Locate,
-    LocateFixed: LocateFixed,
-    LocateOff: LocateOff,
-    Lock: Lock,
-    LockKeyhole: LockKeyhole,
-    LockKeyholeOpen: LockKeyholeOpen,
-    LockOpen: LockOpen,
-    LogIn: LogIn,
-    LogOut: LogOut,
-    Logs: Logs,
-    Lollipop: Lollipop,
-    Luggage: Luggage,
-    MSquare: SquareM,
-    Magnet: Magnet,
-    Mail: Mail,
-    MailCheck: MailCheck,
-    MailMinus: MailMinus,
-    MailOpen: MailOpen,
-    MailPlus: MailPlus,
-    MailQuestion: MailQuestion,
-    MailSearch: MailSearch,
-    MailWarning: MailWarning,
-    MailX: MailX,
-    Mailbox: Mailbox,
-    Mails: Mails,
-    Map: Map,
-    MapPin: MapPin,
-    MapPinCheck: MapPinCheck,
-    MapPinCheckInside: MapPinCheckInside,
-    MapPinHouse: MapPinHouse,
-    MapPinMinus: MapPinMinus,
-    MapPinMinusInside: MapPinMinusInside,
-    MapPinOff: MapPinOff,
-    MapPinPlus: MapPinPlus,
-    MapPinPlusInside: MapPinPlusInside,
-    MapPinX: MapPinX,
-    MapPinXInside: MapPinXInside,
-    MapPinned: MapPinned,
-    MapPlus: MapPlus,
-    Mars: Mars,
-    MarsStroke: MarsStroke,
-    Martini: Martini,
-    Maximize: Maximize,
-    Maximize2: Maximize2,
-    Medal: Medal,
-    Megaphone: Megaphone,
-    MegaphoneOff: MegaphoneOff,
-    Meh: Meh,
-    MemoryStick: MemoryStick,
-    Menu: Menu,
-    MenuSquare: SquareMenu,
-    Merge: Merge,
-    MessageCircle: MessageCircle,
-    MessageCircleCode: MessageCircleCode,
-    MessageCircleDashed: MessageCircleDashed,
-    MessageCircleHeart: MessageCircleHeart,
-    MessageCircleMore: MessageCircleMore,
-    MessageCircleOff: MessageCircleOff,
-    MessageCirclePlus: MessageCirclePlus,
-    MessageCircleQuestion: MessageCircleQuestion,
-    MessageCircleReply: MessageCircleReply,
-    MessageCircleWarning: MessageCircleWarning,
-    MessageCircleX: MessageCircleX,
-    MessageSquare: MessageSquare,
-    MessageSquareCode: MessageSquareCode,
-    MessageSquareDashed: MessageSquareDashed,
-    MessageSquareDiff: MessageSquareDiff,
-    MessageSquareDot: MessageSquareDot,
-    MessageSquareHeart: MessageSquareHeart,
-    MessageSquareLock: MessageSquareLock,
-    MessageSquareMore: MessageSquareMore,
-    MessageSquareOff: MessageSquareOff,
-    MessageSquarePlus: MessageSquarePlus,
-    MessageSquareQuote: MessageSquareQuote,
-    MessageSquareReply: MessageSquareReply,
-    MessageSquareShare: MessageSquareShare,
-    MessageSquareText: MessageSquareText,
-    MessageSquareWarning: MessageSquareWarning,
-    MessageSquareX: MessageSquareX,
-    MessagesSquare: MessagesSquare,
-    Mic: Mic,
-    Mic2: MicVocal,
-    MicOff: MicOff,
-    MicVocal: MicVocal,
-    Microchip: Microchip,
-    Microscope: Microscope,
-    Microwave: Microwave,
-    Milestone: Milestone,
-    Milk: Milk,
-    MilkOff: MilkOff,
-    Minimize: Minimize,
-    Minimize2: Minimize2,
-    Minus: Minus,
-    MinusCircle: CircleMinus,
-    MinusSquare: SquareMinus,
-    Monitor: Monitor,
-    MonitorCheck: MonitorCheck,
-    MonitorCog: MonitorCog,
-    MonitorDot: MonitorDot,
-    MonitorDown: MonitorDown,
-    MonitorOff: MonitorOff,
-    MonitorPause: MonitorPause,
-    MonitorPlay: MonitorPlay,
-    MonitorSmartphone: MonitorSmartphone,
-    MonitorSpeaker: MonitorSpeaker,
-    MonitorStop: MonitorStop,
-    MonitorUp: MonitorUp,
-    MonitorX: MonitorX,
-    Moon: Moon,
-    MoonStar: MoonStar,
-    MoreHorizontal: Ellipsis,
-    MoreVertical: EllipsisVertical,
-    Mountain: Mountain,
-    MountainSnow: MountainSnow,
-    Mouse: Mouse,
-    MouseOff: MouseOff,
-    MousePointer: MousePointer,
-    MousePointer2: MousePointer2,
-    MousePointerBan: MousePointerBan,
-    MousePointerClick: MousePointerClick,
-    MousePointerSquareDashed: SquareDashedMousePointer,
-    Move: Move,
-    Move3D: Move3d,
-    Move3d: Move3d,
-    MoveDiagonal: MoveDiagonal,
-    MoveDiagonal2: MoveDiagonal2,
-    MoveDown: MoveDown,
-    MoveDownLeft: MoveDownLeft,
-    MoveDownRight: MoveDownRight,
-    MoveHorizontal: MoveHorizontal,
-    MoveLeft: MoveLeft,
-    MoveRight: MoveRight,
-    MoveUp: MoveUp,
-    MoveUpLeft: MoveUpLeft,
-    MoveUpRight: MoveUpRight,
-    MoveVertical: MoveVertical,
-    Music: Music,
-    Music2: Music2,
-    Music3: Music3,
-    Music4: Music4,
-    Navigation: Navigation,
-    Navigation2: Navigation2,
-    Navigation2Off: Navigation2Off,
-    NavigationOff: NavigationOff,
-    Network: Network,
-    Newspaper: Newspaper,
-    Nfc: Nfc,
-    NonBinary: NonBinary,
-    Notebook: Notebook,
-    NotebookPen: NotebookPen,
-    NotebookTabs: NotebookTabs,
-    NotebookText: NotebookText,
-    NotepadText: NotepadText,
-    NotepadTextDashed: NotepadTextDashed,
-    Nut: Nut,
-    NutOff: NutOff,
-    Octagon: Octagon,
-    OctagonAlert: OctagonAlert,
-    OctagonMinus: OctagonMinus,
-    OctagonPause: OctagonPause,
-    OctagonX: OctagonX,
-    Omega: Omega,
-    Option: Option,
-    Orbit: Orbit,
-    Origami: Origami,
-    Outdent: IndentDecrease,
-    Package: Package,
-    Package2: Package2,
-    PackageCheck: PackageCheck,
-    PackageMinus: PackageMinus,
-    PackageOpen: PackageOpen,
-    PackagePlus: PackagePlus,
-    PackageSearch: PackageSearch,
-    PackageX: PackageX,
-    PaintBucket: PaintBucket,
-    PaintRoller: PaintRoller,
-    Paintbrush: Paintbrush,
-    Paintbrush2: PaintbrushVertical,
-    PaintbrushVertical: PaintbrushVertical,
-    Palette: Palette,
-    Palmtree: TreePalm,
-    PanelBottom: PanelBottom,
-    PanelBottomClose: PanelBottomClose,
-    PanelBottomDashed: PanelBottomDashed,
-    PanelBottomInactive: PanelBottomDashed,
-    PanelBottomOpen: PanelBottomOpen,
-    PanelLeft: PanelLeft,
-    PanelLeftClose: PanelLeftClose,
-    PanelLeftDashed: PanelLeftDashed,
-    PanelLeftInactive: PanelLeftDashed,
-    PanelLeftOpen: PanelLeftOpen,
-    PanelRight: PanelRight,
-    PanelRightClose: PanelRightClose,
-    PanelRightDashed: PanelRightDashed,
-    PanelRightInactive: PanelRightDashed,
-    PanelRightOpen: PanelRightOpen,
-    PanelTop: PanelTop,
-    PanelTopClose: PanelTopClose,
-    PanelTopDashed: PanelTopDashed,
-    PanelTopInactive: PanelTopDashed,
-    PanelTopOpen: PanelTopOpen,
-    PanelsLeftBottom: PanelsLeftBottom,
-    PanelsLeftRight: Columns3,
-    PanelsRightBottom: PanelsRightBottom,
-    PanelsTopBottom: Rows3,
-    PanelsTopLeft: PanelsTopLeft,
-    Paperclip: Paperclip,
-    Parentheses: Parentheses,
-    ParkingCircle: CircleParking,
-    ParkingCircleOff: CircleParkingOff,
-    ParkingMeter: ParkingMeter,
-    ParkingSquare: SquareParking,
-    ParkingSquareOff: SquareParkingOff,
-    PartyPopper: PartyPopper,
-    Pause: Pause,
-    PauseCircle: CirclePause,
-    PauseOctagon: OctagonPause,
-    PawPrint: PawPrint,
-    PcCase: PcCase,
-    Pen: Pen,
-    PenBox: SquarePen,
-    PenLine: PenLine,
-    PenOff: PenOff,
-    PenSquare: SquarePen,
-    PenTool: PenTool,
-    Pencil: Pencil,
-    PencilLine: PencilLine,
-    PencilOff: PencilOff,
-    PencilRuler: PencilRuler,
-    Pentagon: Pentagon,
-    Percent: Percent,
-    PercentCircle: CirclePercent,
-    PercentDiamond: DiamondPercent,
-    PercentSquare: SquarePercent,
-    PersonStanding: PersonStanding,
-    PhilippinePeso: PhilippinePeso,
-    Phone: Phone,
-    PhoneCall: PhoneCall,
-    PhoneForwarded: PhoneForwarded,
-    PhoneIncoming: PhoneIncoming,
-    PhoneMissed: PhoneMissed,
-    PhoneOff: PhoneOff,
-    PhoneOutgoing: PhoneOutgoing,
-    Pi: Pi,
-    PiSquare: SquarePi,
-    Piano: Piano,
-    Pickaxe: Pickaxe,
-    PictureInPicture: PictureInPicture,
-    PictureInPicture2: PictureInPicture2,
-    PieChart: ChartPie,
-    PiggyBank: PiggyBank,
-    Pilcrow: Pilcrow,
-    PilcrowLeft: PilcrowLeft,
-    PilcrowRight: PilcrowRight,
-    PilcrowSquare: SquarePilcrow,
-    Pill: Pill,
-    PillBottle: PillBottle,
-    Pin: Pin,
-    PinOff: PinOff,
-    Pipette: Pipette,
-    Pizza: Pizza,
-    Plane: Plane,
-    PlaneLanding: PlaneLanding,
-    PlaneTakeoff: PlaneTakeoff,
-    Play: Play,
-    PlayCircle: CirclePlay,
-    PlaySquare: SquarePlay,
-    Plug: Plug,
-    Plug2: Plug2,
-    PlugZap: PlugZap,
-    PlugZap2: PlugZap,
-    Plus: Plus,
-    PlusCircle: CirclePlus,
-    PlusSquare: SquarePlus,
-    Pocket: Pocket,
-    PocketKnife: PocketKnife,
-    Podcast: Podcast,
-    Pointer: Pointer,
-    PointerOff: PointerOff,
-    Popcorn: Popcorn,
-    Popsicle: Popsicle,
-    PoundSterling: PoundSterling,
-    Power: Power,
-    PowerCircle: CirclePower,
-    PowerOff: PowerOff,
-    PowerSquare: SquarePower,
-    Presentation: Presentation,
-    Printer: Printer,
-    PrinterCheck: PrinterCheck,
-    Projector: Projector,
-    Proportions: Proportions,
-    Puzzle: Puzzle,
-    Pyramid: Pyramid,
-    QrCode: QrCode,
-    Quote: Quote,
-    Rabbit: Rabbit,
-    Radar: Radar,
-    Radiation: Radiation,
-    Radical: Radical,
-    Radio: Radio,
-    RadioReceiver: RadioReceiver,
-    RadioTower: RadioTower,
-    Radius: Radius,
-    RailSymbol: RailSymbol,
-    Rainbow: Rainbow,
-    Rat: Rat,
-    Ratio: Ratio,
-    Receipt: Receipt,
-    ReceiptCent: ReceiptCent,
-    ReceiptEuro: ReceiptEuro,
-    ReceiptIndianRupee: ReceiptIndianRupee,
-    ReceiptJapaneseYen: ReceiptJapaneseYen,
-    ReceiptPoundSterling: ReceiptPoundSterling,
-    ReceiptRussianRuble: ReceiptRussianRuble,
-    ReceiptSwissFranc: ReceiptSwissFranc,
-    ReceiptText: ReceiptText,
-    RectangleEllipsis: RectangleEllipsis,
-    RectangleHorizontal: RectangleHorizontal,
-    RectangleVertical: RectangleVertical,
-    Recycle: Recycle,
-    Redo: Redo,
-    Redo2: Redo2,
-    RedoDot: RedoDot,
-    RefreshCcw: RefreshCcw,
-    RefreshCcwDot: RefreshCcwDot,
-    RefreshCw: RefreshCw,
-    RefreshCwOff: RefreshCwOff,
-    Refrigerator: Refrigerator,
-    Regex: Regex,
-    RemoveFormatting: RemoveFormatting,
-    Repeat: Repeat,
-    Repeat1: Repeat1,
-    Repeat2: Repeat2,
-    Replace: Replace,
-    ReplaceAll: ReplaceAll,
-    Reply: Reply,
-    ReplyAll: ReplyAll,
-    Rewind: Rewind,
-    Ribbon: Ribbon,
-    Rocket: Rocket,
-    RockingChair: RockingChair,
-    RollerCoaster: RollerCoaster,
-    Rotate3D: Rotate3d,
-    Rotate3d: Rotate3d,
-    RotateCcw: RotateCcw,
-    RotateCcwSquare: RotateCcwSquare,
-    RotateCw: RotateCw,
-    RotateCwSquare: RotateCwSquare,
-    Route: Route,
-    RouteOff: RouteOff,
-    Router: Router,
-    Rows: Rows2,
-    Rows2: Rows2,
-    Rows3: Rows3,
-    Rows4: Rows4,
-    Rss: Rss,
-    Ruler: Ruler,
-    RussianRuble: RussianRuble,
-    Sailboat: Sailboat,
-    Salad: Salad,
-    Sandwich: Sandwich,
-    Satellite: Satellite,
-    SatelliteDish: SatelliteDish,
-    Save: Save,
-    SaveAll: SaveAll,
-    SaveOff: SaveOff,
-    Scale: Scale,
-    Scale3D: Scale3d,
-    Scale3d: Scale3d,
-    Scaling: Scaling,
-    Scan: Scan,
-    ScanBarcode: ScanBarcode,
-    ScanEye: ScanEye,
-    ScanFace: ScanFace,
-    ScanHeart: ScanHeart,
-    ScanLine: ScanLine,
-    ScanQrCode: ScanQrCode,
-    ScanSearch: ScanSearch,
-    ScanText: ScanText,
-    ScatterChart: ChartScatter,
-    School: School,
-    School2: University,
-    Scissors: Scissors,
-    ScissorsLineDashed: ScissorsLineDashed,
-    ScissorsSquare: SquareScissors,
-    ScissorsSquareDashedBottom: SquareBottomDashedScissors,
-    ScreenShare: ScreenShare,
-    ScreenShareOff: ScreenShareOff,
-    Scroll: Scroll,
-    ScrollText: ScrollText,
-    Search: Search,
-    SearchCheck: SearchCheck,
-    SearchCode: SearchCode,
-    SearchSlash: SearchSlash,
-    SearchX: SearchX,
-    Section: Section,
-    Send: Send,
-    SendHorizonal: SendHorizontal,
-    SendHorizontal: SendHorizontal,
-    SendToBack: SendToBack,
-    SeparatorHorizontal: SeparatorHorizontal,
-    SeparatorVertical: SeparatorVertical,
-    Server: Server,
-    ServerCog: ServerCog,
-    ServerCrash: ServerCrash,
-    ServerOff: ServerOff,
-    Settings: Settings,
-    Settings2: Settings2,
-    Shapes: Shapes,
-    Share: Share,
-    Share2: Share2,
-    Sheet: Sheet,
-    Shell: Shell,
-    Shield: Shield,
-    ShieldAlert: ShieldAlert,
-    ShieldBan: ShieldBan,
-    ShieldCheck: ShieldCheck,
-    ShieldClose: ShieldX,
-    ShieldEllipsis: ShieldEllipsis,
-    ShieldHalf: ShieldHalf,
-    ShieldMinus: ShieldMinus,
-    ShieldOff: ShieldOff,
-    ShieldPlus: ShieldPlus,
-    ShieldQuestion: ShieldQuestion,
-    ShieldUser: ShieldUser,
-    ShieldX: ShieldX,
-    Ship: Ship,
-    ShipWheel: ShipWheel,
-    Shirt: Shirt,
-    ShoppingBag: ShoppingBag,
-    ShoppingBasket: ShoppingBasket,
-    ShoppingCart: ShoppingCart,
-    Shovel: Shovel,
-    ShowerHead: ShowerHead,
-    Shrink: Shrink,
-    Shrub: Shrub,
-    Shuffle: Shuffle,
-    Sidebar: PanelLeft,
-    SidebarClose: PanelLeftClose,
-    SidebarOpen: PanelLeftOpen,
-    Sigma: Sigma,
-    SigmaSquare: SquareSigma,
-    Signal: Signal,
-    SignalHigh: SignalHigh,
-    SignalLow: SignalLow,
-    SignalMedium: SignalMedium,
-    SignalZero: SignalZero,
-    Signature: Signature,
-    Signpost: Signpost,
-    SignpostBig: SignpostBig,
-    Siren: Siren,
-    SkipBack: SkipBack,
-    SkipForward: SkipForward,
-    Skull: Skull,
-    Slack: Slack,
-    Slash: Slash,
-    SlashSquare: SquareSlash,
-    Slice: Slice,
-    Sliders: SlidersVertical,
-    SlidersHorizontal: SlidersHorizontal,
-    SlidersVertical: SlidersVertical,
-    Smartphone: Smartphone,
-    SmartphoneCharging: SmartphoneCharging,
-    SmartphoneNfc: SmartphoneNfc,
-    Smile: Smile,
-    SmilePlus: SmilePlus,
-    Snail: Snail,
-    Snowflake: Snowflake,
-    Sofa: Sofa,
-    SortAsc: ArrowUpNarrowWide,
-    SortDesc: ArrowDownWideNarrow,
-    Soup: Soup,
-    Space: Space,
-    Spade: Spade,
-    Sparkle: Sparkle,
-    Sparkles: Sparkles,
-    Speaker: Speaker,
-    Speech: Speech,
-    SpellCheck: SpellCheck,
-    SpellCheck2: SpellCheck2,
-    Spline: Spline,
-    Split: Split,
-    SplitSquareHorizontal: SquareSplitHorizontal,
-    SplitSquareVertical: SquareSplitVertical,
-    SprayCan: SprayCan,
-    Sprout: Sprout,
-    Square: Square,
-    SquareActivity: SquareActivity,
-    SquareArrowDown: SquareArrowDown,
-    SquareArrowDownLeft: SquareArrowDownLeft,
-    SquareArrowDownRight: SquareArrowDownRight,
-    SquareArrowLeft: SquareArrowLeft,
-    SquareArrowOutDownLeft: SquareArrowOutDownLeft,
-    SquareArrowOutDownRight: SquareArrowOutDownRight,
-    SquareArrowOutUpLeft: SquareArrowOutUpLeft,
-    SquareArrowOutUpRight: SquareArrowOutUpRight,
-    SquareArrowRight: SquareArrowRight,
-    SquareArrowUp: SquareArrowUp,
-    SquareArrowUpLeft: SquareArrowUpLeft,
-    SquareArrowUpRight: SquareArrowUpRight,
-    SquareAsterisk: SquareAsterisk,
-    SquareBottomDashedScissors: SquareBottomDashedScissors,
-    SquareChartGantt: SquareChartGantt,
-    SquareCheck: SquareCheck,
-    SquareCheckBig: SquareCheckBig,
-    SquareChevronDown: SquareChevronDown,
-    SquareChevronLeft: SquareChevronLeft,
-    SquareChevronRight: SquareChevronRight,
-    SquareChevronUp: SquareChevronUp,
-    SquareCode: SquareCode,
-    SquareDashed: SquareDashed,
-    SquareDashedBottom: SquareDashedBottom,
-    SquareDashedBottomCode: SquareDashedBottomCode,
-    SquareDashedKanban: SquareDashedKanban,
-    SquareDashedMousePointer: SquareDashedMousePointer,
-    SquareDivide: SquareDivide,
-    SquareDot: SquareDot,
-    SquareEqual: SquareEqual,
-    SquareFunction: SquareFunction,
-    SquareGanttChart: SquareChartGantt,
-    SquareKanban: SquareKanban,
-    SquareLibrary: SquareLibrary,
-    SquareM: SquareM,
-    SquareMenu: SquareMenu,
-    SquareMinus: SquareMinus,
-    SquareMousePointer: SquareMousePointer,
-    SquareParking: SquareParking,
-    SquareParkingOff: SquareParkingOff,
-    SquarePen: SquarePen,
-    SquarePercent: SquarePercent,
-    SquarePi: SquarePi,
-    SquarePilcrow: SquarePilcrow,
-    SquarePlay: SquarePlay,
-    SquarePlus: SquarePlus,
-    SquarePower: SquarePower,
-    SquareRadical: SquareRadical,
-    SquareRoundCorner: SquareRoundCorner,
-    SquareScissors: SquareScissors,
-    SquareSigma: SquareSigma,
-    SquareSlash: SquareSlash,
-    SquareSplitHorizontal: SquareSplitHorizontal,
-    SquareSplitVertical: SquareSplitVertical,
-    SquareSquare: SquareSquare,
-    SquareStack: SquareStack,
-    SquareTerminal: SquareTerminal,
-    SquareUser: SquareUser,
-    SquareUserRound: SquareUserRound,
-    SquareX: SquareX,
-    Squircle: Squircle,
-    Squirrel: Squirrel,
-    Stamp: Stamp,
-    Star: Star,
-    StarHalf: StarHalf,
-    StarOff: StarOff,
-    Stars: Sparkles,
-    StepBack: StepBack,
-    StepForward: StepForward,
-    Stethoscope: Stethoscope,
-    Sticker: Sticker,
-    StickyNote: StickyNote,
-    StopCircle: CircleStop,
-    Store: Store,
-    StretchHorizontal: StretchHorizontal,
-    StretchVertical: StretchVertical,
-    Strikethrough: Strikethrough,
-    Subscript: Subscript,
-    Subtitles: Captions,
-    Sun: Sun,
-    SunDim: SunDim,
-    SunMedium: SunMedium,
-    SunMoon: SunMoon,
-    SunSnow: SunSnow,
-    Sunrise: Sunrise,
-    Sunset: Sunset,
-    Superscript: Superscript,
-    SwatchBook: SwatchBook,
-    SwissFranc: SwissFranc,
-    SwitchCamera: SwitchCamera,
-    Sword: Sword,
-    Swords: Swords,
-    Syringe: Syringe,
-    Table: Table,
-    Table2: Table2,
-    TableCellsMerge: TableCellsMerge,
-    TableCellsSplit: TableCellsSplit,
-    TableColumnsSplit: TableColumnsSplit,
-    TableOfContents: TableOfContents,
-    TableProperties: TableProperties,
-    TableRowsSplit: TableRowsSplit,
-    Tablet: Tablet,
-    TabletSmartphone: TabletSmartphone,
-    Tablets: Tablets,
-    Tag: Tag,
-    Tags: Tags,
-    Tally1: Tally1,
-    Tally2: Tally2,
-    Tally3: Tally3,
-    Tally4: Tally4,
-    Tally5: Tally5,
-    Tangent: Tangent,
-    Target: Target,
-    Telescope: Telescope,
-    Tent: Tent,
-    TentTree: TentTree,
-    Terminal: Terminal,
-    TerminalSquare: SquareTerminal,
-    TestTube: TestTube,
-    TestTube2: TestTubeDiagonal,
-    TestTubeDiagonal: TestTubeDiagonal,
-    TestTubes: TestTubes,
-    Text: Text,
-    TextCursor: TextCursor,
-    TextCursorInput: TextCursorInput,
-    TextQuote: TextQuote,
-    TextSearch: TextSearch,
-    TextSelect: TextSelect,
-    TextSelection: TextSelect,
-    Theater: Theater,
-    Thermometer: Thermometer,
-    ThermometerSnowflake: ThermometerSnowflake,
-    ThermometerSun: ThermometerSun,
-    ThumbsDown: ThumbsDown,
-    ThumbsUp: ThumbsUp,
-    Ticket: Ticket,
-    TicketCheck: TicketCheck,
-    TicketMinus: TicketMinus,
-    TicketPercent: TicketPercent,
-    TicketPlus: TicketPlus,
-    TicketSlash: TicketSlash,
-    TicketX: TicketX,
-    Tickets: Tickets,
-    TicketsPlane: TicketsPlane,
-    Timer: Timer,
-    TimerOff: TimerOff,
-    TimerReset: TimerReset,
-    ToggleLeft: ToggleLeft,
-    ToggleRight: ToggleRight,
-    Toilet: Toilet,
-    Tornado: Tornado,
-    Torus: Torus,
-    Touchpad: Touchpad,
-    TouchpadOff: TouchpadOff,
-    TowerControl: TowerControl,
-    ToyBrick: ToyBrick,
-    Tractor: Tractor,
-    TrafficCone: TrafficCone,
-    Train: TramFront,
-    TrainFront: TrainFront,
-    TrainFrontTunnel: TrainFrontTunnel,
-    TrainTrack: TrainTrack,
-    TramFront: TramFront,
-    Transgender: Transgender,
-    Trash: Trash,
-    Trash2: Trash2,
-    TreeDeciduous: TreeDeciduous,
-    TreePalm: TreePalm,
-    TreePine: TreePine,
-    Trees: Trees,
-    Trello: Trello,
-    TrendingDown: TrendingDown,
-    TrendingUp: TrendingUp,
-    TrendingUpDown: TrendingUpDown,
-    Triangle: Triangle,
-    TriangleAlert: TriangleAlert,
-    TriangleDashed: TriangleDashed,
-    TriangleRight: TriangleRight,
-    Trophy: Trophy,
-    Truck: Truck,
-    Turtle: Turtle,
-    Tv: Tv,
-    Tv2: TvMinimal,
-    TvMinimal: TvMinimal,
-    TvMinimalPlay: TvMinimalPlay,
-    Twitch: Twitch,
-    Twitter: Twitter,
-    Type: Type,
-    TypeOutline: TypeOutline,
-    Umbrella: Umbrella,
-    UmbrellaOff: UmbrellaOff,
-    Underline: Underline,
-    Undo: Undo,
-    Undo2: Undo2,
-    UndoDot: UndoDot,
-    UnfoldHorizontal: UnfoldHorizontal,
-    UnfoldVertical: UnfoldVertical,
-    Ungroup: Ungroup,
-    University: University,
-    Unlink: Unlink,
-    Unlink2: Unlink2,
-    Unlock: LockOpen,
-    UnlockKeyhole: LockKeyholeOpen,
-    Unplug: Unplug,
-    Upload: Upload,
-    UploadCloud: CloudUpload,
-    Usb: Usb,
-    User: User,
-    User2: UserRound,
-    UserCheck: UserCheck,
-    UserCheck2: UserRoundCheck,
-    UserCircle: CircleUser,
-    UserCircle2: CircleUserRound,
-    UserCog: UserCog,
-    UserCog2: UserRoundCog,
-    UserMinus: UserMinus,
-    UserMinus2: UserRoundMinus,
-    UserPen: UserPen,
-    UserPlus: UserPlus,
-    UserPlus2: UserRoundPlus,
-    UserRound: UserRound,
-    UserRoundCheck: UserRoundCheck,
-    UserRoundCog: UserRoundCog,
-    UserRoundMinus: UserRoundMinus,
-    UserRoundPen: UserRoundPen,
-    UserRoundPlus: UserRoundPlus,
-    UserRoundSearch: UserRoundSearch,
-    UserRoundX: UserRoundX,
-    UserSearch: UserSearch,
-    UserSquare: SquareUser,
-    UserSquare2: SquareUserRound,
-    UserX: UserX,
-    UserX2: UserRoundX,
-    Users: Users,
-    Users2: UsersRound,
-    UsersRound: UsersRound,
-    Utensils: Utensils,
-    UtensilsCrossed: UtensilsCrossed,
-    UtilityPole: UtilityPole,
-    Variable: Variable,
-    Vault: Vault,
-    Vegan: Vegan,
-    VenetianMask: VenetianMask,
-    Venus: Venus,
-    VenusAndMars: VenusAndMars,
-    Verified: BadgeCheck,
-    Vibrate: Vibrate,
-    VibrateOff: VibrateOff,
-    Video: Video,
-    VideoOff: VideoOff,
-    Videotape: Videotape,
-    View: View,
-    Voicemail: Voicemail,
-    Volleyball: Volleyball,
-    Volume: Volume,
-    Volume1: Volume1,
-    Volume2: Volume2,
-    VolumeOff: VolumeOff,
-    VolumeX: VolumeX,
-    Vote: Vote,
-    Wallet: Wallet,
-    Wallet2: WalletMinimal,
-    WalletCards: WalletCards,
-    WalletMinimal: WalletMinimal,
-    Wallpaper: Wallpaper,
-    Wand: Wand,
-    Wand2: WandSparkles,
-    WandSparkles: WandSparkles,
-    Warehouse: Warehouse,
-    WashingMachine: WashingMachine,
-    Watch: Watch,
-    Waves: Waves,
-    WavesLadder: WavesLadder,
-    Waypoints: Waypoints,
-    Webcam: Webcam,
-    Webhook: Webhook,
-    WebhookOff: WebhookOff,
-    Weight: Weight,
-    Wheat: Wheat,
-    WheatOff: WheatOff,
-    WholeWord: WholeWord,
-    Wifi: Wifi,
-    WifiHigh: WifiHigh,
-    WifiLow: WifiLow,
-    WifiOff: WifiOff,
-    WifiZero: WifiZero,
-    Wind: Wind,
-    WindArrowDown: WindArrowDown,
-    Wine: Wine,
-    WineOff: WineOff,
-    Workflow: Workflow,
-    Worm: Worm,
-    WrapText: WrapText,
-    Wrench: Wrench,
-    X: X,
-    XCircle: CircleX,
-    XOctagon: OctagonX,
-    XSquare: SquareX,
-    Youtube: Youtube,
-    Zap: Zap,
-    ZapOff: ZapOff,
-    ZoomIn: ZoomIn,
-    ZoomOut: ZoomOut
-  });
+  function registerIcons(exports) {
+    exports.AArrowDown = AArrowDown;
+    exports.AArrowUp = AArrowUp;
+    exports.ALargeSmall = ALargeSmall;
+    exports.Accessibility = Accessibility;
+    exports.Activity = Activity;
+    exports.ActivitySquare = SquareActivity;
+    exports.AirVent = AirVent;
+    exports.Airplay = Airplay;
+    exports.AlarmCheck = AlarmClockCheck;
+    exports.AlarmClock = AlarmClock;
+    exports.AlarmClockCheck = AlarmClockCheck;
+    exports.AlarmClockMinus = AlarmClockMinus;
+    exports.AlarmClockOff = AlarmClockOff;
+    exports.AlarmClockPlus = AlarmClockPlus;
+    exports.AlarmMinus = AlarmClockMinus;
+    exports.AlarmPlus = AlarmClockPlus;
+    exports.AlarmSmoke = AlarmSmoke;
+    exports.Album = Album;
+    exports.AlertCircle = CircleAlert;
+    exports.AlertOctagon = OctagonAlert;
+    exports.AlertTriangle = TriangleAlert;
+    exports.AlignCenter = AlignCenter;
+    exports.AlignCenterHorizontal = AlignCenterHorizontal;
+    exports.AlignCenterVertical = AlignCenterVertical;
+    exports.AlignEndHorizontal = AlignEndHorizontal;
+    exports.AlignEndVertical = AlignEndVertical;
+    exports.AlignHorizontalDistributeCenter = AlignHorizontalDistributeCenter;
+    exports.AlignHorizontalDistributeEnd = AlignHorizontalDistributeEnd;
+    exports.AlignHorizontalDistributeStart = AlignHorizontalDistributeStart;
+    exports.AlignHorizontalJustifyCenter = AlignHorizontalJustifyCenter;
+    exports.AlignHorizontalJustifyEnd = AlignHorizontalJustifyEnd;
+    exports.AlignHorizontalJustifyStart = AlignHorizontalJustifyStart;
+    exports.AlignHorizontalSpaceAround = AlignHorizontalSpaceAround;
+    exports.AlignHorizontalSpaceBetween = AlignHorizontalSpaceBetween;
+    exports.AlignJustify = AlignJustify;
+    exports.AlignLeft = AlignLeft;
+    exports.AlignRight = AlignRight;
+    exports.AlignStartHorizontal = AlignStartHorizontal;
+    exports.AlignStartVertical = AlignStartVertical;
+    exports.AlignVerticalDistributeCenter = AlignVerticalDistributeCenter;
+    exports.AlignVerticalDistributeEnd = AlignVerticalDistributeEnd;
+    exports.AlignVerticalDistributeStart = AlignVerticalDistributeStart;
+    exports.AlignVerticalJustifyCenter = AlignVerticalJustifyCenter;
+    exports.AlignVerticalJustifyEnd = AlignVerticalJustifyEnd;
+    exports.AlignVerticalJustifyStart = AlignVerticalJustifyStart;
+    exports.AlignVerticalSpaceAround = AlignVerticalSpaceAround;
+    exports.AlignVerticalSpaceBetween = AlignVerticalSpaceBetween;
+    exports.Ambulance = Ambulance;
+    exports.Ampersand = Ampersand;
+    exports.Ampersands = Ampersands;
+    exports.Amphora = Amphora;
+    exports.Anchor = Anchor;
+    exports.Angry = Angry;
+    exports.Annoyed = Annoyed;
+    exports.Antenna = Antenna;
+    exports.Anvil = Anvil;
+    exports.Aperture = Aperture;
+    exports.AppWindow = AppWindow;
+    exports.AppWindowMac = AppWindowMac;
+    exports.Apple = Apple;
+    exports.Archive = Archive;
+    exports.ArchiveRestore = ArchiveRestore;
+    exports.ArchiveX = ArchiveX;
+    exports.AreaChart = ChartArea;
+    exports.Armchair = Armchair;
+    exports.ArrowBigDown = ArrowBigDown;
+    exports.ArrowBigDownDash = ArrowBigDownDash;
+    exports.ArrowBigLeft = ArrowBigLeft;
+    exports.ArrowBigLeftDash = ArrowBigLeftDash;
+    exports.ArrowBigRight = ArrowBigRight;
+    exports.ArrowBigRightDash = ArrowBigRightDash;
+    exports.ArrowBigUp = ArrowBigUp;
+    exports.ArrowBigUpDash = ArrowBigUpDash;
+    exports.ArrowDown = ArrowDown;
+    exports.ArrowDown01 = ArrowDown01;
+    exports.ArrowDown10 = ArrowDown10;
+    exports.ArrowDownAZ = ArrowDownAZ;
+    exports.ArrowDownAz = ArrowDownAZ;
+    exports.ArrowDownCircle = CircleArrowDown;
+    exports.ArrowDownFromLine = ArrowDownFromLine;
+    exports.ArrowDownLeft = ArrowDownLeft;
+    exports.ArrowDownLeftFromCircle = CircleArrowOutDownLeft;
+    exports.ArrowDownLeftFromSquare = SquareArrowOutDownLeft;
+    exports.ArrowDownLeftSquare = SquareArrowDownLeft;
+    exports.ArrowDownNarrowWide = ArrowDownNarrowWide;
+    exports.ArrowDownRight = ArrowDownRight;
+    exports.ArrowDownRightFromCircle = CircleArrowOutDownRight;
+    exports.ArrowDownRightFromSquare = SquareArrowOutDownRight;
+    exports.ArrowDownRightSquare = SquareArrowDownRight;
+    exports.ArrowDownSquare = SquareArrowDown;
+    exports.ArrowDownToDot = ArrowDownToDot;
+    exports.ArrowDownToLine = ArrowDownToLine;
+    exports.ArrowDownUp = ArrowDownUp;
+    exports.ArrowDownWideNarrow = ArrowDownWideNarrow;
+    exports.ArrowDownZA = ArrowDownZA;
+    exports.ArrowDownZa = ArrowDownZA;
+    exports.ArrowLeft = ArrowLeft;
+    exports.ArrowLeftCircle = CircleArrowLeft;
+    exports.ArrowLeftFromLine = ArrowLeftFromLine;
+    exports.ArrowLeftRight = ArrowLeftRight;
+    exports.ArrowLeftSquare = SquareArrowLeft;
+    exports.ArrowLeftToLine = ArrowLeftToLine;
+    exports.ArrowRight = ArrowRight;
+    exports.ArrowRightCircle = CircleArrowRight;
+    exports.ArrowRightFromLine = ArrowRightFromLine;
+    exports.ArrowRightLeft = ArrowRightLeft;
+    exports.ArrowRightSquare = SquareArrowRight;
+    exports.ArrowRightToLine = ArrowRightToLine;
+    exports.ArrowUp = ArrowUp;
+    exports.ArrowUp01 = ArrowUp01;
+    exports.ArrowUp10 = ArrowUp10;
+    exports.ArrowUpAZ = ArrowUpAZ;
+    exports.ArrowUpAz = ArrowUpAZ;
+    exports.ArrowUpCircle = CircleArrowUp;
+    exports.ArrowUpDown = ArrowUpDown;
+    exports.ArrowUpFromDot = ArrowUpFromDot;
+    exports.ArrowUpFromLine = ArrowUpFromLine;
+    exports.ArrowUpLeft = ArrowUpLeft;
+    exports.ArrowUpLeftFromCircle = CircleArrowOutUpLeft;
+    exports.ArrowUpLeftFromSquare = SquareArrowOutUpLeft;
+    exports.ArrowUpLeftSquare = SquareArrowUpLeft;
+    exports.ArrowUpNarrowWide = ArrowUpNarrowWide;
+    exports.ArrowUpRight = ArrowUpRight;
+    exports.ArrowUpRightFromCircle = CircleArrowOutUpRight;
+    exports.ArrowUpRightFromSquare = SquareArrowOutUpRight;
+    exports.ArrowUpRightSquare = SquareArrowUpRight;
+    exports.ArrowUpSquare = SquareArrowUp;
+    exports.ArrowUpToLine = ArrowUpToLine;
+    exports.ArrowUpWideNarrow = ArrowUpWideNarrow;
+    exports.ArrowUpZA = ArrowUpZA;
+    exports.ArrowUpZa = ArrowUpZA;
+    exports.ArrowsUpFromLine = ArrowsUpFromLine;
+    exports.Asterisk = Asterisk;
+    exports.AsteriskSquare = SquareAsterisk;
+    exports.AtSign = AtSign;
+    exports.Atom = Atom;
+    exports.AudioLines = AudioLines;
+    exports.AudioWaveform = AudioWaveform;
+    exports.Award = Award;
+    exports.Axe = Axe;
+    exports.Axis3D = Axis3d;
+    exports.Axis3d = Axis3d;
+    exports.Baby = Baby;
+    exports.Backpack = Backpack;
+    exports.Badge = Badge;
+    exports.BadgeAlert = BadgeAlert;
+    exports.BadgeCent = BadgeCent;
+    exports.BadgeCheck = BadgeCheck;
+    exports.BadgeDollarSign = BadgeDollarSign;
+    exports.BadgeEuro = BadgeEuro;
+    exports.BadgeHelp = BadgeHelp;
+    exports.BadgeIndianRupee = BadgeIndianRupee;
+    exports.BadgeInfo = BadgeInfo;
+    exports.BadgeJapaneseYen = BadgeJapaneseYen;
+    exports.BadgeMinus = BadgeMinus;
+    exports.BadgePercent = BadgePercent;
+    exports.BadgePlus = BadgePlus;
+    exports.BadgePoundSterling = BadgePoundSterling;
+    exports.BadgeRussianRuble = BadgeRussianRuble;
+    exports.BadgeSwissFranc = BadgeSwissFranc;
+    exports.BadgeX = BadgeX;
+    exports.BaggageClaim = BaggageClaim;
+    exports.Ban = Ban;
+    exports.Banana = Banana;
+    exports.Bandage = Bandage;
+    exports.Banknote = Banknote;
+    exports.BarChart = ChartNoAxesColumnIncreasing;
+    exports.BarChart2 = ChartNoAxesColumn;
+    exports.BarChart3 = ChartColumn;
+    exports.BarChart4 = ChartColumnIncreasing;
+    exports.BarChartBig = ChartColumnBig;
+    exports.BarChartHorizontal = ChartBar;
+    exports.BarChartHorizontalBig = ChartBarBig;
+    exports.Barcode = Barcode;
+    exports.Baseline = Baseline;
+    exports.Bath = Bath;
+    exports.Battery = Battery;
+    exports.BatteryCharging = BatteryCharging;
+    exports.BatteryFull = BatteryFull;
+    exports.BatteryLow = BatteryLow;
+    exports.BatteryMedium = BatteryMedium;
+    exports.BatteryPlus = BatteryPlus;
+    exports.BatteryWarning = BatteryWarning;
+    exports.Beaker = Beaker;
+    exports.Bean = Bean;
+    exports.BeanOff = BeanOff;
+    exports.Bed = Bed;
+    exports.BedDouble = BedDouble;
+    exports.BedSingle = BedSingle;
+    exports.Beef = Beef;
+    exports.Beer = Beer;
+    exports.BeerOff = BeerOff;
+    exports.Bell = Bell;
+    exports.BellDot = BellDot;
+    exports.BellElectric = BellElectric;
+    exports.BellMinus = BellMinus;
+    exports.BellOff = BellOff;
+    exports.BellPlus = BellPlus;
+    exports.BellRing = BellRing;
+    exports.BetweenHorizonalEnd = BetweenHorizontalEnd;
+    exports.BetweenHorizonalStart = BetweenHorizontalStart;
+    exports.BetweenHorizontalEnd = BetweenHorizontalEnd;
+    exports.BetweenHorizontalStart = BetweenHorizontalStart;
+    exports.BetweenVerticalEnd = BetweenVerticalEnd;
+    exports.BetweenVerticalStart = BetweenVerticalStart;
+    exports.BicepsFlexed = BicepsFlexed;
+    exports.Bike = Bike;
+    exports.Binary = Binary;
+    exports.Binoculars = Binoculars;
+    exports.Biohazard = Biohazard;
+    exports.Bird = Bird;
+    exports.Bitcoin = Bitcoin;
+    exports.Blend = Blend;
+    exports.Blinds = Blinds;
+    exports.Blocks = Blocks;
+    exports.Bluetooth = Bluetooth;
+    exports.BluetoothConnected = BluetoothConnected;
+    exports.BluetoothOff = BluetoothOff;
+    exports.BluetoothSearching = BluetoothSearching;
+    exports.Bold = Bold;
+    exports.Bolt = Bolt;
+    exports.Bomb = Bomb;
+    exports.Bone = Bone;
+    exports.Book = Book;
+    exports.BookA = BookA;
+    exports.BookAudio = BookAudio;
+    exports.BookCheck = BookCheck;
+    exports.BookCopy = BookCopy;
+    exports.BookDashed = BookDashed;
+    exports.BookDown = BookDown;
+    exports.BookHeadphones = BookHeadphones;
+    exports.BookHeart = BookHeart;
+    exports.BookImage = BookImage;
+    exports.BookKey = BookKey;
+    exports.BookLock = BookLock;
+    exports.BookMarked = BookMarked;
+    exports.BookMinus = BookMinus;
+    exports.BookOpen = BookOpen;
+    exports.BookOpenCheck = BookOpenCheck;
+    exports.BookOpenText = BookOpenText;
+    exports.BookPlus = BookPlus;
+    exports.BookTemplate = BookDashed;
+    exports.BookText = BookText;
+    exports.BookType = BookType;
+    exports.BookUp = BookUp;
+    exports.BookUp2 = BookUp2;
+    exports.BookUser = BookUser;
+    exports.BookX = BookX;
+    exports.Bookmark = Bookmark;
+    exports.BookmarkCheck = BookmarkCheck;
+    exports.BookmarkMinus = BookmarkMinus;
+    exports.BookmarkPlus = BookmarkPlus;
+    exports.BookmarkX = BookmarkX;
+    exports.BoomBox = BoomBox;
+    exports.Bot = Bot;
+    exports.BotMessageSquare = BotMessageSquare;
+    exports.BotOff = BotOff;
+    exports.Box = Box;
+    exports.BoxSelect = SquareDashed;
+    exports.Boxes = Boxes;
+    exports.Braces = Braces;
+    exports.Brackets = Brackets;
+    exports.Brain = Brain;
+    exports.BrainCircuit = BrainCircuit;
+    exports.BrainCog = BrainCog;
+    exports.BrickWall = BrickWall;
+    exports.Briefcase = Briefcase;
+    exports.BriefcaseBusiness = BriefcaseBusiness;
+    exports.BriefcaseConveyorBelt = BriefcaseConveyorBelt;
+    exports.BriefcaseMedical = BriefcaseMedical;
+    exports.BringToFront = BringToFront;
+    exports.Brush = Brush;
+    exports.Bug = Bug;
+    exports.BugOff = BugOff;
+    exports.BugPlay = BugPlay;
+    exports.Building = Building;
+    exports.Building2 = Building2;
+    exports.Bus = Bus;
+    exports.BusFront = BusFront;
+    exports.Cable = Cable;
+    exports.CableCar = CableCar;
+    exports.Cake = Cake;
+    exports.CakeSlice = CakeSlice;
+    exports.Calculator = Calculator;
+    exports.Calendar = Calendar;
+    exports.Calendar1 = Calendar1;
+    exports.CalendarArrowDown = CalendarArrowDown;
+    exports.CalendarArrowUp = CalendarArrowUp;
+    exports.CalendarCheck = CalendarCheck;
+    exports.CalendarCheck2 = CalendarCheck2;
+    exports.CalendarClock = CalendarClock;
+    exports.CalendarCog = CalendarCog;
+    exports.CalendarDays = CalendarDays;
+    exports.CalendarFold = CalendarFold;
+    exports.CalendarHeart = CalendarHeart;
+    exports.CalendarMinus = CalendarMinus;
+    exports.CalendarMinus2 = CalendarMinus2;
+    exports.CalendarOff = CalendarOff;
+    exports.CalendarPlus = CalendarPlus;
+    exports.CalendarPlus2 = CalendarPlus2;
+    exports.CalendarRange = CalendarRange;
+    exports.CalendarSearch = CalendarSearch;
+    exports.CalendarSync = CalendarSync;
+    exports.CalendarX = CalendarX;
+    exports.CalendarX2 = CalendarX2;
+    exports.Camera = Camera;
+    exports.CameraOff = CameraOff;
+    exports.CandlestickChart = ChartCandlestick;
+    exports.Candy = Candy;
+    exports.CandyCane = CandyCane;
+    exports.CandyOff = CandyOff;
+    exports.Cannabis = Cannabis;
+    exports.Captions = Captions;
+    exports.CaptionsOff = CaptionsOff;
+    exports.Car = Car;
+    exports.CarFront = CarFront;
+    exports.CarTaxiFront = CarTaxiFront;
+    exports.Caravan = Caravan;
+    exports.Carrot = Carrot;
+    exports.CaseLower = CaseLower;
+    exports.CaseSensitive = CaseSensitive;
+    exports.CaseUpper = CaseUpper;
+    exports.CassetteTape = CassetteTape;
+    exports.Cast = Cast;
+    exports.Castle = Castle;
+    exports.Cat = Cat;
+    exports.Cctv = Cctv;
+    exports.ChartArea = ChartArea;
+    exports.ChartBar = ChartBar;
+    exports.ChartBarBig = ChartBarBig;
+    exports.ChartBarDecreasing = ChartBarDecreasing;
+    exports.ChartBarIncreasing = ChartBarIncreasing;
+    exports.ChartBarStacked = ChartBarStacked;
+    exports.ChartCandlestick = ChartCandlestick;
+    exports.ChartColumn = ChartColumn;
+    exports.ChartColumnBig = ChartColumnBig;
+    exports.ChartColumnDecreasing = ChartColumnDecreasing;
+    exports.ChartColumnIncreasing = ChartColumnIncreasing;
+    exports.ChartColumnStacked = ChartColumnStacked;
+    exports.ChartGantt = ChartGantt;
+    exports.ChartLine = ChartLine;
+    exports.ChartNetwork = ChartNetwork;
+    exports.ChartNoAxesColumn = ChartNoAxesColumn;
+    exports.ChartNoAxesColumnDecreasing = ChartNoAxesColumnDecreasing;
+    exports.ChartNoAxesColumnIncreasing = ChartNoAxesColumnIncreasing;
+    exports.ChartNoAxesCombined = ChartNoAxesCombined;
+    exports.ChartNoAxesGantt = ChartNoAxesGantt;
+    exports.ChartPie = ChartPie;
+    exports.ChartScatter = ChartScatter;
+    exports.ChartSpline = ChartSpline;
+    exports.Check = Check;
+    exports.CheckCheck = CheckCheck;
+    exports.CheckCircle = CircleCheckBig;
+    exports.CheckCircle2 = CircleCheck;
+    exports.CheckSquare = SquareCheckBig;
+    exports.CheckSquare2 = SquareCheck;
+    exports.ChefHat = ChefHat;
+    exports.Cherry = Cherry;
+    exports.ChevronDown = ChevronDown;
+    exports.ChevronDownCircle = CircleChevronDown;
+    exports.ChevronDownSquare = SquareChevronDown;
+    exports.ChevronFirst = ChevronFirst;
+    exports.ChevronLast = ChevronLast;
+    exports.ChevronLeft = ChevronLeft;
+    exports.ChevronLeftCircle = CircleChevronLeft;
+    exports.ChevronLeftSquare = SquareChevronLeft;
+    exports.ChevronRight = ChevronRight;
+    exports.ChevronRightCircle = CircleChevronRight;
+    exports.ChevronRightSquare = SquareChevronRight;
+    exports.ChevronUp = ChevronUp;
+    exports.ChevronUpCircle = CircleChevronUp;
+    exports.ChevronUpSquare = SquareChevronUp;
+    exports.ChevronsDown = ChevronsDown;
+    exports.ChevronsDownUp = ChevronsDownUp;
+    exports.ChevronsLeft = ChevronsLeft;
+    exports.ChevronsLeftRight = ChevronsLeftRight;
+    exports.ChevronsLeftRightEllipsis = ChevronsLeftRightEllipsis;
+    exports.ChevronsRight = ChevronsRight;
+    exports.ChevronsRightLeft = ChevronsRightLeft;
+    exports.ChevronsUp = ChevronsUp;
+    exports.ChevronsUpDown = ChevronsUpDown;
+    exports.Chrome = Chrome;
+    exports.Church = Church;
+    exports.Cigarette = Cigarette;
+    exports.CigaretteOff = CigaretteOff;
+    exports.Circle = Circle;
+    exports.CircleAlert = CircleAlert;
+    exports.CircleArrowDown = CircleArrowDown;
+    exports.CircleArrowLeft = CircleArrowLeft;
+    exports.CircleArrowOutDownLeft = CircleArrowOutDownLeft;
+    exports.CircleArrowOutDownRight = CircleArrowOutDownRight;
+    exports.CircleArrowOutUpLeft = CircleArrowOutUpLeft;
+    exports.CircleArrowOutUpRight = CircleArrowOutUpRight;
+    exports.CircleArrowRight = CircleArrowRight;
+    exports.CircleArrowUp = CircleArrowUp;
+    exports.CircleCheck = CircleCheck;
+    exports.CircleCheckBig = CircleCheckBig;
+    exports.CircleChevronDown = CircleChevronDown;
+    exports.CircleChevronLeft = CircleChevronLeft;
+    exports.CircleChevronRight = CircleChevronRight;
+    exports.CircleChevronUp = CircleChevronUp;
+    exports.CircleDashed = CircleDashed;
+    exports.CircleDivide = CircleDivide;
+    exports.CircleDollarSign = CircleDollarSign;
+    exports.CircleDot = CircleDot;
+    exports.CircleDotDashed = CircleDotDashed;
+    exports.CircleEllipsis = CircleEllipsis;
+    exports.CircleEqual = CircleEqual;
+    exports.CircleFadingArrowUp = CircleFadingArrowUp;
+    exports.CircleFadingPlus = CircleFadingPlus;
+    exports.CircleGauge = CircleGauge;
+    exports.CircleHelp = CircleHelp;
+    exports.CircleMinus = CircleMinus;
+    exports.CircleOff = CircleOff;
+    exports.CircleParking = CircleParking;
+    exports.CircleParkingOff = CircleParkingOff;
+    exports.CirclePause = CirclePause;
+    exports.CirclePercent = CirclePercent;
+    exports.CirclePlay = CirclePlay;
+    exports.CirclePlus = CirclePlus;
+    exports.CirclePower = CirclePower;
+    exports.CircleSlash = CircleSlash;
+    exports.CircleSlash2 = CircleSlash2;
+    exports.CircleSlashed = CircleSlash2;
+    exports.CircleSmall = CircleSmall;
+    exports.CircleStop = CircleStop;
+    exports.CircleUser = CircleUser;
+    exports.CircleUserRound = CircleUserRound;
+    exports.CircleX = CircleX;
+    exports.CircuitBoard = CircuitBoard;
+    exports.Citrus = Citrus;
+    exports.Clapperboard = Clapperboard;
+    exports.Clipboard = Clipboard;
+    exports.ClipboardCheck = ClipboardCheck;
+    exports.ClipboardCopy = ClipboardCopy;
+    exports.ClipboardEdit = ClipboardPen;
+    exports.ClipboardList = ClipboardList;
+    exports.ClipboardMinus = ClipboardMinus;
+    exports.ClipboardPaste = ClipboardPaste;
+    exports.ClipboardPen = ClipboardPen;
+    exports.ClipboardPenLine = ClipboardPenLine;
+    exports.ClipboardPlus = ClipboardPlus;
+    exports.ClipboardSignature = ClipboardPenLine;
+    exports.ClipboardType = ClipboardType;
+    exports.ClipboardX = ClipboardX;
+    exports.Clock = Clock;
+    exports.Clock1 = Clock1;
+    exports.Clock10 = Clock10;
+    exports.Clock11 = Clock11;
+    exports.Clock12 = Clock12;
+    exports.Clock2 = Clock2;
+    exports.Clock3 = Clock3;
+    exports.Clock4 = Clock4;
+    exports.Clock5 = Clock5;
+    exports.Clock6 = Clock6;
+    exports.Clock7 = Clock7;
+    exports.Clock8 = Clock8;
+    exports.Clock9 = Clock9;
+    exports.ClockAlert = ClockAlert;
+    exports.ClockArrowDown = ClockArrowDown;
+    exports.ClockArrowUp = ClockArrowUp;
+    exports.Cloud = Cloud;
+    exports.CloudAlert = CloudAlert;
+    exports.CloudCog = CloudCog;
+    exports.CloudDownload = CloudDownload;
+    exports.CloudDrizzle = CloudDrizzle;
+    exports.CloudFog = CloudFog;
+    exports.CloudHail = CloudHail;
+    exports.CloudLightning = CloudLightning;
+    exports.CloudMoon = CloudMoon;
+    exports.CloudMoonRain = CloudMoonRain;
+    exports.CloudOff = CloudOff;
+    exports.CloudRain = CloudRain;
+    exports.CloudRainWind = CloudRainWind;
+    exports.CloudSnow = CloudSnow;
+    exports.CloudSun = CloudSun;
+    exports.CloudSunRain = CloudSunRain;
+    exports.CloudUpload = CloudUpload;
+    exports.Cloudy = Cloudy;
+    exports.Clover = Clover;
+    exports.Club = Club;
+    exports.Code = Code;
+    exports.Code2 = CodeXml;
+    exports.CodeSquare = SquareCode;
+    exports.CodeXml = CodeXml;
+    exports.Codepen = Codepen;
+    exports.Codesandbox = Codesandbox;
+    exports.Coffee = Coffee;
+    exports.Cog = Cog;
+    exports.Coins = Coins;
+    exports.Columns = Columns2;
+    exports.Columns2 = Columns2;
+    exports.Columns3 = Columns3;
+    exports.Columns4 = Columns4;
+    exports.Combine = Combine;
+    exports.Command = Command;
+    exports.Compass = Compass;
+    exports.Component = Component;
+    exports.Computer = Computer;
+    exports.ConciergeBell = ConciergeBell;
+    exports.Cone = Cone;
+    exports.Construction = Construction;
+    exports.Contact = Contact;
+    exports.Contact2 = ContactRound;
+    exports.ContactRound = ContactRound;
+    exports.Container = Container;
+    exports.Contrast = Contrast;
+    exports.Cookie = Cookie;
+    exports.CookingPot = CookingPot;
+    exports.Copy = Copy;
+    exports.CopyCheck = CopyCheck;
+    exports.CopyMinus = CopyMinus;
+    exports.CopyPlus = CopyPlus;
+    exports.CopySlash = CopySlash;
+    exports.CopyX = CopyX;
+    exports.Copyleft = Copyleft;
+    exports.Copyright = Copyright;
+    exports.CornerDownLeft = CornerDownLeft;
+    exports.CornerDownRight = CornerDownRight;
+    exports.CornerLeftDown = CornerLeftDown;
+    exports.CornerLeftUp = CornerLeftUp;
+    exports.CornerRightDown = CornerRightDown;
+    exports.CornerRightUp = CornerRightUp;
+    exports.CornerUpLeft = CornerUpLeft;
+    exports.CornerUpRight = CornerUpRight;
+    exports.Cpu = Cpu;
+    exports.CreativeCommons = CreativeCommons;
+    exports.CreditCard = CreditCard;
+    exports.Croissant = Croissant;
+    exports.Crop = Crop;
+    exports.Cross = Cross;
+    exports.Crosshair = Crosshair;
+    exports.Crown = Crown;
+    exports.Cuboid = Cuboid;
+    exports.CupSoda = CupSoda;
+    exports.CurlyBraces = Braces;
+    exports.Currency = Currency;
+    exports.Cylinder = Cylinder;
+    exports.Dam = Dam;
+    exports.Database = Database;
+    exports.DatabaseBackup = DatabaseBackup;
+    exports.DatabaseZap = DatabaseZap;
+    exports.Delete = Delete;
+    exports.Dessert = Dessert;
+    exports.Diameter = Diameter;
+    exports.Diamond = Diamond;
+    exports.DiamondMinus = DiamondMinus;
+    exports.DiamondPercent = DiamondPercent;
+    exports.DiamondPlus = DiamondPlus;
+    exports.Dice1 = Dice1;
+    exports.Dice2 = Dice2;
+    exports.Dice3 = Dice3;
+    exports.Dice4 = Dice4;
+    exports.Dice5 = Dice5;
+    exports.Dice6 = Dice6;
+    exports.Dices = Dices;
+    exports.Diff = Diff;
+    exports.Disc = Disc;
+    exports.Disc2 = Disc2;
+    exports.Disc3 = Disc3;
+    exports.DiscAlbum = DiscAlbum;
+    exports.Divide = Divide;
+    exports.DivideCircle = CircleDivide;
+    exports.DivideSquare = SquareDivide;
+    exports.Dna = Dna;
+    exports.DnaOff = DnaOff;
+    exports.Dock = Dock;
+    exports.Dog = Dog;
+    exports.DollarSign = DollarSign;
+    exports.Donut = Donut;
+    exports.DoorClosed = DoorClosed;
+    exports.DoorOpen = DoorOpen;
+    exports.Dot = Dot;
+    exports.DotSquare = SquareDot;
+    exports.Download = Download;
+    exports.DownloadCloud = CloudDownload;
+    exports.DraftingCompass = DraftingCompass;
+    exports.Drama = Drama;
+    exports.Dribbble = Dribbble;
+    exports.Drill = Drill;
+    exports.Droplet = Droplet;
+    exports.DropletOff = DropletOff;
+    exports.Droplets = Droplets;
+    exports.Drum = Drum;
+    exports.Drumstick = Drumstick;
+    exports.Dumbbell = Dumbbell;
+    exports.Ear = Ear;
+    exports.EarOff = EarOff;
+    exports.Earth = Earth;
+    exports.EarthLock = EarthLock;
+    exports.Eclipse = Eclipse;
+    exports.Edit = SquarePen;
+    exports.Edit2 = Pen;
+    exports.Edit3 = PenLine;
+    exports.Egg = Egg;
+    exports.EggFried = EggFried;
+    exports.EggOff = EggOff;
+    exports.Ellipsis = Ellipsis;
+    exports.EllipsisVertical = EllipsisVertical;
+    exports.Equal = Equal;
+    exports.EqualApproximately = EqualApproximately;
+    exports.EqualNot = EqualNot;
+    exports.EqualSquare = SquareEqual;
+    exports.Eraser = Eraser;
+    exports.EthernetPort = EthernetPort;
+    exports.Euro = Euro;
+    exports.Expand = Expand;
+    exports.ExternalLink = ExternalLink;
+    exports.Eye = Eye;
+    exports.EyeClosed = EyeClosed;
+    exports.EyeOff = EyeOff;
+    exports.Facebook = Facebook;
+    exports.Factory = Factory;
+    exports.Fan = Fan;
+    exports.FastForward = FastForward;
+    exports.Feather = Feather;
+    exports.Fence = Fence;
+    exports.FerrisWheel = FerrisWheel;
+    exports.Figma = Figma;
+    exports.File = File;
+    exports.FileArchive = FileArchive;
+    exports.FileAudio = FileAudio;
+    exports.FileAudio2 = FileAudio2;
+    exports.FileAxis3D = FileAxis3d;
+    exports.FileAxis3d = FileAxis3d;
+    exports.FileBadge = FileBadge;
+    exports.FileBadge2 = FileBadge2;
+    exports.FileBarChart = FileChartColumnIncreasing;
+    exports.FileBarChart2 = FileChartColumn;
+    exports.FileBox = FileBox;
+    exports.FileChartColumn = FileChartColumn;
+    exports.FileChartColumnIncreasing = FileChartColumnIncreasing;
+    exports.FileChartLine = FileChartLine;
+    exports.FileChartPie = FileChartPie;
+    exports.FileCheck = FileCheck;
+    exports.FileCheck2 = FileCheck2;
+    exports.FileClock = FileClock;
+    exports.FileCode = FileCode;
+    exports.FileCode2 = FileCode2;
+    exports.FileCog = FileCog;
+    exports.FileCog2 = FileCog;
+    exports.FileDiff = FileDiff;
+    exports.FileDigit = FileDigit;
+    exports.FileDown = FileDown;
+    exports.FileEdit = FilePen;
+    exports.FileHeart = FileHeart;
+    exports.FileImage = FileImage;
+    exports.FileInput = FileInput;
+    exports.FileJson = FileJson;
+    exports.FileJson2 = FileJson2;
+    exports.FileKey = FileKey;
+    exports.FileKey2 = FileKey2;
+    exports.FileLineChart = FileChartLine;
+    exports.FileLock = FileLock;
+    exports.FileLock2 = FileLock2;
+    exports.FileMinus = FileMinus;
+    exports.FileMinus2 = FileMinus2;
+    exports.FileMusic = FileMusic;
+    exports.FileOutput = FileOutput;
+    exports.FilePen = FilePen;
+    exports.FilePenLine = FilePenLine;
+    exports.FilePieChart = FileChartPie;
+    exports.FilePlus = FilePlus;
+    exports.FilePlus2 = FilePlus2;
+    exports.FileQuestion = FileQuestion;
+    exports.FileScan = FileScan;
+    exports.FileSearch = FileSearch;
+    exports.FileSearch2 = FileSearch2;
+    exports.FileSignature = FilePenLine;
+    exports.FileSliders = FileSliders;
+    exports.FileSpreadsheet = FileSpreadsheet;
+    exports.FileStack = FileStack;
+    exports.FileSymlink = FileSymlink;
+    exports.FileTerminal = FileTerminal;
+    exports.FileText = FileText;
+    exports.FileType = FileType;
+    exports.FileType2 = FileType2;
+    exports.FileUp = FileUp;
+    exports.FileUser = FileUser;
+    exports.FileVideo = FileVideo;
+    exports.FileVideo2 = FileVideo2;
+    exports.FileVolume = FileVolume;
+    exports.FileVolume2 = FileVolume2;
+    exports.FileWarning = FileWarning;
+    exports.FileX = FileX;
+    exports.FileX2 = FileX2;
+    exports.Files = Files;
+    exports.Film = Film;
+    exports.Filter = Filter;
+    exports.FilterX = FilterX;
+    exports.Fingerprint = Fingerprint;
+    exports.FireExtinguisher = FireExtinguisher;
+    exports.Fish = Fish;
+    exports.FishOff = FishOff;
+    exports.FishSymbol = FishSymbol;
+    exports.Flag = Flag;
+    exports.FlagOff = FlagOff;
+    exports.FlagTriangleLeft = FlagTriangleLeft;
+    exports.FlagTriangleRight = FlagTriangleRight;
+    exports.Flame = Flame;
+    exports.FlameKindling = FlameKindling;
+    exports.Flashlight = Flashlight;
+    exports.FlashlightOff = FlashlightOff;
+    exports.FlaskConical = FlaskConical;
+    exports.FlaskConicalOff = FlaskConicalOff;
+    exports.FlaskRound = FlaskRound;
+    exports.FlipHorizontal = FlipHorizontal;
+    exports.FlipHorizontal2 = FlipHorizontal2;
+    exports.FlipVertical = FlipVertical;
+    exports.FlipVertical2 = FlipVertical2;
+    exports.Flower = Flower;
+    exports.Flower2 = Flower2;
+    exports.Focus = Focus;
+    exports.FoldHorizontal = FoldHorizontal;
+    exports.FoldVertical = FoldVertical;
+    exports.Folder = Folder;
+    exports.FolderArchive = FolderArchive;
+    exports.FolderCheck = FolderCheck;
+    exports.FolderClock = FolderClock;
+    exports.FolderClosed = FolderClosed;
+    exports.FolderCode = FolderCode;
+    exports.FolderCog = FolderCog;
+    exports.FolderCog2 = FolderCog;
+    exports.FolderDot = FolderDot;
+    exports.FolderDown = FolderDown;
+    exports.FolderEdit = FolderPen;
+    exports.FolderGit = FolderGit;
+    exports.FolderGit2 = FolderGit2;
+    exports.FolderHeart = FolderHeart;
+    exports.FolderInput = FolderInput;
+    exports.FolderKanban = FolderKanban;
+    exports.FolderKey = FolderKey;
+    exports.FolderLock = FolderLock;
+    exports.FolderMinus = FolderMinus;
+    exports.FolderOpen = FolderOpen;
+    exports.FolderOpenDot = FolderOpenDot;
+    exports.FolderOutput = FolderOutput;
+    exports.FolderPen = FolderPen;
+    exports.FolderPlus = FolderPlus;
+    exports.FolderRoot = FolderRoot;
+    exports.FolderSearch = FolderSearch;
+    exports.FolderSearch2 = FolderSearch2;
+    exports.FolderSymlink = FolderSymlink;
+    exports.FolderSync = FolderSync;
+    exports.FolderTree = FolderTree;
+    exports.FolderUp = FolderUp;
+    exports.FolderX = FolderX;
+    exports.Folders = Folders;
+    exports.Footprints = Footprints;
+    exports.ForkKnife = Utensils;
+    exports.ForkKnifeCrossed = UtensilsCrossed;
+    exports.Forklift = Forklift;
+    exports.FormInput = RectangleEllipsis;
+    exports.Forward = Forward;
+    exports.Frame = Frame;
+    exports.Framer = Framer;
+    exports.Frown = Frown;
+    exports.Fuel = Fuel;
+    exports.Fullscreen = Fullscreen;
+    exports.FunctionSquare = SquareFunction;
+    exports.GalleryHorizontal = GalleryHorizontal;
+    exports.GalleryHorizontalEnd = GalleryHorizontalEnd;
+    exports.GalleryThumbnails = GalleryThumbnails;
+    exports.GalleryVertical = GalleryVertical;
+    exports.GalleryVerticalEnd = GalleryVerticalEnd;
+    exports.Gamepad = Gamepad;
+    exports.Gamepad2 = Gamepad2;
+    exports.GanttChart = ChartNoAxesGantt;
+    exports.GanttChartSquare = SquareChartGantt;
+    exports.Gauge = Gauge;
+    exports.GaugeCircle = CircleGauge;
+    exports.Gavel = Gavel;
+    exports.Gem = Gem;
+    exports.Ghost = Ghost;
+    exports.Gift = Gift;
+    exports.GitBranch = GitBranch;
+    exports.GitBranchPlus = GitBranchPlus;
+    exports.GitCommit = GitCommitHorizontal;
+    exports.GitCommitHorizontal = GitCommitHorizontal;
+    exports.GitCommitVertical = GitCommitVertical;
+    exports.GitCompare = GitCompare;
+    exports.GitCompareArrows = GitCompareArrows;
+    exports.GitFork = GitFork;
+    exports.GitGraph = GitGraph;
+    exports.GitMerge = GitMerge;
+    exports.GitPullRequest = GitPullRequest;
+    exports.GitPullRequestArrow = GitPullRequestArrow;
+    exports.GitPullRequestClosed = GitPullRequestClosed;
+    exports.GitPullRequestCreate = GitPullRequestCreate;
+    exports.GitPullRequestCreateArrow = GitPullRequestCreateArrow;
+    exports.GitPullRequestDraft = GitPullRequestDraft;
+    exports.Github = Github;
+    exports.Gitlab = Gitlab;
+    exports.GlassWater = GlassWater;
+    exports.Glasses = Glasses;
+    exports.Globe = Globe;
+    exports.Globe2 = Earth;
+    exports.GlobeLock = GlobeLock;
+    exports.Goal = Goal;
+    exports.Grab = Grab;
+    exports.GraduationCap = GraduationCap;
+    exports.Grape = Grape;
+    exports.Grid = Grid3x3;
+    exports.Grid2X2 = Grid2x2;
+    exports.Grid2X2Check = Grid2x2Check;
+    exports.Grid2X2Plus = Grid2x2Plus;
+    exports.Grid2X2X = Grid2x2X;
+    exports.Grid2x2 = Grid2x2;
+    exports.Grid2x2Check = Grid2x2Check;
+    exports.Grid2x2Plus = Grid2x2Plus;
+    exports.Grid2x2X = Grid2x2X;
+    exports.Grid3X3 = Grid3x3;
+    exports.Grid3x3 = Grid3x3;
+    exports.Grip = Grip;
+    exports.GripHorizontal = GripHorizontal;
+    exports.GripVertical = GripVertical;
+    exports.Group = Group;
+    exports.Guitar = Guitar;
+    exports.Ham = Ham;
+    exports.Hammer = Hammer;
+    exports.Hand = Hand;
+    exports.HandCoins = HandCoins;
+    exports.HandHeart = HandHeart;
+    exports.HandHelping = HandHelping;
+    exports.HandMetal = HandMetal;
+    exports.HandPlatter = HandPlatter;
+    exports.Handshake = Handshake;
+    exports.HardDrive = HardDrive;
+    exports.HardDriveDownload = HardDriveDownload;
+    exports.HardDriveUpload = HardDriveUpload;
+    exports.HardHat = HardHat;
+    exports.Hash = Hash;
+    exports.Haze = Haze;
+    exports.HdmiPort = HdmiPort;
+    exports.Heading = Heading;
+    exports.Heading1 = Heading1;
+    exports.Heading2 = Heading2;
+    exports.Heading3 = Heading3;
+    exports.Heading4 = Heading4;
+    exports.Heading5 = Heading5;
+    exports.Heading6 = Heading6;
+    exports.HeadphoneOff = HeadphoneOff;
+    exports.Headphones = Headphones;
+    exports.Headset = Headset;
+    exports.Heart = Heart;
+    exports.HeartCrack = HeartCrack;
+    exports.HeartHandshake = HeartHandshake;
+    exports.HeartOff = HeartOff;
+    exports.HeartPulse = HeartPulse;
+    exports.Heater = Heater;
+    exports.HelpCircle = CircleHelp;
+    exports.HelpingHand = HandHelping;
+    exports.Hexagon = Hexagon;
+    exports.Highlighter = Highlighter;
+    exports.History = History;
+    exports.Home = House;
+    exports.Hop = Hop;
+    exports.HopOff = HopOff;
+    exports.Hospital = Hospital;
+    exports.Hotel = Hotel;
+    exports.Hourglass = Hourglass;
+    exports.House = House;
+    exports.HousePlug = HousePlug;
+    exports.HousePlus = HousePlus;
+    exports.HouseWifi = HouseWifi;
+    exports.IceCream = IceCreamCone;
+    exports.IceCream2 = IceCreamBowl;
+    exports.IceCreamBowl = IceCreamBowl;
+    exports.IceCreamCone = IceCreamCone;
+    exports.IdCard = IdCard;
+    exports.Image = Image;
+    exports.ImageDown = ImageDown;
+    exports.ImageMinus = ImageMinus;
+    exports.ImageOff = ImageOff;
+    exports.ImagePlay = ImagePlay;
+    exports.ImagePlus = ImagePlus;
+    exports.ImageUp = ImageUp;
+    exports.ImageUpscale = ImageUpscale;
+    exports.Images = Images;
+    exports.Import = Import;
+    exports.Inbox = Inbox;
+    exports.Indent = IndentIncrease;
+    exports.IndentDecrease = IndentDecrease;
+    exports.IndentIncrease = IndentIncrease;
+    exports.IndianRupee = IndianRupee;
+    exports.Infinity = Infinity;
+    exports.Info = Info;
+    exports.Inspect = SquareMousePointer;
+    exports.InspectionPanel = InspectionPanel;
+    exports.Instagram = Instagram;
+    exports.Italic = Italic;
+    exports.IterationCcw = IterationCcw;
+    exports.IterationCw = IterationCw;
+    exports.JapaneseYen = JapaneseYen;
+    exports.Joystick = Joystick;
+    exports.Kanban = Kanban;
+    exports.KanbanSquare = SquareKanban;
+    exports.KanbanSquareDashed = SquareDashedKanban;
+    exports.Key = Key;
+    exports.KeyRound = KeyRound;
+    exports.KeySquare = KeySquare;
+    exports.Keyboard = Keyboard;
+    exports.KeyboardMusic = KeyboardMusic;
+    exports.KeyboardOff = KeyboardOff;
+    exports.Lamp = Lamp;
+    exports.LampCeiling = LampCeiling;
+    exports.LampDesk = LampDesk;
+    exports.LampFloor = LampFloor;
+    exports.LampWallDown = LampWallDown;
+    exports.LampWallUp = LampWallUp;
+    exports.LandPlot = LandPlot;
+    exports.Landmark = Landmark;
+    exports.Languages = Languages;
+    exports.Laptop = Laptop;
+    exports.Laptop2 = LaptopMinimal;
+    exports.LaptopMinimal = LaptopMinimal;
+    exports.LaptopMinimalCheck = LaptopMinimalCheck;
+    exports.Lasso = Lasso;
+    exports.LassoSelect = LassoSelect;
+    exports.Laugh = Laugh;
+    exports.Layers = Layers;
+    exports.Layers2 = Layers2;
+    exports.Layers3 = Layers;
+    exports.Layout = PanelsTopLeft;
+    exports.LayoutDashboard = LayoutDashboard;
+    exports.LayoutGrid = LayoutGrid;
+    exports.LayoutList = LayoutList;
+    exports.LayoutPanelLeft = LayoutPanelLeft;
+    exports.LayoutPanelTop = LayoutPanelTop;
+    exports.LayoutTemplate = LayoutTemplate;
+    exports.Leaf = Leaf;
+    exports.LeafyGreen = LeafyGreen;
+    exports.Lectern = Lectern;
+    exports.LetterText = LetterText;
+    exports.Library = Library;
+    exports.LibraryBig = LibraryBig;
+    exports.LibrarySquare = SquareLibrary;
+    exports.LifeBuoy = LifeBuoy;
+    exports.Ligature = Ligature;
+    exports.Lightbulb = Lightbulb;
+    exports.LightbulbOff = LightbulbOff;
+    exports.LineChart = ChartLine;
+    exports.Link = Link;
+    exports.Link2 = Link2;
+    exports.Link2Off = Link2Off;
+    exports.Linkedin = Linkedin;
+    exports.List = List;
+    exports.ListCheck = ListCheck;
+    exports.ListChecks = ListChecks;
+    exports.ListCollapse = ListCollapse;
+    exports.ListEnd = ListEnd;
+    exports.ListFilter = ListFilter;
+    exports.ListFilterPlus = ListFilterPlus;
+    exports.ListMinus = ListMinus;
+    exports.ListMusic = ListMusic;
+    exports.ListOrdered = ListOrdered;
+    exports.ListPlus = ListPlus;
+    exports.ListRestart = ListRestart;
+    exports.ListStart = ListStart;
+    exports.ListTodo = ListTodo;
+    exports.ListTree = ListTree;
+    exports.ListVideo = ListVideo;
+    exports.ListX = ListX;
+    exports.Loader = Loader;
+    exports.Loader2 = LoaderCircle;
+    exports.LoaderCircle = LoaderCircle;
+    exports.LoaderPinwheel = LoaderPinwheel;
+    exports.Locate = Locate;
+    exports.LocateFixed = LocateFixed;
+    exports.LocateOff = LocateOff;
+    exports.Lock = Lock;
+    exports.LockKeyhole = LockKeyhole;
+    exports.LockKeyholeOpen = LockKeyholeOpen;
+    exports.LockOpen = LockOpen;
+    exports.LogIn = LogIn;
+    exports.LogOut = LogOut;
+    exports.Logs = Logs;
+    exports.Lollipop = Lollipop;
+    exports.Luggage = Luggage;
+    exports.MSquare = SquareM;
+    exports.Magnet = Magnet;
+    exports.Mail = Mail;
+    exports.MailCheck = MailCheck;
+    exports.MailMinus = MailMinus;
+    exports.MailOpen = MailOpen;
+    exports.MailPlus = MailPlus;
+    exports.MailQuestion = MailQuestion;
+    exports.MailSearch = MailSearch;
+    exports.MailWarning = MailWarning;
+    exports.MailX = MailX;
+    exports.Mailbox = Mailbox;
+    exports.Mails = Mails;
+    exports.Map = Map;
+    exports.MapPin = MapPin;
+    exports.MapPinCheck = MapPinCheck;
+    exports.MapPinCheckInside = MapPinCheckInside;
+    exports.MapPinHouse = MapPinHouse;
+    exports.MapPinMinus = MapPinMinus;
+    exports.MapPinMinusInside = MapPinMinusInside;
+    exports.MapPinOff = MapPinOff;
+    exports.MapPinPlus = MapPinPlus;
+    exports.MapPinPlusInside = MapPinPlusInside;
+    exports.MapPinX = MapPinX;
+    exports.MapPinXInside = MapPinXInside;
+    exports.MapPinned = MapPinned;
+    exports.MapPlus = MapPlus;
+    exports.Mars = Mars;
+    exports.MarsStroke = MarsStroke;
+    exports.Martini = Martini;
+    exports.Maximize = Maximize;
+    exports.Maximize2 = Maximize2;
+    exports.Medal = Medal;
+    exports.Megaphone = Megaphone;
+    exports.MegaphoneOff = MegaphoneOff;
+    exports.Meh = Meh;
+    exports.MemoryStick = MemoryStick;
+    exports.Menu = Menu;
+    exports.MenuSquare = SquareMenu;
+    exports.Merge = Merge;
+    exports.MessageCircle = MessageCircle;
+    exports.MessageCircleCode = MessageCircleCode;
+    exports.MessageCircleDashed = MessageCircleDashed;
+    exports.MessageCircleHeart = MessageCircleHeart;
+    exports.MessageCircleMore = MessageCircleMore;
+    exports.MessageCircleOff = MessageCircleOff;
+    exports.MessageCirclePlus = MessageCirclePlus;
+    exports.MessageCircleQuestion = MessageCircleQuestion;
+    exports.MessageCircleReply = MessageCircleReply;
+    exports.MessageCircleWarning = MessageCircleWarning;
+    exports.MessageCircleX = MessageCircleX;
+    exports.MessageSquare = MessageSquare;
+    exports.MessageSquareCode = MessageSquareCode;
+    exports.MessageSquareDashed = MessageSquareDashed;
+    exports.MessageSquareDiff = MessageSquareDiff;
+    exports.MessageSquareDot = MessageSquareDot;
+    exports.MessageSquareHeart = MessageSquareHeart;
+    exports.MessageSquareLock = MessageSquareLock;
+    exports.MessageSquareMore = MessageSquareMore;
+    exports.MessageSquareOff = MessageSquareOff;
+    exports.MessageSquarePlus = MessageSquarePlus;
+    exports.MessageSquareQuote = MessageSquareQuote;
+    exports.MessageSquareReply = MessageSquareReply;
+    exports.MessageSquareShare = MessageSquareShare;
+    exports.MessageSquareText = MessageSquareText;
+    exports.MessageSquareWarning = MessageSquareWarning;
+    exports.MessageSquareX = MessageSquareX;
+    exports.MessagesSquare = MessagesSquare;
+    exports.Mic = Mic;
+    exports.Mic2 = MicVocal;
+    exports.MicOff = MicOff;
+    exports.MicVocal = MicVocal;
+    exports.Microchip = Microchip;
+    exports.Microscope = Microscope;
+    exports.Microwave = Microwave;
+    exports.Milestone = Milestone;
+    exports.Milk = Milk;
+    exports.MilkOff = MilkOff;
+    exports.Minimize = Minimize;
+    exports.Minimize2 = Minimize2;
+    exports.Minus = Minus;
+    exports.MinusCircle = CircleMinus;
+    exports.MinusSquare = SquareMinus;
+    exports.Monitor = Monitor;
+    exports.MonitorCheck = MonitorCheck;
+    exports.MonitorCog = MonitorCog;
+    exports.MonitorDot = MonitorDot;
+    exports.MonitorDown = MonitorDown;
+    exports.MonitorOff = MonitorOff;
+    exports.MonitorPause = MonitorPause;
+    exports.MonitorPlay = MonitorPlay;
+    exports.MonitorSmartphone = MonitorSmartphone;
+    exports.MonitorSpeaker = MonitorSpeaker;
+    exports.MonitorStop = MonitorStop;
+    exports.MonitorUp = MonitorUp;
+    exports.MonitorX = MonitorX;
+    exports.Moon = Moon;
+    exports.MoonStar = MoonStar;
+    exports.MoreHorizontal = Ellipsis;
+    exports.MoreVertical = EllipsisVertical;
+    exports.Mountain = Mountain;
+    exports.MountainSnow = MountainSnow;
+    exports.Mouse = Mouse;
+    exports.MouseOff = MouseOff;
+    exports.MousePointer = MousePointer;
+    exports.MousePointer2 = MousePointer2;
+    exports.MousePointerBan = MousePointerBan;
+    exports.MousePointerClick = MousePointerClick;
+    exports.MousePointerSquareDashed = SquareDashedMousePointer;
+    exports.Move = Move;
+    exports.Move3D = Move3d;
+    exports.Move3d = Move3d;
+    exports.MoveDiagonal = MoveDiagonal;
+    exports.MoveDiagonal2 = MoveDiagonal2;
+    exports.MoveDown = MoveDown;
+    exports.MoveDownLeft = MoveDownLeft;
+    exports.MoveDownRight = MoveDownRight;
+    exports.MoveHorizontal = MoveHorizontal;
+    exports.MoveLeft = MoveLeft;
+    exports.MoveRight = MoveRight;
+    exports.MoveUp = MoveUp;
+    exports.MoveUpLeft = MoveUpLeft;
+    exports.MoveUpRight = MoveUpRight;
+    exports.MoveVertical = MoveVertical;
+    exports.Music = Music;
+    exports.Music2 = Music2;
+    exports.Music3 = Music3;
+    exports.Music4 = Music4;
+    exports.Navigation = Navigation;
+    exports.Navigation2 = Navigation2;
+    exports.Navigation2Off = Navigation2Off;
+    exports.NavigationOff = NavigationOff;
+    exports.Network = Network;
+    exports.Newspaper = Newspaper;
+    exports.Nfc = Nfc;
+    exports.NonBinary = NonBinary;
+    exports.Notebook = Notebook;
+    exports.NotebookPen = NotebookPen;
+    exports.NotebookTabs = NotebookTabs;
+    exports.NotebookText = NotebookText;
+    exports.NotepadText = NotepadText;
+    exports.NotepadTextDashed = NotepadTextDashed;
+    exports.Nut = Nut;
+    exports.NutOff = NutOff;
+    exports.Octagon = Octagon;
+    exports.OctagonAlert = OctagonAlert;
+    exports.OctagonMinus = OctagonMinus;
+    exports.OctagonPause = OctagonPause;
+    exports.OctagonX = OctagonX;
+    exports.Omega = Omega;
+    exports.Option = Option;
+    exports.Orbit = Orbit;
+    exports.Origami = Origami;
+    exports.Outdent = IndentDecrease;
+    exports.Package = Package;
+    exports.Package2 = Package2;
+    exports.PackageCheck = PackageCheck;
+    exports.PackageMinus = PackageMinus;
+    exports.PackageOpen = PackageOpen;
+    exports.PackagePlus = PackagePlus;
+    exports.PackageSearch = PackageSearch;
+    exports.PackageX = PackageX;
+    exports.PaintBucket = PaintBucket;
+    exports.PaintRoller = PaintRoller;
+    exports.Paintbrush = Paintbrush;
+    exports.Paintbrush2 = PaintbrushVertical;
+    exports.PaintbrushVertical = PaintbrushVertical;
+    exports.Palette = Palette;
+    exports.Palmtree = TreePalm;
+    exports.PanelBottom = PanelBottom;
+    exports.PanelBottomClose = PanelBottomClose;
+    exports.PanelBottomDashed = PanelBottomDashed;
+    exports.PanelBottomInactive = PanelBottomDashed;
+    exports.PanelBottomOpen = PanelBottomOpen;
+    exports.PanelLeft = PanelLeft;
+    exports.PanelLeftClose = PanelLeftClose;
+    exports.PanelLeftDashed = PanelLeftDashed;
+    exports.PanelLeftInactive = PanelLeftDashed;
+    exports.PanelLeftOpen = PanelLeftOpen;
+    exports.PanelRight = PanelRight;
+    exports.PanelRightClose = PanelRightClose;
+    exports.PanelRightDashed = PanelRightDashed;
+    exports.PanelRightInactive = PanelRightDashed;
+    exports.PanelRightOpen = PanelRightOpen;
+    exports.PanelTop = PanelTop;
+    exports.PanelTopClose = PanelTopClose;
+    exports.PanelTopDashed = PanelTopDashed;
+    exports.PanelTopInactive = PanelTopDashed;
+    exports.PanelTopOpen = PanelTopOpen;
+    exports.PanelsLeftBottom = PanelsLeftBottom;
+    exports.PanelsLeftRight = Columns3;
+    exports.PanelsRightBottom = PanelsRightBottom;
+    exports.PanelsTopBottom = Rows3;
+    exports.PanelsTopLeft = PanelsTopLeft;
+    exports.Paperclip = Paperclip;
+    exports.Parentheses = Parentheses;
+    exports.ParkingCircle = CircleParking;
+    exports.ParkingCircleOff = CircleParkingOff;
+    exports.ParkingMeter = ParkingMeter;
+    exports.ParkingSquare = SquareParking;
+    exports.ParkingSquareOff = SquareParkingOff;
+    exports.PartyPopper = PartyPopper;
+    exports.Pause = Pause;
+    exports.PauseCircle = CirclePause;
+    exports.PauseOctagon = OctagonPause;
+    exports.PawPrint = PawPrint;
+    exports.PcCase = PcCase;
+    exports.Pen = Pen;
+    exports.PenBox = SquarePen;
+    exports.PenLine = PenLine;
+    exports.PenOff = PenOff;
+    exports.PenSquare = SquarePen;
+    exports.PenTool = PenTool;
+    exports.Pencil = Pencil;
+    exports.PencilLine = PencilLine;
+    exports.PencilOff = PencilOff;
+    exports.PencilRuler = PencilRuler;
+    exports.Pentagon = Pentagon;
+    exports.Percent = Percent;
+    exports.PercentCircle = CirclePercent;
+    exports.PercentDiamond = DiamondPercent;
+    exports.PercentSquare = SquarePercent;
+    exports.PersonStanding = PersonStanding;
+    exports.PhilippinePeso = PhilippinePeso;
+    exports.Phone = Phone;
+    exports.PhoneCall = PhoneCall;
+    exports.PhoneForwarded = PhoneForwarded;
+    exports.PhoneIncoming = PhoneIncoming;
+    exports.PhoneMissed = PhoneMissed;
+    exports.PhoneOff = PhoneOff;
+    exports.PhoneOutgoing = PhoneOutgoing;
+    exports.Pi = Pi;
+    exports.PiSquare = SquarePi;
+    exports.Piano = Piano;
+    exports.Pickaxe = Pickaxe;
+    exports.PictureInPicture = PictureInPicture;
+    exports.PictureInPicture2 = PictureInPicture2;
+    exports.PieChart = ChartPie;
+    exports.PiggyBank = PiggyBank;
+    exports.Pilcrow = Pilcrow;
+    exports.PilcrowLeft = PilcrowLeft;
+    exports.PilcrowRight = PilcrowRight;
+    exports.PilcrowSquare = SquarePilcrow;
+    exports.Pill = Pill;
+    exports.PillBottle = PillBottle;
+    exports.Pin = Pin;
+    exports.PinOff = PinOff;
+    exports.Pipette = Pipette;
+    exports.Pizza = Pizza;
+    exports.Plane = Plane;
+    exports.PlaneLanding = PlaneLanding;
+    exports.PlaneTakeoff = PlaneTakeoff;
+    exports.Play = Play;
+    exports.PlayCircle = CirclePlay;
+    exports.PlaySquare = SquarePlay;
+    exports.Plug = Plug;
+    exports.Plug2 = Plug2;
+    exports.PlugZap = PlugZap;
+    exports.PlugZap2 = PlugZap;
+    exports.Plus = Plus;
+    exports.PlusCircle = CirclePlus;
+    exports.PlusSquare = SquarePlus;
+    exports.Pocket = Pocket;
+    exports.PocketKnife = PocketKnife;
+    exports.Podcast = Podcast;
+    exports.Pointer = Pointer;
+    exports.PointerOff = PointerOff;
+    exports.Popcorn = Popcorn;
+    exports.Popsicle = Popsicle;
+    exports.PoundSterling = PoundSterling;
+    exports.Power = Power;
+    exports.PowerCircle = CirclePower;
+    exports.PowerOff = PowerOff;
+    exports.PowerSquare = SquarePower;
+    exports.Presentation = Presentation;
+    exports.Printer = Printer;
+    exports.PrinterCheck = PrinterCheck;
+    exports.Projector = Projector;
+    exports.Proportions = Proportions;
+    exports.Puzzle = Puzzle;
+    exports.Pyramid = Pyramid;
+    exports.QrCode = QrCode;
+    exports.Quote = Quote;
+    exports.Rabbit = Rabbit;
+    exports.Radar = Radar;
+    exports.Radiation = Radiation;
+    exports.Radical = Radical;
+    exports.Radio = Radio;
+    exports.RadioReceiver = RadioReceiver;
+    exports.RadioTower = RadioTower;
+    exports.Radius = Radius;
+    exports.RailSymbol = RailSymbol;
+    exports.Rainbow = Rainbow;
+    exports.Rat = Rat;
+    exports.Ratio = Ratio;
+    exports.Receipt = Receipt;
+    exports.ReceiptCent = ReceiptCent;
+    exports.ReceiptEuro = ReceiptEuro;
+    exports.ReceiptIndianRupee = ReceiptIndianRupee;
+    exports.ReceiptJapaneseYen = ReceiptJapaneseYen;
+    exports.ReceiptPoundSterling = ReceiptPoundSterling;
+    exports.ReceiptRussianRuble = ReceiptRussianRuble;
+    exports.ReceiptSwissFranc = ReceiptSwissFranc;
+    exports.ReceiptText = ReceiptText;
+    exports.RectangleEllipsis = RectangleEllipsis;
+    exports.RectangleHorizontal = RectangleHorizontal;
+    exports.RectangleVertical = RectangleVertical;
+    exports.Recycle = Recycle;
+    exports.Redo = Redo;
+    exports.Redo2 = Redo2;
+    exports.RedoDot = RedoDot;
+    exports.RefreshCcw = RefreshCcw;
+    exports.RefreshCcwDot = RefreshCcwDot;
+    exports.RefreshCw = RefreshCw;
+    exports.RefreshCwOff = RefreshCwOff;
+    exports.Refrigerator = Refrigerator;
+    exports.Regex = Regex;
+    exports.RemoveFormatting = RemoveFormatting;
+    exports.Repeat = Repeat;
+    exports.Repeat1 = Repeat1;
+    exports.Repeat2 = Repeat2;
+    exports.Replace = Replace;
+    exports.ReplaceAll = ReplaceAll;
+    exports.Reply = Reply;
+    exports.ReplyAll = ReplyAll;
+    exports.Rewind = Rewind;
+    exports.Ribbon = Ribbon;
+    exports.Rocket = Rocket;
+    exports.RockingChair = RockingChair;
+    exports.RollerCoaster = RollerCoaster;
+    exports.Rotate3D = Rotate3d;
+    exports.Rotate3d = Rotate3d;
+    exports.RotateCcw = RotateCcw;
+    exports.RotateCcwSquare = RotateCcwSquare;
+    exports.RotateCw = RotateCw;
+    exports.RotateCwSquare = RotateCwSquare;
+    exports.Route = Route;
+    exports.RouteOff = RouteOff;
+    exports.Router = Router;
+    exports.Rows = Rows2;
+    exports.Rows2 = Rows2;
+    exports.Rows3 = Rows3;
+    exports.Rows4 = Rows4;
+    exports.Rss = Rss;
+    exports.Ruler = Ruler;
+    exports.RussianRuble = RussianRuble;
+    exports.Sailboat = Sailboat;
+    exports.Salad = Salad;
+    exports.Sandwich = Sandwich;
+    exports.Satellite = Satellite;
+    exports.SatelliteDish = SatelliteDish;
+    exports.Save = Save;
+    exports.SaveAll = SaveAll;
+    exports.SaveOff = SaveOff;
+    exports.Scale = Scale;
+    exports.Scale3D = Scale3d;
+    exports.Scale3d = Scale3d;
+    exports.Scaling = Scaling;
+    exports.Scan = Scan;
+    exports.ScanBarcode = ScanBarcode;
+    exports.ScanEye = ScanEye;
+    exports.ScanFace = ScanFace;
+    exports.ScanHeart = ScanHeart;
+    exports.ScanLine = ScanLine;
+    exports.ScanQrCode = ScanQrCode;
+    exports.ScanSearch = ScanSearch;
+    exports.ScanText = ScanText;
+    exports.ScatterChart = ChartScatter;
+    exports.School = School;
+    exports.School2 = University;
+    exports.Scissors = Scissors;
+    exports.ScissorsLineDashed = ScissorsLineDashed;
+    exports.ScissorsSquare = SquareScissors;
+    exports.ScissorsSquareDashedBottom = SquareBottomDashedScissors;
+    exports.ScreenShare = ScreenShare;
+    exports.ScreenShareOff = ScreenShareOff;
+    exports.Scroll = Scroll;
+    exports.ScrollText = ScrollText;
+    exports.Search = Search;
+    exports.SearchCheck = SearchCheck;
+    exports.SearchCode = SearchCode;
+    exports.SearchSlash = SearchSlash;
+    exports.SearchX = SearchX;
+    exports.Section = Section;
+    exports.Send = Send;
+    exports.SendHorizonal = SendHorizontal;
+    exports.SendHorizontal = SendHorizontal;
+    exports.SendToBack = SendToBack;
+    exports.SeparatorHorizontal = SeparatorHorizontal;
+    exports.SeparatorVertical = SeparatorVertical;
+    exports.Server = Server;
+    exports.ServerCog = ServerCog;
+    exports.ServerCrash = ServerCrash;
+    exports.ServerOff = ServerOff;
+    exports.Settings = Settings;
+    exports.Settings2 = Settings2;
+    exports.Shapes = Shapes;
+    exports.Share = Share;
+    exports.Share2 = Share2;
+    exports.Sheet = Sheet;
+    exports.Shell = Shell;
+    exports.Shield = Shield;
+    exports.ShieldAlert = ShieldAlert;
+    exports.ShieldBan = ShieldBan;
+    exports.ShieldCheck = ShieldCheck;
+    exports.ShieldClose = ShieldX;
+    exports.ShieldEllipsis = ShieldEllipsis;
+    exports.ShieldHalf = ShieldHalf;
+    exports.ShieldMinus = ShieldMinus;
+    exports.ShieldOff = ShieldOff;
+    exports.ShieldPlus = ShieldPlus;
+    exports.ShieldQuestion = ShieldQuestion;
+    exports.ShieldUser = ShieldUser;
+    exports.ShieldX = ShieldX;
+    exports.Ship = Ship;
+    exports.ShipWheel = ShipWheel;
+    exports.Shirt = Shirt;
+    exports.ShoppingBag = ShoppingBag;
+    exports.ShoppingBasket = ShoppingBasket;
+    exports.ShoppingCart = ShoppingCart;
+    exports.Shovel = Shovel;
+    exports.ShowerHead = ShowerHead;
+    exports.Shrink = Shrink;
+    exports.Shrub = Shrub;
+    exports.Shuffle = Shuffle;
+    exports.Sidebar = PanelLeft;
+    exports.SidebarClose = PanelLeftClose;
+    exports.SidebarOpen = PanelLeftOpen;
+    exports.Sigma = Sigma;
+    exports.SigmaSquare = SquareSigma;
+    exports.Signal = Signal;
+    exports.SignalHigh = SignalHigh;
+    exports.SignalLow = SignalLow;
+    exports.SignalMedium = SignalMedium;
+    exports.SignalZero = SignalZero;
+    exports.Signature = Signature;
+    exports.Signpost = Signpost;
+    exports.SignpostBig = SignpostBig;
+    exports.Siren = Siren;
+    exports.SkipBack = SkipBack;
+    exports.SkipForward = SkipForward;
+    exports.Skull = Skull;
+    exports.Slack = Slack;
+    exports.Slash = Slash;
+    exports.SlashSquare = SquareSlash;
+    exports.Slice = Slice;
+    exports.Sliders = SlidersVertical;
+    exports.SlidersHorizontal = SlidersHorizontal;
+    exports.SlidersVertical = SlidersVertical;
+    exports.Smartphone = Smartphone;
+    exports.SmartphoneCharging = SmartphoneCharging;
+    exports.SmartphoneNfc = SmartphoneNfc;
+    exports.Smile = Smile;
+    exports.SmilePlus = SmilePlus;
+    exports.Snail = Snail;
+    exports.Snowflake = Snowflake;
+    exports.Sofa = Sofa;
+    exports.SortAsc = ArrowUpNarrowWide;
+    exports.SortDesc = ArrowDownWideNarrow;
+    exports.Soup = Soup;
+    exports.Space = Space;
+    exports.Spade = Spade;
+    exports.Sparkle = Sparkle;
+    exports.Sparkles = Sparkles;
+    exports.Speaker = Speaker;
+    exports.Speech = Speech;
+    exports.SpellCheck = SpellCheck;
+    exports.SpellCheck2 = SpellCheck2;
+    exports.Spline = Spline;
+    exports.Split = Split;
+    exports.SplitSquareHorizontal = SquareSplitHorizontal;
+    exports.SplitSquareVertical = SquareSplitVertical;
+    exports.SprayCan = SprayCan;
+    exports.Sprout = Sprout;
+    exports.Square = Square;
+    exports.SquareActivity = SquareActivity;
+    exports.SquareArrowDown = SquareArrowDown;
+    exports.SquareArrowDownLeft = SquareArrowDownLeft;
+    exports.SquareArrowDownRight = SquareArrowDownRight;
+    exports.SquareArrowLeft = SquareArrowLeft;
+    exports.SquareArrowOutDownLeft = SquareArrowOutDownLeft;
+    exports.SquareArrowOutDownRight = SquareArrowOutDownRight;
+    exports.SquareArrowOutUpLeft = SquareArrowOutUpLeft;
+    exports.SquareArrowOutUpRight = SquareArrowOutUpRight;
+    exports.SquareArrowRight = SquareArrowRight;
+    exports.SquareArrowUp = SquareArrowUp;
+    exports.SquareArrowUpLeft = SquareArrowUpLeft;
+    exports.SquareArrowUpRight = SquareArrowUpRight;
+    exports.SquareAsterisk = SquareAsterisk;
+    exports.SquareBottomDashedScissors = SquareBottomDashedScissors;
+    exports.SquareChartGantt = SquareChartGantt;
+    exports.SquareCheck = SquareCheck;
+    exports.SquareCheckBig = SquareCheckBig;
+    exports.SquareChevronDown = SquareChevronDown;
+    exports.SquareChevronLeft = SquareChevronLeft;
+    exports.SquareChevronRight = SquareChevronRight;
+    exports.SquareChevronUp = SquareChevronUp;
+    exports.SquareCode = SquareCode;
+    exports.SquareDashed = SquareDashed;
+    exports.SquareDashedBottom = SquareDashedBottom;
+    exports.SquareDashedBottomCode = SquareDashedBottomCode;
+    exports.SquareDashedKanban = SquareDashedKanban;
+    exports.SquareDashedMousePointer = SquareDashedMousePointer;
+    exports.SquareDivide = SquareDivide;
+    exports.SquareDot = SquareDot;
+    exports.SquareEqual = SquareEqual;
+    exports.SquareFunction = SquareFunction;
+    exports.SquareGanttChart = SquareChartGantt;
+    exports.SquareKanban = SquareKanban;
+    exports.SquareLibrary = SquareLibrary;
+    exports.SquareM = SquareM;
+    exports.SquareMenu = SquareMenu;
+    exports.SquareMinus = SquareMinus;
+    exports.SquareMousePointer = SquareMousePointer;
+    exports.SquareParking = SquareParking;
+    exports.SquareParkingOff = SquareParkingOff;
+    exports.SquarePen = SquarePen;
+    exports.SquarePercent = SquarePercent;
+    exports.SquarePi = SquarePi;
+    exports.SquarePilcrow = SquarePilcrow;
+    exports.SquarePlay = SquarePlay;
+    exports.SquarePlus = SquarePlus;
+    exports.SquarePower = SquarePower;
+    exports.SquareRadical = SquareRadical;
+    exports.SquareRoundCorner = SquareRoundCorner;
+    exports.SquareScissors = SquareScissors;
+    exports.SquareSigma = SquareSigma;
+    exports.SquareSlash = SquareSlash;
+    exports.SquareSplitHorizontal = SquareSplitHorizontal;
+    exports.SquareSplitVertical = SquareSplitVertical;
+    exports.SquareSquare = SquareSquare;
+    exports.SquareStack = SquareStack;
+    exports.SquareTerminal = SquareTerminal;
+    exports.SquareUser = SquareUser;
+    exports.SquareUserRound = SquareUserRound;
+    exports.SquareX = SquareX;
+    exports.Squircle = Squircle;
+    exports.Squirrel = Squirrel;
+    exports.Stamp = Stamp;
+    exports.Star = Star;
+    exports.StarHalf = StarHalf;
+    exports.StarOff = StarOff;
+    exports.Stars = Sparkles;
+    exports.StepBack = StepBack;
+    exports.StepForward = StepForward;
+    exports.Stethoscope = Stethoscope;
+    exports.Sticker = Sticker;
+    exports.StickyNote = StickyNote;
+    exports.StopCircle = CircleStop;
+    exports.Store = Store;
+    exports.StretchHorizontal = StretchHorizontal;
+    exports.StretchVertical = StretchVertical;
+    exports.Strikethrough = Strikethrough;
+    exports.Subscript = Subscript;
+    exports.Subtitles = Captions;
+    exports.Sun = Sun;
+    exports.SunDim = SunDim;
+    exports.SunMedium = SunMedium;
+    exports.SunMoon = SunMoon;
+    exports.SunSnow = SunSnow;
+    exports.Sunrise = Sunrise;
+    exports.Sunset = Sunset;
+    exports.Superscript = Superscript;
+    exports.SwatchBook = SwatchBook;
+    exports.SwissFranc = SwissFranc;
+    exports.SwitchCamera = SwitchCamera;
+    exports.Sword = Sword;
+    exports.Swords = Swords;
+    exports.Syringe = Syringe;
+    exports.Table = Table;
+    exports.Table2 = Table2;
+    exports.TableCellsMerge = TableCellsMerge;
+    exports.TableCellsSplit = TableCellsSplit;
+    exports.TableColumnsSplit = TableColumnsSplit;
+    exports.TableOfContents = TableOfContents;
+    exports.TableProperties = TableProperties;
+    exports.TableRowsSplit = TableRowsSplit;
+    exports.Tablet = Tablet;
+    exports.TabletSmartphone = TabletSmartphone;
+    exports.Tablets = Tablets;
+    exports.Tag = Tag;
+    exports.Tags = Tags;
+    exports.Tally1 = Tally1;
+    exports.Tally2 = Tally2;
+    exports.Tally3 = Tally3;
+    exports.Tally4 = Tally4;
+    exports.Tally5 = Tally5;
+    exports.Tangent = Tangent;
+    exports.Target = Target;
+    exports.Telescope = Telescope;
+    exports.Tent = Tent;
+    exports.TentTree = TentTree;
+    exports.Terminal = Terminal;
+    exports.TerminalSquare = SquareTerminal;
+    exports.TestTube = TestTube;
+    exports.TestTube2 = TestTubeDiagonal;
+    exports.TestTubeDiagonal = TestTubeDiagonal;
+    exports.TestTubes = TestTubes;
+    exports.Text = Text;
+    exports.TextCursor = TextCursor;
+    exports.TextCursorInput = TextCursorInput;
+    exports.TextQuote = TextQuote;
+    exports.TextSearch = TextSearch;
+    exports.TextSelect = TextSelect;
+    exports.TextSelection = TextSelect;
+    exports.Theater = Theater;
+    exports.Thermometer = Thermometer;
+    exports.ThermometerSnowflake = ThermometerSnowflake;
+    exports.ThermometerSun = ThermometerSun;
+    exports.ThumbsDown = ThumbsDown;
+    exports.ThumbsUp = ThumbsUp;
+    exports.Ticket = Ticket;
+    exports.TicketCheck = TicketCheck;
+    exports.TicketMinus = TicketMinus;
+    exports.TicketPercent = TicketPercent;
+    exports.TicketPlus = TicketPlus;
+    exports.TicketSlash = TicketSlash;
+    exports.TicketX = TicketX;
+    exports.Tickets = Tickets;
+    exports.TicketsPlane = TicketsPlane;
+    exports.Timer = Timer;
+    exports.TimerOff = TimerOff;
+    exports.TimerReset = TimerReset;
+    exports.ToggleLeft = ToggleLeft;
+    exports.ToggleRight = ToggleRight;
+    exports.Toilet = Toilet;
+    exports.Tornado = Tornado;
+    exports.Torus = Torus;
+    exports.Touchpad = Touchpad;
+    exports.TouchpadOff = TouchpadOff;
+    exports.TowerControl = TowerControl;
+    exports.ToyBrick = ToyBrick;
+    exports.Tractor = Tractor;
+    exports.TrafficCone = TrafficCone;
+    exports.Train = TramFront;
+    exports.TrainFront = TrainFront;
+    exports.TrainFrontTunnel = TrainFrontTunnel;
+    exports.TrainTrack = TrainTrack;
+    exports.TramFront = TramFront;
+    exports.Transgender = Transgender;
+    exports.Trash = Trash;
+    exports.Trash2 = Trash2;
+    exports.TreeDeciduous = TreeDeciduous;
+    exports.TreePalm = TreePalm;
+    exports.TreePine = TreePine;
+    exports.Trees = Trees;
+    exports.Trello = Trello;
+    exports.TrendingDown = TrendingDown;
+    exports.TrendingUp = TrendingUp;
+    exports.TrendingUpDown = TrendingUpDown;
+    exports.Triangle = Triangle;
+    exports.TriangleAlert = TriangleAlert;
+    exports.TriangleDashed = TriangleDashed;
+    exports.TriangleRight = TriangleRight;
+    exports.Trophy = Trophy;
+    exports.Truck = Truck;
+    exports.Turtle = Turtle;
+    exports.Tv = Tv;
+    exports.Tv2 = TvMinimal;
+    exports.TvMinimal = TvMinimal;
+    exports.TvMinimalPlay = TvMinimalPlay;
+    exports.Twitch = Twitch;
+    exports.Twitter = Twitter;
+    exports.Type = Type;
+    exports.TypeOutline = TypeOutline;
+    exports.Umbrella = Umbrella;
+    exports.UmbrellaOff = UmbrellaOff;
+    exports.Underline = Underline;
+    exports.Undo = Undo;
+    exports.Undo2 = Undo2;
+    exports.UndoDot = UndoDot;
+    exports.UnfoldHorizontal = UnfoldHorizontal;
+    exports.UnfoldVertical = UnfoldVertical;
+    exports.Ungroup = Ungroup;
+    exports.University = University;
+    exports.Unlink = Unlink;
+    exports.Unlink2 = Unlink2;
+    exports.Unlock = LockOpen;
+    exports.UnlockKeyhole = LockKeyholeOpen;
+    exports.Unplug = Unplug;
+    exports.Upload = Upload;
+    exports.UploadCloud = CloudUpload;
+    exports.Usb = Usb;
+    exports.User = User;
+    exports.User2 = UserRound;
+    exports.UserCheck = UserCheck;
+    exports.UserCheck2 = UserRoundCheck;
+    exports.UserCircle = CircleUser;
+    exports.UserCircle2 = CircleUserRound;
+    exports.UserCog = UserCog;
+    exports.UserCog2 = UserRoundCog;
+    exports.UserMinus = UserMinus;
+    exports.UserMinus2 = UserRoundMinus;
+    exports.UserPen = UserPen;
+    exports.UserPlus = UserPlus;
+    exports.UserPlus2 = UserRoundPlus;
+    exports.UserRound = UserRound;
+    exports.UserRoundCheck = UserRoundCheck;
+    exports.UserRoundCog = UserRoundCog;
+    exports.UserRoundMinus = UserRoundMinus;
+    exports.UserRoundPen = UserRoundPen;
+    exports.UserRoundPlus = UserRoundPlus;
+    exports.UserRoundSearch = UserRoundSearch;
+    exports.UserRoundX = UserRoundX;
+    exports.UserSearch = UserSearch;
+    exports.UserSquare = SquareUser;
+    exports.UserSquare2 = SquareUserRound;
+    exports.UserX = UserX;
+    exports.UserX2 = UserRoundX;
+    exports.Users = Users;
+    exports.Users2 = UsersRound;
+    exports.UsersRound = UsersRound;
+    exports.Utensils = Utensils;
+    exports.UtensilsCrossed = UtensilsCrossed;
+    exports.UtilityPole = UtilityPole;
+    exports.Variable = Variable;
+    exports.Vault = Vault;
+    exports.Vegan = Vegan;
+    exports.VenetianMask = VenetianMask;
+    exports.Venus = Venus;
+    exports.VenusAndMars = VenusAndMars;
+    exports.Verified = BadgeCheck;
+    exports.Vibrate = Vibrate;
+    exports.VibrateOff = VibrateOff;
+    exports.Video = Video;
+    exports.VideoOff = VideoOff;
+    exports.Videotape = Videotape;
+    exports.View = View;
+    exports.Voicemail = Voicemail;
+    exports.Volleyball = Volleyball;
+    exports.Volume = Volume;
+    exports.Volume1 = Volume1;
+    exports.Volume2 = Volume2;
+    exports.VolumeOff = VolumeOff;
+    exports.VolumeX = VolumeX;
+    exports.Vote = Vote;
+    exports.Wallet = Wallet;
+    exports.Wallet2 = WalletMinimal;
+    exports.WalletCards = WalletCards;
+    exports.WalletMinimal = WalletMinimal;
+    exports.Wallpaper = Wallpaper;
+    exports.Wand = Wand;
+    exports.Wand2 = WandSparkles;
+    exports.WandSparkles = WandSparkles;
+    exports.Warehouse = Warehouse;
+    exports.WashingMachine = WashingMachine;
+    exports.Watch = Watch;
+    exports.Waves = Waves;
+    exports.WavesLadder = WavesLadder;
+    exports.Waypoints = Waypoints;
+    exports.Webcam = Webcam;
+    exports.Webhook = Webhook;
+    exports.WebhookOff = WebhookOff;
+    exports.Weight = Weight;
+    exports.Wheat = Wheat;
+    exports.WheatOff = WheatOff;
+    exports.WholeWord = WholeWord;
+    exports.Wifi = Wifi;
+    exports.WifiHigh = WifiHigh;
+    exports.WifiLow = WifiLow;
+    exports.WifiOff = WifiOff;
+    exports.WifiZero = WifiZero;
+    exports.Wind = Wind;
+    exports.WindArrowDown = WindArrowDown;
+    exports.Wine = Wine;
+    exports.WineOff = WineOff;
+    exports.Workflow = Workflow;
+    exports.Worm = Worm;
+    exports.WrapText = WrapText;
+    exports.Wrench = Wrench;
+    exports.X = X;
+    exports.XCircle = CircleX;
+    exports.XOctagon = OctagonX;
+    exports.XSquare = SquareX;
+    exports.Youtube = Youtube;
+    exports.Zap = Zap;
+    exports.ZapOff = ZapOff;
+    exports.ZoomIn = ZoomIn;
+    exports.ZoomOut = ZoomOut;
+  }
+
+  const iconAndAliases = Object.create(null);
+  registerIcons(iconAndAliases);
+  Object.freeze(iconAndAliases);
 
   const createIcons = ({ icons = iconAndAliases, nameAttr = "data-lucide", attrs = {} } = {}) => {
     if (!Object.values(icons).length) {
@@ -14947,1764 +14950,7 @@
     }
   };
 
-  exports.AArrowDown = AArrowDown;
-  exports.AArrowUp = AArrowUp;
-  exports.ALargeSmall = ALargeSmall;
-  exports.Accessibility = Accessibility;
-  exports.Activity = Activity;
-  exports.ActivitySquare = SquareActivity;
-  exports.AirVent = AirVent;
-  exports.Airplay = Airplay;
-  exports.AlarmCheck = AlarmClockCheck;
-  exports.AlarmClock = AlarmClock;
-  exports.AlarmClockCheck = AlarmClockCheck;
-  exports.AlarmClockMinus = AlarmClockMinus;
-  exports.AlarmClockOff = AlarmClockOff;
-  exports.AlarmClockPlus = AlarmClockPlus;
-  exports.AlarmMinus = AlarmClockMinus;
-  exports.AlarmPlus = AlarmClockPlus;
-  exports.AlarmSmoke = AlarmSmoke;
-  exports.Album = Album;
-  exports.AlertCircle = CircleAlert;
-  exports.AlertOctagon = OctagonAlert;
-  exports.AlertTriangle = TriangleAlert;
-  exports.AlignCenter = AlignCenter;
-  exports.AlignCenterHorizontal = AlignCenterHorizontal;
-  exports.AlignCenterVertical = AlignCenterVertical;
-  exports.AlignEndHorizontal = AlignEndHorizontal;
-  exports.AlignEndVertical = AlignEndVertical;
-  exports.AlignHorizontalDistributeCenter = AlignHorizontalDistributeCenter;
-  exports.AlignHorizontalDistributeEnd = AlignHorizontalDistributeEnd;
-  exports.AlignHorizontalDistributeStart = AlignHorizontalDistributeStart;
-  exports.AlignHorizontalJustifyCenter = AlignHorizontalJustifyCenter;
-  exports.AlignHorizontalJustifyEnd = AlignHorizontalJustifyEnd;
-  exports.AlignHorizontalJustifyStart = AlignHorizontalJustifyStart;
-  exports.AlignHorizontalSpaceAround = AlignHorizontalSpaceAround;
-  exports.AlignHorizontalSpaceBetween = AlignHorizontalSpaceBetween;
-  exports.AlignJustify = AlignJustify;
-  exports.AlignLeft = AlignLeft;
-  exports.AlignRight = AlignRight;
-  exports.AlignStartHorizontal = AlignStartHorizontal;
-  exports.AlignStartVertical = AlignStartVertical;
-  exports.AlignVerticalDistributeCenter = AlignVerticalDistributeCenter;
-  exports.AlignVerticalDistributeEnd = AlignVerticalDistributeEnd;
-  exports.AlignVerticalDistributeStart = AlignVerticalDistributeStart;
-  exports.AlignVerticalJustifyCenter = AlignVerticalJustifyCenter;
-  exports.AlignVerticalJustifyEnd = AlignVerticalJustifyEnd;
-  exports.AlignVerticalJustifyStart = AlignVerticalJustifyStart;
-  exports.AlignVerticalSpaceAround = AlignVerticalSpaceAround;
-  exports.AlignVerticalSpaceBetween = AlignVerticalSpaceBetween;
-  exports.Ambulance = Ambulance;
-  exports.Ampersand = Ampersand;
-  exports.Ampersands = Ampersands;
-  exports.Amphora = Amphora;
-  exports.Anchor = Anchor;
-  exports.Angry = Angry;
-  exports.Annoyed = Annoyed;
-  exports.Antenna = Antenna;
-  exports.Anvil = Anvil;
-  exports.Aperture = Aperture;
-  exports.AppWindow = AppWindow;
-  exports.AppWindowMac = AppWindowMac;
-  exports.Apple = Apple;
-  exports.Archive = Archive;
-  exports.ArchiveRestore = ArchiveRestore;
-  exports.ArchiveX = ArchiveX;
-  exports.AreaChart = ChartArea;
-  exports.Armchair = Armchair;
-  exports.ArrowBigDown = ArrowBigDown;
-  exports.ArrowBigDownDash = ArrowBigDownDash;
-  exports.ArrowBigLeft = ArrowBigLeft;
-  exports.ArrowBigLeftDash = ArrowBigLeftDash;
-  exports.ArrowBigRight = ArrowBigRight;
-  exports.ArrowBigRightDash = ArrowBigRightDash;
-  exports.ArrowBigUp = ArrowBigUp;
-  exports.ArrowBigUpDash = ArrowBigUpDash;
-  exports.ArrowDown = ArrowDown;
-  exports.ArrowDown01 = ArrowDown01;
-  exports.ArrowDown10 = ArrowDown10;
-  exports.ArrowDownAZ = ArrowDownAZ;
-  exports.ArrowDownAz = ArrowDownAZ;
-  exports.ArrowDownCircle = CircleArrowDown;
-  exports.ArrowDownFromLine = ArrowDownFromLine;
-  exports.ArrowDownLeft = ArrowDownLeft;
-  exports.ArrowDownLeftFromCircle = CircleArrowOutDownLeft;
-  exports.ArrowDownLeftFromSquare = SquareArrowOutDownLeft;
-  exports.ArrowDownLeftSquare = SquareArrowDownLeft;
-  exports.ArrowDownNarrowWide = ArrowDownNarrowWide;
-  exports.ArrowDownRight = ArrowDownRight;
-  exports.ArrowDownRightFromCircle = CircleArrowOutDownRight;
-  exports.ArrowDownRightFromSquare = SquareArrowOutDownRight;
-  exports.ArrowDownRightSquare = SquareArrowDownRight;
-  exports.ArrowDownSquare = SquareArrowDown;
-  exports.ArrowDownToDot = ArrowDownToDot;
-  exports.ArrowDownToLine = ArrowDownToLine;
-  exports.ArrowDownUp = ArrowDownUp;
-  exports.ArrowDownWideNarrow = ArrowDownWideNarrow;
-  exports.ArrowDownZA = ArrowDownZA;
-  exports.ArrowDownZa = ArrowDownZA;
-  exports.ArrowLeft = ArrowLeft;
-  exports.ArrowLeftCircle = CircleArrowLeft;
-  exports.ArrowLeftFromLine = ArrowLeftFromLine;
-  exports.ArrowLeftRight = ArrowLeftRight;
-  exports.ArrowLeftSquare = SquareArrowLeft;
-  exports.ArrowLeftToLine = ArrowLeftToLine;
-  exports.ArrowRight = ArrowRight;
-  exports.ArrowRightCircle = CircleArrowRight;
-  exports.ArrowRightFromLine = ArrowRightFromLine;
-  exports.ArrowRightLeft = ArrowRightLeft;
-  exports.ArrowRightSquare = SquareArrowRight;
-  exports.ArrowRightToLine = ArrowRightToLine;
-  exports.ArrowUp = ArrowUp;
-  exports.ArrowUp01 = ArrowUp01;
-  exports.ArrowUp10 = ArrowUp10;
-  exports.ArrowUpAZ = ArrowUpAZ;
-  exports.ArrowUpAz = ArrowUpAZ;
-  exports.ArrowUpCircle = CircleArrowUp;
-  exports.ArrowUpDown = ArrowUpDown;
-  exports.ArrowUpFromDot = ArrowUpFromDot;
-  exports.ArrowUpFromLine = ArrowUpFromLine;
-  exports.ArrowUpLeft = ArrowUpLeft;
-  exports.ArrowUpLeftFromCircle = CircleArrowOutUpLeft;
-  exports.ArrowUpLeftFromSquare = SquareArrowOutUpLeft;
-  exports.ArrowUpLeftSquare = SquareArrowUpLeft;
-  exports.ArrowUpNarrowWide = ArrowUpNarrowWide;
-  exports.ArrowUpRight = ArrowUpRight;
-  exports.ArrowUpRightFromCircle = CircleArrowOutUpRight;
-  exports.ArrowUpRightFromSquare = SquareArrowOutUpRight;
-  exports.ArrowUpRightSquare = SquareArrowUpRight;
-  exports.ArrowUpSquare = SquareArrowUp;
-  exports.ArrowUpToLine = ArrowUpToLine;
-  exports.ArrowUpWideNarrow = ArrowUpWideNarrow;
-  exports.ArrowUpZA = ArrowUpZA;
-  exports.ArrowUpZa = ArrowUpZA;
-  exports.ArrowsUpFromLine = ArrowsUpFromLine;
-  exports.Asterisk = Asterisk;
-  exports.AsteriskSquare = SquareAsterisk;
-  exports.AtSign = AtSign;
-  exports.Atom = Atom;
-  exports.AudioLines = AudioLines;
-  exports.AudioWaveform = AudioWaveform;
-  exports.Award = Award;
-  exports.Axe = Axe;
-  exports.Axis3D = Axis3d;
-  exports.Axis3d = Axis3d;
-  exports.Baby = Baby;
-  exports.Backpack = Backpack;
-  exports.Badge = Badge;
-  exports.BadgeAlert = BadgeAlert;
-  exports.BadgeCent = BadgeCent;
-  exports.BadgeCheck = BadgeCheck;
-  exports.BadgeDollarSign = BadgeDollarSign;
-  exports.BadgeEuro = BadgeEuro;
-  exports.BadgeHelp = BadgeHelp;
-  exports.BadgeIndianRupee = BadgeIndianRupee;
-  exports.BadgeInfo = BadgeInfo;
-  exports.BadgeJapaneseYen = BadgeJapaneseYen;
-  exports.BadgeMinus = BadgeMinus;
-  exports.BadgePercent = BadgePercent;
-  exports.BadgePlus = BadgePlus;
-  exports.BadgePoundSterling = BadgePoundSterling;
-  exports.BadgeRussianRuble = BadgeRussianRuble;
-  exports.BadgeSwissFranc = BadgeSwissFranc;
-  exports.BadgeX = BadgeX;
-  exports.BaggageClaim = BaggageClaim;
-  exports.Ban = Ban;
-  exports.Banana = Banana;
-  exports.Bandage = Bandage;
-  exports.Banknote = Banknote;
-  exports.BarChart = ChartNoAxesColumnIncreasing;
-  exports.BarChart2 = ChartNoAxesColumn;
-  exports.BarChart3 = ChartColumn;
-  exports.BarChart4 = ChartColumnIncreasing;
-  exports.BarChartBig = ChartColumnBig;
-  exports.BarChartHorizontal = ChartBar;
-  exports.BarChartHorizontalBig = ChartBarBig;
-  exports.Barcode = Barcode;
-  exports.Baseline = Baseline;
-  exports.Bath = Bath;
-  exports.Battery = Battery;
-  exports.BatteryCharging = BatteryCharging;
-  exports.BatteryFull = BatteryFull;
-  exports.BatteryLow = BatteryLow;
-  exports.BatteryMedium = BatteryMedium;
-  exports.BatteryPlus = BatteryPlus;
-  exports.BatteryWarning = BatteryWarning;
-  exports.Beaker = Beaker;
-  exports.Bean = Bean;
-  exports.BeanOff = BeanOff;
-  exports.Bed = Bed;
-  exports.BedDouble = BedDouble;
-  exports.BedSingle = BedSingle;
-  exports.Beef = Beef;
-  exports.Beer = Beer;
-  exports.BeerOff = BeerOff;
-  exports.Bell = Bell;
-  exports.BellDot = BellDot;
-  exports.BellElectric = BellElectric;
-  exports.BellMinus = BellMinus;
-  exports.BellOff = BellOff;
-  exports.BellPlus = BellPlus;
-  exports.BellRing = BellRing;
-  exports.BetweenHorizonalEnd = BetweenHorizontalEnd;
-  exports.BetweenHorizonalStart = BetweenHorizontalStart;
-  exports.BetweenHorizontalEnd = BetweenHorizontalEnd;
-  exports.BetweenHorizontalStart = BetweenHorizontalStart;
-  exports.BetweenVerticalEnd = BetweenVerticalEnd;
-  exports.BetweenVerticalStart = BetweenVerticalStart;
-  exports.BicepsFlexed = BicepsFlexed;
-  exports.Bike = Bike;
-  exports.Binary = Binary;
-  exports.Binoculars = Binoculars;
-  exports.Biohazard = Biohazard;
-  exports.Bird = Bird;
-  exports.Bitcoin = Bitcoin;
-  exports.Blend = Blend;
-  exports.Blinds = Blinds;
-  exports.Blocks = Blocks;
-  exports.Bluetooth = Bluetooth;
-  exports.BluetoothConnected = BluetoothConnected;
-  exports.BluetoothOff = BluetoothOff;
-  exports.BluetoothSearching = BluetoothSearching;
-  exports.Bold = Bold;
-  exports.Bolt = Bolt;
-  exports.Bomb = Bomb;
-  exports.Bone = Bone;
-  exports.Book = Book;
-  exports.BookA = BookA;
-  exports.BookAudio = BookAudio;
-  exports.BookCheck = BookCheck;
-  exports.BookCopy = BookCopy;
-  exports.BookDashed = BookDashed;
-  exports.BookDown = BookDown;
-  exports.BookHeadphones = BookHeadphones;
-  exports.BookHeart = BookHeart;
-  exports.BookImage = BookImage;
-  exports.BookKey = BookKey;
-  exports.BookLock = BookLock;
-  exports.BookMarked = BookMarked;
-  exports.BookMinus = BookMinus;
-  exports.BookOpen = BookOpen;
-  exports.BookOpenCheck = BookOpenCheck;
-  exports.BookOpenText = BookOpenText;
-  exports.BookPlus = BookPlus;
-  exports.BookTemplate = BookDashed;
-  exports.BookText = BookText;
-  exports.BookType = BookType;
-  exports.BookUp = BookUp;
-  exports.BookUp2 = BookUp2;
-  exports.BookUser = BookUser;
-  exports.BookX = BookX;
-  exports.Bookmark = Bookmark;
-  exports.BookmarkCheck = BookmarkCheck;
-  exports.BookmarkMinus = BookmarkMinus;
-  exports.BookmarkPlus = BookmarkPlus;
-  exports.BookmarkX = BookmarkX;
-  exports.BoomBox = BoomBox;
-  exports.Bot = Bot;
-  exports.BotMessageSquare = BotMessageSquare;
-  exports.BotOff = BotOff;
-  exports.Box = Box;
-  exports.BoxSelect = SquareDashed;
-  exports.Boxes = Boxes;
-  exports.Braces = Braces;
-  exports.Brackets = Brackets;
-  exports.Brain = Brain;
-  exports.BrainCircuit = BrainCircuit;
-  exports.BrainCog = BrainCog;
-  exports.BrickWall = BrickWall;
-  exports.Briefcase = Briefcase;
-  exports.BriefcaseBusiness = BriefcaseBusiness;
-  exports.BriefcaseConveyorBelt = BriefcaseConveyorBelt;
-  exports.BriefcaseMedical = BriefcaseMedical;
-  exports.BringToFront = BringToFront;
-  exports.Brush = Brush;
-  exports.Bug = Bug;
-  exports.BugOff = BugOff;
-  exports.BugPlay = BugPlay;
-  exports.Building = Building;
-  exports.Building2 = Building2;
-  exports.Bus = Bus;
-  exports.BusFront = BusFront;
-  exports.Cable = Cable;
-  exports.CableCar = CableCar;
-  exports.Cake = Cake;
-  exports.CakeSlice = CakeSlice;
-  exports.Calculator = Calculator;
-  exports.Calendar = Calendar;
-  exports.Calendar1 = Calendar1;
-  exports.CalendarArrowDown = CalendarArrowDown;
-  exports.CalendarArrowUp = CalendarArrowUp;
-  exports.CalendarCheck = CalendarCheck;
-  exports.CalendarCheck2 = CalendarCheck2;
-  exports.CalendarClock = CalendarClock;
-  exports.CalendarCog = CalendarCog;
-  exports.CalendarDays = CalendarDays;
-  exports.CalendarFold = CalendarFold;
-  exports.CalendarHeart = CalendarHeart;
-  exports.CalendarMinus = CalendarMinus;
-  exports.CalendarMinus2 = CalendarMinus2;
-  exports.CalendarOff = CalendarOff;
-  exports.CalendarPlus = CalendarPlus;
-  exports.CalendarPlus2 = CalendarPlus2;
-  exports.CalendarRange = CalendarRange;
-  exports.CalendarSearch = CalendarSearch;
-  exports.CalendarSync = CalendarSync;
-  exports.CalendarX = CalendarX;
-  exports.CalendarX2 = CalendarX2;
-  exports.Camera = Camera;
-  exports.CameraOff = CameraOff;
-  exports.CandlestickChart = ChartCandlestick;
-  exports.Candy = Candy;
-  exports.CandyCane = CandyCane;
-  exports.CandyOff = CandyOff;
-  exports.Cannabis = Cannabis;
-  exports.Captions = Captions;
-  exports.CaptionsOff = CaptionsOff;
-  exports.Car = Car;
-  exports.CarFront = CarFront;
-  exports.CarTaxiFront = CarTaxiFront;
-  exports.Caravan = Caravan;
-  exports.Carrot = Carrot;
-  exports.CaseLower = CaseLower;
-  exports.CaseSensitive = CaseSensitive;
-  exports.CaseUpper = CaseUpper;
-  exports.CassetteTape = CassetteTape;
-  exports.Cast = Cast;
-  exports.Castle = Castle;
-  exports.Cat = Cat;
-  exports.Cctv = Cctv;
-  exports.ChartArea = ChartArea;
-  exports.ChartBar = ChartBar;
-  exports.ChartBarBig = ChartBarBig;
-  exports.ChartBarDecreasing = ChartBarDecreasing;
-  exports.ChartBarIncreasing = ChartBarIncreasing;
-  exports.ChartBarStacked = ChartBarStacked;
-  exports.ChartCandlestick = ChartCandlestick;
-  exports.ChartColumn = ChartColumn;
-  exports.ChartColumnBig = ChartColumnBig;
-  exports.ChartColumnDecreasing = ChartColumnDecreasing;
-  exports.ChartColumnIncreasing = ChartColumnIncreasing;
-  exports.ChartColumnStacked = ChartColumnStacked;
-  exports.ChartGantt = ChartGantt;
-  exports.ChartLine = ChartLine;
-  exports.ChartNetwork = ChartNetwork;
-  exports.ChartNoAxesColumn = ChartNoAxesColumn;
-  exports.ChartNoAxesColumnDecreasing = ChartNoAxesColumnDecreasing;
-  exports.ChartNoAxesColumnIncreasing = ChartNoAxesColumnIncreasing;
-  exports.ChartNoAxesCombined = ChartNoAxesCombined;
-  exports.ChartNoAxesGantt = ChartNoAxesGantt;
-  exports.ChartPie = ChartPie;
-  exports.ChartScatter = ChartScatter;
-  exports.ChartSpline = ChartSpline;
-  exports.Check = Check;
-  exports.CheckCheck = CheckCheck;
-  exports.CheckCircle = CircleCheckBig;
-  exports.CheckCircle2 = CircleCheck;
-  exports.CheckSquare = SquareCheckBig;
-  exports.CheckSquare2 = SquareCheck;
-  exports.ChefHat = ChefHat;
-  exports.Cherry = Cherry;
-  exports.ChevronDown = ChevronDown;
-  exports.ChevronDownCircle = CircleChevronDown;
-  exports.ChevronDownSquare = SquareChevronDown;
-  exports.ChevronFirst = ChevronFirst;
-  exports.ChevronLast = ChevronLast;
-  exports.ChevronLeft = ChevronLeft;
-  exports.ChevronLeftCircle = CircleChevronLeft;
-  exports.ChevronLeftSquare = SquareChevronLeft;
-  exports.ChevronRight = ChevronRight;
-  exports.ChevronRightCircle = CircleChevronRight;
-  exports.ChevronRightSquare = SquareChevronRight;
-  exports.ChevronUp = ChevronUp;
-  exports.ChevronUpCircle = CircleChevronUp;
-  exports.ChevronUpSquare = SquareChevronUp;
-  exports.ChevronsDown = ChevronsDown;
-  exports.ChevronsDownUp = ChevronsDownUp;
-  exports.ChevronsLeft = ChevronsLeft;
-  exports.ChevronsLeftRight = ChevronsLeftRight;
-  exports.ChevronsLeftRightEllipsis = ChevronsLeftRightEllipsis;
-  exports.ChevronsRight = ChevronsRight;
-  exports.ChevronsRightLeft = ChevronsRightLeft;
-  exports.ChevronsUp = ChevronsUp;
-  exports.ChevronsUpDown = ChevronsUpDown;
-  exports.Chrome = Chrome;
-  exports.Church = Church;
-  exports.Cigarette = Cigarette;
-  exports.CigaretteOff = CigaretteOff;
-  exports.Circle = Circle;
-  exports.CircleAlert = CircleAlert;
-  exports.CircleArrowDown = CircleArrowDown;
-  exports.CircleArrowLeft = CircleArrowLeft;
-  exports.CircleArrowOutDownLeft = CircleArrowOutDownLeft;
-  exports.CircleArrowOutDownRight = CircleArrowOutDownRight;
-  exports.CircleArrowOutUpLeft = CircleArrowOutUpLeft;
-  exports.CircleArrowOutUpRight = CircleArrowOutUpRight;
-  exports.CircleArrowRight = CircleArrowRight;
-  exports.CircleArrowUp = CircleArrowUp;
-  exports.CircleCheck = CircleCheck;
-  exports.CircleCheckBig = CircleCheckBig;
-  exports.CircleChevronDown = CircleChevronDown;
-  exports.CircleChevronLeft = CircleChevronLeft;
-  exports.CircleChevronRight = CircleChevronRight;
-  exports.CircleChevronUp = CircleChevronUp;
-  exports.CircleDashed = CircleDashed;
-  exports.CircleDivide = CircleDivide;
-  exports.CircleDollarSign = CircleDollarSign;
-  exports.CircleDot = CircleDot;
-  exports.CircleDotDashed = CircleDotDashed;
-  exports.CircleEllipsis = CircleEllipsis;
-  exports.CircleEqual = CircleEqual;
-  exports.CircleFadingArrowUp = CircleFadingArrowUp;
-  exports.CircleFadingPlus = CircleFadingPlus;
-  exports.CircleGauge = CircleGauge;
-  exports.CircleHelp = CircleHelp;
-  exports.CircleMinus = CircleMinus;
-  exports.CircleOff = CircleOff;
-  exports.CircleParking = CircleParking;
-  exports.CircleParkingOff = CircleParkingOff;
-  exports.CirclePause = CirclePause;
-  exports.CirclePercent = CirclePercent;
-  exports.CirclePlay = CirclePlay;
-  exports.CirclePlus = CirclePlus;
-  exports.CirclePower = CirclePower;
-  exports.CircleSlash = CircleSlash;
-  exports.CircleSlash2 = CircleSlash2;
-  exports.CircleSlashed = CircleSlash2;
-  exports.CircleSmall = CircleSmall;
-  exports.CircleStop = CircleStop;
-  exports.CircleUser = CircleUser;
-  exports.CircleUserRound = CircleUserRound;
-  exports.CircleX = CircleX;
-  exports.CircuitBoard = CircuitBoard;
-  exports.Citrus = Citrus;
-  exports.Clapperboard = Clapperboard;
-  exports.Clipboard = Clipboard;
-  exports.ClipboardCheck = ClipboardCheck;
-  exports.ClipboardCopy = ClipboardCopy;
-  exports.ClipboardEdit = ClipboardPen;
-  exports.ClipboardList = ClipboardList;
-  exports.ClipboardMinus = ClipboardMinus;
-  exports.ClipboardPaste = ClipboardPaste;
-  exports.ClipboardPen = ClipboardPen;
-  exports.ClipboardPenLine = ClipboardPenLine;
-  exports.ClipboardPlus = ClipboardPlus;
-  exports.ClipboardSignature = ClipboardPenLine;
-  exports.ClipboardType = ClipboardType;
-  exports.ClipboardX = ClipboardX;
-  exports.Clock = Clock;
-  exports.Clock1 = Clock1;
-  exports.Clock10 = Clock10;
-  exports.Clock11 = Clock11;
-  exports.Clock12 = Clock12;
-  exports.Clock2 = Clock2;
-  exports.Clock3 = Clock3;
-  exports.Clock4 = Clock4;
-  exports.Clock5 = Clock5;
-  exports.Clock6 = Clock6;
-  exports.Clock7 = Clock7;
-  exports.Clock8 = Clock8;
-  exports.Clock9 = Clock9;
-  exports.ClockAlert = ClockAlert;
-  exports.ClockArrowDown = ClockArrowDown;
-  exports.ClockArrowUp = ClockArrowUp;
-  exports.Cloud = Cloud;
-  exports.CloudAlert = CloudAlert;
-  exports.CloudCog = CloudCog;
-  exports.CloudDownload = CloudDownload;
-  exports.CloudDrizzle = CloudDrizzle;
-  exports.CloudFog = CloudFog;
-  exports.CloudHail = CloudHail;
-  exports.CloudLightning = CloudLightning;
-  exports.CloudMoon = CloudMoon;
-  exports.CloudMoonRain = CloudMoonRain;
-  exports.CloudOff = CloudOff;
-  exports.CloudRain = CloudRain;
-  exports.CloudRainWind = CloudRainWind;
-  exports.CloudSnow = CloudSnow;
-  exports.CloudSun = CloudSun;
-  exports.CloudSunRain = CloudSunRain;
-  exports.CloudUpload = CloudUpload;
-  exports.Cloudy = Cloudy;
-  exports.Clover = Clover;
-  exports.Club = Club;
-  exports.Code = Code;
-  exports.Code2 = CodeXml;
-  exports.CodeSquare = SquareCode;
-  exports.CodeXml = CodeXml;
-  exports.Codepen = Codepen;
-  exports.Codesandbox = Codesandbox;
-  exports.Coffee = Coffee;
-  exports.Cog = Cog;
-  exports.Coins = Coins;
-  exports.Columns = Columns2;
-  exports.Columns2 = Columns2;
-  exports.Columns3 = Columns3;
-  exports.Columns4 = Columns4;
-  exports.Combine = Combine;
-  exports.Command = Command;
-  exports.Compass = Compass;
-  exports.Component = Component;
-  exports.Computer = Computer;
-  exports.ConciergeBell = ConciergeBell;
-  exports.Cone = Cone;
-  exports.Construction = Construction;
-  exports.Contact = Contact;
-  exports.Contact2 = ContactRound;
-  exports.ContactRound = ContactRound;
-  exports.Container = Container;
-  exports.Contrast = Contrast;
-  exports.Cookie = Cookie;
-  exports.CookingPot = CookingPot;
-  exports.Copy = Copy;
-  exports.CopyCheck = CopyCheck;
-  exports.CopyMinus = CopyMinus;
-  exports.CopyPlus = CopyPlus;
-  exports.CopySlash = CopySlash;
-  exports.CopyX = CopyX;
-  exports.Copyleft = Copyleft;
-  exports.Copyright = Copyright;
-  exports.CornerDownLeft = CornerDownLeft;
-  exports.CornerDownRight = CornerDownRight;
-  exports.CornerLeftDown = CornerLeftDown;
-  exports.CornerLeftUp = CornerLeftUp;
-  exports.CornerRightDown = CornerRightDown;
-  exports.CornerRightUp = CornerRightUp;
-  exports.CornerUpLeft = CornerUpLeft;
-  exports.CornerUpRight = CornerUpRight;
-  exports.Cpu = Cpu;
-  exports.CreativeCommons = CreativeCommons;
-  exports.CreditCard = CreditCard;
-  exports.Croissant = Croissant;
-  exports.Crop = Crop;
-  exports.Cross = Cross;
-  exports.Crosshair = Crosshair;
-  exports.Crown = Crown;
-  exports.Cuboid = Cuboid;
-  exports.CupSoda = CupSoda;
-  exports.CurlyBraces = Braces;
-  exports.Currency = Currency;
-  exports.Cylinder = Cylinder;
-  exports.Dam = Dam;
-  exports.Database = Database;
-  exports.DatabaseBackup = DatabaseBackup;
-  exports.DatabaseZap = DatabaseZap;
-  exports.Delete = Delete;
-  exports.Dessert = Dessert;
-  exports.Diameter = Diameter;
-  exports.Diamond = Diamond;
-  exports.DiamondMinus = DiamondMinus;
-  exports.DiamondPercent = DiamondPercent;
-  exports.DiamondPlus = DiamondPlus;
-  exports.Dice1 = Dice1;
-  exports.Dice2 = Dice2;
-  exports.Dice3 = Dice3;
-  exports.Dice4 = Dice4;
-  exports.Dice5 = Dice5;
-  exports.Dice6 = Dice6;
-  exports.Dices = Dices;
-  exports.Diff = Diff;
-  exports.Disc = Disc;
-  exports.Disc2 = Disc2;
-  exports.Disc3 = Disc3;
-  exports.DiscAlbum = DiscAlbum;
-  exports.Divide = Divide;
-  exports.DivideCircle = CircleDivide;
-  exports.DivideSquare = SquareDivide;
-  exports.Dna = Dna;
-  exports.DnaOff = DnaOff;
-  exports.Dock = Dock;
-  exports.Dog = Dog;
-  exports.DollarSign = DollarSign;
-  exports.Donut = Donut;
-  exports.DoorClosed = DoorClosed;
-  exports.DoorOpen = DoorOpen;
-  exports.Dot = Dot;
-  exports.DotSquare = SquareDot;
-  exports.Download = Download;
-  exports.DownloadCloud = CloudDownload;
-  exports.DraftingCompass = DraftingCompass;
-  exports.Drama = Drama;
-  exports.Dribbble = Dribbble;
-  exports.Drill = Drill;
-  exports.Droplet = Droplet;
-  exports.DropletOff = DropletOff;
-  exports.Droplets = Droplets;
-  exports.Drum = Drum;
-  exports.Drumstick = Drumstick;
-  exports.Dumbbell = Dumbbell;
-  exports.Ear = Ear;
-  exports.EarOff = EarOff;
-  exports.Earth = Earth;
-  exports.EarthLock = EarthLock;
-  exports.Eclipse = Eclipse;
-  exports.Edit = SquarePen;
-  exports.Edit2 = Pen;
-  exports.Edit3 = PenLine;
-  exports.Egg = Egg;
-  exports.EggFried = EggFried;
-  exports.EggOff = EggOff;
-  exports.Ellipsis = Ellipsis;
-  exports.EllipsisVertical = EllipsisVertical;
-  exports.Equal = Equal;
-  exports.EqualApproximately = EqualApproximately;
-  exports.EqualNot = EqualNot;
-  exports.EqualSquare = SquareEqual;
-  exports.Eraser = Eraser;
-  exports.EthernetPort = EthernetPort;
-  exports.Euro = Euro;
-  exports.Expand = Expand;
-  exports.ExternalLink = ExternalLink;
-  exports.Eye = Eye;
-  exports.EyeClosed = EyeClosed;
-  exports.EyeOff = EyeOff;
-  exports.Facebook = Facebook;
-  exports.Factory = Factory;
-  exports.Fan = Fan;
-  exports.FastForward = FastForward;
-  exports.Feather = Feather;
-  exports.Fence = Fence;
-  exports.FerrisWheel = FerrisWheel;
-  exports.Figma = Figma;
-  exports.File = File;
-  exports.FileArchive = FileArchive;
-  exports.FileAudio = FileAudio;
-  exports.FileAudio2 = FileAudio2;
-  exports.FileAxis3D = FileAxis3d;
-  exports.FileAxis3d = FileAxis3d;
-  exports.FileBadge = FileBadge;
-  exports.FileBadge2 = FileBadge2;
-  exports.FileBarChart = FileChartColumnIncreasing;
-  exports.FileBarChart2 = FileChartColumn;
-  exports.FileBox = FileBox;
-  exports.FileChartColumn = FileChartColumn;
-  exports.FileChartColumnIncreasing = FileChartColumnIncreasing;
-  exports.FileChartLine = FileChartLine;
-  exports.FileChartPie = FileChartPie;
-  exports.FileCheck = FileCheck;
-  exports.FileCheck2 = FileCheck2;
-  exports.FileClock = FileClock;
-  exports.FileCode = FileCode;
-  exports.FileCode2 = FileCode2;
-  exports.FileCog = FileCog;
-  exports.FileCog2 = FileCog;
-  exports.FileDiff = FileDiff;
-  exports.FileDigit = FileDigit;
-  exports.FileDown = FileDown;
-  exports.FileEdit = FilePen;
-  exports.FileHeart = FileHeart;
-  exports.FileImage = FileImage;
-  exports.FileInput = FileInput;
-  exports.FileJson = FileJson;
-  exports.FileJson2 = FileJson2;
-  exports.FileKey = FileKey;
-  exports.FileKey2 = FileKey2;
-  exports.FileLineChart = FileChartLine;
-  exports.FileLock = FileLock;
-  exports.FileLock2 = FileLock2;
-  exports.FileMinus = FileMinus;
-  exports.FileMinus2 = FileMinus2;
-  exports.FileMusic = FileMusic;
-  exports.FileOutput = FileOutput;
-  exports.FilePen = FilePen;
-  exports.FilePenLine = FilePenLine;
-  exports.FilePieChart = FileChartPie;
-  exports.FilePlus = FilePlus;
-  exports.FilePlus2 = FilePlus2;
-  exports.FileQuestion = FileQuestion;
-  exports.FileScan = FileScan;
-  exports.FileSearch = FileSearch;
-  exports.FileSearch2 = FileSearch2;
-  exports.FileSignature = FilePenLine;
-  exports.FileSliders = FileSliders;
-  exports.FileSpreadsheet = FileSpreadsheet;
-  exports.FileStack = FileStack;
-  exports.FileSymlink = FileSymlink;
-  exports.FileTerminal = FileTerminal;
-  exports.FileText = FileText;
-  exports.FileType = FileType;
-  exports.FileType2 = FileType2;
-  exports.FileUp = FileUp;
-  exports.FileUser = FileUser;
-  exports.FileVideo = FileVideo;
-  exports.FileVideo2 = FileVideo2;
-  exports.FileVolume = FileVolume;
-  exports.FileVolume2 = FileVolume2;
-  exports.FileWarning = FileWarning;
-  exports.FileX = FileX;
-  exports.FileX2 = FileX2;
-  exports.Files = Files;
-  exports.Film = Film;
-  exports.Filter = Filter;
-  exports.FilterX = FilterX;
-  exports.Fingerprint = Fingerprint;
-  exports.FireExtinguisher = FireExtinguisher;
-  exports.Fish = Fish;
-  exports.FishOff = FishOff;
-  exports.FishSymbol = FishSymbol;
-  exports.Flag = Flag;
-  exports.FlagOff = FlagOff;
-  exports.FlagTriangleLeft = FlagTriangleLeft;
-  exports.FlagTriangleRight = FlagTriangleRight;
-  exports.Flame = Flame;
-  exports.FlameKindling = FlameKindling;
-  exports.Flashlight = Flashlight;
-  exports.FlashlightOff = FlashlightOff;
-  exports.FlaskConical = FlaskConical;
-  exports.FlaskConicalOff = FlaskConicalOff;
-  exports.FlaskRound = FlaskRound;
-  exports.FlipHorizontal = FlipHorizontal;
-  exports.FlipHorizontal2 = FlipHorizontal2;
-  exports.FlipVertical = FlipVertical;
-  exports.FlipVertical2 = FlipVertical2;
-  exports.Flower = Flower;
-  exports.Flower2 = Flower2;
-  exports.Focus = Focus;
-  exports.FoldHorizontal = FoldHorizontal;
-  exports.FoldVertical = FoldVertical;
-  exports.Folder = Folder;
-  exports.FolderArchive = FolderArchive;
-  exports.FolderCheck = FolderCheck;
-  exports.FolderClock = FolderClock;
-  exports.FolderClosed = FolderClosed;
-  exports.FolderCode = FolderCode;
-  exports.FolderCog = FolderCog;
-  exports.FolderCog2 = FolderCog;
-  exports.FolderDot = FolderDot;
-  exports.FolderDown = FolderDown;
-  exports.FolderEdit = FolderPen;
-  exports.FolderGit = FolderGit;
-  exports.FolderGit2 = FolderGit2;
-  exports.FolderHeart = FolderHeart;
-  exports.FolderInput = FolderInput;
-  exports.FolderKanban = FolderKanban;
-  exports.FolderKey = FolderKey;
-  exports.FolderLock = FolderLock;
-  exports.FolderMinus = FolderMinus;
-  exports.FolderOpen = FolderOpen;
-  exports.FolderOpenDot = FolderOpenDot;
-  exports.FolderOutput = FolderOutput;
-  exports.FolderPen = FolderPen;
-  exports.FolderPlus = FolderPlus;
-  exports.FolderRoot = FolderRoot;
-  exports.FolderSearch = FolderSearch;
-  exports.FolderSearch2 = FolderSearch2;
-  exports.FolderSymlink = FolderSymlink;
-  exports.FolderSync = FolderSync;
-  exports.FolderTree = FolderTree;
-  exports.FolderUp = FolderUp;
-  exports.FolderX = FolderX;
-  exports.Folders = Folders;
-  exports.Footprints = Footprints;
-  exports.ForkKnife = Utensils;
-  exports.ForkKnifeCrossed = UtensilsCrossed;
-  exports.Forklift = Forklift;
-  exports.FormInput = RectangleEllipsis;
-  exports.Forward = Forward;
-  exports.Frame = Frame;
-  exports.Framer = Framer;
-  exports.Frown = Frown;
-  exports.Fuel = Fuel;
-  exports.Fullscreen = Fullscreen;
-  exports.FunctionSquare = SquareFunction;
-  exports.GalleryHorizontal = GalleryHorizontal;
-  exports.GalleryHorizontalEnd = GalleryHorizontalEnd;
-  exports.GalleryThumbnails = GalleryThumbnails;
-  exports.GalleryVertical = GalleryVertical;
-  exports.GalleryVerticalEnd = GalleryVerticalEnd;
-  exports.Gamepad = Gamepad;
-  exports.Gamepad2 = Gamepad2;
-  exports.GanttChart = ChartNoAxesGantt;
-  exports.GanttChartSquare = SquareChartGantt;
-  exports.Gauge = Gauge;
-  exports.GaugeCircle = CircleGauge;
-  exports.Gavel = Gavel;
-  exports.Gem = Gem;
-  exports.Ghost = Ghost;
-  exports.Gift = Gift;
-  exports.GitBranch = GitBranch;
-  exports.GitBranchPlus = GitBranchPlus;
-  exports.GitCommit = GitCommitHorizontal;
-  exports.GitCommitHorizontal = GitCommitHorizontal;
-  exports.GitCommitVertical = GitCommitVertical;
-  exports.GitCompare = GitCompare;
-  exports.GitCompareArrows = GitCompareArrows;
-  exports.GitFork = GitFork;
-  exports.GitGraph = GitGraph;
-  exports.GitMerge = GitMerge;
-  exports.GitPullRequest = GitPullRequest;
-  exports.GitPullRequestArrow = GitPullRequestArrow;
-  exports.GitPullRequestClosed = GitPullRequestClosed;
-  exports.GitPullRequestCreate = GitPullRequestCreate;
-  exports.GitPullRequestCreateArrow = GitPullRequestCreateArrow;
-  exports.GitPullRequestDraft = GitPullRequestDraft;
-  exports.Github = Github;
-  exports.Gitlab = Gitlab;
-  exports.GlassWater = GlassWater;
-  exports.Glasses = Glasses;
-  exports.Globe = Globe;
-  exports.Globe2 = Earth;
-  exports.GlobeLock = GlobeLock;
-  exports.Goal = Goal;
-  exports.Grab = Grab;
-  exports.GraduationCap = GraduationCap;
-  exports.Grape = Grape;
-  exports.Grid = Grid3x3;
-  exports.Grid2X2 = Grid2x2;
-  exports.Grid2X2Check = Grid2x2Check;
-  exports.Grid2X2Plus = Grid2x2Plus;
-  exports.Grid2X2X = Grid2x2X;
-  exports.Grid2x2 = Grid2x2;
-  exports.Grid2x2Check = Grid2x2Check;
-  exports.Grid2x2Plus = Grid2x2Plus;
-  exports.Grid2x2X = Grid2x2X;
-  exports.Grid3X3 = Grid3x3;
-  exports.Grid3x3 = Grid3x3;
-  exports.Grip = Grip;
-  exports.GripHorizontal = GripHorizontal;
-  exports.GripVertical = GripVertical;
-  exports.Group = Group;
-  exports.Guitar = Guitar;
-  exports.Ham = Ham;
-  exports.Hammer = Hammer;
-  exports.Hand = Hand;
-  exports.HandCoins = HandCoins;
-  exports.HandHeart = HandHeart;
-  exports.HandHelping = HandHelping;
-  exports.HandMetal = HandMetal;
-  exports.HandPlatter = HandPlatter;
-  exports.Handshake = Handshake;
-  exports.HardDrive = HardDrive;
-  exports.HardDriveDownload = HardDriveDownload;
-  exports.HardDriveUpload = HardDriveUpload;
-  exports.HardHat = HardHat;
-  exports.Hash = Hash;
-  exports.Haze = Haze;
-  exports.HdmiPort = HdmiPort;
-  exports.Heading = Heading;
-  exports.Heading1 = Heading1;
-  exports.Heading2 = Heading2;
-  exports.Heading3 = Heading3;
-  exports.Heading4 = Heading4;
-  exports.Heading5 = Heading5;
-  exports.Heading6 = Heading6;
-  exports.HeadphoneOff = HeadphoneOff;
-  exports.Headphones = Headphones;
-  exports.Headset = Headset;
-  exports.Heart = Heart;
-  exports.HeartCrack = HeartCrack;
-  exports.HeartHandshake = HeartHandshake;
-  exports.HeartOff = HeartOff;
-  exports.HeartPulse = HeartPulse;
-  exports.Heater = Heater;
-  exports.HelpCircle = CircleHelp;
-  exports.HelpingHand = HandHelping;
-  exports.Hexagon = Hexagon;
-  exports.Highlighter = Highlighter;
-  exports.History = History;
-  exports.Home = House;
-  exports.Hop = Hop;
-  exports.HopOff = HopOff;
-  exports.Hospital = Hospital;
-  exports.Hotel = Hotel;
-  exports.Hourglass = Hourglass;
-  exports.House = House;
-  exports.HousePlug = HousePlug;
-  exports.HousePlus = HousePlus;
-  exports.HouseWifi = HouseWifi;
-  exports.IceCream = IceCreamCone;
-  exports.IceCream2 = IceCreamBowl;
-  exports.IceCreamBowl = IceCreamBowl;
-  exports.IceCreamCone = IceCreamCone;
-  exports.IdCard = IdCard;
-  exports.Image = Image;
-  exports.ImageDown = ImageDown;
-  exports.ImageMinus = ImageMinus;
-  exports.ImageOff = ImageOff;
-  exports.ImagePlay = ImagePlay;
-  exports.ImagePlus = ImagePlus;
-  exports.ImageUp = ImageUp;
-  exports.ImageUpscale = ImageUpscale;
-  exports.Images = Images;
-  exports.Import = Import;
-  exports.Inbox = Inbox;
-  exports.Indent = IndentIncrease;
-  exports.IndentDecrease = IndentDecrease;
-  exports.IndentIncrease = IndentIncrease;
-  exports.IndianRupee = IndianRupee;
-  exports.Infinity = Infinity;
-  exports.Info = Info;
-  exports.Inspect = SquareMousePointer;
-  exports.InspectionPanel = InspectionPanel;
-  exports.Instagram = Instagram;
-  exports.Italic = Italic;
-  exports.IterationCcw = IterationCcw;
-  exports.IterationCw = IterationCw;
-  exports.JapaneseYen = JapaneseYen;
-  exports.Joystick = Joystick;
-  exports.Kanban = Kanban;
-  exports.KanbanSquare = SquareKanban;
-  exports.KanbanSquareDashed = SquareDashedKanban;
-  exports.Key = Key;
-  exports.KeyRound = KeyRound;
-  exports.KeySquare = KeySquare;
-  exports.Keyboard = Keyboard;
-  exports.KeyboardMusic = KeyboardMusic;
-  exports.KeyboardOff = KeyboardOff;
-  exports.Lamp = Lamp;
-  exports.LampCeiling = LampCeiling;
-  exports.LampDesk = LampDesk;
-  exports.LampFloor = LampFloor;
-  exports.LampWallDown = LampWallDown;
-  exports.LampWallUp = LampWallUp;
-  exports.LandPlot = LandPlot;
-  exports.Landmark = Landmark;
-  exports.Languages = Languages;
-  exports.Laptop = Laptop;
-  exports.Laptop2 = LaptopMinimal;
-  exports.LaptopMinimal = LaptopMinimal;
-  exports.LaptopMinimalCheck = LaptopMinimalCheck;
-  exports.Lasso = Lasso;
-  exports.LassoSelect = LassoSelect;
-  exports.Laugh = Laugh;
-  exports.Layers = Layers;
-  exports.Layers2 = Layers2;
-  exports.Layers3 = Layers;
-  exports.Layout = PanelsTopLeft;
-  exports.LayoutDashboard = LayoutDashboard;
-  exports.LayoutGrid = LayoutGrid;
-  exports.LayoutList = LayoutList;
-  exports.LayoutPanelLeft = LayoutPanelLeft;
-  exports.LayoutPanelTop = LayoutPanelTop;
-  exports.LayoutTemplate = LayoutTemplate;
-  exports.Leaf = Leaf;
-  exports.LeafyGreen = LeafyGreen;
-  exports.Lectern = Lectern;
-  exports.LetterText = LetterText;
-  exports.Library = Library;
-  exports.LibraryBig = LibraryBig;
-  exports.LibrarySquare = SquareLibrary;
-  exports.LifeBuoy = LifeBuoy;
-  exports.Ligature = Ligature;
-  exports.Lightbulb = Lightbulb;
-  exports.LightbulbOff = LightbulbOff;
-  exports.LineChart = ChartLine;
-  exports.Link = Link;
-  exports.Link2 = Link2;
-  exports.Link2Off = Link2Off;
-  exports.Linkedin = Linkedin;
-  exports.List = List;
-  exports.ListCheck = ListCheck;
-  exports.ListChecks = ListChecks;
-  exports.ListCollapse = ListCollapse;
-  exports.ListEnd = ListEnd;
-  exports.ListFilter = ListFilter;
-  exports.ListFilterPlus = ListFilterPlus;
-  exports.ListMinus = ListMinus;
-  exports.ListMusic = ListMusic;
-  exports.ListOrdered = ListOrdered;
-  exports.ListPlus = ListPlus;
-  exports.ListRestart = ListRestart;
-  exports.ListStart = ListStart;
-  exports.ListTodo = ListTodo;
-  exports.ListTree = ListTree;
-  exports.ListVideo = ListVideo;
-  exports.ListX = ListX;
-  exports.Loader = Loader;
-  exports.Loader2 = LoaderCircle;
-  exports.LoaderCircle = LoaderCircle;
-  exports.LoaderPinwheel = LoaderPinwheel;
-  exports.Locate = Locate;
-  exports.LocateFixed = LocateFixed;
-  exports.LocateOff = LocateOff;
-  exports.Lock = Lock;
-  exports.LockKeyhole = LockKeyhole;
-  exports.LockKeyholeOpen = LockKeyholeOpen;
-  exports.LockOpen = LockOpen;
-  exports.LogIn = LogIn;
-  exports.LogOut = LogOut;
-  exports.Logs = Logs;
-  exports.Lollipop = Lollipop;
-  exports.Luggage = Luggage;
-  exports.MSquare = SquareM;
-  exports.Magnet = Magnet;
-  exports.Mail = Mail;
-  exports.MailCheck = MailCheck;
-  exports.MailMinus = MailMinus;
-  exports.MailOpen = MailOpen;
-  exports.MailPlus = MailPlus;
-  exports.MailQuestion = MailQuestion;
-  exports.MailSearch = MailSearch;
-  exports.MailWarning = MailWarning;
-  exports.MailX = MailX;
-  exports.Mailbox = Mailbox;
-  exports.Mails = Mails;
-  exports.Map = Map;
-  exports.MapPin = MapPin;
-  exports.MapPinCheck = MapPinCheck;
-  exports.MapPinCheckInside = MapPinCheckInside;
-  exports.MapPinHouse = MapPinHouse;
-  exports.MapPinMinus = MapPinMinus;
-  exports.MapPinMinusInside = MapPinMinusInside;
-  exports.MapPinOff = MapPinOff;
-  exports.MapPinPlus = MapPinPlus;
-  exports.MapPinPlusInside = MapPinPlusInside;
-  exports.MapPinX = MapPinX;
-  exports.MapPinXInside = MapPinXInside;
-  exports.MapPinned = MapPinned;
-  exports.MapPlus = MapPlus;
-  exports.Mars = Mars;
-  exports.MarsStroke = MarsStroke;
-  exports.Martini = Martini;
-  exports.Maximize = Maximize;
-  exports.Maximize2 = Maximize2;
-  exports.Medal = Medal;
-  exports.Megaphone = Megaphone;
-  exports.MegaphoneOff = MegaphoneOff;
-  exports.Meh = Meh;
-  exports.MemoryStick = MemoryStick;
-  exports.Menu = Menu;
-  exports.MenuSquare = SquareMenu;
-  exports.Merge = Merge;
-  exports.MessageCircle = MessageCircle;
-  exports.MessageCircleCode = MessageCircleCode;
-  exports.MessageCircleDashed = MessageCircleDashed;
-  exports.MessageCircleHeart = MessageCircleHeart;
-  exports.MessageCircleMore = MessageCircleMore;
-  exports.MessageCircleOff = MessageCircleOff;
-  exports.MessageCirclePlus = MessageCirclePlus;
-  exports.MessageCircleQuestion = MessageCircleQuestion;
-  exports.MessageCircleReply = MessageCircleReply;
-  exports.MessageCircleWarning = MessageCircleWarning;
-  exports.MessageCircleX = MessageCircleX;
-  exports.MessageSquare = MessageSquare;
-  exports.MessageSquareCode = MessageSquareCode;
-  exports.MessageSquareDashed = MessageSquareDashed;
-  exports.MessageSquareDiff = MessageSquareDiff;
-  exports.MessageSquareDot = MessageSquareDot;
-  exports.MessageSquareHeart = MessageSquareHeart;
-  exports.MessageSquareLock = MessageSquareLock;
-  exports.MessageSquareMore = MessageSquareMore;
-  exports.MessageSquareOff = MessageSquareOff;
-  exports.MessageSquarePlus = MessageSquarePlus;
-  exports.MessageSquareQuote = MessageSquareQuote;
-  exports.MessageSquareReply = MessageSquareReply;
-  exports.MessageSquareShare = MessageSquareShare;
-  exports.MessageSquareText = MessageSquareText;
-  exports.MessageSquareWarning = MessageSquareWarning;
-  exports.MessageSquareX = MessageSquareX;
-  exports.MessagesSquare = MessagesSquare;
-  exports.Mic = Mic;
-  exports.Mic2 = MicVocal;
-  exports.MicOff = MicOff;
-  exports.MicVocal = MicVocal;
-  exports.Microchip = Microchip;
-  exports.Microscope = Microscope;
-  exports.Microwave = Microwave;
-  exports.Milestone = Milestone;
-  exports.Milk = Milk;
-  exports.MilkOff = MilkOff;
-  exports.Minimize = Minimize;
-  exports.Minimize2 = Minimize2;
-  exports.Minus = Minus;
-  exports.MinusCircle = CircleMinus;
-  exports.MinusSquare = SquareMinus;
-  exports.Monitor = Monitor;
-  exports.MonitorCheck = MonitorCheck;
-  exports.MonitorCog = MonitorCog;
-  exports.MonitorDot = MonitorDot;
-  exports.MonitorDown = MonitorDown;
-  exports.MonitorOff = MonitorOff;
-  exports.MonitorPause = MonitorPause;
-  exports.MonitorPlay = MonitorPlay;
-  exports.MonitorSmartphone = MonitorSmartphone;
-  exports.MonitorSpeaker = MonitorSpeaker;
-  exports.MonitorStop = MonitorStop;
-  exports.MonitorUp = MonitorUp;
-  exports.MonitorX = MonitorX;
-  exports.Moon = Moon;
-  exports.MoonStar = MoonStar;
-  exports.MoreHorizontal = Ellipsis;
-  exports.MoreVertical = EllipsisVertical;
-  exports.Mountain = Mountain;
-  exports.MountainSnow = MountainSnow;
-  exports.Mouse = Mouse;
-  exports.MouseOff = MouseOff;
-  exports.MousePointer = MousePointer;
-  exports.MousePointer2 = MousePointer2;
-  exports.MousePointerBan = MousePointerBan;
-  exports.MousePointerClick = MousePointerClick;
-  exports.MousePointerSquareDashed = SquareDashedMousePointer;
-  exports.Move = Move;
-  exports.Move3D = Move3d;
-  exports.Move3d = Move3d;
-  exports.MoveDiagonal = MoveDiagonal;
-  exports.MoveDiagonal2 = MoveDiagonal2;
-  exports.MoveDown = MoveDown;
-  exports.MoveDownLeft = MoveDownLeft;
-  exports.MoveDownRight = MoveDownRight;
-  exports.MoveHorizontal = MoveHorizontal;
-  exports.MoveLeft = MoveLeft;
-  exports.MoveRight = MoveRight;
-  exports.MoveUp = MoveUp;
-  exports.MoveUpLeft = MoveUpLeft;
-  exports.MoveUpRight = MoveUpRight;
-  exports.MoveVertical = MoveVertical;
-  exports.Music = Music;
-  exports.Music2 = Music2;
-  exports.Music3 = Music3;
-  exports.Music4 = Music4;
-  exports.Navigation = Navigation;
-  exports.Navigation2 = Navigation2;
-  exports.Navigation2Off = Navigation2Off;
-  exports.NavigationOff = NavigationOff;
-  exports.Network = Network;
-  exports.Newspaper = Newspaper;
-  exports.Nfc = Nfc;
-  exports.NonBinary = NonBinary;
-  exports.Notebook = Notebook;
-  exports.NotebookPen = NotebookPen;
-  exports.NotebookTabs = NotebookTabs;
-  exports.NotebookText = NotebookText;
-  exports.NotepadText = NotepadText;
-  exports.NotepadTextDashed = NotepadTextDashed;
-  exports.Nut = Nut;
-  exports.NutOff = NutOff;
-  exports.Octagon = Octagon;
-  exports.OctagonAlert = OctagonAlert;
-  exports.OctagonMinus = OctagonMinus;
-  exports.OctagonPause = OctagonPause;
-  exports.OctagonX = OctagonX;
-  exports.Omega = Omega;
-  exports.Option = Option;
-  exports.Orbit = Orbit;
-  exports.Origami = Origami;
-  exports.Outdent = IndentDecrease;
-  exports.Package = Package;
-  exports.Package2 = Package2;
-  exports.PackageCheck = PackageCheck;
-  exports.PackageMinus = PackageMinus;
-  exports.PackageOpen = PackageOpen;
-  exports.PackagePlus = PackagePlus;
-  exports.PackageSearch = PackageSearch;
-  exports.PackageX = PackageX;
-  exports.PaintBucket = PaintBucket;
-  exports.PaintRoller = PaintRoller;
-  exports.Paintbrush = Paintbrush;
-  exports.Paintbrush2 = PaintbrushVertical;
-  exports.PaintbrushVertical = PaintbrushVertical;
-  exports.Palette = Palette;
-  exports.Palmtree = TreePalm;
-  exports.PanelBottom = PanelBottom;
-  exports.PanelBottomClose = PanelBottomClose;
-  exports.PanelBottomDashed = PanelBottomDashed;
-  exports.PanelBottomInactive = PanelBottomDashed;
-  exports.PanelBottomOpen = PanelBottomOpen;
-  exports.PanelLeft = PanelLeft;
-  exports.PanelLeftClose = PanelLeftClose;
-  exports.PanelLeftDashed = PanelLeftDashed;
-  exports.PanelLeftInactive = PanelLeftDashed;
-  exports.PanelLeftOpen = PanelLeftOpen;
-  exports.PanelRight = PanelRight;
-  exports.PanelRightClose = PanelRightClose;
-  exports.PanelRightDashed = PanelRightDashed;
-  exports.PanelRightInactive = PanelRightDashed;
-  exports.PanelRightOpen = PanelRightOpen;
-  exports.PanelTop = PanelTop;
-  exports.PanelTopClose = PanelTopClose;
-  exports.PanelTopDashed = PanelTopDashed;
-  exports.PanelTopInactive = PanelTopDashed;
-  exports.PanelTopOpen = PanelTopOpen;
-  exports.PanelsLeftBottom = PanelsLeftBottom;
-  exports.PanelsLeftRight = Columns3;
-  exports.PanelsRightBottom = PanelsRightBottom;
-  exports.PanelsTopBottom = Rows3;
-  exports.PanelsTopLeft = PanelsTopLeft;
-  exports.Paperclip = Paperclip;
-  exports.Parentheses = Parentheses;
-  exports.ParkingCircle = CircleParking;
-  exports.ParkingCircleOff = CircleParkingOff;
-  exports.ParkingMeter = ParkingMeter;
-  exports.ParkingSquare = SquareParking;
-  exports.ParkingSquareOff = SquareParkingOff;
-  exports.PartyPopper = PartyPopper;
-  exports.Pause = Pause;
-  exports.PauseCircle = CirclePause;
-  exports.PauseOctagon = OctagonPause;
-  exports.PawPrint = PawPrint;
-  exports.PcCase = PcCase;
-  exports.Pen = Pen;
-  exports.PenBox = SquarePen;
-  exports.PenLine = PenLine;
-  exports.PenOff = PenOff;
-  exports.PenSquare = SquarePen;
-  exports.PenTool = PenTool;
-  exports.Pencil = Pencil;
-  exports.PencilLine = PencilLine;
-  exports.PencilOff = PencilOff;
-  exports.PencilRuler = PencilRuler;
-  exports.Pentagon = Pentagon;
-  exports.Percent = Percent;
-  exports.PercentCircle = CirclePercent;
-  exports.PercentDiamond = DiamondPercent;
-  exports.PercentSquare = SquarePercent;
-  exports.PersonStanding = PersonStanding;
-  exports.PhilippinePeso = PhilippinePeso;
-  exports.Phone = Phone;
-  exports.PhoneCall = PhoneCall;
-  exports.PhoneForwarded = PhoneForwarded;
-  exports.PhoneIncoming = PhoneIncoming;
-  exports.PhoneMissed = PhoneMissed;
-  exports.PhoneOff = PhoneOff;
-  exports.PhoneOutgoing = PhoneOutgoing;
-  exports.Pi = Pi;
-  exports.PiSquare = SquarePi;
-  exports.Piano = Piano;
-  exports.Pickaxe = Pickaxe;
-  exports.PictureInPicture = PictureInPicture;
-  exports.PictureInPicture2 = PictureInPicture2;
-  exports.PieChart = ChartPie;
-  exports.PiggyBank = PiggyBank;
-  exports.Pilcrow = Pilcrow;
-  exports.PilcrowLeft = PilcrowLeft;
-  exports.PilcrowRight = PilcrowRight;
-  exports.PilcrowSquare = SquarePilcrow;
-  exports.Pill = Pill;
-  exports.PillBottle = PillBottle;
-  exports.Pin = Pin;
-  exports.PinOff = PinOff;
-  exports.Pipette = Pipette;
-  exports.Pizza = Pizza;
-  exports.Plane = Plane;
-  exports.PlaneLanding = PlaneLanding;
-  exports.PlaneTakeoff = PlaneTakeoff;
-  exports.Play = Play;
-  exports.PlayCircle = CirclePlay;
-  exports.PlaySquare = SquarePlay;
-  exports.Plug = Plug;
-  exports.Plug2 = Plug2;
-  exports.PlugZap = PlugZap;
-  exports.PlugZap2 = PlugZap;
-  exports.Plus = Plus;
-  exports.PlusCircle = CirclePlus;
-  exports.PlusSquare = SquarePlus;
-  exports.Pocket = Pocket;
-  exports.PocketKnife = PocketKnife;
-  exports.Podcast = Podcast;
-  exports.Pointer = Pointer;
-  exports.PointerOff = PointerOff;
-  exports.Popcorn = Popcorn;
-  exports.Popsicle = Popsicle;
-  exports.PoundSterling = PoundSterling;
-  exports.Power = Power;
-  exports.PowerCircle = CirclePower;
-  exports.PowerOff = PowerOff;
-  exports.PowerSquare = SquarePower;
-  exports.Presentation = Presentation;
-  exports.Printer = Printer;
-  exports.PrinterCheck = PrinterCheck;
-  exports.Projector = Projector;
-  exports.Proportions = Proportions;
-  exports.Puzzle = Puzzle;
-  exports.Pyramid = Pyramid;
-  exports.QrCode = QrCode;
-  exports.Quote = Quote;
-  exports.Rabbit = Rabbit;
-  exports.Radar = Radar;
-  exports.Radiation = Radiation;
-  exports.Radical = Radical;
-  exports.Radio = Radio;
-  exports.RadioReceiver = RadioReceiver;
-  exports.RadioTower = RadioTower;
-  exports.Radius = Radius;
-  exports.RailSymbol = RailSymbol;
-  exports.Rainbow = Rainbow;
-  exports.Rat = Rat;
-  exports.Ratio = Ratio;
-  exports.Receipt = Receipt;
-  exports.ReceiptCent = ReceiptCent;
-  exports.ReceiptEuro = ReceiptEuro;
-  exports.ReceiptIndianRupee = ReceiptIndianRupee;
-  exports.ReceiptJapaneseYen = ReceiptJapaneseYen;
-  exports.ReceiptPoundSterling = ReceiptPoundSterling;
-  exports.ReceiptRussianRuble = ReceiptRussianRuble;
-  exports.ReceiptSwissFranc = ReceiptSwissFranc;
-  exports.ReceiptText = ReceiptText;
-  exports.RectangleEllipsis = RectangleEllipsis;
-  exports.RectangleHorizontal = RectangleHorizontal;
-  exports.RectangleVertical = RectangleVertical;
-  exports.Recycle = Recycle;
-  exports.Redo = Redo;
-  exports.Redo2 = Redo2;
-  exports.RedoDot = RedoDot;
-  exports.RefreshCcw = RefreshCcw;
-  exports.RefreshCcwDot = RefreshCcwDot;
-  exports.RefreshCw = RefreshCw;
-  exports.RefreshCwOff = RefreshCwOff;
-  exports.Refrigerator = Refrigerator;
-  exports.Regex = Regex;
-  exports.RemoveFormatting = RemoveFormatting;
-  exports.Repeat = Repeat;
-  exports.Repeat1 = Repeat1;
-  exports.Repeat2 = Repeat2;
-  exports.Replace = Replace;
-  exports.ReplaceAll = ReplaceAll;
-  exports.Reply = Reply;
-  exports.ReplyAll = ReplyAll;
-  exports.Rewind = Rewind;
-  exports.Ribbon = Ribbon;
-  exports.Rocket = Rocket;
-  exports.RockingChair = RockingChair;
-  exports.RollerCoaster = RollerCoaster;
-  exports.Rotate3D = Rotate3d;
-  exports.Rotate3d = Rotate3d;
-  exports.RotateCcw = RotateCcw;
-  exports.RotateCcwSquare = RotateCcwSquare;
-  exports.RotateCw = RotateCw;
-  exports.RotateCwSquare = RotateCwSquare;
-  exports.Route = Route;
-  exports.RouteOff = RouteOff;
-  exports.Router = Router;
-  exports.Rows = Rows2;
-  exports.Rows2 = Rows2;
-  exports.Rows3 = Rows3;
-  exports.Rows4 = Rows4;
-  exports.Rss = Rss;
-  exports.Ruler = Ruler;
-  exports.RussianRuble = RussianRuble;
-  exports.Sailboat = Sailboat;
-  exports.Salad = Salad;
-  exports.Sandwich = Sandwich;
-  exports.Satellite = Satellite;
-  exports.SatelliteDish = SatelliteDish;
-  exports.Save = Save;
-  exports.SaveAll = SaveAll;
-  exports.SaveOff = SaveOff;
-  exports.Scale = Scale;
-  exports.Scale3D = Scale3d;
-  exports.Scale3d = Scale3d;
-  exports.Scaling = Scaling;
-  exports.Scan = Scan;
-  exports.ScanBarcode = ScanBarcode;
-  exports.ScanEye = ScanEye;
-  exports.ScanFace = ScanFace;
-  exports.ScanHeart = ScanHeart;
-  exports.ScanLine = ScanLine;
-  exports.ScanQrCode = ScanQrCode;
-  exports.ScanSearch = ScanSearch;
-  exports.ScanText = ScanText;
-  exports.ScatterChart = ChartScatter;
-  exports.School = School;
-  exports.School2 = University;
-  exports.Scissors = Scissors;
-  exports.ScissorsLineDashed = ScissorsLineDashed;
-  exports.ScissorsSquare = SquareScissors;
-  exports.ScissorsSquareDashedBottom = SquareBottomDashedScissors;
-  exports.ScreenShare = ScreenShare;
-  exports.ScreenShareOff = ScreenShareOff;
-  exports.Scroll = Scroll;
-  exports.ScrollText = ScrollText;
-  exports.Search = Search;
-  exports.SearchCheck = SearchCheck;
-  exports.SearchCode = SearchCode;
-  exports.SearchSlash = SearchSlash;
-  exports.SearchX = SearchX;
-  exports.Section = Section;
-  exports.Send = Send;
-  exports.SendHorizonal = SendHorizontal;
-  exports.SendHorizontal = SendHorizontal;
-  exports.SendToBack = SendToBack;
-  exports.SeparatorHorizontal = SeparatorHorizontal;
-  exports.SeparatorVertical = SeparatorVertical;
-  exports.Server = Server;
-  exports.ServerCog = ServerCog;
-  exports.ServerCrash = ServerCrash;
-  exports.ServerOff = ServerOff;
-  exports.Settings = Settings;
-  exports.Settings2 = Settings2;
-  exports.Shapes = Shapes;
-  exports.Share = Share;
-  exports.Share2 = Share2;
-  exports.Sheet = Sheet;
-  exports.Shell = Shell;
-  exports.Shield = Shield;
-  exports.ShieldAlert = ShieldAlert;
-  exports.ShieldBan = ShieldBan;
-  exports.ShieldCheck = ShieldCheck;
-  exports.ShieldClose = ShieldX;
-  exports.ShieldEllipsis = ShieldEllipsis;
-  exports.ShieldHalf = ShieldHalf;
-  exports.ShieldMinus = ShieldMinus;
-  exports.ShieldOff = ShieldOff;
-  exports.ShieldPlus = ShieldPlus;
-  exports.ShieldQuestion = ShieldQuestion;
-  exports.ShieldUser = ShieldUser;
-  exports.ShieldX = ShieldX;
-  exports.Ship = Ship;
-  exports.ShipWheel = ShipWheel;
-  exports.Shirt = Shirt;
-  exports.ShoppingBag = ShoppingBag;
-  exports.ShoppingBasket = ShoppingBasket;
-  exports.ShoppingCart = ShoppingCart;
-  exports.Shovel = Shovel;
-  exports.ShowerHead = ShowerHead;
-  exports.Shrink = Shrink;
-  exports.Shrub = Shrub;
-  exports.Shuffle = Shuffle;
-  exports.Sidebar = PanelLeft;
-  exports.SidebarClose = PanelLeftClose;
-  exports.SidebarOpen = PanelLeftOpen;
-  exports.Sigma = Sigma;
-  exports.SigmaSquare = SquareSigma;
-  exports.Signal = Signal;
-  exports.SignalHigh = SignalHigh;
-  exports.SignalLow = SignalLow;
-  exports.SignalMedium = SignalMedium;
-  exports.SignalZero = SignalZero;
-  exports.Signature = Signature;
-  exports.Signpost = Signpost;
-  exports.SignpostBig = SignpostBig;
-  exports.Siren = Siren;
-  exports.SkipBack = SkipBack;
-  exports.SkipForward = SkipForward;
-  exports.Skull = Skull;
-  exports.Slack = Slack;
-  exports.Slash = Slash;
-  exports.SlashSquare = SquareSlash;
-  exports.Slice = Slice;
-  exports.Sliders = SlidersVertical;
-  exports.SlidersHorizontal = SlidersHorizontal;
-  exports.SlidersVertical = SlidersVertical;
-  exports.Smartphone = Smartphone;
-  exports.SmartphoneCharging = SmartphoneCharging;
-  exports.SmartphoneNfc = SmartphoneNfc;
-  exports.Smile = Smile;
-  exports.SmilePlus = SmilePlus;
-  exports.Snail = Snail;
-  exports.Snowflake = Snowflake;
-  exports.Sofa = Sofa;
-  exports.SortAsc = ArrowUpNarrowWide;
-  exports.SortDesc = ArrowDownWideNarrow;
-  exports.Soup = Soup;
-  exports.Space = Space;
-  exports.Spade = Spade;
-  exports.Sparkle = Sparkle;
-  exports.Sparkles = Sparkles;
-  exports.Speaker = Speaker;
-  exports.Speech = Speech;
-  exports.SpellCheck = SpellCheck;
-  exports.SpellCheck2 = SpellCheck2;
-  exports.Spline = Spline;
-  exports.Split = Split;
-  exports.SplitSquareHorizontal = SquareSplitHorizontal;
-  exports.SplitSquareVertical = SquareSplitVertical;
-  exports.SprayCan = SprayCan;
-  exports.Sprout = Sprout;
-  exports.Square = Square;
-  exports.SquareActivity = SquareActivity;
-  exports.SquareArrowDown = SquareArrowDown;
-  exports.SquareArrowDownLeft = SquareArrowDownLeft;
-  exports.SquareArrowDownRight = SquareArrowDownRight;
-  exports.SquareArrowLeft = SquareArrowLeft;
-  exports.SquareArrowOutDownLeft = SquareArrowOutDownLeft;
-  exports.SquareArrowOutDownRight = SquareArrowOutDownRight;
-  exports.SquareArrowOutUpLeft = SquareArrowOutUpLeft;
-  exports.SquareArrowOutUpRight = SquareArrowOutUpRight;
-  exports.SquareArrowRight = SquareArrowRight;
-  exports.SquareArrowUp = SquareArrowUp;
-  exports.SquareArrowUpLeft = SquareArrowUpLeft;
-  exports.SquareArrowUpRight = SquareArrowUpRight;
-  exports.SquareAsterisk = SquareAsterisk;
-  exports.SquareBottomDashedScissors = SquareBottomDashedScissors;
-  exports.SquareChartGantt = SquareChartGantt;
-  exports.SquareCheck = SquareCheck;
-  exports.SquareCheckBig = SquareCheckBig;
-  exports.SquareChevronDown = SquareChevronDown;
-  exports.SquareChevronLeft = SquareChevronLeft;
-  exports.SquareChevronRight = SquareChevronRight;
-  exports.SquareChevronUp = SquareChevronUp;
-  exports.SquareCode = SquareCode;
-  exports.SquareDashed = SquareDashed;
-  exports.SquareDashedBottom = SquareDashedBottom;
-  exports.SquareDashedBottomCode = SquareDashedBottomCode;
-  exports.SquareDashedKanban = SquareDashedKanban;
-  exports.SquareDashedMousePointer = SquareDashedMousePointer;
-  exports.SquareDivide = SquareDivide;
-  exports.SquareDot = SquareDot;
-  exports.SquareEqual = SquareEqual;
-  exports.SquareFunction = SquareFunction;
-  exports.SquareGanttChart = SquareChartGantt;
-  exports.SquareKanban = SquareKanban;
-  exports.SquareLibrary = SquareLibrary;
-  exports.SquareM = SquareM;
-  exports.SquareMenu = SquareMenu;
-  exports.SquareMinus = SquareMinus;
-  exports.SquareMousePointer = SquareMousePointer;
-  exports.SquareParking = SquareParking;
-  exports.SquareParkingOff = SquareParkingOff;
-  exports.SquarePen = SquarePen;
-  exports.SquarePercent = SquarePercent;
-  exports.SquarePi = SquarePi;
-  exports.SquarePilcrow = SquarePilcrow;
-  exports.SquarePlay = SquarePlay;
-  exports.SquarePlus = SquarePlus;
-  exports.SquarePower = SquarePower;
-  exports.SquareRadical = SquareRadical;
-  exports.SquareRoundCorner = SquareRoundCorner;
-  exports.SquareScissors = SquareScissors;
-  exports.SquareSigma = SquareSigma;
-  exports.SquareSlash = SquareSlash;
-  exports.SquareSplitHorizontal = SquareSplitHorizontal;
-  exports.SquareSplitVertical = SquareSplitVertical;
-  exports.SquareSquare = SquareSquare;
-  exports.SquareStack = SquareStack;
-  exports.SquareTerminal = SquareTerminal;
-  exports.SquareUser = SquareUser;
-  exports.SquareUserRound = SquareUserRound;
-  exports.SquareX = SquareX;
-  exports.Squircle = Squircle;
-  exports.Squirrel = Squirrel;
-  exports.Stamp = Stamp;
-  exports.Star = Star;
-  exports.StarHalf = StarHalf;
-  exports.StarOff = StarOff;
-  exports.Stars = Sparkles;
-  exports.StepBack = StepBack;
-  exports.StepForward = StepForward;
-  exports.Stethoscope = Stethoscope;
-  exports.Sticker = Sticker;
-  exports.StickyNote = StickyNote;
-  exports.StopCircle = CircleStop;
-  exports.Store = Store;
-  exports.StretchHorizontal = StretchHorizontal;
-  exports.StretchVertical = StretchVertical;
-  exports.Strikethrough = Strikethrough;
-  exports.Subscript = Subscript;
-  exports.Subtitles = Captions;
-  exports.Sun = Sun;
-  exports.SunDim = SunDim;
-  exports.SunMedium = SunMedium;
-  exports.SunMoon = SunMoon;
-  exports.SunSnow = SunSnow;
-  exports.Sunrise = Sunrise;
-  exports.Sunset = Sunset;
-  exports.Superscript = Superscript;
-  exports.SwatchBook = SwatchBook;
-  exports.SwissFranc = SwissFranc;
-  exports.SwitchCamera = SwitchCamera;
-  exports.Sword = Sword;
-  exports.Swords = Swords;
-  exports.Syringe = Syringe;
-  exports.Table = Table;
-  exports.Table2 = Table2;
-  exports.TableCellsMerge = TableCellsMerge;
-  exports.TableCellsSplit = TableCellsSplit;
-  exports.TableColumnsSplit = TableColumnsSplit;
-  exports.TableOfContents = TableOfContents;
-  exports.TableProperties = TableProperties;
-  exports.TableRowsSplit = TableRowsSplit;
-  exports.Tablet = Tablet;
-  exports.TabletSmartphone = TabletSmartphone;
-  exports.Tablets = Tablets;
-  exports.Tag = Tag;
-  exports.Tags = Tags;
-  exports.Tally1 = Tally1;
-  exports.Tally2 = Tally2;
-  exports.Tally3 = Tally3;
-  exports.Tally4 = Tally4;
-  exports.Tally5 = Tally5;
-  exports.Tangent = Tangent;
-  exports.Target = Target;
-  exports.Telescope = Telescope;
-  exports.Tent = Tent;
-  exports.TentTree = TentTree;
-  exports.Terminal = Terminal;
-  exports.TerminalSquare = SquareTerminal;
-  exports.TestTube = TestTube;
-  exports.TestTube2 = TestTubeDiagonal;
-  exports.TestTubeDiagonal = TestTubeDiagonal;
-  exports.TestTubes = TestTubes;
-  exports.Text = Text;
-  exports.TextCursor = TextCursor;
-  exports.TextCursorInput = TextCursorInput;
-  exports.TextQuote = TextQuote;
-  exports.TextSearch = TextSearch;
-  exports.TextSelect = TextSelect;
-  exports.TextSelection = TextSelect;
-  exports.Theater = Theater;
-  exports.Thermometer = Thermometer;
-  exports.ThermometerSnowflake = ThermometerSnowflake;
-  exports.ThermometerSun = ThermometerSun;
-  exports.ThumbsDown = ThumbsDown;
-  exports.ThumbsUp = ThumbsUp;
-  exports.Ticket = Ticket;
-  exports.TicketCheck = TicketCheck;
-  exports.TicketMinus = TicketMinus;
-  exports.TicketPercent = TicketPercent;
-  exports.TicketPlus = TicketPlus;
-  exports.TicketSlash = TicketSlash;
-  exports.TicketX = TicketX;
-  exports.Tickets = Tickets;
-  exports.TicketsPlane = TicketsPlane;
-  exports.Timer = Timer;
-  exports.TimerOff = TimerOff;
-  exports.TimerReset = TimerReset;
-  exports.ToggleLeft = ToggleLeft;
-  exports.ToggleRight = ToggleRight;
-  exports.Toilet = Toilet;
-  exports.Tornado = Tornado;
-  exports.Torus = Torus;
-  exports.Touchpad = Touchpad;
-  exports.TouchpadOff = TouchpadOff;
-  exports.TowerControl = TowerControl;
-  exports.ToyBrick = ToyBrick;
-  exports.Tractor = Tractor;
-  exports.TrafficCone = TrafficCone;
-  exports.Train = TramFront;
-  exports.TrainFront = TrainFront;
-  exports.TrainFrontTunnel = TrainFrontTunnel;
-  exports.TrainTrack = TrainTrack;
-  exports.TramFront = TramFront;
-  exports.Transgender = Transgender;
-  exports.Trash = Trash;
-  exports.Trash2 = Trash2;
-  exports.TreeDeciduous = TreeDeciduous;
-  exports.TreePalm = TreePalm;
-  exports.TreePine = TreePine;
-  exports.Trees = Trees;
-  exports.Trello = Trello;
-  exports.TrendingDown = TrendingDown;
-  exports.TrendingUp = TrendingUp;
-  exports.TrendingUpDown = TrendingUpDown;
-  exports.Triangle = Triangle;
-  exports.TriangleAlert = TriangleAlert;
-  exports.TriangleDashed = TriangleDashed;
-  exports.TriangleRight = TriangleRight;
-  exports.Trophy = Trophy;
-  exports.Truck = Truck;
-  exports.Turtle = Turtle;
-  exports.Tv = Tv;
-  exports.Tv2 = TvMinimal;
-  exports.TvMinimal = TvMinimal;
-  exports.TvMinimalPlay = TvMinimalPlay;
-  exports.Twitch = Twitch;
-  exports.Twitter = Twitter;
-  exports.Type = Type;
-  exports.TypeOutline = TypeOutline;
-  exports.Umbrella = Umbrella;
-  exports.UmbrellaOff = UmbrellaOff;
-  exports.Underline = Underline;
-  exports.Undo = Undo;
-  exports.Undo2 = Undo2;
-  exports.UndoDot = UndoDot;
-  exports.UnfoldHorizontal = UnfoldHorizontal;
-  exports.UnfoldVertical = UnfoldVertical;
-  exports.Ungroup = Ungroup;
-  exports.University = University;
-  exports.Unlink = Unlink;
-  exports.Unlink2 = Unlink2;
-  exports.Unlock = LockOpen;
-  exports.UnlockKeyhole = LockKeyholeOpen;
-  exports.Unplug = Unplug;
-  exports.Upload = Upload;
-  exports.UploadCloud = CloudUpload;
-  exports.Usb = Usb;
-  exports.User = User;
-  exports.User2 = UserRound;
-  exports.UserCheck = UserCheck;
-  exports.UserCheck2 = UserRoundCheck;
-  exports.UserCircle = CircleUser;
-  exports.UserCircle2 = CircleUserRound;
-  exports.UserCog = UserCog;
-  exports.UserCog2 = UserRoundCog;
-  exports.UserMinus = UserMinus;
-  exports.UserMinus2 = UserRoundMinus;
-  exports.UserPen = UserPen;
-  exports.UserPlus = UserPlus;
-  exports.UserPlus2 = UserRoundPlus;
-  exports.UserRound = UserRound;
-  exports.UserRoundCheck = UserRoundCheck;
-  exports.UserRoundCog = UserRoundCog;
-  exports.UserRoundMinus = UserRoundMinus;
-  exports.UserRoundPen = UserRoundPen;
-  exports.UserRoundPlus = UserRoundPlus;
-  exports.UserRoundSearch = UserRoundSearch;
-  exports.UserRoundX = UserRoundX;
-  exports.UserSearch = UserSearch;
-  exports.UserSquare = SquareUser;
-  exports.UserSquare2 = SquareUserRound;
-  exports.UserX = UserX;
-  exports.UserX2 = UserRoundX;
-  exports.Users = Users;
-  exports.Users2 = UsersRound;
-  exports.UsersRound = UsersRound;
-  exports.Utensils = Utensils;
-  exports.UtensilsCrossed = UtensilsCrossed;
-  exports.UtilityPole = UtilityPole;
-  exports.Variable = Variable;
-  exports.Vault = Vault;
-  exports.Vegan = Vegan;
-  exports.VenetianMask = VenetianMask;
-  exports.Venus = Venus;
-  exports.VenusAndMars = VenusAndMars;
-  exports.Verified = BadgeCheck;
-  exports.Vibrate = Vibrate;
-  exports.VibrateOff = VibrateOff;
-  exports.Video = Video;
-  exports.VideoOff = VideoOff;
-  exports.Videotape = Videotape;
-  exports.View = View;
-  exports.Voicemail = Voicemail;
-  exports.Volleyball = Volleyball;
-  exports.Volume = Volume;
-  exports.Volume1 = Volume1;
-  exports.Volume2 = Volume2;
-  exports.VolumeOff = VolumeOff;
-  exports.VolumeX = VolumeX;
-  exports.Vote = Vote;
-  exports.Wallet = Wallet;
-  exports.Wallet2 = WalletMinimal;
-  exports.WalletCards = WalletCards;
-  exports.WalletMinimal = WalletMinimal;
-  exports.Wallpaper = Wallpaper;
-  exports.Wand = Wand;
-  exports.Wand2 = WandSparkles;
-  exports.WandSparkles = WandSparkles;
-  exports.Warehouse = Warehouse;
-  exports.WashingMachine = WashingMachine;
-  exports.Watch = Watch;
-  exports.Waves = Waves;
-  exports.WavesLadder = WavesLadder;
-  exports.Waypoints = Waypoints;
-  exports.Webcam = Webcam;
-  exports.Webhook = Webhook;
-  exports.WebhookOff = WebhookOff;
-  exports.Weight = Weight;
-  exports.Wheat = Wheat;
-  exports.WheatOff = WheatOff;
-  exports.WholeWord = WholeWord;
-  exports.Wifi = Wifi;
-  exports.WifiHigh = WifiHigh;
-  exports.WifiLow = WifiLow;
-  exports.WifiOff = WifiOff;
-  exports.WifiZero = WifiZero;
-  exports.Wind = Wind;
-  exports.WindArrowDown = WindArrowDown;
-  exports.Wine = Wine;
-  exports.WineOff = WineOff;
-  exports.Workflow = Workflow;
-  exports.Worm = Worm;
-  exports.WrapText = WrapText;
-  exports.Wrench = Wrench;
-  exports.X = X;
-  exports.XCircle = CircleX;
-  exports.XOctagon = OctagonX;
-  exports.XSquare = SquareX;
-  exports.Youtube = Youtube;
-  exports.Zap = Zap;
-  exports.ZapOff = ZapOff;
-  exports.ZoomIn = ZoomIn;
-  exports.ZoomOut = ZoomOut;
+  registerIcons(exports);
   exports.createElement = createElement;
   exports.createIcons = createIcons;
   exports.icons = iconAndAliases;

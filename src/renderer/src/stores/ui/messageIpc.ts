@@ -62,8 +62,6 @@ export function createMessageIpcBinding(
 ): MessageStoreIpcBinding {
   const chatClient = createChatClient()
   const sessionClient = createSessionClient()
-  // Request entries are tombstones. Keep them until permanent session removal so
-  // a known older request cannot become current again after a newer request arrives.
   const streamSessions = new Map<string, StreamSessionState>()
 
   const getStreamSessionState = (sessionId: string): StreamSessionState => {
@@ -120,11 +118,6 @@ export function createMessageIpcBinding(
   }
 
   const reloadPersistedMessages = (sessionId: string, clearCurrentStream: boolean) => {
-    // Streaming blocks were folded into the message record in place during
-    // generation (applyStreamingBlocksToMessage), so the record already exists and
-    // stays mounted. Clearing the stream flag first just stops the high-frequency
-    // mutation; loadMessages then swaps the same id to its persisted copy. Same
-    // node throughout — no blank, no remount.
     if (clearCurrentStream) {
       options.clearStreamingState()
     }
@@ -132,8 +125,6 @@ export function createMessageIpcBinding(
   }
 
   const settleStream = (payload: { sessionId: string; requestId: string }) => {
-    // requestId is the turn identity; messageId may move from an ephemeral
-    // rate-limit row to the persisted assistant row within the same turn.
     const session = getStreamSessionState(payload.sessionId)
     const request = getStreamRequestState(session, payload.requestId)
     if (request.settled) return
@@ -228,10 +219,6 @@ export function createMessageIpcBinding(
           requestId: payload.requestId
         })
       }),
-      // Windows not bound to the streaming session receive no full stream events;
-      // keep their recent-session views (sidebar status) fresh from the
-      // lightweight activity signal instead. The bound window handles its own
-      // invalidation in the full-event listeners above.
       chatClient.onStreamActivity((payload) => {
         if (payload.sessionId !== options.getActiveSessionId()) {
           options.invalidateRecentSessionView(payload.sessionId)

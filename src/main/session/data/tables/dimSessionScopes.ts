@@ -7,7 +7,6 @@ export type DimOwnedScope = Pick<
   'sessionId' | 'dimSessionId' | 'branchId' | 'generation'
 >
 
-/** Ownership survives binding replacement so Inspector and deletion can reach every generation. */
 export class DimSessionScopesTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'dim_session_scopes')

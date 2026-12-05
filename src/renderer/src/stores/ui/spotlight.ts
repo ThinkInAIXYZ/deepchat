@@ -41,9 +41,7 @@ export interface SpotlightItem {
   keywords?: string[]
 }
 
-// Keep the list compact enough to fit the overlay without scrolling in most window sizes.
 const MAX_RESULTS = 12
-// Debounce just enough to avoid spamming IPC while keeping the palette responsive.
 const SEARCH_DEBOUNCE_DELAY = 80
 const normalizeQuery = (value: string): string => value.trim().toLowerCase()
 

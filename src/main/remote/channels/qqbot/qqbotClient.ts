@@ -48,9 +48,7 @@ const normalizeResponseError = async (response: Response): Promise<string> => {
     if (data.code !== undefined) {
       return `QQBot API error ${String(data.code)}`
     }
-  } catch {
-    // Fall through to the fallback status text.
-  }
+  } catch {}
 
   return fallback || 'QQBot API request failed.'
 }

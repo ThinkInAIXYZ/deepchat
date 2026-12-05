@@ -123,7 +123,6 @@ export interface MemoryMutationRepositoryPort {
     input: UserContentTransition
   ): MemoryClaimContentUpdateResult
   updateUserMetadataIfRevision(input: UserMetadataTransition): boolean
-  // Confidence-only bookkeeping is suppressed while the row's Agent clear is pending.
   setConfidence(id: string, confidence: number): void
   setPersonaState(id: string, state: AgentMemoryPersonaState, supersededBy?: string | null): void
   setAnchor(id: string, anchored: boolean): void
@@ -148,7 +147,6 @@ export interface MemoryMutationRepositoryPort {
 }
 
 export interface MemoryAccessRepositoryPort {
-  // Bookkeeping writes atomically no-op when the owning Agent has a pending durable clear job.
   recordAccess(id: string, accessedAt?: number): void
   recordAccessBatch(ids: string[], accessedAt?: number): void
 }
@@ -168,7 +166,6 @@ export interface MemoryEmbeddingRepositoryPort {
     limit?: number,
     afterId?: string | null
   ): number
-  /** Returns the listed rows that are still `ready` to `pending`, clearing their vector refs. */
   requeueReadyEmbeddingsByIds(agentId: string, ids: readonly string[]): number
   listEmbeddingStateIds(
     agentId: string,
@@ -209,7 +206,6 @@ export interface MemoryLifecycleRepositoryPort {
     agentId: string,
     options: { kinds: AgentMemoryKind[]; watermark: number; limit: number }
   ): MemoryCognitiveMaintenanceInput
-  // Row-only maintenance bookkeeping follows the same pending-clear no-op contract as access.
   updateDecayScore(id: string, decayScore: number | null, consolidatedAt?: number | null): void
   setLastConsolidatedAt(id: string, at?: number): void
   getLastConsolidatedAt(agentId: string): number | null
@@ -373,11 +369,8 @@ export interface MemoryAgentPolicyPort {
   resolveAgentConfig(agentId: string): DeepChatAgentConfig | null
   resolveAgentDefaultModel?(agentId: string): MemoryModelRef | null
   isManagedAgent?(agentId: string): boolean
-  // Compatibility fallback for unfiltered managed DeepChat Agent enumeration.
   listManagedAgentIds?(): string[]
-  // Bulk resolved configs for all managed DeepChat Agents, including disabled Agents.
   listManagedAgentConfigs?(): Array<{ agentId: string; config: DeepChatAgentConfig }>
-  // Enabled Agents eligible for prewarm and maintenance scheduling.
   listManagedMemoryAgentIds?(): string[]
 }
 
@@ -523,8 +516,6 @@ export interface MemoryWriteMutationPort extends MemoryProvenanceResolverPort {
     incoming: MemoryTemporalMetadata,
     beforeMutation?: () => void
   ): boolean
-  // Ownership is classified in one place; callers switch on ClaimOwnership instead of composing
-  // the provenance-hit and chain-head primitives themselves.
   resolveClaimOwnership(
     agentId: string,
     kind: string,

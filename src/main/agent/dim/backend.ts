@@ -39,7 +39,6 @@ export interface DimBackendOptions {
   database: SessionDatabase
   state: SessionStatePort
   runtime: DimSessionRuntime
-  // Product controllers delegate settings, queue commands, interactions and context to native owners.
   controllers: Omit<DeepChatAgentBackendPort, CoreMethods>
   prepareInput(
     sessionId: AppSessionId,
@@ -47,12 +46,10 @@ export interface DimBackendOptions {
     signal?: AbortSignal,
     options?: { preserveResolvedRepresentations?: boolean }
   ): Promise<DimPreparedInput>
-  // Configuration adoption and on-demand conversion complete before native admission.
   prepareNative(sessionId: string, context?: StartContext): Promise<void>
   closed(sessionId: string): void | Promise<void>
 }
 
-/** The built-in backend is a product facade. dim owns every accepted turn and queued input. */
 export function createDimSessionBackend(options: DimBackendOptions): DeepChatAgentBackendPort {
   const hydrated = new Map<string, object>()
   const { runtime, database, controllers, state } = options
@@ -97,8 +94,6 @@ export function createDimSessionBackend(options: DimBackendOptions): DeepChatAge
       reuseUserMessage: context?.reuseUserMessage,
       ...(context?.requireIdle ? { requireIdle: true } : {})
     })
-    // The native receipt acknowledges admission, not execution. Live projection publishes the
-    // eventual user/assistant identities; a queued submission must not borrow the active turn id.
     return { requestId: null, messageId: null, attachmentPreparation: prepared.summary }
   }
   const cleanup = async (sessionId: string): Promise<void> => {

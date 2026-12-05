@@ -45,8 +45,6 @@ const serializeErrorMessage = (error: unknown): string => {
   return String(error)
 }
 
-// Directories are walked because a ref update renames `<ref>.lock` into place, which changes the
-// mtime of the directory holding the ref but not of `refs` itself.
 const readPathSignatures = (targetPaths: string[]): Map<string, string> => {
   const signatures = new Map<string, string>()
   const visit = (targetPath: string) => {
@@ -61,9 +59,7 @@ const readPathSignatures = (targetPaths: string[]): Map<string, string> => {
           visit(path.join(targetPath, entry.name))
         }
       }
-    } catch {
-      // A missing path is recorded as absent.
-    }
+    } catch {}
   }
   targetPaths.forEach(visit)
   return signatures
@@ -121,9 +117,6 @@ export class FileWatcherHost {
     await Promise.all(activeWatches.map((activeWatch) => this.disposeActiveWatch(activeWatch)))
   }
 
-  // Each subscription gets a generation so callbacks from a retired subscription are ignored. The
-  // native wrapper registers the callback before subscribe() resolves, and a fatal error can clear
-  // it in that window; such an error fails this attempt instead of reporting a dead watch healthy.
   private async subscribeNative(activeWatch: ActiveWatch): Promise<void> {
     const generation = ++activeWatch.generation
     const setup: { ready: boolean; error: unknown } = { ready: false, error: null }
@@ -143,8 +136,6 @@ export class FileWatcherHost {
         }
         const watcherEvents = toWatcherEvents(events)
         this.enqueueEvents(activeWatch, watcherEvents)
-        // Every native backend stops a subscription silently after reporting its root as deleted.
-        // A Git directory can come back at the same path, so keep watching it by polling.
         if (
           activeWatch.request.fallbackMode === 'git-metadata-polling' &&
           watcherEvents.some(
@@ -161,7 +152,6 @@ export class FileWatcherHost {
     setup.ready = true
 
     if (activeWatch.disposed || setup.error) {
-      // Retire it before awaiting, or another error it delivers meanwhile starts a second recovery.
       activeWatch.generation += 1
       await subscription.unsubscribe().catch(() => undefined)
       if (setup.error) {
@@ -178,16 +168,11 @@ export class FileWatcherHost {
     })
   }
 
-  // Errors delivered through the subscription callback mean events were lost. FSEvents keeps the
-  // stream running after dropping events, while a Windows buffer overflow or an inotify failure
-  // tears the subscription down. Resubscribing and requesting a full rescan covers both cases;
-  // only a failed resubscribe falls back to snapshot polling.
   private async recoverNative(activeWatch: ActiveWatch): Promise<void> {
     if (activeWatch.disposed || activeWatch.mode !== 'native') {
       return
     }
 
-    // Retire the failing subscription first so its later callbacks cannot start another recovery.
     activeWatch.generation += 1
     try {
       await this.unsubscribeNative(activeWatch).catch(() => undefined)
@@ -204,8 +189,6 @@ export class FileWatcherHost {
   }
 
   private async handleNativeError(activeWatch: ActiveWatch, error: unknown): Promise<void> {
-    // Several error callbacks can arrive before the native unsubscribe finishes. Only the first
-    // one may start a fallback, or each would run its own poll loop on the same snapshot.
     if (activeWatch.disposed || activeWatch.mode !== 'native') {
       return
     }
@@ -227,7 +210,6 @@ export class FileWatcherHost {
     }
 
     activeWatch.mode = activeWatch.request.fallbackMode ?? 'snapshot-polling'
-    // inotify can reject removing a watch the kernel already dropped after a root deletion.
     await this.unsubscribeNative(activeWatch).catch(() => undefined)
 
     if (activeWatch.mode === 'git-metadata-polling') {
@@ -238,15 +220,10 @@ export class FileWatcherHost {
     this.startSnapshotPolling(activeWatch, message)
   }
 
-  // Git metadata is a handful of known paths, so stat them directly instead of diffing a snapshot
-  // of the whole watch root. A missing root keeps being polled: the Git directory can be moved away
-  // and restored, and the workspace reuses this watch while the metadata paths are unchanged.
   private startGitMetadataPolling(activeWatch: ActiveWatch, message?: string): void {
     const metadataPaths = activeWatch.request.includes ?? []
     let previous = readPathSignatures(metadataPaths)
     let rootMissing = false
-    // Changes made before this baseline, including a Git directory restored while the native watch
-    // was shutting down, are not in any later diff.
     this.enqueueEvents(activeWatch, [
       {
         path: activeWatch.request.rootPath,
@@ -322,16 +299,12 @@ export class FileWatcherHost {
   }
 
   private startSnapshotPolling(activeWatch: ActiveWatch, message?: string): void {
-    // The random suffix keeps a file left by a crashed process with a reused pid from being taken
-    // as this watch's baseline, which would replay events from long ago.
     const snapshotPath = path.join(
       os.tmpdir(),
       `deepchat-watcher-${process.pid}-${activeWatch.request.id}-${randomUUID()}.snapshot`
     )
     activeWatch.snapshotPath = snapshotPath
 
-    // The native write can still be running when dispose removes the snapshot, and would recreate
-    // it afterwards. Deleting again once the write settles converges whichever side finishes first.
     const writeSnapshot = async (): Promise<boolean> => {
       await parcelWatcher.writeSnapshot(activeWatch.request.rootPath, snapshotPath, {
         ignore: activeWatch.request.excludes
@@ -368,8 +341,6 @@ export class FileWatcherHost {
           if (!(await writeSnapshot())) {
             return false
           }
-          // Changes made before this baseline, including events the native watcher lost, are not
-          // in any later diff.
           this.enqueueEvents(activeWatch, [
             {
               path: activeWatch.request.rootPath,
@@ -407,8 +378,6 @@ export class FileWatcherHost {
       return true
     }
 
-    // Each poll is scheduled only after the previous one settles. Overlapping polls would queue
-    // behind the native backend lock and keep replaying events from the same stale snapshot.
     const runPoll = async () => {
       activeWatch.pollTimer = null
       if ((await poll()) && !activeWatch.disposed) {
@@ -423,7 +392,6 @@ export class FileWatcherHost {
       return
     }
 
-    // Check before spreading: spreading a very large batch into push() throws a RangeError.
     if (activeWatch.buffer.length + events.length <= MAX_BUFFERED_EVENTS) {
       activeWatch.buffer.push(...events)
     } else {

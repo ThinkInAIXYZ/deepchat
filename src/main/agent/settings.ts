@@ -753,8 +753,6 @@ export class AgentSettings implements AgentSettingsPort {
     if (!registryAgentsSynced) this.syncRegistryAgentsToRepository()
   }
 
-  // Runs after Agent configs are independent, where a missing list means every tool is enabled.
-  // Existing sessions are seeded separately by runHtmlRenderSessionToolsSeedMigration.
   private seedHtmlRenderToolsDisabled(): void {
     if (this.settings.get<boolean>(HTML_RENDER_TOOLS_SEEDED_KEY)) return
     for (const agent of this.repository.listAgents({ agentType: 'deepchat' })) {

@@ -167,7 +167,6 @@ function normalizeFields(
       ) {
         throw RequestError.invalidParams('Invalid elicitation note identity')
       }
-      // A question's note may define the relation even without property metadata.
       if (used.has(note.name) || meta?.questions?.some((q) => q.id === note.name)) {
         throw RequestError.invalidParams('Elicitation note collides with a question')
       }
@@ -347,7 +346,6 @@ export class AcpElicitationBridge {
       additionalProperties: false
     })['~standard'].validate(content)
     if (validation.issues) throw new Error('The answer does not match the requested form')
-    // Validation may yield: cancellation or another renderer can settle the request meanwhile.
     if (this.pending.get(decision.requestId) !== pending || pending.view.status !== 'pending')
       return false
     if (pending.view.expiresAt !== undefined && pending.view.expiresAt <= Date.now()) {
@@ -471,7 +469,6 @@ export class AcpElicitationBridge {
     pending.cleanup()
     if (pending.elicitationId && response.action === 'accept') {
       pending.view.status = 'waiting_external'
-      // Accepted URL requests are local status views, not unresolved RPCs.
       pending.view.expiresAt = Math.min(
         pending.view.expiresAt ?? Infinity,
         Date.now() + 15 * 60_000

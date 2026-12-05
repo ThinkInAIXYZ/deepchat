@@ -3,8 +3,6 @@ export async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSigna
     return await promise
   }
 
-  // Observe the source before checking the signal. The caller may have created the promise in an
-  // expression that synchronously aborted the signal, and that source can still reject later.
   void promise.catch(() => undefined)
   signal.throwIfAborted()
 

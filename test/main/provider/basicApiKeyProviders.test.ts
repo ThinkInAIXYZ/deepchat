@@ -318,7 +318,6 @@ describe('basic API-key provider registrations', () => {
       embeddingStrategy: 'openai'
     })
 
-    // Nested creator/model ids must survive discovery unchanged.
     await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
       expect.objectContaining({
         id: 'meta-llama/llama-3.3-70b',
@@ -795,7 +794,6 @@ describe('basic API-key provider registrations', () => {
       embeddingStrategy: 'openai'
     })
 
-    // Pool names and provider/model route ids must both survive discovery unchanged.
     await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
       expect.objectContaining({
         id: 'claude-sonnet-4-6',
@@ -1255,7 +1253,6 @@ describe('basic API-key provider registrations', () => {
     global.fetch = fetchMock as unknown as typeof fetch
     const provider = new AiSdkProvider(config, createProviderSettings())
 
-    // Atlara ids mix plain names and vendor/model routes; both must survive discovery unchanged.
     await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
       expect.objectContaining({ id: 'DeepSeek-V4.1-Flash', providerId: 'atlara' }),
       expect.objectContaining({ id: 'moonshotai/kimi-k3.1-pro', providerId: 'atlara' })
@@ -2212,7 +2209,6 @@ describe('basic API-key provider registrations', () => {
     const provider = new AiSdkProvider(config, createProviderSettings())
 
     await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
-    // The catalog answers 401 without a valid key, so the same request rejects a bad one.
     await expect(provider.check()).resolves.toEqual({
       isOk: false,
       errorMsg: expect.stringContaining('The supplied API credentials are invalid.')
@@ -2250,7 +2246,6 @@ describe('basic API-key provider registrations', () => {
             max_tokens: 384000,
             capabilities: { input_modalities: ['text'], function_tools: true }
           },
-          // A value the catalog leaves out stays unset instead of becoming a guess.
           { id: 'example/partial', context_length: null, max_tokens: null },
           { id: '  ' },
           { id: 7 }

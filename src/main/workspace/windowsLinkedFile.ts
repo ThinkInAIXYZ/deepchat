@@ -7,8 +7,6 @@ function normalizeWindowsNamespace(value: string): string {
   return plain
 }
 
-// lstat does not follow the final component. Inspect parents in order so readlink can
-// redirect the walk before a filesystem operation touches a different share.
 export function resolveWindowsLinkedFile(
   candidate: string,
   registeredRoots: readonly string[]

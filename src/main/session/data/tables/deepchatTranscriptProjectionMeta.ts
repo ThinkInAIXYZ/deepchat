@@ -2,19 +2,8 @@ import Database from 'better-sqlite3-multiple-ciphers'
 import { BaseTable } from '@/data/baseTable'
 import type { TapeProjectionCursor } from '@/tape/ports/capabilities'
 
-/**
- * Bump when the transcript tables derived from a message fact change shape in a way that makes a
- * stored cursor meaningless; older rows are then treated as absent and the Session is projected
- * again from its transcript and Tape.
- */
 const TRANSCRIPT_PROJECTION_VERSION = 1
 
-/**
- * How far the transcript tables have followed a Session's Tape: the Tape incarnation they were
- * derived from and the highest entry id whose message facts they reflect. Written inside the same
- * transaction as each terminal transcript write, so it is never ahead of the tables or behind the
- * fact that was just appended.
- */
 export class DeepChatTranscriptProjectionMetaTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'deepchat_transcript_projection_meta')

@@ -48,7 +48,6 @@ export function isCompactionRecord(record: ChatMessageRecord): boolean {
   }
 }
 
-/** Stable event name persisted for deterministic view reconstruction. */
 export const TAPE_VIEW_MANIFEST_EVENT_NAME = 'view/assembled'
 export const TAPE_VIEW_CONTEXT_BUILDER_VERSION = 'cache-aware-v2' as const
 
@@ -156,7 +155,6 @@ export function resolveTapeViewManifestPolicy(
 }
 
 const TAPE_VIEW_MANIFEST_LEGACY_HASH_VERSION = 2
-/** Current hash version for contract-bearing ViewManifest values. */
 export const TAPE_VIEW_MANIFEST_HASH_VERSION = 3
 export const TAPE_VIEW_MANIFEST_SKILL_HASH_VERSION = 4
 export const TAPE_VIEW_MANIFEST_EXECUTABLE_SKILL_HASH_VERSION = 5

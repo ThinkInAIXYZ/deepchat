@@ -33,8 +33,6 @@ export function createSessionDataFromDatabase(
   database: SessionDatabase,
   events: SessionDataEvents
 ) {
-  // The concrete facade stays inside this composition root: the SessionTapePort wrappers below
-  // call its direct read helpers, while everything handed out reaches Tape only through ports.
   const sessionTape = new SessionTape(database)
   const tapeStore: SessionTapeCapabilities = sessionTape
   const transcript = new SessionTranscript(database, tapeStore, tapeStore, tapeStore)
@@ -80,8 +78,6 @@ export function createSessionDataFromDatabase(
     listNestedExecutionAuditForMessage(sessionId, messageId) {
       return Promise.resolve(sessionTape.listNestedExecutionAuditForMessage(sessionId, messageId))
     },
-    // Inspector reads must not bootstrap or write Tape state. Incarnation mismatches are returned
-    // through the read contract instead.
     listTapeInspectorPage(input) {
       return sessionTape.listTapeInspectorPage(input)
     },

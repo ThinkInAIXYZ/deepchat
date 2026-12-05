@@ -155,7 +155,6 @@ type DesktopToolContext = ToolDefinitionContext & {
   signal?: AbortSignal
 }
 
-/** Desktop extensions only. dim owns filesystem, processes, discovery and agent execution. */
 export class AgentToolManager {
   private readonly memory: AgentMemoryToolHandler
   private readonly image: AgentImageGenerationTool

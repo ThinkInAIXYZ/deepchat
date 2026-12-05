@@ -626,7 +626,6 @@ const groupedAgentTools = computed<ToolGroup[]>(() => {
     })
 })
 
-// The owner publishes the executable catalog; presentation modes cannot invent tools.
 const visibleToolGroups = computed<ToolGroup[]>(() => groupedAgentTools.value)
 
 const isToolEnabled = (toolName: string) => !disabledToolNames.value.includes(toolName)

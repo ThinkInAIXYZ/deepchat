@@ -71,7 +71,6 @@ export interface DimInspectorPosition {
 }
 
 export interface TapeInspectorFactRecord {
-  /** Native position; entryId and requestSeq are local display ordinals, never native cursors. */
   dim?: DimInspectorPosition
   recordType: 'fact'
   key: `entry:${number}`
@@ -188,7 +187,6 @@ export interface TapeInspectorEvidenceRecord {
   key: `trace:${string}`
   traceId: string
   messageId: string
-  /** Zero is the persisted sentinel for diagnostic evidence without a request identity. */
   requestSeq: number
   logicalRound?: number
   physicalAttempt?: number

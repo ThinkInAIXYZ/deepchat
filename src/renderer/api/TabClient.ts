@@ -1,13 +1,10 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  tabCaptureCurrentAreaRoute,
-  tabStitchImagesWithWatermarkRoute
-} from '@shared/contracts/routes'
+import * as routes from '@shared/contracts/routes/tab.routes'
 import { getDeepchatBridge } from './core'
 
 export function createTabClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function captureCurrentArea(rect: { x: number; y: number; width: number; height: number }) {
-    const result = await bridge.invoke(tabCaptureCurrentAreaRoute.name, { rect })
+    const result = await bridge.invoke(routes.tabCaptureCurrentAreaRoute.name, { rect })
     return result.imageData
   }
 
@@ -25,7 +22,7 @@ export function createTabClient(bridge: DeepchatBridge = getDeepchatBridge()) {
       }
     }
   ) {
-    const result = await bridge.invoke(tabStitchImagesWithWatermarkRoute.name, {
+    const result = await bridge.invoke(routes.tabStitchImagesWithWatermarkRoute.name, {
       images,
       watermark
     })

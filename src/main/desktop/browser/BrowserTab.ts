@@ -170,7 +170,6 @@ export class BrowserTab {
     await this.ensureSession()
     this.ensureAvailable()
 
-    // Handle selector-based screenshot
     if (options?.selector) {
       const rect = await this.evaluate((selector) => {
         const element = document.querySelector<HTMLElement>(selector)
@@ -194,14 +193,12 @@ export class BrowserTab {
       return image.toPNG().toString('base64')
     }
 
-    // Handle highlight selectors
     let cleanup: (() => Promise<void>) | null = null
     if (options?.highlightSelectors && options.highlightSelectors.length > 0) {
       cleanup = await this.highlightElements(options.highlightSelectors)
     }
 
     try {
-      // Handle full page screenshot
       if (options?.fullPage) {
         const dimensions = await this.evaluate(() => ({
           width: Math.max(
@@ -225,7 +222,6 @@ export class BrowserTab {
         return image.toPNG().toString('base64')
       }
 
-      // Default screenshot
       const session = await this.ensureSession()
       return await this.screenshotManager.captureScreenshot(session, options)
     } finally {
@@ -653,10 +649,7 @@ export class BrowserTab {
       return trimmedKey.toUpperCase()
     }
 
-    if (
-      singleCharCandidate.length === 1 &&
-      /^[\x20-\x7E]$/.test(singleCharCandidate) // printable ASCII, includes space and punctuation
-    ) {
+    if (singleCharCandidate.length === 1 && /^[\x20-\x7E]$/.test(singleCharCandidate)) {
       const char = singleCharCandidate
       return /^[a-z]$/i.test(char) ? char.toUpperCase() : char
     }
@@ -760,7 +753,6 @@ export class BrowserTab {
       throw new Error('WebContents destroyed')
     }
 
-    // 安全检查：只有加载外部网页的 browser tab 才允许绑定 CDP
     const currentUrl = this.webContents.getURL()
     if (currentUrl.startsWith('local://')) {
       throw new Error('CDP is not allowed for local:// URLs')

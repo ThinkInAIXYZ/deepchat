@@ -41,8 +41,6 @@ export const XAI_GROK_DEVICE_CODE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type
 export const XAI_GROK_OAUTH_USER_AGENT =
   process.env.XAI_GROK_OAUTH_USER_AGENT?.trim() || 'DeepChat/xai-grok-oauth'
 
-// Access tokens are short-lived (~6h). Refresh up to one hour early so chat/cron
-// workloads that touch Grok infrequently stay warm.
 export const XAI_GROK_TOKEN_REFRESH_SKEW_MS = getNumberEnv(
   'XAI_GROK_TOKEN_REFRESH_SKEW_MS',
   60 * 60 * 1000

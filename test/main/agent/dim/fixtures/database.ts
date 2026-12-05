@@ -2,7 +2,6 @@ import { DatabaseSync } from 'node:sqlite'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { SessionDatabase } from '@/session/data/database'
 
-// The production tables and transactions with Node SQLite avoid rebuilding Electron native modules.
 export function dimDatabase(filename = ':memory:') {
   const sqlite = new DatabaseSync(filename)
   let transaction = 0

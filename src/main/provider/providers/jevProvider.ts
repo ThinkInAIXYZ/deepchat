@@ -5,46 +5,25 @@ import { BaseLLMProvider } from '../baseProvider'
 import type { ProviderLocalePort } from '../ports'
 import { createProviderHttpErrorFromResponse, ProviderHttpError } from '../providerFailure'
 
-/**
- * TypeSafe's own System One endpoint, used only when a provider carries no base URL. The configured
- * base URL is the endpoint itself rather than a host: vendors expose System One at different paths, so
- * the URL is taken whole instead of being assembled from a host plus a fixed route.
- */
 const DEFAULT_BASE_URL = 'https://api.typesafe.ai/v1/systemone'
 
-/** The catalog is the endpoint's sibling: `/v1/systemone` -> `/v1/models`. */
 const CATALOG_SEGMENT = 'models'
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 
-/** Shown when the configured endpoint cannot be used as an endpoint. */
 const JEV_BASE_URL_HINT = 'https://api.typesafe.ai/v1/systemone'
 export const JEV_BASE_URL_ERROR = `System One endpoint must look like ${JEV_BASE_URL_HINT}`
 
-/** Jev's documented budget: 64k tokens per request, 32k for state plus the longest question. */
 const JEV_CONTEXT_LENGTH = 64_000
 
-/**
- * Chat-shaped entry points are unsupported by design. Jev returns typed answers rather than
- * generating text, so a caller that reaches a chat path has selected the wrong kind of model.
- * Failing loudly here keeps that mistake at selection time instead of turning it into a
- * confusing empty response.
- */
 export const JEV_UNSUPPORTED_CAPABILITY_ERROR = 'jev-unsupported-capability'
 
 export function isJevUnsupportedCapabilityError(error: unknown): boolean {
   return error instanceof Error && error.message === JEV_UNSUPPORTED_CAPABILITY_ERROR
 }
 
-/**
- * The model catalog for a configured System One endpoint: its sibling path with the last segment
- * replaced by `models` (`/v1/systemone` -> `/v1/models`). Vendors that do not expose a catalog simply
- * answer 404 there, which discovery reads as "no live catalog" and the check as "not contradicted".
- */
 export function resolveJevCatalogUrl(endpoint: string): string | undefined {
   try {
     const url = new URL(endpoint)
-    // A trailing slash would leave an empty last segment and resolve to a child path
-    // (`/v1/systemone/` -> `/v1/systemone/models`) instead of the sibling catalog.
     const segments = url.pathname.replace(/\/+$/, '').split('/')
     if (segments.length < 2) return undefined
 
@@ -65,7 +44,6 @@ const isMissingCatalogError = (error: unknown): boolean =>
 type JevModelRecord = {
   name: string
   description?: string
-  /** Retained for the deferred model-manager surfacing noted in the feature spec. */
   release_date?: string
 }
 
@@ -80,11 +58,6 @@ const normalizeString = (value: unknown): string | undefined => {
   return trimmed || undefined
 }
 
-/**
- * TypeSafe publishes its catalog as `{ "models": [{ "name", "description", "release_date" }] }`,
- * which is not the OpenAI `{ "data": [...] }` shape, so it is parsed here rather than delegated
- * to the shared tolerant OpenAI parser.
- */
 export function extractJevModelRecords(payload: unknown): JevModelRecord[] {
   const root = asRecord(payload)
   const models = root?.models
@@ -124,15 +97,9 @@ export class JevProvider extends BaseLLMProvider {
     }
 
     try {
-      // The authenticated catalog fetch is the check. It spends no tokens, which matters because
-      // TypeSafe bills input tokens per request and a generation probe is not meaningful for a
-      // non-generative model.
       await this.listModels()
       return { isOk: true, errorMsg: null }
     } catch (error: unknown) {
-      // A vendor that does not expose the sibling catalog answers 404/405 there. That says nothing
-      // about the endpoint itself, and probing the endpoint would spend the vendor's tokens, so a
-      // missing catalog is reported as usable rather than as a broken configuration.
       if (isMissingCatalogError(error)) {
         return { isOk: true, errorMsg: null }
       }
@@ -141,16 +108,6 @@ export class JevProvider extends BaseLLMProvider {
   }
 
   protected async fetchProviderModels(): Promise<MODEL_META[]> {
-    // The fallback matters because `BaseLLMProvider.fetchModels` persists whatever this returns, so
-    // an empty list on a missing key or one transient failure would clear the per-provider model
-    // store the picker actually reads.
-    //
-    // Preference order: the last-known catalog first, then the static seed. The last-known catalog
-    // is `this.models`, loaded from the per-provider model store by the base constructor, and it is
-    // the one that survives a provider reorder. `this.provider.models` does NOT survive: the
-    // settings sidebar reorders by sending provider summaries, which omit `models` entirely, and the
-    // reorder writes that array over the whole providers list. Seeding only from the settings JSON
-    // would therefore leave the fallback empty exactly when it is needed.
     const fallback = this.models.length > 0 ? this.models : this.getBundledCatalog()
     if (!this.provider.apiKey) return fallback
 
@@ -164,7 +121,6 @@ export class JevProvider extends BaseLLMProvider {
     }
   }
 
-  /** The static seed shipped in the provider profile. Only used when nothing has been discovered. */
   private getBundledCatalog(): MODEL_META[] {
     return this.provider.models ?? []
   }
@@ -215,13 +171,6 @@ export class JevProvider extends BaseLLMProvider {
     return DEFAULT_BASE_URL
   }
 
-  /**
-   * The configured endpoint, validated. The URL is used verbatim and its sibling path is the only
-   * source of the catalog, so a value that cannot be sent to (unparseable, a non-HTTP scheme, or a
-   * bare host with no path to take a sibling from) is a broken configuration rather than a vendor
-   * without a catalog: reporting it as usable would let staged validation overwrite a working
-   * configuration, and a bare host would post judgment to the host root.
-   */
   private resolveEndpoint(): { endpoint: string; catalogUrl: string } {
     const endpoint = this.getBaseUrl()
 
@@ -252,11 +201,6 @@ export class JevProvider extends BaseLLMProvider {
     }
   }
 
-  /**
-   * Delegates to the base helper rather than re-implementing it. The base version aborts with
-   * `provider_request_timeout` on timeout and with the caller's own reason on cancellation, so the
-   * two cases stay distinguishable downstream; a bare private controller would collapse them.
-   */
   private createRequestSignal(callerSignal?: AbortSignal): {
     signal: AbortSignal | undefined
     cleanup: () => void

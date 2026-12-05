@@ -796,7 +796,6 @@ describe('SessionLifecycle', () => {
         return (call![2] as { config: Record<string, unknown> }).config
       }
 
-      // Start both chats while Groq openai/gpt-oss-20b reasoning effort is unset.
       await sessionSettings.initSession('untouched-source', { providerId, modelId })
       await sessionSettings.initSession('reset-source', { providerId, modelId })
       await sessionSettings.updateGenerationSettings('reset-source', {
@@ -805,19 +804,16 @@ describe('SessionLifecycle', () => {
       expect(persistedEffort('untouched-source')).toBeNull()
       expect(persistedEffort('reset-source')).toBe(PERSISTED_REASONING_EFFORT_RESET)
 
-      // Fork once from the untouched chat and once from the explicitly reset chat.
       const untouchedFork = await lifecycle.forkSession('untouched-source', 'message-1')
       const resetFork = await lifecycle.forkSession('reset-source', 'message-1')
       expect(persistedEffort(untouchedFork.id)).toBeNull()
       expect(persistedEffort(resetFork.id)).toBe(PERSISTED_REASONING_EFFORT_RESET)
 
-      // Chained forks also preserve the distinction before model settings change.
       const untouchedSecondFork = await lifecycle.forkSession(untouchedFork.id, 'message-1')
       const resetSecondFork = await lifecycle.forkSession(resetFork.id, 'message-1')
       expect(persistedEffort(untouchedSecondFork.id)).toBeNull()
       expect(persistedEffort(resetSecondFork.id)).toBe(PERSISTED_REASONING_EFFORT_RESET)
 
-      // Save High in model settings, then reopen originals and forks.
       modelConfig.reasoningEffort = 'high'
 
       for (const sessionId of ['untouched-source', untouchedFork.id, untouchedSecondFork.id]) {

@@ -360,7 +360,6 @@ export class MessagesTable extends BaseTable {
   }
 
   async query(conversationId: string): Promise<SQLITE_MESSAGE[]> {
-    // 首先获取所有非变体消息
     const mainMessages = this.db
       .prepare(
         `
@@ -384,7 +383,6 @@ export class MessagesTable extends BaseTable {
       )
       .all(conversationId) as SQLITE_MESSAGE[]
 
-    // 对于每个助手消息，获取其变体
     const getVariants = this.db.prepare(
       `
       SELECT
@@ -406,7 +404,6 @@ export class MessagesTable extends BaseTable {
     `
     )
 
-    // 为每个助手消息添加变体
     return mainMessages.map((msg) => {
       if (msg.role === 'assistant' && msg.parent_id !== '') {
         const variants = getVariants.all(msg.parent_id) as SQLITE_MESSAGE[]

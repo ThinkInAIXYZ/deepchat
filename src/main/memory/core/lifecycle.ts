@@ -17,7 +17,6 @@ export const FRESH_DECAY_THRESHOLD = 0.5
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MATERIALIZED_DECAY_EPSILON = 1e-9
-// Avoid classifying exact floor ties as floor-raised recall scores.
 const FLOAT_EPSILON = 1e-12
 
 export interface DeriveLifecycleOptions {

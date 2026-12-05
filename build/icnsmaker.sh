@@ -1,7 +1,7 @@
 #!/bin/bash
 
-INPUT_PNG="icon.png"        # 替换为你的大 PNG 图片路径
-ICONSET_NAME="icon.iconset" # 替换为你想要的 .iconset 文件夹名称
+INPUT_PNG="icon.png"
+ICONSET_NAME="icon.iconset"
 
 SIZES=(
   "16x16" "16x16"
@@ -23,8 +23,8 @@ for SIZE in "${SIZES[@]}"; do
   filename="icon_${SIZE}.png"
   output_path="$ICONSET_NAME/$filename"
   size_parts=(${SIZE//x/ })
-  width=${size_parts[0]//@2x/}  # 去除 @2x 获取实际尺寸
-  height=${size_parts[1]//@2x/} # 去除 @2x 获取实际尺寸
+  width=${size_parts[0]//@2x/}
+  height=${size_parts[1]//@2x/}
 
   sips -z "${height}" "${width}" "$INPUT_PNG" --out "$output_path"
   echo "Generated: $output_path"

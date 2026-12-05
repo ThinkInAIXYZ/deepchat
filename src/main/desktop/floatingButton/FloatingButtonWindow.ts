@@ -79,7 +79,6 @@ export class FloatingButtonWindow {
 
       this.window.setVisibleOnAllWorkspaces(true, {
         visibleOnFullScreen: true,
-        // Avoid the macOS process-type transition that hides other application windows.
         skipTransformProcessType: true
       })
       this.window.setAlwaysOnTop(this.config.alwaysOnTop, 'floating')
@@ -106,7 +105,6 @@ export class FloatingButtonWindow {
     }
 
     this.window.showInactive()
-    // Native Wayland may leave showInactive unmapped; retain normal showing as a fallback.
     if (process.platform === 'linux' && !this.window.isVisible()) {
       this.window.show()
     }
@@ -200,12 +198,9 @@ export class FloatingButtonWindow {
     const width = FLOATING_WIDGET_LAYOUT.collapsedIdle.width
     const height = FLOATING_WIDGET_LAYOUT.collapsedIdle.height
 
-    // Restore the last persisted resting position when available.
     if (this.persistedBounds) {
       const { x: savedX, y: savedY, dockSide } = this.persistedBounds
       const { workArea } = screen.getDisplayNearestPoint({ x: savedX, y: savedY })
-      // Re-dock horizontally so the widget stays edge-aligned across resolution changes,
-      // and clamp the saved vertical offset into the current work area.
       const x = dockSide === 'left' ? workArea.x : workArea.x + workArea.width - width
       const y = Math.max(workArea.y, Math.min(savedY, workArea.y + workArea.height - height))
 
@@ -217,7 +212,6 @@ export class FloatingButtonWindow {
       }
     }
 
-    // First run / no saved position: fall back to the configured default placement.
     const defaultPosition = this.getDefaultPosition()
     const { workArea } = screen.getDisplayNearestPoint(defaultPosition)
     const x = Math.max(workArea.x, Math.min(defaultPosition.x, workArea.x + workArea.width - width))

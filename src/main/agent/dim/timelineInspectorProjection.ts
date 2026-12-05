@@ -10,7 +10,6 @@ const text = (value: JsonValue | undefined) => (typeof value === 'string' ? valu
 const preview = (value: JsonValue | undefined) =>
   typeof value === 'string' ? value.slice(0, 512) : undefined
 
-/** A lossy, rebuildable list projection. It stores no canonical event payload or model request. */
 export function indexDimInspectorEvent(
   database: SessionDatabase,
   scope: DimSessionBinding,

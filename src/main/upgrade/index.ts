@@ -26,7 +26,6 @@ type ReleaseNoteItem = {
   note?: string | null
 }
 
-// 版本信息接口
 interface VersionInfo {
   version: string
   releaseDate: string
@@ -90,10 +89,6 @@ const formatReleaseNotes = (notes?: string | ReleaseNoteItem[] | null): string =
 }
 
 const toVersionInfo = (info: UpdateInfo): VersionInfo => {
-  // electron-updater parses latest*.yml via js-yaml, which may turn an unquoted
-  // ISO releaseDate into a Date object. The publish pipeline now force-quotes
-  // releaseDate, but normalize defensively so any legacy yml artifact cannot
-  // leak a Date into the typed-IPC payload.
   const rawReleaseDate = info.releaseDate as unknown
   const releaseDate =
     rawReleaseDate instanceof Date
@@ -111,7 +106,6 @@ const toVersionInfo = (info: UpdateInfo): VersionInfo => {
   }
 }
 
-// 获取自动更新状态文件路径
 const getUpdateMarkerFilePath = () => {
   return path.join(app.getPath('userData'), 'auto_update_marker.json')
 }
@@ -122,11 +116,11 @@ export class UpgradeService {
   private _progress: UpdateProgress | null = null
   private _error: string | null = null
   private _versionInfo: VersionInfo | null = null
-  private _lastCheckTime: number = 0 // 上次检查更新的时间戳
+  private _lastCheckTime: number = 0
   private _lastCheckType?: string
   private _updateMarkerPath: string
-  private _previousUpdateFailed: boolean = false // 标记上次更新是否失败
-  private _isUpdating: boolean = false // Flag to track if update installation is in progress
+  private _previousUpdateFailed: boolean = false
+  private _isUpdating: boolean = false
   private _isMockUpdate: boolean = false
   private _automaticCheckFailureActive: boolean = false
   private _activeCheckOperations: number = 0
@@ -179,12 +173,10 @@ export class UpgradeService {
     this.requestUpdateInstall = requestUpdateInstall
     this._updateMarkerPath = getUpdateMarkerFilePath()
 
-    // 配置自动更新
-    autoUpdater.autoDownload = false // 默认不自动下载，由我们手动控制
+    autoUpdater.autoDownload = false
     autoUpdater.allowDowngrade = false
     autoUpdater.autoInstallOnAppQuit = true
 
-    // 错误处理
     autoUpdater.on('error', (e) => {
       const operation = this.currentUpdaterOperation()
       this.notifyUpdaterFailure(
@@ -202,12 +194,10 @@ export class UpgradeService {
       })
     })
 
-    // 检查更新状态
     autoUpdater.on('checking-for-update', () => {
       logger.info('正在检查更新')
     })
 
-    // 无可用更新
     autoUpdater.on('update-not-available', () => {
       logger.info('无可用更新')
       this._lock = false
@@ -221,14 +211,10 @@ export class UpgradeService {
       })
     })
 
-    // 有可用更新
     autoUpdater.on('update-available', (info) => {
       logger.info('检测到新版本', info)
       this._lock = false
 
-      // 版本号兜底保护：electron-updater 在 channel 错配时可能把当前 beta 安装包"更新"成更旧的正式版。
-      // 严格按 semver 判定——只要远端版本 <= 当前版本就拒绝。这里不再单独以"channel 是否同源"为拒绝条件，
-      // 以免误伤"beta → 同版本号 stable 正式发布"这类合法的渠道收敛升级。
       const currentVersion = app.getVersion()
       const remoteVersion = info?.version || ''
 
@@ -287,7 +273,6 @@ export class UpgradeService {
       }
     })
 
-    // 下载进度
     autoUpdater.on('download-progress', (progressObj) => {
       this._lock = true
       this._status = 'downloading'
@@ -299,22 +284,19 @@ export class UpgradeService {
       }
       this.emitStatusChanged({
         status: this._status,
-        info: this._versionInfo // 使用已保存的版本信息
+        info: this._versionInfo
       })
       this.emitProgress(this._progress)
     })
 
-    // 下载完成
     autoUpdater.on('update-downloaded', (info) => {
       logger.info('更新下载完成', info)
       this.markUpdateDownloaded(info)
     })
 
-    // 应用启动时检查是否有未完成的更新
     this.checkPendingUpdate()
   }
 
-  // 检查是否有未完成的自动更新
   private checkPendingUpdate(): void {
     try {
       if (fs.existsSync(this._updateMarkerPath)) {
@@ -323,15 +305,11 @@ export class UpgradeService {
         const currentVersion = app.getVersion()
         logger.info('检查未完成的更新', updateInfo, currentVersion)
 
-        // 如果当前版本与目标版本相同，说明更新已完成
         if (updateInfo.version === currentVersion) {
-          // 删除标记文件
           fs.unlinkSync(this._updateMarkerPath)
           return
         }
 
-        // 渠道一致性校验：marker 中的目标版本若与当前安装包不属于同一渠道（beta vs stable），
-        // 说明上次的"待完成更新"来自渠道错配，应直接丢弃而不是钉死为 previousUpdateFailed
         const markerVersion = typeof updateInfo.version === 'string' ? updateInfo.version : ''
         if (markerVersion) {
           const markerIsPre = isPrereleaseVersion(markerVersion)
@@ -343,18 +321,15 @@ export class UpgradeService {
           }
         }
 
-        // 否则说明上次更新失败，标记为错误状态
         logger.info('检测到未完成的更新', updateInfo.version)
         this._status = 'error'
         this._error = '上次自动更新未完成'
         this._versionInfo = updateInfo
-        this._previousUpdateFailed = true // 标记上次更新失败
+        this._previousUpdateFailed = true
         this.notifyFailure('install_verification', 'unknown')
 
-        // 删除标记文件
         fs.unlinkSync(this._updateMarkerPath)
 
-        // 通知渲染进程
         this.emitStatusChanged({
           status: this._status,
           error: this._error,
@@ -370,7 +345,6 @@ export class UpgradeService {
     } catch (error) {
       this.notifyFailure('marker_reconcile', 'unknown')
       console.error('检查未完成更新失败', error)
-      // 出错时尝试删除标记文件
       try {
         if (fs.existsSync(this._updateMarkerPath)) {
           fs.unlinkSync(this._updateMarkerPath)
@@ -381,7 +355,6 @@ export class UpgradeService {
     }
   }
 
-  // 写入更新标记文件
   private writeUpdateMarker(version: string): void {
     try {
       const updateInfo = {
@@ -425,26 +398,18 @@ export class UpgradeService {
     })
   }
 
-  // 处理应用获得焦点事件
   handleAppFocus(): void {
     if (this.isPrivacyModeEnabled()) {
       return
     }
 
     const now = Date.now()
-    const twelveHoursInMs = 12 * 60 * 60 * 1000 // 12小时的毫秒数
-    // 如果距离上次检查更新超过12小时，则重新检查
+    const twelveHoursInMs = 12 * 60 * 60 * 1000
     if (now - this._lastCheckTime > twelveHoursInMs) {
       this.checkUpdate('autoCheck')
     }
   }
 
-  /**
-   *
-   * @param type 检查更新的类型，'autoCheck'表示自动检查
-   *            如果不传则默认为手动检查
-   * @returns
-   */
   async checkUpdate(type?: string): Promise<void> {
     if (this._lock) {
       return
@@ -514,7 +479,6 @@ export class UpgradeService {
     }
   }
 
-  // 开始下载更新（如果手动触发）
   startDownloadUpdate(): boolean {
     if (this._status !== 'available') {
       return false
@@ -525,7 +489,7 @@ export class UpgradeService {
       this._downloadOperationActive = true
       this.emitStatusChanged({
         status: this._status,
-        info: this._versionInfo // 使用已保存的版本信息
+        info: this._versionInfo
       })
       void autoUpdater
         .downloadUpdate()
@@ -565,13 +529,12 @@ export class UpgradeService {
     }
   }
 
-  // Execute quit and install update for all platforms
   private _doQuitAndInstall(): void {
     logger.info('Preparing to quit and install update')
     this.beginInstallFlow(() => {
       if (process.platform === 'darwin') {
         logger.info('macOS update: calling quitAndInstall with forceRunAfter=true')
-        autoUpdater.quitAndInstall(false, true) // silent=false, forceRunAfter=true
+        autoUpdater.quitAndInstall(false, true)
         return
       }
 
@@ -642,7 +605,6 @@ export class UpgradeService {
     return true
   }
 
-  // 重启并更新
   restartToUpdate(): boolean {
     logger.info('重启并更新')
     if (this._status !== 'downloaded') {
@@ -665,12 +627,9 @@ export class UpgradeService {
     }
   }
 
-  // 重启应用
   restartApp(): void {
     try {
-      // 发送即将重启的消息
       this.emitWillRestart()
-      // 给UI层一点时间保存状态
       setTimeout(() => {
         try {
           app.relaunch()
@@ -684,12 +643,10 @@ export class UpgradeService {
     }
   }
 
-  // Set update flag
   private setUpdatingFlag(updating: boolean): void {
     this._isUpdating = updating
   }
 
-  // Get update flag
   isUpdatingInProgress(): boolean {
     return this._isUpdating
   }
@@ -706,9 +663,7 @@ export class UpgradeService {
   ): void {
     try {
       this.observeFailure({ operation, errorCategory })
-    } catch {
-      // Diagnostics must not change updater state or user-facing recovery behavior.
-    }
+    } catch {}
   }
 
   private currentUpdaterOperation(): 'check' | 'download' | 'install' | 'runtime' {

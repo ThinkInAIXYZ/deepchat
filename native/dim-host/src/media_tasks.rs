@@ -1,4 +1,3 @@
-//! Desktop task views omit request parameters; Modality keeps the complete task.
 use dim_agent_capabilities::methods::{Interruption, MethodDecl, RpcError, params, reply};
 use dim_agent_runtime::{AgentBuilder, Names};
 use dim_app_server::methods::ManagementMethods;

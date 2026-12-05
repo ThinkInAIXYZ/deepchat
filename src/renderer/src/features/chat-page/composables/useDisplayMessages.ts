@@ -30,18 +30,6 @@ type UseDisplayMessagesOptions = {
   isCurrentSessionStreaming: ComputedRef<boolean>
 }
 
-/**
- * Owns everything that turns persisted + streaming message state into the ordered
- * `DisplayMessage[]` the list renders:
- *
- * - `toDisplayMessage` conversion with an identity cache so token updates don't
- *   rebuild settled rows.
- * - A single ordered display list driven by persisted and streaming revisions, with
- *   cached conversion for unchanged message records.
- * - The pending-assistant placeholder state machine and its renderKey handoff, which
- *   hands the placeholder's identity to the real streaming row so completion patches
- *   the same DOM node instead of unmount/remount.
- */
 export function useDisplayMessages(options: UseDisplayMessagesOptions) {
   const { messageStore, sessionStore, modelStore, isGenerating } = options
   const { isSessionViewCommitted, isCurrentSessionStreaming } = options
@@ -170,7 +158,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     return nextMessage
   }
 
-  // Build a streaming assistant message from live blocks
   function toStreamingMessage(
     blocks: DisplayAssistantMessageBlock[],
     messageId?: string | null
@@ -179,10 +166,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     const now = Date.now()
     const renderableBlocks = filterRenderableAssistantBlocks(blocks)
     return {
-      // Key the streaming row by the real message id when we have one, so that when
-      // the persisted copy arrives at stream end Vue patches the SAME node in place
-      // (markdown DOM reused) instead of unmount/remount — no completion flash.
-      // Falls back to a synthetic id only when the backend hasn't assigned one yet.
       id: messageId ?? '__streaming__',
       content: renderableBlocks,
       role: 'assistant',
@@ -309,7 +292,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
       !ephemeralRateLimitBlock.value
   )
 
-  // Raw turn activity; compaction inside the regenerated turn keeps it active.
   const isSessionTurnActive = computed(
     () =>
       (sessionStore.activeSession?.id === currentSessionId() &&
@@ -318,8 +300,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
   )
   let startedRetryPlaceholderId: string | null = null
 
-  // A regenerated turn can stop, fail or be cancelled before any replacement reply exists.
-  // Release the frozen snapshot when that turn ends, never before it has started.
   watch(isSessionTurnActive, (active) => {
     const pending = pendingAssistantPlaceholder.value
     if (!pending?.retry || pending.sessionId !== currentSessionId()) return
@@ -426,11 +406,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     bindPendingAssistantRenderKey
   )
 
-  /**
-   * Builds the ordered list from the current persisted and streaming revisions. The
-   * conversion cache keeps settled display-message objects stable, while one clear
-   * list contract keeps display, layout, and virtualization in sync.
-   */
   const displayMessages = computed(() => {
     void messageStore.lastPersistedRevision
     void messageStore.streamRevision
@@ -439,7 +414,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     }
 
     const pending = pendingAssistantPlaceholder.value
-    // Keep the transcript layout frozen while the native history replacement is in flight.
     if (
       pending?.sessionId === currentSessionId() &&
       pending.retry &&
@@ -468,9 +442,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
       streamMessageId &&
       !activeMessageIds.has(streamMessageId)
     ) {
-      // The stream record can reach messageCache one reactive update before its id
-      // joins messageIds. Keep rendering the authoritative record through that
-      // handoff instead of temporarily dropping the active assistant row.
       const streamMessage = cache.get(streamMessageId)
       if (streamMessage?.sessionId === currentSessionId()) {
         activeMessageIds.add(streamMessage.id)
@@ -487,9 +458,6 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
       }
     }
 
-    // When the backend has not assigned a persisted message yet, render its live
-    // blocks after the ordered records. Once it is persisted, the matching id uses
-    // the same render-key handoff and Vue patches the existing row in place.
     if (
       isCurrentSessionStreaming.value &&
       messageStore.streamingBlocks.length > 0 &&

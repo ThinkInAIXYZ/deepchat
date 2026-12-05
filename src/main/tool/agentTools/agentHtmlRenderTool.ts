@@ -102,7 +102,6 @@ const toParameters = (schema: z.ZodType) =>
   }
 
 const assertRenderableHtml = (html: string) => {
-  // Older saved conversations can still make models echo this legacy projection marker.
   if (
     /\[omitted from context: \d+ characters; send the full HTML again to change it\]/.test(html)
   ) {
@@ -132,15 +131,9 @@ const successResult = (toolName: string, content: string, extra?: object) => ({
   }
 })
 
-// A tool batch writes its results when it ends, so an accepted section that is still missing from
-// the database after this long was never written (failed write, message deleted first).
 const ACCEPTED_SECTION_TTL_MS = 10 * 60_000
 
 export class AgentHtmlRenderTool {
-  // Section results are persisted only after the whole tool batch, so the database misses sections
-  // accepted earlier in the same batch. Each section counts the larger of the two sizes: a deleted
-  // message can bring back a larger stored version than the one accepted here. An accepted size is
-  // dropped once the database covers it, so later deletions are measured from the database alone.
   private readonly acceptedSections = new Map<
     string,
     Map<string, { bytes: number; acceptedAt: number }>

@@ -23,7 +23,6 @@
         </span>
       </button>
       <div class="flex items-center gap-2">
-        <!-- MCP开关 -->
         <TooltipProvider>
           <Tooltip :delay-duration="200">
             <TooltipTrigger as-child>
@@ -626,7 +625,6 @@ import { createKnowledgeClient } from '@api/KnowledgeClient'
 import { createProviderClient } from '@api/ProviderClient'
 import { useKnowledgeConfigOperation } from '../lib/useKnowledgeConfigOperation'
 import { settingsLeaveGuard } from '../services/settingsLeaveGuard'
-// 全局对象
 const { t } = useI18n()
 const knowledgePanelId = useId()
 const mcpStore = useMcpStore()
@@ -641,13 +639,9 @@ const emit = defineEmits<{
   (e: 'showDetail', config: BuiltinKnowledgeConfig): void
 }>()
 
-// 嵌入模型下拉框
 const embeddingModelSelectOpen = ref(false)
-// 重排模型下拉框
 const rerankModelSelectOpen = ref(false)
-// 分隔符弹窗
 const separatorsPopoverOpen = ref(false)
-// 请求文档片段数量
 const fragmentsNumber = ref<number[]>([6])
 
 const isBuiltinConfigPanelOpen = ref(false)
@@ -659,7 +653,6 @@ const { status: saveStatus, run: runSave } = useDcFormSubmit()
 const separators = ref('')
 const supportedLanguages = ref<string[]>([])
 
-// 自动检测维度开关
 const autoDetectDimensionsSwitch = ref(true)
 const clearRerankModel = () => {
   selectRerankModel.value = null
@@ -683,7 +676,6 @@ const cloneBuiltinConfig = (config: BuiltinKnowledgeConfig): BuiltinKnowledgeCon
   ...(config.separators ? { separators: [...config.separators] } : {})
 })
 
-// 正在编辑的配置
 const editingBuiltinConfig = ref<BuiltinKnowledgeConfig>({
   id: '',
   description: '',
@@ -696,7 +688,6 @@ const editingBuiltinConfig = ref<BuiltinKnowledgeConfig>({
   fragmentsNumber: 6,
   enabled: true
 })
-// 对话框状态
 const isBuiltinConfigDialogOpen = ref(false)
 const dialogInitialSignature = ref('')
 const editingSignature = computed(() =>
@@ -711,12 +702,9 @@ const dialogDirty = computed(
   () => isBuiltinConfigDialogOpen.value && editingSignature.value !== dialogInitialSignature.value
 )
 
-// 当前选择的嵌入模型
 const selectEmbeddingModel = ref<RENDERER_MODEL_META | null>(null)
-// 当前选择的重排模型
 const selectRerankModel = ref<RENDERER_MODEL_META | null>(null)
 
-// 打开添加对话框
 function openAddConfig() {
   if (operationPending.value) return
   isEditing.value = false
@@ -749,7 +737,6 @@ defineExpose({
 
 const editingConfigIndex = ref<number>(-1)
 
-// 验证配置是否有效
 const isEditingBuiltinConfigValid = computed(() => {
   const dimensions = Number(editingBuiltinConfig.value.dimensions)
   return (
@@ -760,7 +747,6 @@ const isEditingBuiltinConfigValid = computed(() => {
   )
 })
 
-// 获取已启用的模型配置
 const getEnableModelConfig = (modelId: string, providerId: string): RENDERER_MODEL_META | null => {
   const provider = modelStore.enabledModels.find((p) => p.providerId === providerId)
   if (!provider || !Array.isArray(provider.models)) return null
@@ -768,13 +754,10 @@ const getEnableModelConfig = (modelId: string, providerId: string): RENDERER_MOD
   return model || null
 }
 
-// 打开编辑对话框
 const editBuiltinConfig = (index: number) => {
   if (operationPending.value || index < 0 || index >= builtinConfigs.value.length) return
   const config = builtinConfigs.value[index]
-  // 设置当前选择的嵌入模型
   const embeddingModel = getEnableModelConfig(config.embedding.modelId, config.embedding.providerId)
-  // 如果模型不存在或被禁用
   if (!embeddingModel || !embeddingModel.enabled) {
     panelError.value = {
       title: t('settings.knowledgeBase.modelNotFound', {
@@ -786,9 +769,7 @@ const editBuiltinConfig = (index: number) => {
     return
   }
   if (config.rerank && config.rerank.providerId && config.rerank.modelId) {
-    // 设置当前选择的重排序模型
     const rerankModel = getEnableModelConfig(config.rerank.modelId, config.rerank.providerId)
-    // 如果模型不存在或被禁用
     if (!rerankModel || !rerankModel.enabled) {
       panelError.value = {
         title: t('settings.knowledgeBase.modelNotFound', {
@@ -846,7 +827,6 @@ const resetBuiltinConfigDialog = () => {
   dialogInitialSignature.value = editingSignature.value
 }
 
-// 关闭编辑对话框
 const closeBuiltinConfigDialog = () => {
   if (operationPending.value) return
   resetBuiltinConfigDialog()
@@ -860,19 +840,16 @@ const handleDialogOpenChange = (open: boolean) => {
   }
 }
 
-// 进入设置页面
 const handleSetting = (config: BuiltinKnowledgeConfig) => {
   emit('showDetail', config)
 }
 
-// 保存配置
 const saveBuiltinConfig = async () => {
   if (operationPending.value || !isEditingBuiltinConfigValid.value) return
   dialogValidationError.value = null
   operationError.value = null
   const draft = cloneBuiltinConfig(editingBuiltinConfig.value)
   draft.fragmentsNumber = fragmentsNumber.value[0]
-  // 转换separators格式
   if (separators.value && separators.value.trim() !== '') {
     const separatorsArray = separatorString2Array(separators.value)
     if (separatorsArray.length === 0) {
@@ -953,7 +930,6 @@ const handleRemoveDialogOpenChange = (open: boolean) => {
   removeRequest.value = { status: 'idle' }
 }
 
-// 移除配置
 const removeBuiltinConfig = async () => {
   const request = removeRequest.value
   if (operationPending.value || request.status !== 'confirming') return
@@ -981,14 +957,12 @@ const removeBuiltinConfig = async () => {
   })
 }
 
-// 选择嵌入模型
 const handleEmbeddingModelSelect = (model: RENDERER_MODEL_META, providerId: string) => {
   selectEmbeddingModel.value = model
   editingBuiltinConfig.value.embedding.modelId = model.id
   editingBuiltinConfig.value.embedding.providerId = providerId
   embeddingModelSelectOpen.value = false
 }
-// 选择重排模型
 const handleRerankModelSelect = (model: RENDERER_MODEL_META, providerId: string) => {
   if (!model || !model.id) {
     selectRerankModel.value = null
@@ -1004,7 +978,6 @@ const handleRerankModelSelect = (model: RENDERER_MODEL_META, providerId: string)
   rerankModelSelectOpen.value = false
 }
 
-// 切换配置启用状态
 const toggleConfigEnabled = async (index: number, enabled: boolean) => {
   if (operationPending.value || index < 0 || index >= builtinConfigs.value.length) return
   const nextConfigs = builtinConfigs.value.map((config, configIndex) =>
@@ -1029,7 +1002,6 @@ const isBuiltinMcpEnabled = computed(() => {
   return Boolean(mcpStore.config.mcpServers['builtinKnowledge']?.enabled)
 })
 
-// 切换BuitinKnowledge MCP服务器启用状态
 const toggleBuiltinMcpServer = async (_value: boolean) => {
   if (!mcpStore.mcpEnabled || operationPending.value) return
   await knowledgeOperation.run({
@@ -1041,7 +1013,6 @@ const toggleBuiltinMcpServer = async (_value: boolean) => {
   })
 }
 
-// 切换内置配置面板
 const toggleBuiltinConfigPanel = () => {
   isBuiltinConfigPanelOpen.value = !isBuiltinConfigPanelOpen.value
 }
@@ -1065,7 +1036,6 @@ const loadSupportedLanguages = async () => {
   }
 }
 
-// 处理语言选择
 const handleLanguageSelect = async (language: string) => {
   separators.value = separatorsArray2String(await getSeparatorsForLanguage(language))
   separatorsPopoverOpen.value = false
@@ -1075,16 +1045,9 @@ const getSeparatorsForLanguage = async (language: string) => {
   return await knowledgeClient.getSeparatorsForLanguage(language)
 }
 
-/**
- * separator array to string
- * @example separatorsArray2String(['\n\n', '\n', ' ', '']) // '"\n\n", "\n", " ", ""'
- * @param arr
- */
 const separatorsArray2String = (arr: string[]): string => {
-  // 对特殊字符进行转义处理
   return arr
     .map((s) => {
-      // 转义双引号、反斜杠、换行、回车、制表符等特殊字符
       const escaped = s
         .replace(/\\/g, '\\\\')
         .replace(/"/g, '\\"')
@@ -1095,11 +1058,6 @@ const separatorsArray2String = (arr: string[]): string => {
     })
     .join(', ')
 }
-/**
- * separator string to array, remove quotes and duplicates
- * @example separatorString2Array('"\n\n", "\n", " ", ""') // ['\n\n', '\n', ' ', '']
- * @param str
- */
 const separatorString2Array = (str: string): string[] => {
   try {
     const parsed: unknown = JSON.parse(`[${str}]`)
@@ -1114,7 +1072,6 @@ const separatorString2Array = (str: string): string[] => {
 
 const route = useRoute()
 
-// 监听URL查询参数，设置活动标签页
 watch(
   () => route.query.subtab,
   (newSubtab) => {

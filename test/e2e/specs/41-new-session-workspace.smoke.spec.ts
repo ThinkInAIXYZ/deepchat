@@ -68,7 +68,6 @@ test('new-session files and native browser survive the first message @smoke', as
     await selectAgent(app.page, selectedAgentId)
     const panel = app.page.getByTestId('chat-side-panel-shell')
     await expect.poll(async () => (await panel.boundingBox())?.width).toBe(0)
-    // Exercise the native shortcut event without depending on host-window focus.
     await app.electronApp.evaluate(
       ({ webContents }, { url, channel, event }) => {
         const contents = webContents.getAllWebContents().find((target) => target.getURL() === url)

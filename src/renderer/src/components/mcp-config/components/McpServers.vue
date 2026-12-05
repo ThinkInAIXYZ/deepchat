@@ -580,7 +580,6 @@ defineExpose({
 
 <template>
   <div class="h-full min-h-0 flex flex-col">
-    <!-- Server list -->
     <ScrollArea class="min-h-0 flex-1 px-3">
       <div v-if="mcpStore.configLoading" class="flex justify-center py-8">
         <div class="text-center">
@@ -659,7 +658,6 @@ defineExpose({
       </div>
     </ScrollArea>
 
-    <!-- Footer actions -->
     <div class="shrink-0 border-t bg-background">
       <div class="flex items-center justify-between gap-3 px-4 py-3">
         <div class="flex min-w-0 flex-1 items-center gap-3">
@@ -681,7 +679,6 @@ defineExpose({
           </slot>
         </div>
 
-        <!-- Action buttons -->
         <div v-if="!props.agentScopedToggle" class="flex space-x-2">
           <McpEnterpriseProfiles />
           <Dialog :open="isAddServerDialogOpen" @update:open="handleAddDialogOpenChange">
@@ -803,7 +800,6 @@ defineExpose({
       </div>
     </DcSheetPanel>
 
-    <!-- Edit server dialog -->
     <Dialog :open="isEditServerDialogOpen" @update:open="handleEditDialogOpenChange">
       <DialogContent class="w-[95vw] max-w-[500px] px-0 h-[85vh] max-h-[500px] flex flex-col">
         <DialogHeader class="px-3 shrink-0 pb-2">
@@ -827,7 +823,6 @@ defineExpose({
       </DialogContent>
     </Dialog>
 
-    <!-- Remove server confirmation dialog -->
     <Dialog :open="isRemoveConfirmDialogOpen" @update:open="handleRemoveDialogOpenChange">
       <DialogContent class="w-[90vw] max-w-[380px]">
         <DialogHeader>
@@ -999,13 +994,10 @@ defineExpose({
       </DialogContent>
     </Dialog>
 
-    <!-- Tool panel -->
     <McpToolPanel v-model:open="isToolPanelOpen" :server-name="selectedServerForTools" />
 
-    <!-- Prompt panel -->
     <McpPromptPanel v-model:open="isPromptPanelOpen" :server-name="selectedServerForPrompts" />
 
-    <!-- Resource viewer -->
     <McpResourceViewer
       v-model:open="isResourceViewerOpen"
       :server-name="selectedServerForResources"

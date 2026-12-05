@@ -57,8 +57,6 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
         { length: count },
         (_, index) => `id-${String(index).padStart(6, '0')}`
       )
-      // Above the former cap, place both a missing vector and an orphan in the last page.
-      // Equal row counts alone must not establish coverage.
       const needsRepair = count === 102_401
       const vectorIds = needsRepair ? [...ids.slice(0, -1), 'z-orphan'] : ids
       vi.spyOn(repo, 'getCurrentEmbeddingDimension').mockReturnValue(4)
@@ -143,7 +141,6 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
     vi.spyOn(repo, 'getCurrentEmbeddingDimension').mockReturnValue(4)
     let page = 0
     const listRows = vi.spyOn(repo, 'listCurrentEmbeddedIds').mockImplementation(() => {
-      // Simulate a slow but progressing SQLite listing; each page uses part of the real lease budget.
       vi.advanceTimersByTime(10_000)
       return Array.from({ length: 512 }, (_, index) => `id-${page++}-${index}`)
     })
@@ -232,11 +229,9 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
       resetVectorStore: async () => undefined
     })
     presenter.writeMemoriesSync([{ kind: 'semantic', content: 'redis fact' }], { agentId: 'a' })
-    // No embedding config yet: the row is deferred to fts_only.
     await presenter.processPendingEmbeddings('a')
     expect(repo.listByAgent('a')[0]?.status).toBe('fts_only')
 
-    // Model configured later. recall reaches a healthy store and kicks the backfill.
     config = { memoryEnabled: true, memoryEmbedding: { providerId: 'p', modelId: 'm' } }
     const spy = vi.spyOn(memoryRuntimeForTests(presenter).embeddingService, 'backfillEmbeddings')
     await presenter.recall('a', 'redis')
@@ -270,7 +265,6 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
     await presenter.processPendingEmbeddings('a')
     expect(repo.listByAgent('a')[0]?.status).toBe('embedded')
 
-    // A reindex during an outage re-queues then stalls: the row stays pending, never terminal.
     serviceDown = true
     await presenter.reindexEmbeddings('a')
     expect(repo.listByAgent('a')[0]?.status).toBe('pending_embedding')
@@ -282,7 +276,6 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
       }
     })
 
-    // Service recovers; the next backfill (as recall would trigger) re-drains the leftover.
     serviceDown = false
     await presenter.backfillEmbeddings('a')
     expect(repo.listByAgent('a')[0]?.status).toBe('embedded')
@@ -473,7 +466,6 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
       createVectorStore,
       resetVectorStore
     })
-    // Only fts_only rows: no embedded row exists to flag the foreign sidecar as stale.
     repo.insert({
       id: 'fact1',
       agentId: 'a',

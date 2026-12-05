@@ -52,7 +52,6 @@ export class AgentCapabilityUnavailableError extends Error {
 }
 
 export interface AgentManagerOptions {
-  /** Old built-in sessions may name an ACP agent through the provider/model selection. */
   compatibilityAcpAgent?(sessionId: AppSessionId): string | undefined
 }
 

@@ -12,7 +12,6 @@ import { SyncBatchFiles } from '@/sync/replica/batches'
 vi.unmock('fs')
 vi.unmock('node:fs')
 
-// Real sockets, SQLite and private staging exercise the protocol without a public tunnel.
 describeIfNativeSqlite('Automatic device sync transport', () => {
   const cleanups: (() => void | Promise<void>)[] = []
   afterEach(async () => {

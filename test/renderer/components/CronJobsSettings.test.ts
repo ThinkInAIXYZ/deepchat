@@ -204,11 +204,6 @@ const dropdownActionItemStub = defineComponent({
     '<button v-bind="$attrs" :disabled="disabled" @click="$emit(\'select\')">{{ label }}</button>'
 })
 
-/**
- * The real menu renders its content only while it is open. A passthrough stub would always render
- * the actions, letting a test click an item whose trigger never worked, so the trigger is what
- * toggles the shared open state and the content only renders once it has.
- */
 const DROPDOWN_MENU_OPEN = Symbol('dropdownMenuOpen')
 
 const dropdownMenuStub = defineComponent({
@@ -727,7 +722,6 @@ describe('CronJobsSettings', () => {
     await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
     await flushPromises()
 
-    // The select is controlled, so its `modelValue` is what it displays.
     const presetSelect = () => wrapper.getComponent('[data-testid="cron-job-preset-select"]')
     const cronInput = () => wrapper.get('[data-testid="cron-job-cron-input"]')
     expect(presetSelect().props('modelValue')).toBe('daily')
@@ -739,13 +733,11 @@ describe('CronJobsSettings', () => {
     expect(presetSelect().props('modelValue')).toBe('custom')
     expect((cronInput().element as HTMLInputElement).value).toBe('0 9 * * *')
 
-    // Editing the expression directly leaves `custom` behind: the select describes the expression.
     await cronInput().setValue('0 9 * * 1')
     await flushPromises()
 
     expect(presetSelect().props('modelValue')).toBe('weekly')
 
-    // Restoring an expression must not resurrect the selection that was made for it earlier.
     await cronInput().setValue('0 9 * * *')
     await flushPromises()
 
@@ -971,7 +963,6 @@ describe('CronJobsSettings', () => {
       await wrapper.get('[data-testid="cron-job-reuse-session-select"]').trigger('click')
       await flushPromises()
 
-      // Pagination appends and deduplicates
       await wrapper.get('[data-testid="cron-job-reuse-session-load-more"]').trigger('click')
       await flushPromises()
       expect(sessionClient.listLightweight).toHaveBeenCalledWith(
@@ -987,7 +978,6 @@ describe('CronJobsSettings', () => {
         wrapper.find('[data-testid="cron-job-reuse-session-option-session-page-2"]').exists()
       ).toBe(true)
 
-      // Debounced server-side search
       await wrapper.get('[data-testid="cron-job-reuse-session-search"]').setValue('Release')
       vi.advanceTimersByTime(250)
       await flushPromises()
@@ -1252,7 +1242,6 @@ describe('CronJobsSettings', () => {
     await wrapper.get('[data-testid="cron-job-edit"]').trigger('click')
     await flushPromises()
 
-    // Delete & move updates arrive while listLightweight is still in flight
     sessionClient.emitUpdated({ sessionIds: ['session-deleted-inflight'], reason: 'deleted' })
     sessionClient.emitUpdated({ sessionIds: ['session-moved-inflight'], reason: 'updated' })
     resolveList({
@@ -1310,7 +1299,6 @@ describe('CronJobsSettings', () => {
       'Moved thread'
     )
 
-    // Session is moved to agent-2 -> updated event refreshes and marks unavailable for agent-1
     movedToOtherAgent = true
     sessionClient.emitUpdated({ sessionIds: ['session-moved-1'], reason: 'updated' })
     await flushPromises()
@@ -1321,7 +1309,6 @@ describe('CronJobsSettings', () => {
       wrapper.find('[data-testid="cron-job-reuse-session-option-session-moved-1"]').exists()
     ).toBe(false)
 
-    // Canceling back to read-only view also reflects Session unavailable for moved session
     await wrapper.get('[data-testid="cron-job-editor-cancel"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="cron-job-detail-session"]').text()).toContain(
@@ -1410,7 +1397,6 @@ describe('CronJobsSettings', () => {
       await wrapper.get('[data-testid="cron-job-reuse-session-select"]').trigger('click')
       await flushPromises()
 
-      // Focus s-second via ArrowUp (last item), then delete s-first -> Enter still picks s-second
       const searchInput = wrapper.get('[data-testid="cron-job-reuse-session-search"]')
       await searchInput.trigger('keydown', { key: 'ArrowUp' })
       await flushPromises()
@@ -1421,12 +1407,10 @@ describe('CronJobsSettings', () => {
       await flushPromises()
       expect(searchInput.attributes('aria-activedescendant')).toBe(activeIdBefore)
 
-      // Deleting remaining item on page 1 keeps Load More visible while hasMore is true
       sessionClient.emitUpdated({ sessionIds: ['s-second'], reason: 'deleted' })
       await flushPromises()
       expect(wrapper.find('[data-testid="cron-job-reuse-session-load-more"]').exists()).toBe(true)
 
-      // Search for Alpha, then rename s-alpha to Beta -> removed from active search results
       await searchInput.setValue('Alpha')
       vi.advanceTimersByTime(250)
       await flushPromises()

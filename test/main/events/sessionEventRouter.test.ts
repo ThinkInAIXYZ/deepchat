@@ -46,7 +46,6 @@ describe('SessionEventRouter', () => {
       router.publish('chat.stream.updated', streamSnapshot)
       router.publish('chat.stream.updated', streamSnapshot)
 
-      // 3 bound deliveries + 1 throttled activity broadcast for the whole burst.
       expect(hub.publish).toHaveBeenCalledTimes(4)
       expect(hub.publish).toHaveBeenCalledWith(
         'chat.stream.activity',
@@ -54,7 +53,6 @@ describe('SessionEventRouter', () => {
         { kind: 'renderer-all' }
       )
 
-      // Terminal transitions always notify other windows immediately.
       router.publish('chat.stream.failed', {
         requestId: 'req-1',
         sessionId: 'session-1',
@@ -64,7 +62,6 @@ describe('SessionEventRouter', () => {
       })
       expect(hub.publish).toHaveBeenCalledTimes(6)
 
-      // Once the throttle window elapses, the next snapshot emits again.
       vi.advanceTimersByTime(1_000)
       router.publish('chat.stream.updated', streamSnapshot)
       expect(hub.publish).toHaveBeenCalledTimes(8)

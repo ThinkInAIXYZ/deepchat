@@ -67,9 +67,6 @@ export async function withBackupReadLock<T>(
     return { acquired: false }
   }
   try {
-    // A commit can land between the pre-drain above and the snapshot mark; those frames
-    // sit at or below the mark and could be backfilled mid-copy. Re-drain while holding
-    // the mark so nothing backfillable remains, or bail to the WAL-shipping fallback.
     const result = await withBackupSnapshot(openDb, work, () => drainWal(mainDb))
     return { acquired: true, result }
   } catch (error) {

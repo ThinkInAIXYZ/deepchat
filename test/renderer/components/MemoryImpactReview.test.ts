@@ -226,7 +226,6 @@ describe('MemoryImpactReview', () => {
       wrapper.get('[data-testid="memory-impact-archive-selected"]').attributes('disabled')
     ).toBeDefined()
 
-    // A scope switch must stop issuing the rest of a batch, not just hide its responses.
     let finish!: (result: { action: string }) => void
     archiveImpact.mockReturnValueOnce(
       new Promise((resolve) => {

@@ -33,11 +33,6 @@ export type HookPermissionFacts = Readonly<Record<string, unknown>>
 
 type HookFactKey = 'promptPreview' | 'tool' | 'permission' | 'stop' | 'error' | 'usage'
 
-/**
- * Closes a variant against every fact it does not declare. Excess property checking alone only
- * refuses surplus fields on a fresh literal, so a variable carrying both `stop` and `tool` would
- * otherwise satisfy the union.
- */
 type Exclusive<TBody> = TBody & {
   readonly [TKey in Exclude<HookFactKey, keyof TBody>]?: never
 }
@@ -66,13 +61,11 @@ type AssertNever<T extends never> = T
 type AssertTrue<T extends true> = T
 type Rejects<TCandidate> = TCandidate extends HookEventBody ? false : true
 
-/** Fails compilation when HookEventBody and HOOK_EVENT_NAMES drift apart in either direction. */
 export type HookEventCoverage = [
   AssertNever<Exclude<HookEventName, HookEventBody['event']>>,
   AssertNever<Exclude<HookEventBody['event'], HookEventName>>
 ]
 
-/** Pins the combinations the union must refuse, for both missing and foreign facts. */
 export type HookEventBodyRejections = [
   AssertTrue<Rejects<{ event: 'PreToolUse' }>>,
   AssertTrue<Rejects<{ event: 'UserPromptSubmit' }>>,

@@ -1,4 +1,3 @@
-// Define safety categories and mapping
 export type SafetyCategoryKey =
   | 'harassment'
   | 'hateSpeech'

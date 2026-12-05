@@ -246,7 +246,6 @@ describe('preload IPC boundaries', () => {
         }
       ).deepchatPlugin
 
-      // Electron installs the document CSP after preload has initialized its route schemas.
       const csp = vi.spyOn(globalThis, 'Function').mockImplementation(() => {
         throw new EvalError('Code generation from strings disallowed for this context')
       })
@@ -328,7 +327,6 @@ describe('preload IPC boundaries', () => {
       const { listeners } = installElectronPreloadMock()
       await import('../../../src/preload/splash-preload')
 
-      // SplashWindow sends progress first, then the pending manual unlock or recovery request.
       listeners.get(DATABASE_UNLOCK_PROGRESS_CHANNEL)![0]({}, validUnlockProgress)
       listeners.get(channel)![0]({}, payload)
 

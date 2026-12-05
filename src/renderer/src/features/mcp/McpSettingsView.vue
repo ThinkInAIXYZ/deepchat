@@ -64,7 +64,6 @@
       <Separator class="mt-3" />
     </div>
 
-    <!-- Server list -->
     <div class="min-h-0 flex-1 overflow-hidden">
       <div v-if="mcpEnabled" class="h-full min-h-0">
         <p
@@ -741,9 +740,7 @@ const saveCustomNpmRegistry = async () => {
         throw error
       }
     })
-  } catch {
-    // 校验/持久化失败已通过 npmRegistryFeedback 内联展示，按钮态已置 ⚠
-  }
+  } catch {}
 }
 
 const clearCustomNpmRegistry = async () => {
@@ -789,9 +786,7 @@ const clearCustomNpmRegistry = async () => {
         throw error
       }
     })
-  } catch {
-    // 失败已通过 npmRegistryFeedback 内联展示，按钮态已置 ⚠
-  }
+  } catch {}
 }
 
 const clearNpmRegistryFeedback = () => {

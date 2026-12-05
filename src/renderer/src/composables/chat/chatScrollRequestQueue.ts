@@ -4,8 +4,6 @@ export class ChatScrollRequestQueue {
   private pendingRequest: ChatScrollRequest | null = null
 
   enqueue(request: ChatScrollRequest): void {
-    // The arbiter has already selected the exclusive owner. Keeping older
-    // accepted requests would let stale work replay after the owner changes.
     const pending = this.pendingRequest
     if (
       !pending ||

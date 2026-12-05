@@ -247,10 +247,6 @@ export class PluginService implements PluginServicePort {
     try {
       await this.applyRuntimeMigrations()
     } catch (error) {
-      // Plugin-owned records are excluded from generic MCP autostart even when
-      // this retryable cleanup fails. Keep CUA inactive for this launch so a
-      // failed safe-side write cannot discard legacy disable intent, while
-      // allowing unrelated plugins to initialize normally.
       cuaRuntimeMigrationFailed = true
       console.warn('[PluginHost] Runtime migration failed and will be retried:', error)
     }
@@ -334,9 +330,6 @@ export class PluginService implements PluginServicePort {
           updatedAt: Date.now()
         })
       }
-      // A forced quit can leave the separately persisted policy behind. Clear
-      // it before removing the legacy server; activation re-registers the
-      // current policy later when installation intent remains enabled.
       unregisterPluginToolPolicies(CUA_PLUGIN_ID)
       await this.mcpSettings.removeMcpServer('cua-driver')
     }
@@ -1388,9 +1381,7 @@ export class PluginService implements PluginServicePort {
       try {
         this.assertTrustedOfficialPlugin(plugin.manifest)
         usablePluginIds.add(plugin.manifest.id)
-      } catch {
-        // The main discovery pass logs untrusted plugin details and performs cleanup.
-      }
+      } catch {}
     }
 
     for (const plugin of plugins) {

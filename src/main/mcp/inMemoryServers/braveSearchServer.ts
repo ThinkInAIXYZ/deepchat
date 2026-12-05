@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { toDeepChatJsonSchema } from '@shared/lib/zodJsonSchema'
 import axios from 'axios'
 
-// Schema definitions
 const BraveWebSearchArgsSchema = z.object({
   query: z.string().describe('Search query (max 400 chars, 50 words)'),
   count: z.number().optional().default(10).describe('Number of results (1-20, default 10)'),
@@ -16,7 +15,6 @@ const BraveLocalSearchArgsSchema = z.object({
   count: z.number().optional().default(5).describe('Number of results (1-20, default 5)')
 })
 
-// 定义Brave Web API返回的数据结构
 interface BraveWeb {
   web?: {
     results?: Array<{
@@ -36,7 +34,6 @@ interface BraveWeb {
   }
 }
 
-// 定义Brave Location API返回的数据结构
 interface BraveLocation {
   id: string
   name: string
@@ -67,7 +64,6 @@ interface BraveDescription {
   descriptions: { [id: string]: string }
 }
 
-// 限速配置
 const RATE_LIMIT = {
   perSecond: 1,
   perMonth: 15000
@@ -89,7 +85,6 @@ export class BraveSearchServer {
     }
     this.apiKey = apiKey
 
-    // 创建服务器实例
     this.server = new Server(
       {
         name: 'deepchat-inmemory/brave-search-server',
@@ -102,16 +97,13 @@ export class BraveSearchServer {
       }
     )
 
-    // 设置请求处理器
     this.setupRequestHandlers()
   }
 
-  // 启动服务器
   public startServer(transport: Transport): void {
     this.server.connect(transport)
   }
 
-  // 检查限速
   private checkRateLimit() {
     const now = Date.now()
     if (now - this.requestCount.lastReset > 1000) {
@@ -128,7 +120,6 @@ export class BraveSearchServer {
     this.requestCount.month++
   }
 
-  // 执行Web搜索
   private async performWebSearch(
     query: string,
     count: number = 10,
@@ -140,7 +131,7 @@ export class BraveSearchServer {
       const response = await axios.get('https://api.search.brave.com/res/v1/web/search', {
         params: {
           q: query,
-          count: Math.min(count, 20).toString(), // API限制
+          count: Math.min(count, 20).toString(),
           offset: offset.toString()
         },
         headers: {
@@ -152,7 +143,6 @@ export class BraveSearchServer {
 
       const data = response.data as BraveWeb
 
-      // 提取web结果
       const results = (data.web?.results || []).map((result) => ({
         title: result.title || '',
         description: result.description || '',
@@ -160,7 +150,6 @@ export class BraveSearchServer {
       }))
 
       return results.map((r, index): ContentBlock => {
-        // 构建blob内容
         const blobContent = {
           title: r.title,
           url: r.url,
@@ -183,7 +172,6 @@ export class BraveSearchServer {
     }
   }
 
-  // 执行本地搜索
   private async performLocalSearch(
     query: string,
     count: number = 5
@@ -191,7 +179,6 @@ export class BraveSearchServer {
     this.checkRateLimit()
 
     try {
-      // 初始搜索获取位置ID
       const webResponse = await axios.get('https://api.search.brave.com/res/v1/web/search', {
         params: {
           q: query,
@@ -213,17 +200,14 @@ export class BraveSearchServer {
           .map((r) => r.id) || []
 
       if (locationIds.length === 0) {
-        // 如果没有本地结果，回退到Web搜索
         return await this.performWebSearch(query, count)
       }
 
-      // 获取POI详情和描述
       const [poisData, descriptionsData] = await Promise.all([
         this.getPoisData(locationIds),
         this.getDescriptionsData(locationIds)
       ])
 
-      // 格式化结果为MCP资源格式
       return poisData.results.map((poi, index): ContentBlock => {
         const address =
           [
@@ -246,7 +230,6 @@ export class BraveSearchServer {
           rank: index + 1
         }
 
-        // 使用POI的唯一标识符作为URI
         return {
           type: 'resource',
           resource: {
@@ -262,7 +245,6 @@ export class BraveSearchServer {
     }
   }
 
-  // 获取POI数据
   private async getPoisData(ids: string[]): Promise<BravePoiResponse> {
     this.checkRateLimit()
 
@@ -284,7 +266,6 @@ export class BraveSearchServer {
     return response.data as BravePoiResponse
   }
 
-  // 获取描述数据
   private async getDescriptionsData(ids: string[]): Promise<BraveDescription> {
     this.checkRateLimit()
 
@@ -306,9 +287,7 @@ export class BraveSearchServer {
     return response.data as BraveDescription
   }
 
-  // 设置请求处理器
   private setupRequestHandlers(): void {
-    // 设置工具列表处理器
     this.server.setRequestHandler('tools/list', async () => {
       return {
         tools: [
@@ -348,7 +327,6 @@ export class BraveSearchServer {
       }
     })
 
-    // 设置工具调用处理器
     this.server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
       try {
         const { name, arguments: args } = request.params
@@ -363,7 +341,6 @@ export class BraveSearchServer {
             const { query, count, offset } = parsed.data
             const results = await this.performWebSearch(query, count, offset)
 
-            // 添加搜索摘要
             const summary: ContentBlock = {
               type: 'text',
               text: `为您找到关于"${query}"的${results.length}个结果`
@@ -383,7 +360,6 @@ export class BraveSearchServer {
             const { query, count } = parsed.data
             const results = await this.performLocalSearch(query, count)
 
-            // 判断是本地搜索结果还是回退到了Web搜索结果
             const firstResult = results[0]
             const isLocalResults =
               firstResult?.type === 'resource' &&

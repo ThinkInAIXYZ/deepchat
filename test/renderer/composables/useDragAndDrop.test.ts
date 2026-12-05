@@ -13,7 +13,6 @@ describe('useDragAndDrop', () => {
     expect(api.isDragging.value).toBe(true)
     api.handleDragOver(evt)
     api.handleDragLeave()
-    // we cannot await timer here; call reset directly
     api.resetDragState()
     expect(api.isDragging.value).toBe(false)
   })

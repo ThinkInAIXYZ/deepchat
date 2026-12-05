@@ -246,7 +246,6 @@ fixedProbeTest(fixedProbeTitle, async ({ app }, testInfo) => {
     await page.getByTestId('provider-connection-save').click()
     await expect(page.getByTestId('provider-api-key-summary')).toBeVisible()
 
-    // Simulate a rejected persistence call only in this disposable Electron process.
     await app.electronApp.evaluate(({ ipcMain }, channel) => {
       ipcMain.removeHandler(channel)
     }, DEEPCHAT_ROUTE_INVOKE_CHANNEL)
@@ -387,7 +386,6 @@ test('refresh discovers models added to the upstream catalog @smoke', async ({ a
     await lastSynced.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('catalog-first-refresh.png') })
 
-    // The reported defect: after one cached discovery, later upstream additions never appeared.
     catalogIds = ['fixture-alpha', 'fixture-beta']
     await page.getByTestId('provider-models-refresh-button').click()
     await modelSection.getByRole('textbox').fill('fixture-beta')

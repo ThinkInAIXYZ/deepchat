@@ -25,14 +25,12 @@ async function bootstrap() {
   app.use(pinia)
   app.use(PiniaColada, {
     queryOptions: {
-      // Renderer data loads are IPC bound; keep results warm for fast switches.
       staleTime: 30_000,
       gcTime: 300_000
     }
   })
   app.use(router)
   app.use(i18n)
-  // Register bundled icons before components request missing icons from the network.
   await preloadIcons()
   app.mount('#app')
 }

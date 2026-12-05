@@ -852,9 +852,7 @@ function continueColumnResize(event: PointerEvent): void {
 function releasePointerCapture(target: HTMLElement, pointerId: number): void {
   try {
     if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId)
-  } catch {
-    // Pointer capture can already be released when the browser cancels a gesture.
-  }
+  } catch {}
 }
 
 function cancelColumnResize(): void {
@@ -928,9 +926,7 @@ async function releaseLiveSubscription(): Promise<void> {
   if (!subscription) return
   try {
     await sessionClient.unsubscribeTapeInspectorHead(subscription.subscriptionId)
-  } catch {
-    // Main also releases subscriptions when the owning renderer is destroyed.
-  }
+  } catch {}
 }
 
 function syncFilterDrafts(): void {

@@ -194,7 +194,6 @@ function parseMcp(value: unknown, findings: string[]): UserPluginMcpServer[] {
       'description'
     ]
     const unknown = Object.keys(server).filter((key) => !known.includes(key))
-    // Unimplemented restrictions must never turn into a more permissive connection.
     if (unknown.length) {
       findings.push(`MCP ${name} unavailable: unsupported fields ${unknown.join(', ')}`)
       continue

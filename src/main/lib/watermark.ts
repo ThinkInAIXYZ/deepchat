@@ -8,16 +8,11 @@ export interface WatermarkOptions {
     brand?: string
     time?: string
     tip?: string
-    model?: string // Model name
-    provider?: string // Provider name
+    model?: string
+    provider?: string
   }
 }
 
-/**
- * Create watermark SVG
- * @param width Image width
- * @param options Watermark options
- */
 const createWatermarkSvg = (width: number, options: WatermarkOptions): string => {
   const { isDark = false, version = '1.0.0', texts = {} } = options
 
@@ -25,22 +20,18 @@ const createWatermarkSvg = (width: number, options: WatermarkOptions): string =>
   const yPadding = 40
   const lineHeight = 24
 
-  // Calculate baseline Y coordinate for vertically centered text
   const textBaselineY = borderHeight / 2 + 4
   const upperTextY = textBaselineY - lineHeight / 2 + 4
   const lowerTextY = textBaselineY + lineHeight / 2 + 4
 
-  // Brand identifier and version information
   const brandText = texts.brand || 'DeepChat'
   const versionInfo = 'v' + version
 
-  // Build time information, add model and provider info before timestamp
   const now = new Date()
   const timeStr =
     texts.time ||
     `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
 
-  // Build complete time line: model info + timestamp
   let timeLineText = ''
   if (texts.model || texts.provider) {
     const modelInfo: string[] = []
@@ -63,28 +54,22 @@ const createWatermarkSvg = (width: number, options: WatermarkOptions): string =>
 
   return `
     <svg width="${width}" height="${borderHeight}" xmlns="http://www.w3.org/2000/svg">
-      <!-- Background -->
       <rect width="${width}" height="${borderHeight}" fill="${backgroundColor}"/>
 
-      <!-- Separator line -->
       <rect x="0" y="0" width="${width}" height="1" fill="${lineColor}"/>
 
-      <!-- Time information (left aligned) -->
       <text x="${yPadding}" y="${upperTextY}" font-family="Arial, sans-serif" font-size="16" fill="${textColor}">
         ${timeLineText}
       </text>
 
-      <!-- Tip text (left aligned) -->
       <text x="${yPadding}" y="${lowerTextY}" font-family="Arial, sans-serif" font-size="16" fill="${textColor}">
         ${tipText}
       </text>
 
-      <!-- Brand identifier (right aligned) -->
       <text x="${width - yPadding}" y="${upperTextY}" font-family="Arial, sans-serif" font-size="28" font-weight="bold" text-anchor="end" fill="${textColor}">
         ${brandText}
       </text>
 
-      <!-- Version information (right aligned) -->
       <text x="${width - yPadding}" y="${lowerTextY}" font-family="Arial, sans-serif" font-size="16" text-anchor="end" fill="${textColor}">
         ${versionInfo}
       </text>
@@ -92,17 +77,11 @@ const createWatermarkSvg = (width: number, options: WatermarkOptions): string =>
   `
 }
 
-/**
- * Add watermark to image (main process version)
- * @param imageBuffer Original image buffer
- * @param options Watermark options
- */
 export const addWatermarkToImage = async (
   imageBuffer: Buffer,
   options: WatermarkOptions = {}
 ): Promise<Buffer> => {
   try {
-    // Get original image information
     const { width, height } = await sharp(imageBuffer).metadata()
 
     if (!width || !height) {
@@ -113,7 +92,6 @@ export const addWatermarkToImage = async (
     const watermarkSvg = createWatermarkSvg(width, options)
     const watermarkBuffer = Buffer.from(watermarkSvg)
 
-    // Create watermarked image
     const result = await sharp({
       create: {
         width,
@@ -123,13 +101,11 @@ export const addWatermarkToImage = async (
       }
     })
       .composite([
-        // Original image
         {
           input: imageBuffer,
           top: 0,
           left: 0
         },
-        // Watermark
         {
           input: watermarkBuffer,
           top: height,
@@ -142,16 +118,10 @@ export const addWatermarkToImage = async (
     return result
   } catch (error) {
     console.error('Error adding watermark:', error)
-    // If watermark addition fails, return original image
     return imageBuffer
   }
 }
 
-/**
- * Create watermarked image from nativeImage
- * @param image Electron nativeImage object
- * @param options Watermark options
- */
 export const addWatermarkToNativeImage = async (
   image: Electron.NativeImage,
   options: WatermarkOptions = {}

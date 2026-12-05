@@ -1,7 +1,7 @@
 import type { DeepChatTapeViewManifest } from '@shared/types/tape-view-manifest'
 import { TOOL_SEARCH_AGENT_TOOL_NAME } from '@shared/agentTools'
 import { stripToolExecutionContract, type MCPToolDefinition } from '@shared/types/core/mcp'
-import { canonicalJsonStringifyData } from '../domain/canonicalJson'
+import { canonicalJsonEquals, canonicalJsonStringifyData } from '../domain/canonicalJson'
 import { type DeepChatTapeEntryRow, type TapeEventAppendInput } from '../domain/entry'
 import {
   buildExecutionToolCeiling,
@@ -44,7 +44,7 @@ import type {
   TapeToolSurfaceViewReader,
   TapeToolSurfaceViewWriter
 } from '../ports/capabilities'
-import { readCanonicalTapeIncarnationId } from './common'
+import { canonicalEventRowMatches, readCanonicalTapeIncarnationId } from './common'
 import { buildTapeViewManifestProvenanceKey, type TapeViewReplayService } from './viewReplayService'
 
 export type ToolSurfaceProvenanceErrorCode = 'invalid_input' | 'corruption' | 'persistence_failed'
@@ -86,33 +86,6 @@ type CanonicalEventInput = Omit<TapeEventAppendInput, 'name'> & {
     | typeof TAPE_PROGRAMMATIC_TOOL_SURFACE_EVENT_NAME
   readonly source: NonNullable<TapeEventAppendInput['source']>
   readonly provenanceKey: string
-}
-
-function canonicalJsonEquals(raw: string, expected: unknown): boolean {
-  try {
-    return canonicalJsonStringifyData(JSON.parse(raw)) === canonicalJsonStringifyData(expected)
-  } catch {
-    return false
-  }
-}
-
-function canonicalEventRowMatches(
-  row: DeepChatTapeEntryRow,
-  input: CanonicalEventInput,
-  options: { ignoreCreatedAt?: boolean } = {}
-): boolean {
-  return (
-    row.session_id === input.sessionId &&
-    row.kind === 'event' &&
-    row.name === input.name &&
-    row.source_type === input.source.type &&
-    row.source_id === input.source.id &&
-    row.source_seq === (input.source.seq ?? null) &&
-    row.provenance_key === input.provenanceKey &&
-    (options.ignoreCreatedAt === true || row.created_at === input.createdAt) &&
-    canonicalJsonEquals(row.payload_json, { name: input.name, data: input.data }) &&
-    canonicalJsonEquals(row.meta_json, input.meta ?? {})
-  )
 }
 
 function manifestRowMatches(
@@ -869,8 +842,7 @@ export class ToolSurfaceProvenanceService
           (catalogRows[0] &&
             catalogByProvenance &&
             catalogRows[0].entry_id !== catalogByProvenance.entry_id) ||
-          (existingCatalog &&
-            !canonicalEventRowMatches(existingCatalog, catalogInput, { ignoreCreatedAt: true }))
+          (existingCatalog && !canonicalEventRowMatches(existingCatalog, catalogInput, 'ignore'))
         ) {
           throw new ToolSurfaceProvenanceCorruptionError(
             `Catalog ${catalog.fullCatalogHash} has conflicting persisted content.`
@@ -878,7 +850,7 @@ export class ToolSurfaceProvenanceService
         }
         const catalogRow =
           existingCatalog ?? table.appendToolSurfaceEvent({ ...catalogInput, idempotent: true })
-        if (!canonicalEventRowMatches(catalogRow, catalogInput, { ignoreCreatedAt: true })) {
+        if (!canonicalEventRowMatches(catalogRow, catalogInput, 'ignore')) {
           throw new ToolSurfaceProvenanceCorruptionError(
             `Catalog append returned conflicting evidence for ${catalog.fullCatalogHash}.`
           )
@@ -925,14 +897,14 @@ export class ToolSurfaceProvenanceService
             `Tool surface ${manifest.messageId}/${manifest.requestSeq} has conflicting identities.`
           )
         }
-        if (existingSurface && !canonicalEventRowMatches(existingSurface, surfaceInput)) {
+        if (existingSurface && !canonicalEventRowMatches(existingSurface, surfaceInput, 'match')) {
           throw new ToolSurfaceProvenanceCorruptionError(
             `Tool surface ${manifest.messageId}/${manifest.requestSeq} has conflicting persisted content.`
           )
         }
         const surfaceRow =
           existingSurface ?? table.appendToolSurfaceEvent({ ...surfaceInput, idempotent: true })
-        if (!canonicalEventRowMatches(surfaceRow, surfaceInput)) {
+        if (!canonicalEventRowMatches(surfaceRow, surfaceInput, 'match')) {
           throw new ToolSurfaceProvenanceCorruptionError(
             `Tool surface append returned conflicting evidence for ${manifest.messageId}/${manifest.requestSeq}.`
           )
@@ -991,7 +963,7 @@ export class ToolSurfaceProvenanceService
               programmaticByProvenance &&
               programmaticRows[0].entry_id !== programmaticByProvenance.entry_id) ||
             (existingProgrammatic &&
-              !canonicalEventRowMatches(existingProgrammatic, programmaticInput))
+              !canonicalEventRowMatches(existingProgrammatic, programmaticInput, 'match'))
           ) {
             throw new ToolSurfaceProvenanceCorruptionError(
               `Programmatic Tool Surface ${manifest.messageId}/${manifest.requestSeq} has conflicting persisted content.`
@@ -1005,7 +977,7 @@ export class ToolSurfaceProvenanceService
           const programmaticRow =
             existingProgrammatic ??
             table.appendToolSurfaceEvent({ ...programmaticInput, idempotent: true })
-          if (!canonicalEventRowMatches(programmaticRow, programmaticInput)) {
+          if (!canonicalEventRowMatches(programmaticRow, programmaticInput, 'match')) {
             throw new ToolSurfaceProvenanceCorruptionError(
               `Programmatic Tool Surface append returned conflicting evidence for ${manifest.messageId}/${manifest.requestSeq}.`
             )

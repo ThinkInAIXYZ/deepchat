@@ -34,7 +34,6 @@ export type McpAppSandboxInstance = {
   conversationId: string
   messageId: string
   blockId: string
-  // null marks a host-owned view, which has no MCP server behind it.
   descriptor: McpAppDescriptor | null
   title: string
   toolInput: Record<string, unknown>
@@ -219,9 +218,7 @@ export class McpAppSandboxRegistry {
       if (validateLive()) {
         return instance
       }
-    } catch {
-      // Invalid or unavailable backing state makes the App instance inert.
-    }
+    } catch {}
     this.revoke(instanceId)
     return null
   }
@@ -436,7 +433,6 @@ export class McpAppSandboxRegistry {
           !ownerUrl || !isFirstPartyRendererUrl(ownerUrl) || isFirstPartyRendererUrl(requestingUrl)
         )
       }
-      // MCP App browser permissions are request-scoped; there is no standing grant to check.
       return false
     })
   }

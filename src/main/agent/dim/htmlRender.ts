@@ -5,7 +5,6 @@ import { HTML_RENDER_SECTION_TOOL_NAME, HTML_RENDER_TOOL_NAME } from '@shared/ag
 import { DimContent } from './content'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 
-/** HTML is canonical tool content, so native panels never read it from the product SQL cache. */
 export class DimHtmlRender {
   private readonly content: DimContent
 

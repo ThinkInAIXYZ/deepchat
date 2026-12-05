@@ -7,7 +7,6 @@ import { DimMethodError } from '../../agent/dim/pluginClient'
 import { nativeSessionIds, type SyncReplicaNativePort } from './nativeBatches'
 import { NativeReplicaRecovery } from './nativeRecovery'
 
-/** Desktop coordinates directory ownership and product metadata; Native owns every content edit. */
 export class SyncReplicaNative implements SyncReplicaNativePort {
   constructor(
     private readonly deps: {
@@ -136,12 +135,9 @@ export class SyncReplicaNative implements SyncReplicaNativePort {
                 await installed!.commit()
                 await journal!.clear(db)
               } catch (error) {
-                // SQL and canonical content are committed. The receipt preserves cleanup on restart.
                 console.warn('[Sync] Committed Native profile requires cleanup', error)
               }
             } else if (prepared) {
-              // Journal publication can succeed before its final directory flush fails,
-              // leaving begin() without a returned handle. Recover that durable marker too.
               try {
                 if (installed) {
                   await installed.rollback()

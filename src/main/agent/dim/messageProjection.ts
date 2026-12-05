@@ -39,7 +39,6 @@ function toolLabel(event: DimEvent, prefix: string): string | undefined {
   return event.tags?.find((tag) => tag.startsWith(prefix))?.slice(prefix.length)
 }
 
-/** A desktop read-model fold; none of these decisions can advance dim's execution. */
 export function projectDimEvent(
   binding: DimSessionBinding,
   event: DimEvent,
@@ -196,7 +195,6 @@ export function projectDimEvent(
       )
       .join('\n')
     const user: UserMessageContent = { text, files: [], links: [], search: false, think: false }
-    // Native attachment references are preserved with the input rather than silently dropping them.
     for (const item of content) {
       if (!item || typeof item !== 'object' || Array.isArray(item) || item.type !== 'image')
         continue

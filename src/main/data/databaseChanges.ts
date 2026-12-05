@@ -3,7 +3,6 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 const listeners = new Map<string, Set<() => void>>()
 const queued = new Set<string>()
 
-/** Trigger notifications wake readers after the synchronous write transaction has finished. */
 export function configureDatabaseChangeNotification(db: Database.Database): void {
   db.function('deepchat_sync_notify', () => {
     const name = db.name

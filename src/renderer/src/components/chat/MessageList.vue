@@ -1,37 +1,62 @@
 <template>
   <div data-testid="chat-message-list" class="chat-message-list w-full min-w-0">
-    <div class="mx-auto w-full max-w-[var(--dc-chat-content-width)] px-6 py-6">
+    <div
+      class="mx-auto w-full max-w-[var(--dc-chat-content-width)] px-6 py-6"
+      @animationend="onRowAnimationEnd"
+    >
       <div data-message-window-origin aria-hidden="true" class="h-0 w-full" />
       <div
         v-if="beforeSpacerHeight > 0"
         aria-hidden="true"
         :style="{ height: `${beforeSpacerHeight}px` }"
       />
-      <MessageListRow
-        v-for="item in allRenderedMessages"
+      <div
+        v-for="item in messages"
         :key="item.renderKey ?? item.id"
-        :item="item"
-        :is-generating="isGenerating"
-        :is-regenerating="item.id === regeneratingMessageId"
-        :is-streaming-message="item.id === streamingMessageId"
-        :show-trace="traceMessageIdSet.has(item.id)"
-        :is-capturing="isCapturingValue"
-        :is-read-only="isReadOnly"
-        :save-edit="saveEdit"
-        :allow-guard-stop-continue="item.id === latestAssistantMessageId"
-        :disable-markdown-virtualization="shouldDisableMarkdownVirtualization"
-        :class="entranceClassFor(item)"
-        :data-entrance-feedback="shouldAnimateEntrance(item) || undefined"
-        @animationend="onRowAnimationEnd"
-        @retry="onRetry"
-        @delete="onDelete"
-        @fork="onFork"
-        @continue="onContinue"
-        @trace="onTrace"
-        @tape-inspector="onTapeInspector"
-        @copy-image="handleCopyImage"
-        @measure="onMeasure"
-      />
+        v-measure-row="item.renderKey ?? item.id"
+        class="message-list-row pb-1"
+        :class="{ 'message-row-entrance': entranceIds?.has(item.id) }"
+        :data-entrance-feedback="entranceIds?.has(item.id) || undefined"
+        :data-message-id="item.id"
+        :data-message-role="item.role"
+      >
+        <MessageListCompaction
+          v-if="isCompactionMessageItem(item)"
+          :item="item"
+          v-model:expanded="disclosureFor(item.renderKey ?? item.id).expanded"
+          :details-id="disclosureFor(item.renderKey ?? item.id).id"
+          :disable-markdown-virtualization="shouldDisableMarkdownVirtualization"
+        />
+        <MessageItemUser
+          v-else-if="item.role === 'user'"
+          :message="item as DisplayUserMessage"
+          :is-read-only="isReadOnly"
+          :is-in-generating-thread="isGenerating"
+          :save-edit="saveEdit"
+          @retry="onRetry"
+          @delete="onDelete"
+        />
+        <MessageItemAssistant
+          v-else-if="item.role === 'assistant'"
+          :message="item as DisplayAssistantMessage"
+          :use-legacy-actions="false"
+          :is-in-generating-thread="isGenerating"
+          :is-streaming-message="item.id === streamingMessageId"
+          :is-regenerating="item.id === regeneratingMessageId"
+          :show-trace="traceMessageIdSet.has(item.id)"
+          :is-capturing-image="isCapturing"
+          :is-read-only="isReadOnly"
+          :allow-guard-stop-continue="item.id === latestAssistantMessageId"
+          :disable-markdown-virtualization="shouldDisableMarkdownVirtualization"
+          @retry="onRetry"
+          @delete="onDelete"
+          @fork="onFork"
+          @continue="onContinue"
+          @trace="onTrace"
+          @tape-inspector="onTapeInspector"
+          @copy-image="handleCopyImage"
+        />
+      </div>
       <div
         v-if="afterSpacerHeight > 0"
         aria-hidden="true"
@@ -51,16 +76,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, unref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, unref, useId, watch } from 'vue'
 import MessageBlockAction from '@/components/message/MessageBlockAction.vue'
+import MessageItemAssistant from '@/components/message/MessageItemAssistant.vue'
+import MessageItemUser from '@/components/message/MessageItemUser.vue'
 import { useMessageCapture } from '@/composables/message/useMessageCapture'
 import {
+  type DisplayAssistantMessage,
   type DisplayAssistantMessageBlock,
-  type DisplayMessage,
+  type DisplayUserMessage,
+  isCompactionMessageItem,
   type MessageListItem,
   type UserMessageEdit
 } from '@/features/chat-page/model/displayMessage'
-import MessageListRow from './MessageListRow.vue'
+import MessageListCompaction from './MessageListCompaction.vue'
+import { measureMessageRows } from './measureMessageRows'
 
 const props = withDefaults(
   defineProps<{
@@ -107,14 +137,14 @@ const emit = defineEmits<{
 
 const traceMessageIdSet = computed(() => new Set(props.traceMessageIds))
 const { isCapturing, captureMessage } = useMessageCapture()
-const isCapturingValue = computed(() => Boolean(unref(isCapturing)))
 const shouldDisableMarkdownVirtualization = computed(
-  () => props.disableMarkdownVirtualization || isCapturingValue.value
+  () => props.disableMarkdownVirtualization || unref(isCapturing)
 )
-const allRenderedMessages = computed(() => props.messages)
-const latestAssistantMessageId = computed(() => props.latestAssistantMessageId ?? null)
 const seenMessageIds = new Set<string>()
 const animatingMessageIds = ref(new Set<string>())
+const entranceIds = computed(() =>
+  animatingMessageIds.value.size ? animatingMessageIds.value : undefined
+)
 
 const resetEntranceTracking = (messages: MessageListItem[]) => {
   seenMessageIds.clear()
@@ -155,23 +185,14 @@ watch(
   }
 )
 
-const shouldAnimateEntrance = (item: MessageListItem) => animatingMessageIds.value.has(item.id)
-
-// Stable string (not an object literal) so MessageListRow's props stay
-// referentially equal across parent re-renders and rows bail out of updates.
-const entranceClassFor = (item: MessageListItem) =>
-  shouldAnimateEntrance(item) ? 'message-row-entrance' : ''
-
-// Stable handler (no per-item closure): the row root carries data-message-id,
-// so the listener can resolve the message from the event itself. Inline
-// per-item handlers create a fresh function each render, which defeats the
-// MessageListRow props bailout and re-patches every mounted row per stream
-// chunk.
 const onRowAnimationEnd = (event: AnimationEvent) => {
-  if (event.target !== event.currentTarget) return
-  const messageId = (event.currentTarget as HTMLElement | null)?.getAttribute('data-message-id')
-  if (messageId) {
-    animatingMessageIds.value.delete(messageId)
+  const row = event.target
+  if (
+    row instanceof HTMLElement &&
+    row.parentElement === event.currentTarget &&
+    row.dataset.messageId
+  ) {
+    animatingMessageIds.value.delete(row.dataset.messageId)
   }
 }
 
@@ -182,7 +203,22 @@ const onContinue = (conversationId: string, messageId: string) =>
   emit('continue', conversationId, messageId)
 const onTrace = (messageId: string) => emit('trace', messageId)
 const onTapeInspector = (messageId: string) => emit('tapeInspector', messageId)
-const onMeasure = (payload: { messageId: string; height: number }) => emit('measure', payload)
+const disclosurePrefix = `compaction-details-${useId()}`
+const disclosures = new Map<string, { id: string; expanded: boolean }>()
+let nextDisclosureId = 0
+function disclosureFor(key: string) {
+  let disclosure = disclosures.get(key)
+  if (!disclosure) {
+    disclosure = reactive({ id: `${disclosurePrefix}-${nextDisclosureId++}`, expanded: false })
+    disclosures.set(key, disclosure)
+  }
+  return disclosure
+}
+
+const vMeasureRow = measureMessageRows(
+  (measurement) => emit('measure', measurement),
+  (key) => disclosures.delete(key)
+)
 
 const resolveVisibleCaptureParentId = (
   messageId: string,
@@ -195,7 +231,7 @@ const resolveVisibleCaptureParentId = (
   const messageIndex = props.messages.findIndex((msg) => msg.id === messageId)
   if (messageIndex <= 0) return undefined
   for (let index = messageIndex - 1; index >= 0; index -= 1) {
-    const candidate = props.messages[index] as DisplayMessage
+    const candidate = props.messages[index]
     if (candidate.role === 'user') return candidate.id
   }
   return undefined

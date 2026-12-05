@@ -15,7 +15,6 @@ interface HookOwner {
   controller: AbortController
 }
 
-/** Product registry and update fences; dim owns command execution and audit. */
 export class UserPluginHooks {
   private readonly owners = new Map<string, HookOwner>()
   private activeRuns = new Map<string, number>()
@@ -72,10 +71,8 @@ export class UserPluginHooks {
     return this.owners.size > 0
   }
 
-  /** Verified configuration only; the native plugin owns execution and its audit. */
   async nativeSources(signal: AbortSignal): Promise<UserPluginHookSource[]> {
     const sources: UserPluginHookSource[] = []
-    // Pin registry membership across asynchronous verification.
     const owners = [...this.owners.values()]
     for (const owner of owners) {
       const active = AbortSignal.any([signal, owner.controller.signal])

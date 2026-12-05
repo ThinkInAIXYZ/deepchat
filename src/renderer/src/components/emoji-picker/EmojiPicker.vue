@@ -9,7 +9,6 @@ import {
   DropdownMenuTrigger
 } from '@shadcn/components/ui/dropdown-menu'
 
-// Import new shadcn tabs components
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@shadcn/components/ui/tabs'
 
 const { t } = useI18n()
@@ -22,7 +21,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
 }>()
 
-// Emoji categories
 const categories = [
   { id: 'smileys', name: t('components.emojiPicker.smileys', 'Smileys & Emotion'), icon: '😀' },
   { id: 'people', name: t('components.emojiPicker.people', 'People & Body'), icon: '👨' },
@@ -34,7 +32,6 @@ const categories = [
   { id: 'symbols', name: t('components.emojiPicker.symbols', 'Symbols'), icon: '❤️' }
 ]
 
-// Emoji data by category
 const emojiData = {
   smileys: [
     '😀',
@@ -429,7 +426,6 @@ const searchQuery = ref('')
 const isOpen = ref(false)
 const selectedTab = ref('smileys')
 
-// Filtered emojis based on search query
 const filteredEmojis = computed(() => {
   if (!searchQuery.value) {
     return emojiData
@@ -447,7 +443,6 @@ const filteredEmojis = computed(() => {
   return result
 })
 
-// Handle emoji selection
 const selectEmoji = (emoji: string) => {
   emit('update:modelValue', emoji)
   isOpen.value = false

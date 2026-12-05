@@ -1,10 +1,7 @@
-// === Vue Core ===
 import { computed, type ComputedRef, type Ref } from 'vue'
 
-// === Composables ===
 import { useI18n } from 'vue-i18n'
 
-// === Interfaces ===
 export interface ThinkingBudgetRange {
   min?: number
   max?: number
@@ -26,20 +23,10 @@ export interface UseThinkingBudgetReturn {
   validationError: ComputedRef<string>
 }
 
-/**
- * Composable for managing thinking budget logic and validation
- * Handles budget range validation, display logic, and error messages
- */
 export function useThinkingBudget(options: UseThinkingBudgetOptions): UseThinkingBudgetReturn {
   const { thinkingBudget, budgetRange, modelReasoning, supportsReasoning } = options
   const { t } = useI18n()
 
-  // === Computed Properties ===
-
-  /**
-   * Determines if thinking budget UI should be visible
-   * Requires model to support reasoning and have valid budget range
-   */
   const showThinkingBudget = computed(() => {
     return (
       modelReasoning.value &&
@@ -53,9 +40,6 @@ export function useThinkingBudget(options: UseThinkingBudgetOptions): UseThinkin
     )
   })
 
-  /**
-   * Validates thinking budget value and returns error message if invalid
-   */
   const validationError = computed(() => {
     const value = thinkingBudget.value
     const range = budgetRange.value
@@ -72,12 +56,10 @@ export function useThinkingBudget(options: UseThinkingBudgetOptions): UseThinkin
       return ''
     }
 
-    // Check minimum boundary
     if (range.min !== undefined && value < range.min) {
       return t('settings.model.modelConfig.thinkingBudget.validation.minValue')
     }
 
-    // Check maximum boundary
     if (range.max !== undefined && value > range.max) {
       return t('settings.model.modelConfig.thinkingBudget.validation.maxValue', { max: range.max })
     }
@@ -85,7 +67,6 @@ export function useThinkingBudget(options: UseThinkingBudgetOptions): UseThinkin
     return ''
   })
 
-  // === Return Public API ===
   return {
     showThinkingBudget,
     validationError

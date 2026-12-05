@@ -187,14 +187,12 @@ describe('MemoryConfigInlinePanel', () => {
     })
     await flushPromises()
 
-    // Switch agents before agent A's resolveDeepChatAgentConfig call settles.
     await wrapper.setProps({ agentId: 'agent-b' })
     await flushPromises()
 
     const memorySwitch = wrapper.findAll('button[data-model-value]')[0]
     expect(memorySwitch.attributes('data-model-value')).toBe('false')
 
-    // Agent A's stale response arrives after the switch; it must not overwrite agent B's form.
     pendingA.resolve({ memoryEnabled: true })
     await flushPromises()
 
@@ -253,7 +251,6 @@ describe('MemoryConfigInlinePanel', () => {
     await clearButton!.trigger('click')
     await flushPromises()
 
-    // The clear must not reach the wire while the preceding set is still in flight.
     expect(callLog).toEqual(['set-start'])
     expect(updateDeepChatAgent).toHaveBeenCalledTimes(1)
 

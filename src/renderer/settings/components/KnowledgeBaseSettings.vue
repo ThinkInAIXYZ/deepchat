@@ -13,9 +13,9 @@
       class="flex w-full flex-col gap-4"
     >
       <div class="space-y-4">
-        <RagflowKnowledgeSettings />
-        <DifyKnowledgeSettings />
-        <FastGptKnowledgeSettings />
+        <ExternalKnowledgeSettings provider="ragflow" />
+        <ExternalKnowledgeSettings provider="dify" />
+        <ExternalKnowledgeSettings provider="fastgpt" />
         <BuiltinKnowledgeSettings v-if="enableBuiltinKnowledge" @showDetail="showDetail" />
         <RouterLink
           :to="nowledgeSettingsRoute"
@@ -45,9 +45,7 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import RagflowKnowledgeSettings from './RagflowKnowledgeSettings.vue'
-import DifyKnowledgeSettings from './DifyKnowledgeSettings.vue'
-import FastGptKnowledgeSettings from './FastGptKnowledgeSettings.vue'
+import ExternalKnowledgeSettings from './ExternalKnowledgeSettings.vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { NOWLEDGE_PLUGIN_ID } from '@shared/types/nowledgeMemPlugin'
 import BuiltinKnowledgeSettings from './BuiltinKnowledgeSettings.vue'

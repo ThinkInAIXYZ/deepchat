@@ -161,8 +161,6 @@ export class LegacyChatImportService {
   private async clearImportedSessionData(): Promise<void> {
     const db = this.sessionDatabase.getDatabase()
     db.transaction(() => {
-      // Migration-only exception: overwrite import intentionally clears all legacy-owned tables
-      // in one transaction, including Tape and its projections.
       db.exec(`
         DELETE FROM deepchat_message_search_results;
         DELETE FROM deepchat_search_documents;
@@ -292,8 +290,6 @@ export class LegacyChatImportService {
       const messageRows = this.readTableRows(legacyDb, 'messages')
       const attachmentRows = this.readTableRows(legacyDb, 'message_attachments')
       const acpSessionRows = this.readTableRows(legacyDb, 'acp_sessions')
-      // Release legacy database handle immediately after snapshot read.
-      // Import write path below may be long-running.
       closeLegacyDb()
 
       const summary = await this.importRows({
@@ -343,7 +339,6 @@ export class LegacyChatImportService {
     if (fs.existsSync(walPath)) {
       try {
         const walStat = fs.statSync(walPath)
-        // Non-empty WAL may still contain committed frames; do not delete it.
         if (walStat.size > 0) {
           return
         }
@@ -595,7 +590,6 @@ export class LegacyChatImportService {
       }
     })()
     try {
-      // newEnvironmentsTable.rebuildFromSessions only refreshes derived environment metadata.
       this.projectDatabase.newEnvironmentsTable.rebuildFromSessions()
       this.notifyEnvironmentProjectionChanged()
     } catch (error) {

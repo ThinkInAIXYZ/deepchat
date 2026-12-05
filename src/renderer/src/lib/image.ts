@@ -45,7 +45,6 @@ export const getClipboardImageInfo = (
     const objectUrl = URL.createObjectURL(file)
 
     img.onload = () => {
-      // Calculate compressed dimensions
       const { width: compressedWidth, height: compressedHeight } = calculateAspectRatioFit(
         img.width,
         img.height,
@@ -53,7 +52,6 @@ export const getClipboardImageInfo = (
         MAX_SIZE
       )
 
-      // Create canvas for compression
       const canvas = document.createElement('canvas')
       canvas.width = compressedWidth
       canvas.height = compressedHeight
@@ -66,7 +64,6 @@ export const getClipboardImageInfo = (
         return
       }
 
-      // Draw and compress image
       ctx.drawImage(img, 0, 0, compressedWidth, compressedHeight)
       const compressedBase64 = canvas.toDataURL(file.type, 0.9)
 
@@ -80,7 +77,6 @@ export const getClipboardImageInfo = (
         compressedHeight
       }
 
-      // Cleanup
       URL.revokeObjectURL(objectUrl)
       img.remove()
       canvas.remove()
@@ -98,7 +94,6 @@ export const getClipboardImageInfo = (
 }
 
 export const calculateImageTokens = (width: number, height: number): number => {
-  // 方法1：基于图片尺寸
   const pixelBasedTokens = Math.round(((width ?? 1) * (height ?? 1)) / 750)
 
   return pixelBasedTokens

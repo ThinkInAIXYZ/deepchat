@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Debian 10 provides the glibc in the UOS report. Its kernel is shared with the CI runner.
 docker run --rm -i --shm-size=256m -v "$PWD:/source:ro" -w /source \
   -v /etc/ssl/certs/ca-certificates.crt:/tmp/archive-ca.pem:ro \
   debian:buster-slim@sha256:bb3dc79fddbca7e8903248ab916bb775c96ec61014b3d02b4f06043b604726dc bash -seu <<'SMOKE'
@@ -10,7 +9,6 @@ packages=(/source/dist/*-linux-"$(dpkg --print-architecture)".deb)
 test "${#packages[@]}" -eq 1
 test "$(dpkg-deb -f "${packages[0]}" Architecture)" = "$(dpkg --print-architecture)"
 test "$(dpkg-deb -f "${packages[0]}" Package)" = deepchat
-# The final slim image contains updates from Debian's security suite.
 sed -i 's|http://deb.debian.org|https://archive.debian.org|g' /etc/apt/sources.list
 apt_options=(-o Acquire::https::CaInfo=/tmp/archive-ca.pem -o Acquire::Check-Valid-Until=false)
 apt-get "${apt_options[@]}" update -qq

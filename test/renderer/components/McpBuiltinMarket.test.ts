@@ -141,7 +141,6 @@ describe('McpBuiltinMarket', () => {
     await flushPromises()
 
     expect(mcpClient.setMcpRouterApiKey).toHaveBeenCalledWith('')
-    // 成功反馈走按钮 ✅ 态，不再弹 toast
     expect(notifyRenderer).not.toHaveBeenCalled()
   })
 

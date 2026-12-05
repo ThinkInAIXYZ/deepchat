@@ -416,7 +416,6 @@ const saveConnection = async () => {
     editorOpen.value = false
     resetDraft()
   } catch {
-    // Persistence errors may contain the submitted credential.
     saveError.value = t('settings.deepchatAgents.saveFeedback.saveFailed')
   } finally {
     isSaving.value = false

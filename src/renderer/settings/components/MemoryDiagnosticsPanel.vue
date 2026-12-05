@@ -363,9 +363,6 @@ const health = ref<MemoryHealthDto | null>(null)
 const archivePreview = ref<MemoryArchiveCandidateLifecyclePreview | null>(null)
 const auditEvents = ref<MemoryAuditEvent[]>([])
 let requestId = 0
-// Bumped whenever a new props.status snapshot arrives, so a pending reindex only settles once a
-// status object observed *after* it started reports reindexing !== true (never on the stale
-// pre-start snapshot, and null/undefined statuses count as "not reindexing").
 let statusEpoch = 0
 let pendingStartEpoch: number | null = null
 

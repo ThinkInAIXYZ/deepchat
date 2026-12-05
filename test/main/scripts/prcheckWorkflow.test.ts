@@ -145,8 +145,6 @@ describe('PR Check workflow contracts', () => {
       'pnpm run smoke:duckdb:vss -- --platform linux --arch x64'
     )
     expect(getStep(nativeJob, 'Validate portable memory behavior').run).toBe('pnpm run test:memory')
-    // better-sqlite3-multiple-ciphers 13+ ships N-API prebuilds; the Node-ABI
-    // rebuild step is gone and must not come back.
     expect(
       getRunCommands(nativeJob).some((command) =>
         command.includes('better-sqlite3-multiple-ciphers run install')

@@ -18,7 +18,6 @@ export function dimRustTarget(platform, arch) {
   return target
 }
 
-/** Refuse incorrectly labelled native artifacts before they enter an application package. */
 export function assertDimBinary(bytes, platform, arch) {
   dimRustTarget(platform, arch)
   let actual

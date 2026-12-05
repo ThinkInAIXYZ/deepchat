@@ -76,7 +76,6 @@ import { isTextOnlyInputProvider, resolveAiSdkProviderDefinition } from './provi
 import { resolveMediaSettingsCapabilities } from './mediaCapabilities'
 import { resolveProviderTransport } from './providerTransport'
 
-// Create interface for model storage
 const defaultProviders = DEFAULT_PROVIDERS.map((provider) => ({
   id: provider.id,
   name: provider.name,
@@ -93,11 +92,9 @@ const defaultProviders = DEFAULT_PROVIDERS.map((provider) => ({
 
 const PROVIDERS_STORE_KEY = 'providers'
 const DEPRECATED_BUILTIN_PROVIDER_IDS = ['qwenlm', 'laoshi', 'openai-codex'] as const
-/** Settings flag: an upgraded user relied on the retired Codex sign-in and is owed one notice. */
 export const CODEX_RETIRED_NOTICE_PENDING_KEY = 'codexRetiredNoticePending'
 const CODEX_RETIREMENT_MIGRATION_KEY = 'codexRetirementMigrated'
 const LEGACY_CODEX_CREDENTIAL_DIR = 'openai-codex-auth'
-/** System One's endpoint, and the bare host a pre-change build persisted for it. */
 const TYPESAFE_SYSTEM_ONE_ENDPOINT = 'https://api.typesafe.ai/v1/systemone'
 const LEGACY_TYPESAFE_HOST = 'https://api.typesafe.ai'
 const VOICE_AI_DEFAULTS = {
@@ -363,7 +360,7 @@ export type ProviderModelResolutionPort = Pick<
 export class ProviderSettings implements ProviderSettingsPort {
   private userDataPath: string
   private currentAppVersion: string
-  private modelConfigHelper: ModelConfigHelper // Model configuration helper
+  private modelConfigHelper: ModelConfigHelper
   private providerHelper: ProviderHelper
   private modelStatusHelper: ModelStatusHelper
   private providerModelHelper: ProviderModelHelper
@@ -394,7 +391,6 @@ export class ProviderSettings implements ProviderSettingsPort {
       publishEvent: this.publishEvent
     })
 
-    // Initialize model configuration helper
     this.modelConfigHelper = new ModelConfigHelper(
       new ModelConfigDbStore(() => this.database.settingsTable)
     )
@@ -417,11 +413,8 @@ export class ProviderSettings implements ProviderSettingsPort {
       )
     })
 
-    // Initialize built-in ACP agents on first run or version upgrade
-    // Initialize provider models directory
     this.initProviderModelsDir()
 
-    // 初始化 Provider DB（外部聚合 JSON，本地内置为兜底）
     providerDbLoader.subscribeCatalogChanges((change) => {
       const reason = change.reason === 'loaded' ? 'provider-db-loaded' : 'provider-db-updated'
       this.publishEvent('providers.changed', { reason, version: Date.now() })
@@ -436,7 +429,6 @@ export class ProviderSettings implements ProviderSettingsPort {
       this.migrateConfigData(previousAppVersion)
     }
 
-    // Migrate minimax provider from OpenAI format to Anthropic format
     this.migrateMinimaxProvider()
     this.migrateAnthropicProviderToApiOnly()
     this.migrateTypesafeSystemOneEndpoint()
@@ -476,7 +468,6 @@ export class ProviderSettings implements ProviderSettingsPort {
     }
   }
 
-  // 提供聚合 Provider DB（只读）给渲染层/其他模块
   getProviderDb(): ProviderAggregate | null {
     return providerDbLoader.getDb()
   }
@@ -493,7 +484,6 @@ export class ProviderSettings implements ProviderSettingsPort {
     emitModelsChanged(this.publishEvent, providerId)
   }
 
-  // The suffix means the caller already owns the provider snapshot; batch paths reuse it.
   private resolveCapabilityRouteWithProvider(
     providerId: string,
     modelId: string,
@@ -610,8 +600,6 @@ export class ProviderSettings implements ProviderSettingsPort {
       transport &&
       transport.providerKind !== 'openai-compatible'
     ) {
-      // This optional token-budget control uses the Chat Completions extension.
-      // Responses and other transports must not advertise an unsendable override.
       snapshot.reasoningPortrait = { ...snapshot.reasoningPortrait, budget: undefined }
       snapshot.thinkingBudgetRange = {}
     }
@@ -619,8 +607,6 @@ export class ProviderSettings implements ProviderSettingsPort {
       snapshot.supportsAudioInput = false
     }
     if (providerId === CHATGPT_PROVIDER_ID) {
-      // The ChatGPT plan's Responses preview rejects sampling overrides and hosted media tools;
-      // the native preset strips them, so the UI must not offer controls that cannot apply.
       snapshot.requestPolicy = {
         ...snapshot.requestPolicy,
         temperature: { mode: 'omit' },
@@ -678,7 +664,6 @@ export class ProviderSettings implements ProviderSettingsPort {
   }
 
   private migrateConfigData(oldVersion: string | undefined): void {
-    // Before version 0.2.4, minimax's baseUrl was incorrect and needs to be fixed
     if (oldVersion && compare(oldVersion, '0.2.4', '<')) {
       const providers = this.getProviders()
       for (const provider of providers) {
@@ -688,80 +673,43 @@ export class ProviderSettings implements ProviderSettingsPort {
         }
       }
     }
-    // Before version 0.0.10, model data was stored in app-settings.json
     if (oldVersion && compare(oldVersion, '0.0.10', '<')) {
-      // Migrate old model data
       const providers = this.getProviders()
 
       for (const provider of providers) {
-        // Check and fix ollama's baseUrl
         if (provider.id === 'ollama' && provider.baseUrl) {
           if (provider.baseUrl.endsWith('/v1')) {
             provider.baseUrl = provider.baseUrl.replace(/\/v1$/, '')
-            // Save the modified provider
             this.setProviderById('ollama', provider)
           }
         }
 
-        // Migrate provider models
-        const oldProviderModelsKey = `${provider.id}_models`
-        const oldModels =
-          this.getSetting<(MODEL_META & { enabled: boolean })[]>(oldProviderModelsKey)
-
-        if (oldModels && oldModels.length > 0) {
+        for (const storageKey of ['models', 'custom_models'] as const) {
+          const oldKey =
+            storageKey === 'models' ? `${provider.id}_models` : `custom_models_${provider.id}`
+          const models = this.getSetting<MODEL_META[]>(oldKey)
+          if (!models?.length) continue
           const store = this.providerModelHelper.getProviderModelStore(provider.id)
-          // Iterate through old models, save enabled state
-          oldModels.forEach((model) => {
-            if (model.enabled) {
-              this.setModelStatus(provider.id, model.id, true)
-            }
-            // @ts-ignore - Need to delete enabled property for independent state storage
+          models.forEach((model) => {
+            if (model.enabled) this.setModelStatus(provider.id, model.id, true)
             delete model.enabled
           })
-          // Save model list to new storage
-          store.set('models', oldModels)
-          // Clear old storage
-          this.store.delete(oldProviderModelsKey)
-        }
-
-        // Migrate custom models
-        const oldCustomModelsKey = `custom_models_${provider.id}`
-        const oldCustomModels =
-          this.getSetting<(MODEL_META & { enabled: boolean })[]>(oldCustomModelsKey)
-
-        if (oldCustomModels && oldCustomModels.length > 0) {
-          const store = this.providerModelHelper.getProviderModelStore(provider.id)
-          // Iterate through old custom models, save enabled state
-          oldCustomModels.forEach((model) => {
-            if (model.enabled) {
-              this.setModelStatus(provider.id, model.id, true)
-            }
-            // @ts-ignore - Need to delete enabled property for independent state storage
-            delete model.enabled
-          })
-          // Save custom model list to new storage
-          store.set('custom_models', oldCustomModels)
-          // Clear old storage
-          this.store.delete(oldCustomModelsKey)
+          store.set(storageKey, models)
+          this.store.delete(oldKey)
         }
       }
     }
 
-    // Before version 0.0.17, need to remove qwenlm provider
     if (oldVersion && compare(oldVersion, '0.0.17', '<')) {
-      // Get all current providers
       const providers = this.getProviders()
 
-      // Filter out qwenlm provider
       const filteredProviders = providers.filter((provider) => provider.id !== 'qwenlm')
 
-      // If filtered count differs, there was removal operation, need to save updated provider list
       if (filteredProviders.length !== providers.length) {
         this.setProviders(filteredProviders)
       }
     }
 
-    // Before version 0.3.5, handle migration and settings of default system prompt
     if (oldVersion && compare(oldVersion, '0.3.5', '<')) {
       try {
         const currentPrompt = this.getSetting<string>('default_system_prompt')
@@ -801,7 +749,6 @@ export class ProviderSettings implements ProviderSettingsPort {
       }
     }
 
-    // Before version 0.5.8, split OpenAI Responses and OpenAI Completions semantics
     if (oldVersion && compare(oldVersion, '0.5.8', '<')) {
       const providers = this.getProviders()
       let hasChanges = false
@@ -862,12 +809,6 @@ export class ProviderSettings implements ProviderSettingsPort {
     }
   }
 
-  /**
-   * System One used to be configured with the vendor host and the endpoint appended at request time.
-   * The configured URL is now the full endpoint, so an install that stored the bare host would post
-   * judgment calls to the host root. The request path normalizes whitespace and trailing slashes away,
-   * so the comparison does the same rather than matching the stored string exactly.
-   */
   private migrateTypesafeSystemOneEndpoint(): void {
     const legacyTypesafe = this.getProviders().find(
       (provider) =>
@@ -943,11 +884,6 @@ export class ProviderSettings implements ProviderSettingsPort {
     }
   }
 
-  /**
-   * Codex sign-in is replaced by Sign in with ChatGPT. Record whether this user relied on it before
-   * the generic cleanup removes the provider, drop OpenAI's ChatGPT mode, and delete the old
-   * credentials locally. Runs once; the removal itself stays idempotent for imported settings.
-   */
   private retireOpenAICodex(): void {
     const providers = this.getProviders()
     const legacyMode = (provider: LLM_PROVIDER) =>
@@ -957,16 +893,12 @@ export class ProviderSettings implements ProviderSettingsPort {
         providers.map((provider) => {
           if (!legacyMode(provider)) return provider
           const next = { ...provider } as LLM_PROVIDER & { openaiAuthMode?: unknown }
-          // Without an API key the API mode left behind cannot run; existing sessions on it must
-          // not look runnable.
           if (next.openaiAuthMode === 'chatgpt' && !next.apiKey?.trim()) next.enable = false
           delete next.openaiAuthMode
           return next
         })
       )
     }
-    // OpenAI's ChatGPT mode ran on the retired Codex sign-in; its default, assistant, vision and
-    // preferred selections cannot run with the API key mode left behind, so clear them.
     if (
       providers.some(
         (provider) =>
@@ -1000,7 +932,6 @@ export class ProviderSettings implements ProviderSettingsPort {
       if (affected) this.setSetting(CODEX_RETIRED_NOTICE_PENDING_KEY, true)
       this.setSetting(CODEX_RETIREMENT_MIGRATION_KEY, true)
     }
-    // Deletion is retried on every start until it succeeds; the notice above is decided once.
     if (credentialsPresent) {
       try {
         fs.rmSync(credentialDir, { recursive: true, force: true })
@@ -1137,45 +1068,23 @@ export class ProviderSettings implements ProviderSettingsPort {
     this.providerHelper.setProviderById(id, provider)
   }
 
-  /**
-   * 原子操作：更新单个 provider 配置
-   * @param id Provider ID
-   * @param updates 更新的字段
-   * @returns 是否需要重建实例
-   */
   updateProviderAtomic(id: string, updates: Partial<LLM_PROVIDER>): boolean {
     return this.providerHelper.updateProviderAtomic(id, updates)
   }
 
-  /**
-   * 原子操作：批量更新 providers
-   * @param batchUpdate 批量更新请求
-   */
   updateProvidersBatch(batchUpdate: ProviderBatchUpdate): void {
     this.providerHelper.updateProvidersBatch(batchUpdate)
   }
 
-  /**
-   * 原子操作：添加 provider
-   * @param provider 新的 provider
-   */
   addProviderAtomic(provider: LLM_PROVIDER): void {
     this.providerHelper.addProviderAtomic(provider)
   }
 
-  /**
-   * 原子操作：删除 provider
-   * @param providerId Provider ID
-   */
   removeProviderAtomic(providerId: string): void {
     this.providerHelper.removeProviderAtomic(providerId)
     this.database.settingsTable.deleteProviderCatalogState(providerId)
   }
 
-  /**
-   * 原子操作：重新排序 providers
-   * @param providers 新的 provider 排序
-   */
   reorderProvidersAtomic(providers: LLM_PROVIDER[]): void {
     this.providerHelper.reorderProvidersAtomic(providers)
   }
@@ -1308,9 +1217,7 @@ export class ProviderSettings implements ProviderSettingsPort {
     )
   }
 
-  // 基于聚合 Provider DB 的标准模型（只读映射，不落库）
   getDbProviderModels(providerId: string): RENDERER_MODEL_META[] {
-    // Infer's static catalog includes routes outside the key's live GPT text catalog.
     if (providerId === 'infer') return []
     const db = providerDbLoader.getDb()
     const resolvedId =
@@ -1352,10 +1259,6 @@ export class ProviderSettings implements ProviderSettingsPort {
     return this.database.settingsTable.setProviderCatalogState(providerId, patch, options)
   }
 
-  /**
-   * Persists learned catalog facts and their operational state in one commit. A crash can never
-   * leave model rows newer than the `fetched_at`/`revision` that describes them.
-   */
   applyProviderCatalogUpdate(
     providerId: string,
     models: MODEL_META[] | null,
@@ -1388,17 +1291,14 @@ export class ProviderSettings implements ProviderSettingsPort {
           ...this.getCustomModels(providerId)
         ]
 
-        // Batch get model states
         const modelIds = allModels.map((model) => model.id)
         const modelStatusMap = this.getBatchModelStatus(providerId, modelIds)
 
-        // Filter enabled models based on batch retrieved states
         const enabledModels = allModels
           .filter((model) => modelStatusMap[model.id])
           .map((model) => ({
             ...model,
             enabled: true,
-            // Ensure capability properties are copied
             vision: model.vision || false,
             functionCall: model.functionCall || false,
             reasoning: model.reasoning || false
@@ -1442,7 +1342,6 @@ export class ProviderSettings implements ProviderSettingsPort {
       Array.isArray(models) &&
       models.some((model) => normalizeKnownModelId(model.id) === normalizedModelId)
 
-    // Stored models keep the provider's original, possibly mixed-case ID.
     const exactModel = this.providerModelHelper.getProviderModel(rawProviderId, modelId.trim())
     if (exactModel && normalizeKnownModelId(exactModel.id) === normalizedModelId) {
       return true
@@ -1523,12 +1422,10 @@ export class ProviderSettings implements ProviderSettingsPort {
     return this.providerHelper.getDefaultProviders()
   }
 
-  /** Return only persisted fields that may participate in route selection. */
   getModelRouteConfig(modelId: string, providerId?: string): ModelRouteConfig {
     return this.modelConfigHelper.getModelRouteConfig(modelId, providerId)
   }
 
-  /** Resolve the complete effective configuration from stored intent and capability defaults. */
   getModelConfig(
     modelId: string,
     providerId?: string,
@@ -1594,12 +1491,6 @@ export class ProviderSettings implements ProviderSettingsPort {
     )
   }
 
-  /**
-   * Set custom model configuration for a specific provider and model
-   * @param modelId - The model ID
-   * @param providerId - The provider ID
-   * @param config - The model configuration
-   */
   setModelConfig(modelId: string, providerId: string, config: ModelConfig): void {
     const storedConfig = this.modelConfigHelper.setModelConfig(modelId, providerId, config)
     emitModelConfigChanged(
@@ -1612,52 +1503,27 @@ export class ProviderSettings implements ProviderSettingsPort {
     )
   }
 
-  /**
-   * Reset model configuration for a specific provider and model
-   * @param modelId - The model ID
-   * @param providerId - The provider ID
-   */
   resetModelConfig(modelId: string, providerId: string): void {
     this.modelConfigHelper.resetModelConfig(modelId, providerId)
     emitModelConfigReset(this.publishEvent, providerId, modelId)
   }
 
-  /**
-   * Get all user-defined model configurations
-   */
   getAllModelConfigs(): Record<string, IModelConfig> {
     return this.modelConfigHelper.getAllModelConfigs()
   }
 
-  /**
-   * Get configurations for a specific provider
-   * @param providerId - The provider ID
-   */
   getProviderModelConfigs(providerId: string): Array<{ modelId: string; config: ModelConfig }> {
     return this.modelConfigHelper.getProviderModelConfigs(providerId)
   }
 
-  /**
-   * Check if a model has user-defined configuration
-   * @param modelId - The model ID
-   * @param providerId - The provider ID
-   */
   hasUserModelConfig(modelId: string, providerId: string): boolean {
     return this.modelConfigHelper.hasUserConfig(modelId, providerId)
   }
 
-  /**
-   * Export all model configurations for backup/sync
-   */
   exportModelConfigs(): Record<string, IModelConfig> {
     return this.modelConfigHelper.exportConfigs()
   }
 
-  /**
-   * Import model configurations for restore/sync
-   * @param configs - Model configurations to import
-   * @param overwrite - Whether to overwrite existing configurations
-   */
   importModelConfigs(configs: Record<string, IModelConfig>, overwrite: boolean = false): void {
     this.modelConfigHelper.importConfigs(configs, overwrite)
     emitModelConfigsImported(this.publishEvent, overwrite)

@@ -117,8 +117,6 @@ let input = ''; process.stdin.on('data', x => input += x); process.stdin.on('end
       }),
       context: async (request, signal) => {
         await beforeContext?.(request)
-        // Environment contributions also use Role::User in dim's rendered request.
-        // Their position must never establish which operator input a hook receives.
         return context.prepare(
           { ...request, query: 'keyed state', hookPrompt: 'keyed state' },
           signal
@@ -242,7 +240,6 @@ let input = ''; process.stdin.on('data', x => input += x); process.stdin.on('end
         'completed'
       ])
       await send('compact source '.repeat(200), 'compaction-source')
-      // Manual compaction retains the latest turn. Keep the long source before it.
       await send('retained tail', 'compaction-tail')
       expect(await client.call('deepchat.session.compact', ref)).toMatchObject({
         status: 'completed'
@@ -386,8 +383,6 @@ let input = ''; process.stdin.on('data', x => input += x); process.stdin.on('end
         database.sqlite.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%tape%'").all()
       ).toEqual([])
 
-      // A legacy archive remains read-only. Its successful startup context survives;
-      // a started command becomes uncertain and executes only after explicit retry.
       database.sqlite.exec(database.data.deepchatTapeEntriesTable.getCreateTableSQL())
       database.data.newSessionsTable.create('archived', 'agent', 'Archive', profile)
       const old = (

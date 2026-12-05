@@ -148,7 +148,6 @@ export function useModelCapabilities(options?: UseModelCapabilitiesOptions) {
     } catch (caught) {
       if (currentRequestId !== requestId) return null
 
-      // Foreground loads already clear the snapshot; background failures keep the last result.
       error.value = caught
       status.value = 'error'
       console.warn('[ModelCapabilities] Failed to load model capabilities:', caught)
@@ -164,8 +163,6 @@ export function useModelCapabilities(options?: UseModelCapabilitiesOptions) {
     }
   }
 
-  // Catalog events must not supersede a foreground caller or unmount its controls.
-  // Coalesce a burst, then allow at most one follow-up after the current request.
   const scheduleRefresh = () => {
     if (refreshPending) return
     refreshPending = true

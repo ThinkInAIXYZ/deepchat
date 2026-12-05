@@ -455,7 +455,6 @@ describe('AcpSettings', () => {
     await saveButton!.trigger('click')
     await flushPromises()
 
-    // 失败反馈走按钮 ⚠ + 内联错误，不再弹 toast
     expect(notifyRenderer).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('settings.acp.saveFailed')
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('TOKEN=secret')

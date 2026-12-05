@@ -507,7 +507,6 @@ const setup = async (options: SetupOptions = {}) => {
     template: '<div><slot /></div>'
   })
 
-  // Mirrors reka-ui renderless roots / as-child triggers, which add no DOM wrapper.
   const slotOnlyStub = defineComponent({
     template: '<slot />'
   })
@@ -836,7 +835,6 @@ describe('WindowSideBar agent switch', () => {
     expect(archiveGroup.text()).toContain('app · archive')
     expect(designGroup.text()).not.toContain('design ·')
 
-    // The full path lives in the focus/hover tooltip, not in title or the accessible name.
     expect(teamGroup.attributes('title')).toBeUndefined()
     expect(teamGroup.text()).not.toContain('/work/team-a/app')
     const pathTooltips = wrapper
@@ -951,7 +949,6 @@ describe('WindowSideBar agent switch', () => {
       items[1].vm.$emit('toggle-pin', sessionB)
       await flushPromises()
 
-      // The second toggle must wait until the first flight fully settles.
       expect(sessionStore.toggleSessionPinned).toHaveBeenCalledTimes(1)
       expect(sessionStore.toggleSessionPinned).toHaveBeenCalledWith('pin-a', true)
 
@@ -1066,16 +1063,12 @@ describe('WindowSideBar agent switch', () => {
       ]
     })
 
-    // vi.doMock re-instantiates the component module graph, so resolve the same
-    // DcDropdownActionItem instance the mounted sidebar rendered with.
     const { DcDropdownActionItem } = await import('@dc-ui/components/dropdown-action-item')
     const findMenuItems = (testId: string) =>
       wrapper
         .findAllComponents(DcDropdownActionItem)
         .filter((item) => item.attributes('data-testid') === testId)
 
-    // Keyboard activation in the production dropdown surfaces as a `select`
-    // emit, so drive the handlers through that path instead of clicks.
     findMenuItems('window-sidebar-open-workspace-menu-item')[0].vm.$emit('select')
     await flushPromises()
     expect(projectStore.openDirectory).toHaveBeenCalledWith('/work/active')
@@ -1352,8 +1345,6 @@ describe('WindowSideBar agent switch', () => {
     ])
     remoteControlClient.getChannelStatus.mockRejectedValueOnce(new Error('IPC unavailable'))
 
-    // Advance to the next active poll tick so the failing refresh runs through the
-    // real scheduling path instead of a direct internal call.
     vi.advanceTimersByTime(2_000)
     await flushPromises()
 
@@ -1398,7 +1389,6 @@ describe('WindowSideBar agent switch', () => {
         })
     )
 
-    // Poll tick starts a refresh whose telegram status request hangs.
     vi.advanceTimersByTime(2_000)
     await flushPromises()
 
@@ -1408,7 +1398,6 @@ describe('WindowSideBar agent switch', () => {
     }
 
     try {
-      // Hiding and showing the document starts a second refresh while the first is pending.
       setDocumentVisibility('hidden')
       await flushPromises()
       setDocumentVisibility('visible')
@@ -1418,7 +1407,6 @@ describe('WindowSideBar agent switch', () => {
         'chat.sidebar.remoteControlStatus.running'
       )
 
-      // The first refresh resolves last with stale data; its snapshot must be discarded.
       resolveStaleTelegramStatus?.()
       await flushPromises()
 
@@ -1632,8 +1620,6 @@ describe('WindowSideBar viewport auto-fill', () => {
 
       await flushSidebarFillFrame()
 
-      // jsdom 下 scrollHeight/clientHeight 均为 0（未填满视口），
-      // 自动填充应持续翻页直到 hasMore 收敛为 false。
       expect(sessionStore.loadNextPage).toHaveBeenCalledTimes(2)
       expect(sessionStore.hasMore).toBe(false)
       expect(sessionStore.sessions.map((session) => session.id)).toEqual([

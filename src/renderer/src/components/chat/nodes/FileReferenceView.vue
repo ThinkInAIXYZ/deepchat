@@ -2,8 +2,6 @@
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { getReferencePathLabels } from '@shared/messageInlineItems'
 
-// ProseMirror documents are immutable. Share one projection across their node views and let
-// discarded documents (including closed editors) be collected without a separate lifecycle.
 const labelsByDocument = new WeakMap<ProseMirrorNode, Map<string, string>>()
 function getDocumentLabels(doc: ProseMirrorNode) {
   let labels = labelsByDocument.get(doc)

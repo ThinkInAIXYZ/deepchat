@@ -182,9 +182,7 @@ export class ComputerUsePreviewPresenter
     })
   }
 
-  failed(_call: ComputerUsePreviewCall, _error: unknown): void {
-    // Keep the last valid frame for the same run and target.
-  }
+  failed(_call: ComputerUsePreviewCall, _error: unknown): void {}
 
   async setPreviewMode(
     sessionId: string,

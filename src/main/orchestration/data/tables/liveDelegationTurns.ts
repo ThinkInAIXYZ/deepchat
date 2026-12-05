@@ -319,13 +319,11 @@ export class LiveDelegationTurnsTable extends BaseTable {
           ? []
           : [LIVE_DELEGATION_TURN_EFFECT_EVIDENCE_ADD_COLUMN_SQL])
       ]
-      return statements.length > 0
-        ? statements.join('\n')
-        : 'SELECT 1 /* live delegation effect schema already present */;'
+      return statements.length > 0 ? statements.join('\n') : 'SELECT 1;'
     }
     if (version === LIVE_DELEGATION_DATABASE_SCHEMA_VERSION) {
       return this.hasColumn('result_ref_json')
-        ? 'SELECT 1 /* live delegation result reference already present */;'
+        ? 'SELECT 1;'
         : `${LIVE_DELEGATION_TURN_RESULT_REF_ADD_COLUMN_SQL};`
     }
     if (version === LIVE_DELEGATION_CONTRACT_DATABASE_SCHEMA_VERSION) {
@@ -348,7 +346,7 @@ export class LiveDelegationTurnsTable extends BaseTable {
       ]
       return statements.length > 0
         ? statements.map((statement) => `${statement.trimEnd()};`).join('\n')
-        : 'SELECT 1 /* live delegation contract schema already present */;'
+        : 'SELECT 1;'
     }
     return null
   }

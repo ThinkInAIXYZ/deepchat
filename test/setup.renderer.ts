@@ -389,7 +389,6 @@ const getDefaultDeepchatInvokeResult = (
   }
 }
 
-// Mock Electron IPC for renderer process
 vi.mock('electron', () => ({
   ipcRenderer: {
     invoke: vi.fn(),
@@ -399,7 +398,6 @@ vi.mock('electron', () => ({
   }
 }))
 
-// Mock Vue Router
 vi.mock('vue-router', () => ({
   onBeforeRouteLeave: vi.fn(),
   createRouter: vi.fn(() => ({
@@ -426,7 +424,6 @@ vi.mock('vue-router', () => ({
   }))
 }))
 
-// Mock Vue I18n
 vi.mock('vue-i18n', () => ({
   createI18n: vi.fn(() => ({
     global: {
@@ -440,7 +437,6 @@ vi.mock('vue-i18n', () => ({
   }))
 }))
 
-// Mock Pinia
 vi.mock('pinia', () => ({
   createPinia: vi.fn(() => ({})),
   defineStore: vi.fn(() => vi.fn(() => ({}))),
@@ -466,7 +462,6 @@ function startupWorkloadStoreMock() {
 vi.mock('@/stores/startupWorkloadStore', startupWorkloadStoreMock)
 vi.mock('../src/renderer/src/stores/startupWorkloadStore', startupWorkloadStoreMock)
 
-// Mock @iconify/vue
 vi.mock('@iconify/vue', () => ({
   addCollection: vi.fn(),
   Icon: {
@@ -481,7 +476,6 @@ HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
   font: ''
 })) as typeof HTMLCanvasElement.prototype.getContext
 
-// Mock window.api (preload exposed APIs)
 Object.defineProperty(window, 'electron', {
   value: {
     ipcRenderer: {
@@ -557,28 +551,19 @@ Object.defineProperty(window, 'deepchat', {
   writable: true
 })
 
-// Global Vue Test Utils configuration
 config.global.stubs = {
-  // Stub out complex components that don't need testing
   transition: true,
   'transition-group': true
 }
 
-// Global test setup
 beforeEach(() => {
-  // Clear all mocks before each test
   vi.clearAllMocks()
 })
 
 afterEach(() => {
-  // Tests must not leak pending fake-timer callbacks, fake timers, or spies into
-  // the next jsdom environment. Clear before restoring real timers so scheduled
-  // callbacks cannot escape into a later test's clock.
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
-// Vitest runs cleanup hooks in reverse registration order. Register auto-unmount
-// last so components dispose while their mocked dependencies are still intact.
 enableAutoUnmount(afterEach)

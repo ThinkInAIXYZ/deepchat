@@ -289,6 +289,8 @@ export const skillsGetDirectoryRoute = defineRouteContract({
   })
 })
 
+const skillInstallResultPayloadSchema = () => z.object({ result: SkillInstallResultSchema })
+
 export const skillsInstallFromFolderRoute = defineRouteContract({
   name: 'skills.installFromFolder',
   input: AgentSkillScopeSchema.extend({
@@ -296,9 +298,7 @@ export const skillsInstallFromFolderRoute = defineRouteContract({
     options: SkillInstallOptionsSchema,
     assignToAgent: z.boolean().optional().default(true)
   }),
-  output: z.object({
-    result: SkillInstallResultSchema
-  })
+  output: skillInstallResultPayloadSchema()
 })
 
 export const skillsInstallFromZipRoute = defineRouteContract({
@@ -308,9 +308,7 @@ export const skillsInstallFromZipRoute = defineRouteContract({
     options: SkillInstallOptionsSchema,
     assignToAgent: z.boolean().optional().default(true)
   }),
-  output: z.object({
-    result: SkillInstallResultSchema
-  })
+  output: skillInstallResultPayloadSchema()
 })
 
 export const skillsInstallFromUrlRoute = defineRouteContract({
@@ -320,9 +318,7 @@ export const skillsInstallFromUrlRoute = defineRouteContract({
     options: SkillInstallOptionsSchema,
     assignToAgent: z.boolean().optional().default(true)
   }),
-  output: z.object({
-    result: SkillInstallResultSchema
-  })
+  output: skillInstallResultPayloadSchema()
 })
 
 export const skillsScanGitRepoRoute = defineRouteContract({
@@ -407,14 +403,12 @@ export const skillsExecuteSyncDirectoryImportRoute = defineRouteContract({
   })
 })
 
+const namedSkillScopeSchema = () => AgentSkillScopeSchema.extend({ name: z.string() })
+
 export const skillsUninstallRoute = defineRouteContract({
   name: 'skills.uninstall',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string()
-  }),
-  output: z.object({
-    result: SkillInstallResultSchema
-  })
+  input: namedSkillScopeSchema(),
+  output: skillInstallResultPayloadSchema()
 })
 
 export const skillsUpdateFileRoute = defineRouteContract({
@@ -423,9 +417,7 @@ export const skillsUpdateFileRoute = defineRouteContract({
     name: z.string(),
     content: z.string()
   }),
-  output: z.object({
-    result: SkillInstallResultSchema
-  })
+  output: skillInstallResultPayloadSchema()
 })
 
 export const skillsReadFileRoute = defineRouteContract({
@@ -445,16 +437,12 @@ export const skillsSaveWithExtensionRoute = defineRouteContract({
     content: z.string(),
     config: SkillExtensionConfigSchema
   }),
-  output: z.object({
-    result: SkillInstallResultSchema
-  })
+  output: skillInstallResultPayloadSchema()
 })
 
 export const skillsGetFolderTreeRoute = defineRouteContract({
   name: 'skills.getFolderTree',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string()
-  }),
+  input: namedSkillScopeSchema(),
   output: z.object({
     nodes: z.array(SkillFolderNodeSchema)
   })
@@ -470,9 +458,7 @@ export const skillsOpenFolderRoute = defineRouteContract({
 
 export const skillsGetExtensionRoute = defineRouteContract({
   name: 'skills.getExtension',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string()
-  }),
+  input: namedSkillScopeSchema(),
   output: z.object({
     config: SkillExtensionConfigSchema
   })
@@ -491,9 +477,7 @@ export const skillsSaveExtensionRoute = defineRouteContract({
 
 export const skillsListScriptsRoute = defineRouteContract({
   name: 'skills.listScripts',
-  input: AgentSkillScopeSchema.extend({
-    name: z.string()
-  }),
+  input: namedSkillScopeSchema(),
   output: z.object({
     scripts: z.array(SkillScriptDescriptorSchema)
   })

@@ -592,10 +592,6 @@ function computeToolSurfaceShadowRunMeasurement(input: {
   })
 }
 
-/**
- * A collector is scoped to one Session/provider/model/profile lineage. Create another collector
- * when any scope field changes. Scope identifiers are validated but not retained.
- */
 export class ToolSurfaceShadowDiagnosticsCollector {
   private readonly policy: ToolSurfaceShadowPolicy
   private readonly scopeValid: boolean
@@ -959,10 +955,6 @@ interface ToolSurfaceShadowDiagnosticsLineage {
   readonly collector: ToolSurfaceShadowDiagnosticsCollector
 }
 
-/**
- * Keeps independent bounded collectors for each Session instance and provider/model/profile lineage.
- * The WeakMap follows the runtime instance lifecycle, and lineage keys retain only a digest.
- */
 export class ToolSurfaceShadowDiagnosticsRegistry implements ToolSurfaceShadowDiagnosticsRegistryPort {
   private readonly lineagesByInstance = new WeakMap<
     SessionResourceHandle,

@@ -1,4 +1,3 @@
-/** Portable chat preferences; device paths, security switches and local UI state stay local. */
 export const SYNC_PORTABLE_SETTINGS = [
   'defaultModel',
   'assistantModel',

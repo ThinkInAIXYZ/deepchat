@@ -254,17 +254,6 @@ const EXECUTION_JOURNAL_EVENT_NAMES_SQL = EXECUTION_JOURNAL_EVENT_NAMES.map(
   (name) => `'${name}'`
 ).join(', ')
 
-/**
- * One session's rows of the given kinds plus its `message/retracted` events (every effective-state
- * reader needs the retractions), merged in entry_id order; bind `{ session }`. Written as
- * `WHERE kind IN (...)` the planner walks the whole session by primary key and, under SQLCipher,
- * decrypts every page the session touches. One range per kind on
- * `idx_deepchat_tape_entries_session_kind` (retractions on the partial event-name index) loads only
- * the pages that hold the requested rows, and SQLite merges the ordered ranges without a sort. On a
- * 10k-entry encrypted session this halves the cold read of the effective-view inputs. The ranges
- * are disjoint because `EffectiveInputKind` cannot name `event`; the kind lists are the same
- * constants the JS predicates test.
- */
 function effectiveInputRowsSql(kinds: readonly EffectiveInputKind[], afterEntryId = false): string {
   const lowerBound = afterEntryId ? ' AND entry_id > $afterEntryId' : ''
   const ranges = [
@@ -414,8 +403,6 @@ function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`)
 }
 
-// Three LIKE parameters per field group stay below SQLite's portable 999-variable floor after
-// source, filter, and limit bindings.
 export const MAX_TAPE_SEARCH_TOKEN_CLAUSES = 256
 
 function tokenizeDeepChatTapeSearchQuery(value: string): string[] {
@@ -568,10 +555,6 @@ function projectedTapePayloadSql(rowAlias: string, sourceAlias: string): string 
   `
 }
 
-// These read-only SQL forms mirror deepchatTapeEffectiveSemantics. Search uses correlated
-// candidate validation to avoid materializing a whole linked Tape; context uses the complete
-// effective CTE because it needs stable neighboring-row positions. Native tests cover parity for
-// replacement, retraction, head cutoff, window ordering, and derived tool order.
 const EFFECTIVE_TAPE_ROWS_CTE_SQL = `
   bounded_rows AS (
     SELECT tape.*
@@ -1249,7 +1232,6 @@ export class DeepChatTapeEntriesTable
       .all({ session: sessionId }) as DeepChatTapeEntryRow[]
   }
 
-  /** The message facts and retractions appended after `afterEntryId`, in entry order. */
   getEffectiveMessageInputRowsAfter(
     sessionId: string,
     afterEntryId: number
@@ -1331,8 +1313,6 @@ export class DeepChatTapeEntriesTable
   }
 
   getProjectedMessageRevision(sessionId: string, messageId: string): number | null {
-    // Compare full content inside SQLite; only the revision crosses the storage boundary.
-    // Without the source index SQLite favors entry ordering and scans newer messages first.
     const row = this.db
       .prepare(`
         SELECT CASE WHEN json_extract(t.payload_json, '$.record.content') =
@@ -1355,7 +1335,6 @@ export class DeepChatTapeEntriesTable
       )
       .get(sessionId) as { meta_json: string } | undefined
     if (!row) return undefined
-    // Callers treat `undefined` as "bootstrap missing or invalid"; unreadable meta is the latter.
     const value = parseTapeJsonObject(row.meta_json)[TAPE_INCARNATION_META_KEY]
     return typeof value === 'string' ? value : undefined
   }

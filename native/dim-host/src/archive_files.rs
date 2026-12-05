@@ -1,5 +1,3 @@
-//! Native Session-file transfer. History remains immutable; ownership names the
-//! same file id under the receiving SessionStore's current filesystem root.
 use dim_agent_capabilities::{
     file_storage::{EntryKind, FileStorage, FileStorageError},
     methods::RpcError,

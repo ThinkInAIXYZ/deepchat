@@ -12,7 +12,7 @@ import {
 } from '../../../src/main/ocr/documentOcrArtifact'
 import { OcrArtifactStore } from '../../../src/main/ocr/ocrArtifactStore'
 import type { OcrCacheKeyProvider } from '../../../src/main/ocr/ocrCacheKeyProvider'
-import type { LightOcrEngineStatus } from '../../../src/main/ocr/lightOcrProtocol'
+import { engine } from './engine'
 
 let sqliteLoadError: unknown
 const sqliteModule = await import('better-sqlite3-multiple-ciphers').catch((error) => {
@@ -40,25 +40,6 @@ const persistentIt = sqliteAvailable ? it : it.skip
 const keyProvider = (key: Buffer | null): OcrCacheKeyProvider => ({
   loadOrCreateKey: async () => (key ? Buffer.from(key) : null)
 })
-
-function engine(): LightOcrEngineStatus {
-  return {
-    coreVersion: 'core-1',
-    modelBundleId: 'bundle-1',
-    requestedProvider: 'auto',
-    strategy: 'bounded-960',
-    detection: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'detection-q'
-    },
-    recognition: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'recognition-q'
-    }
-  }
-}
 
 function identity(
   overrides: Partial<DocumentOcrArtifactIdentity> = {}

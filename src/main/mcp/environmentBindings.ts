@@ -1,4 +1,3 @@
-/** Resolve only explicitly named bindings. Values remain outside persisted configuration. */
 import { createHash } from 'node:crypto'
 import type { MCPServerConfig } from '@shared/types/mcp'
 

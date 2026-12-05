@@ -5,7 +5,7 @@ import type {
   LightOcrEngineStatus,
   LightOcrRecognitionStrategy
 } from './lightOcrProtocol'
-import { isLightOcrEngineStatus } from './lightOcrProtocol'
+import { isLightOcrEngineStatus, sameProviderChain } from './lightOcrProtocol'
 import type { LightOcrBackendPreference } from './lightOcrProtocol'
 import type { LightOcrDocumentArtifactTermination } from './lightOcrProcessHost'
 import {
@@ -131,8 +131,6 @@ export class DocumentOcrTextAssembler {
     this.pages.push(sourcePage)
 
     const chunk = formatCompletePage(sourcePage, this.text.length > 0)
-    // Every non-empty page chunk starts with a whitespace-separated heading, so tokenx cannot
-    // merge a token across the page boundary and the per-chunk estimates remain additive.
     const nextTokenCount = this.tokenCount + estimateDocumentOcrTokens(chunk)
     if (this.text.length + chunk.length <= this.maxCharacters && nextTokenCount <= this.maxTokens) {
       const start = this.text.length
@@ -343,9 +341,7 @@ export function estimateDocumentOcrTokens(text: string): number {
     if (Number.isFinite(estimate) && estimate >= 0 && (text.length === 0 || estimate > 0)) {
       return Math.ceil(estimate)
     }
-  } catch {
-    // Fall through to a conservative byte-level bound.
-  }
+  } catch {}
   return Buffer.byteLength(text, 'utf8')
 }
 
@@ -486,9 +482,9 @@ function matchesDocumentEngineIdentity(
     engine.modelBundleId === identity.bundleId &&
     engine.requestedProvider === identity.requestedBackend &&
     engine.strategy === identity.strategy &&
-    sameStringArray(engine.detection.actualProviderChain, identity.detectionProviderChain) &&
+    sameProviderChain(engine.detection.actualProviderChain, identity.detectionProviderChain) &&
     engine.detection.precision === identity.detectionPrecision &&
-    sameStringArray(engine.recognition.actualProviderChain, identity.recognitionProviderChain) &&
+    sameProviderChain(engine.recognition.actualProviderChain, identity.recognitionProviderChain) &&
     engine.recognition.precision === identity.recognitionPrecision
   )
 }
@@ -547,8 +543,4 @@ function assertPositiveInteger(value: number, name: string): void {
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new Error(`${name} must be a positive integer`)
   }
-}
-
-function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index])
 }

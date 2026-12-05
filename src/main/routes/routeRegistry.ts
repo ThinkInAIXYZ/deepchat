@@ -73,7 +73,6 @@ export function projectJsonRouteOutput<OutputSchema extends z.ZodType>(
   outputSchema: OutputSchema,
   rawOutput: unknown
 ): z.output<OutputSchema> {
-  // Project through the public contract before serialization can observe unknown/private fields.
   const publicOutput = outputSchema.parse(rawOutput)
   const serializedOutput = JSON.stringify(publicOutput)
   if (serializedOutput === undefined) {
@@ -82,15 +81,23 @@ export function projectJsonRouteOutput<OutputSchema extends z.ZodType>(
   return outputSchema.parse(JSON.parse(serializedOutput))
 }
 
+export function routeEntry<OutputSchema extends z.ZodType>(
+  contract: { name: DeepchatRouteName; output: OutputSchema },
+  handler: (rawInput: unknown, context: RouteContext) => Promise<z.output<NoInfer<OutputSchema>>>
+): readonly [DeepchatRouteName, DeepchatRouteHandler] {
+  return [contract.name, handler]
+}
+
 export function createRouteMap(
   entries: ReadonlyArray<readonly [DeepchatRouteName, DeepchatRouteHandler]>
 ): DeepchatRouteMap {
   const routes = new Map<DeepchatRouteName, DeepchatRouteHandler>()
   for (const [routeName, handler] of entries) {
-    if (routes.has(routeName)) {
+    const previousSize = routes.size
+    routes.set(routeName, handler)
+    if (routes.size === previousSize) {
       throw new Error(`Duplicate deepchat route: ${routeName}`)
     }
-    routes.set(routeName, handler)
   }
   return routes
 }

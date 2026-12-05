@@ -1,5 +1,3 @@
-//! Only opaque references are durable. The desktop credential owner supplies a
-//! value for a single native connection; neither errors nor Timeline contain it.
 use dim_agent_capabilities::host::{HostError, HostFuture};
 use dim_agent_runtime::AgentBuilder;
 use dim_app_server::provider::{ProviderSecret, ProviderSecretHost, ResolveProviderSecret};
@@ -55,7 +53,6 @@ impl ResolveProviderSecret for DesktopSecrets {
                 socket.write_all(&frame).await.map_err(|_| unavailable())?;
                 let mut reader = BufReader::new(socket);
                 let mut bytes = Vec::new();
-                // Bound before allocation: credential responses never need large frames.
                 loop {
                     let available = reader.fill_buf().await.map_err(|_| unavailable())?;
                     if available.is_empty() {

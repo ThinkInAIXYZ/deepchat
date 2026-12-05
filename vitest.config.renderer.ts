@@ -28,7 +28,7 @@ export default defineConfig({
   },
   test: {
     globals: true,
-    environment: 'jsdom', // 使用jsdom环境，适合renderer进程测试
+    environment: 'jsdom',
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],
@@ -54,8 +54,6 @@ export default defineConfig({
       'dist/**',
       'out/**'
     ],
-    // Heavy jsdom/Markstream suites compete for CPU and GC when unconstrained; keep
-    // enough parallelism for feedback while preserving the existing timeout signal.
     minWorkers: 1,
     maxWorkers: 2,
     testTimeout: 10000,

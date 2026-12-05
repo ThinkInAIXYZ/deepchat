@@ -43,9 +43,6 @@ describe('DEFAULT_PROVIDERS', () => {
         id: 'cloudflare',
         name: 'Cloudflare',
         apiType: 'workers-ai',
-        // The account id is a path segment, so the profile ships the format as the field hint rather
-        // than a base URL that would resolve to another vendor. It is the OpenAI-compatible base the
-        // chat and embedding models use; the run and catalog endpoints derive from it.
         baseUrl: '',
         enable: false,
         websites: expect.objectContaining({

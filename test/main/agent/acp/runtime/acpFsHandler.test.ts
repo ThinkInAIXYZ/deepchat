@@ -9,17 +9,14 @@ describe('AcpFsHandler', () => {
   let handler: AcpFsHandler
 
   beforeEach(async () => {
-    // Create a temporary test directory
     testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-fs-test-'))
     handler = new AcpFsHandler({ workspaceRoot: testDir })
   })
 
   afterEach(async () => {
-    // Clean up test directory
     try {
       await fs.rm(testDir, { recursive: true, force: true })
     } catch {
-      // Ignore cleanup errors
     }
   })
 

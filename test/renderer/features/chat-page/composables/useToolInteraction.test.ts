@@ -195,7 +195,6 @@ describe('useToolInteraction', () => {
       harness.sessionKind.value = source === 'parent' ? 'regular' : 'subagent'
       const allow = { kind: 'permission', granted: true } as const
       harness.chatClient.respondToolInteraction.mockImplementationOnce(async () => {
-        // The submitting view can settle before the other projection is refreshed.
         harness.messageRecords.value = [{ ...first, content: '[]', status: 'sent' }]
         return { handledInline: true }
       })

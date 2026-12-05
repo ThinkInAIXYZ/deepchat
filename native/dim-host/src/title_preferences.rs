@@ -1,4 +1,3 @@
-//! Native SessionTitle requests the product's optional auxiliary-model preference.
 use dim_agent_capabilities::host::{HostError, HostFuture};
 use dim_agent_runtime::AgentBuilder;
 use dim_agent_types::ModelId;

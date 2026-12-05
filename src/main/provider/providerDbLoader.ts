@@ -106,7 +106,6 @@ export class ProviderDbLoader {
     return () => this.catalogListeners.delete(listener)
   }
 
-  // Public: initialize on app start (non-blocking refresh)
   async initialize(): Promise<void> {
     this.cache = this.loadDb()
     if (this.cache) {
@@ -120,7 +119,6 @@ export class ProviderDbLoader {
       return
     }
 
-    // Always refresh once in the background on startup to pick up upstream updates.
     void this.refreshIfNeeded(true, { automatic: true })
       .then((result) => {
         if (result.status === 'error') {
@@ -295,7 +293,6 @@ export class ProviderDbLoader {
     const timeout = setTimeout(() => controller.abort(), 15000)
     try {
       const headers: Record<string, string> = {}
-      // Older sanitized caches discarded reasoning_options and must be downloaded again.
       if (prevMeta?.schemaVersion === PROVIDER_DB_SCHEMA_VERSION && prevMeta.etag) {
         headers['If-None-Match'] = prevMeta.etag
       }
@@ -353,7 +350,6 @@ export class ProviderDbLoader {
         lastAttemptedAt: now
       }
 
-      // Write cache atomically and update in-memory
       this.writeCacheAtomically(sanitized)
       this.writeMeta(meta)
       this.cache = sanitized
@@ -384,5 +380,4 @@ export class ProviderDbLoader {
   }
 }
 
-// Shared singleton
 export const providerDbLoader = new ProviderDbLoader()

@@ -8,12 +8,6 @@ interface CalculateSafeDefaultOptions {
   reasoningSupported: boolean
 }
 
-/**
- * Calculate a safe default maxTokens value.
- * - Apply a global safety cap (32k)
- * - Reserve space for thinking budget when reasoning is supported
- * - Never exceed the model's reported limit
- */
 export function calculateSafeDefaultMaxTokens({
   modelMaxTokens,
   thinkingBudget,

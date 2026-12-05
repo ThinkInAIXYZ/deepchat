@@ -1,4 +1,3 @@
-//! Product OAuth leases feed native connection preparation and recovery.
 use dim_agent_capabilities::host::{
     CredentialRecoveryPhase, CredentialRejection, HostError, HostErrorKind, HostFuture,
     ModelConnection, ModelProtocol, RecoverModelConnection, RecoveredModelConnection,
@@ -118,7 +117,6 @@ fn attach(
     };
     match preset {
         OAuthPreset::ChatGpt if http.protocol == ModelProtocol::OpenaiResponses => {
-            // The plan grant is issued for the public Responses resource only.
             let url = url::Url::parse(&http.base_url).map_err(|_| unavailable())?;
             if url.scheme() != "https"
                 || url.host_str() != Some("api.openai.com")
@@ -132,7 +130,6 @@ fn attach(
             }
             http.headers
                 .retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
-            // Aimux shapes requests to the ChatGPT plan's Responses preview rules.
             http.preset = Some("openai-chatgpt".into());
         }
         OAuthPreset::Grok if http.protocol == ModelProtocol::OpenaiCompatible => {

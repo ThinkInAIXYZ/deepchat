@@ -24,7 +24,6 @@ export interface DimRuntimeOptions {
   runtimeRoot: string
   profileRoot: string
   nodeExecutable: string
-  // Explicit testing profile; production always uses its private product home.
   profile?: 'product' | 'mock'
   startupTimeoutMs?: number
   gateway?: Pick<DimProductGateway, 'beginLaunch'>
@@ -33,17 +32,9 @@ export interface DimRuntimeOptions {
   diagnostic?(event: DimRuntimeDiagnostic): void
 }
 
-// The pinned rutis owner permits 10 s for plugin cleanup; its binary loader
-// then adds a 2 s stop margin and up to 5 s for process exit. One daemon
-// shutdown therefore cannot share the former 10 s individual-RPC deadline.
-// Keep one bounded budget across acknowledgement and confirmed process exit.
 const SHUTDOWN_BUDGET_MS = 30_000
 const STARTUP_BUDGET_MS = 30_000
 
-/**
- * True only when no server listens at a host's unique per-launch address. A timeout or any other
- * failure may be a busy live host, so it keeps the profile lock.
- */
 function hostAddressIsAbsent(address: string): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = createConnection(address)
@@ -81,9 +72,7 @@ export class DimRuntimeSupervisor {
         scopes: this.scopedConnections.size,
         ...(detail ? { detail, stderr: this.stderrTail } : {})
       })
-    } catch {
-      // Diagnostics must not interrupt native ownership or shutdown.
-    }
+    } catch {}
   }
   private starting: Promise<DimPluginClient> | null = null
   private stopping: Promise<void> | null = null
@@ -112,7 +101,6 @@ export class DimRuntimeSupervisor {
           })
         : null
   }
-  /** A storage coordinator gets a fresh product home and no desktop capabilities. */
   createIsolatedProfile(profileRoot: string): DimRuntimeSupervisor {
     if (!this.options.nativePlugins) throw new Error('Native profile operations are unavailable')
     return new DimRuntimeSupervisor({
@@ -165,7 +153,6 @@ export class DimRuntimeSupervisor {
     return stopping
   }
 
-  /** The callback owns a cold profile until it restores usable storage and returns. */
   async withStopped<T>(operation: () => Promise<T>, options: DimStopOptions = {}): Promise<T> {
     if (this.maintenance)
       return this.maintenance.then(
@@ -198,7 +185,6 @@ export class DimRuntimeSupervisor {
     }
   }
 
-  /** A caller-owned connection: closing it cancels only its own auxiliary calls. */
   async openConnection(): Promise<DimPluginClient> {
     await this.start()
     const client = await DimPluginClient.connect(this.address!)
@@ -235,7 +221,6 @@ export class DimRuntimeSupervisor {
         excludeRecordIds,
         maxRecordAgeMs: Number.POSITIVE_INFINITY
       })
-      // An unattestable host may still be binding its per-launch address.
       for (const record of this.childRegistry.list('dim-host')) {
         if (
           !reaped.refused.includes(record.recordId) ||
@@ -410,7 +395,6 @@ export class DimRuntimeSupervisor {
       child.once('exit', (code, signal) => {
         this.childRegistry?.clear('dim-host', address)
         this.exitCode = code ?? -1
-        // An unrequested non-zero exit is a crash; its stderr tail is the only native evidence.
         this.diagnose(
           'exited',
           code === 0 || this.stopping ? undefined : `dim host exited with ${signal ?? code}`
@@ -563,8 +547,6 @@ export class DimRuntimeSupervisor {
           appError: 'daemon_busy'
         })
     }
-    // Preserve scoped callers. The native decision is atomic with connection/attach admission
-    // and checks running Sessions; daemon_busy leaves this host and its work untouched.
     await client.call('daemon.shutdown', { ifIdle: true }, Math.max(1, deadline - Date.now()))
   }
 

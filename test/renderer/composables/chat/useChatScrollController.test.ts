@@ -68,7 +68,6 @@ describe('useChatScrollController', () => {
   it('restores user ownership when an indicator navigation completes', () => {
     const { controller, epoch } = setup()
 
-    // The user owns the viewport after scrolling away from the bottom.
     controller.notifyUserGestureStart('wheel')
     controller.notifyUserGestureEnd()
     expect(controller.state.value.userOwned).toBe(true)
@@ -84,8 +83,6 @@ describe('useChatScrollController', () => {
     flushFrame()
     controller.notifyViewportScroll()
 
-    // Without a completion transition the state would stay 'navigating' with userOwned false,
-    // silently blocking measurement anchoring, history prepend and auto-follow.
     expect(controller.state.value.mode).toBe('reading')
     expect(controller.state.value.userOwned).toBe(true)
   })

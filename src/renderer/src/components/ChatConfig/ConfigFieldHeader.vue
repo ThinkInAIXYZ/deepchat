@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// === Components ===
 import { Icon } from '@iconify/vue'
 import { Label } from '@shadcn/components/ui/label'
 import {
@@ -9,7 +8,6 @@ import {
   TooltipTrigger
 } from '@shadcn/components/ui/tooltip'
 
-// === Props ===
 defineProps<{
   icon: string
   label: string

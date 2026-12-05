@@ -458,7 +458,6 @@ export class ToolManager {
     return result
   }
 
-  // Get all tool definitions
   public async getAllToolDefinitions(
     access?: string[] | McpToolAccessContext,
     options?: { signal?: AbortSignal }
@@ -563,7 +562,6 @@ export class ToolManager {
 
           const serverConfig = serverConfigs[source.serverName]
           const definition: MCPToolDefinition = {
-            // Server annotations are untrusted hints and must not weaken local execution policy.
             execution: TOOL_EXECUTION.write,
             type: 'function',
             function: {
@@ -608,7 +606,6 @@ export class ToolManager {
         }
       }
 
-      // Cache results and return
       options?.signal?.throwIfAborted()
       if (refreshGeneration !== this.toolDefinitionsCacheGeneration) {
         if (this.activeToolDefinitionsRefresh === refresh) {
@@ -749,8 +746,6 @@ export class ToolManager {
   }
 
   private isServerAllowedByContext(serverName: string, context: McpToolAccessContext): boolean {
-    // Official plugin runtimes are app-global capabilities; per-agent MCP selections only govern
-    // user-configured servers.
     if (this.pluginOwnership.isServerAvailable(serverName)) {
       return true
     }
@@ -848,7 +843,6 @@ export class ToolManager {
         serverName: toolCall.server?.name || 'unknown'
       })
 
-      // Ensure definitions and map are loaded/cached
       await awaitWithAbort(
         this.getAllToolDefinitions(undefined, { signal: access?.signal }),
         access?.signal
@@ -898,7 +892,6 @@ export class ToolManager {
       const hintedProviderId = toolCall.providerId?.trim()
       const shouldCheckAcpAccess = Boolean(toolCall.conversationId) && hintedProviderId === 'acp'
 
-      // Session execution passes agent identity with the tool access context.
       if (shouldCheckAcpAccess) {
         const agentId = accessContext.agentId
         if (!agentId) {
@@ -933,14 +926,12 @@ export class ToolManager {
       }
       access?.signal?.throwIfAborted()
 
-      // Log the call details including original name
       console.info('[MCP] ToolManager calling tool', {
         requestedName: finalName,
         originalName: originalName,
         serverName: toolServerName
       })
 
-      // Parse arguments
       let args: Record<string, unknown> = {}
       if (argsString.trim()) {
         try {
@@ -972,7 +963,6 @@ export class ToolManager {
         }
       }
 
-      // Get server configuration
       const servers = await awaitWithAbort(this.mcpSettings.getMcpServers(), access?.signal)
       access?.signal?.throwIfAborted()
       const serverConfig = servers[toolServerName]
@@ -1098,7 +1088,6 @@ export class ToolManager {
         previewStarted = true
       }
 
-      // Call the tool on the target client using the ORIGINAL name
       const result = access?.signal
         ? await targetClient.callTool(originalName, preparedArgs.args, {
             signal: access.signal,
@@ -1721,7 +1710,6 @@ export class ToolManager {
     return value.trim().replace(/^"|"$/g, '').toLowerCase()
   }
 
-  // 根据客户端名称获取提示模板内容
   async getPromptByClient(
     clientName: string,
     promptName: string,
@@ -1730,7 +1718,6 @@ export class ToolManager {
     try {
       const clients = await this.getRunningClients()
 
-      // 查找指定的客户端
       const client = clients.find((c) => c.serverName === clientName)
       if (!client) {
         throw new Error(`MCP client not found: ${clientName}`)
@@ -1748,12 +1735,10 @@ export class ToolManager {
     }
   }
 
-  // 根据客户端名称读取资源内容
   async readResourceByClient(clientName: string, resourceUri: string): Promise<Resource> {
     try {
       const clients = await this.getRunningClients()
 
-      // 查找指定的客户端
       const client = clients.find((c) => c.serverName === clientName)
       if (!client) {
         throw new Error(`MCP client not found: ${clientName}`)

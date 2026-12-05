@@ -15,7 +15,6 @@ interface ApprovedServerInfo {
   timestamp: number
 }
 
-// Session timeout: 30 minutes
 const SESSION_TIMEOUT = 30 * 60 * 1000
 const MAX_PENDING_SAMPLING_REQUESTS = 32
 
@@ -58,7 +57,6 @@ export const useMcpSamplingStore = defineStore('mcpSampling', () => {
   const queuedRequests = ref<McpSamplingRequestPayload[]>([])
   const eventCleanups: Array<() => void> = []
 
-  // Session tracking for auto-approval
   const approvedServers = ref<Map<string, ApprovedServerInfo>>(new Map())
 
   const requiresVision = computed(() => request.value?.requiresVision ?? false)
@@ -140,7 +138,6 @@ export const useMcpSamplingStore = defineStore('mcpSampling', () => {
     )
   })
 
-  // Check if current server has an active session
   const isActiveSession = computed(() => {
     if (!request.value) return false
 
@@ -148,19 +145,16 @@ export const useMcpSamplingStore = defineStore('mcpSampling', () => {
 
     if (!approvedInfo) return false
 
-    // Check if session is still valid
     const now = Date.now()
     return now - approvedInfo.timestamp < SESSION_TIMEOUT
   })
 
-  // Get active session info for current server
   const activeSessionInfo = computed(() => {
     if (!request.value) return null
 
     return approvedServers.value.get(approvalBindingKey(request.value)) || null
   })
 
-  // Session management methods
   const cleanExpiredSessions = () => {
     const now = Date.now()
     for (const [bindingKey, info] of approvedServers.value.entries()) {
@@ -378,7 +372,6 @@ export const useMcpSamplingStore = defineStore('mcpSampling', () => {
       return
     }
 
-    // Record this server approval for future auto-approval
     recordServerApproval(request.value, selectedProviderId.value, selectedModel.value.id)
 
     await submitDecision({
@@ -433,8 +426,6 @@ export const useMcpSamplingStore = defineStore('mcpSampling', () => {
     }
   }
 
-  // Subscribe at store setup top level (not in a component lifecycle hook) so global
-  // sampling events are not lost when the first consuming component unmounts.
   eventCleanups.push(mcpClient.onSamplingRequest(handleSamplingRequest))
   eventCleanups.push(mcpClient.onSamplingCancelled(handleSamplingCancelled))
   eventCleanups.push(mcpClient.onSamplingDecision(handleSamplingDecision))

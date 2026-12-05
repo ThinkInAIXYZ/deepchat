@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
-  <!-- AstrLink official icon, Apache-2.0. Source: https://github.com/Calcium-Ion/AstrLink/blob/78cc0dc9fdd29d362fde3f5781bd7dcd2c0fd688/apps/desktop/src-tauri/icons/icon.svg -->
+  <metadata>AstrLink official icon, Apache-2.0. Source: https://github.com/Calcium-Ion/AstrLink/blob/78cc0dc9fdd29d362fde3f5781bd7dcd2c0fd688/apps/desktop/src-tauri/icons/icon.svg</metadata>
   <title>AstrLink 星澜</title>
   <desc>字母 A 与渐变环带前后穿插，下方延伸轻盈尾迹，右上方点缀星芒，象征流畅的智能连接。</desc>
   <defs>

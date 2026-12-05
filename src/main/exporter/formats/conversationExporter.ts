@@ -58,9 +58,6 @@ export function buildConversationExportContent(
   }
 }
 
-/**
- * Validates and returns nowledge-mem export data
- */
 export function buildNowledgeMemExportData(
   conversation: CONVERSATION,
   messages: Message[]
@@ -76,7 +73,6 @@ export function buildNowledgeMemExportData(
       }
     }
 
-    // Create summary for API submission
     const summary = {
       title: threadData.title,
       description: threadData.metadata?.conversation?.description || '',
@@ -127,8 +123,6 @@ function calculateDurationHours(threadData: NowledgeMemThread): number {
 }
 
 function fencedMarkdownBlock(content: string, language = ''): string[] {
-  // A closing fence can use at least as many backticks as its opening fence.
-  // Make the outer fence longer than anything in the literal payload.
   let length = 3
   for (const [run] of content.matchAll(/`+/g)) {
     length = Math.max(length, run.length + 1)
@@ -214,9 +208,7 @@ function exportToMarkdown(conversation: CONVERSATION, messages: Message[]): stri
                 let paramsContent = block.tool_call.params
                 try {
                   paramsContent = JSON.stringify(JSON.parse(paramsContent), null, 2)
-                } catch {
-                  // Keep the original tool text if it is not valid JSON.
-                }
+                } catch {}
                 lines.push(...fencedMarkdownBlock(paramsContent, 'json'))
                 lines.push('')
               }
@@ -416,9 +408,7 @@ function exportToHtml(conversation: CONVERSATION, messages: Message[]): string {
                 try {
                   const parsed = JSON.parse(block.tool_call.params)
                   paramsContent = JSON.stringify(parsed, null, 2)
-                } catch {
-                  // keep original params text if JSON.parse fails
-                }
+                } catch {}
                 toolParams = renderTemplate(templates.assistantToolParams, {
                   value: escapeHtml(paramsContent)
                 }).join('\n')
@@ -495,7 +485,6 @@ function renderTemplate(
   const output: string[] = []
 
   for (const line of source) {
-    // One pass, so a `{{word}}` inside a substituted value stays as written.
     const rendered = line.replace(/{{(\w+)}}/g, (_token, key: string) =>
       Object.hasOwn(replacements, key) ? replacements[key] : ''
     )
@@ -525,7 +514,6 @@ function sanitizeHref(link: string): string {
     return trimmed
   }
 
-  // Allow relative URLs (no scheme)
   if (!/^[a-z][\w+.-]*:/i.test(trimmed)) {
     return trimmed
   }

@@ -177,7 +177,6 @@ export class SessionLifecycle implements SessionLifecyclePort {
         this.releaseDraftOwner(draftSessionId)
         return result
       } catch (error) {
-        // Revert to a draft only when the initial input could not have been admitted.
         if (!(await this.hasInitialTurnInput(draftSessionId))) {
           this.dependencies.sessions.update(draftSessionId, { isDraft: true, title: 'New Chat' })
           if (this.dependencies.desktop.getActiveId(webContentsId) === draftSessionId) {
@@ -240,7 +239,6 @@ export class SessionLifecycle implements SessionLifecyclePort {
       return { ...result, ...(initialTurn ? { initialTurn } : {}) }
     } catch (error) {
       const preserve = await this.hasInitialTurnInput(sessionId)
-      // A lost first-turn acknowledgement must not make the caller create another session.
       if (createdSession && preserve) {
         logger.warn('[SessionLifecycle] Could not confirm initial turn', { sessionId, error })
         return { ...createdSession, initialTurnUnconfirmed: true }
@@ -465,7 +463,6 @@ export class SessionLifecycle implements SessionLifecyclePort {
         }
         const parentAgentId = input.parentAgentId?.trim()
         if (parentAgentId && runtimeConfig.agentId === parentAgentId) {
-          // Only self-target children share the parent's trust boundary.
           this.dependencies.permissions?.cloneSessionPermissions?.(parentSessionId, sessionId)
         }
         if (!this.dependencies.sessions.get(sessionId)) {
@@ -611,7 +608,6 @@ export class SessionLifecycle implements SessionLifecyclePort {
       forkGenerationSettings = generationSettings
         ? {
             ...generationSettings,
-            // Copy the source's absence of overrides, not the model's current defaults.
             thinkingBudget: generationSettings.thinkingBudget,
             reasoningEffort: generationSettings.reasoningEffort
           }
@@ -774,7 +770,6 @@ export class SessionLifecycle implements SessionLifecyclePort {
 
   private async hasInitialTurnInput(sessionId: string): Promise<boolean> {
     try {
-      // An input may have reached Dim even if its user message has not projected yet.
       return (
         (await this.dependencies.transcript.hasMessages(sessionId)) ||
         this.dependencies.hasAdmittedOrUnresolvedInput(sessionId)

@@ -1653,8 +1653,6 @@ const showModelPopover = computed(
 const activeSessionSelection = computed<ModelSelection | null>(() => {
   const active = sessionStore.activeSession
   if (!active?.providerId || !active?.modelId) return null
-  // A session whose provider was retired (for example OpenAI Codex) or whose model is no longer
-  // enabled has no model until the user chooses one; showing it would suggest it can still run.
   if (active.providerId !== 'acp') {
     if (
       providerStore.initialized &&
@@ -1686,7 +1684,6 @@ const effectiveModelSelection = computed<ModelSelection | null>(() => {
   return draftModelSelection.value
 })
 
-// The ChatGPT plan's Responses preview has no output-limit override; none is sent for it.
 const usesChatGPTPlan = computed(() => effectiveModelSelection.value?.providerId === 'chatgpt')
 const temperatureControl = modelCapabilities.temperatureControl
 const topPControl = modelCapabilities.topPControl
@@ -1843,7 +1840,6 @@ const resolveModelIconId = (providerId?: string | null, modelId?: string | null)
   if (providerId === 'acp' && modelId) {
     return modelId
   }
-  // ModelIcon accepts registry keys as well as provider and Agent IDs.
   const modelIcon = resolveModelIconKey(modelId?.split('/').at(-1))
   if (modelIcon) return modelIcon
   return providerId || ''
@@ -2722,8 +2718,6 @@ watch(
   { immediate: true }
 )
 
-// Prefer revision/fingerprint deps (no deep watch). Generation settings already
-// self-coalesce via generationSyncQueued; ACP config uses deferred task cancel.
 watch(
   [
     () => sessionStore.activeSessionId,
@@ -2973,7 +2967,6 @@ const commitNumericField = (
 
   const error = validateGenerationNumericField(field, rawValue, {
     contextLength: localSettings.value.contextLength,
-    // The ChatGPT plan hides max tokens; a lower context length clamps it instead.
     maxTokens: usesChatGPTPlan.value ? undefined : localSettings.value.maxTokens,
     thinkingBudgetRange: modelCapabilities.budgetRange.value ?? undefined
   })

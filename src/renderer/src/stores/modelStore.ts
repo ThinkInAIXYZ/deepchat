@@ -185,8 +185,6 @@ export const useModelStore = defineStore('model', () => {
   }
 
   const applyCatalogSnapshot = (snapshot: ProviderCatalogSnapshot) => {
-    // Responses can cross in IPC and renderer windows; a snapshot older than the applied revision
-    // must not overwrite the newer catalog, whose content is already materialized.
     const appliedRevision = appliedCatalogRevisions.get(snapshot.providerId)
     if (appliedRevision !== undefined && snapshot.revision < appliedRevision) {
       return
@@ -354,7 +352,6 @@ export const useModelStore = defineStore('model', () => {
 
     try {
       if (discoverModels) {
-        // Stale catalogs revalidate in the background; the changed event reloads the snapshot.
         await catalogClient.ensureFresh(providerId)
       }
       applyCatalogSnapshot(await catalogClient.getCatalog(providerId))
@@ -390,10 +387,6 @@ export const useModelStore = defineStore('model', () => {
   const refreshCustomModels = (providerId: string): Promise<boolean> =>
     refreshProviderModels(providerId, false)
 
-  /**
-   * Explicit refresh for setup flows that must read the result immediately. Background paths keep
-   * using `refreshProviderModels(discover)`, which only schedules stale-while-revalidate work.
-   */
   const refreshProviderCatalog = async (
     providerId: string,
     reason: 'user' | 'config' = 'user'
@@ -406,7 +399,6 @@ export const useModelStore = defineStore('model', () => {
     try {
       const { result, catalog } = await catalogClient.refreshCatalog(providerId, reason)
       applyCatalogSnapshot(catalog)
-      // `superseded` means a newer generation refresh is taking over; it is not a failure.
       return result.status !== 'failed'
     } catch (error) {
       console.error(`刷新模型列表失败: ${providerId}`, error)
@@ -899,7 +891,6 @@ export const useModelStore = defineStore('model', () => {
     const unsubscribeCatalogChanged = catalogClient.onCatalogChanged(({ providerId }) => {
       const pendingRefresh = inFlightRefreshes.get(providerId)
       if (pendingRefresh) {
-        // A read that began before this event may apply an older snapshot; reread once it settles.
         void pendingRefresh.then(
           () => refreshProviderModels(providerId, false),
           () => refreshProviderModels(providerId, false)
@@ -1024,9 +1015,6 @@ export const useModelStore = defineStore('model', () => {
     await refreshProviderModels(providerId)
   }
 
-  // First-setup model recommendations: deterministic metadata only (the app
-  // normalizes a missing type to Chat), capped at three, and never applied when
-  // the user already has any enabled model for the provider.
   const applyInitialModelRecommendations = async (providerId: string): Promise<number> => {
     await ensureProviderModelsReady(providerId)
     const models =
@@ -1043,7 +1031,6 @@ export const useModelStore = defineStore('model', () => {
       .slice(0, 3)
     let appliedCount = 0
     for (const model of recommended) {
-      // updateModelStatus rolls back and returns false when the IPC write fails.
       if (await updateModelStatus(providerId, model.id, true)) {
         appliedCount += 1
       }

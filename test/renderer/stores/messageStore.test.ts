@@ -374,8 +374,6 @@ describe('messageStore', () => {
 
   it('marks a failed history request as retryable without exhausting history', async () => {
     const { store, sessionClient } = await setupStore()
-    // A full first page keeps loadMessages' fill loop from issuing the paged
-    // request itself, so the rejection below is consumed by loadOlderMessages.
     const recentMessages = Array.from({ length: 100 }, (_, index) =>
       buildUserMessage(`m${index + 2}`, 's1', index + 2, 'recent')
     )
@@ -748,13 +746,10 @@ describe('messageStore', () => {
         blocks: [{ type: 'content', content: text, status: 'pending', timestamp: updatedAt }]
       })
 
-    // No recorded revision yet: a first revision-0 snapshot must update the record
-    // instead of being treated as already applied.
     emit(0, 'fresh-snapshot', 2)
     const updated = store.messageCache.value.get('m1')!
     expect(updated.content).toContain('fresh-snapshot')
 
-    // Once revision 0 is recorded, duplicates are still deduped.
     emit(0, 'duplicate-snapshot', 3)
     const afterDuplicate = store.messageCache.value.get('m1')!
     expect(afterDuplicate.content).toContain('fresh-snapshot')

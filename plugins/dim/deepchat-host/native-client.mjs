@@ -1,7 +1,5 @@
 import { createConnection } from 'node:net'
 
-// The release exposes some owner commands as protected-local management methods.
-// Each caller supplies a fixed allowlist; no method name from a desktop payload is relayed.
 export async function withNativeClient(address, { profile, methods, timeoutMs = 30000 }, work) {
   const socket = createConnection(address)
   let nextId = 0

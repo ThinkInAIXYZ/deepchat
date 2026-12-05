@@ -81,19 +81,12 @@ const TOOL_SURFACE_ACTIVATION_REJECTION_CODES = Object.freeze([
   'total-surface-count-cap',
   'total-surface-token-cap'
 ] as const)
-// Run ceilings are process-live immutable capabilities, not serializable authority or latest state.
 const issuedRunToolCeilings = new WeakSet<ToolSurfaceRunCeiling>()
-// View snapshots follow the same process-live provenance discipline as their Run ceilings.
 const issuedToolSurfaceSnapshots = new WeakSet<ToolSurfaceSnapshot>()
-// Only admitted Views may issue execution capabilities to tool dispatch.
 const admittedToolSurfaceSnapshots = new WeakSet<ToolSurfaceSnapshot>()
-// Recovery, replacement, and terminal settlement revoke unused execution eligibility.
 const revokedToolSurfaceExecutionSnapshots = new WeakSet<ToolSurfaceSnapshot>()
-// A provider response may settle at most one execution batch for its admitted View.
 const executionBatchIssuedToolSurfaceSnapshots = new WeakSet<ToolSurfaceSnapshot>()
-// Tool execution contexts are request-local capabilities derived from one issued virtualized View.
 const issuedToolSurfaceExecutionContexts = new WeakSet<ToolSurfaceExecutionContext>()
-// Paused approvals retain only call-bound process-live authority, never a reusable active View.
 const issuedToolSurfaceDeferredDispatches = new WeakSet<ToolSurfaceDeferredDispatch>()
 const consumedRecoveredToolSurfaceDeferredDispatches = new WeakSet<ToolSurfaceDeferredDispatch>()
 const activeToolSurfaceDeferredDispatches = new Map<string, ToolSurfaceDeferredDispatch>()
@@ -240,7 +233,6 @@ export interface ToolSurfaceSnapshot {
   readonly eligibleCatalog: CanonicalToolCatalog
   readonly activeEntries: readonly ToolSurfaceSnapshotActiveEntry[]
   readonly toolDefinitions: readonly MCPToolDefinition[]
-  /** Complete durable ToolSearch evidence for active search-result entries in this View. */
   readonly acceptedSearchEvidence: readonly ToolSurfaceActivationEvidence[]
   readonly activation: ToolSurfaceSnapshotActivation
 }
@@ -319,7 +311,6 @@ export interface ToolSurfaceRunController {
     readonly request: ToolSurfaceRequestIdentity
     readonly eligibleDefinitions: readonly MCPToolDefinition[]
     readonly toolSearchAvailable?: boolean
-    /** Build a recovery View without consuming pending native activation candidates. */
     readonly deferActivationCandidates?: boolean
   }): ToolSurfaceSnapshot
   stageActivationBatch(candidates: readonly ToolSurfaceActivationEvidence[]): void
@@ -1112,7 +1103,6 @@ export interface ToolSurfaceShadowDecision {
   readonly hypotheticalActiveToolCount: number
   readonly hypotheticalActiveDefinitionTokens: number
   readonly hypotheticalAdditionalPromptTokens: number
-  /** Signed schema-and-prompt estimate; not provider cache savings or billed cost. */
   readonly estimatedNetInputTokenReduction: number
   readonly toolSearchIncluded: boolean
   readonly initialBudgetFits: boolean
@@ -3259,10 +3249,8 @@ export function createFullToolSurfaceRunController(input: {
   return Object.freeze(controller)
 }
 
-/** @internal Use the programmatic domain factory so Run projection preflight cannot be bypassed. */
 export function createCliProgrammaticToolSurfaceRunControllerDelegate(input: {
   readonly ceilingDefinitions: readonly MCPToolDefinition[]
-  /** Fixed provider-delivery assignments; live eligibility may only shrink their current View. */
   readonly providerActiveDefinitions: readonly MCPToolDefinition[]
   readonly policyVersion: string
 }): ToolSurfaceRunController {

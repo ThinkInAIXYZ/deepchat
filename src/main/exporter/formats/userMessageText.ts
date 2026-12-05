@@ -33,7 +33,6 @@ function extractPromptMessageText(message: unknown): string {
 }
 
 function escapeTagContent(value: string): string {
-  /* eslint-disable no-control-regex */
   return String(value).replace(/[&<>\u0000-\u001F]/g, (character) => {
     switch (character) {
       case '&':

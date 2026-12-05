@@ -1,12 +1,4 @@
 import logger from '@shared/logger'
-/**
- * SkillSyncService manages Skill synchronization.
- *
- * Coordinates:
- * - Scanning external tools for skills
- * - Converting between formats
- * - Converting external Skills for validated snapshot import
- */
 
 import * as fs from 'fs'
 import * as path from 'path'
@@ -44,10 +36,6 @@ type SkillSyncEventName =
   | 'skillSync.scan.started'
   | 'skillSync.scan.completed'
 
-// ============================================================================
-// SkillSyncService Implementation
-// ============================================================================
-
 export class SkillSyncService implements SkillSyncServicePort {
   private skillService: SkillServicePort
   private settings: SkillSettingsPort
@@ -73,33 +61,19 @@ export class SkillSyncService implements SkillSyncServicePort {
     } as DeepchatEventPayload<SkillSyncEventName>)
   }
 
-  /** Initialize the synchronization runtime. */
   async initialize(): Promise<void> {
     if (this.initialized) return
     this.initialized = true
   }
 
-  /**
-   * Set project root for project-level tools
-   */
   setProjectRoot(projectRoot: string): void {
     this.syncContext.projectRoot = projectRoot
   }
 
-  // ============================================================================
-  // Scan Cache Operations
-  // ============================================================================
-
-  /**
-   * Get cached scan results from config
-   */
   async getScanCache(): Promise<ScanCache | null> {
     return this.settings.getScanCache()
   }
 
-  /**
-   * Save scan results to cache
-   */
   async saveScanCache(results: ScanResult[]): Promise<void> {
     const cache: ScanCache = {
       timestamp: new Date().toISOString(),
@@ -115,28 +89,19 @@ export class SkillSyncService implements SkillSyncServicePort {
     this.settings.setScanCache(cache)
   }
 
-  /**
-   * Scan external tools and detect new discoveries by comparing with cache and current skills
-   * This is the main method called on app startup
-   */
   async scanAndDetectNewDiscoveries(): Promise<NewDiscovery[]> {
     logger.info('[SkillSync] Starting background scan for new discoveries')
 
-    // 1. Get cached scan results
     const cache = await this.getScanCache()
 
-    // 3. Get current DeepChat skills
     const existingSkills = await this.skillService.getAllSkills()
     const existingSkillNames = new Set(existingSkills.map((s) => s.name))
 
-    // 2/4. Scan and compare off-main when possible
     const { scanResults, discoveries: newDiscoveries } =
       await this.scanAndDetectDiscoveriesWithFallback(cache, existingSkillNames)
 
-    // 5. Save new cache
     await this.saveScanCache(scanResults)
 
-    // 6. Emit event if there are new discoveries
     if (newDiscoveries.length > 0) {
       const totalNewSkills = newDiscoveries.reduce((sum, d) => sum + d.newSkills.length, 0)
       logger.info(
@@ -152,10 +117,6 @@ export class SkillSyncService implements SkillSyncServicePort {
     return newDiscoveries
   }
 
-  /**
-   * Get new discoveries by comparing current scan with cache and existing skills
-   * Note: This does trigger a scan to get fresh results
-   */
   async getNewDiscoveries(): Promise<NewDiscovery[]> {
     const cache = await this.getScanCache()
     const existingSkills = await this.skillService.getAllSkills()
@@ -167,10 +128,6 @@ export class SkillSyncService implements SkillSyncServicePort {
     return discoveries
   }
 
-  /**
-   * Get both scan results and new discoveries in a single call
-   * This is more efficient than calling scanExternalTools and getNewDiscoveries separately
-   */
   async getToolsAndDiscoveries(): Promise<{ tools: ScanResult[]; discoveries: NewDiscovery[] }> {
     const cache = await this.getScanCache()
     const existingSkills = await this.skillService.getAllSkills()
@@ -182,21 +139,11 @@ export class SkillSyncService implements SkillSyncServicePort {
     return { tools: scanResults, discoveries }
   }
 
-  /**
-   * Mark discoveries as acknowledged (update cache without showing them again)
-   */
   async acknowledgeDiscoveries(): Promise<void> {
     const scanResults = await this.scanExternalToolsWithFallback()
     await this.saveScanCache(scanResults)
   }
 
-  // ============================================================================
-  // Scanning Operations
-  // ============================================================================
-
-  /**
-   * Scan all registered external tools for skills
-   */
   async scanExternalTools(): Promise<ScanResult[]> {
     this.publishSkillSyncEvent('skillSync.scan.started')
     const results = await this.scanExternalToolsWithFallback()
@@ -204,9 +151,6 @@ export class SkillSyncService implements SkillSyncServicePort {
     return results
   }
 
-  /**
-   * Scan a specific external tool for skills
-   */
   async scanTool(toolId: string): Promise<ScanResult> {
     return toolScanner.scanTool(toolId, this.syncContext.projectRoot)
   }
@@ -244,33 +188,22 @@ export class SkillSyncService implements SkillSyncServicePort {
     }
   }
 
-  // ============================================================================
-  // Import Operations (External Tool → DeepChat)
-  // ============================================================================
-
-  /**
-   * Preview import operation - parse skills and detect conflicts
-   */
   async previewImport(toolId: string, skillNames: string[]): Promise<ImportPreview[]> {
     const previews: ImportPreview[] = []
 
-    // Security: Validate tool ID
     if (!isValidToolId(toolId)) {
       console.warn(`Invalid tool ID: ${toolId}`)
       return []
     }
 
-    // Get scan result for the tool
     const scanResult = await this.scanTool(toolId)
     if (!scanResult.available) {
       return []
     }
 
-    // Get existing skills in DeepChat
     const existingSkills = await this.skillService.getAllSkills()
     const existingNames = new Set(existingSkills.map((s) => s.name))
 
-    // Process each requested skill
     for (const skillName of skillNames) {
       const skillInfo = scanResult.skills.find((s) => s.name === skillName)
       if (!skillInfo) {
@@ -278,13 +211,10 @@ export class SkillSyncService implements SkillSyncServicePort {
       }
 
       try {
-        // Parse the external skill
         const skill = await this.parseExternalSkill(skillInfo, toolId, scanResult.skillsDir)
 
-        // Check for conflicts
         const hasConflict = existingNames.has(skill.name)
 
-        // Generate warnings
         const warnings = this.getImportWarnings(skill, toolId)
 
         previews.push({
@@ -300,7 +230,6 @@ export class SkillSyncService implements SkillSyncServicePort {
         })
       } catch (error) {
         console.error(`Error parsing skill ${skillName}:`, error)
-        // Add error preview
         previews.push({
           skill: {
             name: skillName,
@@ -316,44 +245,21 @@ export class SkillSyncService implements SkillSyncServicePort {
     return previews
   }
 
-  // ============================================================================
-  // Tool Configuration
-  // ============================================================================
-
-  /**
-   * Get all registered external tools
-   */
   getRegisteredTools(): ExternalToolConfig[] {
     return toolScanner.getAllTools()
   }
 
-  /**
-   * Check if a tool's directory exists
-   */
   async isToolAvailable(toolId: string): Promise<boolean> {
     return toolScanner.isToolAvailable(toolId, this.syncContext.projectRoot)
   }
 
-  // ============================================================================
-  // Cleanup
-  // ============================================================================
-
-  destroy(): void {
-    // Cleanup resources if needed
-  }
-
-  // ============================================================================
-  // Private Helper Methods
-  // ============================================================================
+  destroy(): void {}
 
   private isInsideDirectory(targetPath: string, parentPath: string): boolean {
     const relative = path.relative(parentPath, path.resolve(targetPath))
     return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
   }
 
-  /**
-   * Parse an external skill file
-   */
   private async parseExternalSkill(
     skillInfo: ExternalSkillInfo,
     toolId: string,
@@ -370,12 +276,10 @@ export class SkillSyncService implements SkillSyncServicePort {
     let folderPath: string | undefined
 
     if (tool.filePattern.includes('/')) {
-      // Subfolder pattern - path is folder, main file is inside
       folderPath = this.resolveExternalCandidatePath(skillInfo.path, sourceRoot)
       const fileName = tool.filePattern.split('/').pop() || 'SKILL.md'
       filePath = path.join(skillInfo.path, fileName)
     } else {
-      // Single file pattern
       filePath = this.resolveExternalCandidatePath(skillInfo.path, sourceRoot)
       folderPath = path.dirname(skillInfo.path)
     }
@@ -558,14 +462,8 @@ export class SkillSyncService implements SkillSyncServicePort {
     }
   }
 
-  /**
-   * Get import warnings for a skill
-   */
   private getImportWarnings(skill: CanonicalSkill, _sourceToolId: string): string[] {
     const warnings: string[] = []
-
-    // Check if source has features that DeepChat also supports
-    // (no warnings needed for import since DeepChat supports most features)
 
     if (!skill.name || skill.name === 'unnamed-skill') {
       warnings.push('Skill name could not be determined')

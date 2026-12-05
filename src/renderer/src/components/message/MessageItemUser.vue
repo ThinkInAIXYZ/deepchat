@@ -5,7 +5,6 @@
     :data-message-id="message.id"
     class="flex flex-row-reverse group pt-5 ps-3 sm:ps-11 gap-2 user-message-item"
   >
-    <!-- 头像 -->
     <div class="size-5 shrink-0 bg-muted rounded-md overflow-hidden">
       <img v-if="message.avatar" :src="message.avatar" class="w-full h-full" :alt="message.role" />
       <div v-else class="w-full h-full flex items-center justify-center text-muted-foreground">
@@ -36,7 +35,6 @@
           {{ skillName }}
         </span>
       </div>
-      <!-- 消息内容 -->
       <div
         class="max-w-full text-sm bg-muted rounded-xl px-3.5 py-2.5 flex flex-col gap-2"
         data-message-content="true"
@@ -275,7 +273,6 @@ const toggleExpanded = () => {
     return
   }
 
-  // MessageListRow measures the new height; the chat scroll controller owns anchoring.
   isExpanded.value = !isExpanded.value
   hasManualCollapsePreference.value = true
 }

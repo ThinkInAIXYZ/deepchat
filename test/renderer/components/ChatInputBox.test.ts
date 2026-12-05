@@ -525,7 +525,6 @@ describe('ChatInputBox attachments', () => {
         dataTransfer: { types: [SESSION_REFERENCE_DRAG_TYPE], getData: () => id }
       })
     }
-    // Resolve in reverse order: one reference's insertion must not cancel the other request.
     second.resolve({ reference: { sessionId: 'source-b' } })
     await flushPromises()
     expect((wrapper.vm as any).isResolvingSessionReferences()).toBe(true)
@@ -744,7 +743,6 @@ describe('ChatInputBox attachments', () => {
         })
         return result
       }
-      // Repeated references share one material, but occupy different document positions.
       editor.view.dispatch(editor.state.tr.insert(2, attachment))
       expect(attachments()).toHaveLength(2)
       await wrapper.setProps({ files: [{ ...file, requestedRepresentation: 'ocr_text' }] })

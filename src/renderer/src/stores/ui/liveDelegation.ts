@@ -157,8 +157,6 @@ export const useLiveDelegationStore = defineStore('liveDelegation', () => {
         for (const delegation of loaded) upsert(delegation, true)
         const loadedIds = new Set(loaded.map((delegation) => delegation.id))
         for (const [delegationId, previous] of beforeRefresh) {
-          // Reference identity preserves an authoritative event that replaced this entry while the
-          // bounded list request was in flight. Transcript seeds remain until host confirmation.
           if (
             previous.authoritative &&
             !loadedIds.has(delegationId) &&

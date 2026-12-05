@@ -25,11 +25,6 @@ const getDocumentTargets = (): [HTMLElement, HTMLElement] | null => {
   return [document.documentElement, document.body]
 }
 
-/**
- * Projects already-resolved renderer appearance state onto the current document.
- * Apps retain ownership of settings, stores, and IPC listeners; this module only
- * applies values to DOM state and deliberately has no Vue or renderer dependencies.
- */
 export const applyDocumentAppearance = ({
   theme,
   fontSizeClass,

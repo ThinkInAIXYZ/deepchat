@@ -465,8 +465,6 @@ describe('MemoryListView', () => {
     await addButton!.trigger('click')
     await flushPromises()
 
-    // Unsaved edits must not be silently discarded: mode stays on the
-    // dirty memory and the discard prompt is surfaced instead.
     expect(panel.props('mode')).toBe('view')
     expect(panel.props('memory')?.id).toBe('m1')
     expect(panel.props('discardPrompt')).toBe(true)

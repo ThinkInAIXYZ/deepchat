@@ -23,14 +23,12 @@ vi.mock('@/stores/theme', () => ({
 
 describe('useMessageCapture', () => {
   beforeEach(() => {
-    // container
     const container = document.createElement('div')
     container.className = 'message-list-container'
     document.body.appendChild(container)
   })
 
   afterEach(() => {
-    // clean up container to avoid DOM accumulation
     const container = document.querySelector('.message-list-container')
     if (container) {
       document.body.removeChild(container)
@@ -40,7 +38,6 @@ describe('useMessageCapture', () => {
   it('captures assistant and user block area', async () => {
     const api = useMessageCapture()
 
-    // prepare elements
     const user = document.createElement('div')
     user.setAttribute('data-message-id', 'u1')
     const asst = document.createElement('div')

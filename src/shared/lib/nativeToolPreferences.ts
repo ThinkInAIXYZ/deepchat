@@ -1,4 +1,3 @@
-/** Legacy preference names are converted to native capabilities, never to desktop executors. */
 const nativeNames: Readonly<Record<string, readonly string[]>> = {
   process: ['exec_stop'],
   question: ['ask_user'],

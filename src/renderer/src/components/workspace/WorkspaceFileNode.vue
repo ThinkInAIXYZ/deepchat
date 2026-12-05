@@ -15,7 +15,6 @@
           @click="handleClick"
           @dragstart="handleDragStart"
         >
-          <!-- Expand/collapse icon for directories -->
           <Icon
             v-if="node.isDirectory"
             :icon="node.expanded ? 'lucide:chevron-down' : 'lucide:chevron-right'"
@@ -23,10 +22,8 @@
           />
           <span v-else class="w-3" />
 
-          <!-- File/folder icon -->
           <Icon :icon="iconName" class="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
 
-          <!-- Name -->
           <span class="truncate text-foreground" :title="node.name">
             {{ node.name }}
           </span>
@@ -50,7 +47,6 @@
       </ContextMenuContent>
     </ContextMenu>
 
-    <!-- Recursive children -->
     <ul v-if="node.isDirectory" v-show="node.expanded" :id="childrenId">
       <WorkspaceFileNode
         v-for="child in node.children"

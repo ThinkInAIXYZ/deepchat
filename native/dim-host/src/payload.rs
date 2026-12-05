@@ -1,4 +1,3 @@
-//! File-backed private RPC payloads. Model selection and inference remain native.
 use dim_agent_capabilities::{file_storage::FileStorage, methods::RpcError};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -39,8 +38,6 @@ pub(crate) fn cleanup() -> rutis::Result<()> {
     let Some(root) = super::PAYLOAD_ROOT.get() else {
         return Ok(());
     };
-    // Startup owns the native database lease. Calls can create transport files only after
-    // host startup, so valid files left by a previous process are no longer in use.
     if root.exists() {
         let kind = std::fs::symlink_metadata(root)?.file_type();
         if !kind.is_dir() || kind.is_symlink() {
@@ -90,8 +87,6 @@ pub(crate) async fn decode<T: DeserializeOwned>(
     if !kind.is_dir() || kind.is_symlink() {
         return Err(invalid());
     }
-    // System temp/user-data ancestors can be aliases (for example /var on macOS).
-    // FileStorage requires canonical authorized roots and rejects symlinks below them.
     let root = tokio::fs::canonicalize(root).await.map_err(|_| invalid())?;
     let root = files
         .register_root(root, cancel)
@@ -107,8 +102,6 @@ pub(crate) async fn decode<T: DeserializeOwned>(
         return Err(invalid());
     }
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    // Session-scoped methods must remain routable before file ingress. Their
-    // small outer identity cannot select a different Session or branch inside.
     for (key, expected) in [
         ("sessionId", envelope.session_id),
         ("branchId", envelope.branch_id),
@@ -122,7 +115,6 @@ pub(crate) async fn decode<T: DeserializeOwned>(
     serde_json::from_value(value).map_err(|_| invalid())
 }
 
-/// A derived frame payload crosses the plugin boundary by reference, never as a large RPC frame.
 pub(crate) async fn encode(value: &Value) -> Result<Value, RpcError> {
     let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
     if bytes.is_empty() || bytes.len() > MAX_BYTES {

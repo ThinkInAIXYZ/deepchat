@@ -117,7 +117,6 @@ const { t } = useI18n()
 const isExpanded = ref(false)
 const bodyId = `activity-group-${useId()}`
 const shouldRenderBody = ref(false)
-// Slightly past --dc-motion-default (220ms) so the collapse transition finishes first.
 const BODY_UNMOUNT_DELAY_MS = 240
 let bodyUnmountTimer: number | null = null
 

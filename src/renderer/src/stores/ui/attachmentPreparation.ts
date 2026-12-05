@@ -24,7 +24,6 @@ function copyInput(input: SendMessageInput): SendMessageInput {
   }
 }
 
-/** Session-scoped renderer handoff for initial turns rejected after their sessions were created. */
 export const useAttachmentPreparationStore = defineStore('attachmentPreparation', () => {
   const initialDraftRecoveries = new Map<string, InitialAttachmentDraftRecovery>()
 

@@ -1,5 +1,3 @@
-//! Compatibility for declared desktop context hooks. Native Timeline owns the
-//! admission receipt; HostPlatform owns every process tree, including cleanup.
 use dim_agent_capabilities::{
     host_platform::{HostPlatform, Os, ProcessSpec},
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
@@ -220,7 +218,6 @@ impl DynPlugin for PluginHooks {
                             {
                                 token.cancel();
                             }
-                            // A cancellation that races admission still prevents a later start.
                             if history(&metadata, &p.invocation_id).await?.is_none() {
                                 record(
                                     &metadata,
@@ -289,8 +286,6 @@ impl DynPlugin for PluginHooks {
 fn invalid() -> RpcError {
     RpcError::invalid("Invalid declared plugin hook invocation")
 }
-/// Frozen history conversion carries audit and observation facts, never a process admission.
-/// Clearing/forking supplies an explicit empty state; a started command stays uncertain.
 pub(crate) async fn restore_state(
     metadata: &crate::inputs::DeepChatInputMetadata,
     state: &[Value],
@@ -435,7 +430,6 @@ async fn import_legacy(
         crate::facts::equal("data.pluginId", json!(old.plugin_id)),
         crate::facts::equal("data.digest", json!(old.digest)),
     ]);
-    // A partially imported archive may resume, but it cannot supersede a live native fact.
     let query: dim_agent_runtime::TimelineQuery = serde_json::from_value(json!({
         "scope":"branch", "through":metadata.timeline.committed(), "include_publishing":true,
         "query":{"filter":crate::facts::and(vec![owner.clone(), json!({"op":"not","condition":{"op":"present","value":crate::facts::field("data.legacy")}})]),"select":{"kind":"exists"}}
@@ -614,8 +608,6 @@ async fn run(
         _ = caller.cancelled() => { cancelled.cancel(); execute.await },
         _ = lifecycle.closing() => { cancelled.cancel(); execute.await },
     };
-    // execute owns cleanup even if the RPC or Session owner disappears.
-    // Its future must not be dropped while a native process is alive.
     running
         .lock()
         .await

@@ -14,7 +14,6 @@ interface SkillContextOptions {
 const MAX_BYTES = 4 * 1024 * 1024
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
-/** DeepChat owns private assignments and selection. dim owns loading/execution tools and context. */
 export class DimSkillContext {
   constructor(private readonly options: SkillContextOptions) {}
 
@@ -56,7 +55,6 @@ export class DimSkillContext {
       check()
       if (!view.success || !view.content || view.skillRoot !== entry.skillRoot)
         throw new Error('Selected skill changed or cannot be loaded safely')
-      // A transport bound only. Never truncate selected instructions; native context owns tokens.
       bytes += Buffer.byteLength(view.content)
       if (bytes > MAX_BYTES) throw new Error('Selected skills exceed the context transport limit')
       bodies.push(

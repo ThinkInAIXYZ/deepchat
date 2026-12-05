@@ -8,7 +8,6 @@ import { tryNormalizeMemoryTemporalMetadata, type RawMemoryTemporalMetadata } fr
 const MAX_CANDIDATES = 8
 const MAX_DIRECTIVE_SUGGESTIONS = 4
 
-// Cheap KEEP/SKIP gate so chit-chat spans skip the more expensive full extraction.
 export function buildTriagePrompt(spanText: string): string {
   return [
     'You decide whether a conversation span contains durable long-term memory for a task-aware agent.',
@@ -24,8 +23,6 @@ export function buildTriagePrompt(spanText: string): string {
   ].join('\n')
 }
 
-// Conservative: only skip on an explicit SKIP without KEEP; anything ambiguous
-// (including unparseable output) falls through to full extraction.
 export function parseTriageDecision(raw: string): boolean {
   if (!raw) return true
   const text = raw.toUpperCase()
@@ -131,8 +128,6 @@ export type MemoryCandidateParseResult =
         | 'invalid-evidence'
     }
 
-// Tolerant per-entry parse: surrounding noise and malformed entries are ignored, but malformed
-// top-level model output is reported so callers can retry instead of advancing durable cursors.
 export function parseMemoryCandidates(
   raw: string,
   evidence?: ReadonlyMap<string, AgentMemorySource>
@@ -162,10 +157,7 @@ export function parseMemoryCandidates(
           ? objectPayload.directiveSuggestions
           : []
       }
-    } catch {
-      // A legacy array can make the broad object extractor see its inner objects. Fall through to
-      // the historical array parser before classifying the response as malformed.
-    }
+    } catch {}
   }
   if (parsed === undefined) {
     const arrayText = extractJsonContainer(raw, 'array')
@@ -281,7 +273,6 @@ export function buildReflectionPrompt(
 
 const MAX_REFLECTION_INSIGHTS = 3
 
-// IDs are local to the ordered input, never persistent claim identities.
 export function buildReflectionInsightsPrompt(memories: string[]): string {
   const memoryList = JSON.stringify(
     memories.map((content, index) => ({ evidenceId: `e${index + 1}`, content }))
@@ -306,8 +297,6 @@ export interface MemoryReflectionInsight {
   evidenceIds: string[]
 }
 
-// Reject the entire citation set when any member is invalid; dropping only unknown IDs would
-// falsely attribute a conclusion to the remaining evidence.
 export function parseEvidenceIds(value: unknown, allowed: ReadonlySet<string>): string[] | null {
   if (!Array.isArray(value) || value.length === 0) return null
   if (value.some((id) => typeof id !== 'string' || !allowed.has(id))) return null
@@ -319,7 +308,6 @@ export function parseReflectionInsights(
   allowed: ReadonlySet<string>
 ): MemoryReflectionInsight[] | null {
   if (!raw) return null
-  // Parse the response container, not a nested evidenceIds array inside an invalid object.
   const jsonText = raw.trim().match(/^```(?:json)?\s*([\s\S]*?)```$/i)?.[1] ?? raw
   let parsed: unknown
   try {
@@ -337,17 +325,11 @@ export function parseReflectionInsights(
     insights.push({ content, evidenceIds })
     if (insights.length >= MAX_REFLECTION_INSIGHTS) break
   }
-  // Only an explicit empty array is a successful no-insight result.
   return parsed.length > 0 && insights.length === 0 ? null : insights
 }
 
-// A draft whose normalized distance from the current self-model exceeds this is flagged needsReview
-// and can never be auto-approved. Conservative default so only large rewrites trip it.
 export const PERSONA_MAX_CHANGE_RATIO = 0.6
 
-// Normalized character-level Levenshtein distance between two self-models, in [0, 1]: 0 = identical,
-// 1 = fully different. Used as the programmatic small-step guard on persona drafts. A pure function so
-// it can be unit-tested without storage; two empty strings are identical (0).
 export function personaChangeRatio(
   previous: string | null | undefined,
   next: string | null | undefined

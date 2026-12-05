@@ -42,8 +42,6 @@ function onSplashChannel<TPayload>(
   }
 }
 
-// The main process can send progress followed by an unlock or recovery request before Vue mounts.
-// Its last message determines the visible panel, regardless of renderer subscription order.
 let pendingStartupChannel: string | undefined
 function bufferUntilSubscribed<TPayload>(channel: string) {
   let pending: TPayload | undefined
@@ -122,10 +120,15 @@ const splashApi = Object.freeze({
   }
 })
 
+declare global {
+  interface Window {
+    deepchatSplash: typeof splashApi
+  }
+}
+
 if (process.contextIsolated) {
   contextBridge.exposeInMainWorld('deepchatSplash', splashApi)
 } else {
-  // @ts-ignore (defined for the splash renderer)
   window.deepchatSplash = splashApi
 }
 

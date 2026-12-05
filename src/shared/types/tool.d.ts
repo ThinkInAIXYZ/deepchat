@@ -1,7 +1,3 @@
-/**
- * Tool runtime types.
- */
-
 import type {
   MCPToolDefinition,
   MCPToolCall,
@@ -98,49 +94,26 @@ export interface ToolDefinitionUniverseSnapshot {
   readonly unavailableSourceCount: number
 }
 
-/**
- * Interface for the merged Tool catalog and execution service.
- */
 export interface ToolServicePort {
-  /**
-   * Get all tool definitions from all sources
-   * @param context Context for tool definition retrieval
-   */
   getAllToolDefinitions(context: ToolDefinitionContext): Promise<MCPToolDefinition[]>
 
-  /**
-   * Resolve the owned definition universe without publishing runtime dispatch mappings.
-   */
   getToolDefinitionUniverse(
     context: ToolDefinitionContext,
     options?: { readonly signal?: AbortSignal }
   ): Promise<ToolDefinitionUniverseSnapshot>
 
-  /**
-   * Get only Agent tools that users may enable or disable.
-   */
   getConfigurableAgentToolDefinitions(context: ToolDefinitionContext): Promise<MCPToolDefinition[]>
 
-  /**
-   * Synchronize agent-tool runtime state without rebuilding tool schemas.
-   */
   syncAgentToolContext(context: {
     chatMode?: 'agent' | 'acp agent'
     agentWorkspacePath?: string | null
   }): void
 
-  /**
-   * Call a tool, routing to the appropriate source
-   * @param request Tool call request
-   */
   callTool(
     request: MCPToolCall,
     options?: ToolCallOptions
   ): Promise<{ content: unknown; rawData: MCPToolResponse }>
 
-  /**
-   * Pre-check tool permission without executing the tool.
-   */
   preCheckToolPermission(
     request: MCPToolCall,
     options?: {
@@ -151,14 +124,8 @@ export interface ToolServicePort {
     }
   ): Promise<ToolPermissionPreCheckResult | null>
 
-  /**
-   * Release any cached tool mapping for a conversation.
-   */
   clearConversationToolMapping(conversationId: string): void
 
-  /**
-   * Build system prompt section for tool-related behavior.
-   */
   buildToolSystemPrompt(context: {
     conversationId?: string
     toolDefinitions?: MCPToolDefinition[]

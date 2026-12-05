@@ -43,8 +43,6 @@ export async function searchWorkspaceFiles(
     return []
   }
 
-  // Handle special case: if query is "**/*", use it directly as glob pattern
-  // This is used when user just types "@" to show some files
   if (trimmed === '**/*') {
     const result = await searchFiles(workspacePath, trimmed, {
       maxResults: DEFAULT_RESULT_LIMIT,
@@ -74,19 +72,12 @@ export async function searchWorkspaceFiles(
           return [buildFileNode(resolved)]
         }
       }
-    } catch {
-      // Fall through to fuzzy search.
-    }
+    } catch {}
   }
 
   const hasSeparator = trimmed.includes('/') || trimmed.includes('\\')
   const escaped = escapeGlob(trimmed)
-  // Use simple glob patterns for the FFF-backed workspace file picker.
-  // If has separator, use the path as-is with wildcards.
-  // Otherwise, use *query* to match anywhere in filename.
-  const globPattern = hasSeparator
-    ? `**/${escaped}*` // Path-based: **/path/to/file*
-    : `*${escaped}*` // Filename-based: *query* (matches anywhere in filename)
+  const globPattern = hasSeparator ? `**/${escaped}*` : `*${escaped}*`
 
   const result = await searchFiles(workspacePath, globPattern, {
     maxResults: DEFAULT_RESULT_LIMIT,

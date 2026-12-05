@@ -3,7 +3,6 @@ import { open, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 export async function syncDirectory(directory: string): Promise<void> {
-  // Windows does not expose a flushable directory handle through Node.
   if (process.platform === 'win32') return
   const handle = await open(directory, 'r')
   try {

@@ -407,9 +407,6 @@ async function reload(preferred?: string | null): Promise<void> {
   const previousAgentId = selectedAgentId.value
   try {
     await loadAgents(preferred ?? selectedAgentId.value)
-    // If the selection changed, the selectedAgentId watcher below already
-    // owns the resolve+status fetch; only fetch here when it stayed put
-    // (the watcher won't fire in that case).
     if (selectedAgentId.value === previousAgentId) {
       await Promise.all([loadResolved(), loadStatus()])
     }
@@ -450,8 +447,6 @@ watch(selectedAgentId, () => {
     refreshTimer = null
   }
   status.value = null
-  // Children already react to the agentId prop change on their own; don't
-  // also bump refreshToken here or they'd reload twice per switch.
   void Promise.all([loadResolved(), loadStatus()])
 })
 

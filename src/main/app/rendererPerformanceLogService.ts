@@ -18,10 +18,6 @@ type RendererPerformanceLogFs = Pick<
 
 const MAX_RENDERER_PERFORMANCE_LOG_BYTES = 10 * 1024 * 1024
 
-/**
- * App-local persistence for renderer timing diagnostics. Input is parsed again at this boundary so
- * renderer code can never turn the local performance file into a general-purpose log sink.
- */
 export class RendererPerformanceLogService {
   private writeQueue: Promise<boolean> = Promise.resolve(true)
 

@@ -162,8 +162,6 @@ export function createDeepChatAgentBackend(
     const current = handles.get(sessionId)
     if (current) return current
 
-    // Opening a handle hydrates the runtime instance so hydration-sensitive reads such as
-    // snapshotIfHydrated observe the session as soon as it has a handle.
     const releaseInstance = port.openSessionInstance(sessionId)
     const handle: DeepChatSessionHandle = {
       sessionId,
@@ -214,8 +212,6 @@ export function createDeepChatAgentBackend(
         try {
           await port.destroySession(sessionId)
         } finally {
-          // Closing a handle always releases its own runtime instance, even when durable teardown
-          // fails, while leaving any replacement instance alone.
           releaseInstance()
         }
       },

@@ -70,7 +70,6 @@ const emit = defineEmits<{
 
 const safetyLevels = reactive<Record<string, number>>({})
 
-// 安全访问函数
 const getSafetyLevel = (key: string): number => {
   return safetyLevels[key] ?? safetyCategories[key as SafetyCategoryKey]?.defaultLevel ?? 0
 }
@@ -85,28 +84,20 @@ const getLevelValue = (level: number | undefined): string => {
   return levelToValueMap[safeLevel] ?? levelToValueMap[0]
 }
 
-// 初始化安全级别 - 改进 watch 逻辑
 watch(
   () => props.initialSafetyLevels,
   (newLevels) => {
-    // console.log('Safety levels update:', JSON.stringify(safetyLevels), JSON.stringify(newLevels))
-
-    // 清空现有数据
     Object.keys(safetyLevels).forEach((key) => {
       delete safetyLevels[key]
     })
 
     if (newLevels && Object.keys(newLevels).length > 0) {
-      // 使用新的安全级别
       Object.assign(safetyLevels, newLevels)
     } else {
-      // 使用默认值
       for (const key in safetyCategories) {
         safetyLevels[key] = safetyCategories[key as SafetyCategoryKey].defaultLevel
       }
     }
-
-    // console.log('Final safety levels:', JSON.stringify(safetyLevels))
   },
   { immediate: true, deep: true }
 )

@@ -91,7 +91,6 @@ describe('JevProvider', () => {
         })
       ).toEqual([{ name: 'jev-1.13.0', description: 'pinned', release_date: '2026-09-17' }])
 
-      // The OpenAI `{ data: [...] }` shape must not be silently accepted here.
       expect(() => extractJevModelRecords({ data: [{ id: 'jev-1.13.0' }] })).toThrow()
     })
 
@@ -119,8 +118,6 @@ describe('JevProvider', () => {
     })
 
     it('prefers the last-known catalog over the bundled seed when a later fetch fails', async () => {
-      // The bundled seed lives in the settings JSON, which a provider reorder strips. The
-      // last-known catalog comes from the per-provider store, which survives it, so it must win.
       const bundled = [
         {
           id: 'jev-latest',
@@ -160,8 +157,6 @@ describe('JevProvider', () => {
       },
       { name: 'a non-HTTP scheme', baseUrl: 'file:///tmp/systemone' }
     ])('rejects $name without issuing a request', async ({ baseUrl }) => {
-      // A URL that cannot be sent to must not read as "this vendor has no catalog": staged validation
-      // would then accept it over a working configuration.
       const fetchMock = vi.fn()
       vi.stubGlobal('fetch', fetchMock)
 

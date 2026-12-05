@@ -79,7 +79,6 @@ describe('SessionTape reconciliation and facts', () => {
       service.ensureSessionTapeReady('s1', transcript as any)
       const cursorAfterBootstrap = transcript.cursor!
 
-      // A manifest-like event moves the head without adding a message.
       table.appendEvent({
         sessionId: 's1',
         name: 'view/assembled',
@@ -92,7 +91,6 @@ describe('SessionTape reconciliation and facts', () => {
       expect(transcript.applied).toEqual([])
       expect(transcript.cursor!.maxEntryId).toBe(table.getMaxEntryId('s1'))
 
-      // A message fact appended directly to Tape reaches the transcript on the next readiness.
       appendMessageRecordToTape(table as any, createRecord({ id: 'u9', orderSeq: 9 }), 'live')
       appendMessageRetractionToTape(
         table as any,
@@ -118,8 +116,6 @@ describe('SessionTape reconciliation and facts', () => {
     const { table, entries } = createTapeTableMock()
     let response = 'response-a'
     let updatedAt = 100
-    // Three backfills of a changing transcript, as a Session whose Tape keeps being reset would
-    // see: the cursor stays absent so each readiness call backfills again.
     const messageStore = createTranscriptProjectionMock()
     messageStore.readProjectionCursor.mockReturnValue(null)
     messageStore.getMessages.mockImplementation(() => [
@@ -362,8 +358,6 @@ describe('SessionTape reconciliation and facts', () => {
         }
       }
     ]
-    // Two backfills of the same message, pending then final: the cursor is kept absent so the
-    // second readiness call backfills the terminal record over the pending fact.
     const messageStore = createTranscriptProjectionMock()
     messageStore.readProjectionCursor.mockReturnValue(null)
     messageStore.getMessages

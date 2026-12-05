@@ -1,11 +1,3 @@
-/**
- * Skills System Type Definitions
- *
- * Skills are file-based knowledge modules that provide specialized expertise
- * and behavioral guidance to AI agents. They support progressive loading
- * (metadata first, full content on activation) and hot-reloading.
- */
-
 import type {
   SkillDeleteResult,
   SkillManagementState,
@@ -35,52 +27,31 @@ export const SKILL_RUN_MAX_TOTAL_ARGUMENT_CHARS = 24 * 1024
 export const SKILL_RUN_MAX_STDIN_CHARS = 1024 * 1024
 export const SKILL_RUN_MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
-/** Explicit catalog context; persisted Session scope takes precedence over a composer path. */
 export interface SkillCatalogScope {
   workspacePath?: string
   conversationId?: string
 }
 
-/** Skill metadata extracted from SKILL.md frontmatter for discovery and semantic matching. */
 export interface SkillMetadata {
-  /** Unique identifier (must match directory name) */
   name: string
-  /** Short description for semantic matching */
   description: string
-  /** Full path to SKILL.md file */
   path: string
-  /** Skill root directory path */
   skillRoot: string
-  /** Workspace owning a discovered project skill; never part of the shared library. */
   projectRoot?: string
-  /** Optional category path derived from nested folders under the skills root */
   category?: string | null
-  /** Optional platform restrictions declared in SKILL.md */
   platforms?: string[]
-  /** Optional arbitrary metadata declared in SKILL.md */
   metadata?: Record<string, unknown>
-  /** Optional additional tools required by this skill */
   allowedTools?: string[]
-  /** Explicit non-executable paths required by scripts at runtime. */
   executionSupportPaths?: string[]
-  /** Plugin owner id when the skill is contributed by a plugin */
   ownerPluginId?: string
-  /** DeepChat-owned resource exposed read-only without copying into an Agent Skill root */
   readOnly?: boolean
 }
 
-/**
- * Full skill content loaded when activated.
- * Injected into system prompt.
- */
 export interface SkillContent {
-  /** Skill name */
   name: string
-  /** Full SKILL.md content (body after frontmatter) */
   content: string
 }
 
-/** Canonical main-process identity for a Skill body materialized from disk. */
 export interface EffectiveSkillContentIdentity {
   agentId: string
   sourceType: SkillSourceType
@@ -88,7 +59,6 @@ export interface EffectiveSkillContentIdentity {
   skillName: string
 }
 
-/** Main-process-only source snapshot used to materialize a bounded Skill execution package. */
 export interface EffectiveSkillExecutionPackage {
   files: Array<{
     relativePath: string
@@ -102,14 +72,9 @@ export interface EffectiveSkillExecutionPackage {
     enabled: boolean
   }>
   runtimePolicy: SkillRuntimePolicy
-  /**
-   * Opaque version of an external environment binding. Secret values remain in Skill settings and
-   * execution must fail closed when the current binding no longer matches this identifier.
-   */
   environmentBindingId: string | null
 }
 
-/** Fresh canonical Skill content and evidence used by internal runtime materializers. */
 export interface EffectiveSkillContentResolution {
   identity: EffectiveSkillContentIdentity
   effectiveContent: string
@@ -149,9 +114,6 @@ export interface SkillScriptDescriptor {
   description?: string
 }
 
-/**
- * Skill installation result
- */
 export interface SkillInstallResult {
   success: boolean
   error?: string
@@ -163,21 +125,15 @@ export interface SkillInstallResult {
     | 'target_locked'
     | 'permission_denied'
     | 'stale_impact'
-  /** Original selected name when a bulk import may rename the installed Skill. */
   sourceSkillName?: string
   skillName?: string
   existingSkillName?: string
   targetPath?: string
 }
 
-/**
- * Skill installation options
- */
 export interface SkillInstallOptions {
   overwrite?: boolean
-  /** Validated destination name used by snapshot import/rename flows. */
   targetName?: string
-  /** Required by shared-content workflows that previewed current assignment impact. */
   acknowledgedAgentIds?: string[]
 }
 
@@ -249,9 +205,6 @@ export interface SkillSyncDirectoryResult {
   failed: Array<{ skillName: string; reason: string }>
 }
 
-/**
- * Folder tree node for displaying skill directory structure
- */
 export interface SkillFolderNode {
   name: string
   type: 'file' | 'directory'
@@ -259,20 +212,11 @@ export interface SkillFolderNode {
   children?: SkillFolderNode[]
 }
 
-/**
- * Skill state associated with a conversation session.
- * Persisted in the database.
- */
 export interface SkillState {
-  /** Associated conversation ID */
   conversationId: string
-  /** Persisted pinned skill names (legacy field name kept for compatibility) */
   activeSkills: string[]
 }
 
-/**
- * Skill list tool response item
- */
 export interface SkillListItem {
   name: string
   description?: string
@@ -280,9 +224,7 @@ export interface SkillListItem {
   platforms?: string[]
   sessionActive: boolean
   activeForExecution: boolean
-  /** @deprecated Use sessionActive. */
   isPinned: boolean
-  /** @deprecated Use activeForExecution. */
   active: boolean
 }
 
@@ -296,9 +238,7 @@ export interface SkillListResult {
   skills: SkillListItem[]
   sessionActiveCount: number
   activeForExecutionCount: number
-  /** @deprecated Use sessionActiveCount. */
   pinnedCount: number
-  /** @deprecated Use activeForExecutionCount. */
   activeCount: number
   totalCount: number
   totalMatched: number
@@ -370,11 +310,9 @@ export interface SkillDraftActionResult {
   error?: string
 }
 
-/** Main-process Skill operations. */
 export interface SkillServicePort {
   initialize(): Promise<void>
 
-  // Discovery and listing
   getSkillsDir(): Promise<string>
   getSkillsDir(agentId: string): Promise<string>
   discoverSkills(): Promise<SkillMetadata[]>
@@ -392,7 +330,6 @@ export interface SkillServicePort {
   setSkillAssignmentForAgents(agentIds: string[], name: string, assigned: boolean): Promise<void>
   setSkillAssignments(agentId: string, skillNames: string[]): Promise<string[]>
 
-  // Content loading
   loadSkillContent(name: string): Promise<SkillContent | null>
   loadSkillContent(agentId: string, name: string): Promise<SkillContent | null>
   resolveFreshEffectiveSkillContents(
@@ -425,7 +362,6 @@ export interface SkillServicePort {
     options?: { beforeMutation?: () => void }
   ): Promise<SkillManageResult>
 
-  // Installation and uninstallation
   installBuiltinSkills(): Promise<void>
   installFromFolder(folderPath: string, options?: SkillInstallOptions): Promise<SkillInstallResult>
   installFromFolderForAgent(
@@ -485,7 +421,6 @@ export interface SkillServicePort {
     options?: { preserveAssignments?: boolean }
   ): Promise<void> | void
 
-  // File operations
   readSkillFile(name: string): Promise<string>
   readSkillFileForAgent(agentId: string, name: string): Promise<string>
   updateSkillFile(name: string, content: string): Promise<SkillInstallResult>
@@ -527,7 +462,6 @@ export interface SkillServicePort {
   listSkillScripts(name: string): Promise<SkillScriptDescriptor[]>
   listSkillScriptsForAgent(agentId: string, name: string): Promise<SkillScriptDescriptor[]>
 
-  // Session state management
   snapshotPersistedActiveSkillNames(conversationId: string): string[]
   getActiveSkills(conversationId: string): Promise<string[]>
   setActiveSkills(conversationId: string, skills: string[]): Promise<string[]>
@@ -539,13 +473,11 @@ export interface SkillServicePort {
   validateSkillNames(names: string[]): Promise<string[]>
   validateSkillNames(agentId: string, names: string[], scope?: SkillCatalogScope): Promise<string[]>
 
-  // Tool integration
   getActiveSkillsAllowedTools(
     conversationId: string,
     activeSkillNames?: string[]
   ): Promise<string[]>
 
-  // Hot reload
   watchSkillFiles(): Promise<void>
   stopWatching(): Promise<void>
   destroy(): Promise<void>

@@ -9,7 +9,6 @@ test('Memory evidence pages, navigation and selective deletion @smoke', async ({
   launchApp
 }, testInfo) => {
   const initial = await launchApp()
-  // This fixture writes only to a closed, disposable database, never a developer profile.
   expect(initial.ownsUserDataDir).toBe(true)
   await waitForAppReady(initial.page)
   await initial.page.evaluate(async () => {
@@ -84,7 +83,6 @@ test('Memory evidence pages, navigation and selective deletion @smoke', async ({
     .getByTestId('memory-inline-panel')
     .screenshot({ path: testInfo.outputPath('memory-lineage-desktop.png') })
 
-  // A mutation outside the panel must invalidate already loaded relation content.
   await page.evaluate(async () => {
     await window.deepchat.invoke('memory.delete', {
       agentId: 'deepchat',
@@ -97,7 +95,6 @@ test('Memory evidence pages, navigation and selective deletion @smoke', async ({
     /Related claim unavailable|相关记忆不可用|相關記憶無法使用/
   )
 
-  // Navigation must reveal a related archived row outside the default list filter.
   await page.getByTestId('memory-lineage-open-lineage-source-0').click()
   await expect(page.getByTestId('memory-inline-panel')).toContainText(
     /Archived memories are read-only|已归档记忆为只读|已封存記憶為唯讀/

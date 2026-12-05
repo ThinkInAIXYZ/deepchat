@@ -10,7 +10,6 @@
           class="flex min-w-0 flex-wrap items-center gap-0.5"
           :class="{ '-ms-1': isAssistant }"
         >
-          <!-- Edit mode buttons (save/cancel) -->
           <template v-if="isEditMode">
             <DcButton
               variant="ghost"
@@ -32,7 +31,6 @@
             />
           </template>
 
-          <!-- Normal mode buttons -->
           <template v-else>
             <DcButton
               v-if="!isAssistant && !isEditMode && !isReadOnly"
@@ -223,7 +221,7 @@ const tipTimers: Record<TipTimerKey, number | null> = {
   copyImage: null,
   copyFromTop: null
 }
-const LONG_PRESS_DURATION = 800 // 长按时间阈值（毫秒）
+const LONG_PRESS_DURATION = 800
 const TIP_DURATION = 2000
 
 const flashTip = (tip: Ref<boolean>, timerKey: TipTimerKey) => {
@@ -238,7 +236,6 @@ const flashTip = (tip: Ref<boolean>, timerKey: TipTimerKey) => {
 
 const handleCopyImageStart = () => {
   copyImagePressTimer = window.setTimeout(() => {
-    // 长按触发：从顶部开始截图
     emit('copyImageFromTop')
     flashTip(showCopyFromTopTip, 'copyFromTop')
     copyImagePressTimer = null
@@ -247,7 +244,6 @@ const handleCopyImageStart = () => {
 
 const handleCopyImageEnd = () => {
   if (copyImagePressTimer) {
-    // 短按触发：只截图当前消息组
     window.clearTimeout(copyImagePressTimer)
     copyImagePressTimer = null
     emit('copyImage')

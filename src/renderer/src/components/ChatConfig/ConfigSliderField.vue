@@ -1,12 +1,9 @@
 <script setup lang="ts">
-// === Vue Core ===
 import { computed } from 'vue'
 
-// === Components ===
 import { Slider } from '@shadcn/components/ui/slider'
 import ConfigFieldHeader from './ConfigFieldHeader.vue'
 
-// === Props ===
 const props = defineProps<{
   icon: string
   label: string
@@ -24,7 +21,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: number]
 }>()
 
-// Slider expects array format
 const sliderValue = computed({
   get: () => [props.modelValue],
   set: (value) => {

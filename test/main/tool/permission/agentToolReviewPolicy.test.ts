@@ -26,9 +26,6 @@ describe('agent tool review policy', () => {
     })
 
     it('never scopes a filter, id list or draft path to filesystem paths', () => {
-      // These tools authorize no workspace path, so their approvals are tool-scoped whatever their
-      // arguments happen to contain. Path extraction belongs to the tool layer, which reads only
-      // the arguments that really are paths.
       expect(isAgentToolPathBearing('tape_search')).toBe(false)
       expect(isAgentToolPathBearing('deepchat_subagents')).toBe(false)
       expect(isAgentToolPathBearing('skill_manage')).toBe(false)
@@ -141,8 +138,6 @@ describe('agent tool review policy', () => {
     })
 
     it('scopes a path-bearing tool to paths without re-deriving the path arguments', () => {
-      // `apply_patch` sends raw patch text, not JSON, so the policy must not try to read a `path`
-      // out of it: the tool layer resolves the targets from the raw text.
       expect(review('apply_patch', {}, TOOL_EXECUTION.write)).toMatchObject({
         reviewed: true,
         scope: 'paths'

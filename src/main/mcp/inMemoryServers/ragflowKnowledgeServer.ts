@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { toDeepChatJsonSchema } from '@shared/lib/zodJsonSchema'
 import axios from 'axios'
 
-// Schema definitions
 const RagflowKnowledgeSearchArgsSchema = z.object({
   query: z.string().describe('搜索查询内容 (必填)'),
   topK: z.number().optional().default(5).describe('返回结果数量 (默认5条)'),
@@ -13,7 +12,6 @@ const RagflowKnowledgeSearchArgsSchema = z.object({
   highlight: z.boolean().optional().default(false).describe('是否高亮匹配的文本 (默认false)')
 })
 
-// 定义RAGFlow API返回的数据结构
 interface RagflowSearchResponse {
   code: number
   data: {
@@ -41,7 +39,6 @@ interface RagflowSearchResponse {
   }
 }
 
-// 导入MCPTextContent接口
 import type { MCPTextContent } from '@shared/types/mcp'
 
 export class RagflowKnowledgeServer {
@@ -65,7 +62,6 @@ export class RagflowKnowledgeServer {
       throw new Error('需要提供至少一个RAGFlow知识库配置')
     }
 
-    // 处理每个配置
     for (const env of envs) {
       const config = env && typeof env === 'object' ? (env as Record<string, unknown>) : {}
       const apiKey = String(config.apiKey ?? '')
@@ -94,7 +90,6 @@ export class RagflowKnowledgeServer {
       })
     }
 
-    // 创建服务器实例
     this.server = new Server(
       {
         name: 'deepchat-inmemory/ragflow-knowledge-server',
@@ -107,18 +102,14 @@ export class RagflowKnowledgeServer {
       }
     )
 
-    // 设置请求处理器
     this.setupRequestHandlers()
   }
 
-  // 启动服务器
   public startServer(transport: Transport): void {
     this.server.connect(transport)
   }
 
-  // 设置请求处理器
   private setupRequestHandlers(): void {
-    // 设置工具列表处理器
     this.server.setRequestHandler('tools/list', async () => {
       const tools = this.configs
         .filter((conf) => conf.enabled)
@@ -138,29 +129,23 @@ export class RagflowKnowledgeServer {
       return { tools }
     })
 
-    // 设置工具调用处理器
     this.server.setRequestHandler('tools/call', async (request) => {
       const { name, arguments: parameters } = request.params
 
-      // 检查是否是RAGFlow知识库搜索工具
       if (name.startsWith('ragflow_knowledge_search')) {
         try {
-          // 过滤出启用的配置
           const enabledConfigs = this.configs.filter((config) => config.enabled)
 
-          // 提取索引
           let configIndex = 0
           const match = name.match(/_([0-9]+)$/)
           if (match) {
             configIndex = parseInt(match[1], 10) - 1
           }
 
-          // 确保索引有效
           if (configIndex < 0 || configIndex >= enabledConfigs.length) {
             throw new Error(`无效的知识库索引: ${configIndex}`)
           }
 
-          // 获取实际配置的索引
           const actualConfigIndex = this.configs.findIndex(
             (config) => config === enabledConfigs[configIndex]
           )
@@ -190,7 +175,6 @@ export class RagflowKnowledgeServer {
     })
   }
 
-  // 执行RAGFlow知识库搜索
   private async performRagflowKnowledgeSearch(
     parameters: Record<string, unknown> | undefined,
     configIndex: number = 0
@@ -213,7 +197,6 @@ export class RagflowKnowledgeServer {
       throw new Error('查询内容不能为空')
     }
 
-    // 获取当前配置
     const config = this.configs[configIndex]
 
     try {
@@ -249,7 +232,6 @@ export class RagflowKnowledgeServer {
         throw new Error(`RAGFlow API错误: ${response.data.code}`)
       }
 
-      // 处理响应数据
       const results = response.data.data.chunks.map((chunk) => {
         const docName = chunk.document_keyword || '未知文档'
         const docId = chunk.document_id
@@ -265,7 +247,6 @@ export class RagflowKnowledgeServer {
         }
       })
 
-      // 构建响应
       let resultText = `### 查询: ${query}\n\n`
 
       if (results.length === 0) {

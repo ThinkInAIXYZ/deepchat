@@ -71,8 +71,6 @@ export function resolvePluginToolPolicy(
     return { managed: false, decision: null }
   }
 
-  // More than one enabled owner for a server is ambiguous. Treat it like an
-  // undeclared tool so stale policy records cannot accidentally widen access.
   if (matches.length !== 1) {
     return { managed: true, decision: null }
   }

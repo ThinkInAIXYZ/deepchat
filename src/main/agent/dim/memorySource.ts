@@ -16,7 +16,6 @@ interface MemorySourceOptions {
   host: DimRuntimeSupervisor
 }
 
-/** Memory consumes settled native views. It cannot read the private SQLite file or resume a turn. */
 export class DimMemorySource {
   constructor(private readonly options: MemorySourceOptions) {}
 

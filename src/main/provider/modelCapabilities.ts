@@ -126,7 +126,6 @@ const getProviderCapabilityModelLookupKeys = (value: string | undefined): string
 
 const DOMINANT_CAPABILITY_MIN_COVERAGE = 2 / 3
 
-// Vendor entries win ties when a model id is sold by many providers.
 const CANONICAL_CAPABILITY_PROVIDER_IDS = [
   'openai',
   'anthropic',
@@ -796,12 +795,6 @@ export class ModelCapabilities {
     return undefined
   }
 
-  /**
-   * Resolves a model id shared by several catalog providers only when one capability profile
-   * covers most of them. The representative entry carries the majority limit pair so limits and
-   * capabilities stay internally consistent; ids with genuinely conflicting capabilities return
-   * undefined and keep the caller's fallback.
-   */
   findDominantCapabilityModelMatch(modelId: string): CapabilityModelMatch | undefined {
     for (const lookupKey of getProviderCapabilityModelLookupKeys(modelId)) {
       const entries = this.globalModelLookupIndex.get(lookupKey)

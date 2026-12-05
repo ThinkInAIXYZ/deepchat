@@ -1,4 +1,3 @@
-//! Unadmitted legacy drafts are compatibility facts. Branch/InputQueue own every admitted input.
 use crate::{facts::*, inputs::DeepChatInputMetadata};
 use dim_agent_capabilities::methods::RpcError;
 use dim_agent_types::EventKind;

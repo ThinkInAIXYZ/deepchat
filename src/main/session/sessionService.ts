@@ -59,8 +59,6 @@ export class SessionService {
     context: SessionRouteContext,
     options?: { signal?: AbortSignal }
   ): Promise<SessionLifecycleCreateResult> {
-    // Creation mutates durable/session runtime state. Scheduler.timeout only races the promise and
-    // cannot cancel the underlying operation, so timing out here could publish a late duplicate.
     return options
       ? await this.deps.lifecycle.createSession(input, context.webContentsId, options)
       : await this.deps.lifecycle.createSession(input, context.webContentsId)

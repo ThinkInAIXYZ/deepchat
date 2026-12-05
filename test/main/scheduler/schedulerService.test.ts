@@ -468,7 +468,6 @@ describe('CronJobRunExecutor', () => {
           onBeforeSubmit?: (meta?: { submissionId?: string }) => void
         }) => {
           onBeforeSubmit?.({ submissionId: 'cron:run-reuse-1:sub' })
-          // Pre-existing user turn arriving after submission must not bind or be captured.
           sessionEvents.publish({
             sessionId: 'shared-session-1',
             kind: 'blocks',
@@ -509,7 +508,6 @@ describe('CronJobRunExecutor', () => {
 
     try {
       await executor.execute({ runId: storedRun.id, job })
-      // Unrelated turn blocks/status on the same session are ignored.
       sessionEvents.publish({
         sessionId: 'shared-session-1',
         kind: 'blocks',
@@ -1423,7 +1421,6 @@ describeIfSqlite('Cron Jobs persistence and service', () => {
       expect(createdSessions).toEqual(['created-session-1'])
       expect(sentSessions).toEqual(['created-session-1', 'created-session-1'])
 
-      // Deleting the reused session causes subsequent runs to fail explicitly rather than creating a fresh session.
       sessionsMap.delete('created-session-1')
       const third = await service.runNow(job.id)
       expect(third.run.status).toBe('failed')
@@ -1535,7 +1532,6 @@ describeIfSqlite('Cron Jobs persistence and service', () => {
       expect(firstAttempt.run.status).toBe('queued')
       expect(sentPrompts).toEqual([])
 
-      // User finishes chatting in the shared session -> queued cron run drains automatically.
       sessionBusy = false
       sessionEvents.publish({
         sessionId: sharedSession.id,
@@ -1685,19 +1681,16 @@ describeIfSqlite('Cron Jobs persistence and service', () => {
         taskPrompt: 'Daily report',
         sessionMode: 'reuse_session'
       })
-      // Background first run binds reuseSessionId while upsert is awaiting computeJobState.
       expect(repository.bindJobReuseSessionId(job.id, 'bound-session-1', 'agent-1')).not.toBeNull()
       resolveAgentList()
       const updated = await pendingUpsert
       expect(updated.job.name).toBe('Renamed concurrently')
       expect(updated.job.reuseSessionId).toBe('bound-session-1')
 
-      // Toggle preserves reuseSessionId even when updating enabled/state.
       gateEnabled = false
       const toggled = await service.toggle(job.id, false)
       expect(toggled.job.reuseSessionId).toBe('bound-session-1')
 
-      // Binding with a mismatched agentId fails closed.
       const { job: secondJob } = await service.upsert({
         name: 'Agent switched job',
         enabled: true,

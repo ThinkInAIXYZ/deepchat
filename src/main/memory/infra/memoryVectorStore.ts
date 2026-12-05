@@ -142,7 +142,6 @@ function legacyIdentityMatches(
   )
 }
 
-// DuckDB-backed memory vector store, isolated per agent and linked to SQLite by memory_id.
 export class MemoryVectorStore implements IMemoryVectorStore {
   private dbInstance!: DuckDBInstance
   private connection!: DuckDBConnection

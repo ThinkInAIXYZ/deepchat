@@ -18,7 +18,6 @@ const props = withDefaults(defineProps<DcButtonProps>(), {
   disabled: false,
   active: false,
   tooltipSideOffset: 4,
-  // The original DcButton tooltip rendered immediately; retain that default.
   tooltipDelayDuration: 0,
   tooltipIgnoreNonKeyboardFocus: true
 })

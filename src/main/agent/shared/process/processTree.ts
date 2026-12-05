@@ -131,9 +131,7 @@ async function signalProcessTree(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Pr
     await signalDescendantsRecursively(pid, childSignal)
     try {
       process.kill(pid, signal)
-    } catch {
-      // Process may have already exited.
-    }
+    } catch {}
   }
 }
 
@@ -197,9 +195,7 @@ export async function terminateProcessTree(
   if (!pid) {
     try {
       child.kill('SIGTERM')
-    } catch {
-      // Ignore missing pid failures.
-    }
+    } catch {}
     return await waitForClose(child, graceMs)
   }
 

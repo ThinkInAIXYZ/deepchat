@@ -1,5 +1,3 @@
-//! Bounded private product callback. Closing the native future closes its socket,
-//! which cancels the corresponding desktop work; no callback is retried.
 use dim_agent_capabilities::host::HostError;
 use serde_json::Value;
 use std::time::Duration;
@@ -71,8 +69,6 @@ pub(crate) async fn connect(address: &str) -> std::io::Result<tokio::net::UnixSt
     tokio::net::UnixStream::connect(address).await
 }
 
-/// Opens the desktop pipe. Every server instance can be busy while other
-/// callbacks are connected; wait briefly for a free one instead of failing.
 #[cfg(windows)]
 pub(crate) async fn connect(
     address: &str,

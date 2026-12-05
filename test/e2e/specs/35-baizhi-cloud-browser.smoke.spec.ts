@@ -54,7 +54,6 @@ test('cloud-browser example preserves private HTTP credentials across the host l
           readFileSync(path.join(source, relative))
         ])
     )
-    // Only the destination changes for the real-host test. Production is never contacted.
     const config = JSON.parse(entries['.mcp.json'].toString())
     config['baizhi-cloud-browser'].url = `http://127.0.0.1:${port}/mcp`
     entries['.mcp.json'] = Buffer.from(JSON.stringify(config))

@@ -1,11 +1,5 @@
-/**
- * Redaction utilities for sensitive information in request trace payloads.
- */
-
 const SENSITIVE_HEADER_KEYS = new Set(['authorization', 'api-key', 'x-api-key', 'x-goog-api-key'])
 
-// Provider credentials are carried by the headers above. Keep body matching limited to the explicit
-// API-key field; broad token/key matching hides ordinary provider diagnostics and tool arguments.
 const SENSITIVE_BODY_KEYS = new Set(['api_key'])
 
 const MASKED_LITERAL = '***MASKED***'
@@ -50,8 +44,6 @@ function maskUnknownValue(value: unknown): unknown {
 }
 
 function redactUrl(value: URL): string {
-  // AI SDK message mapping represents remote media as URL objects. Preserve the URL while keeping
-  // its explicit authentication material out of the persisted request evidence.
   const redacted = new URL(value)
   if (redacted.username) redacted.username = MASKED_LITERAL
   if (redacted.password) Reflect.set(redacted, 'password', MASKED_LITERAL)

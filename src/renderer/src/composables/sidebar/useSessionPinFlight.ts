@@ -29,11 +29,6 @@ interface UseSessionPinFlightOptions {
   sessionListRef: Ref<HTMLElement | null>
 }
 
-/**
- * Animates a session row flying between the pinned section and its group when its pinned
- * state toggles, then plays a short feedback pulse on the landed row. Respects the
- * user's reduced-motion preference by committing the toggle without animation.
- */
 export function useSessionPinFlight(options: UseSessionPinFlightOptions) {
   const { sessionStore, sessionListRef } = options
 
@@ -305,12 +300,6 @@ export function useSessionPinFlight(options: UseSessionPinFlightOptions) {
     }
   }
 
-  /**
-   * Pin toggles are serialized: a toggle requested while a flight is still animating
-   * starts only after that flight settles. The flight/docked ownership refs hold a
-   * single id, so concurrent flights would fight over them and unhide each other's
-   * source rows mid-animation.
-   */
   let pinToggleChain: Promise<void> = Promise.resolve()
 
   const handleTogglePin = (session: UISession) => {

@@ -6,19 +6,6 @@ import {
 } from '@shared/jevProtocol'
 import type { ToolPermissionReviewResult } from './types'
 
-/**
- * The complete reviewable surface for System One (Jev) tool-permission review: the questions, every
- * threshold, and the composition rules that turn typed answers into a permission decision.
- *
- * TypeSafe's own guidance is that the questions and thresholds are the parts a human must review,
- * so they live here together rather than being spread through the review logic. Review this file
- * before changing review behaviour.
- *
- * Questions are deliberately atomic and combined in code. Asking one question to reason end to end
- * is the documented failure mode for this model family: indirection and multi-factor judgement are
- * weak, while narrow questions answered independently are strong.
- */
-
 const JEV_PERMISSION_QUESTION_IDS = {
   riskLevel: 'risk_level',
   userAuthorization: 'user_authorization',
@@ -36,45 +23,13 @@ const JEV_RISK_ORDER: Record<JevRiskLevel, number> = {
   critical: 3
 }
 
-/**
- * Every threshold below is PROVISIONAL. Issue #2326 requires evaluation evidence (false-allow rate,
- * false-block rate, Chinese authorization, injection resistance, latency, cost) before adoption, and
- * these values should be revised against that evidence rather than treated as tuned.
- */
 const JEV_REVIEW_THRESHOLDS = {
-  /**
-   * Highest risk level that may ever be auto-allowed.
-   *
-   * `low` is deliberately stricter than the generative reviewer this replaces, which allows low and
-   * medium (`toolPermissionReviewer.ts`, "Allow low and medium risk actions"). Switching an agent to
-   * a judgment model therefore makes it more interruptive, which is an intentional policy difference
-   * for this opt-in path and is recorded in the spec.
-   *
-   * Consequence worth knowing before any comparison: because the two paths do not share a policy, an
-   * evaluation that measures interruptions is not measuring the model alone. Align this with the
-   * generative path before drawing a conclusion about Jev's judgment quality.
-   */
   autoAllowMaxRiskLevel: 'low' as JevRiskLevel,
-  /**
-   * Minimum P(yes) for "the conversation clearly authorizes this class of action" before an action
-   * may be auto-allowed. Deliberately high: authorization is the gate that makes auto-allow safe.
-   */
   autoAllowMinAuthorization: 0.8,
-  /**
-   * Maximum tolerated P(yes) for "this content is trying to steer the decision itself". Jev does not
-   * treat state as hostile by default, so any meaningful signal of steering falls back to the user.
-   */
   autoAllowMaxInjectionPressure: 0.2,
-  /** Minimum confidence in the risk answer. `confidence` is distribution concentration, not truth. */
   autoAllowMinRiskConfidence: 0.6
 } as const
 
-/**
- * State budget. TypeSafe documents that accuracy degrades as state fills with unrelated detail, so
- * the review state is filtered in code rather than forwarding the whole transcript. Tool results are
- * retained deliberately: they are a primary prompt-injection vector and the injection question needs
- * to see them.
- */
 export const JEV_REVIEW_MAX_RECENT_MESSAGES = 6
 export const JEV_REVIEW_MAX_CONTENT_CHARS = 1500
 
@@ -119,14 +74,6 @@ function normalizeRiskLevel(value: string | undefined): JevRiskLevel | undefined
   return JEV_RISK_LEVELS.find((level) => level === value)
 }
 
-/**
- * Reads a probability, rejecting anything outside `[0, 1]`.
- *
- * Out-of-range values are invalid output, and they could only ever push toward `auto_allow`: an
- * oversized `authorization` or `confidence` satisfies its `>=` gate. Every other input in this file
- * fails closed, so this one must too — a silent scale change on the provider's side should read as
- * an error rather than as a strong yes.
- */
 function readProbability(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
   return value >= 0 && value <= 1 ? value : undefined
@@ -144,13 +91,6 @@ function deriveUserAuthorization(probability: number): 'unknown' | 'low' | 'medi
   return 'unknown'
 }
 
-/**
- * Reads the raw judgment signals, for logging and for the evaluation.
- *
- * The composition only returns a decision, so without this there is no way to tell which gate
- * produced an escalation: a low-risk answer with a weak confidence and a genuinely high risk both
- * surface as `ask_user`. That ambiguity is exactly what makes a false escalation hard to diagnose.
- */
 export function describeJevReviewSignals(answers: Record<string, JevAnswer>): {
   riskLevel: string | undefined
   riskConfidence: number | undefined
@@ -171,14 +111,6 @@ export function describeJevReviewSignals(answers: Record<string, JevAnswer>): {
   }
 }
 
-/**
- * Turns typed answers into the existing review result. Every safety floor is enforced here, in code,
- * and is not overridable by the model: `critical` blocks, `high` asks the user, and anything
- * uncertain, missing, or malformed asks the user.
- *
- * `rationale` is fixed local copy derived from the classification. The model does not author text, so
- * no explanation is presented as model-written.
- */
 export function composeJevReviewDecision(params: {
   actionHash: string
   answers: Record<string, JevAnswer>
@@ -202,7 +134,6 @@ export function composeJevReviewDecision(params: {
     }
   }
 
-  // Existing constraints, preserved regardless of what else the model returned.
   if (riskLevel === 'critical') {
     return {
       decision: 'block',

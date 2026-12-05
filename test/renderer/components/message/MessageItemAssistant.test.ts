@@ -451,7 +451,6 @@ describe('MessageItemAssistant', () => {
       await vi.waitFor(() => {
         expect(wrapper.find('[data-testid="activity-group-body"]').exists()).toBe(false)
       })
-      // A saved per-call choice wins over a later global thinking preference.
       if (kind === 'thinking') configClient.getSetting.mockResolvedValueOnce(false)
       await groupTrigger.trigger('click')
       await flushPromises()

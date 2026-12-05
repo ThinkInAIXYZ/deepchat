@@ -1,4 +1,3 @@
-//! Desktop authorization selects MCP configuration; the native MCP owner owns its resources.
 use dim_agent_capabilities::tool_registry::ToolRegistry;
 use dim_agent_runtime::{
     AgentBuilder, Feature, Names, SESSION_GROUP, SessionConfig, SessionIdentity, SessionLifecycle,

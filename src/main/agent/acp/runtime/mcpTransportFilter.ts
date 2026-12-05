@@ -17,7 +17,6 @@ export function filterMcpServersByTransportSupport(
       return false
     }
 
-    // Stdio transport: all agents must support it.
     return true
   })
 }

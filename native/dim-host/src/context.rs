@@ -1,6 +1,3 @@
-//! Fresh desktop context enters dim's public PrepareContext host at the native
-//! request boundary. The native context owner validates the pinned prefix and
-//! performs budgeting/compaction; this plugin neither schedules nor invokes a model.
 use dim_agent_capabilities::host::{
     ContextSource, HostError, HostErrorKind, HostFuture, PrepareContext, PrepareContextHost,
 };
@@ -79,7 +76,6 @@ impl PrepareContext for DesktopContext {
                 .and_then(Value::as_str)
                 == Some("code");
             if let Some(tools) = &request.tools {
-                // The native binding stays complete: Code Mode's children use its pinned tools.
                 request.tools = Some(Arc::new(
                     tools
                         .iter()

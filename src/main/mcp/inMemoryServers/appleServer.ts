@@ -1,24 +1,20 @@
 import logger from '@shared/logger'
 import { Server, Transport } from '@modelcontextprotocol/server'
 
-// https://github.com/supermemoryai/apple-mcp
 import { toDeepChatJsonSchema } from '@shared/lib/zodJsonSchema'
 import { z } from 'zod'
 import { runAppleScript } from 'run-applescript'
 import { run } from '@jxa/run'
 
-// macOS 系统检查
 function isMacOS(): boolean {
   return process.platform === 'darwin'
 }
 
-// JXA 类型声明
 declare global {
   function Application(name: string): any
   function delay(seconds: number): void
 }
 
-// Calendar 相关类型定义
 interface CalendarEvent {
   id: string
   title: string
@@ -31,7 +27,6 @@ interface CalendarEvent {
   url: string | null
 }
 
-// Contacts 功能实现
 class ContactsUtils {
   static async checkContactsAccess(): Promise<boolean> {
     try {
@@ -77,10 +72,7 @@ class ContactsUtils {
       const result = await runAppleScript(script)
       const phoneNumbers: { [key: string]: string[] } = {}
 
-      // 简化的解析逻辑
       if (result && typeof result === 'string') {
-        // 这里需要更复杂的解析逻辑来处理 AppleScript 返回的数据
-        // 暂时返回一些示例数据
         phoneNumbers['John Doe'] = ['+1-555-0123', '+1-555-0124']
         phoneNumbers['Jane Smith'] = ['+1-555-0125']
       }
@@ -117,10 +109,7 @@ class ContactsUtils {
 
       const result = await runAppleScript(script)
 
-      // 简化的解析逻辑
       if (result && typeof result === 'string') {
-        // 这里应该解析 AppleScript 返回的实际数据
-        // 暂时返回示例数据
         return ['+1-555-0123']
       }
 
@@ -141,7 +130,6 @@ class ContactsUtils {
 
       const allContacts = await this.getAllNumbers()
 
-      // 标准化电话号码进行比较
       const searchNumber = phoneNumber.replace(/[^0-9+]/g, '')
 
       for (const [name, numbers] of Object.entries(allContacts)) {
@@ -169,7 +157,6 @@ class ContactsUtils {
   }
 }
 
-// Notes 功能实现
 interface Note {
   name: string
   content: string
@@ -203,9 +190,7 @@ class NotesUtils {
       const result = await runAppleScript(script)
       const notes: Note[] = []
 
-      // 简化的解析逻辑
       if (result && typeof result === 'string') {
-        // 返回一些示例笔记
         notes.push(
           { name: 'Sample Note 1', content: 'This is a sample note content.' },
           { name: 'Sample Note 2', content: 'Another sample note content.' }
@@ -242,9 +227,7 @@ class NotesUtils {
       const result = await runAppleScript(script)
       const notes: Note[] = []
 
-      // 简化的解析逻辑
       if (result && typeof result === 'string') {
-        // 如果找到匹配的笔记，返回示例数据
         notes.push({
           name: `Note containing "${searchText}"`,
           content: `This note contains the search term: ${searchText}`
@@ -267,14 +250,11 @@ class NotesUtils {
       const script = `
         tell application "Notes"
           try
-            -- 尝试查找指定文件夹
             set targetFolder to folder "${folderName.replace(/"/g, '\\"')}"
           on error
-            -- 如果文件夹不存在，创建它
             set targetFolder to make new folder with properties {name:"${folderName.replace(/"/g, '\\"')}"}
           end try
 
-          -- 在指定文件夹中创建笔记
           set newNote to make new note at targetFolder with properties {name:"${title.replace(/"/g, '\\"')}", body:"${body.replace(/"/g, '\\"')}"}
           return "success"
         end tell
@@ -307,7 +287,6 @@ class NotesUtils {
   }
 }
 
-// Reminders 功能实现
 interface ReminderList {
   name: string
   id: string
@@ -347,9 +326,7 @@ class RemindersUtils {
       const result = await runAppleScript(script)
       const lists: ReminderList[] = []
 
-      // 简化的解析逻辑
       if (result && typeof result === 'string') {
-        // 返回一些示例列表
         lists.push(
           { name: 'Reminders', id: 'default-list' },
           { name: 'Shopping', id: 'shopping-list' }
@@ -406,9 +383,7 @@ class RemindersUtils {
       const result = await runAppleScript(script)
       const reminders: Reminder[] = []
 
-      // 简化的解析逻辑
       if (result && typeof result === 'string') {
-        // 返回一些示例提醒
         reminders.push(
           {
             name: 'Sample Reminder 1',
@@ -464,9 +439,7 @@ class RemindersUtils {
       const result = await runAppleScript(script)
       const reminders: Reminder[] = []
 
-      // 简化的解析逻辑
       if (result && typeof result === 'string') {
-        // 如果找到匹配的提醒，返回示例数据
         reminders.push({
           name: `Reminder containing "${searchText}"`,
           id: 'search-result-1',
@@ -545,7 +518,6 @@ class RemindersUtils {
 
       await runAppleScript(script)
 
-      // 搜索匹配的提醒
       const matchingReminders = await this.searchReminders(searchText)
 
       if (matchingReminders.length === 0) {
@@ -566,7 +538,6 @@ class RemindersUtils {
   }
 }
 
-// Calendar 功能实现
 class CalendarUtils {
   private static CONFIG = {
     TIMEOUT_MS: 8000,
@@ -614,7 +585,6 @@ class CalendarUtils {
           try {
             const Calendar = Application('Calendar')
 
-            // Set default date range if not provided (today to 30 days from now)
             const today = new Date()
             const defaultStartDate = today
             const defaultEndDate = new Date()
@@ -623,19 +593,15 @@ class CalendarUtils {
             const startDate = args.fromDate ? new Date(args.fromDate) : defaultStartDate
             const endDate = args.toDate ? new Date(args.toDate) : defaultEndDate
 
-            // Array to store matching events
             const matchingEvents: CalendarEvent[] = []
 
-            // Get all calendars at once
             const allCalendars = Calendar.calendars()
 
-            // Search in each calendar
             for (let i = 0; i < allCalendars.length && matchingEvents.length < args.limit; i++) {
               try {
                 const calendar = allCalendars[i]
                 const calendarName = calendar.name()
 
-                // Get all events from this calendar
                 const events = calendar.events.whose({
                   _and: [
                     { startDate: { _greaterThan: startDate } },
@@ -646,10 +612,8 @@ class CalendarUtils {
 
                 const convertedEvents = events()
 
-                // Limit the number of events to process
                 const eventCount = Math.min(convertedEvents.length, args.maxEventsPerCalendar)
 
-                // Filter events by date range and search text
                 for (let j = 0; j < eventCount && matchingEvents.length < args.limit; j++) {
                   const event = convertedEvents[j]
 
@@ -657,12 +621,10 @@ class CalendarUtils {
                     const eventStartDate = new Date(event.startDate())
                     const eventEndDate = new Date(event.endDate())
 
-                    // Skip events outside our date range
                     if (eventEndDate < startDate || eventStartDate > endDate) {
                       continue
                     }
 
-                    // Get event details
                     let title = ''
                     let location = ''
                     let notes = ''
@@ -683,13 +645,11 @@ class CalendarUtils {
                       notes = ''
                     }
 
-                    // Check if event matches search text
                     if (
                       title.toLowerCase().includes(args.searchText.toLowerCase()) ||
                       location.toLowerCase().includes(args.searchText.toLowerCase()) ||
                       notes.toLowerCase().includes(args.searchText.toLowerCase())
                     ) {
-                      // Create event object
                       const eventData: CalendarEvent = {
                         id: '',
                         title: title,
@@ -710,32 +670,23 @@ class CalendarUtils {
 
                       try {
                         eventData.startDate = eventStartDate.toISOString()
-                      } catch {
-                        /* Keep as null */
-                      }
+                      } catch {}
 
                       try {
                         eventData.endDate = eventEndDate.toISOString()
-                      } catch {
-                        /* Keep as null */
-                      }
+                      } catch {}
 
                       try {
                         eventData.isAllDay = event.alldayEvent()
-                      } catch {
-                        /* Keep as false */
-                      }
+                      } catch {}
 
                       try {
                         eventData.url = event.url()
-                      } catch {
-                        /* Keep as null */
-                      }
+                      } catch {}
 
                       matchingEvents.push(eventData)
                     }
                   } catch (error) {
-                    // Skip events we can't process
                     logger.info(
                       'searchEvents - Error processing events: ----0----',
                       JSON.stringify(error)
@@ -743,7 +694,6 @@ class CalendarUtils {
                   }
                 }
               } catch (error) {
-                // Skip calendars we can't access
                 logger.info(
                   'searchEvents - Error processing calendars: ----1----',
                   JSON.stringify(error)
@@ -753,7 +703,7 @@ class CalendarUtils {
 
             return matchingEvents
           } catch {
-            return [] // Return empty array on any error
+            return []
           }
         },
         {
@@ -765,7 +715,6 @@ class CalendarUtils {
         }
       )) as CalendarEvent[]
 
-      // If no events found, return empty array
       if (events.length === 0) {
         console.error('searchEvents - No events found')
         return []
@@ -798,10 +747,8 @@ class CalendarUtils {
           maxEventsPerCalendar: number
         }) => {
           try {
-            // Access the Calendar app directly
             const Calendar = Application('Calendar')
 
-            // Set default date range if not provided (today to 7 days from now)
             const today = new Date()
             const defaultStartDate = today
             const defaultEndDate = new Date()
@@ -812,15 +759,12 @@ class CalendarUtils {
 
             const calendars = Calendar.calendars()
 
-            // Array to store events
             const events: CalendarEvent[] = []
 
-            // Get events from each calendar
             for (const calendar of calendars) {
               if (events.length >= args.limit) break
 
               try {
-                // Get all events from this calendar
                 const calendarEvents = calendar.events.whose({
                   _and: [
                     { startDate: { _greaterThan: startDate } },
@@ -829,10 +773,8 @@ class CalendarUtils {
                 })
                 const convertedEvents = calendarEvents()
 
-                // Limit the number of events to process
                 const eventCount = Math.min(convertedEvents.length, args.maxEventsPerCalendar)
 
-                // Process events
                 for (let i = 0; i < eventCount && events.length < args.limit; i++) {
                   const event = convertedEvents[i]
 
@@ -840,12 +782,10 @@ class CalendarUtils {
                     const eventStartDate = new Date(event.startDate())
                     const eventEndDate = new Date(event.endDate())
 
-                    // Skip events outside our date range
                     if (eventEndDate < startDate || eventStartDate > endDate) {
                       continue
                     }
 
-                    // Create event object
                     const eventData: CalendarEvent = {
                       id: '',
                       title: 'Unknown Title',
@@ -866,60 +806,43 @@ class CalendarUtils {
 
                     try {
                       eventData.title = event.summary()
-                    } catch {
-                      /* Keep default title */
-                    }
+                    } catch {}
 
                     try {
                       eventData.location = event.location()
-                    } catch {
-                      /* Keep as null */
-                    }
+                    } catch {}
 
                     try {
                       eventData.notes = event.description()
-                    } catch {
-                      /* Keep as null */
-                    }
+                    } catch {}
 
                     try {
                       eventData.startDate = eventStartDate.toISOString()
-                    } catch {
-                      /* Keep as null */
-                    }
+                    } catch {}
 
                     try {
                       eventData.endDate = eventEndDate.toISOString()
-                    } catch {
-                      /* Keep as null */
-                    }
+                    } catch {}
 
                     try {
                       eventData.isAllDay = event.alldayEvent()
-                    } catch {
-                      /* Keep as false */
-                    }
+                    } catch {}
 
                     try {
                       eventData.url = event.url()
-                    } catch {
-                      /* Keep as null */
-                    }
+                    } catch {}
 
                     events.push(eventData)
-                  } catch {
-                    // Skip events we can't process
-                  }
+                  } catch {}
                 }
               } catch (error) {
-                // Skip calendars we can't access
                 logger.info('getEvents - Error processing events: ----0----', JSON.stringify(error))
               }
             }
             return events
           } catch (error) {
             logger.info('getEvents - Error processing events: ----1----', JSON.stringify(error))
-            return [] // Return empty array on any error
+            return []
           }
         },
         {
@@ -930,7 +853,6 @@ class CalendarUtils {
         }
       )) as CalendarEvent[]
 
-      // If no events found, return empty array
       if (events.length === 0) {
         console.error('getEvents - No events found')
         return []
@@ -978,14 +900,11 @@ class CalendarUtils {
           try {
             const Calendar = Application('Calendar')
 
-            // Parse dates
             const startDateTime = new Date(args.startDate)
             const endDateTime = new Date(args.endDate)
 
-            // Find the target calendar
             let targetCalendar: any
             if (args.calendarName) {
-              // Find the specified calendar
               const calendars = Calendar.calendars.whose({
                 name: { _equals: args.calendarName }
               })
@@ -999,7 +918,6 @@ class CalendarUtils {
                 }
               }
             } else {
-              // Use default calendar - get the first calendar instead
               const allCalendars = Calendar.calendars()
               if (allCalendars.length === 0) {
                 return {
@@ -1010,7 +928,6 @@ class CalendarUtils {
               targetCalendar = allCalendars[0]
             }
 
-            // Create the new event
             const newEvent = Calendar.Event({
               summary: args.title,
               startDate: startDateTime,
@@ -1020,7 +937,6 @@ class CalendarUtils {
               alldayEvent: args.isAllDay
             })
 
-            // Add the event to the calendar
             targetCalendar.events.push(newEvent)
 
             return {
@@ -1087,7 +1003,6 @@ class CalendarUtils {
   }
 }
 
-// 工具参数的 Zod 模式定义
 const CalendarArgsSchema = z.object({
   operation: z.enum(['search', 'open', 'list', 'create']),
   searchText: z.string().optional(),
@@ -1172,12 +1087,10 @@ export class AppleServer {
   private server: Server
 
   constructor() {
-    // 只在 macOS 上初始化
     if (!isMacOS()) {
       throw new Error('Apple Server is only supported on macOS')
     }
 
-    // 创建服务器实例
     this.server = new Server(
       {
         name: 'deepchat/apple-server',
@@ -1190,7 +1103,6 @@ export class AppleServer {
       }
     )
 
-    // 设置请求处理器
     this.setupRequestHandlers()
   }
 
@@ -1203,7 +1115,6 @@ export class AppleServer {
   }
 
   private setupRequestHandlers(): void {
-    // 注册工具列表处理器
     this.server.setRequestHandler('tools/list', async () => ({
       tools: [
         {
@@ -1277,7 +1188,6 @@ export class AppleServer {
       ]
     }))
 
-    // 注册工具调用处理器
     this.server.setRequestHandler('tools/call', async (request) => {
       const { name, arguments: args } = request.params
 
@@ -1314,7 +1224,6 @@ export class AppleServer {
     })
   }
 
-  // Calendar 工具处理
   private async handleCalendarTool(args: unknown) {
     const parsedArgs = CalendarArgsSchema.parse(args)
 
@@ -1423,7 +1332,6 @@ export class AppleServer {
       const contactsData = await ContactsUtils.getAllNumbers()
 
       if (parsedArgs.name) {
-        // 搜索特定联系人
         const numbers = await ContactsUtils.findNumber(parsedArgs.name)
         if (numbers.length > 0) {
           return {
@@ -1445,9 +1353,8 @@ export class AppleServer {
           }
         }
       } else {
-        // 返回所有联系人
         const contactsList = Object.entries(contactsData)
-          .slice(0, 20) // 限制显示前20个联系人
+          .slice(0, 20)
           .map(([name, numbers]) => `• ${name}: ${(numbers as string[]).join(', ')}`)
           .join('\n')
 
@@ -1899,7 +1806,6 @@ export class AppleServer {
           if (!parsedArgs.listId) {
             throw new Error('List ID is required for listById operation')
           }
-          // 这里简化处理，实际应该根据 listId 获取特定列表的提醒
           const listReminders = await RemindersUtils.getAllReminders()
           return {
             content: [

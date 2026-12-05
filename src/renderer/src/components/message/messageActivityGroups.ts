@@ -99,7 +99,6 @@ const buildBlockKey = (
   occurrences: Map<string, number>
 ): string => {
   const stableId = block.id ?? block.tool_call?.id
-  // Only legacy blocks without an ID need positional identity.
   if (!stableId) return `${messageId}:${index}`
   const occurrence = occurrences.get(stableId) ?? 0
   occurrences.set(stableId, occurrence + 1)

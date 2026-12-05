@@ -17,8 +17,6 @@ export default definePlugin({
       connections.clear()
     })
 
-    // Delivery is an observer of committed facts, never an execution loop. A slow desktop must
-    // resynchronize from storage instead of retaining an unbounded notification backlog.
     const observer = definePlugin({
       name: 'DeepChatDesktopEvents',
       inject: ['dispatcher', 'timelineIdentity'],
@@ -58,8 +56,6 @@ export default definePlugin({
     await registerSessionControls(ctx, config.hostAddress, config.profile)
     await registerAgentProfiles(ctx, config.hostAddress, config.profile)
     const operations = {
-      // sessions.launch is intentionally non-interactive (delegation). Desktop sessions use
-      // the native client creation command, so ask_user and approvals have a human client.
       launch: async (params) => {
         if (!params || typeof params.cwd !== 'string' || params.starter)
           return {
@@ -154,7 +150,6 @@ export default definePlugin({
               message: 'Subscription requires a local connection and session/branch identity'
             }
           }
-          // Read through dim's owner before granting a watch. This also acquires/restores a cold Session.
           const result = await sessions.history({
             sessionId: params.sessionId,
             branchId: params.branchId,

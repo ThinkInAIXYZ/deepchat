@@ -1,4 +1,12 @@
 import {
+  getSnapshotDeliverySegments,
+  getFinalDeliveryText,
+  appendTerminalDeliverySegment,
+  isDeliveryStateCompatible,
+  prepareDeliveryStateForSource,
+  createDeliveryState
+} from '../../delivery/segments'
+import {
   TELEGRAM_REMOTE_REACTION_EMOJI,
   TELEGRAM_REMOTE_POLL_LIMIT,
   TELEGRAM_REMOTE_POLL_TIMEOUT_SEC,
@@ -12,8 +20,7 @@ import {
   type TelegramPollerStatusSnapshot,
   type TelegramTransportTarget
 } from '../../types'
-import { RemoteBindingStore } from '../../binding/store'
-import { REMOTE_NO_RESPONSE_TEXT } from '../../conversation/blockRenderer'
+import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import {
   RemoteCommandRouter,
   type RemoteCommandRouteContinuation,
@@ -59,15 +66,7 @@ type TelegramPollerDeps = {
   onFatalError?: (message: string) => void
 }
 
-type TelegramRemoteDeliveryState = {
-  sourceMessageId: string
-  segments: Array<{
-    key: string
-    kind: 'process' | 'answer' | 'terminal'
-    messageIds: Array<number | null>
-    lastText: string
-  }>
-}
+type TelegramRemoteDeliveryState = RemoteDeliveryState<number | null>
 
 export class TelegramPoller {
   private stopRequested = false
@@ -171,8 +170,6 @@ export class TelegramPoller {
           return
         }
 
-        // Persist the next offset before processing to avoid replaying
-        // partially-delivered Telegram side effects after restart.
         this.deps.bindingStore.setPollOffset(update.update_id + 1)
 
         try {
@@ -371,15 +368,16 @@ export class TelegramPoller {
       const snapshot = await execution.getSnapshot()
       const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
       let deliveryState = this.getStoredDeliveryState(endpointKey)
-      deliveryState = await this.prepareDeliveryStateForSource(
+      deliveryState = await prepareDeliveryStateForSource(
+        this.deps.bindingStore,
         endpointKey,
         sourceMessageId,
         deliveryState
       )
-      let deliverySegments = this.getSnapshotDeliverySegments(snapshot, sourceMessageId)
+      let deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
 
       if (sourceMessageId) {
-        deliveryState = deliveryState ?? this.createDeliveryState(sourceMessageId)
+        deliveryState = deliveryState ?? createDeliveryState(sourceMessageId)
       }
 
       if (snapshot.completed) {
@@ -396,8 +394,8 @@ export class TelegramPoller {
           return
         }
 
-        const finalText = this.getFinalDeliveryText(snapshot)
-        deliverySegments = this.appendTerminalDeliverySegment(
+        const finalText = getFinalDeliveryText(snapshot)
+        deliverySegments = appendTerminalDeliverySegment(
           deliverySegments,
           sourceMessageId,
           finalText
@@ -466,85 +464,6 @@ export class TelegramPoller {
     return state
   }
 
-  private createDeliveryState(sourceMessageId: string): TelegramRemoteDeliveryState {
-    return {
-      sourceMessageId,
-      segments: []
-    }
-  }
-
-  private async prepareDeliveryStateForSource(
-    endpointKey: string,
-    sourceMessageId: string | null,
-    state: TelegramRemoteDeliveryState | null
-  ): Promise<TelegramRemoteDeliveryState | null> {
-    if (!state) {
-      return sourceMessageId ? this.createDeliveryState(sourceMessageId) : null
-    }
-
-    if (sourceMessageId && state.sourceMessageId === sourceMessageId) {
-      return state
-    }
-
-    this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-
-    if (!sourceMessageId) {
-      return null
-    }
-
-    return this.createDeliveryState(sourceMessageId)
-  }
-
-  private getSnapshotDeliverySegments(
-    snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>,
-    sourceMessageId: string | null
-  ): RemoteDeliverySegment[] {
-    if (snapshot.deliverySegments !== undefined) {
-      return snapshot.deliverySegments.filter((segment) => segment.text.trim().length > 0)
-    }
-
-    if (!sourceMessageId) {
-      return []
-    }
-
-    const segments: RemoteDeliverySegment[] = []
-    const traceText = snapshot.traceText?.trim() || ''
-    const answerText = snapshot.text?.trim() || ''
-
-    if (traceText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:process`,
-        kind: 'process',
-        text: traceText,
-        sourceMessageId
-      })
-    }
-
-    if (answerText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:answer`,
-        kind: 'answer',
-        text: answerText,
-        sourceMessageId
-      })
-    }
-
-    return segments
-  }
-
-  private getFinalDeliveryText(
-    snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
-  ): string {
-    const finalText = snapshot.finalText?.trim() ?? ''
-    if (finalText) {
-      return finalText
-    }
-    if ((snapshot.generatedImages?.length ?? 0) > 0) {
-      return ''
-    }
-    return (snapshot.fullText ?? snapshot.text).trim()
-  }
-
   private async sendGeneratedImages(
     target: TelegramTransportTarget,
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
@@ -565,47 +484,6 @@ export class TelegramPoller {
     }
   }
 
-  private appendTerminalDeliverySegment(
-    segments: RemoteDeliverySegment[],
-    sourceMessageId: string | null,
-    finalText: string
-  ): RemoteDeliverySegment[] {
-    const normalized = finalText.trim()
-    if (!sourceMessageId || !normalized) {
-      return segments
-    }
-
-    const lastAnswerSegment = [...segments].reverse().find((segment) => segment.kind === 'answer')
-    if (lastAnswerSegment?.text === normalized) {
-      return segments
-    }
-
-    if (normalized === REMOTE_NO_RESPONSE_TEXT && segments.length > 0) {
-      return segments
-    }
-
-    return [
-      ...segments,
-      {
-        key: `${sourceMessageId}:terminal`,
-        kind: 'terminal',
-        text: normalized,
-        sourceMessageId
-      }
-    ]
-  }
-
-  private isDeliveryStateCompatible(
-    state: TelegramRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
-  ): boolean {
-    if (segments.length < state.segments.length) {
-      return false
-    }
-
-    return state.segments.every((segment, index) => segments[index]?.key === segment.key)
-  }
-
   private async syncDeliverySegments(
     target: TelegramTransportTarget,
     endpointKey: string,
@@ -617,9 +495,9 @@ export class TelegramPoller {
     }
 
     let nextState = state
-    if (!this.isDeliveryStateCompatible(nextState, segments)) {
+    if (!isDeliveryStateCompatible(nextState, segments)) {
       this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-      nextState = this.createDeliveryState(state.sourceMessageId)
+      nextState = createDeliveryState(state.sourceMessageId)
     }
 
     const syncedSegments: TelegramRemoteDeliveryState['segments'] = []

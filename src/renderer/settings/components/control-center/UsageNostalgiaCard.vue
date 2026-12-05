@@ -211,7 +211,6 @@ function getDaysWithDeepChat(value: number | null): number | null {
 
   const startedAt = new Date(value)
   const today = new Date()
-  // Compare local calendar dates in UTC so daylight saving does not affect the day count.
   const startedAtDay = Date.UTC(startedAt.getFullYear(), startedAt.getMonth(), startedAt.getDate())
   const todayDay = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())
   const diffDays = (todayDay - startedAtDay) / MS_PER_DAY + 1

@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import mammoth from 'mammoth'
@@ -60,16 +59,13 @@ export class DocFileAdapter extends BaseFileAdapter {
   }
 
   private paginateContent(markdown: string): string[] {
-    // Simple pagination by headings (h1, h2)
     const headingRegex = /^(# |## )/m
     const pages = markdown.split(headingRegex)
 
-    // Skip the first empty element if it exists
     if (pages[0].trim() === '') {
       pages.shift()
     }
 
-    // Reconstruct pages with headings
     const result: string[] = []
     for (let i = 0; i < pages.length; i += 2) {
       if (i + 1 < pages.length) {
@@ -79,7 +75,6 @@ export class DocFileAdapter extends BaseFileAdapter {
       }
     }
 
-    // If no headings were found, return the original content as a single page
     return result.length > 0 ? result : [markdown]
   }
 
@@ -112,7 +107,6 @@ export class DocFileAdapter extends BaseFileAdapter {
     ## Document Content \n
     `
 
-    // Generate a preview for each page
     const pagesContent = pages
       .map((page, index) => {
         return `### Page ${index + 1}

@@ -21,14 +21,9 @@ function eventKey(event: KeyboardEvent): string {
   return CODE_KEYS[event.code] ?? event.key.toLowerCase()
 }
 
-/**
- * Matches a keyboard event against an Electron accelerator such as `Control+\``. Physical key codes
- * are used so Shift or keyboard layouts do not change the produced character.
- */
 export function matchesAccelerator(event: KeyboardEvent, accelerator: string | undefined): boolean {
   if (!accelerator) return false
   const parts = accelerator.split('+').filter(Boolean)
-  // A trailing "+" means the key itself is plus.
   if (accelerator.endsWith('++')) parts.push('+')
   const key = parts.pop()?.toLowerCase()
   if (!key) return false

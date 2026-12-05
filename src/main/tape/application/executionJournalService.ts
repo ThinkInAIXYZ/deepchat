@@ -36,7 +36,7 @@ import {
   type NestedExecutionToolOutcomeFact
 } from '../domain/executionJournal'
 import type { DeepChatTapeEntryRow, TapeEventAppendInput } from '../domain/entry'
-import { canonicalJsonStringifyData } from '../domain/canonicalJson'
+import { canonicalEventRowMatches } from './common'
 import type {
   ExecutionJournalAuditReader,
   ExecutionJournalRecoveryReader,
@@ -68,28 +68,6 @@ type ExecutionOperationFact =
   | ExecutionToolOutcomeFact
   | NestedExecutionDispatchFact
   | NestedExecutionToolOutcomeFact
-
-function canonicalJsonEquals(raw: string, expected: unknown): boolean {
-  try {
-    return canonicalJsonStringifyData(JSON.parse(raw)) === canonicalJsonStringifyData(expected)
-  } catch {
-    return false
-  }
-}
-
-function rowMatchesStrictEvent(row: DeepChatTapeEntryRow, input: StrictEventInput): boolean {
-  return (
-    row.session_id === input.sessionId &&
-    row.kind === 'event' &&
-    row.name === input.name &&
-    row.source_type === input.source.type &&
-    row.source_id === input.source.id &&
-    row.source_seq === (input.source.seq ?? null) &&
-    row.provenance_key === input.provenanceKey &&
-    canonicalJsonEquals(row.payload_json, { name: input.name, data: input.data }) &&
-    canonicalJsonEquals(row.meta_json, input.meta ?? {})
-  )
-}
 
 export class ExecutionJournalService
   implements
@@ -469,7 +447,7 @@ export class ExecutionJournalService
         validateNewFact?.(table)
 
         const row = table.appendExecutionJournalEvent({ ...input, idempotent: false })
-        if (!rowMatchesStrictEvent(row, input)) {
+        if (!canonicalEventRowMatches(row, input, 'ignore')) {
           throw new ExecutionJournalCorruptionError(
             `Execution Journal append returned a conflicting ${input.name} row.`
           )
@@ -720,7 +698,7 @@ export class ExecutionJournalService
     row: DeepChatTapeEntryRow,
     input: StrictEventInput
   ): ExecutionJournalCommitReceipt {
-    if (!rowMatchesStrictEvent(row, input)) {
+    if (!canonicalEventRowMatches(row, input, 'ignore')) {
       throw new ExecutionJournalCorruptionError(
         `Execution Journal identity collision for ${input.name} in session ${input.sessionId}.`
       )

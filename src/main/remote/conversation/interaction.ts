@@ -157,9 +157,7 @@ export const parsePermissionPayload = (
           ...(commandInfo ? { commandInfo } : {})
         }
       }
-    } catch {
-      // Ignore malformed serialized permission payloads and fall back to block fields.
-    }
+    } catch {}
   }
 
   const permissionType = block.extra?.permissionType

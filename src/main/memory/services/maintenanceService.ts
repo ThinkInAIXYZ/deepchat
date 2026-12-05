@@ -47,8 +47,6 @@ interface HeavyMaintenanceRun {
   budget: MaintenanceBudget
 }
 
-// One model-backed maintenance step. The scheduler owns cooldown, fence, concurrency, budget, and
-// audit; a pass only performs its own work and reports LLM usage plus whether claims changed.
 interface HeavyMaintenancePass {
   readonly step: MaintenanceBudgetStep
   run(run: HeavyMaintenanceRun): Promise<MemoryMaintenanceStepResult>
@@ -67,13 +65,10 @@ export class MaintenanceService {
   private readonly prewarmTimers = new Map<string, NodeJS.Timeout>()
   private maintenanceStarted = false
 
-  // Heavy passes run in this order under one shared budget; each is fenced independently so a
-  // stop request lands at the next boundary instead of after the whole sequence.
   private readonly heavyPasses: readonly HeavyMaintenancePass[] = [
     {
       step: 'challenge',
       run: ({ agentId, model, budget }) =>
-        // Arm after each applied resolution, even if a later pair fails before the pass returns.
         this.ports.runChallengeResolutionPass(agentId, model, budget, () =>
           this.scheduleConsolidation(agentId)
         )
@@ -117,14 +112,11 @@ export class MaintenanceService {
             model
           })
         }
-        // A persona draft waits for user review; it does not change recallable claims.
         return { touched: false, calls: pass.calls, failures: pass.failures }
       }
     }
   ]
 
-  // Audit is observability. A failed audit insert must not erase the step's LLM accounting,
-  // otherwise a successful reflection could be counted as an all-steps-failed pass.
   private writePassAudit(
     agentId: string,
     input: Parameters<MemoryRuntimeContext['writeAudit']>[1]
@@ -217,15 +209,6 @@ export class MaintenanceService {
     if (typeof this.maintenanceStartTimer.unref === 'function') this.maintenanceStartTimer.unref()
   }
 
-  /**
-   * Synchronously fences background maintenance: no timer stays armed, no new
-   * pass is admitted, and every agent with an in-flight pass has its execution
-   * fence invalidated and its provider requests aborted, so the pass and the
-   * sub-services it delegates to stop at their next checkpoint instead of
-   * waiting out a provider deadline. `startBackgroundMaintenance` re-arms after
-   * the caller's maintenance window. MemoryService drains these passes together
-   * with embedding and clear work before the database can close.
-   */
   stopBackgroundMaintenance(): void {
     this.maintenanceStarted = false
     if (this.prewarmStartTimer) {
@@ -615,8 +598,6 @@ export class MaintenanceService {
     this.consolidationTimerDueAt.delete(agentId)
     this.lastConsolidationAt.delete(agentId)
     this.lastConsolidationFailureAt.delete(agentId)
-    // An in-flight pass stays tracked until it settles so drain and dispose
-    // keep waiting for it; its own `finally` removes the entry.
   }
 
   getInFlight(): Promise<unknown>[] {

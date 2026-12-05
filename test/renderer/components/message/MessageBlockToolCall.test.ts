@@ -136,6 +136,15 @@ const createBlock = (
   }
 })
 
+function expectToolSummary(name: string, params: string, expected: string) {
+  const wrapper = mount(MessageBlockToolCall, {
+    props: {
+      block: createBlock({ tool_call: { name, params } })
+    }
+  })
+  expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe(expected)
+}
+
 beforeEach(() => {
   selectSessionMock.mockReset()
   liveDelegationStoreMock.seed.mockReset()
@@ -441,63 +450,19 @@ describe('MessageBlockToolCall', () => {
   })
 
   it('shows the first string parameter value as summary text', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'read',
-            params: '{"path":"C:/repo/src/main.ts","line":1}'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('C:/repo/src/main.ts')
+    expectToolSummary('read', '{"path":"C:/repo/src/main.ts","line":1}', 'C:/repo/src/main.ts')
   })
 
   it('prefers path over offset in read summaries', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'read',
-            params: '{"offset":5000,"path":"/tmp/a.ts"}'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('/tmp/a.ts')
+    expectToolSummary('read', '{"offset":5000,"path":"/tmp/a.ts"}', '/tmp/a.ts')
   })
 
   it('prefers path over limit in read summaries', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'read',
-            params: '{"limit":200,"path":"/tmp/a.ts"}'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('/tmp/a.ts')
+    expectToolSummary('read', '{"limit":200,"path":"/tmp/a.ts"}', '/tmp/a.ts')
   })
 
   it('prefers path over content in write summaries', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'write',
-            params: '{"content":"hello world","path":"/tmp/a.ts"}'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('/tmp/a.ts')
+    expectToolSummary('write', '{"content":"hello world","path":"/tmp/a.ts"}', '/tmp/a.ts')
   })
 
   it('uses the first query value as summary text', () => {
@@ -533,37 +498,15 @@ describe('MessageBlockToolCall', () => {
   })
 
   it('stringifies nested first parameter values into a single-line summary', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'custom_tool',
-            params: '{"payload":{"foo":"bar","nested":{"ok":true}},"other":1}'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe(
+    expectToolSummary(
+      'custom_tool',
+      '{"payload":{"foo":"bar","nested":{"ok":true}},"other":1}',
       '{"foo":"bar","nested":{"ok":true}}'
     )
   })
 
   it('falls back to raw params when the summary source is not JSON', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'exec',
-            params: 'raw-shell-command --flag value'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe(
-      'raw-shell-command --flag value'
-    )
+    expectToolSummary('exec', 'raw-shell-command --flag value', 'raw-shell-command --flag value')
   })
 
   it('always exposes the full summary in the title attribute', () => {
@@ -625,33 +568,11 @@ describe('MessageBlockToolCall', () => {
   })
 
   it('shows command summary text', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'exec',
-            params: '{"command":"pnpm run dev","background":true}'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('pnpm run dev')
+    expectToolSummary('exec', '{"command":"pnpm run dev","background":true}', 'pnpm run dev')
   })
 
   it('prefers command over earlier boolean fields in exec summaries', () => {
-    const wrapper = mount(MessageBlockToolCall, {
-      props: {
-        block: createBlock({
-          tool_call: {
-            name: 'exec',
-            params: '{"background":true,"command":"pnpm run dev"}'
-          }
-        })
-      }
-    })
-
-    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('pnpm run dev')
+    expectToolSummary('exec', '{"background":true,"command":"pnpm run dev"}', 'pnpm run dev')
   })
 
   it('renders raw params in the expanded panel', async () => {

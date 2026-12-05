@@ -1,6 +1,4 @@
 <template>
-  <!-- 此文件已经废弃，只用于兼容展示旧的tool_call 请勿修改此文件 -->
-  <!-- This file is deprecated and is only for compatibility to display old tool_calls. Please do not modify this file -->
   <div>
     <div
       class="flex w-[360px] h-[40px] max-w-full break-all shadow-sm my-2 items-center gap-2 rounded-lg border bg-card text-card-foreground"
@@ -45,13 +43,11 @@ import { Spinner } from '@shadcn/components/ui/spinner'
 import { useI18n } from 'vue-i18n'
 import type { ProcessedPart } from '@/composables/useArtifacts'
 
-// 创建一个安全的翻译函数
 const t = (() => {
   try {
     const { t } = useI18n()
     return t
   } catch (e) {
-    // 如果 i18n 未初始化，提供默认翻译
     return (key: string) => {
       if (key === 'toolCall.calling') return '工具调用中'
       if (key === 'toolCall.response') return '工具响应中'
@@ -100,15 +96,11 @@ const getToolCallStatus = () => {
     case 'error':
       return t('toolCall.error')
     default:
-      // 处理其他可能的状态，包括未来可能添加的'permission'
       return t(`toolCall.${props.block.tool_call.status}`) || ''
   }
 }
 
-// 辅助函数，用于判断是否显示权限图标
 const showPermissionIcon = () => {
-  // 这里只是示意，实际上需要根据具体的业务逻辑来实现
-  // 例如，可以根据某些属性来判断是否需要显示权限图标
-  return false // 暂时默认不显示，等待后续实现
+  return false
 }
 </script>

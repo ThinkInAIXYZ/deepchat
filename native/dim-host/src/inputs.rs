@@ -1,5 +1,3 @@
-//! Product presentation metadata is a namespaced, non-context extension fact.
-//! Only dim's Branch facade can admit the associated user input.
 use dim_agent_capabilities::{
     agent_loop::AgentLoop,
     input_queue::{InputQueue, Withdrawal},
@@ -812,7 +810,6 @@ mod tests {
             _ => unreachable!(),
         };
 
-        // Subsequent user turn starts while a stale cancel for sub-1 arrives.
         call_method(
             &session,
             "session.deepchat_inputs.submit",

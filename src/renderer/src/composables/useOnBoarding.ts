@@ -23,15 +23,6 @@ export interface UseOnBoardingReturn {
   cutoutPathD: ComputedRef<string>
 }
 
-/**
- * Reactive spotlight cutout geometry. Tracks the target element and viewport
- * via ResizeObserver (through @vueuse/core), so updates land in the same layout
- * pass as the window resize and do not lag behind the compositor.
- *
- * The returned `pathD` follows driver.js' technique: a single SVG `<path>` with
- * `fill-rule: evenodd` — outer subpath covers the viewport, inner rounded-rect
- * subpath cuts the spotlight hole.
- */
 export function useOnBoarding(
   targetEl: MaybeRefOrGetter<HTMLElement | null>,
   options: UseOnBoardingOptions = {}
@@ -52,10 +43,6 @@ export function useOnBoarding(
     update: updateTargetBounds
   } = useElementBounding(targetElRef)
 
-  // Viewport changes via window resize don't necessarily change the target's
-  // box size, so its own ResizeObserver may not fire. Re-read its rect when the
-  // viewport resizes; this runs before the next paint and keeps the cutout in
-  // sync with the layout pass.
   watch([viewportWidth, viewportHeight], () => updateTargetBounds())
 
   const spotlightRect = computed<SpotlightRect | null>(() => {

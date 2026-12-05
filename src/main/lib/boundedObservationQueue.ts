@@ -104,9 +104,7 @@ export class BoundedObservationQueue<TObservation> {
       this.unreportedDropped = 0
       try {
         this.dispatch(this.options.createDroppedObservation(droppedCount))
-      } catch {
-        // Diagnostics must remain fail-open even when loss reporting is malformed.
-      }
+      } catch {}
       if (this.pending.length > 0) {
         this.scheduleDrain()
         return
@@ -119,9 +117,7 @@ export class BoundedObservationQueue<TObservation> {
     try {
       const result = this.options.observe(observation)
       if (result) void result.catch(() => undefined)
-    } catch {
-      // Diagnostics must not alter the observed operation.
-    }
+    } catch {}
   }
 
   private recordDropped(count: number): void {

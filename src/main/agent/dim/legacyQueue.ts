@@ -27,7 +27,6 @@ interface Options {
 const prefix = 'legacy-queue:'
 export const isDimLegacyDraft = (id: string): boolean => id.startsWith(prefix)
 
-/** Explicit conversion/admission of old unsubmitted drafts; this class never waits for or drives turns. */
 export class DimLegacyQueue {
   constructor(private readonly options: Options) {}
 
@@ -85,8 +84,6 @@ export class DimLegacyQueue {
     await this.options.prepareNative(sessionId)
     const { drafts } = await this.read(sessionId)
     let admitted = false
-    // One user command prepares a batch. Native Branch.input queues each accepted item and
-    // InputQueue schedules all turns, including when the desktop connection disappears.
     for (const item of drafts.inputs) {
       if (item.state === 'retry_required' || item.state === 'claimed') continue
       const result = await this.admit(sessionId, prefix + item.id)
@@ -129,8 +126,6 @@ export class DimLegacyQueue {
         )
       : undefined
     this.current(state.binding)
-    // The canonical draft and Branch.lookup are the durable intent. A lost receipt is
-    // resolved by the native list/lookup before a repeated admission can run any input twice.
     const receipt = await state.client.call<{ inputId: string }>('session.deepchat_inputs.submit', {
       sessionId: state.binding.dimSessionId,
       branchId: state.binding.branchId,
