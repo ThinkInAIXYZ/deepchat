@@ -237,6 +237,8 @@ export class BrowserTab {
     }
     beforeDispatch?.()
     signal?.throwIfAborted()
+    const handledDialog =
+      method === 'Page.handleJavaScriptDialog' ? this.activeJavaScriptDialog : null
     const responsePromise = session.sendCommand(method, params ?? {})
     onDispatched?.()
     const response = await this.awaitCdpCommandResponse(
@@ -249,7 +251,9 @@ export class BrowserTab {
     signal?.throwIfAborted()
 
     if (method === 'Page.handleJavaScriptDialog') {
-      this.activeJavaScriptDialog = null
+      if (handledDialog !== null && this.activeJavaScriptDialog === handledDialog) {
+        this.activeJavaScriptDialog = null
+      }
     } else if (method === 'Page.navigate') {
       const navigationResponse = response as {
         loaderId?: string

@@ -933,4 +933,74 @@ describe('BrowserTab', () => {
     webContents.debugger.emit('detach', {}, 'canceled_by_user')
     await expectation
   })
+
+  it('preserves a second JavaScript dialog opened before the first dismissal command resolves', async () => {
+    const { tab, webContents, screenshotManager } = createTab()
+    await makePageInteractive(tab, webContents)
+
+    await tab.sendCdpCommand('Runtime.evaluate', { expression: '1' })
+    webContents.debugger.sendCommand.mockClear()
+
+    let resolveFirstDismiss!: (value: Record<string, unknown>) => void
+    let dismissCount = 0
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      if (method === 'Page.handleJavaScriptDialog') {
+        dismissCount += 1
+        if (dismissCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirstDismiss = resolve
+          })
+        }
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {
+          result: true
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'First dialog'
+    })
+
+    let firstDispatched = false
+    const firstDismiss = tab.sendCdpCommand(
+      'Page.handleJavaScriptDialog',
+      { accept: true },
+      undefined,
+      () => {
+        firstDispatched = true
+      }
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(firstDispatched).toBe(true)
+
+    webContents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {
+      result: true
+    })
+    webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Second dialog'
+    })
+
+    resolveFirstDismiss({})
+    await expect(firstDismiss).resolves.toEqual({})
+
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).rejects.toThrow(
+      'Cannot run CDP command Page.captureScreenshot while a JavaScript confirm dialog is open ("Second dialog"). Handle it first with Page.handleJavaScriptDialog.'
+    )
+    await expect(tab.takeScreenshot()).rejects.toThrow(
+      'Cannot run CDP command Page.captureScreenshot while a JavaScript confirm dialog is open ("Second dialog"). Handle it first with Page.handleJavaScriptDialog.'
+    )
+    expect(webContents.debugger.sendCommand).not.toHaveBeenCalledWith(
+      'Page.captureScreenshot',
+      expect.anything()
+    )
+    expect(screenshotManager.captureScreenshot).not.toHaveBeenCalled()
+
+    await expect(
+      tab.sendCdpCommand('Page.handleJavaScriptDialog', { accept: true })
+    ).resolves.toEqual({})
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).resolves.toEqual({})
+  })
 })
