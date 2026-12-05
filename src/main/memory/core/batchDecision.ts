@@ -160,8 +160,6 @@ export function parseBatchDecisionResults(
   } catch {
     return new Map()
   }
-  // Accept a single object only for a one-candidate batch. This keeps the batch
-  // boundary fail-safe while tolerating providers that omit the outer array.
   const single = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
   const singleCandidateIndex = single?.candidateIndex
   const items: unknown[] = Array.isArray(parsed)

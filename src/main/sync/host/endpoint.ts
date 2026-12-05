@@ -38,7 +38,6 @@ import type { IssuedSyncHostDevice, SyncHostDeviceStore } from './devices'
 import type { SyncHostPairingAuthority } from './pairing'
 import type { SyncHostSnapshotSource } from './snapshot'
 
-/** Stable v1 transfer capabilities; auxiliary preparation is not negotiated. */
 const HOST_CAPABILITIES: SyncHostCapability[] = ['snapshot', 'range']
 const HANDLED_PATHS = new Set([
   SYNC_HOST_HANDSHAKE_PATH,
@@ -68,7 +67,6 @@ export interface SyncHostEndpointDeps {
   getHostId: () => string
   getAppVersion: () => string
   logger?: SyncHostEndpointLogger
-  /** Overridable for tests; production uses the shared contract default. */
   requestReceiveTimeoutMs?: number
 }
 
@@ -77,12 +75,6 @@ interface RangeSelection {
   end: number
 }
 
-/**
- * Loopback-only HTTP endpoint served through the user's Cloudflare Tunnel.
- *
- * Binding is hard-coded to `127.0.0.1`: the tunnel connector dials this listener from the same
- * machine, so no other interface must ever be reachable. Only `handshake` is unauthenticated.
- */
 export class SyncHostEndpoint {
   private server: http.Server | null = null
   private boundPort = 0
@@ -124,10 +116,6 @@ export class SyncHostEndpoint {
 
     server.on('connection', (socket) => {
       if (this.sockets.size >= SYNC_HOST_MAX_CONNECTIONS) {
-        // Refusing the newcomer would let anyone who learns the hostname hold every slot with
-        // stalled connections and deny the legitimate device — including the user's own pairing.
-        // Drop the oldest connection that is not streaming a response instead: an in-flight
-        // download is never sacrificed, and the newcomer always gets in.
         const victim = this.oldestNonStreamingSocket()
         if (!victim) {
           socket.destroy()
@@ -149,8 +137,6 @@ export class SyncHostEndpoint {
       })
     })
 
-    // A post-listen server error (accept failure: EMFILE/ENFILE/ECONNABORTED) would otherwise be an
-    // unhandled EventEmitter error and take down the main process.
     server.on('error', (error) => {
       this.deps.logger?.warn('[SyncHost] Endpoint server error', {
         error: error instanceof Error ? error.message : String(error)
@@ -183,8 +169,6 @@ export class SyncHostEndpoint {
     for (const socket of this.sockets.keys()) socket.destroy()
     this.sockets.clear()
     const closed = await this.closeServer(server)
-    // `server.listening` is already false the moment close() is called, even with connections still
-    // open, so the only honest signal that the listener survived the deadline is the close callback.
     if (!closed) {
       this.deps.logger?.warn('[SyncHost] Listener did not close within the deadline')
     }
@@ -192,7 +176,6 @@ export class SyncHostEndpoint {
     this.boundPort = 0
   }
 
-  /** Resolves true when the listener actually closed, false when the deadline was reached first. */
   private async closeServer(server: http.Server): Promise<boolean> {
     return await new Promise<boolean>((resolve) => {
       let settled = false
@@ -268,8 +251,6 @@ export class SyncHostEndpoint {
         return
       }
 
-      // Authentication comes before path and method handling: an unauthenticated caller must not be
-      // able to tell which routes exist, or which methods they accept, from the response.
       const device = this.authenticate(request)
       if (!device) {
         if (clientIp && !this.consumeRateLimit(`anon:${clientIp}`)) {
@@ -284,8 +265,6 @@ export class SyncHostEndpoint {
       authenticatedDeviceId = device.deviceId
       response.setHeader(SYNC_HOST_DEVICE_HEADER, device.deviceId)
 
-      // The limiter runs before path and method handling: a paired device hammering unknown paths
-      // would otherwise never be charged, and every 404 it earns evicts a legitimate audit entry.
       if (!this.consumeRateLimit(device.deviceId)) {
         this.respondJson(response, 429, { error: 'rate_limited' })
         this.audit({ method, path, status: 429, bytes: 0, deviceId: device.deviceId, clientIp })
@@ -355,7 +334,6 @@ export class SyncHostEndpoint {
         return
       }
 
-      // Declared by the protocol but not served by this build yet (push, events).
       this.respondJson(response, 501, { error: 'not_implemented' })
       this.audit({ method, path, status: 501, bytes: 0, deviceId: device.deviceId, clientIp })
     } catch (error) {
@@ -428,11 +406,8 @@ export class SyncHostEndpoint {
       return
     }
 
-    // Captured before consuming so a failure after the code was spent can hand it back.
     const outstanding = this.deps.pairing.current()
     const outcome = this.deps.pairing.consume(validation.data.code)
-    // Invalid and expired codes share one response so a caller cannot probe code state. Repeated
-    // failures cost the caller's own budget, never the user's code.
     if (outcome !== 'accepted') {
       if (clientIp) this.consumePairFailureBudget(clientIp, true)
       this.respondJson(response, 401, { error: 'pairing_failed' })
@@ -450,8 +425,6 @@ export class SyncHostEndpoint {
         replicaId: validation.data.replicaId
       })
     } catch (error) {
-      // The code was spent but no device exists. Burning it would force the user to generate a new
-      // one for a failure that was not theirs, so it is restored and the error still surfaces.
       if (outstanding) this.deps.pairing.restore(outstanding.code, outstanding.expiresAt)
       if (error instanceof Error && error.message === 'sync.tunnel.error.duplicateReplica') {
         const bytes = this.respondJson(response, 409, { error: 'duplicateReplica' })
@@ -503,10 +476,6 @@ export class SyncHostEndpoint {
     deviceId: string,
     clientIp: string | null
   ): Promise<void> {
-    // The abort hook must be attached before the first await. Resolving the snapshot can take
-    // seconds on a large package, and if the client disconnects in that window the response's
-    // `close` has already fired: a listener attached afterwards never runs, so the handler would
-    // hang forever, leak the read stream and never audit the request.
     let gone = this.isResponseGone(response)
     const markGone = (): void => {
       gone = true
@@ -542,8 +511,6 @@ export class SyncHostEndpoint {
     }
 
     if (snapshot.size === 0) {
-      // An empty package cannot be streamed with a range; report it as an empty body rather than
-      // letting createReadStream reject on a negative end offset.
       const bytes = this.respondJson(response, 409, { error: 'empty_snapshot' })
       this.audit({ method, path, status: 409, bytes, deviceId, clientIp })
       return
@@ -564,7 +531,6 @@ export class SyncHostEndpoint {
     }
     response.writeHead(status, headers)
     if (this.isResponseGone(response)) {
-      // The peer vanished while the headers were being written; nothing below would ever settle.
       this.audit({ method, path, status: 499, bytes: 0, deviceId, clientIp })
       return
     }
@@ -586,28 +552,22 @@ export class SyncHostEndpoint {
           bytesWritten += chunk.length
         })
         stream.on('error', () => {
-          // Headers and Content-Length are already sent, so the body cannot be completed honestly.
-          // Abort the connection instead of leaving the client to wait for the request timeout.
           response.destroy()
           finish()
         })
         stream.on('end', () => {
           response.end()
         })
-        // Protect this connection from slot eviction for as long as the body is being written.
         this.markStreaming(request.socket)
         stream.pipe(response)
       })
     } finally {
-      // The socket outlives the response on keep-alive: leaving it marked streaming would make it
-      // unevictable, and 32 such sockets would turn the ceiling into a wall for every newcomer.
       this.clearStreaming(request.socket)
     }
 
     this.audit({
       method,
       path,
-      // 499 (client closed request) records an aborted transfer rather than claiming success.
       status: completed ? status : 499,
       bytes: bytesWritten,
       deviceId,
@@ -641,9 +601,7 @@ export class SyncHostEndpoint {
     let publicOrigin = ''
     try {
       publicOrigin = new URL(this.deps.getPublicUrl?.() ?? '').origin
-    } catch {
-      // A temporary tunnel has no public address until its connector is ready.
-    }
+    } catch {}
     const publicHost = publicOrigin ? new URL(publicOrigin).host : ''
     if (host !== localHost && host !== publicHost) return false
     const origin = request.headers.origin
@@ -654,7 +612,6 @@ export class SyncHostEndpoint {
     )
   }
 
-  /** Only managed Cloudflare tunnels supply a trustworthy client IP header. */
   private resolveClientIp(request: http.IncomingMessage): string | null {
     const header = request.headers['cf-connecting-ip']
     if (
@@ -695,10 +652,6 @@ export class SyncHostEndpoint {
     return window.count <= SYNC_HOST_RATE_LIMIT_REQUESTS_PER_WINDOW
   }
 
-  /**
-   * Per-source pairing failure budget. `charge` records a failure; without it the call is a
-   * read-only check. A successful pairing clears the budget.
-   */
   private consumePairFailureBudget(key: string, charge: boolean): boolean {
     const now = Date.now()
     this.boundWindowMap(
@@ -720,11 +673,6 @@ export class SyncHostEndpoint {
     return entry.count < SYNC_HOST_PAIR_MAX_FAILURES_PER_WINDOW
   }
 
-  /**
-   * Keeps a windowed limiter map bounded: expired windows are dropped first, and if the map is still
-   * full the oldest entry is evicted. Pruning alone is not enough — inside one window nothing is
-   * expired, so a caller could otherwise grow the map without bound.
-   */
   private boundWindowMap<K, V extends { windowStart: number }>(
     map: Map<K, V>,
     limit: number,
@@ -742,7 +690,6 @@ export class SyncHostEndpoint {
     }
   }
 
-  /** Oldest connection that is not currently streaming a response body, or null if all are busy. */
   private oldestNonStreamingSocket(): net.Socket | null {
     for (const [socket, state] of this.sockets) {
       if (!state.streaming) return socket
@@ -760,10 +707,6 @@ export class SyncHostEndpoint {
     if (state) state.streaming = false
   }
 
-  /**
-   * Reads a bounded body. An oversized body is drained but not buffered, so the caller can still
-   * send a real 413 instead of resetting the connection under the client.
-   */
   private readBody(
     request: http.IncomingMessage,
     limit: number
@@ -794,14 +737,6 @@ export class SyncHostEndpoint {
     })
   }
 
-  /**
-   * Enforces the request-receive deadline per request.
-   *
-   * Node's own `requestTimeout` is only evaluated on the connections-checking interval (default
-   * 30 s), so a stalled body could keep a connection slot for far longer than the configured
-   * budget. This guard destroys the socket on the deadline; it is cleared once the request has
-   * been fully received, so it never interferes with a long response stream.
-   */
   private armRequestGuard(socket: net.Socket): void {
     this.clearRequestGuard(socket)
     const guard = setTimeout(() => {
@@ -819,12 +754,6 @@ export class SyncHostEndpoint {
     this.requestGuards.delete(socket)
   }
 
-  /**
-   * True when the peer is already gone, so nothing written below could reach it or settle.
-   *
-   * `destroyed`/`writableEnded` are checked together with the underlying socket because an aborted
-   * request can leave the response object alive but unwritable.
-   */
   private isResponseGone(response: http.ServerResponse): boolean {
     return (
       response.destroyed ||
@@ -851,13 +780,6 @@ export class SyncHostEndpoint {
     this.trimAudit()
   }
 
-  /**
-   * Records unauthenticated traffic, coalescing repeats from the same source into one entry.
-   *
-   * Anyone who learns the tunnel hostname can generate these (handshake included), and at the anon
-   * request budget a single source would otherwise evict the whole ring in minutes — erasing the
-   * evidence of earlier probes. One entry per source keeps the signal and bounds the noise.
-   */
   private auditAnonymous(entry: Omit<SyncHostAuditEntry, 'at' | 'suppressed'>): void {
     const key = entry.clientIp ?? 'unknown'
     const existing = this.anonymousAudit.get(key)

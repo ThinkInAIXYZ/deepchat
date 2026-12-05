@@ -236,7 +236,6 @@ describe('packaged CLI smoke', () => {
         stdout: expect.stringContaining('"code":"permission_denied"')
       })
 
-      // Observe rejection immediately: the CLI can exit before server cleanup finishes.
       const activeCli = Promise.allSettled([
         runPackagedCli([
           'model',

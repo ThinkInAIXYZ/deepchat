@@ -5,13 +5,6 @@ export type ChatScrollOfferResult = {
   replacedRequestId: number | null
 }
 
-/**
- * Enforces exclusive ownership of the physical chat scrollbar.
- *
- * There is never more than one active operation. Repeated requests from the
- * same owner are coalesced. A higher-priority request replaces the active one
- * atomically; lower-priority work is discarded instead of being replayed later.
- */
 export class ChatScrollOperationArbiter {
   private activeRequest: ChatScrollRequest | null = null
   private sessionEpoch: number | null = null

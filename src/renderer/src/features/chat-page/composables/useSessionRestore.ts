@@ -12,20 +12,10 @@ type UseSessionRestoreOptions = {
   messageStore: MessageStore
   sessionStore: SessionStore
   pendingInputStore: PendingInputStore
-  /** How many messages the initial restore of a session fetches. */
   initialRestoreCount: number
-  /** Fired when pending inputs finish loading while the restore is still current. */
   onSecondaryStateReady: (sessionId: string) => void
 }
 
-/**
- * Owns the session-restore epoch. Every async write into the session view must
- * capture `currentRestoreRequestId()` before its first await and re-check via
- * `canWriteSessionView` after each one; `beginSessionChange` / `deactivate`
- * bump the epoch so captured tokens from a previous session (or an unmounted
- * page) can never win the race. The first restore after startup is deferred
- * until the window is idle; later session switches restore immediately.
- */
 export function useSessionRestore(options: UseSessionRestoreOptions) {
   const { messageStore, sessionStore, pendingInputStore } = options
 
@@ -84,7 +74,6 @@ export function useSessionRestore(options: UseSessionRestoreOptions) {
     )
   }
 
-  /** Invalidates in-flight restores and drops any still-deferred restore task. */
   function beginSessionChange(): void {
     restoreRequestId += 1
     cancelScheduledRestore?.()
@@ -102,7 +91,6 @@ export function useSessionRestore(options: UseSessionRestoreOptions) {
     }
   }
 
-  /** Unmount path: closes the write gate for every captured token. */
   function deactivate(): void {
     isViewActive = false
     restoreRequestId += 1

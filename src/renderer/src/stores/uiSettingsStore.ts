@@ -354,8 +354,6 @@ export const useUiSettingsStore = defineStore('uiSettings', () => {
     })
   }
 
-  // Load and subscribe at store setup top level (not in a component lifecycle hook) so
-  // the global settings listener is not lost when the first consuming component unmounts.
   void loadSettings()
   setupListeners()
 

@@ -197,6 +197,8 @@ describe('MessageList', () => {
       wrapper.find('[data-message-id="a1"]').attributes('data-entrance-feedback')
     ).toBeUndefined()
 
+    await userRow.get('.user-item').trigger('animationend')
+    expect(userRow.classes()).toContain('message-row-entrance')
     await userRow.trigger('animationend', { animationName: 'message-row-in' })
     expect(userRow.attributes('data-entrance-feedback')).toBeUndefined()
   })

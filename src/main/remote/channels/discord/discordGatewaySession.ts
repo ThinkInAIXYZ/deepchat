@@ -1,4 +1,5 @@
 import { WebSocket } from 'undici'
+import { ReconnectDelay } from '../reconnectDelay'
 import type { DiscordRuntimeStatusSnapshot } from '../../types'
 import { DiscordApiRequestError, DiscordClient } from './discordClient'
 
@@ -49,12 +50,7 @@ const DISCORD_INVALID_SESSION_OP = 9
 const DISCORD_HELLO_OP = 10
 const DISCORD_HEARTBEAT_ACK_OP = 11
 const DISCORD_GATEWAY_RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 20_000] as const
-const DISCORD_GATEWAY_INTENTS =
-  (1 << 0) | // GUILDS
-  (1 << 9) | // GUILD_MESSAGES
-  (1 << 10) | // GUILD_MESSAGE_REACTIONS
-  (1 << 12) | // DIRECT_MESSAGES
-  (1 << 15) // MESSAGE_CONTENT
+const DISCORD_GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 10) | (1 << 12) | (1 << 15)
 
 const parseGatewayMessage = (input: string): DiscordGatewayPayload => {
   const payload = JSON.parse(input) as DiscordGatewayPayload
@@ -110,7 +106,7 @@ export class DiscordGatewaySession {
   private stopRequested = false
   private ws: WebSocket | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  private cancelReconnectDelay: (() => void) | null = null
+  private readonly reconnectDelay = new ReconnectDelay()
   private awaitingHeartbeatAck = false
   private sessionId: string | null = null
   private seq: number | null = null
@@ -139,7 +135,7 @@ export class DiscordGatewaySession {
       })
       .finally(() => {
         this.cleanupHeartbeat()
-        this.cancelReconnectDelay = null
+        this.reconnectDelay.cancel = null
         this.ws = null
         this.runPromise = null
         this.firstConnectedPromise = null
@@ -154,7 +150,7 @@ export class DiscordGatewaySession {
     this.stopRequested = true
     this.cleanupHeartbeat()
     this.rejectFirstConnected?.(new Error('Discord gateway session stopped before connection.'))
-    this.cancelReconnectDelay?.()
+    this.reconnectDelay.cancel?.()
     this.ws?.close()
     this.ws = null
     await this.runPromise
@@ -201,46 +197,9 @@ export class DiscordGatewaySession {
           state: 'backoff',
           lastError
         })
-        await this.waitForReconnectDelay(delayMs, signal)
+        await this.reconnectDelay.wait(delayMs, this.stopRequested, signal)
       }
     }
-  }
-
-  private async waitForReconnectDelay(ms: number, signal?: AbortSignal): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      if (this.stopRequested) {
-        resolve()
-        return
-      }
-
-      if (signal?.aborted) {
-        reject(new DOMException('Aborted', 'AbortError'))
-        return
-      }
-
-      const finishResolve = () => {
-        cleanup()
-        resolve()
-      }
-      const finishReject = (error: unknown) => {
-        cleanup()
-        reject(error)
-      }
-      const handleAbort = () => {
-        finishReject(new DOMException('Aborted', 'AbortError'))
-      }
-      const timeout = setTimeout(finishResolve, ms)
-      const cleanup = () => {
-        clearTimeout(timeout)
-        signal?.removeEventListener('abort', handleAbort)
-        if (this.cancelReconnectDelay === finishResolve) {
-          this.cancelReconnectDelay = null
-        }
-      }
-
-      this.cancelReconnectDelay = finishResolve
-      signal?.addEventListener('abort', handleAbort, { once: true })
-    })
   }
 
   private async connectOnce(signal?: AbortSignal): Promise<void> {
@@ -361,9 +320,7 @@ export class DiscordGatewaySession {
                 this.heartbeatTimer = setInterval(() => {
                   try {
                     sendHeartbeat()
-                  } catch {
-                    // The close handler will take over.
-                  }
+                  } catch {}
                 }, heartbeatInterval)
               }
 

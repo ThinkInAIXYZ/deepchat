@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { BaseTable } from '@/data/baseTable'
 
-/** Product reference identity, independent of native generations and transcript caches. */
 export class SessionReferenceEpochsTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'session_reference_epochs')

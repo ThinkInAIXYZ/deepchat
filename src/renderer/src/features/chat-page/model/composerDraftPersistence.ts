@@ -3,12 +3,6 @@ import type { MessageFile } from '@shared/types/agent-interface'
 import type { ComposerSessionDraft } from './composerDraftState'
 import { isComposerDraftEmpty } from './composerDraftState'
 
-/**
- * Per-session composer draft persistence. The draft (typed text, attachments, active skills and the
- * TipTap document) is kept in memory while the app runs so switching sessions restores it instantly,
- * and mirrored to localStorage so an app restart does not lose it. Empty drafts are never written and
- * remove any previously stored value.
- */
 const COMPOSER_DRAFT_STORAGE_PREFIX = 'deepchat.composerDraft.v1.'
 const DRAFT_PERSISTENCE_DEBOUNCE_MS = 400
 
@@ -150,7 +144,6 @@ export function loadComposerDraftFromStorage(sessionId: string): ComposerSession
     }
     return draft
   } catch {
-    // Corrupted or unreadable draft payloads are treated as absent; the user just gets a clean box.
     return null
   }
 }
@@ -166,9 +159,7 @@ export function saveComposerDraftToStorage(sessionId: string, draft: ComposerSes
       return
     }
     storage.setItem(storageKey(sessionId), JSON.stringify(toPersistableDraft(draft)))
-  } catch {
-    // Storage can be unavailable (private mode, quota). Draft persistence is best-effort.
-  }
+  } catch {}
 }
 
 export function clearComposerDraftFromStorage(sessionId: string): void {
@@ -178,9 +169,7 @@ export function clearComposerDraftFromStorage(sessionId: string): void {
   }
   try {
     storage.removeItem(storageKey(sessionId))
-  } catch {
-    // Ignore storage failures; the in-memory draft still works for this run.
-  }
+  } catch {}
 }
 
 export { DRAFT_PERSISTENCE_DEBOUNCE_MS }

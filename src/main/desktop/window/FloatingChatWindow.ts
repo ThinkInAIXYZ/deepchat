@@ -227,22 +227,18 @@ export class FloatingChatWindow {
 
     let finalX: number
 
-    // 1. Prioritize placing the window on the right side of the button
     const rightPositionX = buttonBounds.x + buttonBounds.width + gap
     if (rightPositionX + windowWidth <= workArea.x + workArea.width) {
       finalX = rightPositionX
     } else {
-      // 2. If right side has no space, try the left side
       const leftPositionX = buttonBounds.x - windowWidth - gap
       if (leftPositionX >= workArea.x) {
         finalX = leftPositionX
       } else {
-        // 3. Fallback: If both sides lack space, align window's right edge with screen's right edge.
         finalX = workArea.x + workArea.width - windowWidth
       }
     }
 
-    // Calculate vertical position: try to center with the button, but stay within screen bounds.
     const idealY = buttonBounds.y + (buttonBounds.height - windowHeight) / 2
     const finalY = Math.max(
       workArea.y,

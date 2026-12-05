@@ -29,13 +29,11 @@ async function mountRail(props: Partial<InstanceType<typeof ChatMinimap>['$props
     }
   })
   const rail = wrapper.get('[data-testid="chat-minimap-rail"]').element as HTMLElement
-  // jsdom reports a zero-sized rect, which would make every position collapse onto the top.
   rail.getBoundingClientRect = () =>
     ({ top: 0, left: 0, bottom: railHeight, right: 40, width: 40, height: railHeight }) as DOMRect
   return { wrapper, rail }
 }
 
-// jsdom has no PointerEvent, and the rail only reads clientY, so a MouseEvent carries the position.
 function pointerAtPx(rail: HTMLElement, offsetY: number, type = 'pointermove') {
   rail.dispatchEvent(new MouseEvent(type, { bubbles: true, clientY: offsetY }))
 }
@@ -75,7 +73,6 @@ describe('ChatMinimap', () => {
     const { wrapper } = await mountRail()
     const rail = wrapper.get('[data-testid="chat-minimap-rail"]')
 
-    // The window sits on m2, so stepping down reaches m3 and stepping up reaches m1.
     await rail.trigger('keydown', { key: 'ArrowDown' })
     await rail.trigger('keydown', { key: 'ArrowUp' })
     await rail.trigger('keydown', { key: 'Home' })

@@ -48,7 +48,6 @@
       </div>
     </div>
 
-    <!-- API Key 获取提示 -->
     <div class="px-4 text-xs text-muted-foreground">
       {{ t('mcp.market.keyHelpText') }}
       <DcButton
@@ -329,7 +328,6 @@ const onScroll = () => {
   const scrollHeight = el.scrollHeight
   const nearBottom = scrollTop + clientHeight >= scrollHeight - 400
 
-  // 正常滚动加载
   if (hasMore.value && nearBottom) {
     void fetchPage()
   }

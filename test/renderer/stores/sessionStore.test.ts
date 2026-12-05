@@ -470,7 +470,6 @@ describe('sessionStore.getFilteredGroups', () => {
     expect(sessionClient.onUpdated).toHaveBeenCalledTimes(2)
     stop()
     sessionClient.getActive.mockResolvedValue({ session: createSession() })
-    // A stale cleanup cannot disconnect the remounted window.
     const listener = sessionClient.onUpdated.mock.calls.at(-1)![0]
     listener({
       reason: 'activated',

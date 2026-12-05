@@ -110,7 +110,6 @@ describe('Wave 3 extraction characterization', () => {
   })
 })
 
-// extractAndStore end-to-end (fake LLM + fake repo): exercises the decoupled extraction chain.
 describe('MemoryService.extractAndStore', () => {
   it('extracts, dedupes, and writes pending memories; returns retryable failure when disabled', async () => {
     const { MemoryService } = await import('@/memory')
@@ -142,7 +141,6 @@ describe('MemoryService.extractAndStore', () => {
       })
     })
 
-    // Disabled non-empty spans are retryable because they may have been queued while enabled.
     const none = await presenter.extractAndStore({
       agentId: 'off',
       spanText: 'User: hi',
@@ -159,7 +157,6 @@ describe('MemoryService.extractAndStore', () => {
     expect(empty).toEqual({ ok: true, createdIds: [] })
     expect(generateText).not.toHaveBeenCalled()
 
-    // enabled → extracts and writes
     const created = await presenter.extractAndStore({
       agentId: 'on',
       spanText: 'User: I prefer redis',
@@ -167,14 +164,10 @@ describe('MemoryService.extractAndStore', () => {
     })
     if (!created.ok) throw new Error('expected extraction to succeed')
     expect(created.createdIds).toHaveLength(1)
-    // triage (KEEP) + extraction
     expect(generateText).toHaveBeenCalledTimes(2)
-    // listByAgent hides the internal working-memory cache row a mutation rebuilds, so this counts
-    // only the extracted memory (countByAgent would also include that internal row).
     expect(repo.listByAgent('on').length).toBe(1)
     expect(repo.listByAgent('on')[0].created_at).toBe(1_725_192_000_123)
 
-    // second identical extraction succeeds but dedupes → no new ids
     const again = await presenter.extractAndStore({
       agentId: 'on',
       spanText: 'User: I prefer redis',
@@ -377,7 +370,6 @@ describe('MemoryService.extractAndStore triage gate, cheap model, lineage', () =
 })
 
 describe('MemoryService.maybeReflect cheap model', () => {
-  // Importance sums past REFLECTION_IMPORTANCE_THRESHOLD (5.0) so the reflection actually fires.
   async function buildWithMemories(config: any, generateText: any, count = 6) {
     const { MemoryService } = await import('@/memory')
     const repo = makeFakeRepo()
@@ -510,10 +502,8 @@ describe('MemoryService.maybeReflect cheap model', () => {
       const { presenter, repo } = await buildWithMemories({ memoryEnabled: true }, generateText)
       expect(await presenter.maybeReflect('a', { providerId: 'p', modelId: 'm' })).toBeNull()
       expect(generateText).toHaveBeenCalledTimes(1)
-      // No new units: the same batch must not re-trigger the model.
       expect(await presenter.maybeReflect('a', { providerId: 'p', modelId: 'm' })).toBeNull()
       expect(generateText).toHaveBeenCalledTimes(1)
-      // Fresh high-importance units past the attempt watermark re-open the trigger.
       for (let i = 0; i < 6; i += 1) {
         repo.insert({
           id: `n${i}`,

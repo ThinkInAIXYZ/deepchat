@@ -18,8 +18,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isNullSchema = (value: unknown): boolean => isRecord(value) && value.type === 'null'
 
-// Zod can leave compatible scalar constraints in allOf, including inside merged
-// object intersections. Flatten only when no keyword would be overwritten.
 const flattenIntersections = (value: unknown): void => {
   if (Array.isArray(value)) {
     value.forEach(flattenIntersections)
@@ -29,7 +27,6 @@ const flattenIntersections = (value: unknown): void => {
     return
   }
 
-  // Visit schema positions, not literal values in default, examples, const or enum.
   for (const key of ['properties', 'patternProperties', '$defs', 'definitions']) {
     if (isRecord(value[key])) {
       Object.values(value[key]).forEach(flattenIntersections)

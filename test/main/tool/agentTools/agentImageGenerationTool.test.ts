@@ -147,8 +147,6 @@ describe('Agent image generation tool', () => {
     'rejects oversized encoded payloads with prefix %s',
     async (prefix) => {
       manager = buildManager(vi.fn(async (data: string) => data))
-      // Encoded character length is just above the 2 MiB limit while the decoded payload is only
-      // ~1.5 MiB — the limit is enforced on the encoded base64 payload, not decoded byte size.
       const payload = 'A'.repeat(2 * 1024 * 1024 + 1)
       generateImageStandalone.mockResolvedValue({
         providerId: 'openai',

@@ -248,9 +248,6 @@ function isStaleOrSameSessionUpdate(existing: UISession, update: UISession): boo
   const hasExistingRevision = Number.isFinite(existingRevision)
   const hasUpdateRevision = Number.isFinite(updateRevision)
 
-  // A durable revision is authoritative. A legacy/unversioned read must never
-  // replace a row that has already been ordered by a revision, even if its wall
-  // clock happens to be later.
   if (hasExistingRevision || hasUpdateRevision) {
     if (!hasUpdateRevision) return true
     if (!hasExistingRevision) return false
@@ -259,8 +256,6 @@ function isStaleOrSameSessionUpdate(existing: UISession, update: UISession): boo
 
   const existingUpdatedAt = existing.updatedAt
   const updateUpdatedAt = update.updatedAt
-  // During migration, snapshots without a durable revision retain the former
-  // timestamp guard until a revisioned row is observed.
   return (
     Number.isFinite(existingUpdatedAt) &&
     Number.isFinite(updateUpdatedAt) &&
@@ -299,16 +294,12 @@ export const useSessionStore = defineStore('session', () => {
   let requestedGroupMode: GroupMode = DEFAULT_GROUP_MODE
   let initialPageRequestId = 0
   let nextPageRequestId = 0
-  // A list epoch protects the first-page/pagination cursor chain. Targeted updates
-  // only merge individual rows, so they must not invalidate an in-flight next page.
   let sessionListEpoch = 0
   let sessionByIdsRefreshRevision = 0
   const sessionByIdRefreshRevisions = new Map<string, number>()
   let targetedSessionCommitRevision = 0
   const targetedSessionCommitRevisions = new Map<string, number>()
   const observedSessionStatuses = new Map<string, { version: number; status: UISessionStatus }>()
-  // Deleted sessions must stay absent while requests started before their deletion settle.
-  // Imports clear these tombstones because backups can restore previously deleted IDs.
   const removedSessionIds = new Set<string>()
   let sessionByIdsErrorRevision: number | null = null
   let compactionSyncRequestId = 0
@@ -593,17 +584,12 @@ export const useSessionStore = defineStore('session', () => {
 
   const removeSessions = (sessionIds: string[]): void => {
     const targetIds = new Set(sessionIds)
-    // A dropped in-flight first page must be re-requested, or the sidebar sits
-    // with no skeleton, no rows, and no error until an unrelated event fires.
     const hadPendingInitialFetch = sessionFetchPromise !== null || loading.value
-    // Invalidate every in-flight list response and per-ID refresh for deleted rows.
-    // This also lets their finally blocks retire loading state without changing it.
     sessionListEpoch += 1
     initialPageRequestId += 1
     nextPageRequestId += 1
     loading.value = false
     loadingMore.value = false
-    // A deleted row should not keep a superseded first-page request deduplicated.
     sessionFetchPromise = null
     for (const sessionId of targetIds) {
       removedSessionIds.add(sessionId)
@@ -737,14 +723,8 @@ export const useSessionStore = defineStore('session', () => {
       return
     }
 
-    // A same-revision full hydrate may enrich only runtime provider/model data. Its
-    // durable fields always come from the canonical committed row, so a late read
-    // cannot split the active shell from the sidebar.
     activeSessionSummary.value = {
       ...canonical,
-      // Session execution state is runtime-only and can be refreshed without a
-      // durable row mutation. Preserve it (with the observed event guard) while
-      // keeping every durable projection on the canonical list row.
       status: mapActiveSessionSnapshot(session).status,
       providerId: session.providerId,
       modelId: session.modelId
@@ -761,17 +741,12 @@ export const useSessionStore = defineStore('session', () => {
     const nextActiveSessionId = input.activeSessionId ?? null
 
     setActiveSessionId(nextActiveSessionId)
-    // A repeated bootstrap shell for the same selected session must not discard
-    // an already hydrated runtime summary before its durable revision guard runs.
     if (activeSessionSummary.value?.id !== nextActiveSessionId) {
       clearActiveSessionSummary()
     }
 
     if (input.activeSession?.id === nextActiveSessionId) {
       commitSessionSnapshot(input.activeSession)
-      // Startup shell data is only a hint. Prefer the canonical list row after
-      // its revision guard so a delayed bootstrap response cannot move any of
-      // the three active-session projections back in time.
       bootstrapActiveSession.value =
         sessions.value.find((session) => session.id === nextActiveSessionId) ?? null
     } else {
@@ -797,8 +772,6 @@ export const useSessionStore = defineStore('session', () => {
         const result = await sessionClient.listLightweight({
           limit: DEFAULT_SESSION_PAGE_SIZE,
           cursor: null,
-          // 侧边栏只展示 regular 会话；携带子代理会话会占用分页名额，
-          // 导致一页 30 条里的可见 regular 会话被显示层过滤后所剩无几。
           includeSubagents: false,
           prioritizeSessionId: options.prioritizeSessionId ?? undefined
         })
@@ -807,8 +780,6 @@ export const useSessionStore = defineStore('session', () => {
           return
         }
 
-        // Commit incoming entity snapshots before the first-page replacement so an
-        // active shell receives the same authoritative revision as the sidebar.
         commitSessionSnapshots(result.items)
         const nextSessions = result.items
           .map(mapSessionSnapshot)
@@ -816,8 +787,6 @@ export const useSessionStore = defineStore('session', () => {
         sessions.value = options.preserveExisting
           ? mergeSessions(sessions.value, nextSessions)
           : replaceSessionSnapshot(nextSessions, targetedCommitRevisionAtStart)
-        // Retained history belongs to the existing cursor chain. Refreshing its
-        // first page must not rewind pagination over rows that are already loaded.
         if (!options.preserveExisting || !hasLoadedInitialPage.value) {
           hasMore.value = result.hasMore
           nextCursor.value = result.nextCursor
@@ -849,7 +818,6 @@ export const useSessionStore = defineStore('session', () => {
       const result = await sessionClient.listLightweight({
         limit: DEFAULT_SESSION_PAGE_SIZE,
         cursor: cloneSessionPageCursor(nextCursor.value),
-        // 与首屏一致：仅分页 regular 会话，避免子代理会话占用页槽。
         includeSubagents: false
       })
 
@@ -941,8 +909,6 @@ export const useSessionStore = defineStore('session', () => {
         return
       }
 
-      // A newer request for the same ID wins, but disjoint IDs from concurrent
-      // targeted refreshes may safely merge independently.
       const acceptedItems = items.filter(
         (item) =>
           requestedRevisions.has(item.id) &&
@@ -963,8 +929,6 @@ export const useSessionStore = defineStore('session', () => {
         }
       }
 
-      // This background refresh may only clear an error it owns; first-page and
-      // pagination errors remain visible until their own request resolves.
       if (
         sessionByIdsErrorRevision !== null &&
         sessionByIdsErrorRevision <= refreshRevision &&
@@ -1103,9 +1067,7 @@ export const useSessionStore = defineStore('session', () => {
         await ensureGroupModeLoaded()
       }
       await setGroupMode(groupMode.value === 'time' ? 'project' : 'time')
-    } catch {
-      // setGroupMode already restores the visible state and records the failure.
-    }
+    } catch {}
   }
 
   function getPinnedSessions(agentId: string | null): UISession[] {

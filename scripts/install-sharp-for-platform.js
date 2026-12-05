@@ -1,20 +1,15 @@
 #!/usr/bin/env node
 
-/**
- * Update pnpm-workspace.yaml supportedArchitectures for different platforms
- */
 
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { platform, arch } from 'os';
 import YAML from 'yaml';
 
-// Get platform info from environment or system
 const targetOS = process.env.TARGET_OS || process.env.npm_config_os || platform();
 const targetArch = process.env.TARGET_ARCH || process.env.npm_config_arch || arch();
 
 console.log(`🎯 Configuring pnpm workspace for platform: ${targetOS}-${targetArch}`);
 
-// Define platform-specific configurations
 const platformConfigs = {
   'win32-x64': {
     os: ['current', 'win32'],
@@ -26,7 +21,7 @@ const platformConfigs = {
   },
   'linux-x64': {
     os: ['current', 'linux'],
-    cpu: ['current', 'x64', 'wasm32'], // Include wasm32 for Sharp WebAssembly
+    cpu: ['current', 'x64', 'wasm32'],
     libc: ['glibc'],
   },
   'linux-arm64': {
@@ -58,7 +53,6 @@ const workspaceFile = 'pnpm-workspace.yaml';
 try {
   let workspaceConfig = {};
 
-  // Read and parse existing file if it exists
   if (existsSync(workspaceFile)) {
     const existingContent = readFileSync(workspaceFile, 'utf8');
     try {
@@ -70,7 +64,6 @@ try {
     }
   }
 
-  // Update supportedArchitectures configuration
   workspaceConfig.supportedArchitectures = {
     os: config.os,
     cpu: config.cpu
@@ -79,7 +72,6 @@ try {
     workspaceConfig.supportedArchitectures.libc = config.libc;
   }
 
-  // Convert back to YAML with proper formatting
   const finalContent = YAML.stringify(workspaceConfig, {
     indent: 2,
     lineWidth: 0,

@@ -35,9 +35,6 @@ export class SessionDeletion implements SessionLifecycleDeletionPort {
     if (!session) return []
 
     const stageErrors: Array<{ stage: string; error: unknown }> = []
-    // Stop the parent producer before taking the orchestration and child snapshots. Runtime cleanup
-    // requests cancellation; the deletion gate supplies the stronger guarantee that no new child
-    // creation operation can enter while the asynchronous stack unwinds.
     try {
       await this.dependencies.runtime.cleanupSessionBackends(toAppSessionId(sessionId))
     } catch (error) {
@@ -74,7 +71,6 @@ export class SessionDeletion implements SessionLifecycleDeletionPort {
       }
     }
 
-    // Best-effort staged cleanup: never leave a zombie session row when later stages still work.
     try {
       await this.dependencies.state.destroySession(sessionId)
     } catch (error) {

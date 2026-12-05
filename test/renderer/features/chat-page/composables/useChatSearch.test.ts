@@ -53,8 +53,6 @@ const settleQuery = async (search: ReturnType<typeof createSearch>, query: strin
   await nextTick()
   await vi.advanceTimersByTimeAsync(150)
   await nextTick()
-  // The debounced watcher schedules the highlight refresh on the next animation
-  // frame; advance the faked rAF timer so the refresh actually runs.
   await vi.advanceTimersByTimeAsync(32)
   await nextTick()
 }

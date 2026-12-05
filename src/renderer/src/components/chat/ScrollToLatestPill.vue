@@ -4,17 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { DcBadge } from '@dc-ui/components/badge'
 import { DcButton } from '@dc-ui/components/button'
 
-/**
- * Floating "scroll to latest" affordance. It only requests scrolls: the chat scroll controller
- * remains the sole viewport writer.
- *
- * It returns to the bottom; the badge reports how many messages reach below the viewport. Fine
- * navigation through the conversation belongs to `ChatMinimap`, not to this pill.
- */
 const props = withDefaults(
   defineProps<{
     visible: boolean
-    /** Total of messages that reach below the viewport. */
     count?: number
   }>(),
   { count: 0 }

@@ -23,7 +23,6 @@ export interface DesktopSessionStateOptions {
   promptSettings: PromptSettingsPort
 }
 
-/** Product settings and identity, shared by ACP and dim. This class cannot execute an agent. */
 export class DesktopSessionState implements SessionStatePort {
   constructor(private readonly options: DesktopSessionStateOptions) {}
 
@@ -144,7 +143,6 @@ export class DesktopSessionState implements SessionStatePort {
       base,
       capabilityContext
     )
-    // A slow settings lookup must not recreate a session or overwrite a concurrent model switch.
     const current = this.require(sessionId)
     if (current.provider_id !== row.provider_id || current.model_id !== row.model_id)
       throw new Error('Session model changed while updating generation settings')

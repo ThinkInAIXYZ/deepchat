@@ -8,8 +8,6 @@ fn parts(message: &Message) -> &[MessagePart] {
     }
 }
 
-/// Keep the original timeline for rendering and recovery. Only settled HTML calls
-/// become receipts in provider requests, after the other results in their batch.
 pub(crate) fn prepare(request: &ModelRequest) -> Option<ModelRequest> {
     let mut messages = Vec::new();
     let mut changed = false;

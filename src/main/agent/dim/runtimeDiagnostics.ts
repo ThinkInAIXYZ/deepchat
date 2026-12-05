@@ -2,10 +2,6 @@ import type { DimRuntimeDiagnostic } from './runtimeSupervisor'
 
 const MAX_LOGGED_STDERR = 4096
 
-/**
- * Bearer tokens, `key=value` style secrets and long opaque tokens are masked, so a native
- * crash tail can be logged without carrying provider credentials.
- */
 export function redactDimStderr(value: string): string {
   return value
     .replace(/(authorization["']?\s*[:=][^\S\r\n]*)[^\r\n]+/giu, '$1***')
@@ -15,10 +11,6 @@ export function redactDimStderr(value: string): string {
     .slice(-MAX_LOGGED_STDERR)
 }
 
-/**
- * Production sink for native host lifecycle events: routine phases stay silent, while failures
- * log their phase, exit state and a bounded, redacted stderr tail.
- */
 export function createDimRuntimeDiagnostic(log: {
   warn(message: string, details: Record<string, unknown>): void
 }) {

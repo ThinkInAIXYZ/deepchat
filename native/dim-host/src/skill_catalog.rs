@@ -1,5 +1,3 @@
-//! Immutable, Session-owned product skill catalogs. Native read handles discovery
-//! and pagination; the context carries only the current catalog's file pointer.
 use dim_agent_capabilities::{
     host::SessionFilesHost,
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},

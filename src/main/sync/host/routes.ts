@@ -16,12 +16,6 @@ import {
 } from '@/routes/routeRegistry'
 import type { SyncHostService } from './index'
 
-/**
- * Renderer-facing control surface for host mode. Remote device traffic never uses these routes:
- * it arrives on the loopback endpoint and is authorized by device tokens. Every handler asserts a
- * renderer caller: enabling host mode opens a network listener and pairing mints device tokens, so
- * these must not be reachable from the local control plane even if the surface list changes.
- */
 export type SyncHostRoutePort = Pick<
   SyncHostService,
   | 'publishSnapshot'

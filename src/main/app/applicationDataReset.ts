@@ -41,9 +41,7 @@ function warnLauncherCleanupIncomplete(
       reason,
       ...(errorCode ? { errorCode } : {})
     })
-  } catch {
-    // Diagnostics are best-effort and must never block the data reset they describe.
-  }
+  } catch {}
 }
 
 async function removeOwnedLauncherForReset(

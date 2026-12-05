@@ -161,9 +161,7 @@ export type StandaloneSpeechGenerationResult = {
 
 export interface KeyStatus {
   remainNum?: number
-  /** Remaining quota */
   limit_remaining?: string
-  /** Used quota */
   usage?: string
 }
 
@@ -352,10 +350,6 @@ export interface ProviderRuntimePort {
     options?: { signal?: AbortSignal; swallowErrors?: boolean }
   ): Promise<string>
 
-  /**
-   * Evaluates typed questions against a state on a System One (Jev) provider and returns typed
-   * answers. This is not a text-generation call: the result is consumed by code, not rendered.
-   */
   runJudgment(
     providerId: string,
     modelId: string,

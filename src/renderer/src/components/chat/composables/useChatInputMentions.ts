@@ -110,8 +110,6 @@ export function useChatInputMentions(options: UseChatInputMentionsOptions) {
   const referenceSearchFailed = ref(false)
   let referenceSearchSequence = 0
   let referenceItems = new Set<AtSuggestionItem>()
-  // Reserve Enter/Tab while results are loading or selectable, so choosing a reference cannot
-  // accidentally submit the draft. An empty, settled menu leaves send/queue shortcuts available.
   const hasSelectableSuggestions = computed(
     () => isSuggestionMenuOpen.value && (suggestionLoading.value || suggestionItemCount.value > 0)
   )
@@ -131,7 +129,6 @@ export function useChatInputMentions(options: UseChatInputMentionsOptions) {
   const normalizedAgentId = computed(() => options.agentId.value?.trim() || 'deepchat')
   let unsubscribeAcpCommandsReady: (() => void) | null = null
 
-  // Stores the pending command/prompt context for the inline CommandForm
   const pendingFormData = ref<{
     type: 'command' | 'prompt'
     command?: AcpSessionCommand
@@ -338,9 +335,7 @@ export function useChatInputMentions(options: UseChatInputMentionsOptions) {
     }
   }
 
-  /** Insert a CommandForm block node at the given range */
   function insertCommandFormNode(editor: Editor, range: Range, attrs: Record<string, unknown>) {
-    // Clear the trigger text first, then insert the form node at the same position
     editor
       .chain()
       .focus()
@@ -622,9 +617,6 @@ export function useChatInputMentions(options: UseChatInputMentionsOptions) {
 
   const slashSuggestion = {
     char: '/',
-    // Slash commands are only valid at a command position: the start of the input or after a
-    // space. Allowing any preceding character (`allowedPrefixes: null`) made the trailing
-    // `/lody` of a URL, or a `src/main/index.ts` path, open the menu and swallow Enter.
     allowedPrefixes: [' '],
     items: ({ query }: { query: string }) => filterSlashItems(query),
     command: ({

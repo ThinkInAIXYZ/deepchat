@@ -1,6 +1,3 @@
-// src/shared/model.ts
-// Implement enum and runtime exports to avoid Vite errors
-
 import { normalizeCanonicalModelId } from './modelId'
 
 export enum ModelType {
@@ -10,10 +7,6 @@ export enum ModelType {
   ImageGeneration = 'imageGeneration',
   VideoGeneration = 'videoGeneration',
   TTS = 'tts',
-  /**
-   * A decision model (TypeSafe System One / Jev). It evaluates typed questions against a state
-   * and returns typed answers instead of generating text, so it is never chat-selectable.
-   */
   Judgment = 'judgment'
 }
 
@@ -68,7 +61,6 @@ function normalizeProviderValue(value: string | undefined): string {
   return value?.trim().toLowerCase() ?? ''
 }
 
-// Compatibility aliases for OpenAI image routes, not provider-independent model capabilities.
 export function isOpenAIImageGenerationModelId(modelId: string | undefined): boolean {
   const normalized = normalizeModelId(modelId)
   return (

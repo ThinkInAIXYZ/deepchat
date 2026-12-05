@@ -45,10 +45,6 @@ describe('fitJevReviewState', () => {
   })
 
   it('tightens further when the full shape still exceeds the budget', () => {
-    // With every scalar bounded, the `paths` array is the only dimension left that can exceed the
-    // budget, so this is what still reaches the tighter shapes. Punctuation-heavy entries because the
-    // estimator charges those most — the point is to exercise the fitting, not to claim this is a
-    // common shape. Realistically the widest shape fits, and the tighter ones are a safety net.
     const fitted = fitJevReviewState({
       request: buildRequest({
         permission: {
@@ -66,8 +62,6 @@ describe('fitJevReviewState', () => {
   })
 
   it('does not flag re-encoding the permission payload as truncation', () => {
-    // In a tighter shape the permission is re-encoded as JSON. That changes its form, not its content,
-    // so it must not refuse auto_allow for every action that happens to carry a permission payload.
     const fitted = fitJevReviewState({
       request: buildRequest({
         permission: {

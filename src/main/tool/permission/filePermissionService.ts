@@ -107,9 +107,6 @@ export class FilePermissionService {
     this.provisionalApprovals.delete(conversationId)
   }
 
-  /**
-   * Copy remembered path approvals from one conversation to another (e.g. parent → subagent).
-   */
   cloneConversation(sourceConversationId: string, targetConversationId: string): void {
     const sourceId = sourceConversationId?.trim()
     const targetId = targetConversationId?.trim()

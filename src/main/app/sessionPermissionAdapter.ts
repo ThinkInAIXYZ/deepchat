@@ -75,7 +75,6 @@ export function createSessionPermissionPort(dependencies: {
       toolPermissionBroker.cancelConversation(sessionId)
     },
     cloneSessionPermissions: (sourceSessionId, targetSessionId) => {
-      // Tool approvals are one-time and intentionally never inherited.
       toolPermissionBroker.cancelConversation(targetSessionId)
       commandPermissionService.cloneConversation(sourceSessionId, targetSessionId)
       filePermissionService.cloneConversation(sourceSessionId, targetSessionId)
@@ -148,7 +147,6 @@ export function createSessionPermissionPort(dependencies: {
         }
       }
 
-      // MCP execution uses the one-time request handled above.
       return { kind: 'granted' }
     },
     denyPermission: async (sessionId, requestId) => {

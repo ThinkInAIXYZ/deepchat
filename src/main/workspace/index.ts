@@ -105,9 +105,6 @@ const isSameOrDescendantPath = (targetPath: string, basePath: string): boolean =
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
 }
 
-// Git metadata usually lives in `<repo>/.git`, but linked worktrees, submodules and separate git
-// dirs keep it outside the working tree. Watch the directory that contains all metadata paths
-// instead of the whole repository, and never a filesystem root.
 const getGitWatchRoot = (metadataPaths: string[]): string | null => {
   const commonDir = metadataPaths
     .map((metadataPath) => path.dirname(metadataPath))
@@ -120,13 +117,6 @@ const getGitWatchRoot = (metadataPaths: string[]): string | null => {
   return path.dirname(commonDir) === commonDir ? null : commonDir
 }
 
-/**
- * Workspace lifecycle contract:
- * - Main process owns workspace invalidation production.
- * - Content watcher emits `fs`, git metadata watcher emits `git`.
- * - Renderer consumes invalidation events and decides whether to run a full or git-only refresh.
- * - `registerWorkspace` remains a pure security boundary; `watchWorkspace` controls watcher lifetime.
- */
 export class WorkspaceService implements WorkspaceServicePort {
   private readonly allowedPaths = new Map<string, string>()
   private readonly allowedExactPaths = new Set<string>()
@@ -289,8 +279,6 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
-  // @parcel/watcher matches globs against paths relative to the watch root.
-  // `.git/**/*` skips git internals but keeps the `.git` directory event that triggers git refresh.
   private createContentWatchExcludes(): string[] {
     return ['**/.git/**/*', ...WATCH_IGNORED_DIRS.map((segment) => `**/${segment}/**`)]
   }
@@ -508,10 +496,6 @@ export class WorkspaceService implements WorkspaceServicePort {
     await Promise.allSettled(closures)
   }
 
-  /**
-   * Check if a path is within allowed workspaces
-   * Uses realpathSync when possible and falls back to resolved paths for deleted files.
-   */
   private isPathAllowed(targetPath: string): boolean {
     const normalizedTarget = this.normalizePathForAccess(targetPath)
     return (
@@ -678,8 +662,6 @@ export class WorkspaceService implements WorkspaceServicePort {
     try {
       const result = await execFileAsync('git', args, {
         cwd: workspacePath,
-        // Background status must not rewrite .git/index: the git watcher would see the write and
-        // trigger another status refresh. Older git ignores this variable instead of failing.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024
@@ -990,8 +972,6 @@ export class WorkspaceService implements WorkspaceServicePort {
     const fileArgs = relativePath ? ['--', relativePath] : []
 
     try {
-      // `--find-renames` keeps renames as a single rename hunk instead of an
-      // unrelated delete + add pair.
       const [staged, unstaged] = await Promise.all([
         this.runGitCommand(workspacePath, ['diff', '--cached', '--find-renames', ...fileArgs]),
         this.runGitCommand(workspacePath, ['diff', '--find-renames', ...fileArgs])
@@ -999,11 +979,6 @@ export class WorkspaceService implements WorkspaceServicePort {
 
       let resolvedUnstaged = unstaged ?? ''
 
-      // Untracked (newly added) files produce no output from `git diff`, so the
-      // panel would show an empty diff. Synthesize an "added" diff against an
-      // empty tree so the new file's contents are visible. Only do this once we
-      // confirm the file is actually untracked, otherwise `--no-index` would
-      // wrongly render unchanged tracked files as fully added.
       if (relativePath && !staged && !resolvedUnstaged) {
         const untracked = await this.runGitCommand(workspacePath, [
           'ls-files',
@@ -1031,10 +1006,6 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
-  // `git diff --no-index` compares an arbitrary file against /dev/null to build
-  // a full "added" diff for untracked files. It intentionally exits with code 1
-  // when the inputs differ, which is the normal success case here, so tolerate
-  // that and return the captured stdout.
   private async runGitDiffNoIndex(workspacePath: string, relativePath: string): Promise<string> {
     try {
       const result = await execFileAsync(

@@ -8,12 +8,9 @@ interface ConfigurationOptions {
   servers: Record<string, MCPServerConfig>
   pluginOwns(serverName: string): boolean
   authorization(serverName: string, config: MCPServerConfig): Promise<string | undefined>
-  // Process packaging remains a desktop concern. A null result requires the compatibility
-  // plugin (for example an isolated process environment the pinned native transport cannot set).
   stdio(serverName: string, config: MCPServerConfig): Promise<DimMcpServer | null>
 }
 
-/** Export only selected transport configuration. No tool calls, live clients or stores cross it. */
 export async function nativeMcpSessionConfiguration(options: ConfigurationOptions): Promise<{
   servers: Record<string, DimMcpServer>
   bridgeServerNames: string[]
@@ -26,8 +23,6 @@ export async function nativeMcpSessionConfiguration(options: ConfigurationOption
     const pluginOwned =
       options.pluginOwns(name) || !!config.ownerPluginId || config.source === 'plugin'
     if ((!options.enabled && !pluginOwned) || !config.enabled) continue
-    // Plugin-managed processes and in-memory desktop services retain their existing product
-    // lifetime. The injected compatibility catalog exposes their non-native capabilities.
     if (pluginOwned || config.type === 'inmemory') {
       bridgeServerNames.push(name)
       continue

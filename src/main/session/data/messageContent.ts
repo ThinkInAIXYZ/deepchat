@@ -12,15 +12,6 @@ import {
 import type { DeepChatAssistantBlockRow } from './tables/deepchatAssistantBlocks'
 import type { DeepChatUserMessageFileRow } from './tables/deepchatUserMessageFiles'
 
-/**
- * The transcript stores a message twice: as the raw content string on `deepchat_messages` and
- * as structured rows (user text/files/links, assistant blocks). `getMessage` rebuilds `content`
- * from the structured rows, so what every reader sees is the raw content after one trip through
- * the persist mapping and the read mapping. This module owns both mappings and
- * `canonicalizeMessageContent`, which performs that trip in memory. Anything persisted by one
- * mapping must be read back by the other; the round-trip guard test fails otherwise.
- */
-
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) {
     return fallback
@@ -80,9 +71,6 @@ export function parseAssistantBlocks(rawContent: string): AssistantMessageBlock[
   }
 }
 
-// User files: the values `deepchat_user_message_files.replaceForMessage` receives and the columns
-// it reads back.
-
 interface UserMessageFileRowInput {
   name?: string
   path: string
@@ -140,7 +128,6 @@ export function toMessageFile(row: StoredUserMessageFile): MessageFile {
   }
 }
 
-/** The stored shape of a file input: SQLite keeps a missing value as NULL. */
 function toStoredUserMessageFile(input: UserMessageFileRowInput): StoredUserMessageFile {
   return {
     name: input.name ?? null,
@@ -172,9 +159,6 @@ export function assembleUserContent(input: AssembledUserContentInput): string {
     ...(input.inlineItems.length > 0 ? { inlineItems: input.inlineItems } : {})
   } satisfies UserMessageContent)
 }
-
-// Assistant blocks: the column values `deepchat_assistant_blocks.replaceForMessage` writes and the
-// block it reads back.
 
 export type PersistedBlockExtra = {
   id?: string
@@ -300,12 +284,6 @@ export function toAssistantBlock(row: AssistantBlockRowInput): AssistantMessageB
   }
 }
 
-/**
- * The content string `getMessage` would return after `rawContent` has been persisted and read
- * back, computed without touching the tables. Content the tables would not structure (unparseable
- * user JSON, an empty or invalid block array) is returned as is, which is also what the read path
- * does when it finds no structured rows.
- */
 export function canonicalizeMessageContent(
   role: 'user' | 'assistant',
   rawContent: string,

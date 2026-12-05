@@ -951,7 +951,6 @@ export class RemoteService {
       enabled: normalized.remoteEnabled,
       defaultAgentId,
       defaultWorkdir: normalized.defaultWorkdir,
-      // Pairing state may change while a renderer-owned settings save is in flight.
       pairedUserIds: config.pairedUserIds,
       lastFatalError: shouldClearFatalError ? null : config.lastFatalError,
       pairing: config.pairing
@@ -1008,7 +1007,6 @@ export class RemoteService {
       enabled: normalized.remoteEnabled,
       defaultAgentId,
       defaultWorkdir: normalized.defaultWorkdir,
-      // Pairing state may change while a renderer-owned settings save is in flight.
       pairedChannelIds: config.pairedChannelIds,
       lastFatalError: shouldClearFatalError ? null : config.lastFatalError,
       pairing: config.pairing
@@ -1069,7 +1067,6 @@ export class RemoteService {
       enabled: normalized.remoteEnabled,
       defaultAgentId,
       defaultWorkdir: normalized.defaultWorkdir,
-      // Account membership and credentials are owned by login/remove operations.
       accounts: config.accounts.map((account) => {
         const requested = requestedAccountsById.get(account.accountId)
         return {
@@ -1344,9 +1341,7 @@ export class RemoteService {
 
     try {
       await adapter.connect()
-    } catch {
-      // The adapter status snapshot already captures the failure.
-    }
+    } catch {}
   }
 
   private async rebuildFeishuRuntime(): Promise<void> {
@@ -1383,9 +1378,7 @@ export class RemoteService {
 
     try {
       await adapter.connect()
-    } catch {
-      // The adapter status snapshot already captures the failure.
-    }
+    } catch {}
   }
 
   private async rebuildQQBotRuntime(): Promise<void> {
@@ -1418,9 +1411,7 @@ export class RemoteService {
 
     try {
       await adapter.connect()
-    } catch {
-      // The adapter status snapshot already captures the failure.
-    }
+    } catch {}
   }
 
   private async rebuildDiscordRuntime(): Promise<void> {
@@ -1452,9 +1443,7 @@ export class RemoteService {
 
     try {
       await adapter.connect()
-    } catch {
-      // The adapter status snapshot already captures the failure.
-    }
+    } catch {}
   }
 
   private async rebuildWeixinIlinkRuntimes(): Promise<void> {
@@ -1543,7 +1532,6 @@ export class RemoteService {
         accountId: account.accountId,
         error
       })
-      // The adapter status snapshot already captures the failure.
     }
   }
 
@@ -2572,7 +2560,6 @@ export class RemoteService {
       return
     }
 
-    // Throttled: a dead proxy fails every message; one notification per minute is enough.
     const now = Date.now()
     const lastNotifiedAt = this.deliveryErrorNotifiedAt.get(channel) ?? 0
     if (now - lastNotifiedAt < REMOTE_DELIVERY_ERROR_NOTIFY_INTERVAL_MS) {

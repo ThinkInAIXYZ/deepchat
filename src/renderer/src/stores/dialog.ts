@@ -11,7 +11,6 @@ export const useDialogStore = defineStore('dialog', () => {
   let unsubscribeDialogRequested: (() => void) | null = null
   let timer: NodeJS.Timeout | null = null
 
-  // Clear the timer
   const clearTimer = () => {
     if (timer) {
       clearInterval(timer)
@@ -19,7 +18,6 @@ export const useDialogStore = defineStore('dialog', () => {
     }
   }
 
-  // Start countdown
   const startCountdown = (timeout: number, defaultResponse: DialogResponse) => {
     timeoutMilliseconds.value = timeout
     clearTimer()
@@ -33,7 +31,6 @@ export const useDialogStore = defineStore('dialog', () => {
     }, 100)
   }
 
-  // Listen for dialog request events
   const setupUpdateListener = () => {
     unsubscribeDialogRequested = dialogClient.onRequested(async (event: DialogRequest) => {
       try {
@@ -42,7 +39,6 @@ export const useDialogStore = defineStore('dialog', () => {
           return
         }
 
-        // Clear previous dialog request if exists
         if (dialogRequest.value) {
           try {
             await handleError(dialogRequest.value.id)
@@ -51,7 +47,6 @@ export const useDialogStore = defineStore('dialog', () => {
           }
         }
 
-        // Start countdown if timeout is set and has default button
         const { timeout, buttons } = event
         const defaultButton = buttons.find((btn) => btn.default)
         if (timeout > 0 && buttons && defaultButton) {
@@ -69,14 +64,12 @@ export const useDialogStore = defineStore('dialog', () => {
     })
   }
 
-  // Remove dialog request listener
   const removeUpdateListener = () => {
     clearTimer()
     unsubscribeDialogRequested?.()
     unsubscribeDialogRequested = null
   }
 
-  // Respond to dialog
   const handleResponse = async (response: DialogResponse) => {
     try {
       clearTimer()
@@ -93,7 +86,6 @@ export const useDialogStore = defineStore('dialog', () => {
     }
   }
 
-  // Handle dialog error
   const handleError = async (id: string) => {
     try {
       clearTimer()
@@ -106,8 +98,6 @@ export const useDialogStore = defineStore('dialog', () => {
     }
   }
 
-  // Subscribe at store setup top level (not in a component lifecycle hook) so the
-  // global dialog listener is not lost when the first consuming component unmounts.
   setupUpdateListener()
   if (getCurrentScope()) {
     onScopeDispose(removeUpdateListener)

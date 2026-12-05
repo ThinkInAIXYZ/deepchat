@@ -108,11 +108,6 @@ export type {
 }
 export { AgentTapeViewError, normalizeSubagentTapeLinkInput, normalizeTapeHandoffState }
 
-/**
- * Every capability the composed facade offers to consumers. Composition exposes the facade under
- * this type, so a consumer can only reach what some port declares; the facade's own plumbing and
- * the direct read helpers the composition root wraps stay off the shared surface.
- */
 export type { SessionTapeCapabilities } from '../ports/capabilities'
 
 export class SessionTape implements SessionTapeCapabilities {

@@ -19,7 +19,6 @@ vi.mock('@/agent/shared/process/childProcessRegistry', () => ({
   childProcessRegistry: childProcessRegistryMock
 }))
 
-// Mock electron modules
 vi.mock('electron', () => ({
   app: {
     getPath: vi.fn((pathType: string) => {
@@ -31,7 +30,6 @@ vi.mock('electron', () => ({
   }
 }))
 
-// Mock fs module
 vi.mock('fs', () => ({
   existsSync: fsExistsSyncMock,
   default: {
@@ -39,7 +37,6 @@ vi.mock('fs', () => ({
   }
 }))
 
-// Mock presenter
 const presenterMocks = vi.hoisted(() => ({
   handleSamplingRequest: vi.fn(),
   cancelSamplingRequest: vi.fn(),
@@ -135,7 +132,6 @@ vi.mock('@/agent/shared/process/processTree', () => ({
   terminateProcessTreeByPid: terminateProcessTreeMock
 }))
 
-// Mock MCP SDK modules
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@modelcontextprotocol/client')>()
   return {
@@ -173,8 +169,6 @@ vi.mock('@modelcontextprotocol/client/stdio', () => {
       close: vi.fn()
     }
   })
-  // The production subclass calls super.start(); the real SDK's Client.connect()
-  // invokes transport.start(), which the Client mock mirrors below.
   StdioClientTransport.prototype.start = vi.fn().mockResolvedValue(undefined)
   return { StdioClientTransport }
 })
@@ -249,7 +243,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
 
       const client = createMcpClient('everything', serverConfig)
 
-      // Access private method for testing
       const processedCommand = (client as any).processCommandWithArgs('npx', [
         '-y',
         '@modelcontextprotocol/server-everything'
@@ -302,7 +295,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
 
       const processedCommand = (client as any).processCommandWithArgs('python', ['server.py'])
 
-      // Should keep python command as is
       expect(processedCommand.command).toBe('python')
       expect(processedCommand.args).toEqual(['server.py'])
     })
@@ -403,7 +395,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
 
       expect(childProcessRegistryMock.clear).not.toHaveBeenCalled()
 
-      // A later confirmed force termination clears the preserved record.
       terminateProcessTreeMock.mockResolvedValueOnce(true)
       await expect(client.forceTerminateStdioProcessTree('test cleanup')).resolves.toBe(true)
       expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('mcp-stdio', recordId)
@@ -664,7 +655,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
 
   describe('Path Expansion', () => {
     it('should expand environment variables in paths', () => {
-      // Set mock environment variable
       process.env.TEST_VAR = '/test/value'
 
       const client = createMcpClient('test', { type: 'stdio' })
@@ -673,7 +663,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
 
       expect(expandedPath).toBe('/path//test/value/file')
 
-      // Clean up
       delete process.env.TEST_VAR
     })
   })

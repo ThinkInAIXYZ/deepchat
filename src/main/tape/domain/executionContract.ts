@@ -649,7 +649,6 @@ function isStoredToolTarget(value: unknown): value is DeepChatExecutionToolTarge
   return value.source === 'mcp' ? hasStableBinding : hasNullBinding || hasStableBinding
 }
 
-/** Validate a target that has already passed canonical plain-data detachment. */
 export function isDetachedStoredToolTarget(
   value: unknown
 ): value is DeepChatExecutionToolTargetIdentity {

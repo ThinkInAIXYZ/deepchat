@@ -1,7 +1,5 @@
 import { is } from '@electron-toolkit/utils'
 
-// Legacy Main diagnostics remain console-only until their owners are migrated or removed. Persisted
-// diagnostics must go through the typed Main logger; arbitrary values must never reach a file sink.
 export const originalConsole = {
   log: console.log.bind(console),
   error: console.error.bind(console),

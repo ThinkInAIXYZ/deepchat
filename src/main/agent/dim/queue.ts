@@ -37,7 +37,6 @@ interface QueueOptions {
   ): Promise<DimPreparedInput>
 }
 
-/** Product queue views and commands. Every admitted item is held and scheduled by dim. */
 export class DimQueue {
   private readonly legacy: DimLegacyQueue
   constructor(private readonly options: QueueOptions) {
@@ -61,8 +60,6 @@ export class DimQueue {
     const desktopPrefix = `desktop:${JSON.stringify(sessionId)}:`
     const native = inputs
       .filter((item) => item.input.user && item.input.mode !== 'append')
-      // A direct turn at the head is already going to the transcript. Keep inputs waiting
-      // behind other entries visible.
       .filter(
         (item, index) =>
           item.inputId === admittedInputId ||
@@ -127,7 +124,6 @@ export class DimQueue {
       maxProviderRounds: options?.maxProviderRounds,
       ...(options?.requireIdle ? { requireIdle: true } : {})
     })
-    // The owner may consume it before this response. Admission still succeeded.
     return (
       (await this.listPendingInputs(sessionId, receipt.inputId)).find(
         (item) => item.id === receipt.inputId
@@ -240,7 +236,6 @@ export class DimQueue {
     return { ...record, id: receipts[0].inputId, mode: 'steer', state: 'claimed' }
   }
 
-  // Native queues recover themselves. Resume only admits unsubmitted legacy drafts.
   readonly isPendingQueueResumeAvailable = (sessionId: string) => this.legacy.available(sessionId)
   readonly resumePendingQueue = (sessionId: string) => this.legacy.resume(sessionId)
   readonly retryPendingQueueInput = (sessionId: string, itemId: string) =>
@@ -288,8 +283,6 @@ export class DimQueue {
     const binding = this.options.database.dimSessionBindingsTable.get(sessionId)
     if (!binding) throw new Error('Native session is not initialized')
     const client = await this.options.host.start()
-    // A command identity belongs to one invocation. The native journal completes it across
-    // disconnection/restart; a lost response must never be retried under a fresh identity.
     const result = await client.call<{
       conflicted: boolean
       receipts: Array<{ previousId: string; inputId: string }>

@@ -16,7 +16,6 @@ interface CatalogOptions {
   defaultModel(): Promise<{ providerId: string; modelId: string } | null>
 }
 
-/** UI metadata comes from Rust's registry; no native handler is mirrored in the desktop. */
 export class DimToolCatalog {
   private reading: Promise<MCPToolDefinition[]> | undefined
   constructor(private readonly options: CatalogOptions) {}
@@ -41,8 +40,6 @@ export class DimToolCatalog {
       { session: true }
     )
     const client = await this.options.host.start()
-    // This isolated catalog scope accepts no input and does not migrate a desktop
-    // conversation. A history-only registration grants no inference credentials.
     const { sessionId } = await client.call<{ sessionId: string }>('deepchat.host.launch', {
       cwd: this.options.cwd,
       model: { ...model },

@@ -86,7 +86,6 @@ export interface PluginMcpServerManifest {
   url?: string
   headers?: Record<string, string>
   env?: Record<string, string>
-  /** @deprecated MCP permissions are host-owned; retained only for manifest compatibility. */
   autoApprove?: string[]
   startMode?: PluginMcpStartMode
   surfaces?: PluginMcpSurface[]

@@ -3,7 +3,6 @@ import { cva } from "class-variance-authority"
 
 export { default as Button } from "./Button.vue"
 
-// The primitive and DcButton share visual states while preserving their respective size APIs.
 export const buttonVariantClasses = {
   default: 'bg-primary text-primary-foreground shadow-(--dc-button-shadow) hover:bg-primary/90 active:bg-primary/80',
   destructive: 'bg-destructive text-destructive-foreground shadow-(--dc-button-shadow) hover:bg-destructive/90 active:bg-destructive/80',

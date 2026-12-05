@@ -570,7 +570,6 @@ export class CronJobRunExecutor {
       return
     }
 
-    // Hydrating the detached session can publish idle before its task starts.
     if (
       !activeSession.started &&
       update.status === 'idle' &&

@@ -16,7 +16,6 @@ export interface ChatGPTTokenSet {
   savedAt: number
 }
 
-/** One issued client and its verified identity. Tokens are cleared on sign-out; the mapping is not. */
 export interface ChatGPTRegistration {
   id: string
   issuer: string
@@ -29,10 +28,8 @@ export interface ChatGPTRegistration {
 
 export interface ChatGPTAccountState {
   version: 1
-  /** Stable `ext_agent_host_id` for this installation. */
   hostId: string
   activeRegistrationId?: string
-  /** A client issued by a registration whose code exchange did not complete. */
   pendingClientId?: string
   registrations: ChatGPTRegistration[]
 }
@@ -109,14 +106,9 @@ export function createChatGPTAccountState(): ChatGPTAccountState {
   }
 }
 
-/**
- * Owner-only, atomically replaced account file. Wrapped with safeStorage when the OS keychain is
- * available. It is never synced, exported or logged.
- */
 export class ChatGPTAccountStore {
   private readonly filePath: string
   private loadError: string | null = null
-  /** An encrypted account exists but the keychain cannot open it now; it must not be replaced. */
   private unavailable = false
 
   constructor(filePath?: string) {
@@ -140,7 +132,6 @@ export class ChatGPTAccountStore {
     return this.unavailable
   }
 
-  /** Reads the account; an unreadable file is preserved as `.corrupt` and replaced on next save. */
   load(): ChatGPTAccountState | null {
     this.unavailable = false
     let raw: string
@@ -166,7 +157,6 @@ export class ChatGPTAccountStore {
       state = normalizeState(envelope.state)
     } else if (envelope.storage === 'safeStorage' && isString(envelope.wrapped)) {
       if (this.getStorage() !== 'safeStorage') {
-        // Electron refuses to decrypt before the keychain is ready; this is not corruption.
         this.unavailable = true
         this.loadError = 'the system keychain is not available to read ChatGPT credentials'
         return null

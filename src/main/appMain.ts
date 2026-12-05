@@ -29,8 +29,6 @@ export function startApp(): void {
   if (e2eUserDataDir) {
     app.setPath('userData', e2eUserDataDir)
   }
-  // Propagate the effective userData dir so child process registry records (and forked
-  // utility processes, which cannot access the electron app module) stay isolated with it.
   process.env.DEEPCHAT_USER_DATA_DIR = app.getPath('userData')
 
   app.setName(APP_NAME)
@@ -52,7 +50,6 @@ export function startApp(): void {
   let shutdownPromise: Promise<void> | undefined
   let shutdownReason: MainLogShutdownReason = 'app_quit'
 
-  // Handle unhandled exceptions to prevent app crash or error dialogs
   process.on('uncaughtException', (error) => {
     reportMainProcessFatal('process.uncaught_exception', error)
   })
@@ -61,23 +58,16 @@ export function startApp(): void {
     reportMainProcessFatal('process.unhandled_rejection', reason)
   })
 
-  // Set application command line arguments
-  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required') // Allow video autoplay
-  app.commandLine.appendSwitch('webrtc-max-cpu-consumption-percentage', '100') // Set WebRTC max CPU usage
-  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096') // Set V8 heap memory size
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+  app.commandLine.appendSwitch('webrtc-max-cpu-consumption-percentage', '100')
+  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096')
   if (isInsecureTlsAllowed()) {
-    // This disables certificate validation app-wide, so keep it limited to local debugging.
     app.commandLine.appendSwitch('ignore-certificate-errors')
   }
 
-  // Set platform-specific command line arguments
   if (process.platform == 'win32') {
-    // Windows platform specific parameters (currently commented out)
-    // app.commandLine.appendSwitch('in-process-gpu')
-    // app.commandLine.appendSwitch('wm-window-animations-disabled')
   }
   if (process.platform === 'darwin') {
-    // macOS platform specific parameters
     app.commandLine.appendSwitch('disable-features', 'DesktopCaptureMacV2,IOSurfaceCapturer')
   }
 
@@ -111,14 +101,11 @@ export function startApp(): void {
     }
   }
 
-  // Listen for open-url events that might occur during startup
-  // This must be set before app.whenReady() because open-url events can fire before that
   app.on('open-url', (event, url) => {
     event.preventDefault()
     routeIncomingDeeplink(url)
   })
 
-  // Also listen for second-instance events (Windows/Linux)
   if (gotSingleInstanceLock) {
     app.on('second-instance', (_event, commandLine) => {
       focusExistingAppWindow()
@@ -243,8 +230,6 @@ export function startApp(): void {
         }
       } catch (error) {
         reportNativeMainError('main: Application shutdown teardown failed:', error)
-        // Teardown is one-shot and may already have dismantled application services. Continue with
-        // the emergency quit rather than leave a partially stopped process that cannot retry it.
       }
 
       allowQuit = true
@@ -264,15 +249,13 @@ export function startApp(): void {
     })()
   })
 
-  // Handle window-all-closed event
   app.on('window-all-closed', () => {
     mainProcess?.clearPermissionCaches()
     if (!mainProcess) return
 
     if (!mainProcess.hasMainWindows()) {
-      // When only floating button windows exist, quit app on non-macOS platforms
       shutdownReason = 'all_windows_closed'
-      app.quit() // Keep this event to avoid unexpected situations
+      app.quit()
     }
   })
 }

@@ -2,11 +2,6 @@
   <div class="relative flex h-full min-h-0 w-full flex-row overflow-hidden">
     <div class="relative flex h-full min-h-0 min-w-0 w-0 flex-1">
       <template v-if="isReady">
-        <!--
-          Wrapper is a real DOM root for page components whose root may be a provider/fragment.
-          Avoid a full ChatPage route transition here: fading a large scrollable message tree
-          forces expensive compositing during conversation switches.
-        -->
         <div
           v-if="pageRouter.currentRoute === 'newThread'"
           ref="routeContent"
@@ -202,8 +197,6 @@ onMounted(async () => {
     })
     performanceReporter?.recordStartup('route-ready')
 
-    // Start loading agents, projects, models, and ollama immediately after router init
-    // Don't block on them, they load in background while we mark interactive
     criticalLoadPromises = Promise.allSettled([
       agentStore.fetchAgents(),
       projectStore.refreshProjectSnapshot(),
@@ -222,9 +215,6 @@ onMounted(async () => {
     await initializeRouteFromFallbackState()
     performanceReporter?.recordStartup('route-ready', { fallback: true })
   } finally {
-    // The route host owns the initial session request. It must start after bootstrap shell
-    // hydration (or fallback route recovery), otherwise its single-flight request can lose
-    // the bootstrap active session priority.
     if (!sessionStore.hasLoadedInitialPage) {
       void sessionStore.fetchSessions()
     }
@@ -236,7 +226,6 @@ onMounted(async () => {
     markStartupInteractive()
     cancelDeferredHydration = scheduleStartupDeferredTask(async () => {
       console.info('[Startup][Renderer] ChatTabView deferred hydration begin')
-      // Wait for critical loads if they're still running
       if (criticalLoadPromises) {
         await criticalLoadPromises
       }
@@ -255,10 +244,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/*
- * TooltipProvider renders no DOM node, so the page's real root is the shell's
- * direct child. Stretch that child without forcing display (NewThread needs flex).
- */
 .chat-route-shell > :deep(*) {
   height: 100%;
   min-height: 0;

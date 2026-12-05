@@ -45,15 +45,11 @@ vi.mock('electron', async () => {
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
   const { rmSync } = await import('node:fs')
-  // Isolate the mocked userData per worker process and clean it up on exit so
-  // parallel workers never share persistent electron-store state.
   const userDataDir = join(tmpdir(), `deepchat-vitest-userdata-toolservice-${process.pid}`)
   process.on('exit', () => {
     try {
       rmSync(userDataDir, { recursive: true, force: true })
-    } catch {
-      // best-effort cleanup
-    }
+    } catch {}
   })
   const electronModuleMock = {
     app: {

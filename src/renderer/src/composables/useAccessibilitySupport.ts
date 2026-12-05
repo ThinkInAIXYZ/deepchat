@@ -2,7 +2,6 @@ import { createSharedComposable } from '@vueuse/core'
 import { onScopeDispose, readonly, ref } from 'vue'
 import { createDeviceClient } from '@api/DeviceClient'
 
-// Share one native subscription across the transcript, Markdown, and editor consumers.
 export const useAccessibilitySupport = createSharedComposable(() => {
   const accessibilityEnabled = ref(true)
   const accessibilityReady = ref(false)

@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { toDeepChatJsonSchema } from '@shared/lib/zodJsonSchema'
 import axios from 'axios'
 
-// Schema definitions
 const BochaWebSearchArgsSchema = z.object({
   query: z.string().describe('Search query (required)'),
   freshness: z
@@ -29,7 +28,6 @@ const BochaAiSearchArgsSchema = z.object({
   count: z.number().optional().default(10).describe('Number of results (1-50, default 10)')
 })
 
-// 定义Bocha API返回的数据结构 - Web Search
 interface BochaWebSearchResponse {
   msg: string | null
   data: {
@@ -46,7 +44,7 @@ interface BochaWebSearchResponse {
         url: string
         displayUrl: string
         snippet: string
-        summary: string // 使用 summary 作为描述
+        summary: string
         siteName: string
         siteIcon: string
         dateLastCrawled: string
@@ -54,7 +52,7 @@ interface BochaWebSearchResponse {
         language: string | null
         isFamilyFriendly: boolean | null
         isNavigational: boolean | null
-        datePublished?: string // Python版本似乎有这个
+        datePublished?: string
       }>
       isFamilyFriendly: boolean | null
     }
@@ -62,23 +60,19 @@ interface BochaWebSearchResponse {
   }
 }
 
-// 定义Bocha API返回的数据结构 - AI Search
 interface BochaAiSearchResponse {
   messages?: Array<{
     content_type: string
-    content: string // 可能需要 JSON.parse
+    content: string
   }>
-  // 可能还有其他字段，根据需要添加
 }
 
-// AI Search content 解析后的结构 (webpage 类型)
 interface AiSearchWebPageItem {
   name: string
   url: string
   summary: string
   datePublished?: string
   siteName?: string
-  // 添加其他可能的字段
 }
 
 export class BochaSearchServer {
@@ -92,11 +86,10 @@ export class BochaSearchServer {
     }
     this.apiKey = apiKey
 
-    // 创建服务器实例
     this.server = new Server(
       {
         name: 'deepchat-inmemory/bocha-search-server',
-        version: '0.1.2' // 版本更新
+        version: '0.1.2'
       },
       {
         capabilities: {
@@ -105,25 +98,21 @@ export class BochaSearchServer {
       }
     )
 
-    // 设置请求处理器
     this.setupRequestHandlers()
   }
 
-  // 启动服务器
   public startServer(transport: Transport): void {
     this.server.connect(transport)
   }
 
-  // 设置请求处理器
   private setupRequestHandlers(): void {
-    // 设置工具列表处理器
     this.server.setRequestHandler('tools/list', async () => {
       return {
         tools: [
           {
             name: 'bocha_web_search',
             description:
-              'Search with Bocha Web Search and get enhanced search details from billions of web documents, including page titles, urls, summaries, site names, site icons, publication dates, image links, and more.', // 官方描述
+              'Search with Bocha Web Search and get enhanced search details from billions of web documents, including page titles, urls, summaries, site names, site icons, publication dates, image links, and more.',
             inputSchema: toDeepChatJsonSchema(BochaWebSearchArgsSchema),
             annotations: {
               title: 'Bocha Web Search',
@@ -134,7 +123,7 @@ export class BochaSearchServer {
           {
             name: 'bocha_ai_search',
             description:
-              'Search with Bocha AI Search, recognizes the semantics of search terms and additionally returns structured modal cards with content from vertical domains.', // 官方描述
+              'Search with Bocha AI Search, recognizes the semantics of search terms and additionally returns structured modal cards with content from vertical domains.',
             inputSchema: toDeepChatJsonSchema(BochaAiSearchArgsSchema),
             annotations: {
               title: 'Bocha AI Search',
@@ -146,7 +135,6 @@ export class BochaSearchServer {
       }
     })
 
-    // 设置工具调用处理器
     this.server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
       try {
         const { name, arguments: args } = request.params
@@ -160,13 +148,12 @@ export class BochaSearchServer {
 
             const { query, count, freshness } = parsed.data
 
-            // 调用Bocha API
             const response = await axios.post(
-              'https://api.bochaai.com/v1/web-search', // 保持原始端点，若官方建议修改可调整
+              'https://api.bochaai.com/v1/web-search',
               {
                 query,
                 summary: true,
-                freshness, // 添加 freshness
+                freshness,
                 count
               },
               {
@@ -177,7 +164,6 @@ export class BochaSearchServer {
               }
             )
 
-            // 处理响应数据
             const searchResponse = response.data as BochaWebSearchResponse
 
             if (
@@ -188,36 +174,33 @@ export class BochaSearchServer {
                 content: [
                   {
                     type: 'text',
-                    text: 'No results found.' // 统一提示信息
+                    text: 'No results found.'
                   }
                 ]
               }
             }
 
-            // 将结果转换为MCP资源格式
             const results = searchResponse.data.webPages.value.map((item, index): ContentBlock => {
-              // 构建blob内容
               const blobContent = {
                 title: item.name,
                 url: item.url,
                 rank: index + 1,
-                content: item.summary, // 使用 summary
+                content: item.summary,
                 icon: item.siteIcon,
-                publishedDate: item.datePublished, // 添加发布日期
-                siteName: item.siteName // 添加站点名称
+                publishedDate: item.datePublished,
+                siteName: item.siteName
               }
 
               return {
                 type: 'resource',
                 resource: {
                   uri: item.url,
-                  mimeType: 'application/deepchat-webpage', // 保持你的类型
+                  mimeType: 'application/deepchat-webpage',
                   text: JSON.stringify(blobContent)
                 }
               }
             })
 
-            // 添加搜索摘要
             const summaryText = `Found ${results.length} results for "${query}"`
             const summary: ContentBlock = {
               type: 'text',
@@ -237,22 +220,21 @@ export class BochaSearchServer {
 
             const { query, count, freshness } = parsed.data
 
-            // 调用Bocha AI Search API
             const response = await axios.post(
-              'https://api.bochaai.com/v1/ai-search', // 使用 AI Search 端点
+              'https://api.bochaai.com/v1/ai-search',
               {
                 query,
                 freshness,
                 count,
-                answer: false, // 根据Python版本
-                stream: false // 根据Python版本
+                answer: false,
+                stream: false
               },
               {
                 headers: {
                   Authorization: `Bearer ${this.apiKey}`,
                   'Content-Type': 'application/json'
                 },
-                timeout: 10000 // 设置超时，同Python版本
+                timeout: 10000
               }
             )
 
@@ -269,24 +251,22 @@ export class BochaSearchServer {
                         const blobContent = {
                           title: item.name,
                           url: item.url,
-                          rank: index + 1, // Rank might need adjustment based on overall results
+                          rank: index + 1,
                           content: item.summary,
                           publishedDate: item.datePublished,
                           siteName: item.siteName
-                          // icon is not available in AI search response apparently
                         }
                         contentResults.push({
                           type: 'resource',
                           resource: {
                             uri: item.url,
-                            mimeType: 'application/deepchat-webpage', // 保持你的类型
+                            mimeType: 'application/deepchat-webpage',
                             text: JSON.stringify(blobContent)
                           }
                         })
                       })
                     }
                   } else if (message.content_type !== 'image' && message.content !== '{}') {
-                    // 其他非空、非图片的内容视为文本
                     contentResults.push({
                       type: 'text',
                       text: message.content
@@ -294,7 +274,6 @@ export class BochaSearchServer {
                   }
                 } catch (e) {
                   console.error('Error parsing AI search message content:', e)
-                  // Optionally add an error message to results
                   contentResults.push({
                     type: 'text',
                     text: `Error processing result: ${message.content}`
@@ -314,7 +293,6 @@ export class BochaSearchServer {
               }
             }
 
-            // 添加摘要
             const summaryText = `Found ${contentResults.filter((r) => r.type === 'resource').length} web results and ${contentResults.filter((r) => r.type === 'text').length} other content for "${query}" via AI Search.`
             const summary: ContentBlock = {
               type: 'text',
@@ -330,7 +308,7 @@ export class BochaSearchServer {
             throw new Error(`Unknown tool: ${name}`)
         }
       } catch (error) {
-        console.error('Error calling tool:', error) // Log the error server-side
+        console.error('Error calling tool:', error)
         const errorMessage =
           error instanceof Error
             ? error.message
@@ -338,7 +316,6 @@ export class BochaSearchServer {
               ? error
               : 'An unknown error occurred'
 
-        // Check for specific Axios errors
         if (axios.isAxiosError(error)) {
           const status = error.response?.status
           const details = error.response?.data ? JSON.stringify(error.response.data) : error.message

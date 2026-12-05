@@ -286,9 +286,7 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
       } catch {
         try {
           hostWindow.contentView.removeChildView(state.view)
-        } catch {
-          // Ignore already detached view.
-        }
+        } catch {}
         hostWindow.contentView.addChildView(state.view)
       }
     }
@@ -473,9 +471,7 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
     if (!state.view.webContents.isDestroyed()) {
       try {
         state.view.webContents.close()
-      } catch {
-        // Ignore view shutdown failures.
-      }
+      } catch {}
     }
 
     this.emitWindowClosed(sessionId)
@@ -709,9 +705,7 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
     if (!state.view.webContents.isDestroyed()) {
       try {
         state.view.webContents.close()
-      } catch {
-        // Ignore view shutdown failures.
-      }
+      } catch {}
     }
   }
 
@@ -739,7 +733,6 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
     const sessionId = state.sessionId
     const getState = () => this.sessionBrowsers.get(sessionId)
 
-    // The host's active toolbar control is preserved while its child view owns keyboard focus.
     contents.on('before-input-event', (event, input) => {
       if (
         input.type !== 'keyDown' ||
@@ -969,9 +962,7 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
     if (window && !window.isDestroyed()) {
       try {
         window.contentView.removeChildView(state.view)
-      } catch {
-        // Ignore already detached view.
-      }
+      } catch {}
     }
     state.view.setVisible(false)
     state.attachedWindowId = null
@@ -1535,8 +1526,6 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
       state.view.setBounds({ x: 0, y: 0, ...PREVIEW_VIEWPORT })
       state.view.setVisible(true)
       if (isMac) {
-        // The shown host keeps frames active. Unthrottling while hidden breaks capture on macOS.
-        // https://github.com/electron/electron/pull/52844
         host.showInactive()
       } else if (state.page.contents.backgroundThrottling) {
         state.page.contents.setBackgroundThrottling(false)
@@ -1617,9 +1606,7 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
     }
     try {
       host.contentView.removeChildView(state.view)
-    } catch {
-      // Ignore already detached views during shutdown.
-    }
+    } catch {}
     state.view.setVisible(false)
     if (state.previewThrottlingDisabled && !state.page.contents.isDestroyed()) {
       state.page.contents.setBackgroundThrottling(true)

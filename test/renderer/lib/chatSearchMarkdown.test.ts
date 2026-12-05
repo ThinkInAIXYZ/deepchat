@@ -106,7 +106,6 @@ describe('chat search and rendered Markdown', () => {
 
   it('counts the visible math glyphs once and does not index the TeX command', async () => {
     const tex = 'x+\\alpha'
-    // Markstream substitutes literal TeX for its math component under NODE_ENV=test.
     vi.stubEnv('NODE_ENV', 'development')
     try {
       enableKatex(() => katex)

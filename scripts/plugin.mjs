@@ -182,7 +182,6 @@ try {
 
   const { pluginDir } = readPluginManifest(args.name)
 
-  // Run native build step if the plugin has one (e.g. scripts/build-cua-plugin-runtime.mjs)
   const nativeBuildScript = path.resolve(`scripts/build-${args.name}-plugin-runtime.mjs`)
   if (args.action === 'bundle' && existsSync(nativeBuildScript)) {
     const buildArgs = [nativeBuildScript]
@@ -196,7 +195,6 @@ try {
     stageCuaManagedHelper(pluginDir, args.platform, args.arch)
   }
 
-  // Delegate to package-plugin.mjs
   const pkgArgs = [path.resolve('scripts/package-plugin.mjs')]
   if (args.action === 'validate') pkgArgs.push('--validate')
   pkgArgs.push('--release-version-from-root')

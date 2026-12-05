@@ -27,16 +27,10 @@ interface UseSidebarWorkspaceGroupsOptions {
   sessionStore: ReturnType<typeof useSessionStore>
   projectStore: ReturnType<typeof useProjectStore>
   selectedAgentId: MaybeRefOrGetter<string | null>
-  /** While true (e.g. during a group drag) the collapse-state sync watcher is paused. */
   suspendCollapseSync: MaybeRefOrGetter<boolean>
   sidebarCollapsed: MaybeRefOrGetter<boolean>
 }
 
-/**
- * Derives every sidebar grouping projection from the session and project stores: pinned
- * rows, the chat section, workspace groups (environment merge, ordering, duplicate-label
- * disambiguation) and the per-group collapse state.
- */
 export function useSidebarWorkspaceGroups(options: UseSidebarWorkspaceGroupsOptions) {
   const { sessionStore, projectStore } = options
 
@@ -285,8 +279,6 @@ export function useSidebarWorkspaceGroups(options: UseSidebarWorkspaceGroupsOpti
   })
   const workspaceGroups = computed(() => {
     const groups = sessionSections.value.workspaceGroups
-    // Duplicate basenames get the shortest parent suffix over the currently visible set, so
-    // `.../team-a/app` and `.../archive/app` render as `app · team-a` and `app · archive`.
     const labelOverrides = disambiguateWorkspaceLabels(
       groups
         .filter((group) => isProjectDirectoryGroup(group))
@@ -349,7 +341,6 @@ export function useSidebarWorkspaceGroups(options: UseSidebarWorkspaceGroupsOpti
     if (!sessionStore.hasMore || !batch.initialized || !batch.hasMore || !cursor) {
       return group.sessions
     }
-    // An individually restored old session does not prove that intervening pages were loaded.
     return group.sessions.filter(
       (session) =>
         session.updatedAt > cursor.updatedAt ||

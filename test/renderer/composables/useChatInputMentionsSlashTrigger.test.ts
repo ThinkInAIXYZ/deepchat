@@ -69,7 +69,6 @@ const loadSlashSuggestion = async () => {
   return { wrapper, suggestion }
 }
 
-/** Builds a real editor on top of the production slash config and records menu activation. */
 const createSlashEditor = (suggestion: Record<string, unknown>) => {
   const onStart = vi.fn()
   const editor = new Editor({

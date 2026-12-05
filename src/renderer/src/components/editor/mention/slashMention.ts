@@ -1,17 +1,5 @@
 import TipTMention from '@tiptap/extension-mention'
 
-/**
- * SlashMention extension for TipTap editor
- *
- * This extension handles the `/` trigger for skills, prompts, and tools.
- * It coexists with the regular Mention extension (`@` trigger) by using
- * a unique node name 'slashMention'.
- *
- * The extension adds custom attributes:
- * - category: identifies the type (skills, prompts, tools)
- * - content: stores additional metadata for prompts
- * - trigger: stores the trigger character used ('/')
- */
 export const SlashMention = TipTMention.extend({
   name: 'slashMention',
 

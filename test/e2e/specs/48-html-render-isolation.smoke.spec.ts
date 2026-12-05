@@ -12,8 +12,6 @@ import { waitForAppReady, waitForGenerationDone } from '../helpers/wait'
 
 const HOST_VIEW_MAX_HEIGHT = 1600
 
-// The page marks every document it can reach, then tries each way out of the sandbox with the
-// bootstrap's link handler suppressed. Requests that reach the fixture server are leaks.
 const probePage = (origin: string) => `<!doctype html>
 <html><head></head><body>
 <div id="probe" style="height:120px">probe</div>
@@ -50,7 +48,6 @@ const toolCall = (id: string, name: string, args: object) => ({
 type FixtureReply = { delta: object; finishReason: string }
 type FixtureInput = { origin: string; toolResults: string[] }
 
-// Each streamed reply is picked by how many render receipts the request carries.
 const startFixture = async (replies: Array<(input: FixtureInput) => FixtureReply>) => {
   const leaks: string[] = []
   let origin = ''
@@ -118,7 +115,6 @@ const startFixture = async (replies: Array<(input: FixtureInput) => FixtureReply
   }
 }
 
-// html_render is opt-in, so the chat runs on an agent with every agent tool enabled.
 const startChat = async (page: Page, origin: string, prompt: string) => {
   await waitForAppReady(page)
   const { providerId, agentId } = await page.evaluate(async (baseUrl) => {
@@ -201,8 +197,6 @@ test('html_render pages run outside the app origin and cannot leave the sandbox 
     expect(await frame.evaluate(() => document.documentElement.dataset.xss)).toBe('page')
     expect(await app.page.evaluate(() => document.documentElement.dataset.xss ?? null)).toBeNull()
 
-    // A busy page blocks only its own frame process; the chat stays responsive and the page falls
-    // back to the load error once it misses initialization.
     await expect(app.page.getByTestId('html-render-error')).toBeVisible({ timeout: 20_000 })
     expect(await app.page.evaluate(() => 1)).toBe(1)
 
@@ -215,8 +209,6 @@ test('html_render pages run outside the app origin and cannot leave the sandbox 
     const surface = app.page.getByTestId('html-render-surface').locator('iframe')
     await expect.poll(async () => (await surface.boundingBox())?.height).toBe(HOST_VIEW_MAX_HEIGHT)
 
-    // Navigating the frame itself is blocked by CSP, which replaces the page with an error page,
-    // so each attempt needs a fresh page: the fullscreen toggles below reload it.
     const instanceOf = async () => (await probeFrame())?.parentFrame()?.url() ?? null
     const seen = [await instanceOf()]
     await frame
@@ -228,7 +220,6 @@ test('html_render pages run outside the app origin and cannot leave the sandbox 
       }, `${fixture.origin}/leak/link_self`)
       .catch(() => undefined)
 
-    // Entering and leaving fullscreen each reload the page on a freshly prepared sandbox instance.
     await app.page.getByTestId('html-render-surface').hover()
     await app.page.getByTestId('html-render-surface').getByRole('button').click()
     for (const toggle of [null, 'Escape']) {
@@ -268,8 +259,6 @@ test('html_render sections with scripts replace by id and restore when the chat 
     }),
     finishReason: 'tool_calls'
   })
-  // Every section declares the same top-level const, as chart sections do, so a replaced or second
-  // section only renders if its script runs again without a redeclaration error.
   const labelled = (label: string) =>
     `<p></p><script>const label = '${label}'; document.currentScript.previousElementSibling.textContent = label</script>`
   const fixture = await startFixture([

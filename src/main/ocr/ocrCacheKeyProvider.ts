@@ -44,8 +44,6 @@ export class SafeStorageOcrCacheKeyProvider implements OcrCacheKeyProvider {
       if (stored) return stored
     } catch {
       replaceUnreadableKey = true
-      // The OCR cache is derived data. Rotating an unreadable wrapping key is safe because the
-      // artifact store will rebuild an encrypted database that no longer opens with the new key.
     }
 
     const key = randomBytes(OCR_CACHE_KEY_BYTES)
@@ -113,13 +111,9 @@ export class SafeStorageOcrCacheKeyProvider implements OcrCacheKeyProvider {
         flag: 'wx'
       })
       if (replaceExisting) {
-        // Windows rename does not replace an existing file. The target was already proven
-        // unreadable, so a crash-safe derived-cache rotation may remove it before installation.
         await rm(this.keyFilePath, { force: true })
         await rename(temporaryPath, this.keyFilePath)
       } else {
-        // Linking a fully-written sibling is an atomic create-if-absent operation. It avoids a
-        // concurrent first-use race overwriting a valid random key on POSIX.
         await link(temporaryPath, this.keyFilePath)
       }
     } finally {

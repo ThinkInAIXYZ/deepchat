@@ -203,7 +203,6 @@ describe('useDisplayMessages', () => {
     messageStore.streamingBlocks = []
 
     display.createPendingAssistantPlaceholder('s1', oldReply.id)
-    // Accepted but not started yet: the old reply stays frozen in place.
     records.delete(oldReply.id)
     messageStore.messageIds = [user.id]
     await nextTick()
@@ -214,7 +213,6 @@ describe('useDisplayMessages', () => {
     await nextTick()
     expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id, oldReply.id])
 
-    // Stopped before any replacement reply: the transcript follows the persisted history.
     sessionStore.activeSession.status = 'idle'
     await nextTick()
     expect(display.pendingAssistantPlaceholder.value).toBeNull()

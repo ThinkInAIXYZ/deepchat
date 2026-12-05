@@ -78,8 +78,6 @@ export interface DimMediaFrameRequest {
 }
 
 export interface DimProductGatewayOptions {
-  // Resolve through the durable native-to-product binding and current product authorization.
-  // Only capabilities that dim does not implement belong in this catalog.
   resolve(nativeSessionId: string): Promise<DimProductCapabilitySet>
   context?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimProductContextReply>
   mediaInput?(request: DimMediaFrameRequest, signal: AbortSignal): Promise<JsonValue>
@@ -100,7 +98,6 @@ export interface DimProductGatewayOptions {
   ): Promise<string | { accessKeyId: string; secretAccessKey: string; sessionToken?: string }>
 }
 
-/** One state-changing model call dim admits under `auto_approve`. */
 export interface DimToolReviewRequest {
   sessionId: string
   callId: string
@@ -112,7 +109,6 @@ export type DimToolReviewDecision = 'auto_allow' | 'ask_user' | 'block'
 
 const MAX_FRAME = 16 * 1024 * 1024
 
-/** A private capability endpoint for the injected plugin, never an agent or model executor. */
 export class DimProductGateway {
   private server: Server | null = null
   private directory: string | null = null

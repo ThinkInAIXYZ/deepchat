@@ -13,11 +13,6 @@ type UseChatPageEventBridgeOptions = {
   workspaceInsertReferenceEvent: string
 }
 
-/**
- * Owns the global event subscriptions that bridge ChatPage-local state to
- * browser events. Lifecycle stays explicit so ChatPage retains its
- * established mount/unmount ordering around viewport setup.
- */
 export function useChatPageEventBridge(options: UseChatPageEventBridgeOptions) {
   let started = false
 

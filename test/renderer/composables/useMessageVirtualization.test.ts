@@ -75,23 +75,18 @@ describe('useMessageVirtualization', () => {
     const entries = messageWindow.entries.value
     expect(entries).toHaveLength(200)
 
-    // Without viewport geometry nothing can be claimed to be below.
     expect(virtualization.messagesBelowViewport.value).toEqual([])
 
-    // Park the viewport so its bottom edge sits one pixel above entry 150's top. Entry 149 is then
-    // cut off by the fold, so it counts: the list starts there, oldest first.
     virtualization.scrollViewportHeight.value = 400
     virtualization.scrollViewportTop.value = entries[150].top - 401
     expect(virtualization.messagesBelowViewport.value).toHaveLength(51)
     expect(virtualization.messagesBelowViewport.value[0]?.id).toBe('message-149')
     expect(virtualization.messagesBelowViewport.value.at(-1)?.id).toBe('message-199')
 
-    // One pixel lower, entry 149 ends exactly at the fold: fully visible, so it is excluded.
     virtualization.scrollViewportTop.value = entries[150].top - 400
     expect(virtualization.messagesBelowViewport.value).toHaveLength(50)
     expect(virtualization.messagesBelowViewport.value[0]?.id).toBe('message-150')
 
-    // At the bottom nothing reaches below the viewport.
     virtualization.scrollViewportTop.value = messageWindow.totalHeight.value
     expect(virtualization.messagesBelowViewport.value).toEqual([])
   })

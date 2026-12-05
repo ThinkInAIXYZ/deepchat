@@ -131,8 +131,6 @@ describe('MemoryService management', () => {
       expect((await first).map((item) => item.id)).toEqual([memoryId])
       expect(queryEmbeddingCalls).toBe(1)
 
-      // A deadline miss relaxes the next attempt to the ceiling once, so the second recall is
-      // still waiting on the provider after the floor has passed.
       let secondSettled = false
       const second = presenter.recall('a', 'redis setup').then((items) => {
         secondSettled = true
@@ -452,7 +450,6 @@ describe('MemoryService management', () => {
       expect((await first).map((item) => item.id)).toEqual([memoryId])
       expect(queryEmbeddingCalls).toBe(1)
 
-      // Every attempt after a miss runs at the ceiling until one succeeds inside its deadline.
       await vi.advanceTimersByTimeAsync(30_001)
       const second = presenter.recall('a', 'redis setup')
       await vi.advanceTimersByTimeAsync(RECALL_QUERY_EMBEDDING_TIMEOUT_MAX_MS + 1)
@@ -821,10 +818,8 @@ describe('MemoryService agentId safety guards', () => {
       generateText: async () => '[]',
       createVectorStore: async () => store
     })
-    // The internal write path (extraction) bypasses the management guard with a trusted agentId.
     presenter.writeMemoriesSync([{ kind: 'semantic', content: 'redis' }], { agentId: 'real' })
 
-    // Well-formed but not a real agent: reads come back empty and mutations are no-ops.
     expect(presenter.pageMemories('ghost', null, 100)).toEqual({ rows: [], nextCursor: null })
     expect(presenter.getStatus('ghost')).toEqual({
       total: 0,
@@ -845,7 +840,6 @@ describe('MemoryService agentId safety guards', () => {
       reason: 'unavailable'
     })
 
-    // A real agent works normally.
     expect(presenter.pageMemories('real', null, 100).rows).toHaveLength(1)
     expect(repo.countByAgent('real')).toBe(1)
   })

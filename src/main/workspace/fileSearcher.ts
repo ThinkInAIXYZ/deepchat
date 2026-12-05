@@ -135,7 +135,6 @@ const getCachedEntry = (key: string) => {
     return null
   }
 
-  // Refresh LRU order
   searchCache.delete(key)
   searchCache.set(key, entry)
 

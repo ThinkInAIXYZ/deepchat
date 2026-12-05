@@ -20,7 +20,6 @@ vi.mock('electron', () => ({
   }
 }))
 
-// Mock svgSanitizer (imported by DeviceService via @/lib/svgSanitizer)
 vi.mock('@/lib/svgSanitizer', () => ({
   svgSanitizer: {
     sanitize: vi.fn()

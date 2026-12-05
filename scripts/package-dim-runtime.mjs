@@ -101,7 +101,6 @@ export async function verifyDimRuntime({
   return { native, node, plugins, jsRuntime, directory, manifest, nodeSha256 }
 }
 
-/** Validate first, sign nested executables before the enclosing application is sealed. */
 export async function packageDimAssets(context, resourcesDir) {
   const platform = context.electronPlatformName
   const arch =
@@ -136,8 +135,6 @@ export async function packageDimAssets(context, resourcesDir) {
       cwd: projectDir,
       label: 'dim native host'
     })
-    // Verification apps are unsigned. Keep Node's original distribution signature
-    // and digest so OCR can validate it without relying on an enclosing app seal.
     if (purpose !== 'verification') {
       await signMacHelper({
         appPath: runtime.node,
@@ -149,8 +146,6 @@ export async function packageDimAssets(context, resourcesDir) {
     }
     runtime.manifest.sha256 = hash(await readFile(runtime.native))
     runtime.nodeSha256 = hash(await readFile(runtime.node))
-    // OCR retains the original distribution digest and validates signed mutations
-    // through the enclosing macOS app signature. Its provenance must stay original.
   }
   runtime.manifest.nodeSha256 = runtime.nodeSha256
   await writeFile(

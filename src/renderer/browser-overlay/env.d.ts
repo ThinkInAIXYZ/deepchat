@@ -1,4 +1,4 @@
-/// <reference types="vite/client" />
+import 'vite/client'
 
 import type { YoBrowserActivityPayload } from '@shared/types/browser'
 

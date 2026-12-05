@@ -9,7 +9,6 @@ import type {
   QueryResult
 } from '@shared/types/knowledge'
 
-// Schema definitions
 const BuiltinKnowledgeSearchArgsSchema = z.object({
   query: z.string().describe('搜索查询内容 (必填)'),
   topK: z.number().optional().default(5).describe('返回结果数量 (默认5条)')
@@ -108,7 +107,6 @@ export class BuiltinKnowledgeServer {
     }
     try {
       const id = config.id
-      // similarityQuery(id, key)
       const results = await this.knowledgeService.similarityQuery(id, query)
       let resultText = `### 查询: ${query}\n\n`
       if (!results || results.length === 0) {

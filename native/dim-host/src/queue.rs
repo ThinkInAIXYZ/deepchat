@@ -1,5 +1,3 @@
-//! Desktop queue controls. InputQueue still owns release/withdrawal and Branch owns admission.
-//! The journal only completes an interrupted edit/reorder; it never drives turns.
 use crate::facts::*;
 use crate::inputs::{DeepChatInputMetadata, validate_representation};
 use dim_agent_capabilities::{
@@ -44,7 +42,6 @@ fn conflict() -> RpcError {
         "The native queue changed; refresh before editing",
     )
 }
-/// A query projection of the native queue, including applied inputs until consumed.
 pub(crate) async fn pending(
     metadata: &DeepChatInputMetadata,
 ) -> Result<Vec<Arc<AgentEvent>>, RpcError> {
@@ -164,8 +161,6 @@ async fn journals(
     metadata: &DeepChatInputMetadata,
     operation: Option<&str>,
 ) -> Result<BTreeMap<String, (Plan, Option<Value>, Option<Value>)>, RpcError> {
-    // Only unfinished operations are needed during recovery. An explicit id also returns its
-    // settled result, making retrying this exact command safe after a disconnected response.
     let filter = if let Some(id) = operation {
         and(vec![
             one_of(
@@ -311,7 +306,6 @@ async fn finish(
                 representation = Some(json!({"content":replacement.representation}));
             }
         }
-        // Preserve historical identity through native queue replacement.
         let submission = format!("qop:{}:{id}", plan.operation_id);
         input.submission_id = Some(submission.clone());
         input.mode = Some(if plan.steer && !conflicted {
@@ -419,7 +413,6 @@ async fn mutate(
         .filter(|event| !applied.contains(&event.id))
         .map(|event| event.id.clone())
         .collect();
-    // Reorder plans cover the queue tail. Edit/delete/steer address exactly one held input.
     let valid = if plan.sources.len() == 1 && plan.replacement.is_none() {
         held.contains(&plan.sources[0])
     } else {
@@ -534,7 +527,6 @@ impl DynPlugin for Recovery {
                 tokio::select!{ _=stop.cancelled()=>{}, _=async {
                     let _lane=metadata.lane.lock().await;
                     if let Err(error)=recover(&tree,&branch_id,&metadata).await {
-                        // Preserve the journal on failure. Further submissions must not overtake it.
                         eprintln!("DeepChat queue recovery requires attention: {}",error.message);
                     }
                 }=>{} }

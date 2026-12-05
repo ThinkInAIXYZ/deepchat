@@ -88,8 +88,6 @@ export const useLanguageStore = defineStore('language', () => {
     await applyLanguageState(languageState, revision)
   }
 
-  // Initialize at store setup top level (not in a component lifecycle hook);
-  // languageInitialization dedupes concurrent calls.
   void initLanguage()
 
   onScopeDispose(() => {

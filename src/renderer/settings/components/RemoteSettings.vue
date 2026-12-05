@@ -156,104 +156,16 @@
                   </p>
                 </div>
 
-                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultAgent') }}
-                    </Label>
-                    <Select
-                      :model-value="telegramSettings.defaultAgentId"
-                      @update:model-value="(value) => updateTelegramDefaultAgentId(String(value))"
-                    >
-                      <SelectTrigger
-                        :aria-label="t('settings.remote.remoteControl.defaultAgent')"
-                        data-testid="remote-default-agent-select"
-                        class="h-8!"
-                      >
-                        <SelectValue
-                          :placeholder="t('settings.remote.remoteControl.defaultAgentPlaceholder')"
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="agent in defaultAgentOptions(telegramSettings.defaultAgentId)"
-                          :key="agent.id"
-                          :value="agent.id"
-                        >
-                          {{ agent.name }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdir') }}
-                    </Label>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <DcButton
-                          variant="outline"
-                          size="sm"
-                          class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs"
-                          :title="defaultWorkdirTitle('telegram')"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <Icon
-                              icon="lucide:folder"
-                              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            />
-                            <span class="truncate">{{ defaultWorkdirLabel('telegram') }}</span>
-                          </div>
-                          <Icon
-                            icon="lucide:chevron-down"
-                            class="h-3 w-3 shrink-0 text-muted-foreground"
-                          />
-                        </DcButton>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" class="w-[20rem]">
-                        <DropdownMenuItem
-                          v-for="project in directoryOptions('telegram')"
-                          :key="project.path"
-                          class="gap-2 px-2 py-1.5 text-xs"
-                          @select="selectDefaultWorkdir('telegram', project.path)"
-                        >
-                          <Icon
-                            icon="lucide:folder"
-                            class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                          />
-                          <div class="min-w-0 flex-1">
-                            <div class="truncate">{{ project.name }}</div>
-                            <div class="truncate text-[10px] text-muted-foreground">
-                              {{ project.path }}
-                            </div>
-                          </div>
-                          <Icon
-                            v-if="normalizePath(telegramSettings.defaultWorkdir) === project.path"
-                            icon="lucide:check"
-                            class="h-3.5 w-3.5 shrink-0"
-                          />
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DcDropdownActionItem
-                          icon="lucide:folder-open"
-                          :label="t('common.project.openFolder')"
-                          class="text-xs"
-                          @select="pickDefaultWorkdir('telegram')"
-                        />
-                        <DcDropdownActionItem
-                          v-if="telegramSettings.defaultWorkdir"
-                          icon="lucide:x"
-                          :label="t('common.clear')"
-                          class="text-xs"
-                          @select="clearDefaultWorkdir('telegram')"
-                        />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdirHelper') }}
-                    </p>
-                  </div>
-                </div>
+                <RemoteChannelDefaults
+                  class="md:grid-cols-2"
+                  :default-agent-id="telegramSettings.defaultAgentId"
+                  :default-workdir="telegramSettings.defaultWorkdir"
+                  :agents="availableAgents"
+                  :recent-projects="recentProjects"
+                  agent-select-test-id="remote-default-agent-select"
+                  @change="(field, value) => updateChannelDefault('telegram', field, value)"
+                  @pick-workdir="pickDefaultWorkdir('telegram')"
+                />
 
                 <div class="flex flex-wrap items-center gap-2">
                   <DcButton
@@ -633,103 +545,15 @@
                   />
                 </label>
 
-                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultAgent') }}
-                    </Label>
-                    <Select
-                      :model-value="feishuSettings.defaultAgentId"
-                      @update:model-value="(value) => updateFeishuDefaultAgentId(String(value))"
-                    >
-                      <SelectTrigger
-                        :aria-label="t('settings.remote.remoteControl.defaultAgent')"
-                        class="h-8!"
-                      >
-                        <SelectValue
-                          :placeholder="t('settings.remote.remoteControl.defaultAgentPlaceholder')"
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="agent in defaultAgentOptions(feishuSettings.defaultAgentId)"
-                          :key="agent.id"
-                          :value="agent.id"
-                        >
-                          {{ agent.name }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdir') }}
-                    </Label>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <DcButton
-                          variant="outline"
-                          size="sm"
-                          class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs"
-                          :title="defaultWorkdirTitle('feishu')"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <Icon
-                              icon="lucide:folder"
-                              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            />
-                            <span class="truncate">{{ defaultWorkdirLabel('feishu') }}</span>
-                          </div>
-                          <Icon
-                            icon="lucide:chevron-down"
-                            class="h-3 w-3 shrink-0 text-muted-foreground"
-                          />
-                        </DcButton>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" class="w-[20rem]">
-                        <DropdownMenuItem
-                          v-for="project in directoryOptions('feishu')"
-                          :key="project.path"
-                          class="gap-2 px-2 py-1.5 text-xs"
-                          @select="selectDefaultWorkdir('feishu', project.path)"
-                        >
-                          <Icon
-                            icon="lucide:folder"
-                            class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                          />
-                          <div class="min-w-0 flex-1">
-                            <div class="truncate">{{ project.name }}</div>
-                            <div class="truncate text-[10px] text-muted-foreground">
-                              {{ project.path }}
-                            </div>
-                          </div>
-                          <Icon
-                            v-if="normalizePath(feishuSettings.defaultWorkdir) === project.path"
-                            icon="lucide:check"
-                            class="h-3.5 w-3.5 shrink-0"
-                          />
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DcDropdownActionItem
-                          icon="lucide:folder-open"
-                          :label="t('common.project.openFolder')"
-                          class="text-xs"
-                          @select="pickDefaultWorkdir('feishu')"
-                        />
-                        <DcDropdownActionItem
-                          v-if="feishuSettings.defaultWorkdir"
-                          icon="lucide:x"
-                          :label="t('common.clear')"
-                          class="text-xs"
-                          @select="clearDefaultWorkdir('feishu')"
-                        />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdirHelper') }}
-                    </p>
-                  </div>
-                </div>
+                <RemoteChannelDefaults
+                  class="md:grid-cols-2"
+                  :default-agent-id="feishuSettings.defaultAgentId"
+                  :default-workdir="feishuSettings.defaultWorkdir"
+                  :agents="availableAgents"
+                  :recent-projects="recentProjects"
+                  @change="(field, value) => updateChannelDefault('feishu', field, value)"
+                  @pick-workdir="pickDefaultWorkdir('feishu')"
+                />
 
                 <div class="flex flex-wrap items-center gap-2">
                   <DcButton
@@ -831,103 +655,15 @@
                   </p>
                 </div>
 
-                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultAgent') }}
-                    </Label>
-                    <Select
-                      :model-value="qqbotSettings.defaultAgentId"
-                      @update:model-value="(value) => updateQQBotDefaultAgentId(String(value))"
-                    >
-                      <SelectTrigger
-                        :aria-label="t('settings.remote.remoteControl.defaultAgent')"
-                        class="h-8!"
-                      >
-                        <SelectValue
-                          :placeholder="t('settings.remote.remoteControl.defaultAgentPlaceholder')"
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="agent in defaultAgentOptions(qqbotSettings.defaultAgentId)"
-                          :key="agent.id"
-                          :value="agent.id"
-                        >
-                          {{ agent.name }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdir') }}
-                    </Label>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <DcButton
-                          variant="outline"
-                          size="sm"
-                          class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs"
-                          :title="defaultWorkdirTitle('qqbot')"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <Icon
-                              icon="lucide:folder"
-                              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            />
-                            <span class="truncate">{{ defaultWorkdirLabel('qqbot') }}</span>
-                          </div>
-                          <Icon
-                            icon="lucide:chevron-down"
-                            class="h-3 w-3 shrink-0 text-muted-foreground"
-                          />
-                        </DcButton>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" class="w-[20rem]">
-                        <DropdownMenuItem
-                          v-for="project in directoryOptions('qqbot')"
-                          :key="project.path"
-                          class="gap-2 px-2 py-1.5 text-xs"
-                          @select="selectDefaultWorkdir('qqbot', project.path)"
-                        >
-                          <Icon
-                            icon="lucide:folder"
-                            class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                          />
-                          <div class="min-w-0 flex-1">
-                            <div class="truncate">{{ project.name }}</div>
-                            <div class="truncate text-[10px] text-muted-foreground">
-                              {{ project.path }}
-                            </div>
-                          </div>
-                          <Icon
-                            v-if="normalizePath(qqbotSettings.defaultWorkdir) === project.path"
-                            icon="lucide:check"
-                            class="h-3.5 w-3.5 shrink-0"
-                          />
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DcDropdownActionItem
-                          icon="lucide:folder-open"
-                          :label="t('common.project.openFolder')"
-                          class="text-xs"
-                          @select="pickDefaultWorkdir('qqbot')"
-                        />
-                        <DcDropdownActionItem
-                          v-if="qqbotSettings.defaultWorkdir"
-                          icon="lucide:x"
-                          :label="t('common.clear')"
-                          class="text-xs"
-                          @select="clearDefaultWorkdir('qqbot')"
-                        />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdirHelper') }}
-                    </p>
-                  </div>
-                </div>
+                <RemoteChannelDefaults
+                  class="md:grid-cols-2"
+                  :default-agent-id="qqbotSettings.defaultAgentId"
+                  :default-workdir="qqbotSettings.defaultWorkdir"
+                  :agents="availableAgents"
+                  :recent-projects="recentProjects"
+                  @change="(field, value) => updateChannelDefault('qqbot', field, value)"
+                  @pick-workdir="pickDefaultWorkdir('qqbot')"
+                />
 
                 <div class="flex flex-wrap items-center gap-2">
                   <DcButton
@@ -1050,103 +786,15 @@
                   <div class="mt-1">{{ t('settings.remote.discord.accessRule2') }}</div>
                 </div>
 
-                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultAgent') }}
-                    </Label>
-                    <Select
-                      :model-value="discordSettings.defaultAgentId"
-                      @update:model-value="(value) => updateDiscordDefaultAgentId(String(value))"
-                    >
-                      <SelectTrigger
-                        :aria-label="t('settings.remote.remoteControl.defaultAgent')"
-                        class="h-8!"
-                      >
-                        <SelectValue
-                          :placeholder="t('settings.remote.remoteControl.defaultAgentPlaceholder')"
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="agent in defaultAgentOptions(discordSettings.defaultAgentId)"
-                          :key="agent.id"
-                          :value="agent.id"
-                        >
-                          {{ agent.name }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdir') }}
-                    </Label>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <DcButton
-                          variant="outline"
-                          size="sm"
-                          class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs"
-                          :title="defaultWorkdirTitle('discord')"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <Icon
-                              icon="lucide:folder"
-                              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            />
-                            <span class="truncate">{{ defaultWorkdirLabel('discord') }}</span>
-                          </div>
-                          <Icon
-                            icon="lucide:chevron-down"
-                            class="h-3 w-3 shrink-0 text-muted-foreground"
-                          />
-                        </DcButton>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" class="w-[20rem]">
-                        <DropdownMenuItem
-                          v-for="project in directoryOptions('discord')"
-                          :key="project.path"
-                          class="gap-2 px-2 py-1.5 text-xs"
-                          @select="selectDefaultWorkdir('discord', project.path)"
-                        >
-                          <Icon
-                            icon="lucide:folder"
-                            class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                          />
-                          <div class="min-w-0 flex-1">
-                            <div class="truncate">{{ project.name }}</div>
-                            <div class="truncate text-[10px] text-muted-foreground">
-                              {{ project.path }}
-                            </div>
-                          </div>
-                          <Icon
-                            v-if="normalizePath(discordSettings.defaultWorkdir) === project.path"
-                            icon="lucide:check"
-                            class="h-3.5 w-3.5 shrink-0"
-                          />
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DcDropdownActionItem
-                          icon="lucide:folder-open"
-                          :label="t('common.project.openFolder')"
-                          class="text-xs"
-                          @select="pickDefaultWorkdir('discord')"
-                        />
-                        <DcDropdownActionItem
-                          v-if="discordSettings.defaultWorkdir"
-                          icon="lucide:x"
-                          :label="t('common.clear')"
-                          class="text-xs"
-                          @select="clearDefaultWorkdir('discord')"
-                        />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdirHelper') }}
-                    </p>
-                  </div>
-                </div>
+                <RemoteChannelDefaults
+                  class="md:grid-cols-2"
+                  :default-agent-id="discordSettings.defaultAgentId"
+                  :default-workdir="discordSettings.defaultWorkdir"
+                  :agents="availableAgents"
+                  :recent-projects="recentProjects"
+                  @change="(field, value) => updateChannelDefault('discord', field, value)"
+                  @pick-workdir="pickDefaultWorkdir('discord')"
+                />
 
                 <div class="flex flex-wrap items-center gap-2">
                   <DcButton
@@ -1375,107 +1023,14 @@
                   </p>
                 </div>
 
-                <div class="grid grid-cols-1 gap-4">
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultAgent') }}
-                    </Label>
-                    <Select
-                      :model-value="weixinIlinkSettings.defaultAgentId"
-                      @update:model-value="
-                        (value) => updateWeixinIlinkDefaultAgentId(String(value))
-                      "
-                    >
-                      <SelectTrigger
-                        :aria-label="t('settings.remote.remoteControl.defaultAgent')"
-                        class="h-8!"
-                      >
-                        <SelectValue
-                          :placeholder="t('settings.remote.remoteControl.defaultAgentPlaceholder')"
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="agent in defaultAgentOptions(weixinIlinkSettings.defaultAgentId)"
-                          :key="agent.id"
-                          :value="agent.id"
-                        >
-                          {{ agent.name }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdir') }}
-                    </Label>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <DcButton
-                          variant="outline"
-                          size="sm"
-                          class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs"
-                          :title="defaultWorkdirTitle('weixin-ilink')"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <Icon
-                              icon="lucide:folder"
-                              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            />
-                            <span class="truncate">{{ defaultWorkdirLabel('weixin-ilink') }}</span>
-                          </div>
-                          <Icon
-                            icon="lucide:chevron-down"
-                            class="h-3 w-3 shrink-0 text-muted-foreground"
-                          />
-                        </DcButton>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" class="w-[20rem]">
-                        <DropdownMenuItem
-                          v-for="project in directoryOptions('weixin-ilink')"
-                          :key="project.path"
-                          class="gap-2 px-2 py-1.5 text-xs"
-                          @select="selectDefaultWorkdir('weixin-ilink', project.path)"
-                        >
-                          <Icon
-                            icon="lucide:folder"
-                            class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                          />
-                          <div class="min-w-0 flex-1">
-                            <div class="truncate">{{ project.name }}</div>
-                            <div class="truncate text-[10px] text-muted-foreground">
-                              {{ project.path }}
-                            </div>
-                          </div>
-                          <Icon
-                            v-if="
-                              normalizePath(weixinIlinkSettings.defaultWorkdir) === project.path
-                            "
-                            icon="lucide:check"
-                            class="h-3.5 w-3.5 shrink-0"
-                          />
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DcDropdownActionItem
-                          icon="lucide:folder-open"
-                          :label="t('common.project.openFolder')"
-                          class="text-xs"
-                          @select="pickDefaultWorkdir('weixin-ilink')"
-                        />
-                        <DcDropdownActionItem
-                          v-if="weixinIlinkSettings.defaultWorkdir"
-                          icon="lucide:x"
-                          :label="t('common.clear')"
-                          class="text-xs"
-                          @select="clearDefaultWorkdir('weixin-ilink')"
-                        />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t('settings.remote.remoteControl.defaultWorkdirHelper') }}
-                    </p>
-                  </div>
-                </div>
+                <RemoteChannelDefaults
+                  :default-agent-id="weixinIlinkSettings.defaultAgentId"
+                  :default-workdir="weixinIlinkSettings.defaultWorkdir"
+                  :agents="availableAgents"
+                  :recent-projects="recentProjects"
+                  @change="(field, value) => updateChannelDefault('weixin-ilink', field, value)"
+                  @pick-workdir="pickDefaultWorkdir('weixin-ilink')"
+                />
 
                 <div class="flex flex-wrap items-center gap-2">
                   <DcButton
@@ -1831,13 +1386,6 @@ import { Input } from '@shadcn/components/ui/input'
 import { DcButton } from '@dc-ui/components/button'
 import { Label } from '@shadcn/components/ui/label'
 import { Skeleton } from '@shadcn/components/ui/skeleton'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@shadcn/components/ui/dropdown-menu'
-import { DcDropdownActionItem } from '@dc-ui/components/dropdown-action-item'
 import { DcStatusPill } from '@dc-ui/components/status-pill'
 import type { DcStatus } from '@dc-ui/components/status-pill'
 import { DcInlineError } from '@dc-ui/components/inline-error'
@@ -1862,7 +1410,7 @@ import { createRemoteControlClient } from '@api/RemoteControlClient'
 import { createSessionClient } from '@api/SessionClient'
 import { openRuntimeExternal } from '@api/runtime'
 import { notifyRenderer } from '@renderer-notifications/rendererNotificationPort'
-import { resolveAcpAgentAlias } from '@shared/utils/acpAgentAlias'
+import RemoteChannelDefaults from './RemoteChannelDefaults.vue'
 import { isAcpDefaultWorkdirRequiredError } from '@shared/contracts/remoteControlErrors'
 import { RemoteChannelSaveCoordinator } from '../lib/remoteChannelSaveCoordinator'
 import { settingsLeaveGuard } from '../services/settingsLeaveGuard'
@@ -2318,114 +1866,30 @@ const bindingsDialogSupportsPrincipals = computed(() =>
   isPairableChannel(bindingsDialogChannel.value)
 )
 
-const formatAgentOptionName = (agent: Pick<Agent, 'name' | 'type'>) =>
-  agent.type === 'acp' ? `${agent.name} (ACP)` : agent.name
-
-const defaultAgentOptions = (currentAgentId: string) => {
-  const options = availableAgents.value
-    .filter((agent) => agent.enabled)
-    .map((agent) => ({
-      id: agent.id,
-      name: formatAgentOptionName(agent)
-    }))
-
-  if (currentAgentId && !options.some((agent) => agent.id === currentAgentId)) {
-    const aliasMatch = availableAgents.value.find(
-      (agent) =>
-        agent.enabled && resolveAcpAgentAlias(agent.id) === resolveAcpAgentAlias(currentAgentId)
-    )
-    options.unshift({
-      id: currentAgentId,
-      name: aliasMatch ? formatAgentOptionName(aliasMatch) : currentAgentId
-    })
-  }
-
-  return options
+const channelDrafts = {
+  telegram: telegramSettings,
+  feishu: feishuSettings,
+  qqbot: qqbotSettings,
+  discord: discordSettings,
+  'weixin-ilink': weixinIlinkSettings
 }
 
-const normalizePath = (value: string | null | undefined) => {
-  const normalized = value?.trim()
-  return normalized ? normalized : null
+const updateChannelDefault = (
+  channel: RemoteChannel,
+  field: 'defaultAgentId' | 'defaultWorkdir',
+  value: string
+) => {
+  const draft = channelDrafts[channel].value
+  if (!draft) return
+  draft[field] = value
+  void persistChannelSettings(channel)
 }
-
-const pathLabel = (value: string) => value.split(/[/\\]/).filter(Boolean).pop() || value
-
-const getChannelDefaultWorkdir = (channel: RemoteChannel): string => {
-  switch (channel) {
-    case 'telegram':
-      return telegramSettings.value?.defaultWorkdir ?? ''
-    case 'feishu':
-      return feishuSettings.value?.defaultWorkdir ?? ''
-    case 'qqbot':
-      return qqbotSettings.value?.defaultWorkdir ?? ''
-    case 'discord':
-      return discordSettings.value?.defaultWorkdir ?? ''
-    case 'weixin-ilink':
-      return weixinIlinkSettings.value?.defaultWorkdir ?? ''
-  }
-}
-
-const setChannelDefaultWorkdir = (channel: RemoteChannel, value: string) => {
-  if (channel === 'telegram' && telegramSettings.value) {
-    telegramSettings.value.defaultWorkdir = value
-    queueTelegramSettingsPersist()
-  } else if (channel === 'feishu' && feishuSettings.value) {
-    feishuSettings.value.defaultWorkdir = value
-    queueFeishuSettingsPersist()
-  } else if (channel === 'qqbot' && qqbotSettings.value) {
-    qqbotSettings.value.defaultWorkdir = value
-    queueQQBotSettingsPersist()
-  } else if (channel === 'discord' && discordSettings.value) {
-    discordSettings.value.defaultWorkdir = value
-    queueDiscordSettingsPersist()
-  } else if (channel === 'weixin-ilink' && weixinIlinkSettings.value) {
-    weixinIlinkSettings.value.defaultWorkdir = value
-    queueWeixinIlinkSettingsPersist()
-  }
-}
-
-const directoryOptions = (channel: RemoteChannel) => {
-  const normalizedCurrentPath = normalizePath(getChannelDefaultWorkdir(channel))
-  const options = new Map<string, { path: string; name: string }>()
-
-  if (normalizedCurrentPath) {
-    options.set(normalizedCurrentPath, {
-      path: normalizedCurrentPath,
-      name: pathLabel(normalizedCurrentPath)
-    })
-  }
-
-  for (const project of recentProjects.value) {
-    const normalized = normalizePath(project.path)
-    if (!normalized || options.has(normalized)) {
-      continue
-    }
-
-    options.set(normalized, {
-      path: normalized,
-      name: project.name || pathLabel(normalized)
-    })
-  }
-
-  return Array.from(options.values())
-}
-
-const defaultWorkdirLabel = (channel: RemoteChannel) => {
-  const normalized = normalizePath(getChannelDefaultWorkdir(channel))
-  return normalized
-    ? pathLabel(normalized)
-    : t('settings.remote.remoteControl.defaultWorkdirPlaceholder')
-}
-
-const defaultWorkdirTitle = (channel: RemoteChannel) =>
-  normalizePath(getChannelDefaultWorkdir(channel)) ??
-  t('settings.remote.remoteControl.defaultWorkdirPlaceholder')
 
 const pickDefaultWorkdir = async (channel: RemoteChannel) => {
   try {
     const selectedPath = await projectClient.selectDirectory()
     if (selectedPath) {
-      setChannelDefaultWorkdir(channel, selectedPath)
+      updateChannelDefault(channel, 'defaultWorkdir', selectedPath)
       void loadRecentProjects()
     }
   } catch (error) {
@@ -2443,14 +1907,6 @@ const pickDefaultWorkdir = async (channel: RemoteChannel) => {
       )
     }
   }
-}
-
-const selectDefaultWorkdir = (channel: RemoteChannel, projectPath: string) => {
-  setChannelDefaultWorkdir(channel, projectPath)
-}
-
-const clearDefaultWorkdir = (channel: RemoteChannel) => {
-  setChannelDefaultWorkdir(channel, '')
 }
 
 const pairDialogVisible = computed({
@@ -3287,46 +2743,6 @@ const updateWeixinIlinkRemoteEnabled = (value: boolean) => {
     return
   }
   weixinIlinkSettings.value.remoteEnabled = Boolean(value)
-  queueWeixinIlinkSettingsPersist()
-}
-
-const updateTelegramDefaultAgentId = (value: string) => {
-  if (!telegramSettings.value) {
-    return
-  }
-  telegramSettings.value.defaultAgentId = value
-  queueTelegramSettingsPersist()
-}
-
-const updateFeishuDefaultAgentId = (value: string) => {
-  if (!feishuSettings.value) {
-    return
-  }
-  feishuSettings.value.defaultAgentId = value
-  queueFeishuSettingsPersist()
-}
-
-const updateQQBotDefaultAgentId = (value: string) => {
-  if (!qqbotSettings.value) {
-    return
-  }
-  qqbotSettings.value.defaultAgentId = value
-  queueQQBotSettingsPersist()
-}
-
-const updateDiscordDefaultAgentId = (value: string) => {
-  if (!discordSettings.value) {
-    return
-  }
-  discordSettings.value.defaultAgentId = value
-  queueDiscordSettingsPersist()
-}
-
-const updateWeixinIlinkDefaultAgentId = (value: string) => {
-  if (!weixinIlinkSettings.value) {
-    return
-  }
-  weixinIlinkSettings.value.defaultAgentId = value
   queueWeixinIlinkSettingsPersist()
 }
 

@@ -8,19 +8,13 @@ import type { TypedEventHub } from './typedEventHub'
 
 const RUN_STREAM_EVENTS = new Set<DeepchatEventName>(SESSION_RUN_STREAM_EVENT_NAMES)
 
-// High-frequency per-token content events. For known local sessions these go to the
-// renderers actually bound to the session instead of every window/tab; renderers drop
-// stream events for non-active sessions anyway (see renderer messageIpc.ts).
 const RENDERER_BOUND_STREAM_EVENTS = new Set<DeepchatEventName>([
   'chat.stream.updated',
   'chat.stream.completed',
   'chat.stream.failed'
 ])
 
-// The cross-window activity signal is throttled per session so high-frequency
-// stream snapshots do not wake every other window/tab on each ~120ms flush.
 const STREAM_ACTIVITY_INTERVAL_MS = 1_000
-// Terminal transitions are rare; they always notify other windows immediately.
 const STREAM_ACTIVITY_ALWAYS_PUBLISH = new Set<DeepchatEventName>([
   'chat.stream.completed',
   'chat.stream.failed'
@@ -28,7 +22,6 @@ const STREAM_ACTIVITY_ALWAYS_PUBLISH = new Set<DeepchatEventName>([
 
 type SessionEventRouterOptions = Readonly<{
   hub: TypedEventHub
-  // string: CLI run root; null: known renderer session; undefined: unknown/deleted session.
   resolveSessionRunId(sessionId: string): string | null | undefined
   getBoundRendererIds(sessionId: string): readonly number[]
 }>
@@ -82,15 +75,9 @@ export class SessionEventRouter {
           for (const webContentsId of rendererIds) {
             this.options.hub.publish(name, payload, { kind: 'renderer', webContentsId })
           }
-          // Other windows no longer receive the full event; keep their
-          // recent-session views (sidebar status) fresh with the lightweight
-          // activity signal instead. It is throttled per session (see
-          // publishStreamActivity) so it stays low-frequency.
           this.publishStreamActivity(sessionIds, STREAM_ACTIVITY_ALWAYS_PUBLISH.has(name))
           return
         }
-        // No renderer is bound yet: keep the broadcast fallback so early stream
-        // events still reach whatever window owns the session.
       }
       this.options.hub.publish(name, payload, { kind: 'renderer-all' })
       return

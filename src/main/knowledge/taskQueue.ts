@@ -20,7 +20,6 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
   }
 
   removeTasks(filter: (task: KnowledgeTask) => boolean): void {
-    // Remove tasks from the queue
     this.queue = this.queue.filter((task) => {
       if (filter(task)) {
         logger.info(`[RAG TASK] Removing queued task: ${task.id}`)
@@ -30,7 +29,6 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
       return true
     })
 
-    // Terminate the currently running task if it matches
     for (const [taskId, task] of this.runningTasks) {
       if (filter(task)) {
         logger.info(`[RAG TASK] Terminating running task: ${taskId}`)
@@ -39,17 +37,14 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
     }
   }
 
-  // Convenience method: cancel tasks by knowledge base ID (implemented via filter)
   cancelTasksByKnowledgeBase(knowledgeBaseId: string): void {
     this.removeTasks((task) => task.payload.knowledgeBaseId === knowledgeBaseId)
   }
 
-  // Convenience method: cancel tasks by file ID (implemented via filter)
   cancelTasksByFile(fileId: string): void {
     this.removeTasks((task) => task.payload.fileId === fileId)
   }
 
-  // Get task execution status (implemented by traversal, no need to maintain index)
   getTaskStatus(): {
     pending: number
     processing: number
@@ -61,7 +56,6 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
       byKnowledgeBase: new Map<string, { pending: number; processing: number }>()
     }
 
-    // Count tasks in the queue (grouped by knowledge base)
     for (const task of this.queue) {
       const kbId = task.payload.knowledgeBaseId
       if (!status.byKnowledgeBase.has(kbId)) {
@@ -70,7 +64,6 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
       status.byKnowledgeBase.get(kbId)!.pending++
     }
 
-    // Count the currently processing task
     for (const task of this.runningTasks.values()) {
       const kbId = task.payload.knowledgeBaseId
       if (!status.byKnowledgeBase.has(kbId)) {
@@ -82,12 +75,10 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
     return status
   }
 
-  // Check if there are any active tasks
   hasActiveTasks(): boolean {
     return this.queue.length > 0 || this.runningTasks.size > 0
   }
 
-  // Check if there are active tasks for the specified knowledge base
   hasActiveTasksForKnowledgeBase(knowledgeBaseId: string): boolean {
     return (
       this.queue.some((t) => t.payload.knowledgeBaseId === knowledgeBaseId) ||
@@ -97,7 +88,6 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
     )
   }
 
-  // Check if there are active tasks for the specified file
   hasActiveTasksForFile(fileId: string): boolean {
     return (
       this.queue.some((t) => t.payload.fileId === fileId) ||
@@ -115,14 +105,10 @@ export class KnowledgeTaskQueue implements KnowledgeTaskQueuePort {
 
   destroy(): void {
     logger.info('[RAG TASK] Destroying TaskManager, all tasks will be terminated.')
-    // Remove all tasks (including current task)
     this.removeTasks(() => true)
-    // Clear queue and reset state
     this.queue = []
-    // Clear all controllers
     this.controllers.forEach((c) => c.abort())
     this.controllers.clear()
-    // Clear all running tasks
     this.runningTasks.clear()
   }
 

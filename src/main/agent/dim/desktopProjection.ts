@@ -23,7 +23,6 @@ interface ProjectionOptions {
   reset?(sessionId: string): void
 }
 
-/** Publishes desktop views of committed native facts. It cannot advance execution. */
 export class DimDesktopProjection {
   private readonly observedStatus = new Map<string, SessionStatus>()
   private readonly startedAt = Date.now()
@@ -116,7 +115,6 @@ export class DimDesktopProjection {
         })
     }
     if (completed) {
-      // Status consumers settle the turn using its final delivery segments.
       this.options.publishStatus({
         sessionId,
         status: binding.status,

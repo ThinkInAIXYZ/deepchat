@@ -107,7 +107,6 @@ it('validates draft credentials without a sampling override', async () => {
     bridge: { complete }
   })
   await auxiliary.completeDraft({ id: 'anthropic' } as never, 'claude-sonnet-5-5', 'Hello')
-  // Claude 5.5-tier models reject a non-default temperature on the credential probe.
   expect(complete).toHaveBeenCalledWith(
     { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
     expect.any(Object),

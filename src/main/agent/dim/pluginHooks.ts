@@ -24,7 +24,6 @@ const equal = (path: string, value: JsonValue): JsonValue => ({
   right: { kind: 'value', value }
 })
 
-/** Product protocol adaptation only. Commands, process lifetime and audit belong to dim. */
 export class DimPluginHooks {
   private readonly launchId = randomUUID()
   private readonly content: DimContent
@@ -60,7 +59,6 @@ export class DimPluginHooks {
     scope.assertCurrent()
     const reply: DimProductContextReply = { messages: [], receipts: [] }
     const caller = signal
-    // Leave time to return accepted contributions before the native gateway deadline.
     const deadline = AbortSignal.timeout(55_000)
     signal = AbortSignal.any([signal, deadline])
     let bytes = 0
@@ -83,8 +81,6 @@ export class DimPluginHooks {
     this.options.hooks.beginRun(scope.binding.sessionId)
     try {
       for (const source of sources) {
-        // Only the root continuation imports its product archive; an internal child never
-        // borrows its parent's startup receipts or executable retry payloads.
         if (scope.description.origin !== 'internal')
           await this.importLegacy(scope.binding, source, signal, scope.assertCurrent)
         const ownerFilter: JsonValue = {
@@ -249,8 +245,6 @@ export class DimPluginHooks {
       ['deepchat/history-sealed']
     )
     assertCurrent()
-    // New migration snapshots carry this state, including an explicit empty state after clear.
-    // Only an older snapshot may still need a read-only Tape archive upgrade.
     if (migration.event?.data.pluginHooksImported === true) return
     const archived = readLegacyPluginHooks(this.options.database, binding.sessionId).filter(
       (row) =>
@@ -320,7 +314,6 @@ export class DimPluginHooks {
     const client = await this.options.host.start()
     signal.throwIfAborted()
     inputTooLarge ||= Buffer.byteLength(JSON.stringify(payload)) > 1024 * 1024
-    // Keep the failed receipt bounded; the original user input remains in dim's history.
     if (inputTooLarge) payload = { ...payload, prompt: '' }
     const cancel = () => {
       void client

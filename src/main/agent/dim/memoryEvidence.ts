@@ -8,7 +8,6 @@ interface MemoryEvidenceOptions {
   content: Pick<DimContent, 'transcript'>
 }
 
-/** Immutable source views are read through dim's public content owner, including old generations. */
 export class DimMemoryEvidence {
   constructor(private readonly options: MemoryEvidenceOptions) {}
 

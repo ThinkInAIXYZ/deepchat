@@ -2,16 +2,13 @@ import type { DiffSurfaceController, FileContents } from 'stream-diffs'
 import { createDiffSurface } from 'stream-diffs'
 
 export interface StreamDiffEditorOptions {
-  /** Render-only surface. The stream-diffs editing chunk is never loaded. */
   readOnly?: boolean
   wordWrap?: boolean
   lineNumbers?: boolean
   fontFamily?: string
   fontSize?: number
-  /** Initial resolved theme name, e.g. `vitesse-dark` or `vitesse-light`. */
   theme?: string
   fileName?: string
-  /** Accessible name applied to the read-only host and the editor textbox. */
   ariaLabel?: string
 }
 
@@ -72,17 +69,9 @@ function applyEditorStyles(
     host.style.setProperty('--diffs-font-size', `${fontSize}px`)
     host.style.setProperty('--diffs-line-height', `${Math.round(fontSize * 1.5)}px`)
   }
-  // The upstream editor derives both tab metrics and its indent unit from this
-  // CSS variable, so Tab inserts two spaces at the caret.
   host.style.setProperty('--diffs-tab-size', '2')
 }
 
-/**
- * Lightweight adapter between DeepChat's editor call sites and the stream-diffs
- * finalized-file surface. Editable instances attach the upstream editor; read-only
- * instances only mount the highlighted file surface, so they never load Monaco or
- * the stream-diffs editor chunk.
- */
 export function useStreamDiffEditor(options: StreamDiffEditorOptions = {}): StreamDiffEditor {
   let host: HTMLElement | null = null
   let surface: DiffSurfaceController | null = null

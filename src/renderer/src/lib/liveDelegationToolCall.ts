@@ -29,11 +29,7 @@ export type ParsedLiveDelegationSpawn = {
 }
 
 type ParseCacheEntry = {
-  type: DisplayAssistantMessageBlock['type']
   status: DisplayAssistantMessageBlock['status']
-  toolSource: 'agent' | 'mcp' | undefined
-  name: string | undefined
-  serverName: string | undefined
   params: string | undefined
   response: string | undefined
   result: ParsedLiveDelegationSpawn | null
@@ -54,65 +50,56 @@ export function parseLiveDelegationSpawnBlock(
   block: DisplayAssistantMessageBlock
 ): ParsedLiveDelegationSpawn | null {
   const toolCall = block.tool_call
+  if (
+    block.type !== 'tool_call' ||
+    block.extra?.toolSource !== 'agent' ||
+    toolCall?.name !== LIVE_DELEGATION_AGENT_TOOL_NAME ||
+    toolCall.server_name !== LIVE_DELEGATION_AGENT_TOOL_SERVER_NAME
+  ) {
+    return null
+  }
+
   const cached = parseCache.get(block)
   if (
-    cached?.type === block.type &&
+    cached &&
     cached.status === block.status &&
-    cached.toolSource === block.extra?.toolSource &&
-    cached.name === toolCall?.name &&
-    cached.serverName === toolCall?.server_name &&
-    cached.params === toolCall?.params &&
-    cached.response === toolCall?.response
+    cached.params === toolCall.params &&
+    cached.response === toolCall.response
   ) {
     return cached.result
   }
 
   let result: ParsedLiveDelegationSpawn | null = null
-  if (
-    block.type === 'tool_call' &&
-    block.extra?.toolSource === 'agent' &&
-    toolCall?.name === LIVE_DELEGATION_AGENT_TOOL_NAME &&
-    toolCall.server_name === LIVE_DELEGATION_AGENT_TOOL_SERVER_NAME
-  ) {
-    const params = LiveDelegationSpawnParamsSchema.safeParse(
-      parseBoundedJson(toolCall.params, MAX_SPAWN_PARAMS_CHARACTERS)
-    )
-    if (params.success) {
-      if (block.status === 'success') {
-        const response = parseBoundedJson(toolCall.response, MAX_SPAWN_RESPONSE_CHARACTERS)
-        const envelope = parseChildAgentResultEnvelope(response)
-        const detail = LiveDelegationDetailSchema.safeParse(
-          envelope?.source.operation === 'spawn' ? envelope.payload.value : response
-        )
-        if (
-          detail.success &&
-          detail.data.delegation.slotId === params.data.slotId &&
-          detail.data.delegation.title === params.data.title
-        ) {
-          result = {
-            slotId: params.data.slotId,
-            title: params.data.title,
-            delegation: detail.data.delegation
-          }
-        }
-      } else {
+  const params = LiveDelegationSpawnParamsSchema.safeParse(
+    parseBoundedJson(toolCall.params, MAX_SPAWN_PARAMS_CHARACTERS)
+  )
+  if (params.success) {
+    if (block.status === 'success') {
+      const response = parseBoundedJson(toolCall.response, MAX_SPAWN_RESPONSE_CHARACTERS)
+      const envelope = parseChildAgentResultEnvelope(response)
+      const detail = LiveDelegationDetailSchema.safeParse(
+        envelope?.source.operation === 'spawn' ? envelope.payload.value : response
+      )
+      if (
+        detail.success &&
+        detail.data.delegation.slotId === params.data.slotId &&
+        detail.data.delegation.title === params.data.title
+      ) {
         result = {
           slotId: params.data.slotId,
           title: params.data.title,
-          delegation: null
+          delegation: detail.data.delegation
         }
       }
+    } else {
+      result = { slotId: params.data.slotId, title: params.data.title, delegation: null }
     }
   }
 
   parseCache.set(block, {
-    type: block.type,
     status: block.status,
-    toolSource: block.extra?.toolSource,
-    name: toolCall?.name,
-    serverName: toolCall?.server_name,
-    params: toolCall?.params,
-    response: toolCall?.response,
+    params: toolCall.params,
+    response: toolCall.response,
     result
   })
   return result

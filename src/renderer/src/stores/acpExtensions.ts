@@ -36,9 +36,7 @@ export const useAcpExtensionsStore = defineStore('acpExtensions', () => {
       )
         return
       states.value[sessionId] = state
-    } catch {
-      /* Preserve the last known snapshot when disconnected. */
-    }
+    } catch {}
   }
   const unsubscribeState = client.onExtensionsChanged(({ conversationId, agentId }) => {
     void inspect(conversationId, agentId)
@@ -79,9 +77,7 @@ export const useAcpExtensionsStore = defineStore('acpExtensions', () => {
         }
         values.value[request.requestId] = defaults
       }
-    } catch {
-      // A failed hydration must not discard unanswered forms or user input.
-    }
+    } catch {}
   }
 
   function setValue(requestId: string, field: string, value: AcpElicitationValue | undefined) {
@@ -102,7 +98,6 @@ export const useAcpExtensionsStore = defineStore('acpExtensions', () => {
         action,
         ...(action === 'accept' ? { content: values.value[requestId] } : {})
       })
-      // Accepted answers are never retained for history, export, or a subsequent prompt.
       delete values.value[requestId]
       await refresh()
     } catch {

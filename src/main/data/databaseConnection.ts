@@ -25,9 +25,7 @@ export function openSQLiteDatabase(dbPath: string, password?: string): Database.
   } catch (error) {
     try {
       db.close()
-    } catch {
-      // Preserve the configuration error; the failed connection must not escape this boundary.
-    }
+    } catch {}
     throw error
   }
 }

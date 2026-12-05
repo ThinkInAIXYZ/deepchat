@@ -49,7 +49,7 @@ import {
   type MemoryViewManifest,
   type MemoryUpdateResult
 } from '@shared/contracts/routes/memory.routes'
-import { createRouteMap, type DeepchatRouteMap } from '@/routes/routeRegistry'
+import { createRouteMap, routeEntry, type DeepchatRouteMap } from '@/routes/routeRegistry'
 import type { TapeInspectionReader } from '@/tape/ports/capabilities'
 import type {
   MemoryConflictPair,
@@ -396,445 +396,346 @@ export function createMemoryRoutes(deps: {
   }
 
   return createRouteMap([
-    [
-      memoryPageRoute.name,
-      async (rawInput) => {
-        const input = memoryPageRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryPageRoute.output.parse({ items: [], nextCursor: null })
-        }
-        const page = memoryService.pageMemories(
+    routeEntry(memoryPageRoute, async (rawInput) => {
+      const input = memoryPageRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryPageRoute.output.parse({ items: [], nextCursor: null })
+      }
+      const page = memoryService.pageMemories(
+        input.agentId,
+        input.cursor ? decodeMemoryPageCursor(input.cursor) : null,
+        input.limit
+      )
+      return memoryPageRoute.output.parse({
+        items: page.rows.map(toMemoryItemDto),
+        nextCursor: page.nextCursor ? encodeMemoryPageCursor({ v: 1, ...page.nextCursor }) : null
+      })
+    }),
+    routeEntry(memorySearchRoute, async (rawInput) => {
+      const input = memorySearchRoute.input.parse(rawInput)
+      const hits = await memoryService.searchMemories(input.agentId, input.query, {
+        limit: input.limit,
+        scopeContext: input.scopeContext
+      })
+      return memorySearchRoute.output.parse({
+        results: hits.map((hit) => ({
+          ...toMemoryItemDto(hit.row),
+          score: hit.score,
+          sources: hit.sources,
+          similarity: hit.similarity
+        }))
+      })
+    }),
+    routeEntry(memoryAddRoute, async (rawInput) => {
+      const input = memoryAddRoute.input.parse(rawInput)
+      const outcome = await memoryService.addUserMemory(
+        input.agentId,
+        {
+          content: input.content,
+          kind: input.kind,
+          category: input.category,
+          importance: input.importance,
+          scope: input.scope
+        },
+        input.sessionId
+      )
+      return memoryAddRoute.output.parse({ result: toMemoryAddResultDto(outcome) })
+    }),
+    routeEntry(memoryUpdateRoute, async (rawInput) => {
+      const input = memoryUpdateRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryUpdateRoute.output.parse({ result: { action: 'noop' } })
+      }
+      return memoryUpdateRoute.output.parse({
+        result: memoryService.updateMemory(input.agentId, input.memoryId, input.patch)
+      })
+    }),
+    routeEntry(memoryGetByIdsRoute, async (rawInput) => {
+      const input = memoryGetByIdsRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryGetByIdsRoute.output.parse({ memories: [] })
+      }
+      return memoryGetByIdsRoute.output.parse({
+        memories: memoryService.getByIds(input.agentId, input.memoryIds).map(toMemoryItemDto)
+      })
+    }),
+    routeEntry(memoryGetStatusRoute, async (rawInput) => {
+      const input = memoryGetStatusRoute.input.parse(rawInput)
+      return memoryGetStatusRoute.output.parse({ status: memoryService.getStatus(input.agentId) })
+    }),
+    routeEntry(memoryGetHealthRoute, async (rawInput) => {
+      const input = memoryGetHealthRoute.input.parse(rawInput)
+      const health =
+        (await deps.getAgentType(input.agentId)) === 'deepchat'
+          ? memoryService.getHealth(input.agentId)
+          : createEmptyMemoryHealth()
+      return memoryGetHealthRoute.output.parse({ health })
+    }),
+    routeEntry(memoryReindexRoute, async (rawInput) => {
+      const input = memoryReindexRoute.input.parse(rawInput)
+      if (
+        (await deps.getAgentType(input.agentId)) !== 'deepchat' ||
+        !memoryService.canReindex(input.agentId)
+      ) {
+        return memoryReindexRoute.output.parse({ started: false })
+      }
+      const already = memoryService.isReindexing(input.agentId)
+      void memoryService.reindexEmbeddings(input.agentId, true).catch((error) => {
+        console.warn(`[Memory] manual reindex failed for ${input.agentId}: ${String(error)}`)
+      })
+      return memoryReindexRoute.output.parse({ started: !already })
+    }),
+    routeEntry(memoryGetLifecycleRoute, async (rawInput) => {
+      const input = memoryGetLifecycleRoute.input.parse(rawInput)
+      const lifecycle =
+        (await deps.getAgentType(input.agentId)) === 'deepchat'
+          ? memoryService.getLifecycle(input.agentId, input.memoryId)
+          : null
+      return memoryGetLifecycleRoute.output.parse({ lifecycle })
+    }),
+    routeEntry(memoryGetArchiveCandidateLifecyclePreviewRoute, async (rawInput) => {
+      const input = memoryGetArchiveCandidateLifecyclePreviewRoute.input.parse(rawInput)
+      const preview =
+        (await deps.getAgentType(input.agentId)) === 'deepchat'
+          ? memoryService.getArchiveCandidateLifecyclePreview(input.agentId)
+          : createEmptyArchiveCandidateLifecyclePreview()
+      return memoryGetArchiveCandidateLifecyclePreviewRoute.output.parse({ preview })
+    }),
+    routeEntry(memoryListAuditEventsRoute, async (rawInput) => {
+      const input = memoryListAuditEventsRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryListAuditEventsRoute.output.parse({ events: [] })
+      }
+      const events = deps
+        .getAuditEntries()
+        .listByAgent(input.agentId, {
+          eventType: input.eventType,
+          actorType: input.actorType,
+          sessionId: input.sessionId,
+          status: input.status,
+          startCreatedAt: input.startCreatedAt,
+          endCreatedAt: input.endCreatedAt,
+          limit: input.limit
+        })
+        .map(toMemoryAuditEventDto)
+      return memoryListAuditEventsRoute.output.parse({ events })
+    }),
+    routeEntry(memoryListViewManifestsRoute, async (rawInput) => {
+      const input = memoryListViewManifestsRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryListViewManifestsRoute.output.parse({ manifests: [] })
+      }
+      const limit = input.limit ?? 100
+      const native = (await deps.listDimViews?.(input.agentId, { ...input, limit })) ?? []
+      const legacy = deps.getTapeInspection().listMemoryViewManifestsByAgent(input.agentId, {
+        sessionId: input.sessionId,
+        limit,
+        messageId: input.messageId
+      })
+      const manifests = [...native, ...legacy]
+        .sort((left, right) => right.createdAt - left.createdAt)
+        .slice(0, limit)
+      return memoryListViewManifestsRoute.output.parse({ manifests })
+    }),
+    routeEntry(memoryDeleteRoute, async (rawInput) => {
+      const input = memoryDeleteRoute.input.parse(rawInput)
+      return memoryDeleteRoute.output.parse(
+        await memoryService.deleteMemory(input.agentId, input.memoryId)
+      )
+    }),
+    routeEntry(memoryArchiveRoute, async (rawInput) => {
+      const input = memoryArchiveRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryArchiveRoute.output.parse({
+          action: 'rejected',
+          reason: 'unavailable'
+        })
+      }
+      return memoryArchiveRoute.output.parse(
+        await memoryService.archiveUserMemory(input.agentId, input.memoryId)
+      )
+    }),
+    routeEntry(memoryClearRoute, async (rawInput) => {
+      const input = memoryClearRoute.input.parse(rawInput)
+      return memoryClearRoute.output.parse(
+        await memoryService.clearMemoriesWithCleanup(input.agentId)
+      )
+    }),
+    routeEntry(memoryRestoreRoute, async (rawInput) => {
+      const input = memoryRestoreRoute.input.parse(rawInput)
+      return memoryRestoreRoute.output.parse(
+        memoryService.restoreMemory(input.agentId, input.memoryId)
+      )
+    }),
+    routeEntry(memoryGetLineageRoute, async (rawInput) => {
+      const input = memoryGetLineageRoute.input.parse(rawInput)
+      const page = memoryService.getLineage(
+        input.agentId,
+        input.memoryId,
+        input.direction,
+        input.cursor ?? null,
+        input.limit
+      )
+      return memoryGetLineageRoute.output.parse({
+        page: page
+          ? {
+              items: page.items.map((item) => ({
+                memoryId: item.memoryId,
+                derivationKind: item.derivationKind,
+                createdAt: item.createdAt,
+                memory: item.memory ? toMemoryItemDto(item.memory) : null
+              })),
+              nextCursor: page.nextCursor
+            }
+          : null
+      })
+    }),
+    routeEntry(memoryGetSourceSpanRoute, async (rawInput) => {
+      const input = memoryGetSourceSpanRoute.input.parse(rawInput)
+      return memoryGetSourceSpanRoute.output.parse({
+        span: await getSourceSpan(input.agentId, input.memoryId)
+      })
+    }),
+    routeEntry(memoryGetImpactRoute, async (rawInput) => {
+      const input = memoryGetImpactRoute.input.parse(rawInput)
+      const page = memoryService.getImpact(
+        input.agentId,
+        input.memoryId,
+        input.cursor ?? null,
+        input.limit
+      )
+      return memoryGetImpactRoute.output.parse({
+        page: page
+          ? {
+              items: page.items.map((item) => ({
+                memory: toMemoryItemDto(item.memory),
+                revision: item.revision
+              })),
+              nextCursor: page.nextCursor
+            }
+          : null
+      })
+    }),
+    routeEntry(memoryArchiveImpactRoute, async (rawInput) => {
+      const input = memoryArchiveImpactRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryArchiveImpactRoute.output.parse({
+          action: 'rejected',
+          reason: 'unavailable'
+        })
+      }
+      return memoryArchiveImpactRoute.output.parse(
+        memoryService.archiveImpact(
           input.agentId,
-          input.cursor ? decodeMemoryPageCursor(input.cursor) : null,
-          input.limit
+          input.memoryId,
+          input.derivedMemoryId,
+          input.expectedRevision
         )
-        return memoryPageRoute.output.parse({
-          items: page.rows.map(toMemoryItemDto),
-          nextCursor: page.nextCursor ? encodeMemoryPageCursor({ v: 1, ...page.nextCursor }) : null
-        })
-      }
-    ],
-    [
-      memorySearchRoute.name,
-      async (rawInput) => {
-        const input = memorySearchRoute.input.parse(rawInput)
-        const hits = await memoryService.searchMemories(input.agentId, input.query, {
-          limit: input.limit,
-          scopeContext: input.scopeContext
-        })
-        return memorySearchRoute.output.parse({
-          results: hits.map((hit) => ({
-            ...toMemoryItemDto(hit.row),
-            score: hit.score,
-            sources: hit.sources,
-            similarity: hit.similarity
-          }))
-        })
-      }
-    ],
-    [
-      memoryAddRoute.name,
-      async (rawInput) => {
-        const input = memoryAddRoute.input.parse(rawInput)
-        const outcome = await memoryService.addUserMemory(
+      )
+    }),
+    routeEntry(memoryListConflictsRoute, async (rawInput) => {
+      const input = memoryListConflictsRoute.input.parse(rawInput)
+      return memoryListConflictsRoute.output.parse({
+        conflicts: memoryService.listConflicts(input.agentId).map((pair) => ({
+          challenger: toMemoryItemDto(pair.challenger),
+          target: toMemoryItemDto(pair.target)
+        }))
+      })
+    }),
+    routeEntry(memoryResolveConflictRoute, async (rawInput) => {
+      const input = memoryResolveConflictRoute.input.parse(rawInput)
+      return memoryResolveConflictRoute.output.parse(
+        await memoryService.resolveConflict(
           input.agentId,
-          {
-            content: input.content,
-            kind: input.kind,
-            category: input.category,
-            importance: input.importance,
-            scope: input.scope
-          },
-          input.sessionId
+          input.challengerId,
+          input.outcome,
+          'user'
         )
-        return memoryAddRoute.output.parse({ result: toMemoryAddResultDto(outcome) })
+      )
+    }),
+    routeEntry(memoryListPersonaVersionsRoute, async (rawInput) => {
+      const input = memoryListPersonaVersionsRoute.input.parse(rawInput)
+      return memoryListPersonaVersionsRoute.output.parse({
+        versions: memoryService.listPersonaVersions(input.agentId).map(toMemoryItemDto)
+      })
+    }),
+    routeEntry(memoryRollbackPersonaRoute, async (rawInput) => {
+      const input = memoryRollbackPersonaRoute.input.parse(rawInput)
+      return memoryRollbackPersonaRoute.output.parse(
+        await memoryService.rollbackPersona(input.agentId, input.versionId)
+      )
+    }),
+    routeEntry(memoryListPersonaDraftsRoute, async (rawInput) => {
+      const input = memoryListPersonaDraftsRoute.input.parse(rawInput)
+      return memoryListPersonaDraftsRoute.output.parse({
+        drafts: memoryService
+          .listPersonaDrafts(input.agentId)
+          .map(({ row, needsReview }) => ({ ...toMemoryItemDto(row), needsReview }))
+      })
+    }),
+    routeEntry(memoryApprovePersonaDraftRoute, async (rawInput) => {
+      const input = memoryApprovePersonaDraftRoute.input.parse(rawInput)
+      return memoryApprovePersonaDraftRoute.output.parse(
+        await memoryService.approvePersonaDraft(input.agentId, input.draftId)
+      )
+    }),
+    routeEntry(memoryRejectPersonaDraftRoute, async (rawInput) => {
+      const input = memoryRejectPersonaDraftRoute.input.parse(rawInput)
+      return memoryRejectPersonaDraftRoute.output.parse(
+        await memoryService.rejectPersonaDraft(input.agentId, input.draftId)
+      )
+    }),
+    routeEntry(memorySetPersonaAnchorRoute, async (rawInput) => {
+      const input = memorySetPersonaAnchorRoute.input.parse(rawInput)
+      return memorySetPersonaAnchorRoute.output.parse(
+        await memoryService.setPersonaAnchor(input.agentId, input.versionId, input.anchored)
+      )
+    }),
+    routeEntry(memoryListDirectivesRoute, async (rawInput) => {
+      const input = memoryListDirectivesRoute.input.parse(rawInput)
+      if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
+        return memoryListDirectivesRoute.output.parse({ directives: [] })
       }
-    ],
-    [
-      memoryUpdateRoute.name,
-      async (rawInput) => {
-        const input = memoryUpdateRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryUpdateRoute.output.parse({ result: { action: 'noop' } })
-        }
-        return memoryUpdateRoute.output.parse({
-          result: memoryService.updateMemory(input.agentId, input.memoryId, input.patch)
-        })
-      }
-    ],
-    [
-      memoryGetByIdsRoute.name,
-      async (rawInput) => {
-        const input = memoryGetByIdsRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryGetByIdsRoute.output.parse({ memories: [] })
-        }
-        return memoryGetByIdsRoute.output.parse({
-          memories: memoryService.getByIds(input.agentId, input.memoryIds).map(toMemoryItemDto)
-        })
-      }
-    ],
-    [
-      memoryGetStatusRoute.name,
-      async (rawInput) => {
-        const input = memoryGetStatusRoute.input.parse(rawInput)
-        return memoryGetStatusRoute.output.parse({ status: memoryService.getStatus(input.agentId) })
-      }
-    ],
-    [
-      memoryGetHealthRoute.name,
-      async (rawInput) => {
-        const input = memoryGetHealthRoute.input.parse(rawInput)
-        const health =
-          (await deps.getAgentType(input.agentId)) === 'deepchat'
-            ? memoryService.getHealth(input.agentId)
-            : createEmptyMemoryHealth()
-        return memoryGetHealthRoute.output.parse({ health })
-      }
-    ],
-    [
-      memoryReindexRoute.name,
-      async (rawInput) => {
-        const input = memoryReindexRoute.input.parse(rawInput)
-        if (
-          (await deps.getAgentType(input.agentId)) !== 'deepchat' ||
-          !memoryService.canReindex(input.agentId)
-        ) {
-          return memoryReindexRoute.output.parse({ started: false })
-        }
-        const already = memoryService.isReindexing(input.agentId)
-        void memoryService.reindexEmbeddings(input.agentId, true).catch((error) => {
-          console.warn(`[Memory] manual reindex failed for ${input.agentId}: ${String(error)}`)
-        })
-        return memoryReindexRoute.output.parse({ started: !already })
-      }
-    ],
-    [
-      memoryGetLifecycleRoute.name,
-      async (rawInput) => {
-        const input = memoryGetLifecycleRoute.input.parse(rawInput)
-        const lifecycle =
-          (await deps.getAgentType(input.agentId)) === 'deepchat'
-            ? memoryService.getLifecycle(input.agentId, input.memoryId)
-            : null
-        return memoryGetLifecycleRoute.output.parse({ lifecycle })
-      }
-    ],
-    [
-      memoryGetArchiveCandidateLifecyclePreviewRoute.name,
-      async (rawInput) => {
-        const input = memoryGetArchiveCandidateLifecyclePreviewRoute.input.parse(rawInput)
-        const preview =
-          (await deps.getAgentType(input.agentId)) === 'deepchat'
-            ? memoryService.getArchiveCandidateLifecyclePreview(input.agentId)
-            : createEmptyArchiveCandidateLifecyclePreview()
-        return memoryGetArchiveCandidateLifecyclePreviewRoute.output.parse({ preview })
-      }
-    ],
-    [
-      memoryListAuditEventsRoute.name,
-      async (rawInput) => {
-        const input = memoryListAuditEventsRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryListAuditEventsRoute.output.parse({ events: [] })
-        }
-        const events = deps
-          .getAuditEntries()
-          .listByAgent(input.agentId, {
-            eventType: input.eventType,
-            actorType: input.actorType,
-            sessionId: input.sessionId,
-            status: input.status,
-            startCreatedAt: input.startCreatedAt,
-            endCreatedAt: input.endCreatedAt,
+      return memoryListDirectivesRoute.output.parse({
+        directives: memoryService
+          .listDirectives(input.agentId, {
+            statuses: input.statuses,
             limit: input.limit
           })
-          .map(toMemoryAuditEventDto)
-        return memoryListAuditEventsRoute.output.parse({ events })
-      }
-    ],
-    [
-      memoryListViewManifestsRoute.name,
-      async (rawInput) => {
-        const input = memoryListViewManifestsRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryListViewManifestsRoute.output.parse({ manifests: [] })
-        }
-        const limit = input.limit ?? 100
-        const native = (await deps.listDimViews?.(input.agentId, { ...input, limit })) ?? []
-        const legacy = deps.getTapeInspection().listMemoryViewManifestsByAgent(input.agentId, {
-          sessionId: input.sessionId,
-          limit,
-          messageId: input.messageId
-        })
-        const manifests = [...native, ...legacy]
-          .sort((left, right) => right.createdAt - left.createdAt)
-          .slice(0, limit)
-        return memoryListViewManifestsRoute.output.parse({ manifests })
-      }
-    ],
-    [
-      memoryDeleteRoute.name,
-      async (rawInput) => {
-        const input = memoryDeleteRoute.input.parse(rawInput)
-        return memoryDeleteRoute.output.parse(
-          await memoryService.deleteMemory(input.agentId, input.memoryId)
-        )
-      }
-    ],
-    [
-      memoryArchiveRoute.name,
-      async (rawInput) => {
-        const input = memoryArchiveRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryArchiveRoute.output.parse({
-            action: 'rejected',
-            reason: 'unavailable'
-          })
-        }
-        return memoryArchiveRoute.output.parse(
-          await memoryService.archiveUserMemory(input.agentId, input.memoryId)
-        )
-      }
-    ],
-    [
-      memoryClearRoute.name,
-      async (rawInput) => {
-        const input = memoryClearRoute.input.parse(rawInput)
-        return memoryClearRoute.output.parse(
-          await memoryService.clearMemoriesWithCleanup(input.agentId)
-        )
-      }
-    ],
-    [
-      memoryRestoreRoute.name,
-      async (rawInput) => {
-        const input = memoryRestoreRoute.input.parse(rawInput)
-        return memoryRestoreRoute.output.parse(
-          memoryService.restoreMemory(input.agentId, input.memoryId)
-        )
-      }
-    ],
-    [
-      memoryGetLineageRoute.name,
-      async (rawInput) => {
-        const input = memoryGetLineageRoute.input.parse(rawInput)
-        const page = memoryService.getLineage(
-          input.agentId,
-          input.memoryId,
-          input.direction,
-          input.cursor ?? null,
-          input.limit
-        )
-        return memoryGetLineageRoute.output.parse({
-          page: page
-            ? {
-                items: page.items.map((item) => ({
-                  memoryId: item.memoryId,
-                  derivationKind: item.derivationKind,
-                  createdAt: item.createdAt,
-                  memory: item.memory ? toMemoryItemDto(item.memory) : null
-                })),
-                nextCursor: page.nextCursor
-              }
-            : null
-        })
-      }
-    ],
-    [
-      memoryGetSourceSpanRoute.name,
-      async (rawInput) => {
-        const input = memoryGetSourceSpanRoute.input.parse(rawInput)
-        return memoryGetSourceSpanRoute.output.parse({
-          span: await getSourceSpan(input.agentId, input.memoryId)
-        })
-      }
-    ],
-    [
-      memoryGetImpactRoute.name,
-      async (rawInput) => {
-        const input = memoryGetImpactRoute.input.parse(rawInput)
-        const page = memoryService.getImpact(
-          input.agentId,
-          input.memoryId,
-          input.cursor ?? null,
-          input.limit
-        )
-        return memoryGetImpactRoute.output.parse({
-          page: page
-            ? {
-                items: page.items.map((item) => ({
-                  memory: toMemoryItemDto(item.memory),
-                  revision: item.revision
-                })),
-                nextCursor: page.nextCursor
-              }
-            : null
-        })
-      }
-    ],
-    [
-      memoryArchiveImpactRoute.name,
-      async (rawInput) => {
-        const input = memoryArchiveImpactRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryArchiveImpactRoute.output.parse({
-            action: 'rejected',
-            reason: 'unavailable'
-          })
-        }
-        return memoryArchiveImpactRoute.output.parse(
-          memoryService.archiveImpact(
-            input.agentId,
-            input.memoryId,
-            input.derivedMemoryId,
-            input.expectedRevision
-          )
-        )
-      }
-    ],
-    [
-      memoryListConflictsRoute.name,
-      async (rawInput) => {
-        const input = memoryListConflictsRoute.input.parse(rawInput)
-        return memoryListConflictsRoute.output.parse({
-          conflicts: memoryService.listConflicts(input.agentId).map((pair) => ({
-            challenger: toMemoryItemDto(pair.challenger),
-            target: toMemoryItemDto(pair.target)
-          }))
-        })
-      }
-    ],
-    [
-      memoryResolveConflictRoute.name,
-      async (rawInput) => {
-        const input = memoryResolveConflictRoute.input.parse(rawInput)
-        return memoryResolveConflictRoute.output.parse(
-          await memoryService.resolveConflict(
-            input.agentId,
-            input.challengerId,
-            input.outcome,
-            'user'
-          )
-        )
-      }
-    ],
-    [
-      memoryListPersonaVersionsRoute.name,
-      async (rawInput) => {
-        const input = memoryListPersonaVersionsRoute.input.parse(rawInput)
-        return memoryListPersonaVersionsRoute.output.parse({
-          versions: memoryService.listPersonaVersions(input.agentId).map(toMemoryItemDto)
-        })
-      }
-    ],
-    [
-      memoryRollbackPersonaRoute.name,
-      async (rawInput) => {
-        const input = memoryRollbackPersonaRoute.input.parse(rawInput)
-        return memoryRollbackPersonaRoute.output.parse(
-          await memoryService.rollbackPersona(input.agentId, input.versionId)
-        )
-      }
-    ],
-    [
-      memoryListPersonaDraftsRoute.name,
-      async (rawInput) => {
-        const input = memoryListPersonaDraftsRoute.input.parse(rawInput)
-        return memoryListPersonaDraftsRoute.output.parse({
-          drafts: memoryService
-            .listPersonaDrafts(input.agentId)
-            .map(({ row, needsReview }) => ({ ...toMemoryItemDto(row), needsReview }))
-        })
-      }
-    ],
-    [
-      memoryApprovePersonaDraftRoute.name,
-      async (rawInput) => {
-        const input = memoryApprovePersonaDraftRoute.input.parse(rawInput)
-        return memoryApprovePersonaDraftRoute.output.parse(
-          await memoryService.approvePersonaDraft(input.agentId, input.draftId)
-        )
-      }
-    ],
-    [
-      memoryRejectPersonaDraftRoute.name,
-      async (rawInput) => {
-        const input = memoryRejectPersonaDraftRoute.input.parse(rawInput)
-        return memoryRejectPersonaDraftRoute.output.parse(
-          await memoryService.rejectPersonaDraft(input.agentId, input.draftId)
-        )
-      }
-    ],
-    [
-      memorySetPersonaAnchorRoute.name,
-      async (rawInput) => {
-        const input = memorySetPersonaAnchorRoute.input.parse(rawInput)
-        return memorySetPersonaAnchorRoute.output.parse(
-          await memoryService.setPersonaAnchor(input.agentId, input.versionId, input.anchored)
-        )
-      }
-    ],
-    [
-      memoryListDirectivesRoute.name,
-      async (rawInput) => {
-        const input = memoryListDirectivesRoute.input.parse(rawInput)
-        if ((await deps.getAgentType(input.agentId)) !== 'deepchat') {
-          return memoryListDirectivesRoute.output.parse({ directives: [] })
-        }
-        return memoryListDirectivesRoute.output.parse({
-          directives: memoryService
-            .listDirectives(input.agentId, {
-              statuses: input.statuses,
-              limit: input.limit
-            })
-            .map(toMemoryDirectiveDto)
-        })
-      }
-    ],
-    [
-      memoryCreateDirectiveRoute.name,
-      async (rawInput) => {
-        const input = memoryCreateDirectiveRoute.input.parse(rawInput)
-        const result =
-          (await deps.getAgentType(input.agentId)) === 'deepchat'
-            ? memoryService.createDirectiveResult(input.agentId, input.directive, 'manual')
-            : { action: 'rejected' as const, directive: null, reason: 'unavailable' as const }
-        return memoryCreateDirectiveRoute.output.parse(toMemoryDirectiveCommandDto(result))
-      }
-    ],
-    [
-      memoryApproveDirectiveRoute.name,
-      async (rawInput) => {
-        const input = memoryApproveDirectiveRoute.input.parse(rawInput)
-        const result =
-          (await deps.getAgentType(input.agentId)) === 'deepchat'
-            ? memoryService.approveDirectiveResult(input.agentId, input.directiveId)
-            : { action: 'rejected' as const, directive: null, reason: 'unavailable' as const }
-        return memoryApproveDirectiveRoute.output.parse(toMemoryDirectiveCommandDto(result))
-      }
-    ],
-    [
-      memoryRejectDirectiveRoute.name,
-      async (rawInput) => {
-        const input = memoryRejectDirectiveRoute.input.parse(rawInput)
-        const result =
-          (await deps.getAgentType(input.agentId)) === 'deepchat'
-            ? memoryService.rejectDirectiveResult(input.agentId, input.directiveId)
-            : { action: 'rejected' as const, directive: null, reason: 'unavailable' as const }
-        return memoryRejectDirectiveRoute.output.parse(toMemoryDirectiveCommandDto(result))
-      }
-    ],
-    [
-      memoryDeleteDirectiveRoute.name,
-      async (rawInput) => {
-        const input = memoryDeleteDirectiveRoute.input.parse(rawInput)
-        const result =
-          (await deps.getAgentType(input.agentId)) === 'deepchat'
-            ? memoryService.deleteDirectiveResult(input.agentId, input.directiveId)
-            : { action: 'rejected' as const, reason: 'unavailable' as const }
-        return memoryDeleteDirectiveRoute.output.parse(result)
-      }
-    ]
+          .map(toMemoryDirectiveDto)
+      })
+    }),
+    routeEntry(memoryCreateDirectiveRoute, async (rawInput) => {
+      const input = memoryCreateDirectiveRoute.input.parse(rawInput)
+      const result =
+        (await deps.getAgentType(input.agentId)) === 'deepchat'
+          ? memoryService.createDirectiveResult(input.agentId, input.directive, 'manual')
+          : { action: 'rejected' as const, directive: null, reason: 'unavailable' as const }
+      return memoryCreateDirectiveRoute.output.parse(toMemoryDirectiveCommandDto(result))
+    }),
+    routeEntry(memoryApproveDirectiveRoute, async (rawInput) => {
+      const input = memoryApproveDirectiveRoute.input.parse(rawInput)
+      const result =
+        (await deps.getAgentType(input.agentId)) === 'deepchat'
+          ? memoryService.approveDirectiveResult(input.agentId, input.directiveId)
+          : { action: 'rejected' as const, directive: null, reason: 'unavailable' as const }
+      return memoryApproveDirectiveRoute.output.parse(toMemoryDirectiveCommandDto(result))
+    }),
+    routeEntry(memoryRejectDirectiveRoute, async (rawInput) => {
+      const input = memoryRejectDirectiveRoute.input.parse(rawInput)
+      const result =
+        (await deps.getAgentType(input.agentId)) === 'deepchat'
+          ? memoryService.rejectDirectiveResult(input.agentId, input.directiveId)
+          : { action: 'rejected' as const, directive: null, reason: 'unavailable' as const }
+      return memoryRejectDirectiveRoute.output.parse(toMemoryDirectiveCommandDto(result))
+    }),
+    routeEntry(memoryDeleteDirectiveRoute, async (rawInput) => {
+      const input = memoryDeleteDirectiveRoute.input.parse(rawInput)
+      const result =
+        (await deps.getAgentType(input.agentId)) === 'deepchat'
+          ? memoryService.deleteDirectiveResult(input.agentId, input.directiveId)
+          : { action: 'rejected' as const, reason: 'unavailable' as const }
+      return memoryDeleteDirectiveRoute.output.parse(result)
+    })
   ])
 }

@@ -98,7 +98,6 @@ export interface AttachmentPreparationIssue {
   reason: AttachmentUnavailableReason
 }
 
-/** Public, body-free result returned across IPC and persisted for blocked pending inputs. */
 export interface AttachmentPreparationSummary {
   status: AttachmentPreparationStatus
   issues: AttachmentPreparationIssue[]

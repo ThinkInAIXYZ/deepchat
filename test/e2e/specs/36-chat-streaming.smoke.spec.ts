@@ -173,7 +173,6 @@ test('local streaming preserves an editable composer and completes the response 
       )
     await expect(shell.getByRole('heading', { name: 'Section 31', exact: true })).toBeVisible()
     await expect.poll(bottomGap).toBeLessThanOrEqual(1)
-    // The pinned host flushes an open text block once it buffers at least 4 KiB.
     const streamedBatch = '\n\n' + 'Continue the streaming fixture. '.repeat(160) + '\n\n'
     appendFirstResponse(streamedBatch + '## Follow while streaming\n\n')
     await expect(shell.getByRole('heading', { name: 'Follow while streaming' })).toBeInViewport()

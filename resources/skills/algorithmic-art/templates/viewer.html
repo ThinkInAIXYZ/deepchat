@@ -1,23 +1,8 @@
 <!DOCTYPE html>
-<!--
-    THIS IS A TEMPLATE THAT SHOULD BE USED EVERY TIME AND MODIFIED.
-    WHAT TO KEEP:
-    ✓ Overall structure (header, sidebar, main content)
-    ✓ Anthropic branding (colors, fonts, layout)
-    ✓ Seed navigation section (always include this)
-    ✓ Self-contained artifact (everything inline)
-
-    WHAT TO CREATIVELY EDIT:
-    ✗ The p5.js algorithm (implement YOUR vision)
-    ✗ The parameters (define what YOUR art needs)
-    ✗ The UI controls (match YOUR parameters)
-
-    Let your philosophy guide the implementation.
-    The world is your oyster - be creative!
--->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="description" content="DeepChat adapted this viewer template to use the editing guide in SKILL.md.">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Generative Art Viewer</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.7.0/p5.min.js"></script>
@@ -25,7 +10,6 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&family=Lora:wght@400;500&display=swap" rel="stylesheet">
     <style>
-        /* Anthropic Brand Colors */
         :root {
             --anthropic-dark: #141413;
             --anthropic-light: #faf9f5;
@@ -56,7 +40,6 @@
             gap: 20px;
         }
 
-        /* Sidebar */
         .sidebar {
             width: 320px;
             flex-shrink: 0;
@@ -84,7 +67,6 @@
             line-height: 1.4;
         }
 
-        /* Control Sections */
         .control-section {
             margin-bottom: 32px;
         }
@@ -105,7 +87,6 @@
             font-weight: bold;
         }
 
-        /* Seed Controls */
         .seed-input {
             width: 100%;
             background: var(--anthropic-light);
@@ -136,7 +117,6 @@
             margin-bottom: 0;
         }
 
-        /* Parameter Controls */
         .control-group {
             margin-bottom: 20px;
         }
@@ -197,7 +177,6 @@
             text-align: right;
         }
 
-        /* Color Pickers */
         .color-group {
             margin-bottom: 16px;
         }
@@ -231,7 +210,6 @@
             color: var(--anthropic-mid-gray);
         }
 
-        /* Buttons */
         .button {
             background: var(--anthropic-orange);
             color: white;
@@ -279,7 +257,6 @@
             flex: 1;
         }
 
-        /* Canvas Area */
         .canvas-area {
             flex: 1;
             display: flex;
@@ -303,7 +280,6 @@
             height: auto !important;
         }
 
-        /* Loading State */
         .loading {
             display: flex;
             align-items: center;
@@ -312,7 +288,6 @@
             color: var(--anthropic-mid-gray);
         }
 
-        /* Responsive - Stack on mobile */
         @media (max-width: 600px) {
             .container {
                 flex-direction: column;
@@ -330,13 +305,10 @@
 </head>
 <body>
     <div class="container">
-        <!-- Control Sidebar -->
         <div class="sidebar">
-            <!-- Headers (CUSTOMIZE THIS FOR YOUR ART) -->
             <h1>TITLE - EDIT</h1>
             <div class="subtitle">SUBHEADER - EDIT</div>
 
-            <!-- Seed Section (ALWAYS KEEP THIS) -->
             <div class="control-section">
                 <h3>Seed</h3>
                 <input type="number" id="seed-input" class="seed-input" value="12345" onchange="updateSeed()">
@@ -347,11 +319,9 @@
                 <button class="button tertiary regen-button" onclick="randomSeedAndUpdate()">↻ Random</button>
             </div>
 
-            <!-- Parameters Section (CUSTOMIZE THIS FOR YOUR ART) -->
             <div class="control-section">
                 <h3>Parameters</h3>
-                
-                <!-- Particle Count -->
+
                 <div class="control-group">
                     <label>Particle Count</label>
                     <div class="slider-container">
@@ -360,7 +330,6 @@
                     </div>
                 </div>
 
-                <!-- Flow Speed -->
                 <div class="control-group">
                     <label>Flow Speed</label>
                     <div class="slider-container">
@@ -369,7 +338,6 @@
                     </div>
                 </div>
 
-                <!-- Noise Scale -->
                 <div class="control-group">
                     <label>Noise Scale</label>
                     <div class="slider-container">
@@ -378,7 +346,6 @@
                     </div>
                 </div>
 
-                <!-- Trail Length -->
                 <div class="control-group">
                     <label>Trail Length</label>
                     <div class="slider-container">
@@ -388,11 +355,9 @@
                 </div>
             </div>
 
-            <!-- Colors Section (OPTIONAL - CUSTOMIZE OR REMOVE) -->
             <div class="control-section">
                 <h3>Colors</h3>
-                
-                <!-- Color 1 -->
+
                 <div class="color-group">
                     <label>Primary Color</label>
                     <div class="color-picker-container">
@@ -401,7 +366,6 @@
                     </div>
                 </div>
 
-                <!-- Color 2 -->
                 <div class="color-group">
                     <label>Secondary Color</label>
                     <div class="color-picker-container">
@@ -410,7 +374,6 @@
                     </div>
                 </div>
 
-                <!-- Color 3 -->
                 <div class="color-group">
                     <label>Accent Color</label>
                     <div class="color-picker-container">
@@ -420,7 +383,6 @@
                 </div>
             </div>
 
-            <!-- Actions Section (ALWAYS KEEP THIS) -->
             <div class="control-section">
                 <h3>Actions</h3>
                 <div class="button-row">
@@ -429,7 +391,6 @@
             </div>
         </div>
 
-        <!-- Main Canvas Area -->
         <div class="canvas-area">
             <div id="canvas-container">
                 <div class="loading">Initializing generative art...</div>
@@ -438,10 +399,6 @@
     </div>
 
     <script>
-        // ═══════════════════════════════════════════════════════════════════════
-        // GENERATIVE ART PARAMETERS - CUSTOMIZE FOR YOUR ALGORITHM
-        // ═══════════════════════════════════════════════════════════════════════
-
         let params = {
             seed: 12345,
             particleCount: 5000,
@@ -451,85 +408,50 @@
             colorPalette: ['#d97757', '#6a9bcc', '#788c5d']
         };
 
-        let defaultParams = {...params}; // Store defaults for reset
-
-        // ═══════════════════════════════════════════════════════════════════════
-        // P5.JS GENERATIVE ART ALGORITHM - REPLACE WITH YOUR VISION
-        // ═══════════════════════════════════════════════════════════════════════
+        let defaultParams = {...params};
 
         let particles = [];
         let flowField = [];
         let cols, rows;
-        let scl = 10; // Flow field resolution
+        let scl = 10;
 
         function setup() {
             let canvas = createCanvas(1200, 1200);
             canvas.parent('canvas-container');
-            
+
             initializeSystem();
-            
-            // Remove loading message
+
             document.querySelector('.loading').style.display = 'none';
         }
 
         function initializeSystem() {
-            // Seed the randomness for reproducibility
             randomSeed(params.seed);
             noiseSeed(params.seed);
 
-            // Clear particles and recreate
             particles = [];
-            
-            // Initialize particles
             for (let i = 0; i < params.particleCount; i++) {
                 particles.push(new Particle());
             }
 
-            // Calculate flow field dimensions
             cols = floor(width / scl);
             rows = floor(height / scl);
-            
-            // Generate flow field
+
             generateFlowField();
 
-            // Clear background
-            background(250, 249, 245); // Anthropic light background
+            background(250, 249, 245);
         }
 
-        function generateFlowField() {
-          // fill this in
-        }
+        function generateFlowField() {}
 
-        function draw() {
-            // fill this in
-        }
-
-        // ═══════════════════════════════════════════════════════════════════════
-        // PARTICLE SYSTEM - CUSTOMIZE FOR YOUR ALGORITHM
-        // ═══════════════════════════════════════════════════════════════════════
+        function draw() {}
 
         class Particle {
-            constructor() {
-                // fill this in
-            }
-            // fill this in
+            constructor() {}
         }
 
-        // ═══════════════════════════════════════════════════════════════════════
-        // UI CONTROL HANDLERS - CUSTOMIZE FOR YOUR PARAMETERS
-        // ═══════════════════════════════════════════════════════════════════════
+        function updateParam(paramName, value) {}
 
-        function updateParam(paramName, value) {
-            // fill this in
-        }
-
-        function updateColor(colorId, value) {
-            // fill this in
-        }
-
-        // ═══════════════════════════════════════════════════════════════════════
-        // SEED CONTROL FUNCTIONS - ALWAYS KEEP THESE
-        // ═══════════════════════════════════════════════════════════════════════
+        function updateColor(colorId, value) {}
 
         function updateSeedDisplay() {
             document.getElementById('seed-input').value = params.seed;
@@ -542,7 +464,6 @@
                 params.seed = newSeed;
                 initializeSystem();
             } else {
-                // Reset to current seed if invalid
                 updateSeedDisplay();
             }
         }
@@ -567,8 +488,7 @@
 
         function resetParameters() {
             params = {...defaultParams};
-            
-            // Update UI elements
+
             document.getElementById('particleCount').value = params.particleCount;
             document.getElementById('particleCount-value').textContent = params.particleCount;
             document.getElementById('flowSpeed').value = params.flowSpeed;
@@ -577,20 +497,18 @@
             document.getElementById('noiseScale-value').textContent = params.noiseScale;
             document.getElementById('trailLength').value = params.trailLength;
             document.getElementById('trailLength-value').textContent = params.trailLength;
-            
-            // Reset colors
+
             document.getElementById('color1').value = params.colorPalette[0];
             document.getElementById('color1-value').textContent = params.colorPalette[0];
             document.getElementById('color2').value = params.colorPalette[1];
             document.getElementById('color2-value').textContent = params.colorPalette[1];
             document.getElementById('color3').value = params.colorPalette[2];
             document.getElementById('color3-value').textContent = params.colorPalette[2];
-            
+
             updateSeedDisplay();
             initializeSystem();
         }
 
-        // Initialize UI on load
         window.addEventListener('load', function() {
             updateSeedDisplay();
         });

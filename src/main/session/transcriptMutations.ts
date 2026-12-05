@@ -72,10 +72,6 @@ export class SessionTranscriptMutations {
       throw new Error('Cannot retry an empty user message.')
     }
 
-    // The retried user prompt is kept in the transcript and reused as the
-    // pre-stream anchor. A failed/error row (e.g. a failed Steer prompt) must be
-    // restored to 'sent' so context history filtering keeps it; otherwise the
-    // prompt silently drops out of future turns.
     if (sourceUserMessage.status !== 'sent') {
       this.dependencies.transcript.restoreUserMessage(sourceUserMessage.id)
     }
@@ -84,11 +80,6 @@ export class SessionTranscriptMutations {
       content,
       projectDir,
       sourceOrderSeq: sourceUserMessage.orderSeq,
-      // Truncate from the retried message (not the source user message) so the
-      // user prompt survives and only the assistant reply is regenerated. When
-      // the retried message IS the user prompt, keep it too and truncate from
-      // the next order sequence, anchoring it so the same record is re-sent
-      // instead of a fresh duplicate.
       retryFromOrderSeq: target.role === 'user' ? target.orderSeq + 1 : target.orderSeq,
       sourceMessageId: sourceUserMessage.id
     }
@@ -147,8 +138,6 @@ export class SessionTranscriptMutations {
     }
 
     await this.dependencies.runtime.cancelForTranscriptMutation(sessionId)
-    // Cancellation yields to other transcript mutations. Never restore grants or content from
-    // a snapshot that another edit has replaced (and fail before invalidation if it was deleted).
     const current = this.requireMessage(sessionId, messageId)
     if (current.content !== target.content) {
       throw new Error('Message changed while editing. Reload it before trying again.')

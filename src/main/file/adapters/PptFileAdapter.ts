@@ -3,7 +3,6 @@ import fs from 'fs/promises'
 import { unzip } from 'fflate'
 import { parseStringPromise } from 'xml2js'
 
-// Define a type for XML content structure
 type XMLContent = {
   [key: string]: string | string[] | XMLContent | XMLContent[]
 }
@@ -22,9 +21,6 @@ export class PptFileAdapter extends BaseFileAdapter {
     return 'PowerPoint Presentation'
   }
 
-  /**
-   * Unzip a PPTX file and return slide files
-   */
   private async unzipPresentation(): Promise<Array<{ name: string; content: Uint8Array }>> {
     const fileBuffer = await fs.readFile(this.filePath)
     const zipBuffer = new Uint8Array(
@@ -38,7 +34,6 @@ export class PptFileAdapter extends BaseFileAdapter {
         if (error) {
           reject(error)
         } else {
-          // Filter out only the slide XML files
           const slideFiles = Object.keys(result)
             .filter((name) => /ppt\/slides\/slide\d+\.xml/.test(name))
             .map((name) => {
@@ -50,14 +45,10 @@ export class PptFileAdapter extends BaseFileAdapter {
     })
   }
 
-  /**
-   * Extract text from a slide section recursively
-   */
   private async parseSlideSection(
     slideSection: XMLContent | XMLContent[] | string | string[],
     collectedText: string[] = []
   ): Promise<string[]> {
-    // If it's an array, process each element
     if (Array.isArray(slideSection)) {
       for (const element of slideSection) {
         if (typeof element === 'string' && element !== '') {
@@ -69,12 +60,10 @@ export class PptFileAdapter extends BaseFileAdapter {
       return collectedText
     }
 
-    // If it's an object, process its properties
     if (typeof slideSection === 'object' && slideSection !== null) {
       for (const property of Object.keys(slideSection)) {
         const value = slideSection[property]
 
-        // The PPTX format stores text inside 'a:t' or '_' properties
         if (typeof value === 'string') {
           if ((property === 'a:t' || property === '_') && value !== '') {
             collectedText.push(value)
@@ -146,7 +135,6 @@ export class PptFileAdapter extends BaseFileAdapter {
 
       ## Slides Information\n`
 
-      // Generate preview for each slide
       const slidesContent = await Promise.all(
         slideFiles.map(async (file, index) => {
           const contents = this.textDecoder.decode(file.content)

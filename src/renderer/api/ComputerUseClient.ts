@@ -1,38 +1,38 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  computerUsePreviewFrameEvent,
-  computerUsePreviewSurfaceChangedEvent,
-  type DeepchatEventPayload
-} from '@shared/contracts/events'
-import {
-  computerUseDismissPreviewRoute,
-  computerUseSetPreviewModeRoute
-} from '@shared/contracts/routes'
+import * as events from '@shared/contracts/events/computerUse.events'
+import * as routes from '@shared/contracts/routes/computerUse.routes'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
+
 import type { ComputerUsePreviewMode } from '@shared/types/computerUse'
 import { getDeepchatBridge } from './core'
 
 export function createComputerUseClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function setPreviewMode(sessionId: string, mode: ComputerUsePreviewMode) {
-    return await bridge.invoke(computerUseSetPreviewModeRoute.name, { sessionId, mode })
+    return await bridge.invoke(routes.computerUseSetPreviewModeRoute.name, { sessionId, mode })
   }
 
   async function dismissPreview(sessionId: string, runId: string) {
-    const result = await bridge.invoke(computerUseDismissPreviewRoute.name, { sessionId, runId })
+    const result = await bridge.invoke(routes.computerUseDismissPreviewRoute.name, {
+      sessionId,
+      runId
+    })
     return result.dismissed
   }
 
   function onPreviewFrame(
-    listener: (payload: DeepchatEventPayload<typeof computerUsePreviewFrameEvent.name>) => void
+    listener: (
+      payload: DeepchatEventPayload<typeof events.computerUsePreviewFrameEvent.name>
+    ) => void
   ) {
-    return bridge.on(computerUsePreviewFrameEvent.name, listener)
+    return bridge.on(events.computerUsePreviewFrameEvent.name, listener)
   }
 
   function onPreviewSurfaceChanged(
     listener: (
-      payload: DeepchatEventPayload<typeof computerUsePreviewSurfaceChangedEvent.name>
+      payload: DeepchatEventPayload<typeof events.computerUsePreviewSurfaceChangedEvent.name>
     ) => void
   ) {
-    return bridge.on(computerUsePreviewSurfaceChangedEvent.name, listener)
+    return bridge.on(events.computerUsePreviewSurfaceChangedEvent.name, listener)
   }
 
   return {

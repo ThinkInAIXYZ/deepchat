@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 
-// The main test setup mocks `fs`; this guard needs the real filesystem.
 const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
 const path = await vi.importActual<typeof import('node:path')>('node:path')
 

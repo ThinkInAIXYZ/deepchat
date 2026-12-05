@@ -33,7 +33,6 @@ export interface DimAuthorizedScope extends DimAuthorizedOwner {
   maxProviderRoundsReached?: number
 }
 
-/** Native parent links establish delegation. User text and desktop status never establish it. */
 export class DimScopes {
   constructor(
     private readonly options: {
@@ -42,7 +41,6 @@ export class DimScopes {
     }
   ) {}
 
-  /** Product preferences for directly bound roots need no native session restore or I/O. */
   bound(nativeId: string, signal: AbortSignal): DimBoundOwner | null {
     signal.throwIfAborted()
     const binding = this.options.database.dimSessionBindingsTable.getByNative(nativeId)

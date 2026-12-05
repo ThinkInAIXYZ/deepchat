@@ -126,7 +126,7 @@ export class FileService implements FileServicePort {
   private fileValidationService: IFileValidationService
 
   get maxFileSize(): number {
-    return this.settings.get<number>('maxFileSize') ?? 1024 * 1024 * 30 //30MB
+    return this.settings.get<number>('maxFileSize') ?? 1024 * 1024 * 30
   }
 
   constructor(
@@ -137,7 +137,6 @@ export class FileService implements FileServicePort {
     this.tempDir = path.join(this.userDataPath, 'temp')
     this.settings = settings
     this.fileValidationService = fileValidationService || new FileValidationService()
-    // Ensure temp directory exists
     try {
       const mkdirResult = fs.mkdir(this.tempDir, { recursive: true })
       if (mkdirResult && typeof mkdirResult.catch === 'function') {
@@ -169,12 +168,9 @@ export class FileService implements FileServicePort {
   }
 
   async createFileAdapter(filePath: string, typeInfo?: string): Promise<BaseFileAdapter> {
-    // Use the refined getMimeType method
-    // Prioritize provided typeInfo if available
     const mimeType = typeInfo ?? (await this.getMimeType(filePath))
 
     if (!mimeType) {
-      // This case should be less likely now, but handle it defensively
       throw new Error(`Could not determine MIME type for file: ${filePath}`)
     }
 
@@ -183,8 +179,6 @@ export class FileService implements FileServicePort {
     const adapterMap = getMimeTypeAdapterMap()
     const AdapterConstructor = this.findAdapterForMimeType(mimeType, adapterMap)
     if (!AdapterConstructor) {
-      // If no specific or wildcard adapter found, maybe use a generic default?
-      // For now, we throw an error as before, but with the determined type.
       throw new Error(
         `No adapter found for file "${filePath}" with determined mime type "${mimeType}"`
       )
@@ -214,13 +208,6 @@ export class FileService implements FileServicePort {
     }
   }
 
-  /**
-   * Prepare file and return a complete MessageFile object, supporting different contentType (compatible with legacy method calls)
-   * @param absPath
-   * @param typeInfo
-   * @param contentType
-   * @returns
-   */
   async prepareFileCompletely(
     absPath: string,
     typeInfo?: string,
@@ -275,7 +262,6 @@ export class FileService implements FileServicePort {
         throw new Error(`Can not create file adapter: ${fullPath}`)
       }
     } catch (error) {
-      // Clean up temp file in case of error
       console.error(error)
       throw new Error(`Can not read file: ${fullPath}`)
     }
@@ -289,13 +275,11 @@ export class FileService implements FileServicePort {
     mimeType: string,
     adapterMap: Map<string, FileAdapterConstructor>
   ): FileAdapterConstructor | undefined {
-    // First try exact match - must do exact match first, e.g. text/* defaults to Text Adapter, but text/csv is not
     const exactMatch = adapterMap.get(mimeType)
     if (exactMatch) {
       return exactMatch
     }
 
-    // Try wildcard match
     const type = mimeType.split('/')[0]
     const wildcardMatch = adapterMap.get(`${type}/*`)
 
@@ -308,16 +292,13 @@ export class FileService implements FileServicePort {
 
   async writeTemp(file: { name: string; content: string | Buffer | ArrayBuffer }): Promise<string> {
     const ext = path.extname(file.name)
-    const tempName = `${nanoid()}${ext || '.tmp'}` // Add .tmp extension if original name has none
+    const tempName = `${nanoid()}${ext || '.tmp'}`
     const tempPath = path.join(this.tempDir, tempName)
-    // Check if content is binary (Buffer or ArrayBuffer) or string
     if (typeof file.content === 'string') {
       await fs.writeFile(tempPath, file.content, 'utf-8')
     } else if (Buffer.isBuffer(file.content)) {
-      // If it's already a Buffer, write it directly
       await fs.writeFile(tempPath, file.content)
     } else {
-      // Otherwise, assume it's ArrayBuffer and convert to Buffer
       await fs.writeFile(tempPath, Buffer.from(file.content))
     }
 
@@ -325,29 +306,23 @@ export class FileService implements FileServicePort {
   }
 
   async writeImageBase64(file: { name: string; content: string }): Promise<string> {
-    // Check if it's base64 format image data
     if (!file.content.startsWith('data:image/')) {
       throw new Error('Invalid image base64 data')
     }
 
-    // Extract actual image data from base64 string
     const base64Data = file.content.split(',')[1]
     if (!base64Data) {
       throw new Error('Invalid base64 image format')
     }
 
-    // Convert base64 to binary data
     const binaryData = Buffer.from(base64Data, 'base64')
 
-    // Get file extension
     const mimeMatch = file.content.match(/^data:image\/([a-zA-Z0-9]+);base64,/)
     const ext = mimeMatch ? `.${mimeMatch[1].toLowerCase()}` : '.png'
 
-    // Generate temporary filename
     const tempName = `${nanoid()}${ext}`
     const tempPath = path.join(this.tempDir, tempName)
 
-    // Write file
     await fs.writeFile(tempPath, binaryData)
 
     return tempPath
@@ -512,16 +487,10 @@ export class FileService implements FileServicePort {
       const stats = await fs.stat(fullPath)
       return stats.isDirectory()
     } catch {
-      // If the path doesn't exist or there's any other error, return false
       return false
     }
   }
 
-  /**
-   * Validates if a file is supported for knowledge base processing
-   * @param filePath Path to the file to validate
-   * @returns FileValidationResult with validation details
-   */
   async validateFileForKnowledgeBase(filePath: string): Promise<FileValidationResult> {
     try {
       return await this.fileValidationService.validateFile(filePath)
@@ -535,16 +504,11 @@ export class FileService implements FileServicePort {
     }
   }
 
-  /**
-   * Gets all supported file extensions for knowledge base processing
-   * @returns Array of supported file extensions (without dots)
-   */
   getSupportedExtensions(): string[] {
     try {
       return this.fileValidationService.getSupportedExtensions()
     } catch (error) {
       console.error('Error getting supported extensions:', error)
-      // Return fallback extensions if service fails
       return [
         'txt',
         'md',
@@ -614,7 +578,6 @@ export class FileService implements FileServicePort {
 }
 
 function calculateImageTokens(adapter: ImageFileAdapter): number {
-  // Method 1: Based on image dimensions
   const pixelBasedTokens = Math.round(
     ((adapter.imageMetadata.compressWidth ?? adapter.imageMetadata.width ?? 1) *
       (adapter.imageMetadata.compressHeight ?? adapter.imageMetadata.height ?? 1)) /

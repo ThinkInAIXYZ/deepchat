@@ -1,46 +1,25 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  modelsChangedEvent,
-  modelsConfigChangedEvent,
-  modelsStatusChangedEvent,
-  modelBatchStatusChangedEvent
-} from '@shared/contracts/events'
-import {
-  modelsAddCustomRoute,
-  modelsExportConfigsRoute,
-  modelsGetCapabilitiesRoute,
-  modelsGetConfigRoute,
-  modelsGetProviderCatalogRoute,
-  modelsGetProviderConfigsRoute,
-  modelsHasUserConfigRoute,
-  modelsImportConfigsRoute,
-  modelsRemoveCustomRoute,
-  modelsResetConfigRoute,
-  modelsSaveCustomRoute,
-  modelsSetBatchStatusRoute,
-  modelsSetConfigRoute,
-  modelsSetStatusRoute,
-  modelsTranscribeAudioRoute,
-  modelsUpdateCustomRoute
-} from '@shared/contracts/routes'
+import * as events from '@shared/contracts/events/models.events'
+import * as routes from '@shared/contracts/routes/models.routes'
+
 import type { IModelConfig, ModelConfig, RENDERER_MODEL_META } from '@shared/types/provider'
 import type { CapabilitySnapshotQuery } from '@shared/types/model-capabilities'
 import { getDeepchatBridge } from './core'
 
 export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function fetchCapabilities(query: CapabilitySnapshotQuery) {
-    return await bridge.invoke(modelsGetCapabilitiesRoute.name, query)
+    return await bridge.invoke(routes.modelsGetCapabilitiesRoute.name, query)
   }
 
   const capabilitiesCache = new Map<string, ReturnType<typeof fetchCapabilities>>()
 
   async function getDbProviderModels(providerId: string) {
-    const result = await bridge.invoke(modelsGetProviderCatalogRoute.name, { providerId })
+    const result = await bridge.invoke(routes.modelsGetProviderCatalogRoute.name, { providerId })
     return result.catalog.dbProviderModels
   }
 
   async function updateModelStatus(providerId: string, modelId: string, enabled: boolean) {
-    const result = await bridge.invoke(modelsSetStatusRoute.name, {
+    const result = await bridge.invoke(routes.modelsSetStatusRoute.name, {
       providerId,
       modelId,
       enabled
@@ -52,7 +31,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     providerId: string,
     updates: { modelId: string; enabled: boolean }[]
   ) {
-    const result = await bridge.invoke(modelsSetBatchStatusRoute.name, {
+    const result = await bridge.invoke(routes.modelsSetBatchStatusRoute.name, {
       providerId,
       updates
     })
@@ -63,7 +42,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     providerId: string,
     model: Omit<RENDERER_MODEL_META, 'providerId' | 'isCustom' | 'group'>
   ) {
-    const result = await bridge.invoke(modelsAddCustomRoute.name, { providerId, model })
+    const result = await bridge.invoke(routes.modelsAddCustomRoute.name, { providerId, model })
     return result.model
   }
 
@@ -73,7 +52,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     model: Omit<RENDERER_MODEL_META, 'providerId' | 'isCustom' | 'group'>,
     config: ModelConfig
   ) {
-    const result = await bridge.invoke(modelsSaveCustomRoute.name, {
+    const result = await bridge.invoke(routes.modelsSaveCustomRoute.name, {
       providerId,
       originalModelId,
       model,
@@ -83,7 +62,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function removeCustomModel(providerId: string, modelId: string) {
-    const result = await bridge.invoke(modelsRemoveCustomRoute.name, { providerId, modelId })
+    const result = await bridge.invoke(routes.modelsRemoveCustomRoute.name, { providerId, modelId })
     return result.removed
   }
 
@@ -92,7 +71,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     modelId: string,
     updates: Partial<RENDERER_MODEL_META> & { enabled?: boolean }
   ) {
-    const result = await bridge.invoke(modelsUpdateCustomRoute.name, {
+    const result = await bridge.invoke(routes.modelsUpdateCustomRoute.name, {
       providerId,
       modelId,
       updates
@@ -101,12 +80,12 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function getModelConfig(modelId: string, providerId?: string) {
-    const result = await bridge.invoke(modelsGetConfigRoute.name, { modelId, providerId })
+    const result = await bridge.invoke(routes.modelsGetConfigRoute.name, { modelId, providerId })
     return result.config
   }
 
   async function setModelConfig(modelId: string, providerId: string, config: ModelConfig) {
-    const result = await bridge.invoke(modelsSetConfigRoute.name, {
+    const result = await bridge.invoke(routes.modelsSetConfigRoute.name, {
       modelId,
       providerId,
       config: config as any
@@ -115,7 +94,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function resetModelConfig(modelId: string, providerId: string) {
-    const result = await bridge.invoke(modelsResetConfigRoute.name, {
+    const result = await bridge.invoke(routes.modelsResetConfigRoute.name, {
       modelId,
       providerId
     })
@@ -123,12 +102,12 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function getProviderModelConfigs(providerId: string) {
-    const result = await bridge.invoke(modelsGetProviderConfigsRoute.name, { providerId })
+    const result = await bridge.invoke(routes.modelsGetProviderConfigsRoute.name, { providerId })
     return result.configs
   }
 
   async function hasUserModelConfig(modelId: string, providerId: string) {
-    const result = await bridge.invoke(modelsHasUserConfigRoute.name, {
+    const result = await bridge.invoke(routes.modelsHasUserConfigRoute.name, {
       modelId,
       providerId
     })
@@ -136,12 +115,12 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function exportModelConfigs() {
-    const result = await bridge.invoke(modelsExportConfigsRoute.name, {})
+    const result = await bridge.invoke(routes.modelsExportConfigsRoute.name, {})
     return result.configs
   }
 
   async function importModelConfigs(configs: Record<string, IModelConfig>, overwrite = false) {
-    return await bridge.invoke(modelsImportConfigsRoute.name, {
+    return await bridge.invoke(routes.modelsImportConfigsRoute.name, {
       configs: configs as any,
       overwrite
     })
@@ -175,7 +154,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     mimeType: string,
     filename?: string
   ) {
-    const result = await bridge.invoke(modelsTranscribeAudioRoute.name, {
+    const result = await bridge.invoke(routes.modelsTranscribeAudioRoute.name, {
       providerId,
       modelId,
       audioBase64,
@@ -226,7 +205,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
       version: number
     }) => void
   ) {
-    return bridge.on(modelsChangedEvent.name, listener)
+    return bridge.on(events.modelsChangedEvent.name, listener)
   }
 
   function onModelStatusChanged(
@@ -237,7 +216,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
       version: number
     }) => void
   ) {
-    return bridge.on(modelsStatusChangedEvent.name, listener)
+    return bridge.on(events.modelsStatusChangedEvent.name, listener)
   }
 
   function onModelBatchStatusChanged(
@@ -247,7 +226,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
       version: number
     }) => void
   ) {
-    return bridge.on(modelBatchStatusChangedEvent.name, listener)
+    return bridge.on(events.modelBatchStatusChangedEvent.name, listener)
   }
 
   function onModelConfigChanged(
@@ -260,7 +239,7 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
       version: number
     }) => void
   ) {
-    return bridge.on(modelsConfigChangedEvent.name, listener)
+    return bridge.on(events.modelsConfigChangedEvent.name, listener)
   }
 
   return {

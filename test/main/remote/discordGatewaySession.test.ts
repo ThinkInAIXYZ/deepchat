@@ -26,7 +26,6 @@ describe('DiscordGatewaySession', () => {
     const startPromise = session.start()
     startPromise.catch(() => undefined)
 
-    // Wait until the run loop is parked inside the reconnect backoff delay.
     await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
     expect(onStatusChange).toHaveBeenCalledWith(expect.objectContaining({ state: 'backoff' }))
     expect(connectOnceSpy).toHaveBeenCalledTimes(1)

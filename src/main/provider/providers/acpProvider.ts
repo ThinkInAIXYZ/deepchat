@@ -193,7 +193,7 @@ export class AcpProvider extends BaseLLMProvider {
           id: agent.id,
           name: agent.name,
           group: 'ACP',
-          providerId: this.provider.id, // Ensure providerId is explicitly set
+          providerId: this.provider.id,
           isCustom: true,
           description: agent.description || agent.command,
           functionCall: true,
@@ -202,12 +202,11 @@ export class AcpProvider extends BaseLLMProvider {
           type: ModelType.Chat
         }
 
-        // Validate that providerId is correctly set
         if (model.providerId !== this.provider.id) {
           console.error(
             `[ACP] fetchProviderModels: Model ${model.id} has incorrect providerId: expected "${this.provider.id}", got "${model.providerId}"`
           )
-          model.providerId = this.provider.id // Fix it
+          model.providerId = this.provider.id
         }
 
         return model
@@ -223,20 +222,16 @@ export class AcpProvider extends BaseLLMProvider {
     }
   }
 
-  /** Publish the ACP agent catalog through the single catalog writer. */
   private async syncCatalogFromAgents(): Promise<void> {
     try {
       const models = await this.fetchCatalog()
       this.catalogWriter?.replaceFromSource(this.provider.id, models, 'acp')
     } catch (error) {
-      // Keep the last-known-good catalog; agent mutations only clear status, not models.
       console.warn('[ACP] Failed to sync agent catalog:', error)
     }
   }
 
   public onProxyResolved(): void {
-    // ACP agents run locally; no proxy handling needed
-    // When provider is enabled, trigger model loading
     void this.initWhenEnabled()
   }
 
@@ -244,10 +239,6 @@ export class AcpProvider extends BaseLLMProvider {
     super.updateConfig(provider)
   }
 
-  /**
-   * Override init to send MODEL_LIST_CHANGED event after initialization
-   * This ensures renderer is notified when ACP provider is initialized on startup
-   */
   protected async init(): Promise<void> {
     const acpEnabled = await this.agentSettings.getAcpEnabled()
     if (!acpEnabled || !this.provider.enable) return
@@ -261,10 +252,6 @@ export class AcpProvider extends BaseLLMProvider {
     }
   }
 
-  /**
-   * Handle provider enable state changes
-   * Called when the provider's enable state changes to true
-   */
   public async handleEnableStateChange(): Promise<void> {
     const acpEnabled = await this.agentSettings.getAcpEnabled()
     if (acpEnabled && this.provider.enable) {
@@ -1664,7 +1651,6 @@ export class AcpProvider extends BaseLLMProvider {
   private async initWhenEnabled(): Promise<void> {
     const enabled = await this.agentSettings.getAcpEnabled()
     if (!enabled) return
-    // Call this.init() instead of super.init() to use the overridden method
     await this.init()
   }
 

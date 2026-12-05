@@ -223,7 +223,6 @@ export interface AgentToolPermissionPort {
 }
 
 export interface AgentHtmlRenderPanelPort {
-  /** Persisted bytes of the shell and the latest version of each section; null when the session has no such panel. */
   measurePanel(
     conversationId: string,
     panelId: string

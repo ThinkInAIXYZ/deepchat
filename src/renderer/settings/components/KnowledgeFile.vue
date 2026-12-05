@@ -1,8 +1,6 @@
 <template>
   <div class="w-full h-full flex flex-col gap-1.5 p-2">
-    <!-- 顶部 -->
     <div class="flex flex-row justify-between items-center gap-2">
-      <!-- 知识库信息 -->
       <div class="flex flex-row items-center gap-2">
         <Icon icon="lucide:book-marked" class="w-4 h-4 text-muted-foreground" />
         <span class="text-sm font-bold">
@@ -14,7 +12,6 @@
           </span>
         </span>
       </div>
-      <!-- 操作按钮 -->
       <div class="flex flex-row gap-2 shrink-0">
         <DcButton
           v-if="ctrlBtn === 'paused'"
@@ -54,7 +51,6 @@
       </div>
     </div>
     <DcInlineError v-if="pageError" :error="pageError" />
-    <!-- 文件上传 -->
     <div class="bg-card border border-border rounded-lg px-4 pb-2">
       <div class="text-sm p-2">
         {{ t('settings.knowledgeBase.file') }}
@@ -141,7 +137,6 @@
         </div>
       </div>
     </div>
-    <!-- 搜索弹窗 -->
     <Dialog v-model:open="isSearchDialogOpen">
       <DialogContent>
         <DialogHeader>
@@ -295,7 +290,6 @@ const ctrlBtn = computed(() => {
 })
 
 const { t } = useI18n()
-// 文件列表
 const fileList = ref<KnowledgeFileMessage[]>([])
 const pageError = ref<string | null>(null)
 const pageActionPending = ref(false)
@@ -308,7 +302,6 @@ const fileProgressById = reactive(
 const uploadInput = ref<HTMLInputElement | null>(null)
 const surfaceReady = ref(false)
 let uploadFailureSequence = 0
-// 允许的文件扩展名 - 动态加载
 const defaultSupported = ['txt', 'md', 'markdown', 'docx', 'pptx', 'pdf']
 const acceptExts = ref<string[]>([...defaultSupported])
 const deviceClient = createDeviceClient()
@@ -316,10 +309,8 @@ const fileClient = createFileClient()
 const knowledgeClient = createKnowledgeClient()
 let stopFileUpdated: (() => void) | null = null
 let stopFileProgress: (() => void) | null = null
-// 弹窗状态
 const isSearchDialogOpen = ref(false)
 
-// 打开搜索弹窗
 const openSearchDialog = () => {
   isSearchDialogOpen.value = true
   searchKey.value = ''
@@ -329,7 +320,6 @@ const openSearchDialog = () => {
   searchError.value = null
 }
 
-// 返回知识库页面
 const onReturn = () => {
   emit('hideKnowledgeFile')
 }
@@ -340,7 +330,6 @@ const searchResult = ref<QueryResult[]>([])
 const copyId = ref<string>('')
 const searchError = ref<string | null>(null)
 
-// 查询知识库
 const handleSearch = async () => {
   const query = searchKey.value.trim()
   if (!query || loading.value) return
@@ -359,7 +348,6 @@ const handleSearch = async () => {
   }
 }
 
-// 复制文本
 const handleCopy = (content: string, id: string) => {
   copyId.value = id
   deviceClient.copyText(content)
@@ -370,23 +358,19 @@ const clearSearchKey = () => {
   searchError.value = null
 }
 
-// 加载支持的文件扩展名
 const loadSupportedExtensions = async () => {
   try {
     const extensions = await knowledgeClient.getSupportedFileExtensions()
-    // 保证 defaultSupported 排在最前，且不重复
     const uniqueExts = Array.from(
       new Set(extensions.filter((ext) => !defaultSupported.includes(ext)))
     )
     acceptExts.value = [...defaultSupported, ...uniqueExts]
   } catch (error) {
     console.error('[KnowledgeFile] Failed to load supported extensions', error)
-    // 使用回退扩展名列表
     acceptExts.value = [...defaultSupported]
   }
 }
 
-// 文件点击上传
 const handleChange = async (event: Event) => {
   const input = event.target as HTMLInputElement
   const files = input.files
@@ -399,7 +383,6 @@ const handleChange = async (event: Event) => {
   }
 }
 
-// 加载文件列表
 const loadList = async () => {
   try {
     fileList.value = (await knowledgeClient.listFiles(props.builtinKnowledgeDetail.id)) || []
@@ -432,7 +415,6 @@ const toggleStatus = async (run: boolean) => {
   }
 }
 
-// 处理文件上传的通用方法
 const handleFileUpload = async (files: File[]) => {
   if (!surfaceReady.value || uploading.value || files.length === 0) return
   uploading.value = true
@@ -487,14 +469,12 @@ const handleFileUpload = async (files: File[]) => {
   }
 }
 
-// 上传文件到内置知识库 - 拖拽处理
 const handleDrop = async (e: DragEvent) => {
   if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
     await handleFileUpload(Array.from(e.dataTransfer.files))
   }
 }
 
-// 刪除文件
 const deleteFile = async (fileId: string) => {
   if (pendingFileActions.value.has(fileId)) return
   pendingFileActions.value.add(fileId)
@@ -515,7 +495,6 @@ const deleteFile = async (fileId: string) => {
   }
 }
 
-// 重新上传文件
 const reAddFile = async (file: KnowledgeFileMessage) => {
   if (pendingFileActions.value.has(file.id)) return
   pendingFileActions.value.add(file.id)
@@ -551,14 +530,12 @@ const reAddFile = async (file: KnowledgeFileMessage) => {
   }
 }
 
-// 初始化文件列表和支持的扩展名
 onMounted(() => {
   stopFileUpdated = knowledgeClient.onFileUpdated((data) => {
     const file = fileList.value.find((file) => file.id === data.id)
     if (!file) {
       return
     }
-    // 合并所有属性
     Object.assign(file, data)
     if (data.status !== 'processing') {
       fileProgressById.delete(data.id)

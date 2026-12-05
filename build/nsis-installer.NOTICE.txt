@@ -1,0 +1,6 @@
+The Visual C++ Redistributable installation checks in nsis-installer.nsh draw on these sources.
+
+https://gist.github.com/bogdibota/062919938e1ed388b3db5ea31f52955c
+https://stackoverflow.com/questions/34177547/detect-if-visual-c-redistributable-for-visual-studio-2013-is-installed
+https://stackoverflow.com/a/54391388
+https://github.com/GitCommons/cpp-redist-nsis/blob/main/installer.nsh

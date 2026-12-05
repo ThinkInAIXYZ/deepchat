@@ -1,5 +1,3 @@
-//! Cold-profile command outputs retain their relative native location. The
-//! destination's native ownership records use its installed, final directory.
 use dim_agent_capabilities::{
     file_storage::{FileReader, FileStorage, FileStorageError},
     methods::RpcError,
@@ -27,8 +25,6 @@ fn portable(path: &str) -> String {
     path.trim_end_matches('/').to_owned()
 }
 
-/// The manifest identifies the original product home; no original absolute
-/// filename is opened. Foreign Windows separators are data on Unix and vice versa.
 pub(crate) fn relative(path: &Path, source_home: &str) -> Result<Option<PathBuf>, RpcError> {
     let Some(result) = within_home(path, source_home)? else {
         return Ok(None);
@@ -86,7 +82,6 @@ pub(crate) async fn copy(
     let source = files.path(source_root, relative).map_err(|_| invalid())?;
     let source = match files.open_read(&source, cancel).await {
         Ok(reader) => Some(reader),
-        // A settled command can legitimately retain ownership of an absent output.
         Err(FileStorageError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err(invalid()),
     };
@@ -115,8 +110,6 @@ pub(crate) async fn copy(
                     .lock(&destination, cancel)
                     .await
                     .map_err(|_| invalid())?;
-                // replace_from owns its blocking worker. Each read uses the native pinned
-                // FileReader and its 64 KiB limit, independent of the output's total size.
                 lease
                     .replace_from(
                         Reader {

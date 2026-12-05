@@ -13,25 +13,15 @@ export type ComposerInputHandle = {
 }
 
 type UseComposerInputRoutingOptions = {
-  /** False for read-only sessions, inert composers, and blocking interactions. */
   isEnabled: () => boolean
   chatInputRef: Ref<ComposerInputHandle | null>
 }
 
-/**
- * Routes typing and paste from the page into the composer.
- *
- * Owns its own window listener instead of joining `useChatPageEventBridge`
- * because the new-thread page has no event bridge but needs the same behavior.
- * Both pages share this composable; the listener detaches with the component
- * scope.
- */
 export function useComposerInputRouting(options: UseComposerInputRoutingOptions): void {
   useEventListener(
     window,
     'paste',
     (event: ClipboardEvent) => {
-      // Chromium can target a retained selection even when its editor no longer has focus.
       const activeElement = document.activeElement
       if (
         !shouldRouteComposerPaste(event, {
@@ -45,7 +35,6 @@ export function useComposerInputRouting(options: UseComposerInputRoutingOptions)
 
       options.chatInputRef.value?.focusAndPaste?.(event)
       if (event.defaultPrevented) {
-        // The composer handled this paste; its target must not insert it again.
         event.stopPropagation()
       }
     },
@@ -69,13 +58,10 @@ export function useComposerInputRouting(options: UseComposerInputRoutingOptions)
     }
 
     if (intent.kind === 'focus-only') {
-      // Input method composition: focusing is enough, the IME owns the text.
       chatInput.focusInput()
       return
     }
 
-    // Suppress the native default (notably Space scrolling the transcript)
-    // before the character is inserted programmatically.
     event.preventDefault()
     if (chatInput.focusAndInsertText) {
       chatInput.focusAndInsertText(intent.text)

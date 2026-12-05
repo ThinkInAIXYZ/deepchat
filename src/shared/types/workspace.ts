@@ -1,8 +1,3 @@
-/**
- * Workspace Types
- * Types for the unified right sidepanel workspace experience.
- */
-
 import type { WorkspaceFileOpenAppKind } from '@shared/workspace/fileOpenApps'
 
 export type SidePanelTab = 'workspace' | 'browser' | 'terminal' | 'mcp-app' | 'tape-inspector'
@@ -11,19 +6,11 @@ export type WorkspaceNavSection = 'files' | 'git' | 'subagents'
 
 export type WorkspaceViewMode = 'preview' | 'code'
 
-/**
- * File tree node
- */
 export type WorkspaceFileNode = {
-  /** File/directory name */
   name: string
-  /** Full path */
   path: string
-  /** Whether it's a directory */
   isDirectory: boolean
-  /** Child nodes (directories only) */
   children?: WorkspaceFileNode[]
-  /** Whether expanded (frontend state) */
   expanded?: boolean
 }
 
@@ -146,95 +133,36 @@ export type WorkspaceLinkedFileResolution = {
 }
 
 export interface WorkspaceServicePort {
-  /**
-   * Register a workspace path as allowed for reading (security boundary)
-   * @param workspacePath Workspace directory path
-   */
   registerWorkspace(workspacePath: string): Promise<void>
 
-  /**
-   * Unregister a workspace path
-   * @param workspacePath Workspace directory path
-   */
   unregisterWorkspace(workspacePath: string): Promise<void>
 
-  /**
-   * Start watching a workspace for file-system and git invalidation events.
-   * @param workspacePath Workspace directory path
-   */
   watchWorkspace(workspacePath: string): Promise<void>
 
-  /**
-   * Stop watching a workspace.
-   * @param workspacePath Workspace directory path
-   */
   unwatchWorkspace(workspacePath: string): Promise<void>
 
-  /**
-   * Read directory (shallow, only first level)
-   * Use expandDirectory to load subdirectory contents
-   * @param dirPath Directory path
-   * @returns Array of file tree nodes (directories have children = undefined)
-   */
   readDirectory(dirPath: string): Promise<WorkspaceFileNode[]>
 
-  /**
-   * Expand a directory to load its children (lazy loading)
-   * @param dirPath Directory path to expand
-   * @returns Array of child file tree nodes
-   */
   expandDirectory(dirPath: string): Promise<WorkspaceFileNode[]>
 
-  /**
-   * Reveal a file or directory in the system file manager
-   * @param filePath Path to reveal
-   */
   revealFileInFolder(filePath: string): Promise<void>
 
-  /**
-   * Open a file or directory using the system default application
-   * @param filePath Path to open
-   */
   openFile(filePath: string): Promise<void>
 
   listFileOpenApps(filePath: string): Promise<WorkspaceFileOpenApp[]>
 
   openFileWithApp(filePath: string, appId: string): Promise<void>
 
-  /**
-   * Read a workspace file and normalize it to a preview-friendly payload.
-   * @param filePath Absolute file path
-   */
   readFilePreview(filePath: string): Promise<WorkspaceFilePreview | null>
 
-  /**
-   * Resolve a markdown file link against the current workspace or source file.
-   * Authorizes the resolved file for subsequent preview/open operations.
-   */
   resolveMarkdownLinkedFile(
     input: ResolveMarkdownLinkedFileInput
   ): Promise<WorkspaceLinkedFileResolution | null>
 
-  /**
-   * Read git status for the provided workspace path.
-   * Returns null when git is unavailable or the workspace is not a git repo.
-   * @param workspacePath Workspace directory path
-   */
   getGitStatus(workspacePath: string): Promise<WorkspaceGitState | null>
 
-  /**
-   * Read git diff for the provided workspace path and optional file path.
-   * Returns null when git is unavailable or the workspace is not a git repo.
-   * @param workspacePath Workspace directory path
-   * @param filePath Optional absolute file path within the workspace
-   */
   getGitDiff(workspacePath: string, filePath?: string): Promise<WorkspaceGitDiff | null>
 
-  /**
-   * Search workspace files by query (query does not include @)
-   * @param workspacePath Workspace directory path
-   * @param query Search query (plain string)
-   */
   searchFiles(workspacePath: string, query: string): Promise<WorkspaceFileNode[]>
 
   destroy(): Promise<void>

@@ -13,12 +13,9 @@ type InitializePageRouterOptions = {
 export const usePageRouterStore = defineStore('pageRouter', () => {
   const sessionClient = createSessionClient()
 
-  // --- State ---
   const route = ref<PageRoute>({ name: 'newThread' })
   const newThreadRefreshKey = ref(0)
   const error = ref<string | null>(null)
-
-  // --- Actions ---
 
   async function initialize(options: InitializePageRouterOptions = {}): Promise<void> {
     try {
@@ -31,14 +28,12 @@ export const usePageRouterStore = defineStore('pageRouter', () => {
         return
       }
 
-      // 1. Check for the active agent session bound to this renderer first.
       const { session: activeAgentSession } = await sessionClient.getActive()
       if (activeAgentSession) {
         route.value = { name: 'chat', sessionId: activeAgentSession.id }
         return
       }
 
-      // 2. Default to new thread
       route.value = { name: 'newThread' }
     } catch (e) {
       error.value = String(e)
@@ -56,8 +51,6 @@ export const usePageRouterStore = defineStore('pageRouter', () => {
   function goToChat(sessionId: string): void {
     route.value = { name: 'chat', sessionId }
   }
-
-  // --- Getters ---
 
   const currentRoute = computed(() => route.value.name)
   const chatSessionId = computed(() => (route.value.name === 'chat' ? route.value.sessionId : null))

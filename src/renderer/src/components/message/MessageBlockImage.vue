@@ -32,7 +32,6 @@
       </div>
     </div>
 
-    <!-- 全屏图片查看器 -->
     <Dialog :open="showFullImage" @update:open="showFullImage = $event">
       <DialogContent
         class="sm:max-w-[800px] p-3 bg-background border-0 shadow-none focus:outline-none"
@@ -89,13 +88,11 @@ const keyMap = {
   'image.viewFull': '查看原图',
   'image.close': '关闭'
 }
-// 创建一个安全的翻译函数
 const t = (() => {
   try {
     const { t } = useI18n()
     return t
   } catch (e) {
-    // 如果 i18n 未初始化，提供默认翻译
     return (key: string) => keyMap[key] || key
   }
 })()
@@ -136,11 +133,9 @@ const inferMimeType = (data: string, mimeType?: string): string => {
 }
 
 const resolvedImageData = computed(() => {
-  // Handle new format with image_data field
   if (props.block.image_data?.data) {
     const rawData = props.block.image_data.data
 
-    // Handle URLs
     if (
       rawData.startsWith('imgcache://') ||
       rawData.startsWith('http://') ||
@@ -155,7 +150,6 @@ const resolvedImageData = computed(() => {
     let normalizedData = rawData
     let normalizedMimeType = inferMimeType(rawData, props.block.image_data.mimeType)
 
-    // Handle legacy data URIs that may still exist in persisted data
     if (rawData.startsWith('data:image/')) {
       const match = rawData.match(/^data:([^;]+);base64,(.*)$/)
       if (match?.[1] && match?.[2]) {
@@ -170,7 +164,6 @@ const resolvedImageData = computed(() => {
     }
   }
 
-  // Handle legacy formats (for backward compatibility)
   const content = props.block.content
 
   if (content && typeof content === 'object' && 'data' in (content as LegacyImageBlockContent)) {
@@ -178,7 +171,6 @@ const resolvedImageData = computed(() => {
     if (legacyContent.data) {
       const rawData = legacyContent.data
 
-      // Handle URLs
       if (
         rawData.startsWith('imgcache://') ||
         rawData.startsWith('http://') ||
@@ -193,7 +185,6 @@ const resolvedImageData = computed(() => {
       let normalizedData = rawData
       let normalizedMimeType = inferMimeType(rawData, legacyContent.mimeType)
 
-      // Handle data URIs
       if (rawData.startsWith('data:image/')) {
         const match = rawData.match(/^data:([^;]+);base64,(.*)$/)
         if (match?.[1] && match?.[2]) {

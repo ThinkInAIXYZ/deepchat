@@ -8,11 +8,9 @@ import { dimSequence } from './sessionConnection'
 import { readDimImportedSnapshot } from './historyImport'
 import type { DimHistorySnapshot } from './historyImport'
 
-/** All native content reads cross the injected storage plugin; no desktop SQLite reader. */
 export class DimContent {
   constructor(private readonly host: DimRuntimeSupervisor) {}
 
-  /** An isolated read-model replay for conversion/edit/fork. It cannot admit or execute input. */
   async transcript(
     ref: DimSessionRef,
     productSessionId: string,

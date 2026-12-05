@@ -31,6 +31,14 @@ import {
   waitForMemoryCondition
 } from './serviceTestSupport'
 
+function extractionInput(spanText: string) {
+  return {
+    agentId: 'a',
+    spanText,
+    model: { providerId: 'main', modelId: 'main' }
+  }
+}
+
 describe('MemoryService lifecycle revival (SDD-8)', () => {
   it('re-mentioning an archived fact restores it instead of swallowing it (AC-1.1)', async () => {
     const generateText = routedLLM({
@@ -41,11 +49,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     repo.seedArchived(id, 1)
     expect(repo.getById(id)?.status).toBe('archived')
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I like redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I like redis'))
     if (!result.ok) throw new Error('expected ok')
     expect(result.createdIds).toHaveLength(0)
     expect(repo.countByAgent('a')).toBe(1)
@@ -65,11 +69,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const bId = await seedEmbedded(presenter, 'user dislikes redis')
     repo.seedSupersededBy(aId, bId)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I like redis again',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I like redis again'))
     if (!result.ok) throw new Error('expected ok')
     expect(result.createdIds).toHaveLength(0)
     expect(repo.getById(aId)?.superseded_by).toBeNull()
@@ -90,11 +90,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const headId = await seedEmbedded(presenter, 'user dislikes redis')
     repo.seedSupersededBy(ownerId, headId)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I like redis again',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I like redis again'))
 
     if (!result.ok) throw new Error('expected ok')
     expect(result.createdIds).toHaveLength(0)
@@ -122,11 +118,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const headId = await seedEmbedded(presenter, 'user dislikes redis')
     repo.seedSupersededBy(ownerId, headId)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I like redis again',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I like redis again'))
 
     if (!result.ok) throw new Error('expected ok')
     expect(result.createdIds).toHaveLength(0)
@@ -154,11 +146,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     headId = await seedEmbedded(presenter, 'user dislikes redis')
     repo.seedSupersededBy(ownerId, headId)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I like redis again',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I like redis again'))
 
     if (!result.ok) throw new Error('expected ok')
     expect(repo.getById(ownerId)?.superseded_by).toBe(headId)
@@ -179,11 +167,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const archivedId = await seedEmbedded(presenter, 'user prefers postgres')
     repo.seedArchived(archivedId, 1)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I hate redis now',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I hate redis now'))
     if (!result.ok) throw new Error('expected ok')
     expect(repo.getById(archivedId)?.status).not.toBe('archived')
     expect(repo.getById(targetId)?.superseded_by).toBe(archivedId)
@@ -200,14 +184,8 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const headId = await seedEmbedded(presenter, 'team uses mysql')
     repo.seedSupersededBy(collisionId, headId)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I hate redis now',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I hate redis now'))
     if (!result.ok) throw new Error('expected ok')
-    // The superseded collision row is revived as current truth: its former head retires into it and
-    // the SUPERSEDE target folds in too.
     expect(repo.getById(collisionId)?.superseded_by).toBeNull()
     expect(repo.getById(headId)?.superseded_by).toBe(collisionId)
     expect(repo.getById(targetId)?.superseded_by).toBe(collisionId)
@@ -234,19 +212,14 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const { presenter, repo } = makeLLMPresenter(generateText)
     await seedEmbedded(presenter, 'user uses macos sonoma')
 
-    const span = (text: string) => ({
-      agentId: 'a',
-      spanText: text,
-      model: { providerId: 'main', modelId: 'main' }
-    })
-    await presenter.extractAndStore(span('User: macos 15'))
+    await presenter.extractAndStore(extractionInput('User: macos 15'))
     expect(repo.countByAgent('a')).toBe(1)
     const row = repo.listByAgent('a')[0]
     expect(row.content).toBe('user uses macos 15')
     expect(row.provenance_key).toBe(buildMemoryProvenanceKey('a', 'semantic', 'user uses macos 15'))
 
     const decisionsAfterFirst = decisionCalls(generateText)
-    await presenter.extractAndStore(span('User: still macos 15'))
+    await presenter.extractAndStore(extractionInput('User: still macos 15'))
     expect(repo.countByAgent('a')).toBe(1)
     expect(decisionCalls(generateText)).toBe(decisionsAfterFirst)
   })
@@ -279,17 +252,11 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const ownerId = await seedEmbedded(presenter, 'user prefers vue')
     const targetId = await seedEmbedded(presenter, 'user likes redis')
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I enjoy redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I enjoy redis'))
     if (!result.ok) throw new Error('expected ok')
-    // The target folds into the active key owner instead of orphaning the merged wording.
     expect(repo.getById(targetId)?.superseded_by).toBe(ownerId)
     expect(repo.getById(ownerId)?.superseded_by).toBeNull()
     expect(repo.getById(ownerId)?.content).toBe('user prefers vue')
-    // Exactly one active row owns the merged content.
     expect(repo.listByAgent('a')).toHaveLength(1)
     expect(repo.listByAgent('a')[0].id).toBe(ownerId)
   })
@@ -304,13 +271,8 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const targetId = await seedEmbedded(presenter, 'user likes redis')
     repo.seedArchived(ownerId, 1)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I enjoy redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I enjoy redis'))
     if (!result.ok) throw new Error('expected ok')
-    // The archived owner is revived and becomes the survivor; the target folds into it.
     expect(repo.getById(ownerId)?.status).not.toBe('archived')
     expect(repo.getById(targetId)?.superseded_by).toBe(ownerId)
     expect(repo.listByAgent('a')).toHaveLength(1)
@@ -331,11 +293,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       throw new Error('fold failed')
     })
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I enjoy redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I enjoy redis'))
 
     expect(result.ok).toBe(false)
     expect(repo.getById(ownerId)?.status).toBe('archived')
@@ -353,11 +311,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const headId = await seedEmbedded(presenter, 'user prefers react')
     repo.seedSupersededBy(ownerId, headId)
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I enjoy redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I enjoy redis'))
 
     if (!result.ok) throw new Error('expected ok')
     expect(result.createdIds).toHaveLength(0)
@@ -390,11 +344,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       confidence: targetBefore.confidence
     }
 
-    const result = await presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I enjoy redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
+    const result = await presenter.extractAndStore(extractionInput('User: I enjoy redis'))
 
     if (!result.ok) throw new Error('expected ok')
     const targetAfter = repo.getById(targetId)!
@@ -425,11 +375,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       repo.seedArchived(id, Date.now())
 
       vi.setSystemTime(5000)
-      const result = await presenter.extractAndStore({
-        agentId: 'a',
-        spanText: 'User: I like redis',
-        model: { providerId: 'main', modelId: 'main' }
-      })
+      const result = await presenter.extractAndStore(extractionInput('User: I like redis'))
 
       if (!result.ok) throw new Error('expected ok')
       expect(result.createdIds).toHaveLength(0)
@@ -459,11 +405,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       expect(auditRepo.hasForgetEvent('a', id)).toBe(true)
 
       vi.setSystemTime(6000)
-      const result = await presenter.extractAndStore({
-        agentId: 'a',
-        spanText: 'User: I like redis',
-        model: { providerId: 'main', modelId: 'main' }
-      })
+      const result = await presenter.extractAndStore(extractionInput('User: I like redis'))
 
       if (!result.ok) throw new Error('expected ok')
       expect(result.createdIds).toHaveLength(0)
@@ -511,19 +453,13 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
         decision: '{"decision":"ADD","targetIndex":null,"mergedContent":null}'
       })
       const { presenter, store } = makeLLMPresenter(generateText)
-      // Block the real pass inside its vector neighbor query: dispose aborts provider
-      // requests, so an LLM gate would release the pass on its own.
       let releaseNeighborQuery = (): void => {}
       const neighborQueryGate = new Promise<MemoryVectorMatch[]>((resolve) => {
         releaseNeighborQuery = () => resolve([])
       })
       const neighborQuery = vi.spyOn(store, 'queryByMemoryId').mockReturnValue(neighborQueryGate)
 
-      await presenter.extractAndStore({
-        agentId: 'a',
-        spanText: 'User: I like redis',
-        model: { providerId: 'main', modelId: 'main' }
-      })
+      await presenter.extractAndStore(extractionInput('User: I like redis'))
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
       expect(neighborQuery).toHaveBeenCalledTimes(1)
 
@@ -588,7 +524,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
 
     config = { memoryEnabled: true, memoryEmbedding: { providerId: 'p', modelId: 'm' } }
     const backfill = presenter.backfillEmbeddings('a')
-    await new Promise((r) => setTimeout(r, 0)) // park inside getEmbeddings
+    await new Promise((r) => setTimeout(r, 0))
 
     let disposed = false
     const disposePromise = presenter.dispose().then(() => {
@@ -627,24 +563,21 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       resetVectorStore: async () => undefined
     })
     presenter.writeMemoriesSync([{ kind: 'semantic', content: 'redis fact' }], { agentId: 'a' })
-    await presenter.processPendingEmbeddings('a') // opens + caches the store once
+    await presenter.processPendingEmbeddings('a')
     expect(createVectorStore).toHaveBeenCalledTimes(1)
 
-    // A recall starts and parks inside getEmbeddings.
     blockRecall = true
     const recordSpy = vi.spyOn(repo, 'recordAccessBatch')
     const recall = presenter.recall('a', 'redis')
     await new Promise((r) => setTimeout(r, 0))
 
-    // Teardown happens while the recall is suspended.
     await presenter.dispose()
 
-    // The embedding resolves only now; the recall must bail before opening a store or recording access.
     resolveEmb()
     const results = await recall
     expect(results).toEqual([])
     expect(recordSpy).not.toHaveBeenCalled()
-    expect(createVectorStore).toHaveBeenCalledTimes(1) // dispose closed it; no reopen after teardown
+    expect(createVectorStore).toHaveBeenCalledTimes(1)
   })
 
   it('a no-op LLM maintenance pass persists the cooldown in audit only (AC-6.1)', async () => {
@@ -663,7 +596,6 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
         resetVectorStore: async () => undefined
       })
 
-    // A pure no-op pass: a single isolated, recent row — nothing to merge, nothing to archive.
     const first = make(routedLLM({}))
     const [solo] = first.writeMemoriesSync([{ kind: 'semantic', content: 'user likes redis' }], {
       agentId: 'a'
@@ -676,7 +608,6 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     expect(repo.getLastConsolidatedAt('a')).toBeNull()
     expect(auditRepo.getLatestCompletedEventAt('a', 'memory/maintenance_llm')).toBe(now)
 
-    // Restart: a fresh presenter has an empty in-memory cooldown map and must read the audit anchor.
     first.writeMemoriesSync([{ kind: 'semantic', content: 'user really likes redis' }], {
       agentId: 'a'
     })
@@ -686,8 +617,8 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       decision: '{"decision":"SUPERSEDE","targetIndex":0,"mergedContent":"merged"}'
     })
     const second = make(gen2)
-    await second.runConsolidationPass('a', now + 60 * 60 * 1000) // +1h, within the 6h cooldown
-    expect(decisionCalls(gen2)).toBe(0) // cooldown short-circuited before any decision call
+    await second.runConsolidationPass('a', now + 60 * 60 * 1000)
+    expect(decisionCalls(gen2)).toBe(0)
   })
 
   it('an extraction whose decision await spans dispose writes nothing (AC-3.6)', async () => {
@@ -707,24 +638,17 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       return ''
     })
     const { presenter, repo } = makeLLMPresenter(generateText)
-    // A neighbor so decideWrite reaches the decision call rather than the no-neighbor insert.
     await seedEmbedded(presenter, 'user enjoys redis')
     const insertSpy = vi.spyOn(repo, 'insert')
 
-    const extraction = presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I like redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
-    // Drain microtasks so the extraction parks on the gated decision await before teardown.
+    const extraction = presenter.extractAndStore(extractionInput('User: I like redis'))
     await new Promise((r) => setTimeout(r, 0))
     await presenter.dispose()
     resolveDecision()
     await extraction
 
-    // decideWrite bailed after the decision await: no new row, no markSuperseded.
     expect(insertSpy).not.toHaveBeenCalled()
-    expect(repo.countByAgent('a')).toBe(1) // only the seeded neighbor
+    expect(repo.countByAgent('a')).toBe(1)
   })
 
   it('write methods are no-ops after dispose (AC-3.7)', async () => {
@@ -780,8 +704,6 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       createVectorStore,
       resetVectorStore: async () => undefined
     })
-    // An embedded row that matches the current fingerprint so recall reaches getVectorStore (not the
-    // stale-reindex branch). No store is opened during setup, so the recall is the first open.
     repo.insert({ id: 'm1', agentId: 'a', kind: 'semantic', content: 'redis fact' })
     repo.seedLegacyStatus('m1', 'embedded', {
       embeddingId: 'm1',
@@ -802,7 +724,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     )
     const closeSpy = vi.spyOn(store, 'close')
     const recall = presenter.recall('a', 'redis')
-    await new Promise((r) => setTimeout(r, 0)) // background warm is parked inside createVectorStore
+    await new Promise((r) => setTimeout(r, 0))
     const results = await recall
     expect(results.some((item) => item.id === 'm1')).toBe(true)
     expect(getByIdSpy).not.toHaveBeenCalled()
@@ -881,7 +803,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
       'backfillEmbeddings'
     )
     const recall = presenter.recall('a', 'redis')
-    await new Promise((r) => setTimeout(r, 0)) // park inside store.query
+    await new Promise((r) => setTimeout(r, 0))
 
     let disposeSettled = false
     const dispose = presenter.dispose().then(() => {
@@ -892,7 +814,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     resolveQuery()
     const [results] = await Promise.all([recall, dispose.then(() => [])])
     expect(results).toEqual([])
-    expect(getByIdSpy).not.toHaveBeenCalled() // disposed re-check after query skips the match loop
+    expect(getByIdSpy).not.toHaveBeenCalled()
     expect(recordSpy).not.toHaveBeenCalled()
     expect(backfillSpy).not.toHaveBeenCalled()
   })
@@ -1000,7 +922,7 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
   it('a delete whose store await spans dispose skips the vector op (AC-3.10)', async () => {
     const repo = createFakeRepository()
     const store = new FakeVectorStore()
-    store.vectors.set('m1', textToVector('redis fact')) // so warm-up recall opens + caches the store
+    store.vectors.set('m1', textToVector('redis fact'))
     const config: DeepChatAgentConfig = {
       memoryEnabled: true,
       memoryEmbedding: { providerId: 'p', modelId: 'm' }
@@ -1020,18 +942,16 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     })
 
     const warm = await presenter.recall('a', 'redis')
-    expect(warm.length).toBeGreaterThan(0) // the per-agent store is now cached
+    expect(warm.length).toBeGreaterThan(0)
 
     const deleteSpy = vi.spyOn(store, 'deleteByMemoryIds')
-    // deleteMemory removes the SQLite row synchronously, then awaits the cached store. dispose() flips
-    // `disposed` synchronously before that await resumes, so the vector op must be skipped.
     const del = presenter.deleteMemory('a', 'm1')
     const disp = presenter.dispose()
     const [result] = await Promise.all([del, disp])
 
-    expect(result).toEqual({ action: 'applied' }) // the authoritative SQLite delete still happened
+    expect(result).toEqual({ action: 'applied' })
     expect(repo.getById('m1')).toBeUndefined()
-    expect(deleteSpy).not.toHaveBeenCalled() // no write against the store dispose just closed
+    expect(deleteSpy).not.toHaveBeenCalled()
   })
 
   it('deletes vectors from the row snapshot embedding store even after config changes', async () => {
@@ -1175,9 +1095,9 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const closeSpy = vi.spyOn(store, 'close')
 
     const del = presenter.deleteMemory('a', id)
-    await new Promise((r) => setTimeout(r, 0)) // park inside deleteByMemoryIds (disposed still false)
+    await new Promise((r) => setTimeout(r, 0))
     expect(deleteSpy).toHaveBeenCalledTimes(1)
-    expect(repo.getById(id)).toBeUndefined() // SQLite row already gone
+    expect(repo.getById(id)).toBeUndefined()
 
     let disposed = false
     let disp!: Promise<void>
@@ -1218,18 +1138,13 @@ describe('MemoryService lifecycle revival (SDD-8)', () => {
     const { presenter, repo } = makeLLMPresenter(generateText)
     const insertSpy = vi.spyOn(repo, 'insert')
 
-    const extraction = presenter.extractAndStore({
-      agentId: 'a',
-      spanText: 'User: I like redis',
-      model: { providerId: 'main', modelId: 'main' }
-    })
-    await new Promise((r) => setTimeout(r, 0)) // park on the gated triage await
+    const extraction = presenter.extractAndStore(extractionInput('User: I like redis'))
+    await new Promise((r) => setTimeout(r, 0))
     await presenter.dispose()
     resolveTriage()
     const result = await extraction
 
     expect(result).toEqual({ ok: false })
-    // Only the triage call ran; the extraction LLM is never fired after teardown begins.
     expect(generateText).toHaveBeenCalledTimes(1)
     expect(generateText.mock.calls[0][2]).toContain('KEEP or SKIP')
     expect(insertSpy).not.toHaveBeenCalled()

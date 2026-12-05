@@ -161,7 +161,6 @@ describe('Context Assembler token budget (T4)', () => {
     expect(personaIdx).toBeGreaterThanOrEqual(0)
     expect(workingIdx).toBeGreaterThan(personaIdx)
     expect(memIdx).toBeGreaterThan(workingIdx)
-    // The semantic unit precedes the episodic summary in the memories list.
     const unitIdx = section.indexOf('a stable fact')
     const episodicIdx = section.indexOf('past session summary')
     expect(unitIdx).toBeGreaterThan(0)
@@ -175,7 +174,6 @@ describe('Context Assembler token budget (T4)', () => {
       { id: 's2', kind: 'semantic', content: `unit-B ${big}` },
       { id: 'e1', kind: 'episodic', content: `episodic-Z ${big}` }
     ]
-    // Budget = exactly persona + working + the two units; the episodic line must not fit.
     const twoUnits = buildMemorySection({
       selfModel: 'persona',
       working: 'working',
@@ -230,7 +228,6 @@ describe('Context Assembler token budget (T4)', () => {
   })
 
   it('keeps persona and working even when the budget is tiny, dropping all recalled memories', () => {
-    // 80 is above the clamp floor but far below the cost of the large recalled line.
     const section = buildMemorySection({
       selfModel: 'persona core',
       working: 'working set',
@@ -271,7 +268,6 @@ describe('Context Assembler token budget (T4)', () => {
       memories: [],
       tokenBudget: 80
     })
-    // Both high-priority sections are admitted, each carrying a truncated body, within budget.
     expect(section).toContain('## Self-Model')
     expect(section).toContain('## Working Memory')
     expect(section).toContain('P')
@@ -288,7 +284,6 @@ describe('Context Assembler token budget (T4)', () => {
     })
     const workingIdx = section.indexOf('## Working Memory')
     expect(workingIdx).toBeGreaterThan(0)
-    // The working section is not reduced to a bare header/container shell.
     expect(section.slice(workingIdx)).toContain('W')
     expect(estimateTokens(section)).toBeLessThanOrEqual(70)
   })

@@ -5,8 +5,6 @@ import {
   HTML_RENDER_SECTIONS_METHOD
 } from '@shared/agentHtmlRenderTool'
 
-// No remote hosts: pages must work offline and on intranets, so libraries come from /lib on the
-// sandbox origin, which 'self' already allows.
 export const HTML_RENDER_CSP: McpAppCsp = {}
 
 export const HTML_RENDER_LIBRARIES: ReadonlyMap<string, string> = new Map([
@@ -20,7 +18,6 @@ export const loadsExternalResource = (html: string): boolean => EXTERNAL_RESOURC
 
 export const isDocumentMarkup = (html: string): boolean => DOCUMENT_TAG.test(html)
 
-// Base64 payloads can contain "vh" by chance; skip long runs before matching units.
 const BASE64_RUN = /[A-Za-z0-9+/=]{200,}/g
 const VIEWPORT_HEIGHT_UNIT = /(?<![\w-])\d*\.?\d+(?:s|l|d)?vh\b/i
 
@@ -32,14 +29,6 @@ html{background:transparent;padding:8px;color:var(--foreground);font-family:var(
 body{margin:0;background:transparent}
 </style>`
 
-// Minimal MCP Apps view handshake so the existing AppBridge host and sandbox proxy work unchanged.
-// Sections wait for DOMContentLoaded so libraries loaded by the shell's <head> are defined, and
-// their scripts are re-created because scripts parsed through innerHTML never run.
-// Inline section scripts run inside a block: a replaced section runs its script again in the same
-// global scope, where a second top-level const/let/class would throw. var and function declarations
-// still become globals, so inline handlers such as onclick keep working.
-// Size reports come straight from ResizeObserver/load, not rAF: Chromium throttles rAF in
-// cross-origin frames it considers hidden, so the first report could never arrive.
 const BOOTSTRAP_SCRIPT = `<script>
 (() => {
   'use strict'
@@ -165,8 +154,6 @@ const BOOTSTRAP_SCRIPT = `<script>
 })()
 </script>`
 
-// The renderer fills the slot with theme variables before the document is written, so page scripts
-// that read CSS variables at parse time already see them.
 const BOOTSTRAP = `${HTML_RENDER_HOST_STYLE_SLOT}${BOOTSTRAP_STYLE}${BOOTSTRAP_SCRIPT}`
 
 export const buildHtmlRenderDocument = (html: string): string => {

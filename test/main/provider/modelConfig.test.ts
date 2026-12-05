@@ -5,7 +5,6 @@ import type { ModelConfig } from '@shared/types/provider'
 import { providerDbLoader } from '../../../src/main/provider/providerDbLoader'
 import { modelCapabilities } from '../../../src/main/provider/modelCapabilities'
 
-// Mock electron-store with in-memory storage
 const mockStores = new Map<string, Record<string, any>>()
 
 const rebuildModelCapabilities = () => {
@@ -63,21 +62,17 @@ describe('ModelConfigHelper', () => {
   let originalStoreData: Map<string, Record<string, any>>
 
   beforeEach(() => {
-    // Save original store state for restoration
     originalStoreData = new Map()
     mockStores.forEach((value, key) => {
       originalStoreData.set(key, { ...value })
     })
 
-    // Clear stores for clean test state
     mockStores.clear()
 
-    // Initialize test instances
     modelConfigHelper = new ModelConfigHelper()
   })
 
   afterEach(() => {
-    // Restore original store state
     mockStores.clear()
     originalStoreData.forEach((value, key) => {
       mockStores.set(key, value)
@@ -148,11 +143,9 @@ describe('ModelConfigHelper', () => {
       const config1 = { ...testConfig, maxTokens: 5000 }
       const config2 = { ...testConfig, maxTokens: 10000 }
 
-      // Set multiple configurations
       modelConfigHelper.setModelConfig('model1', testProviderId, config1)
       modelConfigHelper.setModelConfig('model2', testProviderId, config2)
 
-      // Verify count and provider-specific retrieval
       const allConfigs = modelConfigHelper.getAllModelConfigs()
       expect(Object.keys(allConfigs)).toHaveLength(2)
 
@@ -161,7 +154,6 @@ describe('ModelConfigHelper', () => {
       expect(providerConfigs.map((c) => c.modelId)).toContain('model1')
       expect(providerConfigs.map((c) => c.modelId)).toContain('model2')
 
-      // Test export/import
       const exportedConfigs = modelConfigHelper.exportConfigs()
       modelConfigHelper.clearAllConfigs()
       expect(Object.keys(modelConfigHelper.getAllModelConfigs())).toHaveLength(0)
@@ -178,7 +170,6 @@ describe('ModelConfigHelper', () => {
       const provider1 = 'provider-1'
       const provider2 = 'provider-2'
 
-      // Set different configurations for same model with different providers
       const config1: ModelConfig = {
         maxTokens: 1111,
         contextLength: 2222,
@@ -202,7 +193,6 @@ describe('ModelConfigHelper', () => {
       modelConfigHelper.setModelConfig(modelId, provider1, config1)
       modelConfigHelper.setModelConfig(modelId, provider2, config2)
 
-      // Verify configurations are isolated
       const retrievedConfig1 = modelConfigHelper.getModelConfig(modelId, provider1)
       const retrievedConfig2 = modelConfigHelper.getModelConfig(modelId, provider2)
 
@@ -213,14 +203,13 @@ describe('ModelConfigHelper', () => {
       expect(retrievedConfig1.maxTokens).toBe(1111)
       expect(retrievedConfig2.maxTokens).toBe(3333)
 
-      // Reset one should not affect the other
       modelConfigHelper.resetModelConfig(modelId, provider1)
 
       const configAfterReset1 = modelConfigHelper.getModelConfig(modelId, provider1)
       const configAfterReset2 = modelConfigHelper.getModelConfig(modelId, provider2)
 
-      expect(configAfterReset1.maxTokens).not.toBe(1111) // Should be reset
-      expect(configAfterReset2).toMatchObject(config2) // Should remain unchanged
+      expect(configAfterReset1.maxTokens).not.toBe(1111)
+      expect(configAfterReset2).toMatchObject(config2)
       expect(configAfterReset2.isUserDefined).toBe(true)
     })
   })
@@ -358,15 +347,12 @@ describe('ModelConfigHelper', () => {
       } as any)
       rebuildModelCapabilities()
 
-      // The vendor catalog grants image input to the pinned id.
       expect(modelConfigHelper.getModelConfig('claude-sonnet-4-6', 'anthropic').vision).toBe(true)
 
-      // Through the text-only router the id keeps its catalog limits but takes text only.
       const pinned = modelConfigHelper.getModelConfig('claude-sonnet-4-6', 'aistupidlevel')
       expect(pinned).toMatchObject({ vision: false, contextLength: 200000 })
       expect(modelConfigHelper.getModelConfig('auto-tooling', 'aistupidlevel').vision).toBe(false)
 
-      // Saving the model from Model Config cannot persist image input either.
       expect(
         modelConfigHelper.setModelConfig('claude-sonnet-4-6', 'aistupidlevel', {
           ...pinned,

@@ -1,12 +1,8 @@
-/**
- * SplashWindow - Manages splash screen display during application initialization
- */
-
 import path from 'path'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, type MessageBoxOptions } from 'electron'
 import { is } from '@electron-toolkit/utils'
-import icon from '../../../resources/icon.png?asset' // 应用图标 (macOS/Linux)
-import iconWin from '../../../resources/icon.ico?asset' // 应用图标 (Windows)
+import icon from '../../../resources/icon.png?asset'
+import iconWin from '../../../resources/icon.ico?asset'
 import {
   DATABASE_RECOVERY_CANCEL_CHANNEL,
   DATABASE_RECOVERY_REQUEST_CHANNEL,
@@ -64,9 +60,6 @@ export class SplashWindow {
     this.closeHiddenSplashWindow()
   }
 
-  /**
-   * Create and display the splash window
-   */
   async create(): Promise<void> {
     if (this.splashWindow) {
       return
@@ -97,7 +90,7 @@ export class SplashWindow {
         frame: false,
         alwaysOnTop: true,
         center: true,
-        show: false, // 先隐藏窗口，等待 ready-to-show 以避免白屏
+        show: false,
         autoHideMenuBar: true,
         skipTaskbar: true,
         transparent: true,
@@ -128,7 +121,6 @@ export class SplashWindow {
         this.markSplashLoaded()
       })
 
-      // Handle window closed event6
       this.splashWindow.on('closed', () => {
         this.recoveryRequest?.resolve(null)
         this.recoveryRequest = null
@@ -244,9 +236,6 @@ export class SplashWindow {
     return true
   }
 
-  /**
-   * Close the splash window
-   */
   async close(
     options: { resolveUnlockRequest?: boolean; skipTransition?: boolean } = {}
   ): Promise<void> {
@@ -270,7 +259,6 @@ export class SplashWindow {
 
     try {
       if (this.splashWindow.isVisible() && !options.skipTransition) {
-        // Add a small delay for smooth transition when the splash is actually visible.
         await new Promise((resolve) => setTimeout(resolve, 500))
       }
 
@@ -281,9 +269,6 @@ export class SplashWindow {
     }
   }
 
-  /**
-   * Check if splash window is currently visible
-   */
   isVisible(): boolean {
     return (
       this.splashWindow !== null &&

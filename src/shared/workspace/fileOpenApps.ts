@@ -1,63 +1,25 @@
-/**
- * Registry of editors, IDEs and terminals offered in the workspace "open with" picker.
- *
- * Platform support is data, not control flow: an app is offered on a platform
- * only when it has both a `detect` and a `launch` entry for it. Enabling or
- * disabling a platform is a registry edit.
- */
-
 export type WorkspaceFileOpenAppKind = 'editor' | 'terminal'
 
 export type WorkspaceFileOpenAppPlatform = 'darwin' | 'win32' | 'linux'
 
-/**
- * How to decide whether an app is installed.
- *
- * - `macBundleId` resolves through Launch Services, so `~/Applications` is found
- *   as well as `/Applications`.
- * - `winExecutable` reads App Paths (HKCU before HKLM, because per-user
- *   installers cannot write HKLM) and falls back to PATH.
- * - `linuxApp` prefers a `command -v` hit, because a binary can be exec'd with
- *   CLI flags. It falls back to a `.desktop` entry, which is the only trace left
- *   by JetBrains Toolbox IDEs without a CLI launcher, Flatpaks, and distro
- *   packages that keep their binary off PATH.
- */
 export type WorkspaceFileOpenAppDetect =
   | { type: 'macBundleId'; bundleIds: string[] }
   | { type: 'winExecutable'; exeNames: string[] }
   | { type: 'linuxApp'; binary?: string; desktopIds?: string[] }
 
-/**
- * How to hand the target path to the app.
- *
- * - `macOpenA` runs `open -a <resolved bundle> <path>`.
- * - `exec` runs the resolved binary. `args` defaults to `[<path>]`; when it
- *   contains `{path}` the placeholder is substituted instead of appending.
- * - `desktopEntry` runs `gio launch <entry> <path>`, used on Linux when only a
- *   `.desktop` file was found. Requires the entry to declare a file field code.
- */
 export type WorkspaceFileOpenAppLaunch =
   | { type: 'macOpenA' }
   | { type: 'exec'; args?: string[] }
   | { type: 'desktopEntry' }
 
 export type WorkspaceFileOpenAppDefinition = {
-  /** Stable IPC identifier; never a filesystem path. */
   id: string
   name: string
-  /** Editors receive the file; terminals receive its containing directory. */
   kind: WorkspaceFileOpenAppKind
   detect: Partial<Record<WorkspaceFileOpenAppPlatform, WorkspaceFileOpenAppDetect>>
   launch: Partial<Record<WorkspaceFileOpenAppPlatform, WorkspaceFileOpenAppLaunch>>
 }
 
-/**
- * Build the argument list for an `exec` launch.
- *
- * `{path}` substitution exists because not every app takes a trailing path:
- * Ghostty requires `--working-directory=<dir>`, and a bare positional argument
- * makes `wt.exe` try to run the directory as a command.
- */
 export function buildLaunchArgs(args: readonly string[] | undefined, targetPath: string): string[] {
   if (!args?.length) {
     return [targetPath]
@@ -68,12 +30,6 @@ export function buildLaunchArgs(args: readonly string[] | undefined, targetPath:
     : [...args, targetPath]
 }
 
-/**
- * Editors that take a file path positionally on every platform they support.
- *
- * Linux gets both a binary and desktop-entry ids where available, so a Toolbox or
- * Flatpak install without a CLI launcher is still detected.
- */
 function editor(
   id: string,
   name: string,
@@ -92,18 +48,12 @@ function editor(
   }
   if (targets.binary || targets.desktopIds) {
     detect.linux = { type: 'linuxApp', binary: targets.binary, desktopIds: targets.desktopIds }
-    // The detector narrows this to `desktopEntry` when only an entry was found.
     launch.linux = { type: 'exec' }
   }
 
   return { id, name, kind: 'editor', detect, launch }
 }
 
-/**
- * Only mainstream GUI editors, IDEs and terminals are listed. Browsers, note
- * apps and generic viewers are excluded on purpose; "open with system default"
- * still covers those.
- */
 export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[] = [
   editor('vscode', 'VS Code', {
     bundleIds: ['com.microsoft.VSCode'],
@@ -229,7 +179,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
     binary: 'studio',
     desktopIds: ['android-studio.desktop', 'com.google.AndroidStudio.desktop']
   }),
-  // Neovide is the GUI front end; bare nvim would open detached with no terminal.
   editor('neovim', 'Neovim', {
     bundleIds: ['io.neovim.neovide', 'com.neovim.neovim'],
     binary: 'neovide',
@@ -241,7 +190,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
     binary: 'emacs',
     desktopIds: ['emacs.desktop']
   }),
-  // macOS only: Xcode ships nowhere else.
   editor('xcode', 'Xcode', { bundleIds: ['com.apple.dt.Xcode'] }),
 
   {
@@ -259,8 +207,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
     launch: { darwin: { type: 'macOpenA' } }
   },
   {
-    // Warp has no documented working-directory flag, so it is macOS only, where
-    // `open -a <bundle> <dir>` supplies the directory.
     id: 'warp',
     name: 'Warp',
     kind: 'terminal',
@@ -277,7 +223,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
     },
     launch: {
       darwin: { type: 'macOpenA' },
-      // Ghostty's CLI only accepts the `--flag=value` form.
       linux: { type: 'exec', args: ['--working-directory={path}'] }
     }
   },
@@ -306,7 +251,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
     },
     launch: {
       darwin: { type: 'macOpenA' },
-      // A positional argument would be read as the program to run.
       linux: { type: 'exec', args: ['--directory'] }
     }
   },
@@ -334,9 +278,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
       win32: { type: 'winExecutable', exeNames: ['Hyper.exe'] },
       linux: { type: 'linuxApp', binary: 'hyper' }
     },
-    // Hyper is the one terminal here that documents a positional directory
-    // (`hyper <dir>`), so it needs no working-directory flag. Every other
-    // terminal must declare one; see test/main/shared/fileOpenApps.test.ts.
     launch: {
       darwin: { type: 'macOpenA' },
       win32: { type: 'exec' },
@@ -348,7 +289,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
     name: 'Windows Terminal',
     kind: 'terminal',
     detect: { win32: { type: 'winExecutable', exeNames: ['wt.exe'] } },
-    // A positional argument is the command line wt runs, not the start directory.
     launch: { win32: { type: 'exec', args: ['-d'] } }
   },
   {
@@ -367,7 +307,6 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
   }
 ]
 
-/** Normalize `process.platform` to the three platforms the registry covers. */
 export function toFileOpenAppPlatform(platform: NodeJS.Platform): WorkspaceFileOpenAppPlatform {
   if (platform === 'darwin' || platform === 'win32') {
     return platform
@@ -375,7 +314,6 @@ export function toFileOpenAppPlatform(platform: NodeJS.Platform): WorkspaceFileO
   return 'linux'
 }
 
-/** Apps usable on the given platform: both detection and launch must exist. */
 export function appsForPlatform(
   platform: WorkspaceFileOpenAppPlatform
 ): WorkspaceFileOpenAppDefinition[] {

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import zlib from 'node:zlib'
+import { normalizeArch, normalizePlatform, parseArgs } from './lib/native-target.mjs'
 
 const require = createRequire(import.meta.url)
 const duckdbPackage = require('@duckdb/node-api/package.json')
@@ -12,57 +13,7 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const extensionName = 'vss.duckdb_extension'
 
-export function parseArgs(argv) {
-  const options = {}
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index]
-    if (arg === '--') continue
-    if (!arg.startsWith('--')) continue
-    const [rawKey, inlineValue] = arg.slice(2).split('=', 2)
-    let value = inlineValue
-    if (value === undefined) {
-      const next = argv[index + 1]
-      if (next === undefined || next === '--' || next.startsWith('--')) {
-        throw new Error(`Missing value for --${rawKey}`)
-      }
-      value = next
-      index += 1
-    }
-    options[rawKey] = value
-  }
-  return options
-}
-
-function normalizePlatform(value) {
-  switch (value) {
-    case 'darwin':
-    case 'mac':
-    case 'macos':
-    case 'osx':
-      return 'darwin'
-    case 'win32':
-    case 'windows':
-    case 'win':
-      return 'win32'
-    case 'linux':
-      return 'linux'
-    default:
-      throw new Error(`Unsupported DuckDB VSS platform: ${value}`)
-  }
-}
-
-function normalizeArch(value) {
-  switch (value) {
-    case 'x64':
-    case 'amd64':
-      return 'x64'
-    case 'arm64':
-    case 'aarch64':
-      return 'arm64'
-    default:
-      throw new Error(`Unsupported DuckDB VSS architecture: ${value}`)
-  }
-}
+export { parseArgs }
 
 function escapeSqlPath(filePath) {
   return filePath.replace(/\\/g, '\\\\').replace(/'/g, "''")
@@ -72,7 +23,6 @@ function removeMaterializedDirBestEffort(materializedDir) {
   try {
     fs.rmSync(materializedDir, { recursive: true, force: true })
   } catch {
-    // best effort cleanup only
   }
 }
 
@@ -111,8 +61,8 @@ export function materializeGzipExtension(gzipPath) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2))
-  const platform = args.platform ? normalizePlatform(args.platform) : process.platform
-  const arch = args.arch ? normalizeArch(args.arch) : process.arch
+  const platform = args.platform ? normalizePlatform(args.platform, 'DuckDB VSS') : process.platform
+  const arch = args.arch ? normalizeArch(args.arch, 'DuckDB VSS') : process.arch
   const extensionBase64Path = args.extensionBase64Path ?? args['extension-base64-path']
   const extensionGzipPath = args.extensionGzipPath ?? args['extension-gzip-path']
   let materializedDir = null
@@ -168,12 +118,10 @@ async function main() {
     try {
       connection?.closeSync()
     } catch {
-      // best effort cleanup only
     }
     try {
       instance?.closeSync()
     } catch {
-      // best effort cleanup only
     }
     if (materializedDir) {
       removeMaterializedDirBestEffort(materializedDir)

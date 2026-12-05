@@ -47,7 +47,6 @@ function fail(code: string): never {
   throw new Error(`sync.tunnel.error.${code}`)
 }
 
-/** One paired host and one transfer per profile; private staging never enters cloud backups. */
 export class SyncPeerService {
   automatic?: AutomaticSync
   private readonly fetch: typeof fetch
@@ -185,7 +184,6 @@ export class SyncPeerService {
       const hostUrl = url.origin
       const replicaId = input.bidirectional ? this.deps.replicaId?.() : undefined
       if (input.bidirectional && !replicaId) fail('automaticUnsupported')
-      // Fail before consuming a one-time code when the OS cannot protect a token.
       this.deps.protectToken('availability-check')
       await this.checkHost(hostUrl, input.hostId, this.controller.signal)
       const response = SyncHostPairResponseSchema.parse(
@@ -459,7 +457,6 @@ export class SyncPeerService {
       await this.writePrivate('pairing.json', { ...pairing, lastSuccessAt: Date.now() })
       await this.clearPartial()
     } catch {
-      // Import has committed: never report a failed import just because local bookkeeping failed.
       this.progress.error = 'sync.tunnel.error.cleanupFailed'
     }
     this.progress.phase = 'completed'

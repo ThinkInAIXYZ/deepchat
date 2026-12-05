@@ -1,5 +1,3 @@
-//! Canonical media links stay in Timeline. A vision request receives the file
-//! as user-role image data, which the native provider message types support.
 use dim_agent_capabilities::host::{ContextContribution, ContextCounter, ContextModel};
 use dim_agent_types::{
     ImageSource, ImageSourceType, Message, MessageContent, MessagePart, ModelRequest, Role,
@@ -57,8 +55,6 @@ fn rewrite_message(message: &Message) -> Option<[Message; 2]> {
                 continue;
             }
         }
-        // Provider continuation records remain verbatim. Native generated
-        // media has no provider text signature or continuation metadata.
         if let MessagePart::Text {
             provider_metadata: None,
             text,
@@ -107,7 +103,6 @@ fn rewrite_message(message: &Message) -> Option<[Message; 2]> {
     ])
 }
 
-/// This is a request-local representation, not a history edit or context trim.
 pub(crate) fn prepare(request: &ModelRequest) -> Option<ModelRequest> {
     let mut messages = Vec::new();
     let mut changed = false;

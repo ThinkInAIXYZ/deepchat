@@ -1,4 +1,3 @@
-//! Full committed Timeline reads, including product extension facts.
 use dim_agent_capabilities::{
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
     timeline_tree::TreeCommands,
@@ -71,7 +70,6 @@ impl DynPlugin for StoredReads {
     }
     fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
         Box::pin(async move {
-            // This is dim's public storage owner, not a second connection to its SQLite file.
             let store = ctx.require::<SessionStore>()?.timeline_store();
             ctx.require_at(&self.methods)?.register(ctx,"deepchat.native_storage",vec![
             MethodDecl::new("deepchat.native_storage.history",false,Interruption::Report),

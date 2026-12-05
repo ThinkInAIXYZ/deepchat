@@ -19,7 +19,6 @@ export interface NowledgeMemApiResponse<T = unknown> {
   status?: number
 }
 
-// Use same interface as NowledgeMemThread for consistency
 export type NowledgeMemThreadSubmission = NowledgeMemThread
 
 export class NowledgeMemClient {
@@ -29,9 +28,8 @@ export class NowledgeMemClient {
   constructor(private readonly settings: SettingsStore) {
     this.config = {
       baseUrl: 'http://127.0.0.1:14242',
-      timeout: 30000 // 30 seconds
+      timeout: 30000
     }
-    // Best-effort async load; do not block constructor
     void this.loadConfig()
       .then(() => {
         this.configLoaded = true
@@ -41,19 +39,12 @@ export class NowledgeMemClient {
       })
   }
 
-  /**
-   * Update nowledge-mem configuration
-   */
   async updateConfig(config: Partial<NowledgeMemConfig>): Promise<void> {
     this.config = { ...this.config, ...config }
 
-    // Save configuration
     this.settings.set('nowledgeMemConfig', this.config)
   }
 
-  /**
-   * Load nowledge-mem configuration
-   */
   async loadConfig(): Promise<NowledgeMemConfig> {
     const savedConfig = this.settings.get<NowledgeMemConfig>('nowledgeMemConfig')
     if (savedConfig) {
@@ -71,9 +62,6 @@ export class NowledgeMemClient {
     }
   }
 
-  /**
-   * Test connection to nowledge-mem API
-   */
   async testConnection(
     configOverride?: NowledgeMemConfig
   ): Promise<NowledgeMemApiResponse<{ message: string }>> {
@@ -116,9 +104,6 @@ export class NowledgeMemClient {
     return url.toString()
   }
 
-  /**
-   * Submit thread to nowledge-mem API
-   */
   async submitThread(
     thread: NowledgeMemThread,
     configOverride?: NowledgeMemConfig
@@ -132,17 +117,10 @@ export class NowledgeMemClient {
     }
   }
 
-  /**
-   * Get current configuration
-   */
   getConfig(): NowledgeMemConfig {
-    // Return current snapshot (constructor defaults or loaded values)
     return { ...this.config }
   }
 
-  /**
-   * Validate thread before submission
-   */
   validateThreadForSubmission(thread: NowledgeMemThread): {
     valid: boolean
     errors: string[]
@@ -151,7 +129,6 @@ export class NowledgeMemClient {
     const errors: string[] = []
     const warnings: string[] = []
 
-    // Required fields
     if (!thread.thread_id || thread.thread_id.trim().length === 0) {
       errors.push('Thread ID is required')
     }
@@ -160,7 +137,6 @@ export class NowledgeMemClient {
       errors.push('Thread must have at least one message')
     }
 
-    // Message validation
     if (thread.messages) {
       thread.messages.forEach((message, index) => {
         if (!message.role || !['user', 'assistant', 'system'].includes(message.role)) {
@@ -171,7 +147,6 @@ export class NowledgeMemClient {
           errors.push(`Message ${index + 1} has empty content`)
         }
 
-        // Check content size (warn if too large)
         if (message.content && message.content.length > 50000) {
           warnings.push(
             `Message ${index + 1} content is very large (${message.content.length} characters)`
@@ -180,15 +155,12 @@ export class NowledgeMemClient {
       })
     }
 
-    // Size warnings
     const jsonSize = JSON.stringify(thread).length
     if (jsonSize > 10000000) {
-      // 10MB
       errors.push(
         `Thread data is too large (${Math.round(jsonSize / 1024 / 1024)}MB). Maximum size is 10MB`
       )
     } else if (jsonSize > 5000000) {
-      // 5MB
       warnings.push(
         `Thread data is large (${Math.round(jsonSize / 1024 / 1024)}MB). Upload may take some time`
       )
@@ -207,7 +179,6 @@ export async function submitNowledgeThread(
   config: NowledgeMemConfig
 ): Promise<NowledgeMemApiResponse<NowledgeMemThread>> {
   try {
-    // Log thread data being sent for debugging
     logger.info('Submitting thread to nowledge-mem', {
       threadId: thread.thread_id,
       messageCount: thread.messages.length,

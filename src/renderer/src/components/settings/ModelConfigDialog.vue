@@ -13,7 +13,6 @@
 
       <div :inert="isSaving" class="overflow-y-auto flex-1 pr-2 -mr-2">
         <DcForm @submit="handleSave" class="space-y-6">
-          <!-- 模型名称 -->
           <div v-if="!showOpenAIMediaGenerationSettings || canEditModelIdentity" class="space-y-2">
             <Label for="modelName">{{ t('settings.model.modelConfig.name.label') }}</Label>
             <Input
@@ -36,7 +35,6 @@
             </p>
           </div>
 
-          <!-- 模型 ID -->
           <div v-if="!showOpenAIMediaGenerationSettings || canEditModelIdentity" class="space-y-2">
             <Label for="modelId">{{ t('settings.model.modelConfig.id.label') }}</Label>
             <Input
@@ -60,7 +58,6 @@
             </p>
           </div>
 
-          <!-- 最大输出长度 -->
           <div v-if="!showOpenAIMediaGenerationSettings" class="space-y-2">
             <Label for="maxTokens">{{ t('settings.model.modelConfig.maxTokens.label') }}</Label>
             <Input
@@ -80,7 +77,6 @@
             </p>
           </div>
 
-          <!-- 上下文长度 -->
           <div v-if="!showOpenAIMediaGenerationSettings" class="space-y-2">
             <Label for="contextLength">{{
               t('settings.model.modelConfig.contextLength.label')
@@ -134,7 +130,6 @@
 
           <TtsSettingsFields v-if="showTtsSettings" v-model="config.tts" />
 
-          <!-- 温度 -->
           <div v-if="showTemperatureControl" class="space-y-2">
             <Label for="temperature">{{ t('settings.model.modelConfig.temperature.label') }}</Label>
             <Input
@@ -181,7 +176,6 @@
             </p>
           </div>
 
-          <!-- 模型类型 -->
           <div class="space-y-2">
             <Label for="type">{{ t('settings.model.modelConfig.type.label') }}</Label>
             <Select v-model="config.type">
@@ -254,7 +248,6 @@
             </p>
           </div>
 
-          <!-- API 端点（仅 OpenAI 兼容 provider 显示） -->
           <div
             v-if="
               (!showOpenAIMediaGenerationSettings || showOpenAIMediaGenerationRouteControls) &&
@@ -287,7 +280,6 @@
             </p>
           </div>
 
-          <!-- 视觉能力 -->
           <div v-if="!showOpenAIMediaGenerationSettings" class="flex items-center justify-between">
             <div class="space-y-0.5">
               <Label>{{ t('settings.model.modelConfig.vision.label') }}</Label>
@@ -317,14 +309,12 @@
             />
           </div>
 
-          <!-- 函数调用 -->
           <div v-if="!showOpenAIMediaGenerationSettings" class="flex items-center justify-between">
             <div class="space-y-0.5">
               <Label>{{ t('settings.model.modelConfig.functionCall.label') }}</Label>
               <p class="text-xs text-muted-foreground">
                 {{ t('settings.model.modelConfig.functionCall.description') }}
               </p>
-              <!-- DeepSeek-V3.1 互斥提示 -->
               <p v-if="isDeepSeekV31Model" class="text-xs text-orange-600">
                 {{ t('dialog.mutualExclusive.warningText.functionCall') }}
               </p>
@@ -336,7 +326,6 @@
             />
           </div>
 
-          <!-- 推理能力 -->
           <div
             v-if="!showOpenAIMediaGenerationSettings && showReasoningToggle"
             class="flex items-center justify-between"
@@ -346,7 +335,6 @@
               <p class="text-xs text-muted-foreground">
                 {{ t(reasoningToggleDescriptionKey) }}
               </p>
-              <!-- DeepSeek-V3.1 互斥提示 -->
               <p v-if="showReasoningMutualExclusiveWarning" class="text-xs text-orange-600">
                 {{ t('dialog.mutualExclusive.warningText.reasoning') }}
               </p>
@@ -359,7 +347,6 @@
             />
           </div>
 
-          <!-- 推理努力程度 (支持推理努力程度的模型显示) -->
           <div v-if="!showOpenAIMediaGenerationSettings && showReasoningEffort" class="space-y-2">
             <Label for="reasoningEffort">{{
               t('settings.model.modelConfig.reasoningEffort.label')
@@ -423,7 +410,6 @@
             </p>
           </div>
 
-          <!-- 详细程度（存在该参数即显示） -->
           <div v-if="!showOpenAIMediaGenerationSettings && supportsVerbosity" class="space-y-2">
             <Label for="verbosity">{{ t('settings.model.modelConfig.verbosity.label') }}</Label>
             <Select v-model="config.verbosity">
@@ -445,7 +431,6 @@
             </p>
           </div>
 
-          <!-- 思考预算（统一基于能力） -->
           <div v-if="!showOpenAIMediaGenerationSettings && showThinkingBudget" class="space-y-4">
             <div class="flex items-center justify-between">
               <div class="space-y-0.5">
@@ -461,12 +446,10 @@
               />
             </div>
 
-            <!-- 思考预算详细配置 -->
             <div
               v-if="!exclusiveReasoningControls || config.thinkingBudget !== undefined"
               class="space-y-3 pl-4 border-l-2 border-muted"
             >
-              <!-- 数值输入 -->
               <div class="space-y-2">
                 <Label class="text-sm">{{
                   t('settings.model.modelConfig.thinkingBudget.label')
@@ -521,7 +504,6 @@
     </DialogContent>
   </Dialog>
 
-  <!-- 重置确认对话框 -->
   <DcConfirmDialog
     :open="showResetConfirm"
     :title="t('settings.model.modelConfig.resetConfirm.title')"
@@ -534,7 +516,6 @@
     @cancel="showResetConfirm = false"
   />
 
-  <!-- DeepSeek-V3.1 互斥确认对话框 -->
   <DcConfirmDialog
     :open="showMutualExclusiveAlert"
     :title="getConfirmTitle"
@@ -711,7 +692,6 @@ const createDefaultConfig = (): ModelConfig => ({
 
 const DEFAULT_VERBOSITY_OPTIONS: Array<'low' | 'medium' | 'high'> = ['low', 'medium', 'high']
 
-// 配置数据
 const config = ref<ModelConfig>(createDefaultConfig())
 const isLoadingModelConfig = ref(false)
 const modelConfigIsUserDefined = ref(false)
@@ -781,17 +761,14 @@ const clampTopPDraft = () => {
   }
 }
 
-// 重置确认对话框
 const showResetConfirm = ref(false)
 
-// DeepSeek-V3.1 互斥确认对话框
 const showMutualExclusiveAlert = ref(false)
 const mutualExclusiveAction = ref<{
   from: 'reasoning' | 'functionCall'
   to: 'reasoning' | 'functionCall'
 } | null>(null)
 
-// 错误信息
 const errors = ref<Record<string, string>>({})
 const isSaving = ref(false)
 const saveError = ref('')
@@ -1247,7 +1224,6 @@ const initializeIdentityFields = () => {
 
 let loadConfigRequestId = 0
 
-// 加载模型配置
 const loadConfig = async () => {
   if (!props.providerId) return
 
@@ -1367,7 +1343,6 @@ const loadConfig = async () => {
   }
 }
 
-// 验证表单
 const validateForm = () => {
   errors.value = {}
 
@@ -1393,14 +1368,12 @@ const validateForm = () => {
   }
 
   if (!showOpenAIMediaGenerationSettings.value) {
-    // 验证最大输出长度
     if (!config.value.maxTokens || config.value.maxTokens <= 0) {
       errors.value.maxTokens = t('settings.model.modelConfig.validation.maxTokensMin')
     } else if (config.value.maxTokens > 1000000) {
       errors.value.maxTokens = t('settings.model.modelConfig.validation.maxTokensMax')
     }
 
-    // 验证上下文长度
     if (!config.value.contextLength || config.value.contextLength <= 0) {
       errors.value.contextLength = t('settings.model.modelConfig.validation.contextLengthMin')
     } else if (config.value.contextLength > 100_000_000) {
@@ -1408,7 +1381,6 @@ const validateForm = () => {
     }
   }
 
-  // 验证温度 (仅对显示 temperature 控件的模型)
   if (
     showTemperatureControl.value &&
     !temperatureSettingReadOnly.value &&
@@ -1450,7 +1422,6 @@ const validateForm = () => {
   }
 }
 
-// 表单是否有效
 const isValid = computed(() => {
   validateForm()
   return (
@@ -1460,7 +1431,6 @@ const isValid = computed(() => {
   )
 })
 
-// 保存配置
 const handleSave = async () => {
   if (!isValid.value || !props.providerId || isSaving.value) return
   isSaving.value = true
@@ -1520,12 +1490,10 @@ const handleSave = async () => {
   }
 }
 
-// 重置配置
 const handleReset = () => {
   showResetConfirm.value = true
 }
 
-// 确认重置
 const confirmReset = async () => {
   try {
     if (isCreateMode.value) {
@@ -1538,7 +1506,7 @@ const confirmReset = async () => {
     }
 
     await modelConfigStore.resetModelConfig(props.modelId, props.providerId)
-    await loadConfig() // 重新加载默认配置
+    await loadConfig()
     showResetConfirm.value = false
     emit('saved')
   } catch (error) {
@@ -1546,7 +1514,6 @@ const confirmReset = async () => {
   }
 }
 
-// 监听props变化，重新加载配置
 watch(
   () => [props.modelId, props.providerId, props.open],
   () => {
@@ -1817,7 +1784,6 @@ watch(capabilityReasoningPortrait, (portrait) => {
   }
 })
 
-// 思考预算范围（完全由能力提供，上游保证存在）
 const thinkingBudgetRange = computed(() => capabilityBudgetRange.value)
 
 const genericThinkingBudgetError = computed(() => {

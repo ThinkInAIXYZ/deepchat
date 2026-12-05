@@ -66,7 +66,6 @@ export interface AcpProcessHandle extends AgentProcessHandle {
   readyAt: number
   state: 'warmup' | 'bound'
   boundConversationId?: string
-  /** The working directory this process was spawned with */
   workdir: string
   configState?: AcpConfigState
   availableModes?: Array<{ id: string; name: string; description: string }>
@@ -140,10 +139,6 @@ interface NpxCacheRepairResult {
   movedTo?: string
 }
 
-/**
- * Check if running in Electron environment.
- * Reference: @modelcontextprotocol/sdk/client/stdio.js
- */
 function isElectron(): boolean {
   return 'type' in process
 }
@@ -315,10 +310,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     return this.terminalManager.getTerminalSnapshot(terminalId)
   }
 
-  /**
-   * Register a session's working directory for file system operations.
-   * This must be called when a session is created, before any fs/terminal operations.
-   */
   registerSessionWorkdir(
     sessionId: string,
     workdir: string,
@@ -330,17 +321,12 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     if (conversationId) {
       this.sessionConversations.set(sessionId, conversationId)
     }
-    // Create fs handler for this session
     this.fsHandlers.set(sessionId, new AcpFsHandler({ workspaceRoot: workdir }))
   }
 
-  /**
-   * Get the fs handler for a session.
-   */
   private getFsHandler(sessionId: string): AcpFsHandler {
     const handler = this.fsHandlers.get(sessionId)
     if (!handler) {
-      // Fallback: restrict to a temporary workspace instead of unrestricted access
       const fallbackWorkdir = this.getFallbackWorkdir()
       console.warn(
         `[ACP] No fs handler registered for session ${sessionId}, using fallback workdir: ${fallbackWorkdir}`
@@ -411,10 +397,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     return !(relative.startsWith('..') || path.isAbsolute(relative))
   }
 
-  /**
-   * Provide a fallback workspace for sessions that haven't registered a workdir.
-   * Keeps file access constrained to a temp directory rather than the entire filesystem.
-   */
   private getFallbackWorkdir(): string {
     const tempDir = path.join(app.getPath('temp'), 'deepchat-acp', 'sessions')
     try {
@@ -426,11 +408,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     return tempDir
   }
 
-  /**
-   * Get or create a connection for the given agent.
-   * If workdir is provided and differs from the existing process's workdir,
-   * the existing process will be released and a new one spawned with the new workdir.
-   */
   async getConnection(agent: AcpAgentConfig, workdir?: string): Promise<AcpProcessHandle> {
     this.assertAcceptingProcesses()
     const handle = await this.warmupProcess(agent, workdir)
@@ -441,9 +418,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     return handle
   }
 
-  /**
-   * Resolve workdir to an absolute path, using fallback if not provided.
-   */
   private resolveWorkdir(workdir?: string): string {
     const trimmed = workdir?.trim()
     if (!trimmed) {
@@ -463,17 +437,10 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     return this.getFallbackWorkdir()
   }
 
-  /**
-   * Build a stable key for warmup handles scoped by agent and workdir.
-   */
   private getWarmupKey(agentId: string, workdir: string): string {
     return `${agentId}::${workdir}`
   }
 
-  /**
-   * Warm up a process for the given agent/workdir without binding it to a conversation.
-   * Reuses an existing warmup handle when possible; never reuses bound handles.
-   */
   async warmupProcess(agent: AcpAgentConfig, workdir?: string): Promise<AcpProcessHandle> {
     this.assertAcceptingProcesses()
     const resolvedWorkdir = this.resolveWorkdir(workdir)
@@ -580,17 +547,12 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     }
   }
 
-  /**
-   * Update preferred mode for future warmup processes and sessions.
-   * The mode will be applied when a warmup process is created or when a session is created.
-   */
   async setPreferredMode(agent: AcpAgentConfig, workdir: string, modeId: string): Promise<void> {
     this.assertAcceptingProcesses()
     const resolvedWorkdir = this.resolveWorkdir(workdir)
     const warmupKey = this.getWarmupKey(agent.id, resolvedWorkdir)
     this.preferredModes.set(warmupKey, modeId)
 
-    // Apply to existing warmup handle if available
     const existingWarmup = this.findReusableHandle(agent.id, resolvedWorkdir)
     if (existingWarmup && this.isHandleAlive(existingWarmup)) {
       existingWarmup.currentModeId = modeId
@@ -990,7 +952,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
   bindProcess(agentId: string, conversationId: string, workdir?: string): void {
     this.assertAcceptingProcesses()
     const resolvedWorkdir = this.resolveWorkdir(workdir)
-    // Prefer warmup handle matching requested workdir if provided
     const warmupHandles = Array.from(this.handles.entries()).filter(
       ([, handle]) =>
         handle.agentId === agentId &&
@@ -1019,7 +980,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
 
     handle.state = 'bound'
     handle.boundConversationId = conversationId
-    // Remove from warmup map
     for (const [key, value] of this.handles.entries()) {
       if (value === handle) {
         this.handles.delete(key)
@@ -1028,7 +988,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     }
     this.boundHandles.set(conversationId, handle)
 
-    // Immediately notify renderer if modes are already known
     this.notifyModesReady(handle, conversationId)
     this.notifyConfigOptionsReady(handle, conversationId)
     console.info(
@@ -1232,7 +1191,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     this.sessionConversations.delete(sessionId)
     this.fsHandlers.delete(sessionId)
     this.bufferedSessionUpdates.delete(sessionId)
-    // Clean up terminals for this session
     void this.terminalManager.releaseSessionTerminals(sessionId)
   }
 
@@ -1466,16 +1424,14 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
       }
     })
 
-    // Add process health check before initialization
     if (child.killed) {
       throw new Error(
         `[ACP] Agent process ${agent.id} exited before initialization (PID: ${child.pid})`
       )
     }
 
-    // Initialize connection with timeout and error handling
     console.info(`[ACP] Starting connection initialization for agent ${agent.id}`)
-    const timeoutMs = 60 * 1000 * 5 // 5 minutes timeout for initialization
+    const timeoutMs = 60 * 1000 * 5
 
     try {
       const initPayload = {
@@ -1543,7 +1499,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
       this.assertAcceptingProcesses()
       console.info(`[ACP] Connection initialization completed successfully for agent ${agent.id}`)
 
-      // Log Agent capabilities from initialization
       const resultData = initResult as unknown as {
         sessionId?: string
         configOptions?: schema.SessionConfigOption[] | null
@@ -1860,12 +1815,10 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
   ): Promise<AcpMaterializedLaunch> {
     this.assertAcceptingProcesses()
 
-    // Validate command
     if (!launchSpec.command || launchSpec.command.trim().length === 0) {
       throw new Error(`[ACP] Invalid command for agent ${agent.id}: command is empty`)
     }
 
-    // Handle path expansion (including ~ and environment variables)
     const useResolvedToolchain =
       launchSpec.distributionType === 'npx' || launchSpec.distributionType === 'uvx'
     const expandedCommand = this.runtimeHelper.expandPath(launchSpec.command)
@@ -1878,14 +1831,12 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
       : { command: expandedCommand, args: expandedArgs }
     const processedCommand = rewritten.command
 
-    // Validate processed command
     if (!processedCommand || processedCommand.trim().length === 0) {
       throw new Error(
         `[ACP] Invalid processed command for agent ${agent.id}: "${agent.command}" -> empty`
       )
     }
 
-    // Log command processing for debugging
     console.info(`[ACP] Spawning process for agent ${agent.id}:`, {
       originalCommand: launchSpec.command,
       processedCommand,
@@ -1921,7 +1872,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
       console.info(`[ACP] Using shell PATH for agent ${agent.id} (length: ${shellPath.length})`)
     }
 
-    // Merge distribution/base environment variables first.
     if (launchSpec.env) {
       Object.entries(launchSpec.env).forEach(([key, value]) => {
         if (value !== undefined && value !== '') {
@@ -2043,10 +1993,7 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
     child: ChildProcessWithoutNullStreams,
     connectionId = agentId
   ): Stream {
-    // Add error handler for stdin to prevent EPIPE errors when process exits
     child.stdin.on('error', (error: NodeJS.ErrnoException) => {
-      // EPIPE errors occur when trying to write to a closed pipe (process already exited)
-      // This is expected behavior and should be silently handled
       if (error.code !== 'EPIPE') {
         console.error('[ACP] write error:', error)
       }
@@ -2275,7 +2222,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
       sessionUpdate: async (notification) => {
         this.dispatchSessionUpdate(notification, connectionId)
       },
-      // File system operations
       readTextFile: async (params) => {
         assertLive(params.sessionId)
         const handler = this.getFsHandler(key(params.sessionId))
@@ -2286,7 +2232,6 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
         const handler = this.getFsHandler(key(params.sessionId))
         return await handler.writeTextFile(params)
       },
-      // Terminal operations
       createTerminal: async (params) => {
         assertLive(params.sessionId)
         return this.terminalManager.createTerminal({

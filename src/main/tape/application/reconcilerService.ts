@@ -20,22 +20,6 @@ function legacySummaryProvenanceKey(sessionId: string): string {
   return `summary:${sessionId}:legacy-summary:v1`
 }
 
-/**
- * Keeps a Session's transcript tables and its Tape describing the same messages.
- *
- * Terminal transcript writes append their message fact and derive the tables from it in one
- * transaction, then record the Tape head they reached as the transcript projection cursor. This
- * service only has to answer "did anything reach the Tape that the tables have not seen": it
- * compares the cursor with the head and replays the message rows in between, which is empty after
- * an ordinary turn because manifests, journal and provider events are not message facts.
- *
- * A Session without a cursor predates the projection or lost its Tape to a reset. Its transcript
- * is the only complete record, so it is backfilled into the Tape once, the way the reconciler
- * always did. Before the cursor is written at the head that backfill reached, any effective Tape
- * message the transcript does not hold is projected the other way, so a fact that entered the Tape
- * without going through the transcript is not declared aligned unseen. Nothing here reads the
- * transcript otherwise.
- */
 export class TapeReconcilerService {
   constructor(
     private readonly providers: TapeReconcilerProviders,
@@ -133,12 +117,6 @@ export class TapeReconcilerService {
     return appendedFactCount
   }
 
-  /**
-   * The backfill above made the Tape a superset of the transcript. The cursor it is about to write
-   * claims the reverse as well, so the effective Tape messages the transcript lacks are projected
-   * first. Ordinarily there are none; every message fact comes from the transcript or from this
-   * backfill.
-   */
   private projectTapeOnlyMessages(
     sessionId: string,
     transcript: TapeTranscriptProjection,

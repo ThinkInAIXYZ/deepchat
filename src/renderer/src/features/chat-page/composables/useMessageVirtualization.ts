@@ -17,30 +17,18 @@ type UseMessageVirtualizationOptions = {
   windowingThreshold: number
   initialWindowCount: number
   overscanPx: number
-  /** Reads the logical origin top of the window inside the scroll container. */
   getWindowOriginTop: (el: HTMLElement) => number | null
-  /** True while a user gesture freezes windowing/measurement. */
   isListScrolling: Ref<boolean>
-  /** True when the list is pinned to the bottom (auto-follow / restoring). */
   isBottomFollowingMode: () => boolean
-  /** Scrolls to keep bottom pinned; mirrors ChatPage.scrollToBottom. */
   scrollToBottom: (force?: boolean) => void
-  /** Requests an absolute-top anchor correction through the scroll controller. */
   requestAnchorScroll: (top: number) => void
   currentScrollMode: () => string
 }
 
-/**
- * Single-responsibility atom for message virtualization: computes the rendered
- * window range from the shared geometry refs, batches ResizeObserver measurements
- * into one rAF commit, and preserves the reading position across height changes
- * with a logical (not DOM-rect) anchor. It owns no gesture or session state.
- */
 export function useMessageVirtualization(options: UseMessageVirtualizationOptions) {
   const { viewport, displayMessages, messageWindow } = options
   const { windowingThreshold, initialWindowCount, overscanPx } = options
 
-  // Shared geometry, written by the composing hook's scroll/resize reads.
   const scrollViewportTop = ref(0)
   const scrollViewportHeight = ref(0)
   const messageWindowOriginTop = ref(0)
@@ -142,17 +130,6 @@ export function useMessageVirtualization(options: UseMessageVirtualizationOption
   const messageWindowBeforeHeight = computed(() => messageWindowRange.value.before)
   const messageWindowAfterHeight = computed(() => messageWindowRange.value.after)
 
-  /**
-   * Index of the first loaded message that is not fully visible above the viewport's bottom edge,
-   * derived from the logical layout map (every loaded message has an entry) with a binary search, so
-   * it stays O(log n) and works while windowing keeps rows unmounted.
-   *
-   * The boundary is the message whose *bottom* reaches past the fold, not the message that starts
-   * below it. A long answer — or a reply that is still streaming — fills the bottom of the viewport
-   * while its end is off screen, and reporting nothing there is what made the indicator appear with
-   * an empty list. Without viewport geometry nothing can be claimed to be below, so the whole list
-   * is reported as visible rather than inventing a count.
-   */
   const firstMessageBelowViewportIndex = computed(() => {
     const entries = messageWindow.entries.value
     const total = entries.length
@@ -166,7 +143,6 @@ export function useMessageVirtualization(options: UseMessageVirtualizationOption
     )
   })
 
-  /** Loaded messages that reach below the viewport, oldest first. */
   const messagesBelowViewport = computed(() =>
     displayMessages.value.slice(firstMessageBelowViewportIndex.value)
   )
@@ -203,9 +179,6 @@ export function useMessageVirtualization(options: UseMessageVirtualizationOption
   function applyMessageMeasures(payloads: Array<{ messageId: string; height: number }>) {
     if (payloads.length === 0) return
 
-    // Snapshot the logical entry before changing the height map. DOM rects are
-    // intentionally not used here: waiting for a later rendered rect produces a
-    // visible drift frame before the corrective scroll.
     const isBottomFollowing = options.isBottomFollowingMode()
     const windowed = usesWindowedMessages()
     const preChangeAnchor = isBottomFollowing || !windowed ? null : captureLogicalViewportAnchor()
@@ -220,7 +193,6 @@ export function useMessageVirtualization(options: UseMessageVirtualizationOption
     messageWindow.flushMeasurements()
 
     if (isBottomFollowing) {
-      // Unified coalesced auto-follow path (same as streamRevision watcher).
       options.scrollToBottom(options.currentScrollMode() === 'restoring')
     } else if (windowed) {
       restoreLogicalViewportAnchor(preChangeAnchor)
@@ -243,16 +215,12 @@ export function useMessageVirtualization(options: UseMessageVirtualizationOption
   }
 
   function onMessageMeasure(payload: { messageId: string; height: number }) {
-    // Always batch row measurements. Window mounts commonly emit many ResizeObserver
-    // callbacks in the same frame; committing them one-by-one makes the spacer and
-    // rendered range chase each other.
     pendingMeasureQueue.set(payload.messageId, payload.height)
     if (!options.isListScrolling.value) {
       flushPendingMeasures()
     }
   }
 
-  /** Pin the current window around the start of a gesture so overscan is centered. */
   function pinWindowToViewport(): void {
     const el = viewport.value
     if (el) {
@@ -270,23 +238,18 @@ export function useMessageVirtualization(options: UseMessageVirtualizationOption
   }
 
   return {
-    // geometry refs (written by the composing hook's metric sync)
     scrollViewportTop,
     scrollViewportHeight,
     messageWindowOriginTop,
-    // rendered window
     messageWindowRange,
     visibleDisplayMessages,
     messageWindowBeforeHeight,
     messageWindowAfterHeight,
     usesWindowedMessages,
-    // "scroll to latest" indicator input
     messagesBelowViewport,
-    // measurement pipeline
     onMessageMeasure,
     flushPendingMeasures,
     cancelPendingMeasureFlush,
-    // anchors
     captureLogicalViewportAnchor,
     restoreLogicalViewportAnchor,
     pinWindowToViewport

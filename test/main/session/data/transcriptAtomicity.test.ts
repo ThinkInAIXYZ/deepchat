@@ -29,8 +29,6 @@ if (Database) {
   }
 }
 
-// CI rebuilds the native module for the Node ABI and sets this flag; a silent skip there would
-// hide a regression, so an unavailable module must fail the suite instead of skipping it.
 const describeIfSqlite =
   sqliteAvailable || process.env.DEEPCHAT_REQUIRE_NATIVE_SQLITE === '1' ? describe : describe.skip
 
@@ -38,11 +36,6 @@ const blocks: AssistantMessageBlock[] = [
   { type: 'content', content: 'done', status: 'success', timestamp: 1 }
 ]
 
-/**
- * `tape-system.md` promises transcript message mutations and their Tape facts commit in one
- * transaction. These tests make the Tape writer fail on demand and assert the transcript rows
- * roll back with it instead of committing a message the Tape never saw.
- */
 describeIfSqlite('SessionTranscript keeps transcript and Tape writes atomic', () => {
   function createTranscript() {
     const directory = mkdtempSync(join(tmpdir(), 'deepchat-transcript-atomicity-'))

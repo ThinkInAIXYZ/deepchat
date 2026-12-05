@@ -3,7 +3,6 @@ import { MarkdownRender } from 'markstream-vue'
 import 'markstream-vue/index.css'
 import './markdown.css'
 
-// Mock messages and document previews share the same installed renderer as DeepChat.
 export function mountMarkdown(host, initialContent, { final = true } = {}) {
   const content = ref(initialContent)
   const complete = ref(final)

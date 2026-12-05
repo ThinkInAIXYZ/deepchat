@@ -134,8 +134,6 @@ const documentPreviewUrl = computed(() => {
     return null
   }
 
-  // Scripts may retain the preview's origin, never the application's origin.
-  // In particular, do not replace this protocol URL with srcdoc or a blob URL.
   try {
     const url = new URL(props.filePreview.previewUrl)
     if (

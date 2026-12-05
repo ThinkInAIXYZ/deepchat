@@ -75,8 +75,6 @@ export class LiveDelegationSafetyCoordinator implements LiveDelegationSafetyPort
 
     this.options.permissions.clearSessionPermissions(child.sessionId)
 
-    // A workdir update crosses a security boundary. Stage the restrictive mode first so a
-    // partial failure cannot leave the child with broad authority over either workdir.
     let currentPermissionMode = child.permissionMode
     if (projectChanged && currentPermissionMode !== 'default') {
       await this.options.assignment.setPermissionMode(child.sessionId, 'default')

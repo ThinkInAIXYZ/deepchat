@@ -8,7 +8,6 @@ import {
   isPdfAttachment
 } from '@shared/utils/attachmentRepresentation'
 
-// Product input formatting, shared with the independent ACP client. No history budget or loop.
 const AUDIO_TOKEN_ESTIMATE = 512
 
 type UserMessageContentBuildOptions = {

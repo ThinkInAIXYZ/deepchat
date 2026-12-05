@@ -41,7 +41,6 @@ export interface ProviderCatalogSourcePort {
   reloadModels(providerId: string): void
 }
 
-/** The only supported way for a provider to publish a catalog it owns (ACP agents). */
 export interface ProviderCatalogWriterPort {
   replaceFromSource(
     providerId: string,
@@ -72,10 +71,6 @@ type InFlightRefresh = {
 const syncsProviderDb = (reason: ProviderCatalogRefreshReason): boolean =>
   reason === 'user' || reason === 'config'
 
-/**
- * Stable JSON for catalog comparison. Mirrors what `provider_models` can round-trip: a property
- * whose value is `undefined` is not persisted, so it must not make equal models look different.
- */
 const stableStringify = (value: unknown): string => {
   if (Array.isArray(value)) {
     return `[${value.map((item) => (item === undefined ? 'null' : stableStringify(item))).join(',')}]`
@@ -129,8 +124,6 @@ const normalizeFetchedModels = (models: MODEL_META[], providerId: string): MODEL
       ...model,
       id,
       providerId,
-      // `provider_models` stores an empty group as `default`; canonicalize here so a model that
-      // omits its group never looks changed on the next refresh.
       group: model.group || 'default',
       isCustom: model.isCustom ?? false
     }
@@ -210,8 +203,6 @@ export class ProviderCatalogService {
   }
 
   listSnapshots(providerIds?: string[]): ProviderCatalogSnapshot[] {
-    // A stale renderer may still name a provider that was removed in the main process; a batch
-    // read returns the providers that still exist instead of failing for all of them.
     const providers = providerIds
       ? providerIds
           .map((providerId) => this.deps.settings.getProviderById(providerId))
@@ -260,8 +251,6 @@ export class ProviderCatalogService {
         return existing.promise
       }
 
-      // A background revalidation skips the provider DB sync. An explicit request must not join
-      // it, so it runs after the background fetch settles instead of reusing stale DB facts.
       const explicitPromise = existing.promise
         .catch(() => undefined)
         .then(() => {
@@ -274,8 +263,6 @@ export class ProviderCatalogService {
       return explicitPromise
     }
 
-    // A configuration change invalidates the instance that owns an older in-flight fetch; start
-    // a refresh for the new instance instead of joining a promise that answers with stale facts.
     const refreshPromise = this.performRefresh(providerId, reason, generation).finally(() => {
       if (this.inFlight.get(providerId)?.promise === refreshPromise) {
         this.inFlight.delete(providerId)
@@ -343,7 +330,6 @@ export class ProviderCatalogService {
     this.publishChanged(providerId, state, source, reason, true, undefined, null)
   }
 
-  /** The catalog's owner changed; a fetch started for the previous owner must not commit. */
   supersedeRefresh(providerId: string): void {
     this.invalidateGeneration(providerId)
   }
@@ -353,7 +339,6 @@ export class ProviderCatalogService {
     this.deps.settings.deleteProviderCatalogState(providerId)
   }
 
-  /** A sync/import wrote provider or model rows outside the catalog service. */
   invalidateFromSync(providerId: string): void {
     this.onExternalCatalogWrite(providerId, 'sync')
   }
@@ -385,8 +370,6 @@ export class ProviderCatalogService {
     const provider = this.deps.settings.getProviderById(providerId)
     if (!provider) return
     const source = catalogSourceForProvider(provider)
-    // The configuration change rebuilt the provider instance. A fetch started by the previous
-    // instance must not persist its catalog; a refresh for the new generation takes over.
     this.invalidateGeneration(providerId)
 
     if (provider.enable) {
@@ -442,7 +425,6 @@ export class ProviderCatalogService {
             )
           }
         } catch (error) {
-          // The cached provider DB still answers the fetch; a failed download must not empty it.
           logger.warn(
             `[ProviderCatalog] Provider DB download failed for ${providerId}: ` +
               (error instanceof Error ? error.message : String(error))
@@ -450,7 +432,6 @@ export class ProviderCatalogService {
         }
       }
 
-      // Snapshot before fetching: some sources (ACP) persist while fetching.
       const previousModels = this.deps.settings.getRawProviderModels(providerId)
       const fetched = await this.deps.source.fetchCatalog(providerId)
       if (this.generationFor(providerId) !== generation) {
@@ -474,8 +455,6 @@ export class ProviderCatalogService {
           lastErrorCode: null,
           lastErrorAt: null
         },
-        // Revision versions the whole persisted snapshot, including fetchedAt; equal revisions
-        // must mean identical state so the renderer can reject older IPC responses.
         { bumpRevision: true }
       )
       this.deps.source.reloadModels(providerId)
@@ -505,7 +484,6 @@ export class ProviderCatalogService {
       }
       const errorCode = classifyCatalogError(error)
       if (!this.deps.settings.getProviderById(providerId)) {
-        // The provider (and its state row) was deleted mid-refresh; do not resurrect either.
         return {
           providerId,
           status: 'failed',

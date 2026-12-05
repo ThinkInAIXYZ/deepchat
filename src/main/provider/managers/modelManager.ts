@@ -22,7 +22,6 @@ export class ModelManager {
     )
 
     models = models.map((model) => {
-      // Validate and fix providerId
       if (model.providerId && model.providerId !== providerId) {
         console.warn(
           `[ModelManager] getModelList: Model ${model.id} has incorrect providerId: expected "${providerId}", got "${model.providerId}". Fixing it.`
@@ -38,7 +37,6 @@ export class ModelManager {
     })
     models = this.options.providerSettings.resolveEffectiveModels(models, providerId)
 
-    // Final validation
     const incorrectProviderIds = models.filter((m) => m.providerId !== providerId)
     if (incorrectProviderIds.length > 0) {
       console.error(
@@ -86,7 +84,6 @@ export class ModelManager {
       const provider = this.options.getProviderInstance(providerId)
       const providerResult = await provider.updateCustomModel(modelId, updates)
 
-      // Only update persisted config if provider update was successful
       if (providerResult) {
         await this.options.providerSettings.updateCustomModel(providerId, modelId, updates)
         return true

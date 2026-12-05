@@ -167,11 +167,6 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
     this.deps.rewindMemoryCursorOrderSeq(sessionId, 0)
   }
 
-  /**
-   * Skips only the cloned prefix already extracted by the source session, so
-   * forks do not replay superseded claims or lose the unprocessed source tail.
-   * Fence older extraction work before advancing the target cursor.
-   */
   seedExtractionCursor(sessionId: string, orderSeq: number): void {
     this.bumpSessionEpoch(sessionId)
     this.deps.updateMemoryCursorOrderSeq(sessionId, orderSeq)
@@ -786,12 +781,6 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
     )
   }
 
-  /**
-   * Injection follows the Agent switch alone, but extraction also skips Subagent sessions: their
-   * "user" turns are task descriptions written by the parent Agent, so extracting them would file
-   * the parent's instructions as the user's own facts. The parent session already extracts the
-   * child's outcome from the parent Agent's reply, which is the granularity worth remembering.
-   */
   private isIngestionEnabled(sessionId: string): boolean {
     if (this.deps.identity.getSessionKind(sessionId) === 'subagent') return false
     return this.memoryPort.isEnabled(this.resolveSessionAgentId(sessionId))

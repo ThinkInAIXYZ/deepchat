@@ -39,7 +39,6 @@
           class="relative group w-6 h-6 flex items-center justify-center"
         >
           <Spinner class="size-4 text-blue-500" />
-          <!-- Tooltip -->
           <div
             class="absolute bottom-full mb-1 w-max px-2 py-0.5 rounded-md bg-card text-muted-foreground text-xs opacity-0 group-hover:opacity-100 transition-opacity shadow-md pointer-events-none whitespace-nowrap"
           >
@@ -142,27 +141,22 @@ const emit = defineEmits<{
   reAdd: []
 }>()
 
-// 获取用户时区
 const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-// 格式化上传时间
 const uploadTime = computed(() => {
   return dayjs(props.file.uploadedAt).tz(userTimeZone).format('YYYY-MM-DD HH:mm:ss')
 })
-// 删除文件
 const deleteDialogOpen = ref(false)
 const deleteFile = () => {
   deleteDialogOpen.value = false
   emit('delete')
 }
 
-// 重新上传
 const reAddDialogOpen = ref(false)
 const reAddFile = () => {
   reAddDialogOpen.value = false
   emit('reAdd')
 }
 
-// 文件大小的单位转换
 const formatFileSize = (bytes: number): string => {
   if (bytes < 1024) return bytes + ' B'
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(2) + ' KB'
@@ -174,7 +168,6 @@ const getFileIcon = () => {
   return getMimeTypeIcon(props.file.mimeType)
 }
 
-// 根据状态获取提示文字
 const getStatusTitle = (status: string): string => {
   switch (status) {
     case 'completed':

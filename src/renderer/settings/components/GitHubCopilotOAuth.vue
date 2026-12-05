@@ -21,7 +21,6 @@
       </div>
     </div>
 
-    <!-- 如果已经有Token -->
     <div v-if="hasToken" class="w-full space-y-2">
       <div
         class="flex items-center gap-2 p-2 bg-green-50 dark:bg-green-950 rounded-lg border border-green-200 dark:border-green-800"
@@ -54,7 +53,6 @@
       </div>
     </div>
 
-    <!-- 如果没有Token -->
     <div v-else class="w-full space-y-2">
       <div
         class="flex items-center gap-2 p-2 bg-yellow-50 dark:bg-yellow-950 rounded-lg border border-yellow-200 dark:border-yellow-800"
@@ -92,7 +90,6 @@
       </div>
     </div>
 
-    <!-- 验证结果提示 -->
     <div v-if="validationResult" class="w-full">
       <div
         :class="[
@@ -186,11 +183,6 @@ const handleClientIdBlur = (event: FocusEvent) => {
   void saveClientId(target.value)
 }
 
-// 默认从环境变量读取，可在上方自定义 Client ID
-
-/**
- * 开始Device Flow登录流程（推荐）
- */
 const startDeviceFlowLogin = async () => {
   isLoggingIn.value = true
   validationResult.value = null
@@ -223,9 +215,6 @@ const startDeviceFlowLogin = async () => {
   }
 }
 
-/**
- * 开始OAuth登录流程（传统方式）
- */
 const startOAuthLogin = async () => {
   isLoggingIn.value = true
   validationResult.value = null
@@ -266,12 +255,8 @@ const openModelCheckDialog = () => {
   modelCheckStore.openDialog(props.provider.id)
 }
 
-/**
- * 断开连接
- */
 const disconnect = async () => {
   try {
-    // 清除API Key
     await providerStore.updateProviderApi(props.provider.id, '', undefined)
     validationResult.value = {
       success: true,
@@ -285,7 +270,6 @@ const disconnect = async () => {
   }
 }
 
-// 清除验证结果的定时器
 let clearValidationTimer: number | null = null
 
 const clearValidationAfterDelay = () => {
@@ -297,7 +281,6 @@ const clearValidationAfterDelay = () => {
   }, 5000)
 }
 
-// 监听验证结果变化，自动清除
 onMounted(() => {})
 
 onUnmounted(() => {
@@ -306,7 +289,6 @@ onUnmounted(() => {
   }
 })
 
-// 监听验证结果变化，自动清除
 watch(validationResult, (newVal) => {
   if (newVal) {
     clearValidationAfterDelay()

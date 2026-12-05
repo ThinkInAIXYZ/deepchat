@@ -1,31 +1,27 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  orchestrationGetCapabilityRoute,
-  orchestrationInspectLiveDelegationRoute,
-  orchestrationInterruptLiveDelegationRoute,
-  orchestrationListLiveDelegationsRoute,
-  orchestrationSetPolicyRoute
-} from '@shared/contracts/routes'
-import { liveDelegationChangedEvent, type DeepchatEventPayload } from '@shared/contracts/events'
+import * as routes from '@shared/contracts/routes/orchestration.routes'
+import * as events from '@shared/contracts/events/orchestration.events'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
+
 import type { OrchestrationPolicy } from '@shared/orchestration/policy'
 import { getDeepchatBridge } from './core'
 
 export function createOrchestrationClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function getCapability(target: { sessionId: string } | { agentId: string }) {
-    return orchestrationGetCapabilityRoute.output.parse(
-      await bridge.invoke(orchestrationGetCapabilityRoute.name, target)
+    return routes.orchestrationGetCapabilityRoute.output.parse(
+      await bridge.invoke(routes.orchestrationGetCapabilityRoute.name, target)
     ).capability
   }
 
   async function setPolicy(sessionId: string, policy: OrchestrationPolicy) {
-    return orchestrationSetPolicyRoute.output.parse(
-      await bridge.invoke(orchestrationSetPolicyRoute.name, { sessionId, policy })
+    return routes.orchestrationSetPolicyRoute.output.parse(
+      await bridge.invoke(routes.orchestrationSetPolicyRoute.name, { sessionId, policy })
     )
   }
 
   async function listLiveDelegations(parentSessionId: string, limit = 100) {
-    return orchestrationListLiveDelegationsRoute.output.parse(
-      await bridge.invoke(orchestrationListLiveDelegationsRoute.name, {
+    return routes.orchestrationListLiveDelegationsRoute.output.parse(
+      await bridge.invoke(routes.orchestrationListLiveDelegationsRoute.name, {
         parentSessionId,
         limit
       })
@@ -33,8 +29,8 @@ export function createOrchestrationClient(bridge: DeepchatBridge = getDeepchatBr
   }
 
   async function inspectLiveDelegation(parentSessionId: string, delegationId: string) {
-    return orchestrationInspectLiveDelegationRoute.output.parse(
-      await bridge.invoke(orchestrationInspectLiveDelegationRoute.name, {
+    return routes.orchestrationInspectLiveDelegationRoute.output.parse(
+      await bridge.invoke(routes.orchestrationInspectLiveDelegationRoute.name, {
         parentSessionId,
         delegationId
       })
@@ -42,8 +38,8 @@ export function createOrchestrationClient(bridge: DeepchatBridge = getDeepchatBr
   }
 
   async function interruptLiveDelegation(parentSessionId: string, delegationId: string) {
-    return orchestrationInterruptLiveDelegationRoute.output.parse(
-      await bridge.invoke(orchestrationInterruptLiveDelegationRoute.name, {
+    return routes.orchestrationInterruptLiveDelegationRoute.output.parse(
+      await bridge.invoke(routes.orchestrationInterruptLiveDelegationRoute.name, {
         parentSessionId,
         delegationId
       })
@@ -51,9 +47,9 @@ export function createOrchestrationClient(bridge: DeepchatBridge = getDeepchatBr
   }
 
   function onLiveDelegationChanged(
-    listener: (payload: DeepchatEventPayload<typeof liveDelegationChangedEvent.name>) => void
+    listener: (payload: DeepchatEventPayload<typeof events.liveDelegationChangedEvent.name>) => void
   ) {
-    return bridge.on(liveDelegationChangedEvent.name, listener)
+    return bridge.on(events.liveDelegationChangedEvent.name, listener)
   }
 
   return {

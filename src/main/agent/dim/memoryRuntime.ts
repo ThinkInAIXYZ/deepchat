@@ -29,7 +29,6 @@ interface MemoryOptions {
   >
 }
 
-/** Product memory keeps its policies; every conversation source and audit belongs to dim. */
 export function createDimMemoryRuntime(options: MemoryOptions) {
   const startedAt = Date.now()
   const handles = new Map<
@@ -97,7 +96,6 @@ export function createDimMemoryRuntime(options: MemoryOptions) {
     }
   }
   const observe = (sessionId: string, event: DimEvent) => {
-    // Rebuilding a desktop projection cannot initiate auxiliary memory inference.
     if (event.create_at < startedAt) return
     const session = getSession(toAppSessionId(sessionId))
     if (!session) return

@@ -181,10 +181,6 @@ export class XaiGrokAuth {
     return this.getStatus().authenticated
   }
 
-  /**
-   * Returns a non-expired cached access token without network I/O.
-   * Prefer ensureAccessToken() when a network refresh is acceptable.
-   */
   peekAccessToken(): string | null {
     if (XAI_GROK_ACCESS_TOKEN_ENV) {
       return XAI_GROK_ACCESS_TOKEN_ENV
@@ -199,9 +195,6 @@ export class XaiGrokAuth {
       return tokens.accessToken
     }
 
-    // Still return near-expiry tokens for sync header paths; ensureAccessToken
-    // will refresh on the next async entry point. Never return an expired token,
-    // so API-key fallback remains available if refresh fails.
     return tokens.expiresAt > Date.now() ? tokens.accessToken : null
   }
 

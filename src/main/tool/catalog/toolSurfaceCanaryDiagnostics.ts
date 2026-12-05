@@ -314,7 +314,6 @@ export function createToolSurfaceCanaryRunEvidenceRecorder(): ToolSurfaceCanaryR
   return new BoundedToolSurfaceCanaryRunEvidence()
 }
 
-/** Binds process-live diagnostics only; failure never changes View admission or dispatch. */
 export function bindToolSurfaceCanaryRunEvidence(
   snapshot: ToolSurfaceSnapshot,
   recorder: ToolSurfaceCanaryRunEvidenceRecorder
@@ -681,7 +680,6 @@ type PriorCatalogEntry = Readonly<{
   catalogHash: string
 }>
 
-/** Bounded process-live canary metrics. This registry never reads Tape or participates in routing. */
 export class ToolSurfaceCanaryDiagnosticsRegistry {
   private readonly cohorts = new Map<string, CohortEntry>()
   private readonly assignments = new Map<string, AssignmentEntry>()

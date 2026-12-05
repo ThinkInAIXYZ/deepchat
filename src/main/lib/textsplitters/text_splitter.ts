@@ -57,12 +57,9 @@ export abstract class TextSplitter extends BaseDocumentTransformer implements Te
 
   async createDocuments(
     texts: string[],
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     metadatas: Record<string, any>[] = [],
     chunkHeaderOptions: TextSplitterChunkHeaderOptions = {}
   ): Promise<Document[]> {
-    // if no metadata is provided, we create an empty one for each text
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const _metadatas: Record<string, any>[] =
       metadatas.length > 0 ? metadatas : [...Array(texts.length)].map(() => ({}))
     const {
@@ -79,7 +76,6 @@ export abstract class TextSplitter extends BaseDocumentTransformer implements Te
       for (const chunk of await this.splitText(text)) {
         let pageContent = chunkHeader
 
-        // we need to count the \n that are in the text before getting removed by the splitting
         const indexChunk = text.indexOf(chunk, indexPrevChunk + 1)
         if (prevChunk === null) {
           const newLinesBeforeFirstChunk = this.numberOfNewLines(text, 0, indexChunk)
@@ -170,9 +166,6 @@ export abstract class TextSplitter extends BaseDocumentTransformer implements Te
           if (doc !== null) {
             docs.push(doc)
           }
-          // Keep on popping if:
-          // - we have a larger chunk than in the chunk overlap
-          // - or if we still have any chunks and the length is long
           while (
             total > this.chunkOverlap ||
             (total + _len + currentDoc.length * separator.length > this.chunkSize && total > 0)
@@ -210,7 +203,6 @@ export class CharacterTextSplitter extends TextSplitter implements CharacterText
   }
 
   async splitText(text: string): Promise<string[]> {
-    // First we naively split the large input into a bunch of smaller ones.
     const splits = this.splitOnSeparator(text, this.separator)
     return this.mergeSplits(splits, this.keepSeparator ? '' : this.separator)
   }
@@ -260,7 +252,6 @@ export class RecursiveCharacterTextSplitter
   private async _splitText(text: string, separators: string[]) {
     const finalChunks: string[] = []
 
-    // Get appropriate separator to use
     let separator: string = separators[separators.length - 1]
     let newSeparators
     for (let i = 0; i < separators.length; i += 1) {
@@ -276,10 +267,8 @@ export class RecursiveCharacterTextSplitter
       }
     }
 
-    // Now that we have the separator, split the text
     const splits = this.splitOnSeparator(text, separator)
 
-    // Now go merging things, recursively splitting longer texts.
     let goodSplits: string[] = []
     const _separator = this.keepSeparator ? '' : separator
     for (const s of splits) {
@@ -323,20 +312,16 @@ export class RecursiveCharacterTextSplitter
   static getSeparatorsForLanguage(language: SupportedTextSplitterLanguage) {
     if (language === 'cpp') {
       return [
-        // Split along class definitions
         '\nclass ',
-        // Split along function definitions
         '\nvoid ',
         '\nint ',
         '\nfloat ',
         '\ndouble ',
-        // Split along control flow statements
         '\nif ',
         '\nfor ',
         '\nwhile ',
         '\nswitch ',
         '\ncase ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -344,17 +329,14 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'go') {
       return [
-        // Split along function definitions
         '\nfunc ',
         '\nvar ',
         '\nconst ',
         '\ntype ',
-        // Split along control flow statements
         '\nif ',
         '\nfor ',
         '\nswitch ',
         '\ncase ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -362,20 +344,16 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'java') {
       return [
-        // Split along class definitions
         '\nclass ',
-        // Split along method definitions
         '\npublic ',
         '\nprotected ',
         '\nprivate ',
         '\nstatic ',
-        // Split along control flow statements
         '\nif ',
         '\nfor ',
         '\nwhile ',
         '\nswitch ',
         '\ncase ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -383,20 +361,17 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'js') {
       return [
-        // Split along function definitions
         '\nfunction ',
         '\nconst ',
         '\nlet ',
         '\nvar ',
         '\nclass ',
-        // Split along control flow statements
         '\nif ',
         '\nfor ',
         '\nwhile ',
         '\nswitch ',
         '\ncase ',
         '\ndefault ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -404,18 +379,14 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'php') {
       return [
-        // Split along function definitions
         '\nfunction ',
-        // Split along class definitions
         '\nclass ',
-        // Split along control flow statements
         '\nif ',
         '\nforeach ',
         '\nwhile ',
         '\ndo ',
         '\nswitch ',
         '\ncase ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -423,56 +394,25 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'proto') {
       return [
-        // Split along message definitions
         '\nmessage ',
-        // Split along service definitions
         '\nservice ',
-        // Split along enum definitions
         '\nenum ',
-        // Split along option definitions
         '\noption ',
-        // Split along import statements
         '\nimport ',
-        // Split along syntax declarations
         '\nsyntax ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
         ''
       ]
     } else if (language === 'python') {
-      return [
-        // First, try to split along class definitions
-        '\nclass ',
-        '\ndef ',
-        '\n\tdef ',
-        // Now split by the normal type of lines
-        '\n\n',
-        '\n',
-        ' ',
-        ''
-      ]
+      return ['\nclass ', '\ndef ', '\n\tdef ', '\n\n', '\n', ' ', '']
     } else if (language === 'rst') {
-      return [
-        // Split along section titles
-        '\n===\n',
-        '\n---\n',
-        '\n***\n',
-        // Split along directive markers
-        '\n.. ',
-        // Split by the normal type of lines
-        '\n\n',
-        '\n',
-        ' ',
-        ''
-      ]
+      return ['\n===\n', '\n---\n', '\n***\n', '\n.. ', '\n\n', '\n', ' ', '']
     } else if (language === 'ruby') {
       return [
-        // Split along method definitions
         '\ndef ',
         '\nclass ',
-        // Split along control flow statements
         '\nif ',
         '\nunless ',
         '\nwhile ',
@@ -480,7 +420,6 @@ export class RecursiveCharacterTextSplitter
         '\ndo ',
         '\nbegin ',
         '\nrescue ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -488,18 +427,15 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'rust') {
       return [
-        // Split along function definitions
         '\nfn ',
         '\nconst ',
         '\nlet ',
-        // Split along control flow statements
         '\nif ',
         '\nwhile ',
         '\nfor ',
         '\nloop ',
         '\nmatch ',
         '\nconst ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -507,20 +443,16 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'scala') {
       return [
-        // Split along class definitions
         '\nclass ',
         '\nobject ',
-        // Split along method definitions
         '\ndef ',
         '\nval ',
         '\nvar ',
-        // Split along control flow statements
         '\nif ',
         '\nfor ',
         '\nwhile ',
         '\nmatch ',
         '\ncase ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -528,20 +460,16 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'swift') {
       return [
-        // Split along function definitions
         '\nfunc ',
-        // Split along class definitions
         '\nclass ',
         '\nstruct ',
         '\nenum ',
-        // Split along control flow statements
         '\nif ',
         '\nfor ',
         '\nwhile ',
         '\ndo ',
         '\nswitch ',
         '\ncase ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -549,23 +477,15 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'markdown') {
       return [
-        // First, try to split along Markdown headings (starting with level 2)
         '\n## ',
         '\n### ',
         '\n#### ',
         '\n##### ',
         '\n###### ',
-        // Note the alternative syntax for headings (below) is not handled here
-        // Heading level 2
-        // ---------------
-        // End of code block
         '```\n\n',
-        // Horizontal lines
         '\n\n***\n\n',
         '\n\n---\n\n',
         '\n\n___\n\n',
-        // Note that this splitter doesn't handle horizontal lines defined
-        // by *three or more* of ***, ---, or ___, but this is not handled
         '\n\n',
         '\n',
         ' ',
@@ -573,13 +493,11 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'latex') {
       return [
-        // First, try to split along Latex sections
         '\n\\chapter{',
         '\n\\section{',
         '\n\\subsection{',
         '\n\\subsubsection{',
 
-        // Now split by environments
         '\n\\begin{enumerate}',
         '\n\\begin{itemize}',
         '\n\\begin{description}',
@@ -589,12 +507,10 @@ export class RecursiveCharacterTextSplitter
         '\n\\begin{verse}',
         '\n\\begin{verbatim}',
 
-        // Now split by math environments
         '\n\\begin{align}',
         '$$',
         '$',
 
-        // Now split by the normal type of lines
         '\n\n',
         '\n',
         ' ',
@@ -602,7 +518,6 @@ export class RecursiveCharacterTextSplitter
       ]
     } else if (language === 'html') {
       return [
-        // First, try to split along HTML tags
         '<body>',
         '<div>',
         '<p>',
@@ -624,26 +539,21 @@ export class RecursiveCharacterTextSplitter
         '<header>',
         '<footer>',
         '<nav>',
-        // Head
         '<head>',
         '<style>',
         '<script>',
         '<meta>',
         '<title>',
-        // Normal type of lines
         ' ',
         ''
       ]
     } else if (language === 'sol') {
       return [
-        // Split along compiler informations definitions
         '\npragma ',
         '\nusing ',
-        // Split along contract definitions
         '\ncontract ',
         '\ninterface ',
         '\nlibrary ',
-        // Split along method definitions
         '\nconstructor ',
         '\ntype ',
         '\nfunction ',
@@ -652,13 +562,11 @@ export class RecursiveCharacterTextSplitter
         '\nerror ',
         '\nstruct ',
         '\nenum ',
-        // Split along control flow statements
         '\nif ',
         '\nfor ',
         '\nwhile ',
         '\ndo while ',
         '\nassembly ',
-        // Split by the normal type of lines
         '\n\n',
         '\n',
         ' ',

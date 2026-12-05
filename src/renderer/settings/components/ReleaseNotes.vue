@@ -40,8 +40,6 @@ const openReleaseLink = (event: MouseEvent) => {
   const anchor = event.target.closest('a[href]')
   if (!anchor) return
 
-  // Atom HTML and Markdown links must use the same native navigation boundary.
-  // Relative links belong to the release page, never to the Electron app origin.
   event.preventDefault()
   let url: URL
   try {

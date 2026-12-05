@@ -41,7 +41,6 @@ export type ChatScrollState = {
   activeGesture: boolean
   lastCommittedRequestId: number
   resumeUserOwnedAfterNavigation: boolean
-  /** True once the user explicitly navigated (search/spotlight) this session. */
   hasExplicitNavigation: boolean
 }
 
@@ -178,8 +177,6 @@ export function canAcceptChatScrollRequest(
     case 'submit':
       return true
     case 'session-restore':
-      // A restore that lands after the user already jumped somewhere (search,
-      // spotlight) must not yank the viewport back to the bottom.
       return (
         !state.userOwned &&
         !state.hasExplicitNavigation &&

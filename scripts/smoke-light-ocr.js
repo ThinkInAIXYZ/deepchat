@@ -1180,7 +1180,6 @@ async function readProcessRssBytes(pid) {
     const kibibytes = Number(result.stdout.trim())
     return Number.isFinite(kibibytes) && kibibytes > 0 ? kibibytes * 1024 : null
   } catch {
-    // The helper may exit while an asynchronous sample is in flight.
     return null
   }
 }
@@ -1288,8 +1287,6 @@ export async function runPackagedLightOcr(layout, options = {}) {
   try {
     await createFixtures(fixturePath, documentFixturePath, chineseDocumentFixturePath)
     const nativeRuntimeOverride = await materializePackagedNativeRuntime(layout, tempRoot)
-    // Packaged builds omit bundled Node. The helper then uses this process
-    // Node, which CI pins to 24.22.1 to match resources/runtime-versions.json.
     child = spawn(
       layout.nodeExecutable ?? process.execPath,
       [

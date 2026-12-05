@@ -372,8 +372,6 @@ export const resolveCapabilityIdentity = (
 
   const transportProviderId = resolveTransportCapabilityFallback(
     input.providerId,
-    // Magpie's gateway uses OpenAI chat; its source prefixes (e.g. codex/) are already
-    // stripped by catalog lookup, but do not identify a catalog provider themselves.
     input.endpointType ??
       (input.providerId.trim().toLowerCase() === 'magpie' ? 'openai' : undefined)
   )
@@ -387,9 +385,6 @@ export const resolveCapabilityIdentity = (
     return toMatchedIdentity(uniqueMatch, input.modelId)
   }
 
-  // Gateways (e.g. New API) have no catalog entry of their own, and the same upstream model id
-  // often appears under many provider entries. Use the catalog only when most entries agree on
-  // the model's capability profile; genuinely conflicting ids still resolve without a match.
   const dominantMatch = modelCapabilities.findDominantCapabilityModelMatch(input.modelId)
   if (dominantMatch) {
     return toMatchedIdentity(dominantMatch, input.modelId)

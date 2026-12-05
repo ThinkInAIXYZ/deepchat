@@ -1,5 +1,3 @@
-//! Import uses validated context-only extension facts. It never fabricates core facts,
-//! replays tools or starts an agent turn. The first new user input waits for a sealed import.
 use crate::{facts::*, inputs::DeepChatInputMetadata};
 use dim_agent_capabilities::{
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
@@ -127,7 +125,6 @@ impl Snapshot {
                         }
                     }
                     Some("tool_call") => {
-                        // Native Code Mode children are transcript evidence, not model messages.
                         if block["extra"]["dimParentCallId"].is_string() {
                             continue;
                         }
@@ -146,7 +143,6 @@ impl Snapshot {
                             )));
                             continue;
                         }
-                        // Namespace each occurrence: old providers can reuse call ids across turns.
                         let id = format!("history-{}-{index}", hash(&message.id));
                         messages.push(
                             serde_json::from_value(json!({
@@ -544,9 +540,6 @@ async fn commit(
     Ok(status(&records(metadata, &p.migration_id).await?))
 }
 
-/// A retry leaves its user row visible while deferring that one context record. A successful
-/// retry supplies it as real input. If the retry is cancelled before admission, the next ordinary
-/// input restores it through Append first; restoring history alone can never drive a turn.
 pub(crate) async fn restore_context(
     branch: &Branch,
     metadata: &DeepChatInputMetadata,
@@ -571,7 +564,6 @@ pub(crate) async fn restore_context(
         .iter()
         .filter_map(|event| data(event).get("messageId")?.as_str().map(str::to_owned))
         .collect();
-    // Reconcile a lost acknowledgement after Branch.input committed a real retry.
     if deferred
         .iter()
         .any(|id| !restored.contains(id) && reused != Some(id.as_str()))
@@ -601,8 +593,6 @@ pub(crate) async fn restore_context(
             }
         }
     }
-    // Pending legacy retries retain their visible user row without entering model context.
-    // Only explicit draft admission may supply that user's text as a real input.
     let drafts = crate::legacy_queue::list(metadata).await?;
     let held: BTreeSet<&str> = drafts["inputs"]
         .as_array()

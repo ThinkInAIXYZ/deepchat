@@ -1,26 +1,12 @@
-// === Vue Core ===
 import { ref, computed, watch, onMounted, onUnmounted, type Ref, type ComputedRef } from 'vue'
 
-// === Types ===
 import type { SkillMetadata } from '@shared/types/skill'
 import type { UnifiedSkillItem } from '@shared/types/skillManagement'
 
-// === Composables ===
 import { createSkillClient } from '@api/SkillClient'
 
-// === Stores ===
 import { useSkillsStore } from '@/stores/skillsStore'
 
-/**
- * Composable for managing skills data in chat input context
- *
- * This composable provides:
- * - Access to all available skills from the skills store
- * - Local composer skill selection for the next message
- * - Existing persistent Session active skills
- * - Toggle functionality for selecting/deselecting message skills
- * - Event listeners for real-time updates
- */
 export function useSkillsData(
   conversationId: Ref<string | null> | ComputedRef<string | null>,
   agentId: Ref<string | null> | ComputedRef<string | null>,
@@ -37,17 +23,12 @@ export function useSkillsData(
   let activeSkillsLoadSequence = 0
   let activeSkillMutationSequence = 0
 
-  // === State ===
   const sessionActiveSkills = ref<string[]>([])
-  const pendingSkills = ref<string[]>([]) // Skills selected for the next message in the composer
+  const pendingSkills = ref<string[]>([])
   const sessionActiveSkillsLoading = ref(false)
   const sessionActiveSkillRemoving = ref<string | null>(null)
   const normalizedAgentId = computed(() => agentId.value?.trim() || null)
 
-  // === Computed ===
-  /**
-   * All available skills from the store
-   */
   const skills = computed<SkillMetadata[]>(() =>
     !normalizedAgentId.value
       ? []
@@ -64,37 +45,20 @@ export function useSkillsData(
     )
   )
 
-  /**
-   * Effective composer skills. Persistent Session active skills are loaded separately and are not
-   * mixed with next-message chips in the editor.
-   */
   const composerActiveSkills = computed(() => pendingSkills.value)
 
-  /**
-   * Count of Skills selected for the next message.
-   */
   const composerActiveCount = computed(() => composerActiveSkills.value.length)
 
-  /**
-   * Skills that are currently active (full metadata)
-   */
   const composerActiveSkillItems = computed(() => {
     const activeSet = new Set(composerActiveSkills.value)
     return skills.value.filter((skill) => activeSet.has(skill.name))
   })
 
-  /**
-   * Skills that are available but not active
-   */
   const availableSkills = computed(() => {
     const activeSet = new Set(composerActiveSkills.value)
     return skills.value.filter((skill) => !activeSet.has(skill.name))
   })
 
-  // === Methods ===
-  /**
-   * Load persistent active skills for the current Session.
-   */
   const loadActiveSkills = async () => {
     const requestedConversationId = conversationId.value
     const sequence = ++activeSkillsLoadSequence
@@ -128,9 +92,6 @@ export function useSkillsData(
     }
   }
 
-  /**
-   * Toggle a skill for the next message only.
-   */
   const toggleSkill = async (skillName: string) => {
     const isCurrentlyPending = pendingSkills.value.includes(skillName)
     pendingSkills.value = isCurrentlyPending
@@ -138,39 +99,26 @@ export function useSkillsData(
       : [...pendingSkills.value, skillName]
   }
 
-  /**
-   * Select a specific skill for the next message only.
-   */
   const activateSkill = async (skillName: string) => {
     if (!pendingSkills.value.includes(skillName)) {
       pendingSkills.value = [...pendingSkills.value, skillName]
     }
   }
 
-  /**
-   * Deselect a skill from the next message.
-   */
   const deactivateSkill = async (skillName: string) => {
     pendingSkills.value = pendingSkills.value.filter((s) => s !== skillName)
   }
 
-  /**
-   * Get pending skills and clear them (called when conversation is created)
-   */
   const consumePendingSkills = () => {
     const pending = [...pendingSkills.value]
     pendingSkills.value = []
     return pending
   }
 
-  /**
-   * Clear composer skills after they have been attached to a submitted message.
-   */
   const clearPendingSkills = () => {
     pendingSkills.value = []
   }
 
-  /** Remove one existing persistent Skill without exposing a path that creates Session state. */
   const removeSessionActiveSkill = async (skillName: string) => {
     const requestedConversationId = conversationId.value
     if (
@@ -210,7 +158,6 @@ export function useSkillsData(
     }
   }
 
-  // === IPC Event Handlers ===
   const handleSkillSessionChanged = (payload: {
     conversationId: string
     skills: string[]
@@ -265,8 +212,6 @@ export function useSkillsData(
     if (!projectLoading.value) void refreshProjectSkills()
   }
 
-  // === Watchers ===
-  // Watch for conversation changes and reload active skills
   watch(
     [() => conversationId.value, normalizedAgentId, normalizedWorkspacePath],
     () => {
@@ -294,7 +239,6 @@ export function useSkillsData(
     { immediate: true }
   )
 
-  // === Lifecycle ===
   onMounted(() => {
     unsubscribeSkillSessionChanged = skillClient.onSessionChanged(handleSkillSessionChanged)
     unsubscribeCatalogChanged = skillClient.onCatalogChanged(() => {
@@ -311,9 +255,7 @@ export function useSkillsData(
     unsubscribeSkillSessionChanged = null
   })
 
-  // === Return Public API ===
   return {
-    // State
     skills,
     composerActiveSkills,
     composerActiveCount,
@@ -325,7 +267,6 @@ export function useSkillsData(
     sessionActiveSkillsLoading,
     sessionActiveSkillRemoving,
 
-    // Methods
     loadActiveSkills,
     toggleSkill,
     activateSkill,

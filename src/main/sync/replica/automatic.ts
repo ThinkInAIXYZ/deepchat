@@ -141,7 +141,6 @@ export class AutomaticSync {
               message === 'sync.tunnel.error.busy' ? 'busy' : 'failed',
               message.startsWith('sync.') ? message : 'sync.tunnel.error.connectionFailed'
             )
-            // Retry only failed work; an idle replica has no transfer timer.
             this.transferRetry = setTimeout(() => {
               this.transferRetry = null
               this.request(true)
@@ -424,9 +423,7 @@ export class AutomaticSync {
       let body: { error?: unknown } = {}
       try {
         body = JSON.parse((await this.bytes(response, 65536)).toString()) as { error?: unknown }
-      } catch {
-        // Intermediaries can return a non-JSON 400 response.
-      }
+      } catch {}
       const errors = [
         'sync.tunnel.error.batchTooLarge',
         'sync.tunnel.error.diskFull',
@@ -442,9 +439,7 @@ export class AutomaticSync {
       let body: { error?: unknown } = {}
       try {
         body = JSON.parse((await this.bytes(response, 65536)).toString()) as { error?: unknown }
-      } catch {
-        // Intermediaries can return a non-JSON 403 response.
-      }
+      } catch {}
       if (body.error === 'rePairRequired' || body.error === 'replicaMismatch')
         throw new Error('sync.tunnel.error.rePairRequired')
       throw new Error('sync.tunnel.error.writeConsentRequired')

@@ -44,12 +44,7 @@ type Fetch = typeof fetch
 export interface ChatGPTAuthOptions {
   store?: ChatGPTAccountStore
   publishEvent: DeepchatEventPublisher
-  /** Persisted outside the account: whether the retired-Codex notice is still owed. */
   codexRetiredNotice?: { pending(): boolean; dismiss(): void }
-  /**
-   * The signed-in account changed; the provider catalog belongs to the previous one. `accountKey`
-   * is an opaque digest of the signed-in identity, stable across sign-ins of the same account.
-   */
   onAccountChanged?: (signedIn: boolean, accountKey?: string) => void
   fetch?: Fetch
   openExternal?: (url: string) => Promise<void>
@@ -63,7 +58,6 @@ type PendingLogin = {
   state: string
   nonce: string
   verifier: string
-  /** Issued client this attempt reauthorizes; absent for a new registration. */
   clientId?: string
   registrationId?: string
   callback: OAuthLoopbackCallbackSession
@@ -139,18 +133,12 @@ function sameOrigin(url: string, origin: string): boolean {
   }
 }
 
-/**
- * The single owner of this installation's ChatGPT account: authorization, the verified identity,
- * token renewal and revocation. Tokens never leave this module except as a bearer for requests to
- * the plan resource.
- */
 export class ChatGPTAuth {
   private readonly store: ChatGPTAccountStore
   private readonly fetch: Fetch
   private readonly openExternal: (url: string) => Promise<void>
   private readonly now: () => number
   private pending: PendingLogin | null = null
-  /** Bumped by every start and cancel; an attempt whose token changed while binding is dropped. */
   private attempt = 0
   private refreshing: Promise<ChatGPTTokenSet> | null = null
   private discovery: Promise<Discovery> | null = null
@@ -175,8 +163,7 @@ export class ChatGPTAuth {
       ? 'pending-browser'
       : planUsageEnabled
         ? 'authenticated'
-        : // A denied consent means the plan is off only for an account that already signed in.
-          tokens || (this.denied && registration)
+        : tokens || (this.denied && registration)
           ? 'plan-disabled'
           : registration?.reauthRequired
             ? 'reauth-required'
@@ -196,7 +183,6 @@ export class ChatGPTAuth {
     }
   }
 
-  /** Whether requests can be made with the plan grant now, without contacting the issuer. */
   isReady(): boolean {
     const state = this.store.load()
     const tokens = state ? this.active(state)?.tokens : undefined
@@ -211,11 +197,9 @@ export class ChatGPTAuth {
     try {
       const existing = this.store.load()
       if (this.store.isUnavailable()) {
-        // Replacing an account that cannot be read would discard its host ID and client.
         throw new Error('ChatGPT credentials are locked by the system keychain')
       }
       const state = existing ?? createChatGPTAccountState()
-      // The host ID must be persisted before its first sign-in.
       if (!existing) this.store.save(state)
       const registration = this.active(state)
       const clientId = registration?.clientId ?? state.pendingClientId
@@ -243,7 +227,6 @@ export class ChatGPTAuth {
         }
       })
       if (attempt !== this.attempt) {
-        // Cancelled, or superseded, while the listener was binding.
         callback.close()
         return this.getStatus()
       }
@@ -271,7 +254,6 @@ export class ChatGPTAuth {
       void this.complete(pending)
       await this.openExternal(pending.authorizationUrl)
     } catch (error) {
-      // A superseded attempt must not tear down the listener of the one that replaced it.
       if (attempt !== this.attempt) return this.getStatus()
       this.failPending(error)
     }
@@ -312,11 +294,9 @@ export class ChatGPTAuth {
     const tokens = registration?.tokens
     let revocationConfirmed = true
     if (state && registration && tokens) {
-      // Stop issuing this grant before the remote call so no new request starts with it.
       delete registration.tokens
       delete registration.reauthRequired
       this.store.save(state)
-      // Announce before the remote call, so a sign-in finishing meanwhile is announced after it.
       this.options.onAccountChanged?.(false)
       if (tokens.refreshToken) {
         revocationConfirmed = await this.revoke(registration.clientId, tokens.refreshToken)
@@ -329,7 +309,6 @@ export class ChatGPTAuth {
     return { status: this.getStatus(), revocationConfirmed }
   }
 
-  /** A bearer for the plan resource, renewed near expiry. */
   async getAccessToken(): Promise<string> {
     const tokens = this.usableTokens()
     if (
@@ -343,7 +322,6 @@ export class ChatGPTAuth {
     return (await this.refresh(tokens)).accessToken
   }
 
-  /** Renews after the resource rejected `rejectedLease`, unless another caller already did. */
   async forceRefreshAccessToken(rejectedLease: string): Promise<string> {
     const tokens = this.usableTokens()
     if (leaseOf(tokens.accessToken) !== rejectedLease) return tokens.accessToken
@@ -405,7 +383,6 @@ export class ChatGPTAuth {
       const returned = new URL(result.url).searchParams.get('client_id') ?? undefined
       let clientId: string
       if (pending.clientId) {
-        // A reauthorization must stay with the selected registration.
         if (returned !== undefined && returned !== pending.clientId) {
           throw new Error('ChatGPT returned a different client for this account')
         }
@@ -415,7 +392,6 @@ export class ChatGPTAuth {
           throw new Error('ChatGPT registration did not complete')
         }
         clientId = returned
-        // Keep the issued client before the exchange so a failed exchange does not register again.
         const state = this.store.load()
         if (state && !state.pendingClientId) {
           state.pendingClientId = clientId
@@ -465,7 +441,6 @@ export class ChatGPTAuth {
     const tokens = this.parseTokens(reply, idToken)
     if (pending.cancelled) return
 
-    // Re-read: a refresh or another write may have landed while this attempt was in flight.
     const loaded = this.store.load()
     if (this.store.isUnavailable()) {
       throw new Error('ChatGPT credentials are locked by the system keychain')
@@ -514,7 +489,6 @@ export class ChatGPTAuth {
         retryable: false
       })
     }
-    // Another caller renewed while this one waited for the file.
     if (registration.tokens.accessToken !== current.accessToken) return registration.tokens
     const refreshToken = registration.tokens.refreshToken
     try {
@@ -527,8 +501,6 @@ export class ChatGPTAuth {
       const next = this.parseTokens(reply, registration.tokens.idToken, registration.tokens)
       const latest = this.store.load()
       const target = latest?.registrations.find((entry) => entry.id === registration.id)
-      // Refreshes are serialized in this process, so a different stored refresh token means the
-      // grant was replaced (sign-out or a new sign-in); the rotated token belongs to no one.
       if (
         !latest ||
         latest.activeRegistrationId !== registration.id ||
@@ -707,7 +679,6 @@ export class ChatGPTAuth {
     return payload
   }
 
-  /** One deadline covers the response and its body, so a stalled body cannot hold refresh waiters. */
   private async request(
     url: string,
     init: RequestInit

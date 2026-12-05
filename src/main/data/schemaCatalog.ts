@@ -75,8 +75,6 @@ import { isSchemaTableCreatedOnFreshInstall } from './schemaCatalogMetadata'
 interface CatalogDefinition {
   name: string
   createTable: (db: Database.Database) => BaseTable
-  // Per-table override for exceptional cases. When omitted, schemaCatalogMetadata.ts decides
-  // whether the table belongs to the fresh startup catalog.
   createdOnFreshInstall?: boolean
   repairableColumns?: Record<string, string>
   typeCheckedColumns?: string[]
@@ -467,8 +465,6 @@ export function getSchemaCatalog(): SchemaTableSpec[] {
       return {
         name: definition.name,
         createSql,
-        // Explicit catalog definitions win; otherwise the shared metadata supplies the startup
-        // diagnosis/repair default.
         createdOnFreshInstall:
           definition.createdOnFreshInstall ?? isSchemaTableCreatedOnFreshInstall(definition.name),
         columns: columns.map((column) => ({

@@ -18,16 +18,20 @@ import {
   type OcrArtifactStorePort,
   type OcrArtifactValue
 } from './ocrArtifactStore'
+import { readCachedOcrArtifact, writeCachedOcrArtifact } from './ocrArtifactCache'
+import { OcrExtractionFlights } from './ocrExtractionFlights'
 import {
-  OcrExtractionScheduler,
+  type OcrExtractionScheduler,
   OcrSchedulerError,
   type OcrExtractionPriority
 } from './ocrExtractionScheduler'
-import type {
-  LightOcrBackendPreference,
-  LightOcrEngineStatus,
-  LightOcrRecognitionResult,
-  LightOcrRecognitionStrategy
+import {
+  hasSameExecutionIdentity,
+  sameProviderChain,
+  type LightOcrBackendPreference,
+  type LightOcrEngineStatus,
+  type LightOcrRecognitionResult,
+  type LightOcrRecognitionStrategy
 } from './lightOcrProtocol'
 import {
   LightOcrProcessHostError,
@@ -119,28 +123,18 @@ export interface ImageTextExtractionServiceOptions {
   onDiagnostic?: (event: { code: 'cache_read_failed' | 'cache_write_failed' }) => void
 }
 
-interface SharedExtractionFlight {
-  controller: AbortController
-  promise: Promise<ImageTextExtractionResult>
-  owners: number
-  settled: boolean
-}
-
 export class ImageTextExtractionService implements ImageTextExtractionPort {
-  private readonly scheduler: OcrExtractionScheduler
-  private readonly closeSchedulerOnClose: boolean
   private readonly snapshotBudget: OcrSourceSnapshotBudget
   private readonly lightOcrVersion: string
   private readonly bundleId: string
   private readonly preprocessingRevision: string
   private readonly snapshotReader: typeof readImmutableImageSnapshot
   private readonly preprocessor: typeof preprocessImageForOcr
-  private readonly flights = new Map<string, SharedExtractionFlight>()
+  private readonly flights: OcrExtractionFlights<ImageTextExtractionResult>
   private closed = false
 
   constructor(private readonly options: ImageTextExtractionServiceOptions) {
-    this.scheduler = options.scheduler ?? new OcrExtractionScheduler()
-    this.closeSchedulerOnClose = options.closeSchedulerOnClose ?? true
+    this.flights = new OcrExtractionFlights(options, cancelledError, normalizeRuntimeError)
     this.snapshotBudget = options.snapshotBudget ?? new OcrSourceSnapshotBudget()
     this.lightOcrVersion = options.lightOcrVersion ?? runtimeVersions.lightOcr.facadeVersion
     this.bundleId = options.bundleId ?? runtimeVersions.lightOcr.bundleId
@@ -262,8 +256,7 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
   close(): void {
     if (this.closed) return
     this.closed = true
-    for (const flight of this.flights.values()) flight.controller.abort()
-    if (this.closeSchedulerOnClose) this.scheduler.close()
+    this.flights.close()
   }
 
   hasActiveExtractions(): boolean {
@@ -282,22 +275,12 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
       this.preprocessingRevision,
       input.backend
     ].join(':')
-    let flight = this.flights.get(flightKey)
-    if (!flight) {
-      const controller = new AbortController()
-      const promise = this.scheduler.schedule(
-        () => this.runExtraction(snapshot, input.backend, controller.signal),
-        input.priority ?? 'interactive',
-        controller.signal
+    const flight =
+      this.flights.get(flightKey) ??
+      this.flights.start(flightKey, input.priority, (signal) =>
+        this.runExtraction(snapshot, input.backend, signal)
       )
-      flight = { controller, promise, owners: 0, settled: false }
-      this.flights.set(flightKey, flight)
-      promise.then(
-        () => this.finishFlight(flightKey, flight!),
-        () => this.finishFlight(flightKey, flight!)
-      )
-    }
-    return this.joinFlight(flightKey, flight, input.signal)
+    return this.flights.join(flight, input.signal)
   }
 
   private async runExtraction(
@@ -341,7 +324,9 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
       strategy: preprocessed.strategy
     })
     const identity = createArtifactIdentity(lookup, preparedEngine)
-    const cached = await this.findCachedArtifact(identity)
+    const cached = await readCachedOcrArtifact(this.options, () =>
+      this.options.artifactStore.find(identity)
+    )
     if (cached && isCompatibleArtifact(cached, identity, preprocessed)) {
       const limited = truncateOcrText(cached.text, MAX_IMAGE_TEXT_TOKENS)
       const safeCachedArtifact: OcrArtifact = {
@@ -389,85 +374,14 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
       imageHeight: recognition.imageHeight,
       engine: recognition.engine
     }
-    await this.storeArtifact(identity, value)
+    await writeCachedOcrArtifact(this.options, () =>
+      this.options.artifactStore.put(identity, value)
+    )
     return resultFromArtifact({ cacheKey: '', ...value }, preprocessed.strategy, false, {
       preprocessing: preprocessingMs,
       recognition: recognitionMs,
       total: performance.now() - startedAt
     })
-  }
-
-  private async findCachedArtifact(identity: OcrArtifactIdentity): Promise<OcrArtifact | null> {
-    try {
-      return await this.options.artifactStore.find(identity)
-    } catch {
-      this.emitDiagnostic('cache_read_failed')
-      return null
-    }
-  }
-
-  private async storeArtifact(
-    identity: OcrArtifactIdentity,
-    value: OcrArtifactValue
-  ): Promise<void> {
-    try {
-      await this.options.artifactStore.put(identity, value)
-    } catch {
-      this.emitDiagnostic('cache_write_failed')
-    }
-  }
-
-  private joinFlight(
-    flightKey: string,
-    flight: SharedExtractionFlight,
-    signal?: AbortSignal
-  ): Promise<ImageTextExtractionResult> {
-    flight.owners += 1
-    return new Promise<ImageTextExtractionResult>((resolve, reject) => {
-      let finished = false
-      const finish = () => {
-        if (finished) return
-        finished = true
-        if (signal) signal.removeEventListener('abort', onAbort)
-        flight.owners -= 1
-        if (flight.owners === 0 && !flight.settled) {
-          flight.controller.abort()
-          if (this.flights.get(flightKey) === flight) this.flights.delete(flightKey)
-        }
-      }
-      const onAbort = () => {
-        finish()
-        reject(cancelledError())
-      }
-      if (signal) signal.addEventListener('abort', onAbort, { once: true })
-      if (signal?.aborted) {
-        onAbort()
-        return
-      }
-      flight.promise.then(
-        (value) => {
-          if (!finished) resolve(cloneExtractionResult(value))
-          finish()
-        },
-        (error) => {
-          if (!finished) reject(normalizeRuntimeError(error))
-          finish()
-        }
-      )
-    })
-  }
-
-  private finishFlight(key: string, flight: SharedExtractionFlight): void {
-    flight.settled = true
-    if (this.flights.get(key) === flight) this.flights.delete(key)
-  }
-
-  private emitDiagnostic(code: 'cache_read_failed' | 'cache_write_failed'): void {
-    try {
-      this.options.onDiagnostic?.({ code })
-    } catch {
-      // Diagnostics are best-effort and must not change attachment preparation semantics.
-    }
   }
 
   private reserveSnapshot(snapshot: ImmutableImageSnapshot): void {
@@ -563,9 +477,7 @@ function estimateTokens(text: string): number {
     if (Number.isFinite(estimate) && estimate >= 0 && (text.length === 0 || estimate > 0)) {
       return Math.ceil(estimate)
     }
-  } catch {
-    // Fall through to a conservative byte-level bound.
-  }
+  } catch {}
   return Buffer.byteLength(text, 'utf8')
 }
 
@@ -598,12 +510,12 @@ function isCompatibleArtifact(
     artifact.engine.modelBundleId === identity.bundleId &&
     artifact.engine.requestedProvider === identity.requestedBackend &&
     artifact.engine.strategy === identity.strategy &&
-    sameStringArray(
+    sameProviderChain(
       artifact.engine.detection.actualProviderChain,
       identity.detectionProviderChain
     ) &&
     artifact.engine.detection.precision === identity.detectionPrecision &&
-    sameStringArray(
+    sameProviderChain(
       artifact.engine.recognition.actualProviderChain,
       identity.recognitionProviderChain
     ) &&
@@ -694,22 +606,6 @@ function assertPreparedEngineIdentity(
   }
 }
 
-function hasSameExecutionIdentity(
-  left: LightOcrEngineStatus,
-  right: LightOcrEngineStatus
-): boolean {
-  return (
-    sameStringArray(left.detection.actualProviderChain, right.detection.actualProviderChain) &&
-    left.detection.precision === right.detection.precision &&
-    sameStringArray(left.recognition.actualProviderChain, right.recognition.actualProviderChain) &&
-    left.recognition.precision === right.recognition.precision
-  )
-}
-
-function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index])
-}
-
 function normalizeRuntimeError(error: unknown): Error {
   if (
     error instanceof ImageTextExtractionError ||
@@ -727,8 +623,4 @@ function normalizeRuntimeError(error: unknown): Error {
 
 function cancelledError(): ImageTextExtractionError {
   return new ImageTextExtractionError('cancelled', 'OCR extraction was cancelled')
-}
-
-function cloneExtractionResult(result: ImageTextExtractionResult): ImageTextExtractionResult {
-  return structuredClone(result)
 }

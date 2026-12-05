@@ -567,9 +567,7 @@ export class McpOAuthCredentialStore {
         if (fs.existsSync(this.filePath)) {
           fs.unlinkSync(this.filePath)
         }
-      } catch {
-        // Credentials remain memory-only when secure persistence is unavailable.
-      }
+      } catch {}
       return
     }
 

@@ -39,7 +39,6 @@ interface Row {
   target_session_id: string | null
 }
 
-/** A recoverable product mutation intent, never a copy of the canonical native transcript. */
 export class DimScopeChangesTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'dim_scope_changes')

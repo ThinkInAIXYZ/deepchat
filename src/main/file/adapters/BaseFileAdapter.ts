@@ -47,13 +47,10 @@ export abstract class BaseFileAdapter {
 
     if (!this.fileMetaData) {
       try {
-        // const fileBuffer = await this.readFile()
-        // const fileHash = await this.calculateFileHash(fileBuffer)
         const { fileSize, fileCreated, fileModified } = await this.extractBasicInfo()
         this.fileMetaData = {
           fileName: path.basename(this.filePath),
           fileSize,
-          // fileHash,
           fileDescription: this.getFileDescription(),
           fileCreated,
           fileModified

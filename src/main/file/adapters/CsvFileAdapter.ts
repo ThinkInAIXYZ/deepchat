@@ -30,11 +30,9 @@ export class CsvFileAdapter extends BaseFileAdapter {
     const headers = rows[0]
     const data = rows.slice(1)
 
-    // Generate table headers
     let markdown = '| ' + headers.join(' | ') + ' |\n'
     markdown += '| ' + headers.map(() => '---').join(' | ') + ' |\n'
 
-    // Generate data rows
     data.forEach((row) => {
       markdown += '| ' + row.map((cell) => cell || '').join(' | ') + ' |\n'
     })
@@ -43,7 +41,6 @@ export class CsvFileAdapter extends BaseFileAdapter {
   }
 
   public async getLLMContent(): Promise<string | undefined> {
-    // const fullPath = path.join(this.filePath)
     const content = await this.getContent()
 
     if (!content) return undefined

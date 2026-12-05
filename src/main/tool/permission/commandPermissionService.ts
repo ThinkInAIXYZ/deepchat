@@ -280,8 +280,6 @@ function isImplicitlySafeCommand(
 
   if (profile !== 'git-bash') return true
 
-  // Bash expansion makes argument-level side-effect detection incomplete. Keep the new profile
-  // fail-closed while preserving the legacy POSIX policy unchanged.
   return !(
     GIT_BASH_COMMANDS_REQUIRING_APPROVAL.has(normalizedBaseCommand) ||
     /^[A-Za-z_][A-Za-z0-9_]*=/.test(command.trim())

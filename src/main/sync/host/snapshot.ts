@@ -9,16 +9,13 @@ export interface SyncHostSnapshot {
   filePath: string
   size: number
   sha256: string
-  /** `version` from the backup package's own manifest.json; null when it cannot be read. */
   backupFormatVersion: number | null
-  /** Whether the packaged database is encrypted, which a slave cannot import without the password. */
   databaseEncrypted: boolean
 }
 
 interface CachedDigest {
   size: number
   mtimeMs: number
-  /** Inode and status-change time: size+mtime alone cannot tell a replaced file from the same one. */
   ino: number
   ctimeMs: number
   sha256: string
@@ -26,12 +23,6 @@ interface CachedDigest {
   databaseEncrypted: boolean
 }
 
-/**
- * Only real backup packages may be served. Every other call site in the sync pipeline validates the
- * name this way (`sync/index.ts`, `cloudStorageService.ts`); without it, any `*.zip` that lands in
- * the (cloud-synced, user-configurable) sync folder would be handed to every paired device as the
- * host's snapshot.
- */
 const BACKUP_FILE_NAME_REGEX = /^backup-\d+\.zip$/
 
 async function digestFile(
@@ -55,11 +46,6 @@ async function digestFile(
   }
 }
 
-/**
- * Resolves the snapshot a slave would receive: the most recent backup package in the sync folder,
- * with its size, content hash and format metadata. Digests are cached per file identity so repeated
- * status requests do not re-hash a large archive.
- */
 export class SyncHostSnapshotSource {
   private readonly digests = new Map<string, CachedDigest>()
   private readonly inFlight = new Map<string, Promise<SyncHostSnapshot | null>>()
@@ -72,10 +58,6 @@ export class SyncHostSnapshotSource {
     }
   ) {}
 
-  /**
-   * Concurrent callers (several slaves, or a status poll during a download) share one digest pass,
-   * so N simultaneous requests cannot each hash the archive and multiply memory and I/O.
-   */
   async current(): Promise<SyncHostSnapshot | null> {
     const pending = this.inFlight.get('current')
     if (pending) return pending
@@ -86,11 +68,6 @@ export class SyncHostSnapshotSource {
     return run
   }
 
-  /**
-   * Storage failures are "no snapshot", not a failed request. A package that vanishes or is locked
-   * mid-scan is a transient condition the slave can retry: it must see `snapshot: null` / 404, not
-   * a 500 from the host's own filesystem.
-   */
   private async resolveCurrent(): Promise<SyncHostSnapshot | null> {
     try {
       return await this.resolveCurrentInner()
@@ -139,8 +116,6 @@ export class SyncHostSnapshotSource {
       const digest = await digestFile(filePath)
       const after = await fs.promises.stat(filePath).catch(() => null)
       if (!after) {
-        // The package disappeared while it was read; retrying against a stale stat would only
-        // digest a missing file again.
         return null
       }
       if (
@@ -149,7 +124,6 @@ export class SyncHostSnapshotSource {
         after.ino !== stat.ino ||
         after.ctimeMs !== stat.ctimeMs
       ) {
-        // The package changed while it was read: never report a hash for bytes we did not measure.
         if (attempt === 1) return null
         stat = after
         continue

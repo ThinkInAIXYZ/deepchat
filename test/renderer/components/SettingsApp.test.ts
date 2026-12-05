@@ -82,9 +82,6 @@ vi.mock('@api/AppRuntimeClient', () => ({
   createAppRuntimeClient: () => appRuntimeClientMock
 }))
 
-// The global setup's afterEach runs vi.restoreAllMocks() after this file's
-// hooks, stripping vi.fn() implementations. Rebuild the listener mocks before
-// each test or unmount-time cleanups come back as undefined.
 beforeEach(() => {
   deviceClientMock.getDeviceInfo.mockReset().mockResolvedValue({ platform: 'darwin' })
   windowClientMock.onSettingsNavigate
@@ -117,27 +114,149 @@ afterEach(() => {
   document.documentElement.dir = ''
 })
 
+beforeEach(() => {
+  vi.resetModules()
+  ;(window as any).electron = {
+    ipcRenderer: {
+      on: vi.fn(),
+      removeListener: vi.fn(),
+      removeAllListeners: vi.fn(),
+      send: vi.fn()
+    }
+  }
+  vi.doMock('../../../src/renderer/src/stores/uiSettingsStore', () => ({
+    useUiSettingsStore: () => ({
+      fontSizeClass: 'text-base',
+      loadSettings: vi.fn().mockResolvedValue(undefined)
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/language', () => ({
+    useLanguageStore: () => ({
+      language: 'zh-CN',
+      dir: 'ltr'
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/modelCheck', () => ({
+    useModelCheckStore: () => ({
+      isDialogOpen: false,
+      currentProviderId: null,
+      closeDialog: vi.fn()
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/theme', () => ({
+    useThemeStore: () => ({
+      themeMode: 'light',
+      isDark: false
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/providerStore', () => ({
+    useProviderStore: () => ({
+      providers: [],
+      initialize: vi.fn().mockResolvedValue(undefined)
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/providerDeeplinkImport', () => ({
+    useProviderDeeplinkImportStore: () => ({
+      preview: null,
+      previewToken: 0,
+      openPreview: vi.fn(),
+      clearPreview: vi.fn()
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/modelStore', () => ({
+    useModelStore: () => ({
+      initialize: vi.fn().mockResolvedValue(undefined)
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/ollamaStore', () => ({
+    useOllamaStore: () => ({
+      initialize: vi.fn().mockResolvedValue(undefined)
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/stores/mcp', () => ({
+    useMcpStore: () => ({
+      mcpEnabled: false,
+      setMcpEnabled: vi.fn().mockResolvedValue(undefined),
+      setMcpInstallCache: vi.fn()
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/lib/storeInitializer', () => ({
+    useMcpInstallDeeplinkHandler: () => ({
+      setup: vi.fn(),
+      cleanup: vi.fn()
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/composables/useFontManager', () => ({
+    useFontManager: () => ({
+      setupFontListener: vi.fn()
+    })
+  }))
+  vi.doMock('../../../src/renderer/src/composables/useDeviceVersion', () => ({
+    useDeviceVersion: () => ({
+      isMacOS: ref(false),
+      isWinMacOS: true
+    })
+  }))
+  vi.doMock('@vueuse/core', () => ({
+    useTitle: () => ref(''),
+    useEventListener: (target: EventTarget, event: string, listener: EventListener) => {
+      target.addEventListener(event, listener)
+      return () => target.removeEventListener(event, listener)
+    }
+  }))
+  vi.doMock('vue-i18n', () => ({
+    useI18n: () => ({
+      t: (key: string) => key,
+      locale: ref('zh-CN')
+    })
+  }))
+  vi.doMock('@iconify/vue', () => ({
+    Icon: {
+      name: 'Icon',
+      template: '<span />'
+    }
+  }))
+})
+
+async function mountSettingsApp() {
+  const SettingsApp = (await import('../../../src/renderer/settings/App.vue')).default
+  return mount(SettingsApp, {
+    global: {
+      stubs: {
+        DcButton: true,
+        RouterView: true,
+        CloseIcon: true,
+        ModelCheckDialog: defineComponent({
+          name: 'ModelCheckDialog',
+          props: {
+            open: { type: Boolean, default: false },
+            providerId: { type: null, default: null }
+          },
+          template: '<div />'
+        }),
+        ProviderDeeplinkImportDialog: defineComponent({
+          name: 'ProviderDeeplinkImportDialog',
+          props: {
+            open: { type: Boolean, default: false },
+            preview: { type: null, default: null }
+          },
+          template: '<div />'
+        }),
+        Toaster: true,
+        Icon: true
+      }
+    }
+  })
+}
+
 describe('Settings App', () => {
   it('initializes the settings window and guards dirty close attempts', async () => {
-    vi.resetModules()
     deviceClientMock.getDeviceInfo.mockResolvedValue({ platform: 'win32' })
 
     const push = vi.fn().mockResolvedValue(undefined)
     const isReady = vi.fn().mockResolvedValue(undefined)
-    const ipcOn = vi.fn()
-    const ipcRemoveListener = vi.fn()
-    const ipcRemoveAllListeners = vi.fn()
-    const ipcSend = vi.fn()
-    const initializeModelStore = vi.fn().mockResolvedValue(undefined)
 
-    ;(window as any).electron = {
-      ipcRenderer: {
-        on: ipcOn,
-        removeListener: ipcRemoveListener,
-        removeAllListeners: ipcRemoveAllListeners,
-        send: ipcSend
-      }
-    }
+    const initializeModelStore = vi.fn().mockResolvedValue(undefined)
 
     vi.doMock('vue-router', () => {
       const currentRoute = ref({ name: 'settings-common', query: {}, params: {}, path: '/common' })
@@ -167,31 +286,6 @@ describe('Settings App', () => {
       }
     })
 
-    vi.doMock('../../../src/renderer/src/stores/uiSettingsStore', () => ({
-      useUiSettingsStore: () => ({
-        fontSizeClass: 'text-base',
-        loadSettings: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/language', () => ({
-      useLanguageStore: () => ({
-        language: 'zh-CN',
-        dir: 'ltr'
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelCheck', () => ({
-      useModelCheckStore: () => ({
-        isDialogOpen: false,
-        currentProviderId: null,
-        closeDialog: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/theme', () => ({
-      useThemeStore: () => ({
-        themeMode: 'light',
-        isDark: false
-      })
-    }))
     vi.doMock('../../../src/renderer/src/stores/providerStore', () => ({
       useProviderStore: () => ({
         providers: [],
@@ -201,14 +295,7 @@ describe('Settings App', () => {
         primeProviders: vi.fn().mockResolvedValue(undefined)
       })
     }))
-    vi.doMock('../../../src/renderer/src/stores/providerDeeplinkImport', () => ({
-      useProviderDeeplinkImportStore: () => ({
-        preview: null,
-        previewToken: 0,
-        openPreview: vi.fn(),
-        clearPreview: vi.fn()
-      })
-    }))
+
     vi.doMock('../../../src/renderer/src/stores/modelStore', () => ({
       useModelStore: () => ({
         initialize: initializeModelStore,
@@ -221,84 +308,15 @@ describe('Settings App', () => {
         ensureProviderReady: vi.fn().mockResolvedValue(undefined)
       })
     }))
-    vi.doMock('../../../src/renderer/src/stores/mcp', () => ({
-      useMcpStore: () => ({
-        mcpEnabled: false,
-        setMcpEnabled: vi.fn().mockResolvedValue(undefined),
-        setMcpInstallCache: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/lib/storeInitializer', () => ({
-      useMcpInstallDeeplinkHandler: () => ({
-        setup: vi.fn(),
-        cleanup: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useFontManager', () => ({
-      useFontManager: () => ({
-        setupFontListener: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useDeviceVersion', () => ({
-      useDeviceVersion: () => ({
-        isMacOS: ref(false),
-        isWinMacOS: true
-      })
-    }))
-    vi.doMock('@vueuse/core', () => ({
-      useTitle: () => ref(''),
-      useEventListener: (target: EventTarget, event: string, listener: EventListener) => {
-        target.addEventListener(event, listener)
-        return () => target.removeEventListener(event, listener)
-      }
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key,
-        locale: ref('zh-CN')
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    const SettingsApp = (await import('../../../src/renderer/settings/App.vue')).default
-    const wrapper = mount(SettingsApp, {
-      global: {
-        stubs: {
-          DcButton: true,
-          RouterView: true,
-          CloseIcon: true,
-          ModelCheckDialog: defineComponent({
-            name: 'ModelCheckDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              providerId: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          ProviderDeeplinkImportDialog: defineComponent({
-            name: 'ProviderDeeplinkImportDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              preview: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          Toaster: true,
-          Icon: true
-        }
-      }
-    })
+
+    const wrapper = await mountSettingsApp()
 
     await flushPromises()
     await flushPromises()
 
     expect(isReady).toHaveBeenCalledTimes(1)
     expect(initializeModelStore).toHaveBeenCalledTimes(1)
-    expect(ipcSend).toHaveBeenCalledWith(SETTINGS_EVENTS.READY)
+    expect(window.electron.ipcRenderer.send).toHaveBeenCalledWith(SETTINGS_EVENTS.READY)
 
     const { settingsLeaveGuard } =
       await import('../../../src/renderer/settings/services/settingsLeaveGuard')
@@ -342,24 +360,9 @@ describe('Settings App', () => {
   }, 15000)
 
   it('filters translated navigation labels without changing the current route', async () => {
-    vi.resetModules()
-
     let resolvePush: (() => void) | undefined
     const push = vi.fn(() => new Promise<void>((resolve) => (resolvePush = resolve)))
     const isReady = vi.fn().mockResolvedValue(undefined)
-    const ipcOn = vi.fn()
-    const ipcRemoveListener = vi.fn()
-    const ipcRemoveAllListeners = vi.fn()
-    const ipcSend = vi.fn()
-
-    ;(window as any).electron = {
-      ipcRenderer: {
-        on: ipcOn,
-        removeListener: ipcRemoveListener,
-        removeAllListeners: ipcRemoveAllListeners,
-        send: ipcSend
-      }
-    }
 
     vi.doMock('vue-router', () => {
       const currentRoute = ref({ name: 'settings-common', query: {}, params: {}, path: '/common' })
@@ -398,31 +401,6 @@ describe('Settings App', () => {
       }
     })
 
-    vi.doMock('../../../src/renderer/src/stores/uiSettingsStore', () => ({
-      useUiSettingsStore: () => ({
-        fontSizeClass: 'text-base',
-        loadSettings: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/language', () => ({
-      useLanguageStore: () => ({
-        language: 'zh-CN',
-        dir: 'ltr'
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelCheck', () => ({
-      useModelCheckStore: () => ({
-        isDialogOpen: false,
-        currentProviderId: null,
-        closeDialog: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/theme', () => ({
-      useThemeStore: () => ({
-        themeMode: 'light',
-        isDark: false
-      })
-    }))
     vi.doMock('../../../src/renderer/src/stores/providerStore', () => ({
       useProviderStore: () => ({
         providers: [],
@@ -432,14 +410,7 @@ describe('Settings App', () => {
         primeProviders: vi.fn().mockResolvedValue(undefined)
       })
     }))
-    vi.doMock('../../../src/renderer/src/stores/providerDeeplinkImport', () => ({
-      useProviderDeeplinkImportStore: () => ({
-        preview: null,
-        previewToken: 0,
-        openPreview: vi.fn(),
-        clearPreview: vi.fn()
-      })
-    }))
+
     vi.doMock('../../../src/renderer/src/stores/modelStore', () => ({
       useModelStore: () => ({
         initialize: vi.fn().mockResolvedValue(undefined),
@@ -452,37 +423,7 @@ describe('Settings App', () => {
         ensureProviderReady: vi.fn().mockResolvedValue(undefined)
       })
     }))
-    vi.doMock('../../../src/renderer/src/stores/mcp', () => ({
-      useMcpStore: () => ({
-        mcpEnabled: false,
-        setMcpEnabled: vi.fn().mockResolvedValue(undefined),
-        setMcpInstallCache: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/lib/storeInitializer', () => ({
-      useMcpInstallDeeplinkHandler: () => ({
-        setup: vi.fn(),
-        cleanup: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useFontManager', () => ({
-      useFontManager: () => ({
-        setupFontListener: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useDeviceVersion', () => ({
-      useDeviceVersion: () => ({
-        isMacOS: ref(false),
-        isWinMacOS: true
-      })
-    }))
-    vi.doMock('@vueuse/core', () => ({
-      useTitle: () => ref(''),
-      useEventListener: (target: EventTarget, event: string, listener: EventListener) => {
-        target.addEventListener(event, listener)
-        return () => target.removeEventListener(event, listener)
-      }
-    }))
+
     vi.doMock('vue-i18n', () => ({
       useI18n: () => ({
         t: (key: string) => {
@@ -493,40 +434,8 @@ describe('Settings App', () => {
         locale: ref('zh-CN')
       })
     }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    const SettingsApp = (await import('../../../src/renderer/settings/App.vue')).default
-    const wrapper = mount(SettingsApp, {
-      global: {
-        stubs: {
-          DcButton: true,
-          RouterView: true,
-          CloseIcon: true,
-          ModelCheckDialog: defineComponent({
-            name: 'ModelCheckDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              providerId: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          ProviderDeeplinkImportDialog: defineComponent({
-            name: 'ProviderDeeplinkImportDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              preview: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          Toaster: true,
-          Icon: true
-        }
-      }
-    })
+
+    const wrapper = await mountSettingsApp()
 
     await flushPromises()
 
@@ -566,8 +475,6 @@ describe('Settings App', () => {
   })
 
   it('navigates to the requested settings route when a navigate event arrives', async () => {
-    vi.resetModules()
-
     const route = reactive({
       name: 'settings-common',
       query: {} as Record<string, string>,
@@ -591,19 +498,6 @@ describe('Settings App', () => {
         }
       )
     const isReady = vi.fn().mockResolvedValue(undefined)
-    const ipcOn = vi.fn()
-    const ipcRemoveListener = vi.fn()
-    const ipcRemoveAllListeners = vi.fn()
-    const ipcSend = vi.fn()
-
-    ;(window as any).electron = {
-      ipcRenderer: {
-        on: ipcOn,
-        removeListener: ipcRemoveListener,
-        removeAllListeners: ipcRemoveAllListeners,
-        send: ipcSend
-      }
-    }
 
     vi.doMock('vue-router', () => {
       const router = {
@@ -643,126 +537,7 @@ describe('Settings App', () => {
       }
     })
 
-    vi.doMock('../../../src/renderer/src/stores/uiSettingsStore', () => ({
-      useUiSettingsStore: () => ({
-        fontSizeClass: 'text-base',
-        loadSettings: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/language', () => ({
-      useLanguageStore: () => ({
-        language: 'zh-CN',
-        dir: 'ltr'
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelCheck', () => ({
-      useModelCheckStore: () => ({
-        isDialogOpen: false,
-        currentProviderId: null,
-        closeDialog: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/theme', () => ({
-      useThemeStore: () => ({
-        themeMode: 'light',
-        isDark: false
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/providerStore', () => ({
-      useProviderStore: () => ({
-        providers: [],
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/providerDeeplinkImport', () => ({
-      useProviderDeeplinkImportStore: () => ({
-        preview: null,
-        previewToken: 0,
-        openPreview: vi.fn(),
-        clearPreview: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelStore', () => ({
-      useModelStore: () => ({
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/ollamaStore', () => ({
-      useOllamaStore: () => ({
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/mcp', () => ({
-      useMcpStore: () => ({
-        mcpEnabled: false,
-        setMcpEnabled: vi.fn().mockResolvedValue(undefined),
-        setMcpInstallCache: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/lib/storeInitializer', () => ({
-      useMcpInstallDeeplinkHandler: () => ({
-        setup: vi.fn(),
-        cleanup: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useFontManager', () => ({
-      useFontManager: () => ({
-        setupFontListener: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useDeviceVersion', () => ({
-      useDeviceVersion: () => ({
-        isMacOS: ref(false),
-        isWinMacOS: true
-      })
-    }))
-    vi.doMock('@vueuse/core', () => ({
-      useTitle: () => ref(''),
-      useEventListener: (target: EventTarget, event: string, listener: EventListener) => {
-        target.addEventListener(event, listener)
-        return () => target.removeEventListener(event, listener)
-      }
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key,
-        locale: ref('zh-CN')
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    const SettingsApp = (await import('../../../src/renderer/settings/App.vue')).default
-    mount(SettingsApp, {
-      global: {
-        stubs: {
-          DcButton: true,
-          RouterView: true,
-          CloseIcon: true,
-          ModelCheckDialog: defineComponent({
-            name: 'ModelCheckDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              providerId: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          ProviderDeeplinkImportDialog: defineComponent({
-            name: 'ProviderDeeplinkImportDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              preview: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          Toaster: true,
-          Icon: true
-        }
-      }
-    })
+    await mountSettingsApp()
 
     await Promise.resolve()
     await Promise.resolve()
@@ -791,23 +566,8 @@ describe('Settings App', () => {
   }, 15000)
 
   it('reuses settings-provider route params when a provider navigate event arrives', async () => {
-    vi.resetModules()
-
     const push = vi.fn().mockResolvedValue(undefined)
     const isReady = vi.fn().mockResolvedValue(undefined)
-    const ipcOn = vi.fn()
-    const ipcRemoveListener = vi.fn()
-    const ipcRemoveAllListeners = vi.fn()
-    const ipcSend = vi.fn()
-
-    ;(window as any).electron = {
-      ipcRenderer: {
-        on: ipcOn,
-        removeListener: ipcRemoveListener,
-        removeAllListeners: ipcRemoveAllListeners,
-        send: ipcSend
-      }
-    }
 
     vi.doMock('vue-router', () => {
       const currentRoute = ref({
@@ -851,126 +611,7 @@ describe('Settings App', () => {
       }
     })
 
-    vi.doMock('../../../src/renderer/src/stores/uiSettingsStore', () => ({
-      useUiSettingsStore: () => ({
-        fontSizeClass: 'text-base',
-        loadSettings: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/language', () => ({
-      useLanguageStore: () => ({
-        language: 'zh-CN',
-        dir: 'ltr'
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelCheck', () => ({
-      useModelCheckStore: () => ({
-        isDialogOpen: false,
-        currentProviderId: null,
-        closeDialog: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/theme', () => ({
-      useThemeStore: () => ({
-        themeMode: 'light',
-        isDark: false
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/providerStore', () => ({
-      useProviderStore: () => ({
-        providers: [],
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/providerDeeplinkImport', () => ({
-      useProviderDeeplinkImportStore: () => ({
-        preview: null,
-        previewToken: 0,
-        openPreview: vi.fn(),
-        clearPreview: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelStore', () => ({
-      useModelStore: () => ({
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/ollamaStore', () => ({
-      useOllamaStore: () => ({
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/mcp', () => ({
-      useMcpStore: () => ({
-        mcpEnabled: false,
-        setMcpEnabled: vi.fn().mockResolvedValue(undefined),
-        setMcpInstallCache: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/lib/storeInitializer', () => ({
-      useMcpInstallDeeplinkHandler: () => ({
-        setup: vi.fn(),
-        cleanup: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useFontManager', () => ({
-      useFontManager: () => ({
-        setupFontListener: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useDeviceVersion', () => ({
-      useDeviceVersion: () => ({
-        isMacOS: ref(false),
-        isWinMacOS: true
-      })
-    }))
-    vi.doMock('@vueuse/core', () => ({
-      useTitle: () => ref(''),
-      useEventListener: (target: EventTarget, event: string, listener: EventListener) => {
-        target.addEventListener(event, listener)
-        return () => target.removeEventListener(event, listener)
-      }
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key,
-        locale: ref('zh-CN')
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    const SettingsApp = (await import('../../../src/renderer/settings/App.vue')).default
-    mount(SettingsApp, {
-      global: {
-        stubs: {
-          DcButton: true,
-          RouterView: true,
-          CloseIcon: true,
-          ModelCheckDialog: defineComponent({
-            name: 'ModelCheckDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              providerId: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          ProviderDeeplinkImportDialog: defineComponent({
-            name: 'ProviderDeeplinkImportDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              preview: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          Toaster: true,
-          Icon: true
-        }
-      }
-    })
+    await mountSettingsApp()
 
     await Promise.resolve()
     await Promise.resolve()
@@ -997,28 +638,15 @@ describe('Settings App', () => {
   })
 
   it('processes MCP deeplinks while the settings window is already open', async () => {
-    vi.resetModules()
     vi.doUnmock('../../../src/renderer/src/lib/storeInitializer')
 
     const push = vi.fn().mockResolvedValue(undefined)
     const isReady = vi.fn().mockResolvedValue(undefined)
-    const ipcOn = vi.fn()
-    const ipcRemoveListener = vi.fn()
-    const ipcRemoveAllListeners = vi.fn()
-    const ipcSend = vi.fn()
+
     const mcpStore = {
       mcpEnabled: false,
       setMcpEnabled: vi.fn().mockResolvedValue(undefined),
       setMcpInstallCache: vi.fn()
-    }
-
-    ;(window as any).electron = {
-      ipcRenderer: {
-        on: ipcOn,
-        removeListener: ipcRemoveListener,
-        removeAllListeners: ipcRemoveAllListeners,
-        send: ipcSend
-      }
     }
 
     vi.doMock('vue-router', () => {
@@ -1058,116 +686,11 @@ describe('Settings App', () => {
       }
     })
 
-    vi.doMock('../../../src/renderer/src/stores/uiSettingsStore', () => ({
-      useUiSettingsStore: () => ({
-        fontSizeClass: 'text-base',
-        loadSettings: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/language', () => ({
-      useLanguageStore: () => ({
-        language: 'zh-CN',
-        dir: 'ltr'
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelCheck', () => ({
-      useModelCheckStore: () => ({
-        isDialogOpen: false,
-        currentProviderId: null,
-        closeDialog: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/theme', () => ({
-      useThemeStore: () => ({
-        themeMode: 'light',
-        isDark: false
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/providerStore', () => ({
-      useProviderStore: () => ({
-        providers: [],
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/providerDeeplinkImport', () => ({
-      useProviderDeeplinkImportStore: () => ({
-        preview: null,
-        previewToken: 0,
-        openPreview: vi.fn(),
-        clearPreview: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/modelStore', () => ({
-      useModelStore: () => ({
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/stores/ollamaStore', () => ({
-      useOllamaStore: () => ({
-        initialize: vi.fn().mockResolvedValue(undefined)
-      })
-    }))
     vi.doMock('../../../src/renderer/src/stores/mcp', () => ({
       useMcpStore: () => mcpStore
     }))
-    vi.doMock('../../../src/renderer/src/composables/useFontManager', () => ({
-      useFontManager: () => ({
-        setupFontListener: vi.fn()
-      })
-    }))
-    vi.doMock('../../../src/renderer/src/composables/useDeviceVersion', () => ({
-      useDeviceVersion: () => ({
-        isMacOS: ref(false),
-        isWinMacOS: true
-      })
-    }))
-    vi.doMock('@vueuse/core', () => ({
-      useTitle: () => ref(''),
-      useEventListener: (target: EventTarget, event: string, listener: EventListener) => {
-        target.addEventListener(event, listener)
-        return () => target.removeEventListener(event, listener)
-      }
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key,
-        locale: ref('zh-CN')
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    const SettingsApp = (await import('../../../src/renderer/settings/App.vue')).default
-    mount(SettingsApp, {
-      global: {
-        stubs: {
-          DcButton: true,
-          RouterView: true,
-          CloseIcon: true,
-          ModelCheckDialog: defineComponent({
-            name: 'ModelCheckDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              providerId: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          ProviderDeeplinkImportDialog: defineComponent({
-            name: 'ProviderDeeplinkImportDialog',
-            props: {
-              open: { type: Boolean, default: false },
-              preview: { type: null, default: null }
-            },
-            template: '<div />'
-          }),
-          Toaster: true,
-          Icon: true
-        }
-      }
-    })
+
+    await mountSettingsApp()
 
     await Promise.resolve()
     await Promise.resolve()

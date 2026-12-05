@@ -38,7 +38,6 @@ interface TransitionOptions {
   ): Promise<void>
 }
 
-/** Product lifecycle only: dim imports context, owns content and executes all subsequent turns. */
 export class DimScopeTransitions {
   private readonly lanes = new Map<string, Promise<unknown>>()
   private readonly content: DimContent
@@ -151,8 +150,6 @@ export class DimScopeTransitions {
       throw new Error('Native transition belongs to another generation')
 
     if (!record.targetSessionId) {
-      // The queue guard and retirement fact share the same native admission lane. A late accepted
-      // input therefore blocks this change, rather than being lost between the two generations.
       try {
         await runtime.retire(record.sessionId, record.operationId, true)
       } catch (error) {
@@ -178,20 +175,16 @@ export class DimScopeTransitions {
         ...creation,
         modelFromSession: record.source.dimSessionId
       })
-      // No input or imported content may be sent to a target until it has a durable owner.
       table.target(record, target.sessionId)
       record.targetSessionId = target.sessionId
     }
 
-    // Close the execution instance before freezing its history. The storage plugin reads its
-    // content afterwards without restoring an agent, including on process-restart recovery.
     await runtime.close(record.sessionId)
     await this.controls.call('close', {
       sessionId: record.source.dimSessionId,
       branchId: record.source.branchId
     })
     if (record.through === null) {
-      // Capture the committed head. The import reads the frozen history below.
       const client = await this.options.host.start()
       const frozen = await client.call<{ through: string | number }>('deepchat.storage.history', {
         sessionId: record.source.dimSessionId,
@@ -226,8 +219,6 @@ export class DimScopeTransitions {
       nextOrderSeq: view.messages.reduce((last, message) => Math.max(last, message.orderSeq), 0) + 1
     }
     const removedMessageIds = this.projection.installGeneration(active, installed, view.messages)
-    // The native import is sealed before this atomic read-model/binding switch. If this callback
-    // fails or the process exits, recovery sees the installed target and never imports twice.
     this.options.installed(installed, view.messages, removedMessageIds)
     table.finish(record)
     return installed

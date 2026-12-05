@@ -24,8 +24,6 @@ if (Database) {
   }
 }
 
-// CI rebuilds the native module for the Node ABI and sets this flag; a silent skip there would
-// hide a regression, so an unavailable module must fail the suite instead of skipping it.
 const describeIfSqlite =
   sqliteAvailable || process.env.DEEPCHAT_REQUIRE_NATIVE_SQLITE === '1' ? describe : describe.skip
 
@@ -34,11 +32,6 @@ const blocks: AssistantMessageBlock[] = [
   { type: 'content', content: 'done', status: 'success', timestamp: 1 }
 ]
 
-/**
- * The transcript is a projection of the Session's message facts: terminal writes append the fact
- * and derive the tables from it, readiness only replays what reached the Tape past the cursor,
- * and a Session that predates the cursor is backfilled from its transcript exactly once.
- */
 describeIfSqlite('SessionTranscript follows the Tape through the projection cursor', () => {
   function createSession() {
     const connection = new MainDatabaseCtor(':memory:')
@@ -106,7 +99,6 @@ describeIfSqlite('SessionTranscript follows the Tape through the projection curs
     try {
       const getMessages = vi.spyOn(transcript, 'getMessages')
       transcript.createUserMessage('s1', 1, userContent)
-      // A write before the first readiness check appends its fact but does not invent a cursor.
       expect(cursor()).toBeNull()
 
       const first = tape.ensureSessionTapeReady('s1', transcript)
@@ -121,7 +113,6 @@ describeIfSqlite('SessionTranscript follows the Tape through the projection curs
       const second = tape.ensureSessionTapeReady('s1', transcript)
       expect(second.appendedFactCount).toBe(0)
       expect(second.historyRecords.map((record) => record.orderSeq)).toEqual([1, 2])
-      // Readiness did not have to read the transcript again.
       expect(getMessages).toHaveBeenCalledTimes(1)
     } finally {
       connection.close()
@@ -169,8 +160,6 @@ describeIfSqlite('SessionTranscript follows the Tape through the projection curs
       expect(transcript.getMessage(userId)).toBeNull()
       expect(transcript.getMessages('s1').map((record) => record.id)).toEqual(['direct-1'])
 
-      // Without a cursor the backfill branch runs; a fact the transcript never held still lands,
-      // and a block that carries no timestamp reports the record's time, not the replay's.
       database.deepchatTranscriptProjectionMetaTable.delete('s1')
       tape.appendMessageRecord({
         ...direct,
@@ -225,7 +214,6 @@ describeIfSqlite('SessionTranscript follows the Tape through the projection curs
       tape.ensureSessionTapeReady('s1', transcript)
       const before = cursor()!
 
-      // clearMessages deletes the transcript rows and the cursor in one transaction.
       database.getDatabase().transaction(() => {
         transcript.deleteBySession('s1')
         tape.resetSessionTape('s1')

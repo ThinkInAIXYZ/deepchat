@@ -63,7 +63,6 @@ const props = defineProps<{
   content?: string
 }>()
 
-// Strip <style> tags to prevent global style pollution
 const sanitizedContent = computed(() => {
   if (!props.content) return ''
   return props.content.replace(/<style[\s\S]*?<\/style>/gi, '')

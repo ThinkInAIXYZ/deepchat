@@ -120,21 +120,15 @@ function installRendererTestGlobals(): void {
   }
 }
 
-// Mock Electron modules for testing
 vi.mock('electron', async () => {
   const { join } = await import('node:path')
   const { tmpdir } = await import('node:os')
   const { rmSync } = await import('node:fs')
-  // electron-store 11 (conf 15) mkdirs `userData` eagerly, so the mock must
-  // point at a real directory. Isolate it per Vitest worker process so workers
-  // never share persistent store state, and clean it up on worker exit.
   const userDataDir = join(tmpdir(), `deepchat-vitest-userdata-${process.pid}`)
   process.on('exit', () => {
     try {
       rmSync(userDataDir, { recursive: true, force: true })
-    } catch {
-      // best-effort cleanup
-    }
+    } catch {}
   })
   const electronModuleMock = {
     __resetElectronMockState: vi.fn(() => {
@@ -230,13 +224,9 @@ vi.mock('electron', async () => {
       })
     }
   }
-  // Expose the same object as the default export so dependencies that use
-  // `import electron from 'electron'` (e.g. electron-store 11+) resolve the mock.
   return { ...electronModuleMock, default: electronModuleMock }
 })
 
-// Mock shared logger so importing it never pulls in electron's `app`
-// (test files that need to assert on logger calls re-mock it locally)
 vi.mock('@shared/logger', () => ({
   __esModule: true,
   default: {
@@ -259,7 +249,6 @@ vi.mock('@shared/logger', () => ({
   }
 }))
 
-// Mock file system operations
 vi.mock('fs', () => {
   const mockedFs = {
     existsSync: vi.fn(),
@@ -301,7 +290,6 @@ vi.mock('fs', () => {
   }
 })
 
-// Mock path module
 vi.mock('path', async () => {
   const actual = await vi.importActual('path')
   return {
@@ -313,9 +301,7 @@ vi.mock('path', async () => {
 
 installRendererTestGlobals()
 
-// Global test setup
 beforeEach(() => {
-  // Clear all mocks before each test
   vi.clearAllMocks()
   electronMockState.loginItemSettings = { openAtLogin: false }
   __resetElectronMockState()
@@ -323,6 +309,5 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  // Clean up after each test
   vi.restoreAllMocks()
 })

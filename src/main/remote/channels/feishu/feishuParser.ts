@@ -12,9 +12,7 @@ const parseTextContent = (content: string): string => {
     if (typeof parsed?.text === 'string') {
       return parsed.text.trim()
     }
-  } catch {
-    // Fall through to raw content.
-  }
+  } catch {}
 
   return content.trim()
 }

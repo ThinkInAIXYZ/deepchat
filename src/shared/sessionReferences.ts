@@ -11,7 +11,6 @@ export const SessionReferenceSchema = z.object({
 
 export type SessionReference = z.infer<typeof SessionReferenceSchema>
 
-/** Plain-text provenance for search/copy/export; never expands source content. */
 export function getSessionReferenceText(inlineItems: unknown): string {
   if (!Array.isArray(inlineItems)) return ''
   return inlineItems

@@ -46,8 +46,6 @@ type ParsedMessageCacheEntry = {
   parsedMetadata?: MessageMetadata
 }
 
-// --- Store ---
-
 export const useMessageStore = defineStore('message', () => {
   const sessionClient = createSessionClient()
   const streamStateStore = useStreamStateStore()
@@ -63,10 +61,8 @@ export const useMessageStore = defineStore('message', () => {
   )
   const streamRevision = toStoreStateRef(streamStateStore, 'streamRevision')
 
-  // --- State ---
   const messageIds = ref<string[]>([])
   const messageCache = ref<Map<string, ChatMessageRecord>>(new Map())
-  // Approvals can outlive a ChatPage while IPC responds or the transcript catches up.
   const acknowledgedInteractions = shallowReactive(
     new Map<string, { sessionId: string; keys: Set<string> }>()
   )
@@ -77,42 +73,29 @@ export const useMessageStore = defineStore('message', () => {
     >()
   )
   const lastPersistedRevision = ref(0)
-  // Active selection may change before its message view is prepared. Keep the
-  // committed owner separate so old and target-session records never mix.
   const currentSessionId = ref<string | null>(null)
   const committedSessionId = ref<string | null>(null)
   const nextCursor = ref<MessagePageCursor | null>(null)
   const hasMoreHistory = ref(false)
   const isLoadingHistory = ref(false)
-  // History pagination errors are intentionally kept separate from exhaustion. A
-  // failed request must not make the UI look like the conversation has reached
-  // its beginning, and the error is only exposed for the current committed view.
   const historyLoadError = ref(false)
   const parsedMessageCache = new Map<string, ParsedMessageCacheEntry>()
   const recentSessionViews = new RecentMessageViewCache()
   const messageMutationRevisions = new Map<string, number>()
   const recentViewInvalidationRevisions = new Map<string, number>()
   const dirtyRecentSessionViews = new Set<string>()
-  // Stream message ids currently being hydrated into the cache as a placeholder
-  // record (before the backend persists them). Prevents re-entrant duplicate inserts.
   const hydratingStreamMessageIds = new Set<string>()
-  // Applied stream revisions are scoped to the stream identity (requestId): a new
-  // request or resume reusing the same message id restarts from revision 0 and must
-  // not be deduped against the previous request's revision.
   const appliedStreamRevision = new Map<string, { requestId: string | null; revision: number }>()
   let latestLoadRequestId = 0
   let latestHistoryRequestId = 0
   let latestLoadSessionId: string | null = null
   const committedSession = shallowRef<SessionWithState | null>(null)
 
-  // --- Getters ---
   const messages = computed(() => {
     return messageIds.value
       .map((id) => messageCache.value.get(id))
       .filter((m): m is ChatMessageRecord => m !== undefined)
   })
-
-  // --- Actions ---
 
   function compareMessageIds(left: string, right: string): number {
     if (left === right) return 0
@@ -331,10 +314,6 @@ export const useMessageStore = defineStore('message', () => {
     return previous.start === next.start && previous.end === next.end
   }
 
-  // Mutable payload fields a stable-status block can still change between
-  // re-parses (e.g. folded streaming updates to extra.subagentProgress or a
-  // tool_call response). Identity alone is not enough to safely reuse the old
-  // object; the payload must be unchanged too, otherwise the UI freezes.
   function assistantBlockPayloadEqual(
     previous: DisplayAssistantMessageBlock,
     next: DisplayAssistantMessageBlock
@@ -822,11 +801,6 @@ export const useMessageStore = defineStore('message', () => {
     return null
   }
 
-  /**
-   * Add an optimistic user message to the local store so it appears immediately
-   * in the UI without waiting for a backend round-trip or stream completion.
-   * The native transcript replaces it as soon as that submission is applied.
-   */
   function addOptimisticUserMessage(
     sessionId: string,
     input: string | SendMessageInput,
@@ -883,13 +857,6 @@ export const useMessageStore = defineStore('message', () => {
     parsedMessageCache.delete(id)
   }
 
-  /**
-   * Removes every record with orderSeq >= fromOrderSeq (inclusive), mirroring the
-   * main-process `deleteFromOrderSeq` used by retry. Retry truncates the
-   * transcript and re-streams with fresh ids, so without this the stale rows stay
-   * mounted until the stream completes and the full reload lands (visible as the
-   * old message lingering below the new one).
-   */
   function truncateMessagesFromOrderSeq(sessionId: string, fromOrderSeq: number): void {
     removeMessages(
       sessionId,
@@ -974,8 +941,6 @@ export const useMessageStore = defineStore('message', () => {
       if (submissionId)
         removeOptimisticMessage(`${OPTIMISTIC_SUBMISSION_PREFIX}${submissionId}`, sessionId)
       parsedMessageCache.delete(record.id)
-      // Persisted data replaces the live-folded record; drop the applied
-      // revision so a later snapshot re-evaluates content from scratch.
       appliedStreamRevision.delete(record.id)
       upsertMessageRecord(record)
     }
@@ -1022,12 +987,6 @@ export const useMessageStore = defineStore('message', () => {
     return EPHEMERAL_STREAM_MESSAGE_PREFIXES.some((prefix) => messageId.startsWith(prefix))
   }
 
-  /**
-   * Fold live streaming blocks into the persisted message record in place, so the
-   * generating message and the finished message are the SAME list item (same id,
-   * same DOM node). This removes the "streaming row vs persisted row" duality:
-   * stream-end just stops mutating the record, no node swap, no blank flash.
-   */
   function applyStreamingBlocksToMessage(
     messageId: string,
     conversationId: string,

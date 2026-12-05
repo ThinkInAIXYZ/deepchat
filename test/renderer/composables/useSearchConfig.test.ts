@@ -15,11 +15,9 @@ describe('useSearchConfig', () => {
     expect(api.hasForcedSearchOption.value).toBe(true)
     expect(api.hasSearchStrategyOption.value).toBe(true)
 
-    // When not supported
     supportsSearch.value = null
     expect(api.showSearchConfig.value).toBe(false)
 
-    // Missing defaults
     supportsSearch.value = true
     searchDefaults.value = {}
     expect(api.hasForcedSearchOption.value).toBe(false)

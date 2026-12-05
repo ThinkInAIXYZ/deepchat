@@ -1,8 +1,6 @@
-// === Vue Core ===
 import { computed, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-// === Types ===
 import type {
   SliderFieldConfig,
   InputFieldConfig,
@@ -42,9 +40,7 @@ const getThinkingBudgetInputBounds = (
   return bounds
 }
 
-// === Interfaces ===
 export interface UseChatConfigFieldsOptions {
-  // Props
   temperature: Ref<number>
   contextLength: Ref<number>
   maxTokens: Ref<number>
@@ -55,16 +51,13 @@ export interface UseChatConfigFieldsOptions {
   verbosity: Ref<Verbosity | undefined>
   providerId: Ref<string | undefined>
 
-  // Composables
   temperatureControl: ComputedRef<GenerationParameterControl>
   showThinkingBudget: ComputedRef<boolean>
   thinkingBudgetError: ComputedRef<string>
   budgetRange: Ref<ThinkingBudgetRange | null>
 
-  // Utils
   formatSize: (size: number) => string
 
-  // Emits
   emit: {
     (e: 'update:temperature', value: number): void
     (e: 'update:contextLength', value: number): void
@@ -75,14 +68,9 @@ export interface UseChatConfigFieldsOptions {
   }
 }
 
-/**
- * Composable that defines all field configurations for ChatConfig
- * Using data-driven approach to eliminate template repetition
- */
 export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
   const { t } = useI18n()
 
-  // === Slider Fields ===
   const sliderFields = computed<SliderFieldConfig[]>(() => {
     const fields: SliderFieldConfig[] = []
 
@@ -113,7 +101,6 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
       })
     }
 
-    // Context Length
     fields.push({
       key: 'contextLength',
       type: 'slider',
@@ -128,7 +115,6 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
       setValue: (val) => options.emit('update:contextLength', val)
     })
 
-    // Response Length
     fields.push({
       key: 'maxTokens',
       type: 'slider',
@@ -149,11 +135,9 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
     return fields
   })
 
-  // === Input Fields ===
   const inputFields = computed<InputFieldConfig[]>(() => {
     const fields: InputFieldConfig[] = []
 
-    // Thinking Budget
     if (options.showThinkingBudget.value) {
       const thinkingBudgetInputBounds = getThinkingBudgetInputBounds(options.budgetRange.value)
 
@@ -186,11 +170,9 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
     return fields
   })
 
-  // === Select Fields ===
   const selectFields = computed<SelectFieldConfig[]>(() => {
     const fields: SelectFieldConfig[] = []
 
-    // Reasoning Effort
     if (options.reasoningEffort.value !== undefined) {
       const getReasoningEffortOptions = (): SelectOption[] => {
         if (
@@ -207,7 +189,6 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
           ]
         }
 
-        // Grok only supports low and high
         if (options.providerId.value === 'grok') {
           return [
             {
@@ -221,7 +202,6 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
           ]
         }
 
-        // Other models support all four
         return FALLBACK_REASONING_EFFORT_OPTIONS.map((value) => ({
           value,
           label: t(`settings.model.modelConfig.reasoningEffort.options.${value}`)
@@ -241,7 +221,6 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
       })
     }
 
-    // Verbosity（存在该参数即显示）
     if (options.verbosity.value !== undefined) {
       fields.push({
         key: 'verbosity',
@@ -263,7 +242,6 @@ export function useChatConfigFields(options: UseChatConfigFieldsOptions) {
     return fields
   })
 
-  // === All Fields Combined ===
   const allFields = computed<FieldConfig[]>(() => {
     return [...sliderFields.value, ...inputFields.value, ...selectFields.value]
   })

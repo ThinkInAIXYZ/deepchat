@@ -74,18 +74,11 @@ export type TapeBackfillResult = {
   historyRecords: ChatMessageRecord[]
 }
 
-/** Where the transcript tables stand relative to a Session's Tape. */
 export interface TapeProjectionCursor {
   tapeIncarnationId: string
   maxEntryId: number
 }
 
-/**
- * The transcript as a projection of the Session's message facts. Tape reconciliation reads the
- * cursor, hands the message rows appended past it to `applyTapeEntries`, and advances the cursor
- * in the same transaction. `getMessages` is the source for the one-time backfill of a Session
- * whose Tape predates the cursor.
- */
 export interface TapeTranscriptProjection {
   getMessages(sessionId: string): ChatMessageRecord[]
   readProjectionCursor(sessionId: string): TapeProjectionCursor | null
@@ -100,16 +93,12 @@ export interface TapeReconciliationPort {
   ): TapeBackfillResult
 }
 
-/** The head a terminal transcript write records as its projection cursor after appending. */
 export interface TapeProjectionHeadReader {
   getProjectionHead(sessionId: string): TapeProjectionCursor | null
 }
 
-/** Read-only reference identity and exact transcript-content revision, not runtime authority. */
 export interface TapeSessionReferenceReader {
-  /** Null only for an absent Tape; existing malformed state throws and must not be initialized. */
   getSessionReferenceIdentity(sessionId: string): string | null
-  /** Read in the same database snapshot as the caller's transcript slice. */
   getProjectedMessageRevision(sessionId: string, messageId: string): number | null
 }
 
@@ -176,11 +165,9 @@ export interface TapeViewManifestWriter {
 
 export interface CommitTapeToolSurfaceViewInput {
   readonly manifest: DeepChatTapeViewManifest
-  /** Exact provider-ordered definitions used to build the manifest; never persisted by this API. */
   readonly activeToolDefinitions: readonly MCPToolDefinition[]
   readonly catalog: CreateTapeToolCatalogFactInput
   readonly surface: Omit<CreateTapeToolSurfaceFactInput, 'manifestHash' | 'catalog'>
-  /** Explicitly null outside CLI Programmatic Views. */
   readonly programmaticSurface: Omit<
     CreateTapeProgrammaticToolSurfaceFactInput,
     'manifestHash' | 'catalog' | 'contractBearing'
@@ -223,7 +210,6 @@ export interface TapeToolSurfaceFactRecord {
   readonly fact: TapeToolSurfaceFact
 }
 
-/** Recovery-only reader. Ordinary tool dispatch must use its process-live capability snapshot. */
 export interface TapeToolSurfaceViewReader {
   listToolSurfaceFactsByMessage(sessionId: string, messageId: string): TapeToolSurfaceFactRecord[]
   listToolSurfaceFactsByMessageRequest(
@@ -234,7 +220,6 @@ export interface TapeToolSurfaceViewReader {
 }
 
 export interface TapeToolFactAppendReceipt extends TapeEntryRef {
-  /** Present only for a ToolSearch result in a canonical Tape incarnation. */
   readonly toolResult: TapeToolResultFactReference | null
 }
 
@@ -303,7 +288,6 @@ export interface ExecutionJournalWriter {
   commitRunTerminal(input: CommitExecutionRunTerminalInput): ExecutionJournalCommitReceipt
 }
 
-/** Reserved for process-live parent runtimes; ordinary tools do not receive it. */
 export interface NestedExecutionJournalWriter {
   commitNestedDispatch(input: CommitNestedExecutionDispatchInput): ExecutionJournalCommitReceipt
   commitNestedToolOutcome(
@@ -313,11 +297,6 @@ export interface NestedExecutionJournalWriter {
 
 export interface ExecutionJournalRecoveryReader {
   classifyRecoveryCandidates(): ExecutionRecoveryReport[]
-  /**
-   * Recovery-only replay fence. Deferred T1 uses a fresh physical Run identity, so Journal v1
-   * conservatively treats any matching message/tool-call dispatch as spent. Ordinary dispatch
-   * must not query Journal facts.
-   */
   hasAnyCommittedDispatchForMessageToolCall(
     sessionId: string,
     messageId: string,
@@ -325,7 +304,6 @@ export interface ExecutionJournalRecoveryReader {
   ): boolean
 }
 
-/** Read-only historical projection for renderer audit; never grants or participates in dispatch. */
 export interface ExecutionJournalAuditReader {
   listNestedExecutionAuditForMessage(
     sessionId: string,
@@ -337,8 +315,6 @@ export interface ExecutionJournalAuditReader {
   ): readonly string[]
 }
 
-// The DeepChat provider loop needs the coordinated Tape contract as one collaborator; splitting it
-// into individual fields describes the capability types rather than the dependency.
 export interface DeepChatLoopTapePort
   extends
     TapeReconciliationPort,
@@ -383,17 +359,11 @@ export type TapeContextOccupancyEvidence = {
   latestReconstructionAnchorEntryId: number | null
 }
 
-/** Context occupancy reads the latest View manifest, its provider attempt and the anchor cursor. */
 export interface TapeContextOccupancyReader {
   getContextOccupancyEvidence(sessionId: string): TapeContextOccupancyEvidence
 }
 
 export interface TapeAnchorWriter {
-  /**
-   * Compound Session settings updates require this writer to share the caller's synchronous
-   * SQLite connection and transaction context. Cross-connection or asynchronous adapters cannot
-   * preserve summary-and-anchor atomicity.
-   */
   appendAnchor(input: TapeAnchorAppendInput): DeepChatTapeEntryRow
 }
 

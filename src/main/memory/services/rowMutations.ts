@@ -359,10 +359,6 @@ export class MemoryRowMutations {
     return { action: 'superseded', id: newId, supersededId: row.id, created: true }
   }
 
-  // Shared by the primary provenance-hit branch and the UNIQUE-constraint recovery branch above so
-  // both resolve a manual edit into an existing owner with identical semantics: refuse conflict
-  // participants outright (M1), and only overwrite metadata fields the caller's patch actually
-  // provided (M3) rather than whatever the edited row's fully-resolved candidate happens to carry.
   private resolveManualEditFold(
     agentId: string,
     row: AgentMemoryRow,

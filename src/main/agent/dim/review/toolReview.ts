@@ -15,7 +15,6 @@ import { truncateReviewText } from './reviewText'
 
 export interface DimToolReviewOptions {
   reviewer: ToolPermissionReviewerDependencies
-  /** Resolves the bound desktop owner of a native session, or throws when it has none. */
   owner(
     nativeSessionId: string,
     signal: AbortSignal
@@ -95,10 +94,6 @@ function permissionOf(request: DimToolReviewRequest): ToolPermissionReviewReques
   }
 }
 
-/**
- * Reviews one native call dim would ask the user about. Any failure answers `ask_user`, which
- * leaves dim's own approval prompt in place.
- */
 export function createDimToolReview(options: DimToolReviewOptions) {
   return async (
     request: DimToolReviewRequest,

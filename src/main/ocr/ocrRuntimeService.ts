@@ -54,7 +54,6 @@ export class OcrRuntimeBusyError extends Error {
   }
 }
 
-/** Lazily owns the offline OCR helper, engine, and derived cache for the application lifetime. */
 export class OcrRuntimeService {
   private readonly resolver: OcrRuntimeAssetResolver
   private availabilityPromise: Promise<OcrRuntimeAvailability> | null = null

@@ -1,4 +1,3 @@
-//! Product decision vocabulary and Workers AI envelope adaptation; Aimux owns decisions.
 use aimux_core::decision_model::{DecideOptions, decide};
 use aimux_core::{AbortSignal, Provider};
 use aimux_provider_utils::fetch::{Fetch, FetchError, FetchFunction, FetchRequest, FetchResponse};

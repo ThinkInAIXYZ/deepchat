@@ -1,8 +1,3 @@
-/**
- * Simple SVG Content Sanitizer
- * Sanitizes SVG content to prevent XSS attacks using regex-based approach
- */
-
 export interface SanitizeOptions {
   allowExternalResources?: boolean
   allowScripts?: boolean
@@ -14,7 +9,7 @@ const DEFAULT_OPTIONS: Required<SanitizeOptions> = {
   allowExternalResources: false,
   allowScripts: false,
   allowForeignObjects: false,
-  maxSize: 1024 * 1024 // 1MB limit
+  maxSize: 1024 * 1024
 }
 
 const HTML_ENTITY_MAP: Record<string, string> = {
@@ -29,8 +24,6 @@ const HTML_ENTITY_MAP: Record<string, string> = {
   tab: '\t'
 }
 
-// No need for detailed whitelists in this simplified approach
-
 export class SVGSanitizer {
   private options: Required<SanitizeOptions>
 
@@ -38,19 +31,12 @@ export class SVGSanitizer {
     this.options = { ...DEFAULT_OPTIONS, ...options }
   }
 
-  /**
-   * Sanitize SVG content using regex-based approach
-   * @param svgContent Raw SVG content string
-   * @returns Sanitized SVG content or null if invalid
-   */
   sanitize(svgContent: string): string | null {
     try {
-      // Basic validation
       if (!svgContent || typeof svgContent !== 'string') {
         return null
       }
 
-      // Size check
       if (svgContent.length > this.options.maxSize) {
         console.warn('SVG content exceeds maximum size limit')
         return null
@@ -58,36 +44,27 @@ export class SVGSanitizer {
 
       svgContent = this.stripProlog(svgContent)
 
-      // Basic SVG structure validation
       if (!this.isValidSVGStructure(svgContent)) {
         console.warn('Invalid SVG structure')
         return null
       }
 
-      // Remove dangerous content step by step
       let sanitized = svgContent
 
-      // 1. Remove comments and CDATA sections
       sanitized = this.removeComments(sanitized)
 
-      // 2. Remove script tags and their content
       sanitized = this.removeScriptTags(sanitized)
 
-      // 3. Remove or sanitize foreignObject elements
       if (!this.options.allowForeignObjects) {
         sanitized = this.removeForeignObjects(sanitized)
       }
 
-      // 4. Remove dangerous attributes
       sanitized = this.removeDangerousAttributes(sanitized)
 
-      // 5. Remove dangerous event handlers
       sanitized = this.removeEventHandlers(sanitized)
 
-      // 6. Sanitize URLs and protocols
       sanitized = this.sanitizeUrls(sanitized)
 
-      // 7. Final validation
       if (!this.validateFinalOutput(sanitized)) {
         return null
       }
@@ -99,10 +76,6 @@ export class SVGSanitizer {
     }
   }
 
-  /**
-   * Strip XML declarations, XML-prefixed processing instructions (such as xml-stylesheet),
-   * comments, and DOCTYPE declarations without an internal subset before the SVG root.
-   */
   private stripProlog(content: string): string {
     let index = 0
 
@@ -141,7 +114,6 @@ export class SVGSanitizer {
         index = content.indexOf(char, index + 1)
         if (index === -1) return -1
       } else if (char === '[') {
-        // Reject internal subsets because they can declare entities.
         return -1
       } else if (char === '>') {
         return index + 1
@@ -150,26 +122,17 @@ export class SVGSanitizer {
     return -1
   }
 
-  /**
-   * Validate basic SVG structure
-   */
   private isValidSVGStructure(content: string): boolean {
-    // Must contain opening and closing svg tags
     const hasSvgTags = /<svg[^>]*>[\s\S]*<\/svg>/i.test(content)
     if (!hasSvgTags) return false
 
-    // Must start with svg tag (after whitespace)
     const startsWithSvg = /^\s*<svg/i.test(content.trim())
     if (!startsWithSvg) return false
 
     return true
   }
 
-  /**
-   * Remove dangerous comments and CDATA sections, keep safe ones
-   */
   private removeComments(content: string): string {
-    // Remove only dangerous comments that contain scripts or dangerous content
     content = content.replace(/<!--[\s\S]*?-->/g, (match) => {
       if (
         /<script/i.test(match) ||
@@ -180,47 +143,36 @@ export class SVGSanitizer {
         console.warn('Dangerous comment removed from SVG')
         return ''
       }
-      return match // Keep safe comments
+      return match
     })
 
-    // Remove dangerous CDATA sections
     content = content.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, (match) => {
       if (/<script/i.test(match) || /javascript:/i.test(match) || /vbscript:/i.test(match)) {
         console.warn('Dangerous CDATA section removed from SVG')
         return ''
       }
-      return match // Keep safe CDATA
+      return match
     })
 
     return content
   }
 
-  /**
-   * Remove script tags and their content
-   */
   private removeScriptTags(content: string): string {
     return content.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
   }
 
-  /**
-   * Remove foreignObject elements and their content
-   */
   private removeForeignObjects(content: string): string {
     return content.replace(/<foreignObject[^>]*>[\s\S]*?<\/foreignObject>/gi, '')
   }
 
-  /**
-   * Remove dangerous attributes from all elements
-   */
   private removeDangerousAttributes(content: string): string {
-    // Remove dangerous attributes using regex
     const dangerousAttrPatterns = [
-      /\son[a-z]+\s*=\s*["'][^"']*["']/gi, // Event handlers
-      /\sjavascript\s*:\s*[^"'\s>]*/gi, // javascript: protocol
-      /\svbscript\s*:\s*[^"'\s>]*/gi, // vbscript: protocol
-      /\sdata\s*:\s*text\/html[^"'\s>]*/gi, // data:text/html
-      /\sstyle\s*=\s*["'][^"']*expression\s*\([^"']*["']/gi, // CSS expressions
-      /\sstyle\s*=\s*["'][^"']*javascript\s*:[^"']*["']/gi // CSS javascript
+      /\son[a-z]+\s*=\s*["'][^"']*["']/gi,
+      /\sjavascript\s*:\s*[^"'\s>]*/gi,
+      /\svbscript\s*:\s*[^"'\s>]*/gi,
+      /\sdata\s*:\s*text\/html[^"'\s>]*/gi,
+      /\sstyle\s*=\s*["'][^"']*expression\s*\([^"']*["']/gi,
+      /\sstyle\s*=\s*["'][^"']*javascript\s*:[^"']*["']/gi
     ]
 
     let result = content
@@ -231,9 +183,6 @@ export class SVGSanitizer {
     return result
   }
 
-  /**
-   * Remove event handlers
-   */
   private removeEventHandlers(content: string): string {
     const eventHandlers = [
       'onclick',
@@ -282,11 +231,7 @@ export class SVGSanitizer {
     return result
   }
 
-  /**
-   * Sanitize URLs and dangerous protocols
-   */
   private sanitizeUrls(content: string): string {
-    // Remove dangerous protocols from href, src, and xlink:href attributes
     let result = content
 
     result = result.replace(
@@ -307,9 +252,6 @@ export class SVGSanitizer {
     return result
   }
 
-  /**
-   * Decode HTML entities the browser would resolve before URL navigation.
-   */
   private decodeHtmlEntities(value: string): string {
     let decoded = value
 
@@ -398,20 +340,16 @@ export class SVGSanitizer {
     return !this.options.allowExternalResources && /^https?:/.test(normalized)
   }
 
-  /**
-   * Check if content contains dangerous patterns
-   */
   private containsDangerousContent(content: string): boolean {
     const decodedContent = this.decodeHtmlEntities(content)
     const dangerousPatterns = [
       /<script/i,
       /javascript:/i,
       /vbscript:/i,
-      /on\w+\s*=/i, // Event handlers
+      /on\w+\s*=/i,
       /expression\s*\(/i,
       /import\s*['"]/i,
       /@import/i,
-      // Only dangerous CDATA that might contain scripts
       /<!\[CDATA\[[\s\S]*?<script/i,
       /<!\[CDATA\[[\s\S]*?javascript:/i,
       /<foreignObject/i,
@@ -426,7 +364,6 @@ export class SVGSanitizer {
       }
     }
 
-    // Check for dangerous content in comments (scripts in comments)
     const commentPattern = /<!--[\s\S]*?-->/g
     let match
     while ((match = commentPattern.exec(content)) !== null) {
@@ -439,11 +376,7 @@ export class SVGSanitizer {
     return false
   }
 
-  /**
-   * Final validation of the output
-   */
   private validateFinalOutput(output: string): boolean {
-    // Ensure it starts with <svg and contains no dangerous content
     if (!output.trim().startsWith('<svg')) {
       return false
     }
@@ -452,7 +385,6 @@ export class SVGSanitizer {
       return false
     }
 
-    // Ensure it ends with </svg>
     if (!output.trim().endsWith('</svg>')) {
       return false
     }
@@ -461,10 +393,8 @@ export class SVGSanitizer {
   }
 }
 
-// Export singleton instance for easy use
 export const svgSanitizer = new SVGSanitizer({
   maxSize: 1024 * 1024
 })
 
-// Export factory function for custom options
 export const createSVGSanitizer = (options?: SanitizeOptions) => new SVGSanitizer(options)

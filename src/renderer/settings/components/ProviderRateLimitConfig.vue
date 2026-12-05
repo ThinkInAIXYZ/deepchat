@@ -42,7 +42,6 @@
         </div>
       </div>
 
-      <!-- 状态显示 -->
       <div v-if="status" class="space-y-2 text-xs">
         <div class="flex justify-between">
           <span class="text-muted-foreground">{{ t('settings.rateLimit.lastRequestTime') }}:</span>

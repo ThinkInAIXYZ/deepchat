@@ -152,8 +152,6 @@ export class AcpSessionManager {
     const resolvedWorkdir = this.sessionPersistence.resolveWorkdir(workdir)
     const existing = this.sessionsByConversation.get(conversationId)
     if (existing && existing.agentId === agent.id && existing.workdir === resolvedWorkdir) {
-      // Reuse existing session, but update hooks for new conversation turn
-      // Clean up old handlers
       existing.detachHandlers.forEach((dispose) => {
         try {
           dispose()
@@ -161,7 +159,6 @@ export class AcpSessionManager {
           console.warn('[ACP] Failed to dispose old session handler:', error)
         }
       })
-      // Register new handlers
       existing.detachHandlers = this.attachSessionHooks(
         conversationId,
         agent.id,
@@ -184,7 +181,6 @@ export class AcpSessionManager {
 
     const inflight = this.pendingSessions.get(conversationId)
     if (inflight) {
-      // Initialization cancellation is conversation-scoped: aborting any waiter rejects all waiters.
       return await this.waitForPendingInitialization(conversationId, inflight, signal)
     }
 
@@ -987,7 +983,6 @@ export class AcpSessionManager {
 
       const legacyModeState = getLegacyModeState(configState)
 
-      // Extract modes from response if available
       const availableModes =
         legacyModeState?.availableModes ??
         responseModeState?.availableModes?.map((mode) => ({
@@ -1017,7 +1012,6 @@ export class AcpSessionManager {
       handle.availableModes = availableModes
       handle.currentModeId = currentModeId
 
-      // Log available modes for the agent
       if (availableModes && availableModes.length > 0) {
         console.info(
           `[ACP] Agent "${agent.name}" (${agent.id}) supports modes: [${availableModes.map((m) => m.id).join(', ')}], ` +

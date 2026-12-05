@@ -141,10 +141,6 @@ export class DeepChatMemoryIngestionProjectionTable
     )
   }
 
-  /**
-   * Applies one authoritative Tape append when the projection was current immediately before it.
-   * Returning false means the projection is deliberately stale and must be rebuilt before reading.
-   */
   applyAppendedEntry(row: DeepChatTapeEntryRow, previousSessionMaxEntryId: number): boolean {
     const meta = this.getSessionMeta(row.session_id)
     const canInitialize = meta === null && previousSessionMaxEntryId === 0
@@ -157,7 +153,6 @@ export class DeepChatMemoryIngestionProjectionTable
       return false
     }
 
-    // Behavioral context is deliberately inert for Memory, but still advances the projection head.
     if (row.kind === 'context') {
       this.writeMeta(row.session_id, row.entry_id)
       return true
@@ -203,8 +198,6 @@ export class DeepChatMemoryIngestionProjectionTable
              WHERE session_id = ? AND message_id = ?`
           )
           .run(row.session_id, identity.messageId)
-        // Final tool facts legitimately arrive before the sent/error assistant message in the live
-        // tool loop. The later message derives the same flag from shared effective semantics.
       }
     }
 
@@ -282,8 +275,6 @@ export class DeepChatMemoryIngestionProjectionTable
     toOrderSeqInclusive: number
   ): DeepChatMemoryIngestionCurrentRange {
     this.perfObserver?.increment('repositoryCalls')
-    // Read-only infrastructure exception: the Tape head and projection head must be observed by
-    // one SQL statement so concurrent appends cannot create a false-current projection window.
     const records = this.db
       .prepare(
         `WITH state AS (

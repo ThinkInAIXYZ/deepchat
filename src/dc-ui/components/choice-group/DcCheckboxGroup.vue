@@ -25,7 +25,6 @@ const labelId = (index: number) => `${uid}-option-${index}`
 
 const isChecked = (option: DcChoiceOption): boolean => props.modelValue.includes(option.value)
 
-// Emit in options order (not click order) so submitted answers read naturally.
 const setChecked = (option: DcChoiceOption, checked: boolean) => {
   const selected = new Set(props.modelValue)
   if (checked) {
@@ -39,9 +38,6 @@ const setChecked = (option: DcChoiceOption, checked: boolean) => {
   )
 }
 
-// The row handles mouse toggling itself instead of relying on native label
-// forwarding, which misfires against reka-ui's button-based checkbox. Clicks
-// that land on the checkbox are ignored here and handled by its own emit.
 const onRowClick = (option: DcChoiceOption, event: MouseEvent) => {
   if ((event.target as HTMLElement).closest('[data-slot="checkbox"]')) return
   if (props.disabled || option.disabled) return

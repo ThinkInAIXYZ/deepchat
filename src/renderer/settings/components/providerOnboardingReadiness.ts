@@ -2,7 +2,6 @@ import type { AWS_BEDROCK_PROVIDER, LLM_PROVIDER, VERTEX_PROVIDER } from '@share
 
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 
-// OpenLLM and Rapid-MLX support keyless local setup. Remote endpoints still require a key.
 const isKeylessLocalProvider = (provider: LLM_PROVIDER) => {
   if (provider.id !== 'openllm' && provider.id !== 'rapid-mlx') return false
   try {
@@ -16,7 +15,6 @@ const isKeylessLocalProvider = (provider: LLM_PROVIDER) => {
 export const isProviderReadyForOnboarding = (provider: LLM_PROVIDER) => {
   if (!provider.enable) return false
 
-  // The main process enables ChatGPT only after a validated sign-in with plan permission.
   if (provider.id === 'chatgpt') return true
 
   if (provider.apiType === 'ollama') {

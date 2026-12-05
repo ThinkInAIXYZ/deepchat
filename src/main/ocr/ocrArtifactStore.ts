@@ -312,9 +312,7 @@ function createSqliteBackend(
   } catch (error) {
     try {
       db.close()
-    } catch {
-      // Preserve the initialization error used to decide whether the derived cache is rebuildable.
-    }
+    } catch {}
     throw error
   }
 }

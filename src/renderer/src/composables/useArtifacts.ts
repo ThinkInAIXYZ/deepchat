@@ -24,7 +24,6 @@ export interface ProcessedPart {
   }
 }
 
-// 定义可接受的artifact类型
 type ArtifactType =
   | 'application/vnd.ant.code'
   | 'text/markdown'
@@ -51,7 +50,6 @@ export const useBlockContent = (props: { block: ArtifactSourceBlock }) => {
   }
 }
 
-// Precompiled once — never construct RegExp inside the scan loop.
 const ATTRIBUTE_REGEX = /(\w+)="([^"]*)"/g
 const THINKING_CLOSED_RE = /<antThinking>(.*?)<\/antThinking>/s
 const THINKING_UNCLOSED_RE = /<antThinking>([^<]*)/s
@@ -63,7 +61,6 @@ const TOOL_RESPONSE_OPEN_RE = /<tool_response(?:\s+([^>]*))?>/
 const TOOL_CALL_END_OPEN_RE = /<tool_call_end(?:\s+([^>]*))?>/
 const TOOL_CALL_ERROR_OPEN_RE = /<tool_call_error(?:\s+([^>]*))?>/
 const MAX_TOOL_CALLS_OPEN_RE = /<maximum_tool_calls_reached(?:\s+([^>]*))?>/
-// Longer tool_* names first so tool_call does not steal tool_call_end / error.
 const NEXT_TAG_RE =
   /<(antThinking|antArtifact|tool_call_error|tool_call_end|tool_response|tool_call|maximum_tool_calls_reached)\b/g
 const TOOL_RELATED_OPEN_RES = [
@@ -97,7 +94,6 @@ type ParsedTagMatch = {
   unclosed?: boolean
 }
 
-/** Map NEXT_TAG_RE capture groups (literal tag names) onto internal kinds. */
 function tagKindFromProbe(raw: string): TagKind | null {
   switch (raw) {
     case 'antThinking':
@@ -115,12 +111,10 @@ function tagKindFromProbe(raw: string): TagKind | null {
   }
 }
 
-// Last-parse memo: streaming recomputes with the same string many times per frame.
 let lastGeneratePartContent: string | null = null
 let lastGeneratePartStatus: DisplayAssistantMessageBlock['status'] | null = null
 let lastGeneratePartResult: ProcessedPart[] | null = null
 
-// 辅助函数：解析标签属性
 function parseAttributes(attributesStr?: string): Record<string, string> {
   const attributes: Record<string, string> = {}
   if (!attributesStr) return attributes
@@ -280,7 +274,6 @@ function buildUnclosedArtifactPart(match: RegExpExecArray): ProcessedPart {
   }
 }
 
-/** Parse historical message markup without launching artifact previews. */
 export function generatePart(
   content: string,
   status: DisplayAssistantMessageBlock['status']

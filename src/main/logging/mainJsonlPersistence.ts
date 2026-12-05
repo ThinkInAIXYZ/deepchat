@@ -148,9 +148,7 @@ export class MainJsonlPersistence implements MainLogPersistence {
     } catch (error) {
       try {
         this.fs.closeSync(descriptor)
-      } catch {
-        // Preserve the validation failure that made the descriptor unsafe to retain.
-      }
+      } catch {}
       throw error
     }
   }
@@ -334,9 +332,7 @@ export class MainJsonlPersistence implements MainLogPersistence {
     this.enabled = false
     try {
       this.closeActiveFile()
-    } catch {
-      // Persistence is already permanently disabled for this process.
-    }
+    } catch {}
   }
 }
 

@@ -107,11 +107,6 @@ function normalizeImagePayload(data: string, mimeType: string): string {
   return `data:${mimeType || 'image/png'};base64,${trimmed}`
 }
 
-/**
- * Normalizes a preview payload before it is handed to the image cache: lowercases a case-insensitive
- * `data:` scheme so `imageCache`'s base64 router recognizes it, and wraps bare base64 into a full
- * data URL. Non-base64 references (HTTP(S) URLs, `imgcache://`) are returned unchanged.
- */
 function normalizeBackstopPreviewData(data: string, mimeType: string): string {
   const trimmed = data.trim()
   if (/^data:/i.test(trimmed)) {
@@ -370,16 +365,6 @@ export async function extractToolCallImagePreviews(
   return (await prepareToolCallImageContent(params)).imagePreviews
 }
 
-/**
- * Backstop for tools that return `imagePreviews` directly (bypassing extraction): rewrites any
- * inline base64 payload (data URL or bare base64, in any casing) to an on-disk `imgcache://`
- * reference to reduce payloads reaching message persistence, IPC, and the renderer. Previews
- * that cannot be cached are left unchanged. At most `MAX_TOOL_CALL_IMAGE_PREVIEWS` distinct
- * inline payloads are processed per call; duplicates and excess inline previews are dropped.
- *
- * Tools returning `imagePreviews` directly must keep inline image data out of textual `content`;
- * this helper only rewrites the preview array.
- */
 export async function cacheToolCallImagePreviews(params: {
   imagePreviews: ToolCallImagePreview[]
   cacheImage?: CacheImageCallback

@@ -1,4 +1,3 @@
-//! Product consent preferences are advice to dim's permission/approval owners.
 use dim_agent_capabilities::{
     host::HostFuture,
     permission::{
@@ -16,9 +15,7 @@ use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
-/// The desktop reviewer has its own 30 s budget; this bounds a stalled gateway.
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(35);
-/// A review verdict is a few hundred bytes.
 const REVIEW_REPLY_BYTES: usize = 64 * 1024;
 
 pub fn install(builder: &mut AgentBuilder) {
@@ -67,9 +64,6 @@ impl AdviseTool for Advice {
             .and_then(|metadata| metadata.extensions.get("deepchatPermissionMode"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or_else(|| {
-                // Native delegation copies its leader's current policy. Internal
-                // branches may have no desktop model metadata; honor that native
-                // FullAccess grant instead of adding a default consent prompt.
                 if self.policy.get().policy.preset == PermissionPreset::FullAccess {
                     "full_access"
                 } else {
@@ -83,9 +77,6 @@ impl AdviseTool for Advice {
                 })
             });
         }
-        // `auto_approve` reviews every call that changes state, as the desktop reviewer did:
-        // Allow answers dim's own question, Ask overrides dim's own allow, and dim's deny
-        // still wins over any advice.
         if mode == "auto_approve"
             && !matches!(request.risk.as_deref(), Some("read_filesystem" | "session"))
         {
@@ -104,7 +95,6 @@ impl AdviseTool for Advice {
     }
 }
 
-/// Every failure asks the user, never leaving a call admitted without a verdict.
 async fn review(
     session_id: String,
     request: ToolAdviceRequest,
@@ -118,7 +108,6 @@ async fn review(
     };
     let call_id = match &request.source {
         BranchSource::Tool { call_id, .. } => call_id.clone(),
-        // Host operations are not model calls, so their own decision stands.
         _ => return Ok(ToolAdviceReply::None),
     };
     let reply = tokio::time::timeout(
@@ -191,7 +180,6 @@ impl DynPlugin for Consent {
                 "deepchat-mcp-labels",
                 &["approval/request", "step/tool-call"],
                 move |mut draft| {
-                    // Persist pinned labels for replay; policy, hooks and dispatch use call.name.
                     match &mut draft.kind {
                         EventKind::ApprovalRequest(request) => {
                             if let BranchSource::Tool { request_id, .. } = &request.source

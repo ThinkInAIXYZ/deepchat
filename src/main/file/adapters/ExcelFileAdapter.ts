@@ -36,7 +36,6 @@ export class ExcelFileAdapter extends BaseFileAdapter {
     const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1:A1')
     const rows: string[][] = []
 
-    // Get all cell data
     for (let r = range.s.r; r <= range.e.r; r++) {
       const row: string[] = []
       for (let c = range.s.c; c <= range.e.c; c++) {
@@ -47,7 +46,6 @@ export class ExcelFileAdapter extends BaseFileAdapter {
       rows.push(row)
     }
 
-    // 转换为格式化的字符串
     return rows.map((row) => row.join('\t')).join('\n')
   }
 
@@ -69,8 +67,6 @@ export class ExcelFileAdapter extends BaseFileAdapter {
     const workbook = await this.loadWorkbook()
     if (!workbook) return this.fileContent
 
-    // const stats = await fs.stat(this.filePath)
-
     const fileDescription = `
     # Excel File Description
 
@@ -79,7 +75,6 @@ export class ExcelFileAdapter extends BaseFileAdapter {
 
     ## Sheets Information\n`
 
-    // Generate preview for each worksheet
     const sheetsContent = workbook.SheetNames.map((sheetName) => {
       const sheet = workbook.Sheets[sheetName]
       const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1:A1')

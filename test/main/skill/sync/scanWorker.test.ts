@@ -29,8 +29,7 @@ beforeAll(async () => {
     ],
     { cwd: process.cwd(), stdio: 'pipe' }
   )
-  const load = (name: string) =>
-    import(/* @vite-ignore */ pathToFileURL(path.join(buildDir, 'main', name)).href)
+  const load = (name: string) => import(pathToFileURL(path.join(buildDir, 'main', name)).href)
   ;({ scanAndDetectDiscoveriesInWorker, scanExternalToolsInWorker } = await load('scanWorker.mjs'))
   ;({ ToolScanner } = await load('toolScanner.mjs'))
   ;({ compareWithCacheAndSkills } = await load('discoveries.mjs'))

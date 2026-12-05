@@ -32,8 +32,6 @@ export async function continueGuidedOnboardingFromSettings(options: {
   let { state } = options
   let stepId = resolveGuidedOnboardingResumeStepId(state)
 
-  // Re-read stale or missing state before choosing the destination. This keeps
-  // same-window Settings navigation and the typed main-window handoff aligned.
   if (!stepId) {
     try {
       state = await createOnboardingClient().getState()

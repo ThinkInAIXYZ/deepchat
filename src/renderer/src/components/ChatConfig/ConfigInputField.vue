@@ -1,10 +1,8 @@
 <script setup lang="ts">
-// === Components ===
 import { Input } from '@shadcn/components/ui/input'
 import { Label } from '@shadcn/components/ui/label'
 import ConfigFieldHeader from './ConfigFieldHeader.vue'
 
-// === Props ===
 defineProps<{
   icon: string
   label: string

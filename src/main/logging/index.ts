@@ -42,9 +42,7 @@ export function setMainLoggingEnabled(enabled: boolean): void {
 export function reportNativeMainError(message: string, error: unknown): void {
   try {
     originalConsole.error(message, error)
-  } catch {
-    // Native diagnostics must not affect Main lifecycle or recovery behavior.
-  }
+  } catch {}
 }
 
 export function reportMainStartupComponentFailure(

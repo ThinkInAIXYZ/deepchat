@@ -1,6 +1,5 @@
 import { paths } from './assets/tabler-outline.js'
 
-// The views use Lucide-style names. The values below are original Tabler outline names.
 const aliases = {
   'app-window': 'browser',
   'at-sign': 'at',

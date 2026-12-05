@@ -20,8 +20,6 @@ export default defineConfig({
     }
   }],
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
-  // The review fixtures render prose, tables and code. D2 is an uninstalled optional peer.
-  // Resolve that lazy import during dev optimization as well as during the production build.
   optimizeDeps: {
     esbuildOptions: { plugins: [{
       name: 'optional-d2-diagrams',
@@ -34,7 +32,6 @@ export default defineConfig({
   build: {
     target: 'es2022',
     license: { fileName: 'THIRD-PARTY.md' },
-    // Classic script and a single stylesheet also work when double-clicking an HTML file.
     lib: { entry: `${root}main.js`, name: 'DeepChatReview', formats: ['iife'], fileName: () => 'review.js', cssFileName: 'review' },
     rollupOptions: { external: id => optionalRenderers.test(id) }
   }

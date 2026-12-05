@@ -12,11 +12,7 @@ type ExtendedCheckboxProps = Omit<CheckboxRootProps, "modelValue"> & {
 
 const props = defineProps<ExtendedCheckboxProps>()
 
-// Explicit undefined defaults opt out of Vue's boolean-prop casting: an
-// absent model must stay undefined so the other model can drive the state
-// instead of pinning it to false.
 const modelValue = defineModel<boolean | "indeterminate">({ default: undefined as never })
-/** Optional alias that allows using v-model:checked */
 const checked = defineModel<boolean>("checked", { default: undefined as never })
 
 const resolvedModelValue = computed<CheckboxRootProps["modelValue"]>(
@@ -30,8 +26,6 @@ const forwardedProps = computed<Omit<ExtendedCheckboxProps, "class">>(() => {
 
 const handleUpdate = (value: boolean | "indeterminate") => {
   modelValue.value = value
-  // Only mirror into the alias when it is actually in use; writing an unbound
-  // defineModel stores a local value that would shadow modelValue above.
   if (checked.value !== undefined) {
     checked.value = value === "indeterminate" ? true : value
   }

@@ -222,7 +222,6 @@ describeIfNativeSqlite('SessionReferences', () => {
     const liveReader = data.sessionReferences
     const reference = await liveReader.resolve('source')
     expect(reference.tapeIncarnationId).toMatch(/^legacy:[0-9a-f]{64}$/)
-    // Historical sources must not be silently promoted to UUID-only runtime authority.
     expect(() => data.tapeStore.getTapeIncarnationId('source')).toThrow(/bootstrap/i)
     grant('source', reference.tapeIncarnationId)
     addMessage({ id: 'old', orderSeq: 1, content: 'old evidence', searchText: 'old evidence' })
@@ -426,8 +425,6 @@ describeIfNativeSqlite('SessionReferences', () => {
     expect(first.items.map((item) => item.messageId)).toEqual(['m1', 'm2'])
     expect(first.nextCursor).toEqual(expect.any(String))
 
-    // Use the same mutation as SessionTranscript.shiftMessagesFrom. Shifting only unread
-    // messages also invalidates the high-water, even if the last returned message stays put.
     messages.incrementOrderSeqFrom('source', from, 100)
     await expect(
       makeReader().read('caller', { ...input, cursor: first.nextCursor! })
@@ -459,10 +456,8 @@ describeIfNativeSqlite('SessionReferences', () => {
       items: [{ messageId: 'evidence' }]
     })
 
-    // Sync replaces transcript/Tape rows, then removes the rebuildable search documents.
     search.deleteBySession('source')
     await expect(reader.read('caller', input)).rejects.toThrow(/index is incomplete.*messages/i)
-    // Missing user previews must not make an empty assistant-only search fail.
     await expect(reader.read('caller', { ...input, role: 'assistant' })).resolves.toMatchObject({
       items: [],
       hasMore: false
@@ -564,7 +559,6 @@ describeIfNativeSqlite('SessionReferences', () => {
       message: { content: 'A'.repeat(808) },
       hasMore: false
     })
-    // A replacement within the same millisecond and with the same length must still invalidate.
     db.prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?').run(
       'B'.repeat(9000),
       'long'
@@ -575,7 +569,6 @@ describeIfNativeSqlite('SessionReferences', () => {
     await expect(reader.read('caller', input)).resolves.toMatchObject({
       message: { content: 'B'.repeat(8192) }
     })
-    // A match with an older fact must not hide disagreement with the latest revision.
     db.prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?').run(
       'A'.repeat(9000),
       'long'

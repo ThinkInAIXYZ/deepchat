@@ -20,7 +20,6 @@ function object(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-/** Passive diagnostics use canonical plugin queries, including retired owned generations. */
 export class DimMemoryViews {
   constructor(
     private readonly options: {

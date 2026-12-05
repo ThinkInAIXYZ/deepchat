@@ -11,7 +11,6 @@ import fs from 'fs/promises'
 import path from 'path'
 import os from 'os'
 
-// Mock the mime detection module
 vi.mock('../../../src/main/file/mime', () => ({
   detectMimeType: vi.fn(),
   getMimeTypeAdapterMap: vi.fn()
@@ -23,14 +22,12 @@ describe('FileValidationService', () => {
   let testFile: string
 
   beforeEach(async () => {
-    // Create a temporary directory for testing
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'file-validation-test-'))
     testFile = path.join(tempDir, 'test.txt')
     await fs.writeFile(testFile, 'Test content', 'utf-8')
 
     service = new FileValidationService()
 
-    // Setup default mock for getMimeTypeAdapterMap
     const mockAdapterMap = new Map([
       ['text/plain', TextFileAdapter],
       ['text/markdown', TextFileAdapter],
@@ -50,7 +47,6 @@ describe('FileValidationService', () => {
   })
 
   afterEach(async () => {
-    // Clean up temporary directory
     await fs.rm(tempDir, { recursive: true, force: true })
     vi.clearAllMocks()
   })

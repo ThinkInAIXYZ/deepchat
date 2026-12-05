@@ -5,7 +5,6 @@ import { ChildProcessRegistry } from '@/agent/shared/process/childProcessRegistr
 import { terminateProcessTree } from '@/agent/shared/process/processTree'
 import type { SyncTunnelConfig, SyncTunnelStatus } from '@shared/contracts/routes/syncHost.routes'
 
-/** Owns only the connector launched by this profile. Tokens never enter arguments or logs. */
 export class SyncTunnel {
   private child: ChildProcess | null = null
   private timer: NodeJS.Timeout | null = null
@@ -37,7 +36,6 @@ export class SyncTunnel {
       const executable = this.resolveBinary()
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
       const configPath = path.join(this.directory, 'connector.yml')
-      // An explicit empty config prevents ~/.cloudflared settings leaking into this connector.
       await writeFile(configPath, '{}\n', { mode: 0o600 })
       const args = ['tunnel', '--config', configPath, '--no-autoupdate', '--protocol', 'auto']
       if (config.mode === 'named') {
@@ -47,7 +45,6 @@ export class SyncTunnel {
         args.push('--url', `http://127.0.0.1:${port}`)
       }
       const env = { ...process.env }
-      // Do not inherit a different tunnel identity from the launching shell.
       for (const key of Object.keys(env)) if (key.startsWith('TUNNEL_')) delete env[key]
       if (token) env.TUNNEL_TOKEN = token
       const child = spawn(executable, args, {
@@ -147,7 +144,6 @@ export class SyncTunnel {
     this.current.phase = 'failed'
     this.current.error ??= 'sync.tunnel.error.tunnelFailed'
     this.changed?.()
-    // Keep the handle until stop confirms termination, including a startup timeout.
   }
 
   private clearTimer(): void {

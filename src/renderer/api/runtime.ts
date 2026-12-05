@@ -1,4 +1,4 @@
-import { windowGetRuntimeIdentityRoute } from '@shared/contracts/routes'
+import * as routes from '@shared/contracts/routes/window.routes'
 import { getDeepchatBridge } from './core'
 
 type RendererRuntimeApi = Window['api']
@@ -21,7 +21,7 @@ function getRendererRuntimeApi(): RendererRuntimeApi {
 async function getRuntimeIdentity(): Promise<RuntimeIdentity> {
   if (!runtimeIdentityPromise) {
     runtimeIdentityPromise = getDeepchatBridge()
-      .invoke(windowGetRuntimeIdentityRoute.name, {})
+      .invoke(routes.windowGetRuntimeIdentityRoute.name, {})
       .then((result) => ({
         windowId: result.windowId,
         webContentsId: result.webContentsId

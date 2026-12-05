@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { RemoteBindingStore } from '@/remote/binding/store'
 import { createPairCode } from '@/remote/types'
 
-// Wrap (not replace) randomInt so the real CSPRNG still runs while calls stay observable.
 const { randomIntSpy } = vi.hoisted(() => ({ randomIntSpy: vi.fn() }))
 vi.mock('node:crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:crypto')>()

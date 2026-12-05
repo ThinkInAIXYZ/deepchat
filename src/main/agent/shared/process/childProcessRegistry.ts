@@ -86,7 +86,6 @@ async function runAndCapture(
       const child = spawn(command, args, {
         stdio: ['ignore', 'pipe', 'ignore'],
         env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-        // A cold PowerShell/CIM query on Windows ARM64 can take more than five seconds.
         timeout: process.platform === 'win32' ? 15_000 : 5_000,
         killSignal: 'SIGKILL',
         ...(process.platform === 'win32' ? { windowsHide: true } : {})
@@ -262,7 +261,6 @@ export class ChildProcessRegistry {
       this.pendingRecords.set(key, record)
       this.writeRecord(record)
       const observed = await this.observe(entry.pid)
-      // An exit or newer launch may have replaced this record during the OS query.
       if (
         this.pendingRecords.get(key) !== record ||
         !observed.alive ||
@@ -272,8 +270,6 @@ export class ChildProcessRegistry {
         return
       }
       if (process.platform === 'win32' && entry.child) {
-        // Windows reserves the PID while Node holds the original process handle.
-        // Its creation time can be a few milliseconds ahead of the JS wall clock.
         const { pid, exitCode, signalCode } = entry.child
         if (pid !== entry.pid || exitCode !== null || signalCode !== null) return
       } else if (observed.startedAtMs > record.recordedAt) {
@@ -327,9 +323,7 @@ export class ChildProcessRegistry {
       } catch {
         try {
           fs.unlinkSync(filePath)
-        } catch {
-          // Unreadable record files are removed best-effort.
-        }
+        } catch {}
       }
     }
     return records
@@ -424,8 +418,6 @@ export class ChildProcessRegistry {
           `[ChildProcessRegistry] Refusing unattested cleanup of pid ${record.pid} (${record.recordId})`
         )
         if (observed.commandLine !== undefined && observed.startedAtMs !== undefined) {
-          // Identity was fully checked and did not match: the recorded process
-          // is gone and the pid now belongs to an unrelated process.
           this.clear(subsystem, record.recordId)
         }
         continue
@@ -447,8 +439,6 @@ export class ChildProcessRegistry {
   }
 
   private get rootDir(): string {
-    // Resolved on first use so the default root reflects the userData path configured
-    // during app startup (including the DEEPCHAT_E2E_USER_DATA_DIR override).
     this.resolvedRootDir ??= this.configuredRootDir ?? defaultRegistryRoot()
     return this.resolvedRootDir
   }

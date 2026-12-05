@@ -102,7 +102,6 @@ export const createDirectAcpAgentBackend = (
     )
       return false
 
-    // A missing waiter has no known decision. Close its prompt without recording a user denial.
     block.status = 'error'
     block.extra = { ...block.extra, needsUserAction: false }
     return transcript.updateMessageContent(message.id, JSON.stringify(blocks), message.content)

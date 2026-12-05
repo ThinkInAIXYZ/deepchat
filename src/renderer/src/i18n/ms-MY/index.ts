@@ -21,7 +21,6 @@ import tapeInspector from './tapeInspector.json'
 import plan from './plan.json'
 import chatgpt from './chatgpt.json'
 
-// Kekunci peringkat atas yang berasingan
 const others = {
   Silicon: 'SiliconFlow',
   Qiniu: 'Qiniu',

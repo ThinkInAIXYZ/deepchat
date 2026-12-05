@@ -12,7 +12,6 @@ function documentUrl(value: string): string | null {
   }
 }
 
-/** Exact entry documents, not every file or every page on the development origin. */
 export function createAppDocumentMatcher(
   rendererDirectoryUrl: string,
   developmentServerUrl?: string

@@ -236,8 +236,6 @@ describe('ChatSidePanel', () => {
     const mcpTab = wrapper.findAll('button').find((button) => button.text() === 'mcp.apps.title')
     expect(mcpTab).toBeDefined()
 
-    // The outlet must already exist while the workspace panel is still in the leave phase
-    // (McpAppView teleports synchronously when the mcp-app tab activates).
     await mcpTab!.trigger('click')
     expect(wrapper.find('#mcp-app-sidepanel-outlet').exists()).toBe(true)
 

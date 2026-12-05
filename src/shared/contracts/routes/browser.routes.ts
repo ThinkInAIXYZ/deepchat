@@ -2,14 +2,13 @@ import { z } from 'zod'
 import { defineRouteContract } from '../common'
 import { RectangleSchema, YoBrowserStatusSchema } from '../domainSchemas'
 
+const browserSessionInputSchema = () => z.object({ sessionId: z.string().min(1) })
+const browserStatusResultSchema = () => z.object({ status: YoBrowserStatusSchema })
+
 export const browserGetStatusRoute = defineRouteContract({
   name: 'browser.getStatus',
-  input: z.object({
-    sessionId: z.string().min(1)
-  }),
-  output: z.object({
-    status: YoBrowserStatusSchema
-  })
+  input: browserSessionInputSchema(),
+  output: browserStatusResultSchema()
 })
 
 export const browserLoadUrlRoute = defineRouteContract({
@@ -19,16 +18,12 @@ export const browserLoadUrlRoute = defineRouteContract({
     url: z.string().min(1),
     timeoutMs: z.number().int().positive().optional()
   }),
-  output: z.object({
-    status: YoBrowserStatusSchema
-  })
+  output: browserStatusResultSchema()
 })
 
 export const browserAttachCurrentWindowRoute = defineRouteContract({
   name: 'browser.attachCurrentWindow',
-  input: z.object({
-    sessionId: z.string().min(1)
-  }),
+  input: browserSessionInputSchema(),
   output: z.object({
     attached: z.boolean()
   })
@@ -48,9 +43,7 @@ export const browserUpdateCurrentWindowBoundsRoute = defineRouteContract({
 
 export const browserDetachRoute = defineRouteContract({
   name: 'browser.detach',
-  input: z.object({
-    sessionId: z.string().min(1)
-  }),
+  input: browserSessionInputSchema(),
   output: z.object({
     detached: z.boolean()
   })
@@ -82,9 +75,7 @@ export const browserDismissPreviewRoute = defineRouteContract({
 
 export const browserDestroyRoute = defineRouteContract({
   name: 'browser.destroy',
-  input: z.object({
-    sessionId: z.string().min(1)
-  }),
+  input: browserSessionInputSchema(),
   output: z.object({
     destroyed: z.boolean()
   })
@@ -92,32 +83,20 @@ export const browserDestroyRoute = defineRouteContract({
 
 export const browserGoBackRoute = defineRouteContract({
   name: 'browser.goBack',
-  input: z.object({
-    sessionId: z.string().min(1)
-  }),
-  output: z.object({
-    status: YoBrowserStatusSchema
-  })
+  input: browserSessionInputSchema(),
+  output: browserStatusResultSchema()
 })
 
 export const browserGoForwardRoute = defineRouteContract({
   name: 'browser.goForward',
-  input: z.object({
-    sessionId: z.string().min(1)
-  }),
-  output: z.object({
-    status: YoBrowserStatusSchema
-  })
+  input: browserSessionInputSchema(),
+  output: browserStatusResultSchema()
 })
 
 export const browserReloadRoute = defineRouteContract({
   name: 'browser.reload',
-  input: z.object({
-    sessionId: z.string().min(1)
-  }),
-  output: z.object({
-    status: YoBrowserStatusSchema
-  })
+  input: browserSessionInputSchema(),
+  output: browserStatusResultSchema()
 })
 
 export const browserClearSandboxDataRoute = defineRouteContract({
@@ -182,6 +161,6 @@ export const browserApplyImportRoute = defineRouteContract({
 
 export const browserFocusContentRoute = defineRouteContract({
   name: 'browser.focusContent',
-  input: z.object({ sessionId: z.string().min(1) }),
+  input: browserSessionInputSchema(),
   output: z.object({ focused: z.boolean() })
 })

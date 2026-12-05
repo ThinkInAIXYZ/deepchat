@@ -280,8 +280,6 @@ export class ProviderModelHelper {
 
   getProviderModel(providerId: string, modelId: string): MODEL_META | undefined {
     const store = this.getProviderModelStore(providerId)
-    // A refreshed catalog can rediscover a custom model's ID without its declared limits.
-    // Explicit custom facts must survive that refresh, including a warm provider-list cache.
     const customModel = store.getProviderModel
       ? store.getProviderModel('custom', modelId)
       : ((store.get('custom_models') || []) as MODEL_META[]).find((model) => model.id === modelId)
@@ -320,7 +318,6 @@ export class ProviderModelHelper {
       `[ProviderModelHelper] setProviderModels: storing ${models.length} models for provider "${providerId}"`
     )
 
-    // Validate and fix providerId for all models before storing
     const validatedModels = models.map((model) =>
       this.normalizeStoredModel(
         stripDerivedProviderModelFields(model, providerId),
@@ -329,7 +326,6 @@ export class ProviderModelHelper {
       )
     )
 
-    // Log validation results
     const incorrectProviderIds = validatedModels.filter((m) => m.providerId !== providerId)
     if (incorrectProviderIds.length > 0) {
       console.error(

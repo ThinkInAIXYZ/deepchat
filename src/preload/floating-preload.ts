@@ -122,9 +122,7 @@ const onFloatingEvent = <T>(
   }
 }
 
-// Define floating button API
 const floatingButtonAPI = {
-  // Backward-compatible click entry; now toggles the floating widget panel.
   onClick: () => {
     sendMessage(FLOATING_BUTTON_EVENTS.TOGGLE_EXPANDED)
   },
@@ -190,7 +188,6 @@ const floatingButtonAPI = {
     sendMessage(FLOATING_BUTTON_EVENTS.OPEN_SESSION, sessionId.trim())
   },
 
-  // Drag-related API
   onDragStart: (x: number, y: number) => {
     sendPointMessage(FLOATING_BUTTON_EVENTS.DRAG_START, x, y)
   },
@@ -203,7 +200,6 @@ const floatingButtonAPI = {
     sendPointMessage(FLOATING_BUTTON_EVENTS.DRAG_END, x, y)
   },
 
-  // Listen to events from main process
   onSnapshotUpdate: (callback: (snapshot: FloatingWidgetSnapshot) => void) => {
     return onFloatingEvent(FLOATING_BUTTON_EVENTS.SNAPSHOT_UPDATED, parseSnapshot, callback)
   },

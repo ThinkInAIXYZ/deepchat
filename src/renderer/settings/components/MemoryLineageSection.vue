@@ -111,7 +111,6 @@ const loading = ref(false)
 const error = ref(false)
 const unavailable = ref(false)
 const items = ref<MemoryLineagePage['items']>([])
-// Cursors are immutable IPC values; deep reactivity would make them uncloneable proxies.
 const nextCursor = shallowRef<MemoryLineageCursor | null>(null)
 let requestId = 0
 

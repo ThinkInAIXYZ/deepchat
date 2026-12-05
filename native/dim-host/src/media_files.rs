@@ -1,5 +1,3 @@
-//! Conversation media lives in native Session files, so fork, GC and archive
-//! transfer use the same ownership as other attachments. Modality keeps its task.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dim_agent_capabilities::{
     file_storage::FileStorage,
@@ -131,8 +129,6 @@ pub(crate) fn reference(value: &str) -> Option<(String, String)> {
     .then(|| (file.to_owned(), name.to_owned()))
 }
 impl MediaFiles {
-    /// Large per-branch options use the same immutable Session-file ownership as
-    /// media. Model configuration events and settings replies carry only the id.
     pub(crate) async fn store_options(
         &self,
         session: &str,
@@ -204,8 +200,6 @@ impl MediaFiles {
         }
         serde_json::from_slice(&bytes).map_err(|_| invalid())
     }
-    /// A file is split below the native 16 MiB Session-file limit. Every chunk
-    /// and its manifest has native ownership before a conversation receives a link.
     pub(crate) async fn publish(
         &self,
         session: &str,
@@ -307,8 +301,6 @@ impl MediaFiles {
             .get()
             .and_then(|path| path.parent())
             .ok_or_else(invalid)?;
-        // The pinned store's managed file layout is also the archive owner's
-        // immutable-file boundary. Bytes are read only through public FileStorage.
         let directory = home.join("dimcode.sqlite.session-files");
         let info = tokio::fs::symlink_metadata(&directory)
             .await
@@ -377,7 +369,6 @@ impl MediaFiles {
                     .files
                     .path(root, format!("{}/media-chunk.bin", chunk.file_id))
                     .map_err(|_| invalid())?;
-                // Chunks are immutable and below the SDK's owned-file bound.
                 let bytes = self
                     .files
                     .read_limited(&path, CHUNK, cancel)

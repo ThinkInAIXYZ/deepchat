@@ -11,7 +11,6 @@ import { dimQuestions, staleDimInteractionMessages } from '@shared/dimQuestions'
 import { DimMethodError } from './pluginClient'
 import type { DimSessionRef } from './sessionConnection'
 
-/** Responds to native owners. A desktop response never resumes a TypeScript continuation. */
 export class DimInteractions {
   private readonly acceptedQuestions = new Map<string, Set<string>>()
 
@@ -109,7 +108,6 @@ export class DimInteractions {
         !Array.isArray(data) &&
         data.appError === 'question_not_pending'
       ) {
-        // Dim also returns this before the handler registers its waiter.
         const { block } = this.pending(sessionId, messageId, params.callId)
         if (
           this.acceptedQuestions.get(sessionId)?.has(key) ||
@@ -119,7 +117,6 @@ export class DimInteractions {
       }
       throw error
     }
-    // Remember the acknowledgement until the transcript catches up, including across renderer reloads.
     if (this.database.deepchatMessagesTable.get(messageId)?.status !== 'pending') return
     const accepted = this.acceptedQuestions.get(sessionId) ?? new Set<string>()
     accepted.add(key)

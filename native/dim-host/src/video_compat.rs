@@ -1,6 +1,3 @@
-//! The desktop /videos protocol missing from this pinned dim adapter. This is
-//! only a ModalityAdapter operation: dim owns admission, queueing, persistence,
-//! restart and cancellation. All HTTP uses dim's shared Aimux transport.
 use aimux_core::{AbortSignal, AiMuxError};
 use aimux_provider_utils::{
     HttpRequest, get_from_api, post_json_to_api,
@@ -216,7 +213,6 @@ pub(crate) async fn exchange(
         result = &mut run => result,
         _ = cancel.cancelled() => { signal.abort(); run.await }
     };
-    // Never persist provider response bodies, request URLs, headers or transport errors.
     result.map(|reply| reply.value).map_err(|_| failed())
 }
 async fn download(

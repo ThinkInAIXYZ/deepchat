@@ -210,7 +210,6 @@ function commandShellDialectHint(shell: ResolvedCommandShell): string {
 }
 
 function shellDisplayName(shell: ResolvedCommandShell): string {
-  // The posix profile is the only one whose display name comes from the user's $SHELL.
   return shell.profile === 'posix'
     ? sanitizeShellDisplayName(shell.displayName) || 'POSIX shell'
     : shell.displayName

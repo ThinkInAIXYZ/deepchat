@@ -56,209 +56,79 @@ export const WEIXIN_ILINK_REMOTE_DEFAULT_AGENT_ID = TELEGRAM_REMOTE_DEFAULT_AGEN
 export const TELEGRAM_REMOTE_REACTION_EMOJI = '🤯'
 export const FEISHU_REMOTE_REACTION_EMOJI = 'THINKING'
 export const QQBOT_GROUP_AND_C2C_INTENT = 1 << 25
-export const TELEGRAM_REMOTE_COMMANDS = [
-  {
-    command: 'start',
-    description: 'Show remote control status'
-  },
-  {
-    command: 'help',
-    description: 'Show available commands'
-  },
-  {
-    command: 'pair',
-    description: 'Authorize this Telegram account'
-  },
-  {
-    command: 'new',
-    description: 'Start a new session'
-  },
-  {
-    command: 'sessions',
-    description: 'List recent sessions'
-  },
-  {
-    command: 'use',
-    description: 'Bind a listed session'
-  },
-  {
-    command: 'stop',
-    description: 'Stop the active generation'
-  },
-  {
-    command: 'open',
-    description: 'Open the current session on desktop'
-  },
-  {
-    command: 'pending',
-    description: 'Show the current pending interaction'
-  },
-  {
-    command: 'model',
-    description: 'Switch provider and model'
-  },
-  {
-    command: 'agent',
-    description: 'View or switch the current agent'
-  },
-  {
-    command: 'status',
-    description: 'Show runtime and session status'
-  }
-] as const
+function buildRemoteCommands<
+  const Pairing extends readonly { command: 'pair'; description: string }[],
+  const Model extends string
+>(pairing: Pairing, modelDescription: Model) {
+  return [
+    {
+      command: 'start',
+      description: 'Show remote control status'
+    },
+    {
+      command: 'help',
+      description: 'Show available commands'
+    },
+    ...pairing,
+    {
+      command: 'new',
+      description: 'Start a new session'
+    },
+    {
+      command: 'sessions',
+      description: 'List recent sessions'
+    },
+    {
+      command: 'use',
+      description: 'Bind a listed session'
+    },
+    {
+      command: 'stop',
+      description: 'Stop the active generation'
+    },
+    {
+      command: 'open',
+      description: 'Open the current session on desktop'
+    },
+    {
+      command: 'pending',
+      description: 'Show the current pending interaction'
+    },
+    {
+      command: 'model',
+      description: modelDescription
+    },
+    {
+      command: 'agent',
+      description: 'View or switch the current agent'
+    },
+    {
+      command: 'status',
+      description: 'Show runtime and session status'
+    }
+  ] as const
+}
 
-export const FEISHU_REMOTE_COMMANDS = [
-  {
-    command: 'start',
-    description: 'Show remote control status'
-  },
-  {
-    command: 'help',
-    description: 'Show available commands'
-  },
-  {
-    command: 'pair',
-    description: 'Authorize this Feishu account'
-  },
-  {
-    command: 'new',
-    description: 'Start a new session'
-  },
-  {
-    command: 'sessions',
-    description: 'List recent sessions'
-  },
-  {
-    command: 'use',
-    description: 'Bind a listed session'
-  },
-  {
-    command: 'stop',
-    description: 'Stop the active generation'
-  },
-  {
-    command: 'open',
-    description: 'Open the current session on desktop'
-  },
-  {
-    command: 'pending',
-    description: 'Show the current pending interaction'
-  },
-  {
-    command: 'model',
-    description: 'View or switch the current model'
-  },
-  {
-    command: 'agent',
-    description: 'View or switch the current agent'
-  },
-  {
-    command: 'status',
-    description: 'Show runtime and session status'
-  }
-] as const
-
-export const QQBOT_REMOTE_COMMANDS = [
-  {
-    command: 'start',
-    description: 'Show remote control status'
-  },
-  {
-    command: 'help',
-    description: 'Show available commands'
-  },
-  {
-    command: 'pair',
-    description: 'Authorize this QQ account'
-  },
-  {
-    command: 'new',
-    description: 'Start a new session'
-  },
-  {
-    command: 'sessions',
-    description: 'List recent sessions'
-  },
-  {
-    command: 'use',
-    description: 'Bind a listed session'
-  },
-  {
-    command: 'stop',
-    description: 'Stop the active generation'
-  },
-  {
-    command: 'open',
-    description: 'Open the current session on desktop'
-  },
-  {
-    command: 'pending',
-    description: 'Show the current pending interaction'
-  },
-  {
-    command: 'model',
-    description: 'View or switch the current model'
-  },
-  {
-    command: 'agent',
-    description: 'View or switch the current agent'
-  },
-  {
-    command: 'status',
-    description: 'Show runtime and session status'
-  }
-] as const
-
-export const DISCORD_REMOTE_COMMANDS = [
-  {
-    command: 'start',
-    description: 'Show remote control status'
-  },
-  {
-    command: 'help',
-    description: 'Show available commands'
-  },
-  {
-    command: 'pair',
-    description: 'Authorize this Discord channel'
-  },
-  {
-    command: 'new',
-    description: 'Start a new session'
-  },
-  {
-    command: 'sessions',
-    description: 'List recent sessions'
-  },
-  {
-    command: 'use',
-    description: 'Bind a listed session'
-  },
-  {
-    command: 'stop',
-    description: 'Stop the active generation'
-  },
-  {
-    command: 'open',
-    description: 'Open the current session on desktop'
-  },
-  {
-    command: 'pending',
-    description: 'Show the current pending interaction'
-  },
-  {
-    command: 'model',
-    description: 'View or switch the current model'
-  },
-  {
-    command: 'agent',
-    description: 'View or switch the current agent'
-  },
-  {
-    command: 'status',
-    description: 'Show runtime and session status'
-  }
-] as const
+export const TELEGRAM_REMOTE_COMMANDS = buildRemoteCommands(
+  [{ command: 'pair', description: 'Authorize this Telegram account' }],
+  'Switch provider and model'
+)
+export const FEISHU_REMOTE_COMMANDS = buildRemoteCommands(
+  [{ command: 'pair', description: 'Authorize this Feishu account' }],
+  'View or switch the current model'
+)
+export const QQBOT_REMOTE_COMMANDS = buildRemoteCommands(
+  [{ command: 'pair', description: 'Authorize this QQ account' }],
+  'View or switch the current model'
+)
+export const DISCORD_REMOTE_COMMANDS = buildRemoteCommands(
+  [{ command: 'pair', description: 'Authorize this Discord channel' }],
+  'View or switch the current model'
+)
+export const WEIXIN_ILINK_REMOTE_COMMANDS = buildRemoteCommands(
+  [],
+  'View or switch the current model'
+)
 
 export interface RemoteEndpointBindingMeta {
   channel: RemoteChannel

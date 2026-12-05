@@ -59,11 +59,6 @@ type UseMessageActionsOptions = {
   t: (key: string) => string
 }
 
-/**
- * Owns message-level user actions while preserving their existing retry,
- * confirmation, and refresh semantics. The page remains responsible for the
- * session-change lifecycle and calls clearForSessionChange at that boundary.
- */
 export function useMessageActions(options: UseMessageActionsOptions) {
   const pendingDeleteMessageId = ref<string | null>(null)
   const blockedRetryAttempt = ref<{ sessionId: string; messageId: string } | null>(null)
@@ -90,7 +85,6 @@ export function useMessageActions(options: UseMessageActionsOptions) {
     attachmentFallbackPolicy?: AttachmentFallbackPolicy
   ) {
     if (!messageId) return
-    // These flags describe the visible session, not an edit completing in the background.
     if (sessionId === options.sessionId()) {
       if (options.isReadOnlySession.value) return
       if (blocksInteraction && options.hasBlockingInteraction()) return
@@ -109,7 +103,6 @@ export function useMessageActions(options: UseMessageActionsOptions) {
     let accepted = false
     try {
       activeRetrySessionIds.add(sessionId)
-      // Native retry publishes its committed truncation before the next turn starts.
       if (optimisticTruncation) {
         options.messageStore.clearStreamingState()
         const target = options.messageStore.messageCache.get(messageId)
@@ -260,8 +253,6 @@ export function useMessageActions(options: UseMessageActionsOptions) {
 
   async function onMessageEditSave(payload: UserMessageEdit): Promise<boolean> {
     if (options.isReadOnlySession.value) return false
-    // The edit commits before its retry, so refuse it up front instead of committing an edit
-    // whose regeneration would be rejected by the running turn or a pending interaction.
     if (options.isGenerating.value || options.hasBlockingInteraction()) return false
     const messageId = payload?.messageId
     const text = payload.inlineItems ? payload.text : payload.text?.trim()
@@ -305,8 +296,6 @@ export function useMessageActions(options: UseMessageActionsOptions) {
   }
 
   async function onMessageContinue(_conversationId: string, messageId: string) {
-    // Signature stays for the emit chain. Legacy needContinue actions now send a
-    // follow-up turn instead of retrying and rewriting the historical run.
     if (options.isReadOnlySession.value || !messageId) return
     if (options.hasBlockingInteraction()) return
     const sessionId = options.sessionId()

@@ -20,7 +20,6 @@
       <span>{{ headerText }}</span>
     </div>
 
-    <!-- Embedded: indent into the dock icon column (44px) under the shared header. -->
     <div
       :class="[
         props.embedded ? 'ps-2.5 pe-2.5 sm:ps-9' : '',
@@ -288,7 +287,6 @@ const allowOther = computed(() => props.interaction.block.extra?.questionCustom 
 
 const isMultiple = computed(() => props.interaction.block.extra?.questionMultiple === true)
 
-// Choice values are rawLabels (pre-translation) so i18n cannot split options.
 const choiceOptions = computed<DcChoiceOption[]>(() =>
   questionOptions.value.map((option) => ({
     value: option.rawLabel,

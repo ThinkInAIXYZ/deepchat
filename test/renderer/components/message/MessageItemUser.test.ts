@@ -325,7 +325,6 @@ describe('MessageItemUser', () => {
     await wrapper.get('[data-user-message-toggle="true"]').trigger('click')
 
     expect(body.attributes('data-user-message-expanded')).toBe('false')
-    // A keyboard focus entering the clipped content must reveal its target.
     await wrapper.get('.message-text-stub').trigger('focusin')
     expect(body.attributes('data-user-message-expanded')).toBe('true')
     expect(wrapper.find('.user-message-content--clamped').exists()).toBe(false)
@@ -407,7 +406,6 @@ describe('MessageItemUser', () => {
       '我想要使用skillA ，把 file.pdf 文件怎么样怎么样'
     )
 
-    // Editing/removing sentence references must not hide the material/skills still used on retry.
     await wrapper.get('[data-action="edit"]').trigger('click')
     expect(wrapper.get('[data-testid="user-message-active-skill"]').text()).toBe('skillA')
     expect(wrapper.get('.attachment-stub').text()).toBe('file.pdf')

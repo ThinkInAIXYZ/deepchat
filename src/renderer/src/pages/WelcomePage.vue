@@ -127,12 +127,10 @@
     </div>
 
     <div class="flex-1 flex flex-col items-center justify-center px-6">
-      <!-- Logo -->
       <div class="mb-5">
         <img src="@/assets/logo-dark.png" class="w-16 h-16" alt="" loading="lazy" />
       </div>
 
-      <!-- Heading -->
       <h1 class="text-3xl font-semibold text-foreground mb-2">
         {{ t('welcome.page.title') }}
       </h1>
@@ -205,7 +203,6 @@
         </div>
       </div>
 
-      <!-- Sign in with ChatGPT: the primary way to start without an API key -->
       <div
         data-testid="welcome-chatgpt"
         class="mb-6 flex w-full max-w-sm flex-col items-center gap-2 text-center"
@@ -275,7 +272,6 @@
         <div class="h-px flex-1 bg-border"></div>
       </div>
 
-      <!-- Provider grid -->
       <div
         ref="providerGridRef"
         data-testid="welcome-provider-grid"
@@ -301,7 +297,6 @@
         </button>
       </div>
 
-      <!-- ACP agent section (optional) -->
       <div class="flex flex-col items-center gap-3 w-full max-w-sm">
         <div class="flex items-center gap-3 w-full">
           <div class="flex-1 h-px bg-border"></div>
@@ -743,7 +738,6 @@ const onSetupAcp = async () => {
   await openSettings('settings-acp')
 }
 
-// A ChatGPT sign-in configures the provider and its models; the guide moves past those steps.
 watch(
   () => chatgpt.status.value.state,
   async (state, previous) => {

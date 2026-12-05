@@ -48,16 +48,12 @@ export class OAuthService implements OAuthServicePort {
     this.providerSettings.setProviderById(provider.id, { ...current, apiKey })
   }
 
-  /**
-   * Start GitHub Copilot Device Flow login process (recommended)
-   */
   async startGitHubCopilotDeviceFlowLogin(providerId: string): Promise<boolean> {
     try {
       const provider = this.providerSettings.getProviderById(providerId)
       if (!provider) throw new Error(`Provider ${providerId} not found`)
       const githubDeviceFlow = getGlobalGitHubCopilotDeviceFlow(provider.copilotClientId)
 
-      // 开始Device Flow登录
       const accessToken = await githubDeviceFlow.startDeviceFlow()
 
       await getGitHubCopilotToken(accessToken)
@@ -111,9 +107,6 @@ export class OAuthService implements OAuthServicePort {
     return getGlobalXaiGrokAuth().logout()
   }
 
-  /**
-   * Start GitHub Copilot OAuth login process (traditional method)
-   */
   async startGitHubCopilotLogin(providerId: string): Promise<boolean> {
     try {
       logger.info(
@@ -121,13 +114,11 @@ export class OAuthService implements OAuthServicePort {
         providerId
       )
 
-      // 使用专门的GitHub Copilot OAuth实现
       logger.info('[GitHub Copilot][OAuth] Creating GitHub OAuth instance...')
       const provider = this.providerSettings.getProviderById(providerId)
       if (!provider) throw new Error(`Provider ${providerId} not found`)
       const githubOAuth = createGitHubCopilotOAuth(provider.copilotClientId)
 
-      // 开始OAuth登录
       logger.info('[GitHub Copilot][OAuth] Starting OAuth login flow...')
       const authCode = await githubOAuth.startLogin()
       logger.info(
@@ -141,7 +132,6 @@ export class OAuthService implements OAuthServicePort {
 
       logger.info('[GitHub Copilot][OAuth] Auth code received successfully')
 
-      // 用授权码交换访问令牌
       logger.info('[GitHub Copilot][OAuth] Exchanging auth code for access token...')
       const accessToken = await githubOAuth.exchangeCodeForToken(authCode)
       logger.info(
@@ -175,24 +165,16 @@ export class OAuthService implements OAuthServicePort {
     }
   }
 
-  /**
-   * Start OAuth login flow (generic method)
-   */
   async startOAuthLogin(providerId: string, config: OAuthConfig): Promise<boolean> {
     try {
-      // Start callback server
       await this.startCallbackServer()
 
-      // Start OAuth login
       const authCode = await this.startOAuthFlow(config)
 
-      // Stop callback server
       this.stopCallbackServer()
 
-      // 用授权码交换访问令牌
       const accessToken = await this.exchangeCodeForToken(authCode, config)
 
-      // Save access token to provider configuration
       const provider = this.providerSettings.getProviderById(providerId)
       if (provider) {
         provider.apiKey = accessToken
@@ -208,9 +190,6 @@ export class OAuthService implements OAuthServicePort {
     }
   }
 
-  /**
-   * Start callback server
-   */
   private async startCallbackServer(): Promise<void> {
     return new Promise((resolve, reject) => {
       this.callbackServer = http.createServer((req, res) => {
@@ -218,7 +197,6 @@ export class OAuthService implements OAuthServicePort {
 
         logger.info('Callback server received request:', url.href)
 
-        // Set CORS headers
         res.setHeader('Access-Control-Allow-Origin', '*')
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
@@ -228,7 +206,6 @@ export class OAuthService implements OAuthServicePort {
           const error = url.searchParams.get('error')
 
           if (code) {
-            // Success page
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
             res.end(`
               <!DOCTYPE html>
@@ -246,7 +223,6 @@ export class OAuthService implements OAuthServicePort {
                 <p>You have successfully authorized GitHub Copilot access.</p>
                 <p>You can close this window now.</p>
                 <script>
-                  // Auto close window after 3 seconds
                   setTimeout(() => {
                     window.close();
                   }, 3000);
@@ -255,10 +231,8 @@ export class OAuthService implements OAuthServicePort {
               </html>
             `)
 
-            // Trigger callback handling
             this.handleServerCallback(code, null)
           } else if (error) {
-            // Error page
             res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
             res.end(`
               <!DOCTYPE html>
@@ -302,9 +276,6 @@ export class OAuthService implements OAuthServicePort {
     })
   }
 
-  /**
-   * Stop callback server
-   */
   private stopCallbackServer(): void {
     if (this.callbackServer) {
       this.callbackServer.close()
@@ -313,13 +284,9 @@ export class OAuthService implements OAuthServicePort {
     }
   }
 
-  // Callback handling resolve and reject functions
   private callbackResolve: ((value: string) => void) | null = null
   private callbackReject: ((reason?: Error) => void) | null = null
 
-  /**
-   * Handle server callback
-   */
   private handleServerCallback(code: string | null, error: string | null): void {
     if (error) {
       console.error('OAuth server callback error:', error)
@@ -329,21 +296,15 @@ export class OAuthService implements OAuthServicePort {
       this.callbackResolve?.(code)
     }
 
-    // Clean up callback functions
     this.callbackResolve = null
     this.callbackReject = null
   }
 
-  /**
-   * Start OAuth flow
-   */
   private async startOAuthFlow(config: OAuthConfig): Promise<string> {
     return new Promise((resolve, reject) => {
-      // Save callback functions
       this.callbackResolve = resolve
       this.callbackReject = reject
 
-      // Create authorization window
       this.authWindow = new BrowserWindow({
         width: 500,
         height: 700,
@@ -356,17 +317,14 @@ export class OAuthService implements OAuthServicePort {
         title: 'GitHub Authorization Login'
       })
 
-      // Build authorization URL
       const authUrl = this.buildAuthUrl(config)
       logger.info('Opening OAuth URL:', authUrl)
 
       this.authWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
-      // Load authorization page
       this.authWindow.loadURL(authUrl)
       this.authWindow.show()
 
-      // Handle window close
       this.authWindow.on('closed', () => {
         this.authWindow = null
         if (this.callbackReject) {
@@ -376,7 +334,6 @@ export class OAuthService implements OAuthServicePort {
         }
       })
 
-      // Handle loading errors
       this.authWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
         console.error('OAuth page load failed:', errorCode, errorDescription)
         this.closeAuthWindow()
@@ -387,23 +344,17 @@ export class OAuthService implements OAuthServicePort {
         }
       })
 
-      // Monitor page navigation to check if callback page is reached
       this.authWindow.webContents.on('did-navigate', (_event, navigationUrl) => {
         logger.info('OAuth window navigated to:', navigationUrl)
-        // If navigated to our callback page, authorization flow is complete
         if (navigationUrl.includes('deepchatai.cn/auth/github/callback')) {
-          // Close authorization window as callback server handles remaining logic
           setTimeout(() => {
             this.closeAuthWindow()
-          }, 2000) // Close after 2 seconds to let user see success page
+          }, 2000)
         }
       })
     })
   }
 
-  /**
-   * Build authorization URL
-   */
   private buildAuthUrl(config: OAuthConfig): string {
     const params = new URLSearchParams({
       client_id: config.clientId,
@@ -415,9 +366,6 @@ export class OAuthService implements OAuthServicePort {
     return `${config.authUrl}?${params.toString()}`
   }
 
-  /**
-   * Exchange authorization code for access token
-   */
   private async exchangeCodeForToken(code: string, config: OAuthConfig): Promise<string> {
     const response = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
@@ -451,9 +399,6 @@ export class OAuthService implements OAuthServicePort {
     return data.access_token
   }
 
-  /**
-   * Close authorization window
-   */
   private closeAuthWindow(): void {
     if (this.authWindow && !this.authWindow.isDestroyed()) {
       this.authWindow.close()
@@ -462,7 +407,6 @@ export class OAuthService implements OAuthServicePort {
   }
 }
 
-// GitHub Copilot OAuth configuration
 export const GITHUB_COPILOT_OAUTH_CONFIG: OAuthConfig = {
   authUrl: 'https://github.com/login/oauth/authorize',
   redirectUri:

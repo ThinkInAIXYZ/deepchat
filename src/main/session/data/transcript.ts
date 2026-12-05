@@ -86,7 +86,6 @@ type StructuredMessageMaps = {
   assistantRows: Map<string, DeepChatAssistantBlockRow[]>
 }
 
-/** The Tape capabilities the transcript needs: message facts, compaction usage, and the head. */
 export type TranscriptTapePort = TapeMessageFactWriter &
   TapeCompactionModelCallWriter &
   TapeProjectionHeadReader
@@ -116,9 +115,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     this.compactionUsage = tapeFacts
     this.projection = new TranscriptProjectionApplier(database)
   }
-
-  // TapeTranscriptProjection: reconciliation reads where the tables stand, replays what the Tape
-  // holds past that point, and moves the cursor. Terminal writes below move it themselves.
 
   readProjectionCursor(sessionId: string): TapeProjectionCursor | null {
     return this.database.deepchatTranscriptProjectionMetaTable.get(sessionId)
@@ -244,11 +240,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     return messageId
   }
 
-  /**
-   * Compaction inserts its marker in front of the messages it summarised. The shifted rows keep
-   * their content; each records its new position as an order replacement fact, and the table moves
-   * them in one statement stamped with the same time the facts carry.
-   */
   private shiftMessagesFrom(sessionId: string, fromOrderSeq: number): void {
     const shiftedAt = Date.now()
     const messageIds = this.database.deepchatMessagesTable.getIdsFromOrderSeq(
@@ -301,11 +292,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     }
   }
 
-  /**
-   * Only the pending region is written in place. Terminal status arrives through a fact-backed
-   * method (`finalizeAssistantMessage`, `setMessageError`, `settleSteerMessages`,
-   * `restoreUserMessage`), never by flipping the column.
-   */
   updateMessageStatus(messageId: string, status: 'pending'): void {
     this.database.deepchatMessagesTable.updateStatus(messageId, status)
   }
@@ -400,10 +386,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     return messageIds.map((messageId) => this.requireMessage(messageId))
   }
 
-  /**
-   * A retried prompt whose row had failed (for example a Steer prompt that could not restart) is
-   * kept and re-sent, so it must count as sent again for context history.
-   */
   restoreUserMessage(messageId: string): void {
     this.runInDatabaseTransaction(() => {
       const message = this.getMessage(messageId)
@@ -648,8 +630,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
         (record) => record.orderSeq >= fromOrderSeq
       )
       this.commitRetractions(sessionId, records, 'messages_deleted_from_order_seq')
-      // The range delete is the table-level guarantee this method has always given: no row of the
-      // Session at or past `fromOrderSeq` survives, whatever the read above surfaced.
       this.database.deepchatMessagesTable.deleteFromOrderSeq(sessionId, fromOrderSeq)
     })
   }
@@ -775,8 +755,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
       this.database.deepchatSessionsTable.getMemoryCursorOrderSeq(sourceSessionId) ?? 0
     const forkedAt = Date.now()
 
-    // Map the successfully extracted prefix onto the densely renumbered clone.
-    // Unprocessed source rows must remain eligible for extraction in the fork.
     let clonedTailOrderSeq = 0
     let clonedMemoryCursorOrderSeq = 0
     this.runInDatabaseTransaction(() => {
@@ -823,8 +801,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
               )
             )
           : record.content
-      // One transaction per message, as the row updates were before: a message that cannot be
-      // recovered does not undo the ones already settled.
       this.runInDatabaseTransaction(() =>
         this.commitRecord(
           this.terminalRecord({ ...record, content, status: 'error', updatedAt: Date.now() })
@@ -927,7 +903,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     })
   }
 
-  /** Legacy chat import: the row becomes a message fact and its transcript projection. */
   importMessageRow(row: DeepChatMessageRow): void {
     this.commitRecord(this.terminalRecord(this.recordFromRow(row)))
   }
@@ -947,11 +922,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     )
   }
 
-  /**
-   * Terminal state is written fact-first: the record is appended to Tape, then the transcript
-   * tables are derived from that same record. Both happen inside the caller's transaction, so a
-   * failed append leaves no transcript row behind and a committed row always has its fact.
-   */
   private commitRecord(record: ChatMessageRecord): void {
     this.tapeFacts.appendMessageRecord(record)
     this.projection.applyRecord(record)
@@ -975,17 +945,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     this.markProjectionCurrent(sessionId)
   }
 
-  /**
-   * The tables now reflect every message fact up to the Tape head, including the one just
-   * appended, so an established cursor moves to the head. A Session without a cursor for this
-   * incarnation is left alone: its transcript may still hold rows the Tape never saw (written
-   * before the projection existed, or before a Tape reset), and only reconciliation's one-time
-   * backfill may declare the two aligned.
-   *
-   * Moving straight to the head relies on message facts entering the Tape only through this
-   * class and reconciliation's backfill. A third writer of `message/*` facts would have to replay
-   * the rows between the cursor and the head before advancing it.
-   */
   private markProjectionCurrent(sessionId: string): void {
     const head = this.tapeHead.getProjectionHead(sessionId)
     if (!head) return
@@ -994,7 +953,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     this.writeProjectionCursor(sessionId, head)
   }
 
-  /** The record a fact carries: content in the form the tables will hand back after the write. */
   private terminalRecord(record: ChatMessageRecord): ChatMessageRecord {
     return {
       ...record,
@@ -1003,11 +961,6 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     }
   }
 
-  /**
-   * Usage stats count provider calls, so only the assistant writes that follow one record them:
-   * the pending-region metadata update while a reply streams and the terminal write at its end.
-   * Fork, import, recovery and replay carry the same record without a call and stay out.
-   */
   private persistUsageStats(record: ChatMessageRecord): void {
     if (record.role !== 'assistant') return
     try {

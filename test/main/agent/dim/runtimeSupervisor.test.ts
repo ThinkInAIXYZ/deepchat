@@ -60,8 +60,6 @@ it.each(['request rejected', 'exit unconfirmed'] as const)(
           : vi.fn().mockResolvedValue({}),
       close
     }
-    // Establish an admitted child whose shutdown/exit outcome is controlled by
-    // the external RPC and process owners. No real process or profile is touched.
     Object.assign(owner, {
       connection: client,
       process: { pid: 42 },
@@ -115,7 +113,6 @@ it.each([false, true])(
         ifIdle ? { ifIdle: true } : {},
         30_000
       )
-      // The native owner may still be completing a legal plugin cleanup after 10 s.
       now = 15_000
       expect(work).not.toHaveBeenCalled()
       acknowledgement.resolve({})

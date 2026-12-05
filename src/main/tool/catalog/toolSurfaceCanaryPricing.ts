@@ -41,10 +41,6 @@ export type ToolSurfaceBilledCostResult =
         | 'truncated'
     }>
 
-/**
- * Deliberately empty until exact provider/model prices have been reviewed. Missing prices remain
- * explicit evidence gaps rather than inheriting a provider-wide or generic cache discount.
- */
 export const TOOL_SURFACE_PROVIDER_PRICING_POLICY_V1: ToolSurfaceProviderPricingPolicyV1 =
   Object.freeze({
     schemaVersion: TOOL_SURFACE_PROVIDER_PRICING_SCHEMA_VERSION,
@@ -75,7 +71,6 @@ function safeTokenCount(value: number | undefined): bigint | null {
   return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null
 }
 
-/** Immutable exact-match pricing lookup. It never participates in adapter selection or dispatch. */
 export class ToolSurfaceProviderPricingCatalogV1 {
   readonly pricingVersion: string
   readonly currency: 'USD'

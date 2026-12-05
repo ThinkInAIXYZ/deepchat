@@ -59,7 +59,6 @@ export function useKnowledgeConfigOperation() {
         title: t('common.error.operationFailed')
       }
       if (operation.source === 'dialog') {
-        // 对话框保存：反馈走按钮态 + 内联错误，不再弹 toast
         lastError.value = failure
       } else {
         notifyRenderer({

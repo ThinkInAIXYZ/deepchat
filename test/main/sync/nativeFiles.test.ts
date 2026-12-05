@@ -52,7 +52,6 @@ it('resumes bounded out-of-order opaque profile files, preserving empty and immu
   const first = await outgoing.part(descriptor, file, 0)
   expect(first.length).toBe(SYNC_PART_BYTES)
   await context.incoming.receive(descriptor, file, 0, first)
-  // Another owner after a restart resumes the same descriptor and persisted parts.
   const incoming = new SyncNativeFiles(path.join(root, 'incoming'))
   const missing = await incoming.missing(descriptor)
   expect(missing).not.toContainEqual({ file, part: 0 })

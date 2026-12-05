@@ -16,19 +16,13 @@ export class GitHubCopilotOAuth {
 
   constructor(private config: GitHubOAuthConfig) {}
 
-  /**
-   * Start GitHub OAuth login process
-   */
   async startLogin(): Promise<string> {
     return new Promise((resolve, reject) => {
-      // Generate random state for security verification
       this.state = randomBytes(16).toString('hex')
 
-      // Build authorization URL
       const authUrl = this.buildAuthUrl()
       logger.info('Starting GitHub OAuth with URL:', authUrl)
 
-      // Create authorization window
       this.authWindow = new BrowserWindow({
         width: 500,
         height: 700,
@@ -42,54 +36,39 @@ export class GitHubCopilotOAuth {
         title: 'GitHub Copilot Authorization'
       })
 
-      // Monitor URL changes to capture authorization callback
       this.authWindow.webContents.on('will-redirect', (_event, url) => {
         logger.info('Redirecting to:', url)
         this.handleCallback(url, resolve, reject)
       })
 
-      // Note: did-get-redirect-request is deprecated in newer Electron versions
-      // this.authWindow.webContents.on('did-get-redirect-request', (event, oldUrl, newUrl) => {
-      //   console.log('Redirect request:', oldUrl, '->', newUrl)
-      //   this.handleCallback(newUrl, resolve, reject)
-      // })
-
-      // Monitor navigation events
       this.authWindow.webContents.on('did-navigate', (_event, url) => {
         logger.info('Navigated to:', url)
         this.handleCallback(url, resolve, reject)
       })
 
-      // Monitor new window events (GitHub may open in new window)
       this.authWindow.webContents.setWindowOpenHandler(({ url }) => {
         logger.info('New window requested for:', url)
         this.handleCallback(url, resolve, reject)
         return { action: 'deny' }
       })
 
-      // Handle window close
       this.authWindow.on('closed', () => {
         this.authWindow = null
         reject(new Error('User cancelled authorization'))
       })
 
-      // Load authorization page
       this.authWindow.loadURL(authUrl)
       this.authWindow.show()
 
-      // Set timeout
       setTimeout(() => {
         if (this.authWindow) {
           this.closeWindow()
           reject(new Error('Authorization timeout'))
         }
-      }, 300000) // 5 minute timeout
+      }, 300000)
     })
   }
 
-  /**
-   * Build GitHub OAuth authorization URL
-   */
   private buildAuthUrl(): string {
     const params = new URLSearchParams({
       client_id: this.config.clientId,
@@ -102,9 +81,6 @@ export class GitHubCopilotOAuth {
     return `https://github.com/login/oauth/authorize?${params.toString()}`
   }
 
-  /**
-   * Handle OAuth callback
-   */
   private handleCallback(
     url: string,
     resolve: (code: string) => void,
@@ -113,13 +89,11 @@ export class GitHubCopilotOAuth {
     try {
       const urlObj = new URL(url)
 
-      // Check if this is our callback URL
       if (url.startsWith(this.config.redirectUri)) {
         const code = urlObj.searchParams.get('code')
         const error = urlObj.searchParams.get('error')
         const returnedState = urlObj.searchParams.get('state')
 
-        // Verify state parameter
         if (returnedState !== this.state) {
           console.error('State mismatch:', returnedState, 'vs', this.state)
           this.closeWindow()
@@ -146,9 +120,6 @@ export class GitHubCopilotOAuth {
     }
   }
 
-  /**
-   * Exchange authorization code for access token
-   */
   async exchangeCodeForToken(code: string): Promise<string> {
     try {
       const response = await fetch('https://github.com/login/oauth/access_token', {
@@ -191,9 +162,6 @@ export class GitHubCopilotOAuth {
     }
   }
 
-  /**
-   * Close authorization window
-   */
   private closeWindow(): void {
     if (this.authWindow && !this.authWindow.isDestroyed()) {
       this.authWindow.close()
@@ -202,9 +170,7 @@ export class GitHubCopilotOAuth {
   }
 }
 
-// GitHub Copilot OAuth configuration
 export function createGitHubCopilotOAuth(clientIdOverride?: string): GitHubCopilotOAuth {
-  // Read GitHub OAuth configuration from environment variables
   const clientId = clientIdOverride?.trim() || import.meta.env.VITE_GITHUB_CLIENT_ID
   const clientSecret = import.meta.env.VITE_GITHUB_CLIENT_SECRET
   const redirectUri =

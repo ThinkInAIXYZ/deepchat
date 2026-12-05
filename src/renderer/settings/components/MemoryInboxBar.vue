@@ -339,8 +339,6 @@ async function resolveConflict(
   setPending(pendingConflictIds, challengerId, true)
   let shouldReload = false
   try {
-    // Main broadcasts memory.updated for this mutation, which bumps
-    // refreshToken and reloads this panel; no need to also reload locally.
     const result = await memoryClient.resolveConflict(agentId, challengerId, outcome)
     if (props.agentId === agentId && result.action === 'rejected') {
       panelFeedback.rejectCommand(result.reason)

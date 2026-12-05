@@ -6,7 +6,6 @@ import { useDcForm } from './useDcForm'
 import type { DcFormSubmitStatus } from './useDcFormSubmit'
 
 interface Props {
-  /** 显式状态；缺省时自动读取最近的 <DcForm> 注入 */
   status?: DcFormSubmitStatus
   successIcon?: string
   errorIcon?: string

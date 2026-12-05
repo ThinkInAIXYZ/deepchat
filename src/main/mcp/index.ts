@@ -118,8 +118,6 @@ export class McpService implements McpServicePort {
       authorization: (name, config) => this.mcpOAuthManager.nativeAuthorization(name, config),
       stdio
     })
-    // Do not hand a stale endpoint, selection or identity to a new native connection after an
-    // asynchronous token refresh. Credentials themselves are intentionally absent from settings.
     const [currentEnabled, current] = await Promise.all([
       this.mcpSettings.getMcpEnabled(),
       this.mcpSettings.getMcpServers()
@@ -133,7 +131,6 @@ export class McpService implements McpServicePort {
   private readonly mcpSettings: McpSettings
   private readonly privacy: PrivacySettingsPort
   private isInitialized: boolean = false
-  // McpRouter
   private mcprouter?: McpRouterManager
   private cacheImage?: (data: string, options?: CacheImageOptions) => Promise<string>
   private readonly onRegistryChanged: () => void
@@ -324,7 +321,6 @@ export class McpService implements McpServicePort {
           : this.stopServerDirect(serverName)
     })
     this.pluginRuntimeSupervisor.subscribeRegistryChanged(() => this.handleRegistryChanged())
-    // init mcprouter manager
     try {
       this.mcprouter = new McpRouterManager(this.mcpSettings)
     } catch (e) {
@@ -386,14 +382,12 @@ export class McpService implements McpServicePort {
           console.error('[MCP] Failed to reap stale stdio server processes:', error)
         )
 
-      // Load configuration
       const [servers, enabledServers, mcpEnabled] = await Promise.all([
         this.mcpSettings.getMcpServers(),
         this.mcpSettings.getEnabledMcpServers(),
         this.mcpSettings.getMcpEnabled()
       ])
 
-      // Initialize npm registry (prefer cache if available)
       if (this.isPrivacyModeEnabled()) {
         logger.info('[MCP] Privacy mode enabled, skipping automatic npm registry detection')
       } else {
@@ -406,7 +400,6 @@ export class McpService implements McpServicePort {
         }
       }
 
-      // Check and start deepchat-inmemory/custom-prompts-server
       const customPromptsServerName = 'deepchat-inmemory/custom-prompts-server'
       const startingServers = new Set<string>()
       if (mcpEnabled && servers[customPromptsServerName]) {
@@ -440,7 +433,6 @@ export class McpService implements McpServicePort {
         }
       }
 
-      // Mark initialization complete
       this.isInitialized = true
       logger.info('[MCP] Initialization completed')
 
@@ -450,13 +442,10 @@ export class McpService implements McpServicePort {
       })
     } catch (error) {
       console.error('[MCP] Initialization failed:', error)
-      // Mark as complete even if initialization fails to avoid system stuck in uninitialized state
       this.isInitialized = true
       try {
         this.onInitializationFailed()
-      } catch {
-        // Diagnostics must not alter MCP initialization compatibility.
-      }
+      } catch {}
     }
   }
 
@@ -608,7 +597,6 @@ export class McpService implements McpServicePort {
     }
   }
 
-  // =============== McpRouter marketplace APIs ===============
   async listMcpRouterServers(
     page: number,
     limit: number
@@ -749,17 +737,14 @@ export class McpService implements McpServicePort {
     }, 5000)
   }
 
-  // Add method to get initialization status
   isReady(): boolean {
     return this.isInitialized
   }
 
-  // Get MCP server configuration
   getMcpServers(): Promise<Record<string, MCPServerConfig>> {
     return this.mcpSettings.getMcpServers()
   }
 
-  // Get all MCP servers
   async getMcpClients(): Promise<McpClient[]> {
     const enabled = await this.mcpSettings.getMcpEnabled()
     const clients = (await this.toolManager.getRunningClients()).filter(
@@ -772,7 +757,6 @@ export class McpService implements McpServicePort {
         (definition) => definition.server.name === client.serverName
       )
 
-      // Create client basic info object
       const clientObj: McpClient = {
         name: client.serverName,
         icon: client.serverConfig['icons'] as string,
@@ -780,7 +764,6 @@ export class McpService implements McpServicePort {
         tools: results
       }
 
-      // Check and add prompts (if supported)
       if (typeof client.listPrompts === 'function') {
         try {
           const prompts = await client.listPrompts()
@@ -805,7 +788,6 @@ export class McpService implements McpServicePort {
         }
       }
 
-      // Check and add resources (if supported)
       if (typeof client.listResources === 'function') {
         try {
           const resources = await client.listResources()
@@ -859,7 +841,6 @@ export class McpService implements McpServicePort {
     await this.stopServer(serverName)
   }
 
-  // Add MCP server
   async addMcpServer(serverName: string, config: MCPServerConfig): Promise<McpAddServerResult> {
     const result = this.addMcpServerTail.then(() => this.addMcpServerOnce(serverName, config))
     this.addMcpServerTail = result.then(
@@ -884,7 +865,6 @@ export class McpService implements McpServicePort {
     return { status: 'added' }
   }
 
-  // Update MCP server configuration
   async updateMcpServer(serverName: string, config: Partial<MCPServerConfig>): Promise<void> {
     const servers = await this.mcpSettings.getMcpServers()
     if (
@@ -913,22 +893,19 @@ export class McpService implements McpServicePort {
       this.mcpOAuthManager.clearServerCredentials(previousConfig.serverId)
     }
 
-    // If server was previously running, restart it to apply new configuration
     if (wasRunning) {
       logger.info(`[MCP] Configuration updated, restarting server: ${serverName}`)
       try {
-        await this.stopServer(serverName) // stopServer will emit SERVER_STOPPED event
-        await this.startServer(serverName) // startServer will emit SERVER_STARTED event
+        await this.stopServer(serverName)
+        await this.startServer(serverName)
         logger.info(`[MCP] Server ${serverName} restarted successfully`)
       } catch (error) {
         console.error(`[MCP] Failed to restart server ${serverName}:`, error)
-        // Even if restart fails, ensure correct state by marking as not running
         this.emitServerStopped(serverName)
       }
     }
   }
 
-  // Remove MCP server
   async removeMcpServer(serverName: string): Promise<void> {
     const currentServers = await this.mcpSettings.getMcpServers()
     if (
@@ -941,7 +918,6 @@ export class McpService implements McpServicePort {
     if (serverId) {
       this.revokeMcpAppsByServer(serverId)
     }
-    // If server is running, stop it first
     if (await this.isServerRunning(serverName)) {
       await this.stopServer(serverName)
     }
@@ -1281,10 +1257,6 @@ export class McpService implements McpServicePort {
     })
   }
 
-  /**
-   * 获取所有客户端的提示模板，并附加客户端信息
-   * @returns 所有提示模板列表，每个提示模板附带所属客户端信息
-   */
   async getAllPrompts(): Promise<Array<PromptListEntry>> {
     const enabled = await this.mcpSettings.getMcpEnabled()
     const clients = (await this.toolManager.getRunningClients()).filter(
@@ -1297,13 +1269,12 @@ export class McpService implements McpServicePort {
         try {
           const prompts = await client.listPrompts()
           if (prompts && prompts.length > 0) {
-            // Add client information to each prompt template
             const clientPrompts = prompts.map((prompt) => ({
               id: prompt.name,
               name: prompt.name,
               description: prompt.description || '',
               arguments: prompt.arguments || [],
-              files: prompt.files || [], // Add files field
+              files: prompt.files || [],
               client: {
                 name: client.serverName,
                 icon: client.serverConfig['icons'] as string
@@ -1323,10 +1294,6 @@ export class McpService implements McpServicePort {
     return promptsList
   }
 
-  /**
-   * 获取所有客户端的资源列表，并附加客户端信息
-   * @returns 所有资源列表，每个资源附带所属客户端信息
-   */
   async getAllResources(): Promise<
     Array<ResourceListEntry & { client: { name: string; icon: string } }>
   > {
@@ -1341,7 +1308,6 @@ export class McpService implements McpServicePort {
         try {
           const resources = await client.listResources()
           if (resources && resources.length > 0) {
-            // Add client information to each resource
             const clientResources = resources.map((resource) => ({
               ...resource,
               client: {
@@ -1424,18 +1390,13 @@ export class McpService implements McpServicePort {
       }
     }
 
-    // Format tool call results into strings that are easy for large models to parse
     let formattedContent = ''
 
-    // Determine content type
     if (typeof normalizedContent === 'string') {
-      // Content is already a string
       formattedContent = normalizedContent
     } else if (Array.isArray(normalizedContent)) {
-      // Content is structured array, needs formatting
       const contentParts: string[] = []
 
-      // Process each content item
       for (const item of normalizedContent) {
         if (item.type === 'text') {
           contentParts.push(item.text)
@@ -1450,16 +1411,13 @@ export class McpService implements McpServicePort {
             contentParts.push(`[Resource: ${item.resource.uri}]`)
           }
         } else {
-          // Handle other unknown types
           contentParts.push(JSON.stringify(item))
         }
       }
 
-      // Combine all content
       formattedContent = contentParts.join('\n\n')
     }
 
-    // Add error marker (if any)
     if (toolCallResult.isError) {
       formattedContent = `Error: ${formattedContent}`
     }
@@ -1621,12 +1579,10 @@ export class McpService implements McpServicePort {
     }
   }
 
-  // Get MCP enabled status
   async getMcpEnabled(): Promise<boolean> {
     return this.mcpSettings.getMcpEnabled()
   }
 
-  // Set MCP enabled status
   async setMcpEnabled(enabled: boolean): Promise<void> {
     await this.mcpSettings.setMcpEnabled(enabled)
 
@@ -1667,14 +1623,7 @@ export class McpService implements McpServicePort {
     }
   }
 
-  /**
-   * Get specified prompt template
-   * @param prompt Prompt template object (containing client information)
-   * @param params Prompt template parameters
-   * @returns Prompt template content
-   */
   async getPrompt(prompt: PromptListEntry, args?: Record<string, unknown>): Promise<unknown> {
-    // Check if this is a custom prompt from deepchat/custom-prompts-server
     if (prompt.client.name === 'deepchat/custom-prompts-server') {
       logger.info(`[MCP] Getting custom prompt: ${prompt.name}`)
       try {
@@ -1682,7 +1631,6 @@ export class McpService implements McpServicePort {
         const foundPrompt = customPrompts.find((p) => p.name === prompt.name)
 
         if (foundPrompt) {
-          // Return the prompt in the expected format
           return {
             name: foundPrompt.name,
             description: foundPrompt.description,
@@ -1699,28 +1647,20 @@ export class McpService implements McpServicePort {
       }
     }
 
-    // For MCP server prompts, check if MCP is enabled
     const enabled = await this.mcpSettings.getMcpEnabled()
     if (!enabled && !(await this.isPluginOwnedServerName(prompt.client.name))) {
       throw new Error('MCP functionality is disabled')
     }
 
-    // Pass client information and prompt template name to toolManager
     return this.toolManager.getPromptByClient(prompt.client.name, prompt.name, args)
   }
 
-  /**
-   * Read specified resource
-   * @param resource Resource object (containing client information)
-   * @returns Resource content
-   */
   async readResource(resource: ResourceListEntry): Promise<Resource> {
     const enabled = await this.mcpSettings.getMcpEnabled()
     if (!enabled && !(await this.isPluginOwnedServerName(resource.client.name))) {
       throw new Error('MCP functionality is disabled')
     }
 
-    // Pass client information and resource URI to toolManager
     return this.toolManager.readResourceByClient(resource.client.name, resource.uri)
   }
 
@@ -1778,12 +1718,10 @@ export class McpService implements McpServicePort {
     logger.info('[MCP] NPM Registry cache cleared')
   }
 
-  // Get npm registry (for ACP and other internal use)
   getNpmRegistry(): string | null {
     return this.serverManager.getNpmRegistry()
   }
 
-  // Get uv registry (for ACP and other internal use)
   getUvRegistry(): string | null {
     return this.serverManager.getUvRegistry()
   }

@@ -99,8 +99,6 @@ const setupStore = async () => {
   setActivePinia(createPinia())
   const { useMcpStore } = await import('@/stores/mcp')
   const store = useMcpStore()
-  // The store subscribes and loads its data at setup top level, so let that initial pass settle
-  // before tests mutate the store state directly.
   await flushPromises()
   return store
 }
