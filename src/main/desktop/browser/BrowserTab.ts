@@ -41,6 +41,7 @@ export class BrowserTab {
   private isAttached = false
   private pendingSessionPromise: Promise<void> | null = null
   private cancelPendingSessionSetup: ((error: Error) => void) | null = null
+  private recoverPendingSessionOnDetach: (() => void) | null = null
   private inFlightSessionSetup: {
     generation: number
     promise: Promise<unknown>
@@ -77,8 +78,26 @@ export class BrowserTab {
     this.sessionGeneration += 1
     this.isAttached = false
     this.inFlightSessionSetup = null
-    this.abortPendingSessionSetup(new Error('CDP session detached before setup completed'))
     this.activeJavaScriptDialog = null
+    const recover = this.recoverPendingSessionOnDetach
+    if (recover) {
+      this.recoverPendingSessionOnDetach = null
+      recover()
+      return
+    }
+    const pending = this.pendingSessionPromise
+    if (!pending) {
+      return
+    }
+    // Defer aborting an active setup by two microtasks so a synchronous detach
+    // emitted during CDPManager's catch cleanup still surfaces the original setup error.
+    void Promise.resolve()
+      .then(() => undefined)
+      .then(() => {
+        if (this.pendingSessionPromise === pending) {
+          this.abortPendingSessionSetup(new Error('CDP session detached before setup completed'))
+        }
+      })
   }
 
   constructor(
@@ -883,6 +902,7 @@ export class BrowserTab {
   private abortPendingSessionSetup(error: Error): void {
     const cancel = this.cancelPendingSessionSetup
     this.cancelPendingSessionSetup = null
+    this.recoverPendingSessionOnDetach = null
     this.pendingSessionPromise = null
     cancel?.(error)
   }
@@ -931,10 +951,11 @@ export class BrowserTab {
   }
 
   private startSessionSetup(): Promise<void> {
-    const generation = this.sessionGeneration
+    let activeGeneration = this.sessionGeneration
     let setupPromise: Promise<void> | null = null
     let timeoutId: ReturnType<typeof setTimeout> | null = null
     let settled = false
+    let recoveredFromRetained = false
 
     const clearSetupTimer = () => {
       if (timeoutId) {
@@ -953,6 +974,7 @@ export class BrowserTab {
         if (this.pendingSessionPromise === setupPromise) {
           this.pendingSessionPromise = null
           this.cancelPendingSessionSetup = null
+          this.recoverPendingSessionOnDetach = null
         }
         handler()
       }
@@ -963,20 +985,26 @@ export class BrowserTab {
       ) => {
         inFlight.promise.then(
           () => {
+            if (inFlight.generation !== activeGeneration) {
+              return
+            }
             finish(() => {
-              if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
+              if (activeGeneration === this.sessionGeneration && !this.webContents.isDestroyed()) {
                 this.isAttached = true
               }
               resolve()
             })
           },
           (error) => {
-            if (settled) {
+            if (settled || inFlight.generation !== activeGeneration) {
               return
             }
 
             if (allowFreshRetryOnFailure) {
-              if (generation !== this.sessionGeneration) {
+              if (recoveredFromRetained) {
+                return
+              }
+              if (activeGeneration !== this.sessionGeneration) {
                 finish(() => reject(new Error('CDP session detached before setup completed')))
                 return
               }
@@ -990,6 +1018,8 @@ export class BrowserTab {
                 return
               }
 
+              recoveredFromRetained = true
+              this.recoverPendingSessionOnDetach = null
               console.warn(
                 `[YoBrowser][${this.pageId}] retained CDP session setup failed; retrying fresh setup`,
                 error
@@ -1007,9 +1037,11 @@ export class BrowserTab {
       }
 
       const startFreshSetup = () => {
+        this.recoverPendingSessionOnDetach = null
+        activeGeneration = this.sessionGeneration
         let freshInFlight: { generation: number; promise: Promise<unknown> }
         try {
-          freshInFlight = this.launchInFlightSessionSetup(generation)
+          freshInFlight = this.launchInFlightSessionSetup(activeGeneration)
         } catch (error) {
           finish(() => {
             console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
@@ -1035,10 +1067,10 @@ export class BrowserTab {
             return
           }
 
-          if (generation === this.sessionGeneration) {
+          if (activeGeneration === this.sessionGeneration) {
             this.sessionGeneration += 1
             this.isAttached = false
-            if (this.inFlightSessionSetup?.generation === generation) {
+            if (this.inFlightSessionSetup?.generation === activeGeneration) {
               this.inFlightSessionSetup = null
             }
             this.detachIncompleteSession()
@@ -1053,8 +1085,25 @@ export class BrowserTab {
       timeoutId.unref?.()
 
       const retainedInFlight =
-        this.inFlightSessionSetup?.generation === generation ? this.inFlightSessionSetup : null
+        this.inFlightSessionSetup?.generation === activeGeneration
+          ? this.inFlightSessionSetup
+          : null
       if (retainedInFlight) {
+        this.recoverPendingSessionOnDetach = () => {
+          if (settled || recoveredFromRetained) {
+            return
+          }
+          recoveredFromRetained = true
+          this.recoverPendingSessionOnDetach = null
+          if (this.webContents.isDestroyed()) {
+            finish(() => reject(new Error('WebContents destroyed')))
+            return
+          }
+          console.warn(
+            `[YoBrowser][${this.pageId}] retained CDP session detached during setup; retrying fresh setup`
+          )
+          startFreshSetup()
+        }
         watchInFlight(retainedInFlight, true)
         return
       }
@@ -1067,6 +1116,7 @@ export class BrowserTab {
       this.pendingSessionPromise = setupPromise
     } else {
       this.cancelPendingSessionSetup = null
+      this.recoverPendingSessionOnDetach = null
     }
     return setupPromise
   }

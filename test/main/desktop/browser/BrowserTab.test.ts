@@ -478,6 +478,7 @@ describe('BrowserTab', () => {
     })
     webContents.debugger.detach.mockImplementation(() => {
       attached = false
+      webContents.debugger.emit('detach', {}, 'target closed')
     })
     webContents.debugger.sendCommand.mockImplementation((method: string) => {
       dispatchedMethods.push(method)
@@ -559,6 +560,7 @@ describe('BrowserTab', () => {
     })
     webContents.debugger.detach.mockImplementation(() => {
       attached = false
+      webContents.debugger.emit('detach', {}, 'target closed')
     })
     webContents.debugger.sendCommand.mockImplementation((method: string) => {
       dispatchedMethods.push(method)
@@ -606,6 +608,7 @@ describe('BrowserTab', () => {
     })
     webContents.debugger.detach.mockImplementation(() => {
       attached = false
+      webContents.debugger.emit('detach', {}, 'target closed')
     })
     webContents.debugger.sendCommand.mockImplementation((method: string) => {
       if (method === 'Page.enable') {
@@ -671,6 +674,7 @@ describe('BrowserTab', () => {
     })
     webContents.debugger.detach.mockImplementation(() => {
       attached = false
+      webContents.debugger.emit('detach', {}, 'target closed')
     })
     webContents.debugger.sendCommand.mockImplementation((method: string) => {
       dispatchedMethods.push(method)
@@ -754,6 +758,7 @@ describe('BrowserTab', () => {
     })
     webContents.debugger.detach.mockImplementation(() => {
       attached = false
+      webContents.debugger.emit('detach', {}, 'target closed')
     })
     webContents.debugger.sendCommand.mockImplementation((method: string) => {
       dispatchedMethods.push(method)
@@ -831,6 +836,7 @@ describe('BrowserTab', () => {
     })
     webContents.debugger.detach.mockImplementation(() => {
       attached = false
+      webContents.debugger.emit('detach', {}, 'target closed')
     })
     webContents.debugger.sendCommand.mockImplementation((method: string) => {
       if (method === 'Page.enable' && domEnableAttempts === 0) {
@@ -891,5 +897,40 @@ describe('BrowserTab', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
     expect(attached).toBe(true)
+  })
+
+  it('rejects a waiting command if an unrelated detach occurs during fresh setup', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.detach.mockImplementation(() => {
+      attached = false
+      webContents.debugger.emit('detach', {}, 'target closed')
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      if (method === 'Page.enable') {
+        return new Promise(() => undefined)
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    const command = tab.sendCdpCommand('Page.captureScreenshot')
+    const expectation = expect(command).rejects.toThrow(
+      'CDP session detached before setup completed'
+    )
+    await Promise.resolve()
+    expect(attached).toBe(true)
+    attached = false
+    webContents.debugger.emit('detach', {}, 'canceled_by_user')
+    await expectation
   })
 })
