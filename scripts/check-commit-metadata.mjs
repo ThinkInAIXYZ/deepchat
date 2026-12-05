@@ -17,7 +17,7 @@ const agentEmails = [
 ]
 
 function checkSubject(header) {
-  const target = header.replace(/^(?:(?:fixup|squash)!\s*)+/, '')
+  const target = header.replace(/^(?:(?:amend|fixup|squash)!\s*)+/, '')
   if (target !== header) {
     const subject = target.replace(/^\w+(?:\(.*\))?!?: /, '')
     if (subject.length > subjectLimit) {

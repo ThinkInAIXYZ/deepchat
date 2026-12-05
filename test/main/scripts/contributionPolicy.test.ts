@@ -42,7 +42,7 @@ describe('contribution policy', () => {
     expect(rejected.stdout + rejected.stderr).toContain('subject-max-length')
   })
 
-  it.each(['fixup!', 'squash!'])('checks the parsed subject length for %s', (prefix) => {
+  it.each(['amend!', 'fixup!', 'squash!'])('checks the parsed subject length for %s', (prefix) => {
     const accepted = hook(`${prefix} fix(provider)!: ${'a'.repeat(50)}\n`)
     expect(accepted.status, accepted.stdout + accepted.stderr).toBe(0)
     const rejected = hook(`${prefix} fix(provider)!: ${'a'.repeat(51)}\n`)

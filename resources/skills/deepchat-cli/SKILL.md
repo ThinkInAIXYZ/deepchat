@@ -89,9 +89,9 @@ deepchat settings set --key <public-key> --value <json-scalar> --json
 deepchat skill install --url <https-url> --json
 ```
 
-To add an MCP server, use the DeepChat UI or run `deepchat mcp add --stdin` in a human terminal.
-Agent `exec` accepts stdin only for `deepchat tool call` and `deepchat tool batch`. Never use pipes
-or redirection to pass MCP configuration to `exec`.
+To add an MCP server, use the DeepChat UI or run `deepchat mcp add --name <name> --stdin` in a
+human terminal. Agent `exec` accepts stdin only for `deepchat tool call` and `deepchat tool batch`.
+Never use pipes or redirection to pass MCP configuration to `exec`.
 
 The Agent setting allowlist is limited to `fontSizeLevel`, `fontFamily`, `codeFontFamily`,
 `autoScrollEnabled`, `notificationsEnabled`, and `copyWithCotEnabled`. Agent Skill URLs cannot carry
