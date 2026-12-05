@@ -593,4 +593,69 @@ describe('BrowserTab', () => {
       'Page.captureScreenshot'
     ])
   })
+
+  it('expires stalled shared CDP session setup so takeScreenshot and later commands recover', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    let pageEnableAttempts = 0
+    let rejectStalePageEnable!: (error: Error) => void
+
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.detach.mockImplementation(() => {
+      attached = false
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      if (method === 'Page.enable') {
+        pageEnableAttempts += 1
+        if (pageEnableAttempts === 1) {
+          return new Promise((_resolve, reject) => {
+            rejectStalePageEnable = reject
+          })
+        }
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    const shortCommand = tab.sendCdpCommand(
+      'Page.captureScreenshot',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      20
+    )
+    const shortExpectation = expect(shortCommand).rejects.toThrow(
+      'Timed out waiting for CDP command Page.captureScreenshot after 20ms.'
+    )
+    await vi.advanceTimersByTimeAsync(20)
+    await shortExpectation
+
+    const screenshotAttempt = tab.takeScreenshot()
+    const screenshotExpectation = expect(screenshotAttempt).rejects.toThrow(
+      'Timed out setting up CDP session after 30000ms.'
+    )
+    await vi.advanceTimersByTimeAsync(29980)
+    await screenshotExpectation
+    expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
+    expect(attached).toBe(false)
+
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).resolves.toEqual({})
+    await expect(tab.takeScreenshot()).resolves.toBe('image-data')
+    expect(webContents.debugger.attach).toHaveBeenCalledTimes(2)
+    expect(attached).toBe(true)
+
+    rejectStalePageEnable(new Error('late rejection from expired setup'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
+    expect(attached).toBe(true)
+  })
 })

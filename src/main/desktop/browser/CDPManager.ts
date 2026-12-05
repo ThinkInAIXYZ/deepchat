@@ -2,16 +2,20 @@ import type { Debugger, WebContents } from 'electron'
 import { ScreenshotOptions } from '@shared/types/browser'
 
 export class CDPManager {
+  private readonly attachTokens = new WeakMap<WebContents, number>()
+
   async createSession(webContents: WebContents): Promise<Debugger> {
     const session = webContents.debugger
     if (!session.isAttached()) {
+      const token = (this.attachTokens.get(webContents) ?? 0) + 1
+      this.attachTokens.set(webContents, token)
       session.attach('1.3')
       try {
         await session.sendCommand('Page.enable')
         await session.sendCommand('DOM.enable')
         await session.sendCommand('Runtime.enable')
       } catch (error) {
-        if (session.isAttached()) {
+        if (this.attachTokens.get(webContents) === token && session.isAttached()) {
           try {
             session.detach()
           } catch {

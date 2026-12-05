@@ -10,6 +10,7 @@ import { ScreenshotManager } from './ScreenshotManager'
 
 const INTERACTIVE_READY_WAIT_TIMEOUT_MS = 2000
 const DEFAULT_CDP_COMMAND_TIMEOUT_MS = 30000
+const CDP_SESSION_SETUP_TIMEOUT_MS = DEFAULT_CDP_COMMAND_TIMEOUT_MS
 const INTERACTIVE_READY_TIMEOUT_MESSAGE_PREFIX = 'Timed out waiting for dom-ready:'
 const NAVIGATION_CDP_METHODS = new Set(['Page.navigate', 'Page.reload'])
 const DIALOG_ALLOWED_CDP_METHODS = new Set(['Page.handleJavaScriptDialog'])
@@ -39,6 +40,7 @@ export class BrowserTab {
   private readonly screenshotManager: ScreenshotManager
   private isAttached = false
   private pendingSessionPromise: Promise<void> | null = null
+  private cancelPendingSessionSetup: ((error: Error) => void) | null = null
   private awaitingMainFrameInteractive = false
   private interactiveReady = false
   private lastInteractiveAt: number | null = null
@@ -48,6 +50,7 @@ export class BrowserTab {
   private debuggerListenersBound = false
   private sessionGeneration = 0
   private readonly dialogBlockedErrors = new WeakSet<Error>()
+  private readonly sessionSetupTimeoutErrors = new WeakSet<Error>()
   private readonly onDebuggerMessage = (
     _event: unknown,
     method: string,
@@ -69,7 +72,7 @@ export class BrowserTab {
   private readonly onDebuggerDetach = (): void => {
     this.sessionGeneration += 1
     this.isAttached = false
-    this.pendingSessionPromise = null
+    this.abortPendingSessionSetup(new Error('CDP session detached before setup completed'))
     this.activeJavaScriptDialog = null
   }
 
@@ -855,13 +858,129 @@ export class BrowserTab {
     } finally {
       this.sessionGeneration += 1
       this.isAttached = false
-      this.pendingSessionPromise = null
+      this.abortPendingSessionSetup(new Error('CDP session detached before setup completed'))
       this.activeJavaScriptDialog = null
     }
   }
 
   private isDestroyedObjectError(error: unknown): boolean {
     return error instanceof Error && /Object has been destroyed/i.test(error.message)
+  }
+
+  private abortPendingSessionSetup(error: Error): void {
+    const cancel = this.cancelPendingSessionSetup
+    this.cancelPendingSessionSetup = null
+    this.pendingSessionPromise = null
+    cancel?.(error)
+  }
+
+  private detachIncompleteSession(): void {
+    try {
+      if (this.webContents.isDestroyed()) {
+        return
+      }
+      const debuggerSession = this.webContents.debugger
+      if (debuggerSession && debuggerSession.isAttached()) {
+        debuggerSession.detach()
+      }
+    } catch (error) {
+      if (!this.isDestroyedObjectError(error)) {
+        console.warn(`[YoBrowser][${this.pageId}] failed to detach incomplete CDP session:`, error)
+      }
+    }
+  }
+
+  private startSessionSetup(): Promise<void> {
+    const generation = this.sessionGeneration
+    let setupPromise: Promise<void> | null = null
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
+    let settled = false
+
+    const clearSetupTimer = () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId)
+        timeoutId = null
+      }
+    }
+
+    setupPromise = new Promise<void>((resolve, reject) => {
+      const finish = (handler: () => void) => {
+        if (settled) {
+          return
+        }
+        settled = true
+        clearSetupTimer()
+        if (this.pendingSessionPromise === setupPromise) {
+          this.pendingSessionPromise = null
+          this.cancelPendingSessionSetup = null
+        }
+        handler()
+      }
+
+      this.cancelPendingSessionSetup = (error: Error) => {
+        finish(() => reject(error))
+      }
+
+      timeoutId = setTimeout(() => {
+        const activeDialog = this.activeJavaScriptDialog
+        finish(() => {
+          if (generation === this.sessionGeneration) {
+            this.sessionGeneration += 1
+            this.isAttached = false
+            if (!activeDialog) {
+              this.detachIncompleteSession()
+            }
+          }
+          if (activeDialog) {
+            reject(
+              this.buildDialogBlockedError('CDP.setup', activeDialog, CDP_SESSION_SETUP_TIMEOUT_MS)
+            )
+            return
+          }
+          const timeoutError = new Error(
+            `Timed out setting up CDP session after ${CDP_SESSION_SETUP_TIMEOUT_MS}ms.`
+          )
+          this.sessionSetupTimeoutErrors.add(timeoutError)
+          reject(timeoutError)
+        })
+      }, CDP_SESSION_SETUP_TIMEOUT_MS)
+      timeoutId.unref?.()
+
+      let createPromise: Promise<unknown>
+      try {
+        createPromise = Promise.resolve(this.cdpManager.createSession(this.webContents))
+      } catch (error) {
+        finish(() => {
+          console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
+          reject(error)
+        })
+        return
+      }
+
+      createPromise
+        .then(() => {
+          finish(() => {
+            if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
+              this.isAttached = true
+            }
+            resolve()
+          })
+        })
+        .catch((error) => {
+          finish(() => {
+            console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
+            reject(error)
+          })
+        })
+    })
+
+    void setupPromise.catch(() => undefined)
+    if (!settled) {
+      this.pendingSessionPromise = setupPromise
+    } else {
+      this.cancelPendingSessionSetup = null
+    }
+    return setupPromise
   }
 
   private async ensureSession(options?: { allowPendingAttached?: boolean }) {
@@ -885,29 +1004,7 @@ export class BrowserTab {
         return this.webContents.debugger
       }
 
-      if (!this.pendingSessionPromise) {
-        const generation = this.sessionGeneration
-        let setupPromise: Promise<void> | null = null
-        setupPromise = (async () => {
-          try {
-            await this.cdpManager.createSession(this.webContents)
-            if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
-              this.isAttached = true
-            }
-          } catch (error) {
-            console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
-            throw error
-          } finally {
-            if (this.pendingSessionPromise === setupPromise) {
-              this.pendingSessionPromise = null
-            }
-          }
-        })()
-        void setupPromise.catch(() => undefined)
-        this.pendingSessionPromise = setupPromise
-      }
-
-      const pendingSession = this.pendingSessionPromise
+      const pendingSession = this.pendingSessionPromise ?? this.startSessionSetup()
       await pendingSession
       if (this.webContents.isDestroyed()) {
         throw new Error('WebContents destroyed')
@@ -1016,7 +1113,14 @@ export class BrowserTab {
 
       promise.then(
         (value) => settle(() => resolve(value)),
-        (error) => settle(() => reject(error))
+        (error) =>
+          settle(() => {
+            if (error instanceof Error && this.sessionSetupTimeoutErrors.has(error)) {
+              reject(this.buildCdpTimeoutError(method, timeoutMs))
+              return
+            }
+            reject(error)
+          })
       )
     })
   }
