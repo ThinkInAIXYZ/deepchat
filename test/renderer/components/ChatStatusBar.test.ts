@@ -1507,6 +1507,196 @@ describe('ChatStatusBar model and session panels', () => {
     vi.useRealTimers()
   })
 
+  it('switches active non-ACP session model via session store', async () => {
+    const { wrapper, sessionStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4'
+    })
+
+    await (wrapper.vm as any).selectModel('anthropic', 'claude-3-5-sonnet')
+
+    expect(sessionStore.setSessionModel).toHaveBeenCalledWith(
+      's1',
+      'anthropic',
+      'claude-3-5-sonnet'
+    )
+  })
+
+  it('reloads active session generation settings after switching models', async () => {
+    const { wrapper, sessionStore, agentSessionPresenter } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4'
+    })
+
+    const nextSettings = {
+      systemPrompt: 'Keep this prompt',
+      temperature: 0.2,
+      contextLength: 32000,
+      maxTokens: 2048,
+      thinkingBudget: 256,
+      reasoningEffort: 'low' as const,
+      verbosity: 'high' as const
+    }
+
+    sessionStore.setSessionModel.mockImplementation(async () => {
+      if (sessionStore.activeSession) {
+        sessionStore.activeSession.providerId = 'anthropic'
+        sessionStore.activeSession.modelId = 'claude-3-5-sonnet'
+      }
+    })
+    agentSessionPresenter.getSessionGenerationSettings.mockClear()
+    agentSessionPresenter.getSessionGenerationSettings.mockResolvedValue(nextSettings)
+
+    await (wrapper.vm as any).selectModel('anthropic', 'claude-3-5-sonnet')
+    await flushPromises()
+
+    expect(agentSessionPresenter.getSessionGenerationSettings).toHaveBeenCalledWith('s1')
+    expect((wrapper.vm as any).localSettings).toEqual(nextSettings)
+  })
+
+  it('keeps advanced settings bound to the current model when switching is rejected', async () => {
+    const { wrapper } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4',
+      setSessionModelError: new Error('Cannot switch model while session is generating.')
+    })
+
+    await (wrapper.vm as any).selectModel('anthropic', 'claude-3-5-sonnet')
+    await flushPromises()
+
+    expect((wrapper.vm as any).generationSettingsModelText).toContain('/ gpt-4')
+  })
+
+  it('updates draft model and preferred model when no active session', async () => {
+    const { wrapper, sessionStore, draftStore, configService } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false
+    })
+
+    await (wrapper.vm as any).selectModel('anthropic', 'claude-3-5-sonnet')
+
+    expect(sessionStore.setSessionModel).not.toHaveBeenCalled()
+    expect(draftStore.providerId).toBe('anthropic')
+    expect(draftStore.modelId).toBe('claude-3-5-sonnet')
+    expect(configService.setSetting).toHaveBeenCalledWith('preferredModel', {
+      providerId: 'anthropic',
+      modelId: 'claude-3-5-sonnet'
+    })
+  })
+
+  it('resets draft numeric overrides when switching models without an active session', async () => {
+    const { wrapper, draftStore, modelClient } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false
+    })
+    modelClient.getModelConfig.mockImplementation((modelId: string, providerId: string) => {
+      if (providerId === 'anthropic' && modelId === 'claude-3-5-sonnet') {
+        return {
+          temperature: 0.2,
+          contextLength: 32000,
+          maxTokens: 2048,
+          thinkingBudget: 256,
+          reasoningEffort: 'low',
+          verbosity: 'high'
+        }
+      }
+      return {
+        temperature: 0.7,
+        contextLength: 16000,
+        maxTokens: 4096,
+        thinkingBudget: 512,
+        reasoningEffort: 'medium',
+        verbosity: 'medium'
+      }
+    })
+    ;(wrapper.vm as any).onTemperatureInput('1.5')
+    ;(wrapper.vm as any).commitTemperatureInput()
+    ;(wrapper.vm as any).onContextLengthInput('8192')
+    ;(wrapper.vm as any).commitContextLengthInput()
+    ;(wrapper.vm as any).onMaxTokensInput('1024')
+    ;(wrapper.vm as any).commitMaxTokensInput()
+    ;(wrapper.vm as any).onThinkingBudgetInput('1024')
+    ;(wrapper.vm as any).commitThinkingBudgetInput()
+
+    expect(draftStore.temperature).toBe(1.5)
+    expect(draftStore.contextLength).toBe(8192)
+    expect(draftStore.maxTokens).toBe(1024)
+    expect(draftStore.thinkingBudget).toBe(1024)
+
+    await (wrapper.vm as any).selectModel('anthropic', 'claude-3-5-sonnet')
+    await flushPromises()
+
+    expect(draftStore.temperature).toBeUndefined()
+    expect(draftStore.contextLength).toBeUndefined()
+    expect(draftStore.maxTokens).toBeUndefined()
+    expect(draftStore.thinkingBudget).toBeUndefined()
+    expect((wrapper.vm as any).localSettings.temperature).toBe(0.2)
+    expect((wrapper.vm as any).localSettings.contextLength).toBe(32000)
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(2048)
+    expect((wrapper.vm as any).localSettings.thinkingBudget).toBe(256)
+  })
+
+  it('uses ACP model id for the displayed icon', async () => {
+    const { wrapper } = await setup({
+      agentId: 'dimcode-acp',
+      hasActiveSession: true,
+      activeProviderId: 'acp',
+      activeModelId: 'dimcode-acp'
+    })
+
+    expect(wrapper.find('.model-icon-stub').attributes('data-model-id')).toBe('dimcode-acp')
+  })
+
+  it('uses model-family icons in custom-provider pickers and falls back for unknown models', async () => {
+    const providerId = 'custom-provider'
+    const modelIds = [
+      'deepseek-chat',
+      'openrouter/google/gemini-3.1-pro',
+      'opaque-model',
+      'openrouter/opaque-model'
+    ]
+    const { wrapper } = await setup({
+      agentId: 'deepchat',
+      defaultModel: { providerId, modelId: modelIds[0] },
+      extraModelGroups: [
+        {
+          providerId,
+          models: modelIds.map((id) => ({ id, name: 'Friendly model label' }))
+        }
+      ]
+    })
+    const picker = wrapper.get('[data-testid="app-model-switcher"]')
+    expect(picker.get('.model-icon-stub').attributes('data-model-id')).toBe('deepseek')
+    for (const [modelId, iconId] of [
+      [modelIds[0], 'deepseek'],
+      [modelIds[1], 'gemini'],
+      [modelIds[2], providerId],
+      [modelIds[3], providerId]
+    ]) {
+      expect(
+        wrapper
+          .get(
+            `[data-testid="model-option"][data-provider-id="${providerId}"][data-model-id="${modelId}"] .model-icon-stub`
+          )
+          .attributes('data-model-id')
+      ).toBe(iconId)
+    }
+    const selectedOption = '[data-testid="model-option"][aria-pressed="true"]'
+    expect(wrapper.get(selectedOption).attributes('data-model-id')).toBe(modelIds[0])
+    await wrapper
+      .get(`[data-testid="model-option"][data-model-id="${modelIds[3]}"]`)
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.get(selectedOption).attributes('data-model-id')).toBe(modelIds[3])
+    expect(picker.get('.model-icon-stub').attributes('data-model-id')).toBe(providerId)
+  })
+
   it.each([
     ['openrouter/google/gemini-3.1-pro', 'gemini'],
     ['openrouter/opaque-model', null]

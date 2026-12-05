@@ -219,6 +219,38 @@ test('settings control center navigation and screenshots @smoke', async ({ app }
   await applyVisualState(settingsPage, { dark: false, rtl: false })
 })
 
+test('settings use the system palette before an explicit theme is set @smoke', async ({ app }) => {
+  await waitForAppReady(app.page)
+  const page = await openSettings(app)
+  const readPalette = (theme: 'light' | 'dark' | null) =>
+    page.evaluate((mode) => {
+      const root = document.documentElement
+      for (const element of [root, document.body]) {
+        element.classList.remove('light', 'dark', 'system')
+        element.removeAttribute('data-theme')
+      }
+      if (mode) root.setAttribute('data-theme', mode)
+      const style = getComputedStyle(root)
+      return {
+        scheme: style.colorScheme,
+        surface: style.getPropertyValue('--background')
+      }
+    }, theme)
+
+  await page.emulateMedia({ colorScheme: 'light' })
+  const light = await readPalette(null)
+  const dark = await readPalette('dark')
+  expect(light.scheme).toBe('light')
+  expect(dark.scheme).toBe('dark')
+  expect(light.surface).toBeTruthy()
+  expect(dark.surface).toBeTruthy()
+  expect(dark.surface).not.toBe(light.surface)
+
+  await page.emulateMedia({ colorScheme: 'dark' })
+  expect(await readPalette(null)).toEqual(dark)
+  expect(await readPalette('light')).toEqual(light)
+})
+
 test('release notes retain document typography for Atom HTML and Markdown @smoke', async ({
   app
 }, testInfo) => {

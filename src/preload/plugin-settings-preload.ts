@@ -22,7 +22,8 @@ function readPluginId(): string {
   return pluginId
 }
 
-const bridge = createBridge(ipcRenderer)
+// The plugin settings documents forbid compiling strings as code.
+const bridge = createBridge(ipcRenderer, { jitless: true })
 
 const deepchatPluginApi = Object.freeze({
   getPluginId(): string {

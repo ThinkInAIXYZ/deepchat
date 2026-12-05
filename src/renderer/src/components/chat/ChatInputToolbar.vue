@@ -1,7 +1,7 @@
 <template>
   <div
     data-testid="chat-input-toolbar"
-    class="composer-toolbar flex items-center gap-2 px-3 pb-3 pt-1"
+    class="composer-toolbar flex items-center gap-2 px-2 pb-2 pt-1"
     @pointerenter="resetRevealedControls"
     @pointerover="revealControl"
     @transitionend="keepFocusedControlVisible"
@@ -15,7 +15,7 @@
         :label="t('chat.input.attach')"
         :tooltip="t('chat.input.attach')"
         :tooltip-delay-duration="200"
-        class="h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground"
+        class="h-7 w-7 rounded-md text-muted-foreground hover:text-foreground"
         :disabled="isPreparingAttachments"
         @click="$emit('attach')"
       />
@@ -35,10 +35,10 @@
         :label="t('chat.features.webSearch')"
         :tooltip="t('chat.features.webSearch')"
         :tooltip-delay-duration="200"
-        class="h-7 w-7 rounded-lg"
+        class="h-7 w-7 rounded-md"
         :class="
           searchEnabled
-            ? 'bg-primary/10 text-[color:var(--text-primary)] hover:bg-primary/15 hover:text-[color:var(--text-primary)]'
+            ? 'bg-accent text-accent-foreground hover:bg-accent hover:text-accent-foreground'
             : 'text-muted-foreground hover:text-foreground'
         "
         :aria-pressed="searchEnabled"
@@ -64,7 +64,7 @@
         <span
           v-if="isVoiceInputListening"
           aria-hidden="true"
-          class="absolute inset-0 rounded-lg bg-primary/15 animate-pulse"
+          class="absolute inset-0 rounded-md bg-primary/15 animate-pulse"
         />
         <svg
           v-if="isVoiceInputListening"
@@ -135,7 +135,7 @@
         :label="t('chat.input.steer')"
         :tooltip="steerDisabled ? t('chat.pendingInput.steerUnavailable') : t('chat.input.steer')"
         :tooltip-delay-duration="200"
-        class="h-7 gap-1.5 rounded-lg px-2.5 text-foreground"
+        class="h-7 gap-1.5 rounded-md px-2.5 text-foreground"
         :disabled="isPreparingAttachments || steerDisabled"
         @click="emit('steer')"
       >
@@ -162,7 +162,7 @@
         :label="primaryTooltip"
         :tooltip="primaryTooltip"
         :tooltip-delay-duration="200"
-        class="rounded-lg"
+        class="rounded-md"
         :disabled="
           buttonMode === 'cancel-preparation'
             ? false
@@ -175,7 +175,7 @@
         :aria-busy="buttonMode === 'stop' && isStopping ? true : undefined"
         @click="handlePrimaryAction"
       >
-        <Spinner v-if="buttonMode === 'stop' && isStopping" class="size-4 text-red-500" />
+        <Spinner v-if="buttonMode === 'stop' && isStopping" class="size-4 text-destructive" />
         <Icon
           v-else
           :icon="
@@ -187,7 +187,7 @@
           "
           :class="
             buttonMode === 'stop' || buttonMode === 'cancel-preparation'
-              ? 'w-4 h-4 text-red-500'
+              ? 'w-4 h-4 text-destructive'
               : 'w-4 h-4'
           "
         />
@@ -281,17 +281,17 @@ const hasActiveInput = computed(() => props.hasInput || props.hasText)
 const voiceInputButtonClass = computed(() => {
   if (props.isVoiceInputListening) {
     return [
-      'relative group h-7 w-7 rounded-lg overflow-hidden text-[color:var(--text-primary)] bg-primary/10 ring-1 ring-primary/30 hover:text-red-500 hover:bg-red-500/10 hover:ring-red-500/35 transition-colors duration-200'
+      'relative group h-7 w-7 rounded-md overflow-hidden text-[color:var(--text-primary)] bg-primary/10 ring-1 ring-primary/30 hover:text-red-500 hover:bg-red-500/10 hover:ring-red-500/35 transition-colors duration-200'
     ]
   }
 
   if (props.isVoiceInputTranscribing) {
     return [
-      'relative group h-7 w-7 rounded-lg text-[color:var(--text-primary)] bg-primary/10 ring-1 ring-primary/20 hover:bg-primary/15'
+      'relative group h-7 w-7 rounded-md text-[color:var(--text-primary)] bg-primary/10 ring-1 ring-primary/20 hover:bg-primary/15'
     ]
   }
 
-  return ['relative group h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground']
+  return ['relative group h-7 w-7 rounded-md text-muted-foreground hover:text-foreground']
 })
 const voiceInputTooltip = computed(() => {
   if (props.isVoiceInputTranscribing) {

@@ -1,23 +1,19 @@
 <template>
   <div v-if="showLane" class="w-full max-w-4xl" data-testid="pending-rail">
     <div
-      class="rounded-xl border border-border/70 bg-card/55 px-2.5 py-2 shadow-sm"
-      style="
-        backdrop-filter: blur(var(--dc-blur-panel));
-        -webkit-backdrop-filter: blur(var(--dc-blur-panel));
-      "
+      class="rounded-xl border border-border bg-card px-2.5 py-2 shadow-[var(--dc-panel-shadow)]"
     >
       <div class="mb-1.5 flex items-center justify-between gap-2" data-testid="pending-rail-header">
         <div class="flex min-w-0 flex-wrap items-center gap-1.5">
           <span
             v-if="queueItems.length > 0"
-            class="inline-flex items-center rounded-full border border-border/60 bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+            class="inline-flex items-center rounded-md border border-border/60 bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
           >
             {{ t('chat.pendingInput.queueCount', { count: queueItems.length, max: activeLimit }) }}
           </span>
           <span
             v-if="blockedCount > 0"
-            class="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+            class="inline-flex items-center rounded-md border border-[var(--dc-notification-warning-border)] bg-[var(--dc-notification-warning-bg)] px-2 py-0.5 text-[11px] font-medium text-[color:var(--dc-notification-warning-text)]"
           >
             {{ t('chat.attachments.pending.blockedCount', { count: blockedCount }) }}
           </span>
@@ -27,7 +23,7 @@
           variant="ghost"
           size="sm"
           data-testid="pending-resume-queue"
-          class="h-7 shrink-0 rounded-full px-2 text-xs"
+          class="h-7 shrink-0 rounded-md px-2 text-xs"
           :disabled="resumeDisabled || resumeLoading"
           @click="emit('resume-queue')"
         >
@@ -67,7 +63,7 @@
               :data-state="element.state"
               :data-editing="editingItemId === element.id ? 'true' : 'false'"
               :class="[
-                'group rounded-lg border border-border/50 bg-background/65 px-1.5 transition hover:border-border/80 hover:bg-background/80 focus-within:border-border/80 focus-within:bg-background/80',
+                'group rounded-md bg-muted px-1.5 transition-colors hover:bg-accent focus-within:bg-accent',
                 editingItemId === element.id ? 'py-2' : 'py-1'
               ]"
             >
@@ -118,7 +114,7 @@
                         <DcButton
                           variant="ghost"
                           size="sm"
-                          class="h-7 rounded-full px-2 text-xs"
+                          class="h-7 rounded-md px-2 text-xs"
                           :disabled="isSavingEdit"
                           @click.stop="cancelEdit"
                         >
@@ -126,7 +122,7 @@
                         </DcButton>
                         <DcButton
                           size="sm"
-                          class="h-7 rounded-full px-2 text-xs"
+                          class="h-7 rounded-md px-2 text-xs"
                           :disabled="!canSaveEdit"
                           @click.stop="submitEdit"
                         >
@@ -152,13 +148,13 @@
                     </span>
                     <span
                       v-if="element.state === 'blocked'"
-                      class="block truncate text-[11px] leading-4 text-amber-600"
+                      class="block truncate text-[11px] leading-4 text-[color:var(--dc-notification-warning-text)]"
                     >
                       {{ formatBlockingText(element) }}
                     </span>
                     <span
                       v-else-if="element.state === 'retry_required'"
-                      class="block truncate text-[11px] leading-4 text-amber-600"
+                      class="block truncate text-[11px] leading-4 text-[color:var(--dc-notification-warning-text)]"
                     >
                       {{ t('chat.pendingInput.retryRequiredDescription') }}
                     </span>
@@ -171,7 +167,7 @@
                 >
                   <span
                     v-if="(element.payload.files?.length ?? 0) > 0"
-                    class="inline-flex items-center rounded-full border border-border/60 bg-muted/35 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground"
+                    class="inline-flex items-center rounded-md border border-border/60 bg-muted/35 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground"
                   >
                     {{
                       t('chat.pendingInput.files', { count: element.payload.files?.length ?? 0 })
@@ -179,7 +175,7 @@
                   </span>
                   <template v-if="element.state === 'blocked'">
                     <span
-                      class="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] leading-none text-amber-700 dark:text-amber-300"
+                      class="inline-flex items-center rounded-md border border-[var(--dc-notification-warning-border)] bg-[var(--dc-notification-warning-bg)] px-1.5 py-0.5 text-[11px] leading-none text-[color:var(--dc-notification-warning-text)]"
                     >
                       {{ t('chat.attachments.pending.blocked') }}
                     </span>
@@ -187,7 +183,7 @@
                       variant="ghost"
                       size="icon"
                       data-testid="pending-blocked-retry"
-                      class="h-6 w-6 rounded-full text-muted-foreground hover:text-foreground"
+                      class="h-6 w-6 rounded-md text-muted-foreground hover:text-foreground"
                       :tooltip="t('chat.attachments.pending.retry')"
                       :aria-label="t('chat.attachments.pending.retry')"
                       @click.stop="emit('resolve-blocked', { itemId: element.id, action: 'retry' })"
@@ -198,7 +194,7 @@
                       variant="ghost"
                       size="icon"
                       data-testid="pending-blocked-send-without"
-                      class="h-6 w-6 rounded-full text-muted-foreground hover:text-foreground"
+                      class="h-6 w-6 rounded-md text-muted-foreground hover:text-foreground"
                       :tooltip="t('chat.attachments.pending.sendWithoutImageContent')"
                       :aria-label="t('chat.attachments.pending.sendWithoutImageContent')"
                       @click.stop="
@@ -213,7 +209,7 @@
                   </template>
                   <template v-else-if="element.state === 'retry_required'">
                     <span
-                      class="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] leading-none text-amber-700 dark:text-amber-300"
+                      class="inline-flex items-center rounded-md border border-[var(--dc-notification-warning-border)] bg-[var(--dc-notification-warning-bg)] px-1.5 py-0.5 text-[11px] leading-none text-[color:var(--dc-notification-warning-text)]"
                     >
                       {{ t('chat.pendingInput.retryRequired') }}
                     </span>
@@ -221,7 +217,7 @@
                       variant="ghost"
                       size="icon"
                       data-testid="pending-released-retry"
-                      class="h-6 w-6 rounded-full text-muted-foreground hover:text-foreground"
+                      class="h-6 w-6 rounded-md text-muted-foreground hover:text-foreground"
                       :tooltip="t('chat.pendingInput.retry')"
                       :aria-label="t('chat.pendingInput.retry')"
                       :disabled="retryingItemId === element.id"
@@ -239,7 +235,7 @@
                     variant="ghost"
                     size="icon"
                     data-testid="pending-row-steer"
-                    class="h-6 w-6 rounded-full text-muted-foreground hover:text-foreground"
+                    class="h-6 w-6 rounded-md text-muted-foreground hover:text-foreground"
                     :tooltip="
                       disableQueueSteerAction
                         ? t('chat.pendingInput.steerUnavailable')
@@ -258,7 +254,7 @@
                   <DcButton
                     variant="ghost"
                     size="icon"
-                    class="h-6 w-6 rounded-full text-muted-foreground"
+                    class="h-6 w-6 rounded-md text-muted-foreground"
                     :tooltip="t('chat.pendingInput.remove')"
                     @click.stop="emit('delete-queue', element.id)"
                   >

@@ -1,8 +1,8 @@
 <template>
   <div
-    class="tape-inspector-row relative grid h-12 cursor-default items-center border-b border-border/50 text-xs outline-none"
+    class="tape-inspector-row relative grid h-12 cursor-default items-center border-b border-border text-xs outline-none"
     :class="[
-      selected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/40',
+      selected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted',
       row.recordType === 'group' || row.recordType === 'evidence_lane'
         ? 'font-medium'
         : 'font-normal'
@@ -28,7 +28,8 @@
       <button
         v-if="isCollapsible"
         type="button"
-        class="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+        class="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        :aria-expanded="!isCollapsed"
         :aria-label="
           isCollapsed ? t('tapeInspector.actions.expand') : t('tapeInspector.actions.collapse')
         "
@@ -36,7 +37,7 @@
       >
         <Icon :icon="isCollapsed ? 'lucide:chevron-right' : 'lucide:chevron-down'" class="size-3" />
       </button>
-      <span v-else class="w-5 shrink-0 text-center text-muted-foreground" aria-hidden="true">
+      <span v-else class="w-6 shrink-0 text-center text-muted-foreground" aria-hidden="true">
         <Icon :icon="rowIcon" class="inline size-3.5" :class="iconClass" />
       </span>
       <div class="min-w-0 flex-1 py-1">

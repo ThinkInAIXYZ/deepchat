@@ -623,8 +623,10 @@ defineEmits(['copy'])
 <style lang="css">
 @reference '../../assets/style.css';
 
-.prose {
+.markdown-renderer-root {
   contain: layout style paint;
+  min-width: 0;
+  color: var(--foreground);
 
   pre {
     margin-top: 0;
@@ -635,8 +637,39 @@ defineEmits(['copy'])
     margin: 0 !important;
   }
 
+  .markstream-vue {
+    --ms-font-sans: var(--dc-font-family);
+    --ms-font-mono: var(--dc-code-font-family);
+    --ms-text-body: 0.875rem;
+    --ms-leading-body: 1.72;
+    --ms-text-h1: 1.4375rem;
+    --ms-text-h2: 1.25rem;
+    --ms-text-h3: 1rem;
+    --ms-weight-h2: 640;
+    --ms-leading-h2: 1.45;
+    --ms-radius: var(--radius-md);
+    --ms-flow-paragraph-y: 0.45em;
+    --ms-flow-list-y: 0.5em;
+    --ms-flow-list-indent: 1.3em;
+    --ms-flow-table-y: 0.7em;
+    --ms-flow-table-cell: 0.48em 0.75em;
+    --ms-flow-heading-2-mt: 0.6em;
+    --ms-flow-heading-2-mb: 0.35em;
+    --inline-code-bg: var(--muted);
+    --inline-code-fg: var(--foreground);
+    --inline-code-border: var(--border);
+    --code-bg: var(--muted);
+    --code-fg: var(--foreground);
+    --code-header-bg: var(--card);
+    --code-border: var(--border);
+    --table-border: var(--border);
+    --table-header-bg: var(--muted);
+    --list-marker: var(--muted-foreground);
+    --link-color: var(--accent-foreground);
+  }
+
   p {
-    @apply my-2;
+    margin-block: var(--ms-flow-paragraph-y);
   }
 
   li p {
@@ -645,14 +678,12 @@ defineEmits(['copy'])
     margin-top: 0;
     margin-bottom: 0;
   }
-  h1 {
-    @apply text-2xl font-bold my-3 py-0;
-  }
-  h2 {
-    @apply text-xl font-medium my-3 py-0;
-  }
+  h1,
+  h2,
   h3 {
-    @apply text-base font-medium my-2 py-0;
+    padding-block: 0;
+    letter-spacing: -0.025em;
+    color: var(--foreground);
   }
   h4 {
     @apply text-sm font-medium my-2 py-0;
@@ -666,7 +697,29 @@ defineEmits(['copy'])
 
   ul,
   ol {
-    @apply my-1.5;
+    margin-block: var(--ms-flow-list-y);
+  }
+
+  blockquote {
+    border-inline-start-color: var(--border);
+    color: var(--muted-foreground);
+  }
+
+  .table-node th {
+    text-align: start;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-weight: 550;
+  }
+
+  .link-node[href] {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+
+  a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 
   hr {
