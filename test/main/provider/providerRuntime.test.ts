@@ -333,6 +333,18 @@ describe('ProviderRuntime Integration Tests', () => {
           body: null,
           text: vi.fn().mockResolvedValue(body)
         }) as never
+      const probeModelNotFound = () =>
+        probeResponse(
+          404,
+          JSON.stringify({
+            error: {
+              code: 404,
+              message:
+                'Publisher Model `projects/demo-project/locations/us-central1/publishers/google/models/deepchat-connection-check` was not found or your project does not have access to it.',
+              status: 'NOT_FOUND'
+            }
+          })
+        )
 
       beforeEach(() => {
         vi.stubEnv('GOOGLE_VERTEX_API_KEY', '')
@@ -354,7 +366,7 @@ describe('ProviderRuntime Integration Tests', () => {
           vi.mocked(global.fetch).mockImplementation(async (input) =>
             String(input).includes('/endpoints')
               ? probeResponse(403, 'Permission aiplatform.endpoints.list denied')
-              : probeResponse(404, 'Publisher Model was not found')
+              : probeModelNotFound()
           )
           const completeDraft = vi.fn()
           providerRuntime.setNativeModels({ completeDraft } as never)
@@ -386,7 +398,7 @@ describe('ProviderRuntime Integration Tests', () => {
       )
 
       it('sends the provider custom headers with the inference probe', async () => {
-        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(404))
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeModelNotFound())
         providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
         const baseUrl =
           'https://europe-west4-aiplatform.googleapis.com/v1/projects/demo-project/locations/europe-west4/publishers/google'
@@ -407,6 +419,36 @@ describe('ProviderRuntime Integration Tests', () => {
         const headers = new Headers(init?.headers)
         expect(headers.get('authorization')).toBe('Bearer sa-token')
         expect(headers.get('x-goog-user-project')).toBe('billing-project')
+      })
+
+      it.each([
+        ['a gateway route', '404 Gateway: no matching route'],
+        ['an HTML page', '<html><body>Not Found</body></html>'],
+        [
+          'another Vertex resource',
+          JSON.stringify({
+            error: { code: 404, message: 'Project `other` was not found.', status: 'NOT_FOUND' }
+          })
+        ]
+      ])('rejects a 404 from %s instead of treating it as the probe model', async (_, body) => {
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(404, body))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+        await expect(
+          providerRuntime.validateDraft(
+            vertexDraft({
+              location: 'europe-west4',
+              baseUrl:
+                'https://gateway.example.com/vertex/v1/projects/demo-project/locations/europe-west4/publishers/google',
+              customHeaders: { 'X-Gateway-Route': 'vertex' }
+            }),
+            { loadModels: false }
+          )
+        ).resolves.toEqual({
+          isOk: false,
+          errorMsg: `Vertex AI check failed (404): ${body}`,
+          models: []
+        })
       })
 
       it.each([401, 403])(

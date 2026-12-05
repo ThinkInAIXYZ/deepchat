@@ -5,8 +5,9 @@ import { resolveVertexSettings } from './vertexSettings'
 
 const PUBLISHER_SUFFIX = /\/publishers\/google$/i
 const LOCATION_ROOT = /\/projects\/[^/]+\/locations\/[^/]+$/
-// Deliberately nonexistent: IAM rejects the call (401/403) before the model lookup (404), so a
-// 404 proves the credential may run inference in the configured location without naming a model.
+// Deliberately nonexistent: IAM rejects the call (401/403) before the model lookup (404), so
+// Vertex's NOT_FOUND for this model proves the credential may run inference in the configured
+// location without naming a model.
 const PROBE_MODEL_ID = 'deepchat-connection-check'
 
 /**
@@ -21,6 +22,23 @@ export function vertexCredentialCheckUrl(provider: VERTEX_PROVIDER): string | un
   const root = settings.baseUrl.replace(PUBLISHER_SUFFIX, '')
   if (!LOCATION_ROOT.test(root)) return undefined
   return `${root}/publishers/google/models/${PROBE_MODEL_ID}:generateContent`
+}
+
+/**
+ * True only for Vertex's own model-lookup error for the probe model. A 404 from a gateway or a
+ * wrong path never reached the model lookup, so it says nothing about the credential.
+ */
+const isProbeModelNotFound = (body: string): boolean => {
+  try {
+    const error = (JSON.parse(body) as { error?: { status?: unknown; message?: unknown } })?.error
+    return (
+      error?.status === 'NOT_FOUND' &&
+      typeof error.message === 'string' &&
+      error.message.includes(`models/${PROBE_MODEL_ID}`)
+    )
+  } catch {
+    return false
+  }
 }
 
 const abortable = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
@@ -57,10 +75,12 @@ export async function checkVertexCredentials(
     body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }),
     signal
   })
-  if (response.ok || response.status === 404) {
+  if (response.ok) {
     await response.body?.cancel().catch(() => undefined)
     return
   }
-  const detail = (await response.text().catch(() => '')).slice(0, 300)
+  const body = await response.text().catch(() => '')
+  if (response.status === 404 && isProbeModelNotFound(body)) return
+  const detail = body.slice(0, 300)
   throw new Error(`Vertex AI check failed (${response.status})${detail ? `: ${detail}` : ''}`)
 }
