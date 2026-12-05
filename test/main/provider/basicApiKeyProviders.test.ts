@@ -1269,6 +1269,45 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Cysuo with key-gated OpenAI-compatible discovery', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'cysuo')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'deepseek-v4.1-flash', object: 'model', owned_by: '深度求索' },
+          { id: 'glm-5.3', object: 'model', owned_by: '智谱' },
+          { id: 'ernie-5.1', object: 'model', owned_by: '百度智能云' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: 'cysuo' }),
+      expect.objectContaining({ id: 'glm-5.3', providerId: 'cysuo' }),
+      expect.objectContaining({ id: 'ernie-5.1', providerId: 'cysuo' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.cysuo.com/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
     const config = { ...defaults, apiKey: 'scoped-key' }

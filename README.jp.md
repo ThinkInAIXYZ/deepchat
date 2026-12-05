@@ -522,6 +522,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://atlara.ai">Atlara</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/cysuo.svg" width="50" height="50" alt="Cysuo Icon"><br/>
+      <a href="https://cysuo.com">Cysuo</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/lazu.svg" width="50" height="50" alt="Lazu Icon"><br/>
       <a href="https://lazu.ai">Lazu</a>
     </td>
