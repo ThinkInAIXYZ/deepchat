@@ -7,7 +7,6 @@ import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings
 import type { DimEvent } from './sessionConnection'
 import { projectDimEvent, dimProjectionInputKey, type DimProjection } from './messageProjection'
 
-/** Existing desktop transcript tables are a cache. Only dim accepts inputs or executes a turn. */
 export class DimProjectionStore {
   private readonly applier: TranscriptProjectionApplier
   constructor(private readonly database: SessionDatabase) {
@@ -110,8 +109,6 @@ export class DimProjectionStore {
           throw new Error('Native projection message belongs to another product session')
         this.applier.applyRecord(message)
       }
-      // A newly introduced/lost inspector cache catches up through its own reader.
-      // Never skip its unseen prefix just because transcript hydration is further ahead.
       const inspector = this.database.dimTimelineInspectorTable.head(binding)
       if (dimSequence(inspector.cursor) === dimSequence(binding.cursor))
         indexDimInspectorEvent(this.database, binding, event)

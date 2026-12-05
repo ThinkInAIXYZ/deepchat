@@ -330,9 +330,7 @@ export class AgentPreviewCoordinator {
       ) {
         try {
           overlay.stop()
-        } catch {
-          // Startup already failed; there is no useful cleanup error to surface.
-        }
+        } catch {}
         this.unavailable = true
         this.logUnavailable('startup_failed')
         return false

@@ -104,11 +104,9 @@ const providers = computed(() => {
   const orderedProviders = sortedProviders
     .filter((provider) => provider.enable)
     .map((provider) => {
-      // In 'acp agent' mode, only show ACP provider
       if (currentMode === 'acp agent' && provider.id !== 'acp') {
         return null
       }
-      // In other modes, hide ACP provider
       if (currentMode !== 'acp agent' && provider.id === 'acp') {
         return null
       }
@@ -123,9 +121,7 @@ const providers = computed(() => {
           ? enabledProvider.models.filter(
               (model) => model.type !== undefined && props.type!.includes(model.type as ModelType)
             )
-          : // Judgment (System One) models are decision models, not chat models. A picker that
-            // passes no type filter must not offer them: selecting one only fails at request time.
-            enabledProvider.models.filter((model) => model.type !== ModelType.Judgment)
+          : enabledProvider.models.filter((model) => model.type !== ModelType.Judgment)
 
       const eligibleModels = props.requiresVision ? models.filter((model) => model.vision) : models
 

@@ -40,41 +40,26 @@ const stubs = {
 }
 
 type Case = {
-  component: string
-  load: () => Promise<{ default: any }>
+  provider: 'ragflow' | 'fastgpt' | 'dify'
   serverName: string
-  listKey: string
-  editingKey: string
-  dialogKey: string
-  saveMethod: string
   config: Record<string, unknown>
 }
 
 const cases: Case[] = [
   {
-    component: 'RagflowKnowledgeSettings',
-    load: () => import('../../../src/renderer/settings/components/RagflowKnowledgeSettings.vue'),
+    provider: 'ragflow',
     serverName: 'ragflowKnowledge',
-    listKey: 'ragflowConfigs',
-    editingKey: 'editingRagflowConfig',
-    dialogKey: 'isRagflowConfigDialogOpen',
-    saveMethod: 'saveRagflowConfig',
     config: {
       description: 'RAGFlow docs',
       apiKey: 'ragflow-key',
-      datasetIdsStr: 'docs, api',
+      datasetId: 'docs, api',
       endpoint: 'http://ragflow.local',
       enabled: true
     }
   },
   {
-    component: 'FastGptKnowledgeSettings',
-    load: () => import('../../../src/renderer/settings/components/FastGptKnowledgeSettings.vue'),
+    provider: 'fastgpt',
     serverName: 'fastGptKnowledge',
-    listKey: 'fastGptConfigs',
-    editingKey: 'editingFastGptConfig',
-    dialogKey: 'isFastGptConfigDialogOpen',
-    saveMethod: 'saveFastGptConfig',
     config: {
       description: 'FastGPT docs',
       apiKey: 'fastgpt-key',
@@ -84,13 +69,8 @@ const cases: Case[] = [
     }
   },
   {
-    component: 'DifyKnowledgeSettings',
-    load: () => import('../../../src/renderer/settings/components/DifyKnowledgeSettings.vue'),
+    provider: 'dify',
     serverName: 'difyKnowledge',
-    listKey: 'difyConfigs',
-    editingKey: 'editingDifyConfig',
-    dialogKey: 'isDifyConfigDialogOpen',
-    saveMethod: 'saveDifyConfig',
     config: {
       description: 'Dify docs',
       apiKey: 'dify-key',
@@ -139,8 +119,10 @@ async function setup(testCase: Case) {
     })
   }))
 
-  const Component = (await testCase.load()).default
+  const { default: Component } =
+    await import('../../../src/renderer/settings/components/ExternalKnowledgeSettings.vue')
   const wrapper = mount(Component, {
+    props: { provider: testCase.provider },
     global: {
       mocks: {
         $t: (key: string) => key
@@ -159,20 +141,29 @@ describe('external knowledge settings feedback', () => {
   })
 
   it.each(cases)(
-    '$component keeps local state unchanged until persistence succeeds',
+    '$provider keeps local state unchanged until persistence succeeds',
     async (testCase) => {
       const { wrapper, updateServer, notifyRenderer } = await setup(testCase)
       const vm = wrapper.vm as any
 
       vm.openAddConfig()
-      vm[testCase.editingKey] = { ...testCase.config }
-      await vm[testCase.saveMethod]()
+      vm.draft = { ...testCase.config }
+      await vm.saveConfig()
       await flushPromises()
 
       expect(updateServer).toHaveBeenCalledTimes(1)
-      expect(vm[testCase.listKey]).toEqual([])
-      expect(vm[testCase.dialogKey]).toBe(true)
-      // 失败走按钮 ⚠ + 内联错误，不弹 toast
+      const { datasetId, ...common } = testCase.config
+      expect(updateServer).toHaveBeenCalledWith(testCase.serverName, {
+        env: {
+          configs: [
+            testCase.provider === 'ragflow'
+              ? { ...common, datasetIds: ['docs', 'api'] }
+              : { ...common, datasetId }
+          ]
+        }
+      })
+      expect(vm.configs).toEqual([])
+      expect(vm.dialogOpen).toBe(true)
       expect(notifyRenderer).not.toHaveBeenCalled()
       expect(vm.knowledgeConfigs.operation.lastError.value).toEqual({
         title: 'common.error.operationFailed'
@@ -183,9 +174,8 @@ describe('external knowledge settings feedback', () => {
       await flushPromises()
 
       expect(updateServer).toHaveBeenCalledTimes(2)
-      expect(vm[testCase.listKey]).toHaveLength(1)
-      expect(vm[testCase.dialogKey]).toBe(false)
-      // 成功走按钮 ✅，不弹 toast，内联错误清除
+      expect(vm.configs).toHaveLength(1)
+      expect(vm.dialogOpen).toBe(false)
       expect(notifyRenderer).not.toHaveBeenCalled()
       expect(wrapper.text()).not.toContain('common.error.operationFailed')
       wrapper.unmount()
@@ -193,7 +183,7 @@ describe('external knowledge settings feedback', () => {
   )
 
   it.each(cases)(
-    '$component preserves its configured server preference when global MCP is disabled',
+    '$provider preserves its configured server preference when global MCP is disabled',
     async (testCase) => {
       const { wrapper, mcpStore, toggleServer } = await setup(testCase)
 

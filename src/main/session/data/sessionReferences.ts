@@ -12,11 +12,7 @@ import type { SessionDatabase } from './database'
 
 const PREVIEW_CHARS = 800
 const DETAIL_CHARS = 8192
-// SQLite lower() only folds ASCII, so titles and search text must be folded in JS instead.
 const UNICODE_LOWER = 'deepchat_reference_lower'
-// Folding can lengthen text ('İ' folds to two code points), so a position found in folded content
-// does not address the original content. Report the literal match against the original instead,
-// or the excerpt window would start past the hit it is meant to show.
 const UNICODE_MATCH_INDEX = 'deepchat_reference_match_index'
 const cursorSchema = z.object({
   source: z.string(),
@@ -46,7 +42,6 @@ const READABLE = `m.status IN ('sent', 'error') AND m.role IN ('user', 'assistan
   AND (CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata, '$.messageType') END) IS NOT 'compaction'`
 const DOCUMENT_JOIN = `LEFT JOIN deepchat_search_documents d ON d.document_key = 'message:' || m.id
   AND d.session_id = m.session_id`
-// SQLite text length/substr stop at NUL. Such previews cannot claim complete text coverage.
 const PREVIEW_COLUMNS = `m.id AS messageId, m.order_seq AS orderSeq, m.role, m.status,
   m.created_at AS createdAt,
   CASE WHEN instr(d.content, char(0)) = 0 THEN length(d.content) END AS totalCharacters,
@@ -108,7 +103,6 @@ export class SessionReferences {
     }
     let incarnation = this.tape.getSessionReferenceIdentity(sessionId)
     if (incarnation === null) {
-      // Only an absent Tape may be initialized during selection, never malformed existing facts.
       await this.initializeTape(sessionId)
       incarnation = this.tape.getSessionReferenceIdentity(sessionId)
     }
@@ -153,7 +147,6 @@ export class SessionReferences {
     if (tapeIncarnationId === null)
       throw new SessionReferenceReadError('The referenced session history is unavailable.')
     const source: SessionReference = { ...session, tapeIncarnationId }
-    // A persisted grant must precede any source-owner reads or runtime hydration.
     this.assertAuthorized(callerSessionId, source)
     const assertAuthority = () => {
       this.requireRegularSession(callerSessionId)
@@ -171,9 +164,7 @@ export class SessionReferences {
         : null
     native?.assertCurrent()
     assertAuthority()
-    // No await after checking authority/identity: reset and deletion cannot interleave these reads.
     if (input.action === 'message') {
-      // The bounded slice and Tape's content comparison must observe the same SQLite snapshot.
       if (native) return this.readNativeMessage(source, input, canonical)
       return this.database.getDatabase().transaction(() => this.readMessage(source, input))()
     }
@@ -244,9 +235,7 @@ export class SessionReferences {
     try {
       JSON.parse(record.content)
       format = 'stored_message_json'
-    } catch {
-      /* Canonical legacy text can be non-JSON. */
-    }
+    } catch {}
     const nextOffset = Math.min(offset + DETAIL_CHARS, totalCharacters)
     return {
       source,
@@ -298,8 +287,6 @@ export class SessionReferences {
       .get(...(cursor ? [source.sessionId, cursor.highWaterMessageId] : [source.sessionId])) as
       | { id: string; order_seq: number }
       | undefined
-    // Compaction shifts order_seq. A numeric high-water alone would silently repeat or omit
-    // evidence. Anchor it to a message; deletion/retry or reordering requires a fresh page set.
     if (cursor && boundary?.order_seq !== cursor.highWater) {
       throw new SessionReferenceReadError(
         'Session transcript order changed. Restart this read without a cursor.'
@@ -367,8 +354,6 @@ export class SessionReferences {
       rows = run(match)
     }
     if (query !== null && rows.length === 0) {
-      // Sync can drop the rebuildable search documents while keeping transcript messages.
-      // Check missing coverage only for an empty search, without slowing successful FTS pages.
       const unindexed = db
         .prepare(`
           SELECT 1 FROM deepchat_messages m ${DOCUMENT_JOIN}
@@ -549,8 +534,6 @@ export class SessionReferences {
       )
   }
 
-  // Fold one row at a time inside the query so Unicode matches still happen before LIMIT
-  // without materializing every session or search document in JS.
   private registerUnicodeSearch(db: Database.Database): Database.Database {
     db.function(UNICODE_LOWER, { deterministic: true }, (text: unknown) =>
       typeof text === 'string' ? text.toLowerCase() : null
@@ -559,8 +542,6 @@ export class SessionReferences {
       if (typeof text !== 'string' || typeof lowered !== 'string') return null
       const foldedAt = text.toLowerCase().indexOf(lowered)
       if (foldedAt < 0) return 0
-      // Consume as many original code points as fit before the folded hit, so the returned
-      // position counts the same characters substr() does.
       let folded = 0
       let position = 0
       for (const character of text) {

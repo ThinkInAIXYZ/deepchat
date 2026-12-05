@@ -18,7 +18,6 @@ class FakeTerminal {
   open(parent: HTMLElement) {
     this.element = document.createElement('textarea')
     parent.appendChild(this.element)
-    // Mirror both backends: ordinary keys become terminal input.
     this.element.addEventListener('keydown', (event) => {
       if (event.key.length === 1) this.dataListener?.(event.key)
     })
@@ -177,7 +176,6 @@ describe('TerminalPanel', () => {
 
     expect(client.sendInput).toHaveBeenCalledTimes(1)
     expect(client.sendInput).toHaveBeenCalledWith('terminal-1', 'a')
-    // The menu accelerator still needs the event; only the terminal must not see it.
     expect(toggle.defaultPrevented).toBe(false)
   })
 

@@ -126,7 +126,7 @@ vi.mock('electron', () => ({
   }
 }))
 
-function createRuntime() {
+function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
   browserWindowState.reset()
 
   const settings = {
@@ -1813,53 +1813,53 @@ function createRuntime() {
     publishSessionsUpdated: vi.fn()
   })
 
+  const runtime = createRouteDispatcher({
+    appDatabaseMaintenance,
+    routeMaps: [
+      providerRoutes,
+      toolRoutes,
+      pluginRoutes,
+      skillRoutes,
+      mcpRoutes,
+      remoteRoutes,
+      schedulerRoutes,
+      memoryRoutes,
+      desktopRoutes,
+      fileRoutes,
+      knowledgeRoutes,
+      workspaceRoutes,
+      projectRoutes,
+      sessionRoutes,
+      agentRoutes,
+      promptRoutes,
+      acpRoutes,
+      deviceRoutes,
+      onboardingRoutes,
+      upgradeRoutes,
+      exporterRoutes,
+      syncRoutes,
+      platformRoutes,
+      hookRoutes,
+      appSettingsRoutes,
+      appRoutes
+    ],
+    settingsWindow: windowPresenter,
+    startupWorkloadCoordinator: startupWorkloadCoordinator as any
+  })
+  Object.defineProperties(runtime, {
+    memoryService: {
+      set: (value) => Object.assign(memoryService, value)
+    },
+    sqlitePresenter: {
+      set: (value) => Object.assign(sqlitePresenter, value)
+    }
+  })
   return {
     settings,
     acpAuth,
-    runtime: (() => {
-      const runtime = createRouteDispatcher({
-        appDatabaseMaintenance,
-        routeMaps: [
-          providerRoutes,
-          toolRoutes,
-          pluginRoutes,
-          skillRoutes,
-          mcpRoutes,
-          remoteRoutes,
-          schedulerRoutes,
-          memoryRoutes,
-          desktopRoutes,
-          fileRoutes,
-          knowledgeRoutes,
-          workspaceRoutes,
-          projectRoutes,
-          sessionRoutes,
-          agentRoutes,
-          promptRoutes,
-          acpRoutes,
-          deviceRoutes,
-          onboardingRoutes,
-          upgradeRoutes,
-          exporterRoutes,
-          syncRoutes,
-          platformRoutes,
-          hookRoutes,
-          appSettingsRoutes,
-          appRoutes
-        ],
-        settingsWindow: windowPresenter,
-        startupWorkloadCoordinator: startupWorkloadCoordinator as any
-      })
-      Object.defineProperties(runtime, {
-        memoryService: {
-          set: (value) => Object.assign(memoryService, value)
-        },
-        sqlitePresenter: {
-          set: (value) => Object.assign(sqlitePresenter, value)
-        }
-      })
-      return runtime
-    })(),
+    runtime,
+    dispatch: (routeName: string, input: unknown = {}, context = defaultContext) =>
+      dispatchDeepchatRoute(runtime, routeName, input, context),
     providerSettings,
     skillSettings,
     privacySettings,
@@ -1918,126 +1918,65 @@ function createRuntime() {
 
 describe('dispatchDeepchatRoute', () => {
   it('dispatches Cron Jobs routes through the runtime service', async () => {
-    const { runtime, cronJobs } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, cronJobs } = createRuntime()
 
-    const listResult = await dispatchDeepchatRoute(runtime, 'cronJobs.list', {}, context)
-    const upsertResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.upsert',
-      {
-        name: 'Cron smoke',
-        enabled: true,
-        cronExpr: '0 9 * * *',
-        timezone: 'UTC',
-        agentId: 'deepchat',
-        nextRunAt: null,
-        misfirePolicy: 'skip',
-        maxCatchUpRuns: null,
-        scheduleError: null,
-        taskPrompt: 'Summarize issues',
-        taskSystemInstruction: null,
-        taskOutputMode: 'final_message',
-        modelPolicy: 'follow_agent',
-        toolPolicy: 'follow_agent',
-        permissionPolicy: 'follow_agent',
-        runtime: {
-          maxDurationMs: 3_600_000,
-          maxTurns: 20,
-          concurrencyPolicy: 'skip'
-        }
-      },
-      context
-    )
-    const toggleResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.toggle',
-      {
-        id: 'cron-1',
-        enabled: false
-      },
-      context
-    )
-    const runNowResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.runNow',
-      {
-        id: 'cron-1'
-      },
-      context
-    )
-    const listRunsResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.listRuns',
-      {
-        jobId: 'cron-1',
-        limit: 3
-      },
-      context
-    )
-    const getRunResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.getRun',
-      {
-        runId: 'run-1'
-      },
-      context
-    )
-    const listDeliveriesResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.listDeliveries',
-      {
-        runId: 'run-1'
-      },
-      context
-    )
-    const statusResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.getSchedulerStatus',
-      {},
-      context
-    )
-    const reconcileResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.reconcileScheduler',
-      {
-        reason: 'test'
-      },
-      context
-    )
-    const restartResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.restartScheduler',
-      {},
-      context
-    )
-    const deleteResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.delete',
-      {
-        id: 'cron-1'
-      },
-      context
-    )
-    const validateResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.validateSchedule',
-      {
-        cronExpr: '0 9 * * *',
-        timezone: 'UTC'
-      },
-      context
-    )
-    const previewResult = await dispatchDeepchatRoute(
-      runtime,
-      'cronJobs.previewSchedule',
-      {
-        cronExpr: '0 9 * * *',
-        timezone: 'UTC',
-        count: 3
-      },
-      context
-    )
+    const listResult = await dispatch('cronJobs.list')
+    const upsertResult = await dispatch('cronJobs.upsert', {
+      name: 'Cron smoke',
+      enabled: true,
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      agentId: 'deepchat',
+      nextRunAt: null,
+      misfirePolicy: 'skip',
+      maxCatchUpRuns: null,
+      scheduleError: null,
+      taskPrompt: 'Summarize issues',
+      taskSystemInstruction: null,
+      taskOutputMode: 'final_message',
+      modelPolicy: 'follow_agent',
+      toolPolicy: 'follow_agent',
+      permissionPolicy: 'follow_agent',
+      runtime: {
+        maxDurationMs: 3_600_000,
+        maxTurns: 20,
+        concurrencyPolicy: 'skip'
+      }
+    })
+    const toggleResult = await dispatch('cronJobs.toggle', {
+      id: 'cron-1',
+      enabled: false
+    })
+    const runNowResult = await dispatch('cronJobs.runNow', {
+      id: 'cron-1'
+    })
+    const listRunsResult = await dispatch('cronJobs.listRuns', {
+      jobId: 'cron-1',
+      limit: 3
+    })
+    const getRunResult = await dispatch('cronJobs.getRun', {
+      runId: 'run-1'
+    })
+    const listDeliveriesResult = await dispatch('cronJobs.listDeliveries', {
+      runId: 'run-1'
+    })
+    const statusResult = await dispatch('cronJobs.getSchedulerStatus')
+    const reconcileResult = await dispatch('cronJobs.reconcileScheduler', {
+      reason: 'test'
+    })
+    const restartResult = await dispatch('cronJobs.restartScheduler')
+    const deleteResult = await dispatch('cronJobs.delete', {
+      id: 'cron-1'
+    })
+    const validateResult = await dispatch('cronJobs.validateSchedule', {
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC'
+    })
+    const previewResult = await dispatch('cronJobs.previewSchedule', {
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      count: 3
+    })
 
     expect(listResult).toEqual({
       jobs: [expect.objectContaining({ id: 'cron-1' })],
@@ -2099,18 +2038,13 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('ensures the built-in chat workspace before startup bootstrap returns', async () => {
-    const { runtime, settings, projectPresenter } = createRuntime()
+    const { dispatch, settings, projectPresenter } = createRuntime()
     vi.mocked(projectPresenter.ensureDefaultWorkspace).mockImplementation(async () => {
       settings.defaultProjectPath = 'C:/Users/test/Documents/DeepChat'
       return 'C:/Users/test/Documents/DeepChat'
     })
 
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'startup.getBootstrap',
-      {},
-      createRendererRouteContext(42, 7)
-    )
+    const result = await dispatch('startup.getBootstrap')
 
     expect(projectPresenter.ensureDefaultWorkspace).toHaveBeenCalledTimes(1)
     expect(result.bootstrap.defaultProjectPath).toBe('C:/Users/test/Documents/DeepChat')
@@ -2118,7 +2052,7 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('sanitizes memory audit refs at the route boundary', async () => {
-    const { runtime } = createRuntime()
+    const { runtime, dispatch } = createRuntime()
     const listByAgent = vi.fn().mockReturnValue([
       {
         id: 'audit-1',
@@ -2147,12 +2081,7 @@ describe('dispatchDeepchatRoute', () => {
       }
     }
 
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.listAuditEvents',
-      { agentId: 'deepchat' },
-      createRendererRouteContext(42, 7)
-    )
+    const result = await dispatch('memory.listAuditEvents', { agentId: 'deepchat' })
 
     expect(listByAgent).toHaveBeenCalledWith(
       'deepchat',
@@ -2180,7 +2109,7 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches directive management without exposing persistence identities', async () => {
-    const { runtime, providerSettings } = createRuntime()
+    const { runtime, dispatch, providerSettings } = createRuntime()
     vi.mocked(providerSettings.getAgentType).mockResolvedValue('deepchat')
     const row = {
       agent_id: 'deepchat',
@@ -2216,44 +2145,30 @@ describe('dispatchDeepchatRoute', () => {
       deleteDirectiveResult
     }
 
-    const context = createRendererRouteContext(42, 7)
-    const listed = await dispatchDeepchatRoute(
-      runtime,
-      'memory.listDirectives',
-      { agentId: 'deepchat', statuses: ['draft'] },
-      context
-    )
-    const created = await dispatchDeepchatRoute(
-      runtime,
-      'memory.createDirective',
-      {
-        agentId: 'deepchat',
-        directive: {
-          kind: 'suppress_topic',
-          content: 'Do not mention Project Saffron.',
-          topic: 'Project Saffron'
-        }
-      },
-      context
-    )
-    const approved = await dispatchDeepchatRoute(
-      runtime,
-      'memory.approveDirective',
-      { agentId: 'deepchat', directiveId: 'directive-1' },
-      context
-    )
-    const rejected = await dispatchDeepchatRoute(
-      runtime,
-      'memory.rejectDirective',
-      { agentId: 'deepchat', directiveId: 'directive-1' },
-      context
-    )
-    const deleted = await dispatchDeepchatRoute(
-      runtime,
-      'memory.deleteDirective',
-      { agentId: 'deepchat', directiveId: 'directive-1' },
-      context
-    )
+    const listed = await dispatch('memory.listDirectives', {
+      agentId: 'deepchat',
+      statuses: ['draft']
+    })
+    const created = await dispatch('memory.createDirective', {
+      agentId: 'deepchat',
+      directive: {
+        kind: 'suppress_topic',
+        content: 'Do not mention Project Saffron.',
+        topic: 'Project Saffron'
+      }
+    })
+    const approved = await dispatch('memory.approveDirective', {
+      agentId: 'deepchat',
+      directiveId: 'directive-1'
+    })
+    const rejected = await dispatch('memory.rejectDirective', {
+      agentId: 'deepchat',
+      directiveId: 'directive-1'
+    })
+    const deleted = await dispatch('memory.deleteDirective', {
+      agentId: 'deepchat',
+      directiveId: 'directive-1'
+    })
 
     expect(listDirectives).toHaveBeenCalledWith('deepchat', {
       statuses: ['draft'],
@@ -2287,7 +2202,7 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches memory health with deepchat guard and zero fallback', async () => {
-    const { runtime, providerSettings } = createRuntime()
+    const { runtime, dispatch, providerSettings } = createRuntime()
     const health = {
       ...createEmptyMemoryHealth(),
       totalRows: 1,
@@ -2304,30 +2219,18 @@ describe('dispatchDeepchatRoute', () => {
     const getHealth = vi.fn(() => health)
     ;(runtime as any).memoryService = { getHealth }
 
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.getHealth',
-        { agentId: 'other' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ health: createEmptyMemoryHealth() })
+    await expect(dispatch('memory.getHealth', { agentId: 'other' })).resolves.toEqual({
+      health: createEmptyMemoryHealth()
+    })
     expect(getHealth).not.toHaveBeenCalled()
 
     vi.mocked(providerSettings.getAgentType).mockResolvedValueOnce('deepchat')
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.getHealth',
-        { agentId: 'deepchat' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ health })
+    await expect(dispatch('memory.getHealth', { agentId: 'deepchat' })).resolves.toEqual({ health })
     expect(getHealth).toHaveBeenCalledWith('deepchat')
   })
 
   it('dispatches memory lifecycle with deepchat guard and empty fallback', async () => {
-    const { runtime, providerSettings } = createRuntime()
+    const { runtime, dispatch, providerSettings } = createRuntime()
     const lifecycle = {
       memoryId: 'm1',
       kind: 'semantic',
@@ -2392,50 +2295,30 @@ describe('dispatchDeepchatRoute', () => {
     ;(runtime as any).memoryService = { getLifecycle, getArchiveCandidateLifecyclePreview }
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.getLifecycle',
-        { agentId: 'other', memoryId: 'm1' },
-        createRendererRouteContext(42, 7)
-      )
+      dispatch('memory.getLifecycle', { agentId: 'other', memoryId: 'm1' })
     ).resolves.toEqual({ lifecycle: null })
     expect(getLifecycle).not.toHaveBeenCalled()
 
     vi.mocked(providerSettings.getAgentType).mockResolvedValueOnce('deepchat')
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.getLifecycle',
-        { agentId: 'deepchat', memoryId: 'm1' },
-        createRendererRouteContext(42, 7)
-      )
+      dispatch('memory.getLifecycle', { agentId: 'deepchat', memoryId: 'm1' })
     ).resolves.toEqual({ lifecycle })
     expect(getLifecycle).toHaveBeenCalledWith('deepchat', 'm1')
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.getArchiveCandidateLifecyclePreview',
-        { agentId: 'other' },
-        createRendererRouteContext(42, 7)
-      )
+      dispatch('memory.getArchiveCandidateLifecyclePreview', { agentId: 'other' })
     ).resolves.toEqual({ preview: createEmptyArchiveCandidateLifecyclePreview() })
     expect(getArchiveCandidateLifecyclePreview).not.toHaveBeenCalled()
 
     vi.mocked(providerSettings.getAgentType).mockResolvedValueOnce('deepchat')
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.getArchiveCandidateLifecyclePreview',
-        { agentId: 'deepchat' },
-        createRendererRouteContext(42, 7)
-      )
+      dispatch('memory.getArchiveCandidateLifecyclePreview', { agentId: 'deepchat' })
     ).resolves.toEqual({ preview })
     expect(getArchiveCandidateLifecyclePreview).toHaveBeenCalledWith('deepchat')
   })
 
   it('reads memory source spans through the DTO-only Tape inspection port', async () => {
-    const { runtime, tapeInspection } = createRuntime()
+    const { runtime, dispatch, tapeInspection } = createRuntime()
     const getManagementVisibleByIds = vi.fn().mockReturnValue([
       {
         id: 'memory-1',
@@ -2458,12 +2341,10 @@ describe('dispatchDeepchatRoute', () => {
       ])
     ;(runtime as any).memoryService = { getManagementVisibleByIds }
 
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.getSourceSpan',
-      { agentId: 'deepchat', memoryId: 'memory-1' },
-      createRendererRouteContext(42, 7)
-    )
+    const result = await dispatch('memory.getSourceSpan', {
+      agentId: 'deepchat',
+      memoryId: 'memory-1'
+    })
 
     expect(getEffectiveMessageSourceSpan).toHaveBeenCalledWith('s1', [2, 3])
     expect(result).toEqual({
@@ -2475,7 +2356,7 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches memory.getByIds with deepchat guard and input order projection', async () => {
-    const { runtime } = createRuntime()
+    const { runtime, dispatch } = createRuntime()
     const getByIds = vi.fn().mockReturnValue([
       {
         id: 'm2',
@@ -2540,21 +2421,14 @@ describe('dispatchDeepchatRoute', () => {
     ])
     ;(runtime as any).memoryService = { getByIds }
 
-    const guarded = await dispatchDeepchatRoute(
-      runtime,
-      'memory.getByIds',
-      { agentId: 'other', memoryIds: ['m1'] },
-      createRendererRouteContext(42, 7)
-    )
+    const guarded = await dispatch('memory.getByIds', { agentId: 'other', memoryIds: ['m1'] })
     expect(guarded).toEqual({ memories: [] })
     expect(getByIds).not.toHaveBeenCalled()
 
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.getByIds',
-      { agentId: 'deepchat', memoryIds: ['m2', 'm1'] },
-      createRendererRouteContext(42, 7)
-    )
+    const result = await dispatch('memory.getByIds', {
+      agentId: 'deepchat',
+      memoryIds: ['m2', 'm1']
+    })
 
     expect(getByIds).toHaveBeenCalledWith('deepchat', ['m2', 'm1'])
     expect(result).toEqual({
@@ -2576,73 +2450,48 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches memory.reindex only when a new managed task can start', async () => {
-    const { runtime, providerSettings } = createRuntime()
+    const { runtime, dispatch, providerSettings } = createRuntime()
     const canReindex = vi.fn(() => true)
     const isReindexing = vi.fn(() => false)
     const reindexEmbeddings = vi.fn().mockResolvedValue(undefined)
     ;(runtime as any).memoryService = { canReindex, isReindexing, reindexEmbeddings }
 
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.reindex',
-        { agentId: 'other' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ started: false })
+    await expect(dispatch('memory.reindex', { agentId: 'other' })).resolves.toEqual({
+      started: false
+    })
     expect(canReindex).not.toHaveBeenCalled()
     expect(reindexEmbeddings).not.toHaveBeenCalled()
 
     canReindex.mockReturnValueOnce(false)
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.reindex',
-        { agentId: 'deepchat' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ started: false })
+    await expect(dispatch('memory.reindex', { agentId: 'deepchat' })).resolves.toEqual({
+      started: false
+    })
     expect(canReindex).toHaveBeenCalledWith('deepchat')
     expect(reindexEmbeddings).not.toHaveBeenCalled()
 
     canReindex.mockReturnValue(true)
     isReindexing.mockReturnValueOnce(true)
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.reindex',
-        { agentId: 'deepchat' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ started: false })
+    await expect(dispatch('memory.reindex', { agentId: 'deepchat' })).resolves.toEqual({
+      started: false
+    })
     expect(reindexEmbeddings).toHaveBeenCalledTimes(1)
     expect(reindexEmbeddings).toHaveBeenLastCalledWith('deepchat', true)
 
     isReindexing.mockReturnValueOnce(false)
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.reindex',
-        { agentId: 'deepchat' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ started: true })
+    await expect(dispatch('memory.reindex', { agentId: 'deepchat' })).resolves.toEqual({
+      started: true
+    })
     expect(reindexEmbeddings).toHaveBeenCalledTimes(2)
 
     vi.mocked(providerSettings.getAgentType).mockResolvedValueOnce('acp')
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.reindex',
-        { agentId: 'deepchat' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ started: false })
+    await expect(dispatch('memory.reindex', { agentId: 'deepchat' })).resolves.toEqual({
+      started: false
+    })
     expect(reindexEmbeddings).toHaveBeenCalledTimes(2)
   })
 
   it('dispatches bounded memory pages and returns an opaque keyset cursor', async () => {
-    const { runtime } = createRuntime()
+    const { runtime, dispatch } = createRuntime()
     const pageMemories = vi.fn(() => ({
       rows: [
         {
@@ -2681,12 +2530,7 @@ describe('dispatchDeepchatRoute', () => {
     }))
     ;(runtime as any).memoryService = { pageMemories }
 
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.page',
-      { agentId: 'deepchat', limit: 25 },
-      createRendererRouteContext(42, 7)
-    )
+    const result = await dispatch('memory.page', { agentId: 'deepchat', limit: 25 })
 
     expect(pageMemories).toHaveBeenCalledWith('deepchat', null, 25)
     expect(result.items).toEqual([
@@ -2700,22 +2544,11 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches caller-scoped ACP authentication terminal routes', async () => {
-    const { runtime, acpAuth } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, acpAuth } = createRuntime()
 
-    await dispatchDeepchatRoute(runtime, 'acpAuth.inspect', { agentId: 'agent-1' }, context)
-    const inputResult = await dispatchDeepchatRoute(
-      runtime,
-      'acpAuth.input',
-      { runId: 'run-1', data: 'hello\n' },
-      context
-    )
-    const cancelResult = await dispatchDeepchatRoute(
-      runtime,
-      'acpAuth.cancel',
-      { runId: 'run-1' },
-      context
-    )
+    await dispatch('acpAuth.inspect', { agentId: 'agent-1' })
+    const inputResult = await dispatch('acpAuth.input', { runId: 'run-1', data: 'hello\n' })
+    const cancelResult = await dispatch('acpAuth.cancel', { runId: 'run-1' })
 
     expect(acpAuth.inspect).toHaveBeenCalledWith('agent-1', undefined, 42)
     expect(acpAuth.write).toHaveBeenCalledWith('run-1', 42, 'hello\n')
@@ -2725,44 +2558,26 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('restricts cross-session ACP elicitation to the main window', async () => {
-    const { runtime } = createRuntime()
+    const { dispatch } = createRuntime()
     const decision = { requestId: 'request', action: 'accept' }
     await expect(
-      dispatchDeepchatRoute(runtime, 'acp.elicitation.list', {}, createRendererRouteContext(43, 8))
+      dispatch('acp.elicitation.list', {}, createRendererRouteContext(43, 8))
     ).rejects.toThrow('main window')
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'acp.elicitation.respond',
-        decision,
-        createRendererRouteContext(43, 8)
-      )
+      dispatch('acp.elicitation.respond', decision, createRendererRouteContext(43, 8))
     ).rejects.toThrow('main window')
-    await expect(
-      dispatchDeepchatRoute(runtime, 'acp.elicitation.list', {}, createRendererRouteContext(42, 7))
-    ).resolves.toEqual({ requests: [], version: 0 })
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'acp.elicitation.respond',
-        decision,
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ resolved: false })
+    await expect(dispatch('acp.elicitation.list')).resolves.toEqual({ requests: [], version: 0 })
+    await expect(dispatch('acp.elicitation.respond', decision)).resolves.toEqual({
+      resolved: false
+    })
   })
 
   it('dispatches shortcut routes through ShortcutPresenter', async () => {
-    const { runtime, shortcutPresenter } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, shortcutPresenter } = createRuntime()
 
-    const registerResult = await dispatchDeepchatRoute(runtime, 'shortcut.register', {}, context)
-    const unregisterResult = await dispatchDeepchatRoute(
-      runtime,
-      'shortcut.unregister',
-      {},
-      context
-    )
-    const destroyResult = await dispatchDeepchatRoute(runtime, 'shortcut.destroy', {}, context)
+    const registerResult = await dispatch('shortcut.register')
+    const unregisterResult = await dispatch('shortcut.unregister')
+    const destroyResult = await dispatch('shortcut.destroy')
 
     expect(shortcutPresenter.registerShortcuts).toHaveBeenCalledTimes(1)
     expect(shortcutPresenter.unregisterShortcuts).toHaveBeenCalledTimes(1)
@@ -2774,7 +2589,7 @@ describe('dispatchDeepchatRoute', () => {
 
   it('applies typed settings updates through their owners', async () => {
     const {
-      runtime,
+      dispatch,
       privacySettings,
       desktopSettings,
       applyContentProtection,
@@ -2783,22 +2598,17 @@ describe('dispatchDeepchatRoute', () => {
       settings
     } = createRuntime()
 
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'settings.update',
-      {
-        changes: [
-          { key: 'fontSizeLevel', value: 4 },
-          { key: 'privacyModeEnabled', value: true },
-          { key: 'notificationsEnabled', value: false },
-          { key: 'contentProtectionEnabled', value: true },
-          { key: 'loggingEnabled', value: true },
-          { key: 'ocrAutoExtractForNonVisionModels', value: false },
-          { key: 'ocrBackend', value: 'cpu' }
-        ]
-      },
-      createRendererRouteContext(42, 7)
-    )
+    const result = await dispatch('settings.update', {
+      changes: [
+        { key: 'fontSizeLevel', value: 4 },
+        { key: 'privacyModeEnabled', value: true },
+        { key: 'notificationsEnabled', value: false },
+        { key: 'contentProtectionEnabled', value: true },
+        { key: 'loggingEnabled', value: true },
+        { key: 'ocrAutoExtractForNonVisionModels', value: false },
+        { key: 'ocrBackend', value: 'cpu' }
+      ]
+    })
 
     expect(desktopSettings.setFontSizeLevel).toHaveBeenCalledWith(4)
     expect(privacySettings.setEnabled).toHaveBeenCalledWith(true)
@@ -2839,20 +2649,17 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('reads, atomically updates, and checks the device command shell', async () => {
-    const { runtime, settings, commandShell, sqlitePresenter, windowPresenter } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, settings, commandShell, sqlitePresenter, windowPresenter } = createRuntime()
 
-    await expect(
-      dispatchDeepchatRoute(runtime, 'settings.commandShell.get', {}, context)
-    ).resolves.toEqual({ config: { preference: 'auto' } })
+    await expect(dispatch('settings.commandShell.get')).resolves.toEqual({
+      config: { preference: 'auto' }
+    })
 
     const config = {
       preference: 'git-bash' as const,
       gitBashExecutableOverride: 'C:\\Program Files\\Git\\bin\\bash.exe'
     }
-    await expect(
-      dispatchDeepchatRoute(runtime, 'settings.commandShell.update', { config }, context)
-    ).resolves.toEqual({ config })
+    await expect(dispatch('settings.commandShell.update', { config })).resolves.toEqual({ config })
     expect(commandShell.setConfig).toHaveBeenCalledWith(config)
     expect(settings.agentCommandShell).toEqual(config)
     expect(sqlitePresenter.recordSettingsActivity).toHaveBeenCalledWith(
@@ -2870,90 +2677,47 @@ describe('dispatchDeepchatRoute', () => {
       }
     })
 
-    await expect(
-      dispatchDeepchatRoute(runtime, 'settings.commandShell.check', { forceRefresh: true }, context)
-    ).resolves.toEqual({
+    await expect(dispatch('settings.commandShell.check', { forceRefresh: true })).resolves.toEqual({
       gitBash: { supported: true, available: false, error: 'not-found' }
     })
     expect(commandShell.checkGitBash).toHaveBeenCalledWith({ forceRefresh: true })
   })
 
   it('dispatches knowledge file routes through KnowledgeService', async () => {
-    const { runtime, knowledgeService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, knowledgeService } = createRuntime()
 
-    const supportedResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.isSupported',
-      {},
-      context
-    )
-    const languagesResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.getSupportedLanguages',
-      {},
-      context
-    )
-    const separatorsResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.getSeparatorsForLanguage',
-      { language: 'markdown' },
-      context
-    )
-    const extensionsResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.getSupportedFileExtensions',
-      {},
-      context
-    )
-    const filesResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.listFiles',
-      { knowledgeBaseId: 'knowledge-1' },
-      context
-    )
-    const queryResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.similarityQuery',
-      { knowledgeBaseId: 'knowledge-1', query: 'hello' },
-      context
-    )
-    const validationResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.validateFile',
-      { filePath: '/workspace/guide.md' },
-      context
-    )
-    const addResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.addFile',
-      { knowledgeBaseId: 'knowledge-1', filePath: '/workspace/guide.md' },
-      context
-    )
-    const deleteResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.deleteFile',
-      { knowledgeBaseId: 'knowledge-1', fileId: 'file-1' },
-      context
-    )
-    const reAddResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.reAddFile',
-      { knowledgeBaseId: 'knowledge-1', fileId: 'file-1' },
-      context
-    )
-    const pauseResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.pauseAllRunningTasks',
-      { knowledgeBaseId: 'knowledge-1' },
-      context
-    )
-    const resumeResult = await dispatchDeepchatRoute(
-      runtime,
-      'knowledge.resumeAllPausedTasks',
-      { knowledgeBaseId: 'knowledge-1' },
-      context
-    )
+    const supportedResult = await dispatch('knowledge.isSupported')
+    const languagesResult = await dispatch('knowledge.getSupportedLanguages')
+    const separatorsResult = await dispatch('knowledge.getSeparatorsForLanguage', {
+      language: 'markdown'
+    })
+    const extensionsResult = await dispatch('knowledge.getSupportedFileExtensions')
+    const filesResult = await dispatch('knowledge.listFiles', { knowledgeBaseId: 'knowledge-1' })
+    const queryResult = await dispatch('knowledge.similarityQuery', {
+      knowledgeBaseId: 'knowledge-1',
+      query: 'hello'
+    })
+    const validationResult = await dispatch('knowledge.validateFile', {
+      filePath: '/workspace/guide.md'
+    })
+    const addResult = await dispatch('knowledge.addFile', {
+      knowledgeBaseId: 'knowledge-1',
+      filePath: '/workspace/guide.md'
+    })
+    const deleteResult = await dispatch('knowledge.deleteFile', {
+      knowledgeBaseId: 'knowledge-1',
+      fileId: 'file-1'
+    })
+    const reAddResult = await dispatch('knowledge.reAddFile', {
+      knowledgeBaseId: 'knowledge-1',
+      fileId: 'file-1'
+    })
+    const pauseResult = await dispatch('knowledge.pauseAllRunningTasks', {
+      knowledgeBaseId: 'knowledge-1'
+    })
+    const resumeResult = await dispatch('knowledge.resumeAllPausedTasks', {
+      knowledgeBaseId: 'knowledge-1'
+    })
 
     expect(knowledgeService.isSupported).toHaveBeenCalled()
     expect(knowledgeService.getSupportedLanguages).toHaveBeenCalled()
@@ -3000,32 +2764,12 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches skill sync routes through SkillSyncService', async () => {
-    const { runtime, skillSyncService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-    const scanResult = await dispatchDeepchatRoute(
-      runtime,
-      'skillSync.scanExternalTools',
-      {},
-      context
-    )
-    const discoveriesResult = await dispatchDeepchatRoute(
-      runtime,
-      'skillSync.getNewDiscoveries',
-      {},
-      context
-    )
-    const ackResult = await dispatchDeepchatRoute(
-      runtime,
-      'skillSync.acknowledgeDiscoveries',
-      {},
-      context
-    )
-    const toolsResult = await dispatchDeepchatRoute(
-      runtime,
-      'skillSync.getRegisteredTools',
-      {},
-      context
-    )
+    const { dispatch, skillSyncService } = createRuntime()
+
+    const scanResult = await dispatch('skillSync.scanExternalTools')
+    const discoveriesResult = await dispatch('skillSync.getNewDiscoveries')
+    const ackResult = await dispatch('skillSync.acknowledgeDiscoveries')
+    const toolsResult = await dispatch('skillSync.getRegisteredTools')
     expect(skillSyncService.scanExternalTools).toHaveBeenCalled()
     expect(skillSyncService.getNewDiscoveries).toHaveBeenCalled()
     expect(skillSyncService.acknowledgeDiscoveries).toHaveBeenCalled()
@@ -3043,28 +2787,12 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches ChatGPT OAuth routes through OAuthService', async () => {
-    const { runtime, oauthService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, oauthService } = createRuntime()
 
-    const statusResult = await dispatchDeepchatRoute(
-      runtime,
-      'oauth.chatgpt.getStatus',
-      {},
-      context
-    )
-    const browserResult = await dispatchDeepchatRoute(
-      runtime,
-      'oauth.chatgpt.startLogin',
-      {},
-      context
-    )
-    const cancelResult = await dispatchDeepchatRoute(
-      runtime,
-      'oauth.chatgpt.cancelLogin',
-      {},
-      context
-    )
-    const logoutResult = await dispatchDeepchatRoute(runtime, 'oauth.chatgpt.logout', {}, context)
+    const statusResult = await dispatch('oauth.chatgpt.getStatus')
+    const browserResult = await dispatch('oauth.chatgpt.startLogin')
+    const cancelResult = await dispatch('oauth.chatgpt.cancelLogin')
+    const logoutResult = await dispatch('oauth.chatgpt.logout')
 
     expect(oauthService.getChatGPTStatus).toHaveBeenCalledTimes(1)
     expect(oauthService.startChatGPTLogin).toHaveBeenCalledWith({})
@@ -3078,34 +2806,23 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches NowledgeMem routes through ConversationExporter', async () => {
-    const { runtime, exporter } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, exporter } = createRuntime()
 
-    const getResult = await dispatchDeepchatRoute(runtime, 'nowledgeMem.getConfig', {}, context)
-    const updateResult = await dispatchDeepchatRoute(
-      runtime,
-      'nowledgeMem.updateConfig',
-      {
-        config: {
-          baseUrl: 'http://127.0.0.1:14242',
-          apiKey: 'secret',
-          timeout: 45000
-        }
-      },
-      context
-    )
-    const testResult = await dispatchDeepchatRoute(
-      runtime,
-      'nowledgeMem.testConnection',
-      {
-        config: {
-          baseUrl: 'http://draft.local',
-          apiKey: 'draft-secret',
-          timeout: 12000
-        }
-      },
-      context
-    )
+    const getResult = await dispatch('nowledgeMem.getConfig')
+    const updateResult = await dispatch('nowledgeMem.updateConfig', {
+      config: {
+        baseUrl: 'http://127.0.0.1:14242',
+        apiKey: 'secret',
+        timeout: 45000
+      }
+    })
+    const testResult = await dispatch('nowledgeMem.testConnection', {
+      config: {
+        baseUrl: 'http://draft.local',
+        apiKey: 'draft-secret',
+        timeout: 12000
+      }
+    })
 
     expect(exporter.getNowledgeMemConfig).toHaveBeenCalledTimes(2)
     expect(exporter.updateNowledgeMemConfig).toHaveBeenCalledWith({
@@ -3141,15 +2858,9 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches Agent Skill import source discovery', async () => {
-    const { runtime, skillSyncService, providerSettings } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, skillSyncService, providerSettings } = createRuntime()
 
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'skills.listAgentImportSources',
-      {},
-      context
-    )
+    const result = await dispatch('skills.listAgentImportSources')
 
     expect(providerSettings.getAgent).not.toHaveBeenCalled()
     expect(skillSyncService.scanExternalTools).toHaveBeenCalledOnce()
@@ -3166,53 +2877,27 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches MCP Router marketplace routes through McpService', async () => {
-    const { runtime, mcpService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, mcpService } = createRuntime()
 
-    const listResult = await dispatchDeepchatRoute(
-      runtime,
-      'mcp.router.listServers',
-      {
-        page: 1,
-        limit: 20
-      },
-      context
-    )
-    const keyResult = await dispatchDeepchatRoute(runtime, 'mcp.router.getApiKey', {}, context)
-    const saveResult = await dispatchDeepchatRoute(
-      runtime,
-      'mcp.router.setApiKey',
-      {
-        key: 'new-router-key'
-      },
-      context
-    )
-    const installedResult = await dispatchDeepchatRoute(
-      runtime,
-      'mcp.router.isServerInstalled',
-      {
-        source: 'mcprouter',
-        sourceId: 'context7'
-      },
-      context
-    )
-    const installedIdsResult = await dispatchDeepchatRoute(
-      runtime,
-      'mcp.router.listInstalledServerIds',
-      {
-        source: 'mcprouter',
-        sourceIds: ['context7', 'filesystem']
-      },
-      context
-    )
-    const installResult = await dispatchDeepchatRoute(
-      runtime,
-      'mcp.router.installServer',
-      {
-        serverKey: 'context7'
-      },
-      context
-    )
+    const listResult = await dispatch('mcp.router.listServers', {
+      page: 1,
+      limit: 20
+    })
+    const keyResult = await dispatch('mcp.router.getApiKey')
+    const saveResult = await dispatch('mcp.router.setApiKey', {
+      key: 'new-router-key'
+    })
+    const installedResult = await dispatch('mcp.router.isServerInstalled', {
+      source: 'mcprouter',
+      sourceId: 'context7'
+    })
+    const installedIdsResult = await dispatch('mcp.router.listInstalledServerIds', {
+      source: 'mcprouter',
+      sourceIds: ['context7', 'filesystem']
+    })
+    const installResult = await dispatch('mcp.router.installServer', {
+      serverKey: 'context7'
+    })
 
     expect(mcpService.listMcpRouterServers).toHaveBeenCalledWith(1, 20)
     expect(mcpService.getMcpRouterApiKey).toHaveBeenCalledTimes(1)
@@ -3239,8 +2924,8 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('returns typed MCP add results and records only persisted additions', async () => {
-    const { runtime, mcpService, sqlitePresenter } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, mcpService, sqlitePresenter } = createRuntime()
+
     const config = {
       type: 'stdio',
       command: 'node',
@@ -3251,19 +2936,9 @@ describe('dispatchDeepchatRoute', () => {
       enabled: false
     } as const
 
-    const added = await dispatchDeepchatRoute(
-      runtime,
-      'mcp.addServer',
-      { serverName: 'new-server', config },
-      context
-    )
+    const added = await dispatch('mcp.addServer', { serverName: 'new-server', config })
     vi.mocked(mcpService.addMcpServer).mockResolvedValueOnce({ status: 'duplicate' })
-    const duplicate = await dispatchDeepchatRoute(
-      runtime,
-      'mcp.addServer',
-      { serverName: 'new-server', config },
-      context
-    )
+    const duplicate = await dispatch('mcp.addServer', { serverName: 'new-server', config })
 
     expect(added).toEqual({ result: { status: 'added' } })
     expect(duplicate).toEqual({ result: { status: 'duplicate' } })
@@ -3271,24 +2946,13 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches NPM registry routes through McpService', async () => {
-    const { runtime, mcpService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, mcpService } = createRuntime()
 
-    await dispatchDeepchatRoute(runtime, 'mcp.getNpmRegistryStatus', {}, context)
-    await dispatchDeepchatRoute(runtime, 'mcp.refreshNpmRegistry', {}, context)
-    await dispatchDeepchatRoute(
-      runtime,
-      'mcp.setCustomNpmRegistry',
-      { registry: 'https://registry.example.com/' },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'mcp.setAutoDetectNpmRegistry',
-      { enabled: false },
-      context
-    )
-    await dispatchDeepchatRoute(runtime, 'mcp.clearNpmRegistryCache', {}, context)
+    await dispatch('mcp.getNpmRegistryStatus')
+    await dispatch('mcp.refreshNpmRegistry')
+    await dispatch('mcp.setCustomNpmRegistry', { registry: 'https://registry.example.com/' })
+    await dispatch('mcp.setAutoDetectNpmRegistry', { enabled: false })
+    await dispatch('mcp.clearNpmRegistryCache')
 
     expect(mcpService.getNpmRegistryStatus).toHaveBeenCalledTimes(1)
     expect(mcpService.refreshNpmRegistry).toHaveBeenCalledTimes(1)
@@ -3298,125 +2962,59 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches remote control routes through RemoteService', async () => {
-    const { runtime, remoteService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, remoteService } = createRuntime()
 
-    await dispatchDeepchatRoute(runtime, 'remoteControl.listChannels', {}, context)
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.getChannelSettings',
-      {
-        channel: 'telegram'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.saveChannelSettings',
-      {
-        channel: 'telegram',
-        settings: {
-          botToken: 'telegram-token',
-          remoteEnabled: true,
-          defaultAgentId: 'deepchat',
-          defaultWorkdir: ''
-        }
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.getChannelStatus',
-      {
-        channel: 'telegram'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.getChannelBindings',
-      {
-        channel: 'telegram'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.removeChannelBinding',
-      {
-        channel: 'telegram',
-        endpointKey: 'telegram:100:0'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.removeChannelPrincipal',
-      {
-        channel: 'telegram',
-        principalId: '123'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.getChannelPairingSnapshot',
-      {
-        channel: 'telegram'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.createChannelPairCode',
-      {
-        channel: 'telegram'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.clearChannelPairCode',
-      {
-        channel: 'telegram'
-      },
-      context
-    )
-    await dispatchDeepchatRoute(runtime, 'remoteControl.getTelegramStatus', {}, context)
-    await dispatchDeepchatRoute(runtime, 'remoteControl.getWeixinIlinkStatus', {}, context)
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.startWeixinIlinkLogin',
-      {
-        force: true
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.waitForWeixinIlinkLogin',
-      {
-        sessionKey: 'weixin-session',
-        timeoutMs: 480000
-      },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.removeWeixinIlinkAccount',
-      {
-        accountId: 'account-1'
-      },
-      context
-    )
-    const restartResult = await dispatchDeepchatRoute(
-      runtime,
-      'remoteControl.restartWeixinIlinkAccount',
-      {
-        accountId: 'account-1'
-      },
-      context
-    )
+    await dispatch('remoteControl.listChannels')
+    await dispatch('remoteControl.getChannelSettings', {
+      channel: 'telegram'
+    })
+    await dispatch('remoteControl.saveChannelSettings', {
+      channel: 'telegram',
+      settings: {
+        botToken: 'telegram-token',
+        remoteEnabled: true,
+        defaultAgentId: 'deepchat',
+        defaultWorkdir: ''
+      }
+    })
+    await dispatch('remoteControl.getChannelStatus', {
+      channel: 'telegram'
+    })
+    await dispatch('remoteControl.getChannelBindings', {
+      channel: 'telegram'
+    })
+    await dispatch('remoteControl.removeChannelBinding', {
+      channel: 'telegram',
+      endpointKey: 'telegram:100:0'
+    })
+    await dispatch('remoteControl.removeChannelPrincipal', {
+      channel: 'telegram',
+      principalId: '123'
+    })
+    await dispatch('remoteControl.getChannelPairingSnapshot', {
+      channel: 'telegram'
+    })
+    await dispatch('remoteControl.createChannelPairCode', {
+      channel: 'telegram'
+    })
+    await dispatch('remoteControl.clearChannelPairCode', {
+      channel: 'telegram'
+    })
+    await dispatch('remoteControl.getTelegramStatus')
+    await dispatch('remoteControl.getWeixinIlinkStatus')
+    await dispatch('remoteControl.startWeixinIlinkLogin', {
+      force: true
+    })
+    await dispatch('remoteControl.waitForWeixinIlinkLogin', {
+      sessionKey: 'weixin-session',
+      timeoutMs: 480000
+    })
+    await dispatch('remoteControl.removeWeixinIlinkAccount', {
+      accountId: 'account-1'
+    })
+    const restartResult = await dispatch('remoteControl.restartWeixinIlinkAccount', {
+      accountId: 'account-1'
+    })
 
     expect(remoteService.listRemoteChannels).toHaveBeenCalledTimes(1)
     expect(remoteService.getChannelSettings).toHaveBeenCalledWith('telegram')
@@ -3446,47 +3044,26 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches DeepChat agent config routes through AgentSettings', async () => {
-    const { runtime, providerSettings } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, providerSettings } = createRuntime()
 
-    const listResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.listAgents',
-      { agentType: 'deepchat' },
-      context
-    )
-    const createResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.createDeepChatAgent',
-      {
-        name: 'Writer',
-        enabled: true,
-        config: {
-          systemPrompt: 'Write clearly'
-        }
-      },
-      context
-    )
-    const updateResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.updateDeepChatAgent',
-      {
-        agentId: 'writer',
-        updates: {
-          name: 'Writer Pro',
-          enabled: false
-        }
-      },
-      context
-    )
-    const deleteResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.deleteDeepChatAgent',
-      {
-        agentId: 'writer'
-      },
-      context
-    )
+    const listResult = await dispatch('config.listAgents', { agentType: 'deepchat' })
+    const createResult = await dispatch('config.createDeepChatAgent', {
+      name: 'Writer',
+      enabled: true,
+      config: {
+        systemPrompt: 'Write clearly'
+      }
+    })
+    const updateResult = await dispatch('config.updateDeepChatAgent', {
+      agentId: 'writer',
+      updates: {
+        name: 'Writer Pro',
+        enabled: false
+      }
+    })
+    const deleteResult = await dispatch('config.deleteDeepChatAgent', {
+      agentId: 'writer'
+    })
 
     expect(listResult).toEqual({
       agents: [
@@ -3528,7 +3105,7 @@ describe('dispatchDeepchatRoute', () => {
 
   it('dispatches proxy, logging, update channel, skill draft, provider DB, and hook routes', async () => {
     const {
-      runtime,
+      dispatch,
       providerSettings,
       proxySettings,
       applyProxyMode,
@@ -3539,104 +3116,43 @@ describe('dispatchDeepchatRoute', () => {
       skillSettings,
       testHookCommand
     } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
 
-    const initialProxy = await dispatchDeepchatRoute(
-      runtime,
-      'config.getProxySettings',
-      {},
-      context
-    )
-    const updatedMode = await dispatchDeepchatRoute(
-      runtime,
-      'config.setProxyMode',
-      {
-        mode: 'custom'
-      },
-      context
-    )
-    const updatedUrl = await dispatchDeepchatRoute(
-      runtime,
-      'config.setCustomProxyUrl',
-      {
-        url: 'http://127.0.0.1:7890'
-      },
-      context
-    )
-    const loggingResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.openLoggingFolder',
-      {},
-      context
-    )
-    const initialUpdateChannel = await dispatchDeepchatRoute(
-      runtime,
-      'config.getUpdateChannel',
-      {},
-      context
-    )
-    const updatedUpdateChannel = await dispatchDeepchatRoute(
-      runtime,
-      'config.setUpdateChannel',
-      {
-        channel: 'beta'
-      },
-      context
-    )
-    const initialSkillDraftSuggestions = await dispatchDeepchatRoute(
-      runtime,
-      'config.getSkillDraftSuggestions',
-      {},
-      context
-    )
-    const updatedSkillDraftSuggestions = await dispatchDeepchatRoute(
-      runtime,
-      'config.setSkillDraftSuggestions',
-      {
-        enabled: true
-      },
-      context
-    )
-    const refreshProviderDbResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.refreshProviderDb',
-      {
-        force: true
-      },
-      context
-    )
-    const initialHooksConfig = await dispatchDeepchatRoute(
-      runtime,
-      'config.getHooksNotifications',
-      {},
-      context
-    )
-    const updatedHooksConfig = await dispatchDeepchatRoute(
-      runtime,
-      'config.setHooksNotifications',
-      {
-        config: {
-          hooks: [
-            {
-              id: 'hook-1',
-              name: 'Hook 1',
-              enabled: true,
-              command: 'echo test',
-              events: ['SessionStart']
-            }
-          ]
-        }
-      },
-      context
-    )
-    const hookTestResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.testHookCommand',
-      {
-        hookId: 'hook-1'
-      },
-      context
-    )
+    const initialProxy = await dispatch('config.getProxySettings')
+    const updatedMode = await dispatch('config.setProxyMode', {
+      mode: 'custom'
+    })
+    const updatedUrl = await dispatch('config.setCustomProxyUrl', {
+      url: 'http://127.0.0.1:7890'
+    })
+    const loggingResult = await dispatch('config.openLoggingFolder')
+    const initialUpdateChannel = await dispatch('config.getUpdateChannel')
+    const updatedUpdateChannel = await dispatch('config.setUpdateChannel', {
+      channel: 'beta'
+    })
+    const initialSkillDraftSuggestions = await dispatch('config.getSkillDraftSuggestions')
+    const updatedSkillDraftSuggestions = await dispatch('config.setSkillDraftSuggestions', {
+      enabled: true
+    })
+    const refreshProviderDbResult = await dispatch('config.refreshProviderDb', {
+      force: true
+    })
+    const initialHooksConfig = await dispatch('config.getHooksNotifications')
+    const updatedHooksConfig = await dispatch('config.setHooksNotifications', {
+      config: {
+        hooks: [
+          {
+            id: 'hook-1',
+            name: 'Hook 1',
+            enabled: true,
+            command: 'echo test',
+            events: ['SessionStart']
+          }
+        ]
+      }
+    })
+    const hookTestResult = await dispatch('config.testHookCommand', {
+      hookId: 'hook-1'
+    })
 
     expect(initialProxy).toEqual({
       mode: 'system',
@@ -3720,88 +3236,37 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches ACP config routes through AgentSettings', async () => {
-    const { runtime, providerSettings } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
+    const { dispatch, providerSettings } = createRuntime()
 
-    const setEnabledResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.setAcpEnabled',
-      { enabled: false },
-      context
-    )
-    const registryResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.listAcpRegistryAgents',
-      {},
-      context
-    )
-    const refreshResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.refreshAcpRegistry',
-      { force: true },
-      context
-    )
-    const manualResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.listManualAcpAgents',
-      {},
-      context
-    )
-    const addManualResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.addManualAcpAgent',
-      {
-        name: 'Manual New',
-        command: 'node',
-        enabled: true
-      },
-      context
-    )
-    const updateManualResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.updateManualAcpAgent',
-      {
-        agentId: 'manual-acp',
-        updates: { enabled: false }
-      },
-      context
-    )
-    const removeManualResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.removeManualAcpAgent',
-      { agentId: 'manual-acp' },
-      context
-    )
-    const setAgentEnabledResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.setAcpAgentEnabled',
-      { agentId: 'codex-acp', enabled: true },
-      context
-    )
-    const setEnvResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.setAcpAgentEnvOverride',
-      { agentId: 'codex-acp', env: { KEY: 'value' } },
-      context
-    )
-    const ensureResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.ensureAcpAgentInstalled',
-      { agentId: 'codex-acp' },
-      context
-    )
-    const repairResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.repairAcpAgent',
-      { agentId: 'codex-acp' },
-      context
-    )
-    const uninstallResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.uninstallAcpRegistryAgent',
-      { agentId: 'codex-acp' },
-      context
-    )
+    const setEnabledResult = await dispatch('config.setAcpEnabled', { enabled: false })
+    const registryResult = await dispatch('config.listAcpRegistryAgents')
+    const refreshResult = await dispatch('config.refreshAcpRegistry', { force: true })
+    const manualResult = await dispatch('config.listManualAcpAgents')
+    const addManualResult = await dispatch('config.addManualAcpAgent', {
+      name: 'Manual New',
+      command: 'node',
+      enabled: true
+    })
+    const updateManualResult = await dispatch('config.updateManualAcpAgent', {
+      agentId: 'manual-acp',
+      updates: { enabled: false }
+    })
+    const removeManualResult = await dispatch('config.removeManualAcpAgent', {
+      agentId: 'manual-acp'
+    })
+    const setAgentEnabledResult = await dispatch('config.setAcpAgentEnabled', {
+      agentId: 'codex-acp',
+      enabled: true
+    })
+    const setEnvResult = await dispatch('config.setAcpAgentEnvOverride', {
+      agentId: 'codex-acp',
+      env: { KEY: 'value' }
+    })
+    const ensureResult = await dispatch('config.ensureAcpAgentInstalled', { agentId: 'codex-acp' })
+    const repairResult = await dispatch('config.repairAcpAgent', { agentId: 'codex-acp' })
+    const uninstallResult = await dispatch('config.uninstallAcpRegistryAgent', {
+      agentId: 'codex-acp'
+    })
 
     expect(providerSettings.setAcpEnabled).toHaveBeenCalledWith(false)
     expect(setEnabledResult).toEqual({ enabled: false })
@@ -3833,17 +3298,14 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches session and chat routes with renderer context', async () => {
-    const { runtime, sessionLifecyclePort, sessionTurnPort } = createRuntime()
-
-    const createResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.create',
-      {
-        agentId: 'deepchat',
-        message: 'hello world'
-      },
+    const { dispatch, sessionLifecyclePort, sessionTurnPort } = createRuntime(
       createRendererRouteContext(88, 3)
     )
+
+    const createResult = await dispatch('sessions.create', {
+      agentId: 'deepchat',
+      message: 'hello world'
+    })
 
     expect(sessionLifecyclePort.createSession).toHaveBeenCalledWith(
       {
@@ -3858,38 +3320,23 @@ describe('dispatchDeepchatRoute', () => {
       })
     })
 
-    const pendingResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.listPendingInputs',
-      { sessionId: 'session-1' },
-      createRendererRouteContext(88, 3)
-    )
+    const pendingResult = await dispatch('sessions.listPendingInputs', { sessionId: 'session-1' })
     expect(pendingResult).toEqual({ items: [], resumeAvailable: false })
     expect(sessionTurnPort.isPendingQueueResumeAvailable).toHaveBeenCalledWith('session-1')
 
-    await dispatchDeepchatRoute(
-      runtime,
-      'chat.sendMessage',
-      {
-        sessionId: 'session-1',
-        content: 'follow up'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    await dispatch('chat.sendMessage', {
+      sessionId: 'session-1',
+      content: 'follow up'
+    })
 
     expect(sessionTurnPort.sendMessage).toHaveBeenCalledWith('session-1', 'follow up', {
       signal: expect.any(AbortSignal)
     })
 
-    await dispatchDeepchatRoute(
-      runtime,
-      'chat.steerActiveTurn',
-      {
-        sessionId: 'session-1',
-        content: 'refine the active answer'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    await dispatch('chat.steerActiveTurn', {
+      sessionId: 'session-1',
+      content: 'refine the active answer'
+    })
 
     expect(sessionTurnPort.steerActiveTurn).toHaveBeenCalledWith(
       'session-1',
@@ -3897,14 +3344,9 @@ describe('dispatchDeepchatRoute', () => {
       { signal: expect.any(AbortSignal) }
     )
 
-    const compactResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.compact',
-      {
-        sessionId: 'session-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const compactResult = await dispatch('sessions.compact', {
+      sessionId: 'session-1'
+    })
 
     expect(sessionTurnPort.compactSession).toHaveBeenCalledWith('session-1')
     expect(compactResult).toEqual({
@@ -3917,12 +3359,9 @@ describe('dispatchDeepchatRoute', () => {
       }
     })
 
-    const compactionSnapshot = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.getCompactionSnapshot',
-      { sessionId: 'session-1' },
-      createRendererRouteContext(88, 3)
-    )
+    const compactionSnapshot = await dispatch('sessions.getCompactionSnapshot', {
+      sessionId: 'session-1'
+    })
 
     expect(sessionTurnPort.getSessionCompactionSnapshot).toHaveBeenCalledWith('session-1')
     expect(compactionSnapshot).toEqual({
@@ -3936,12 +3375,9 @@ describe('dispatchDeepchatRoute', () => {
       latestAnchorEntryId: 19
     })
 
-    const contextOccupancy = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.getContextOccupancy',
-      { sessionId: 'session-1' },
-      createRendererRouteContext(88, 3)
-    )
+    const contextOccupancy = await dispatch('sessions.getContextOccupancy', {
+      sessionId: 'session-1'
+    })
 
     expect(sessionTurnPort.getSessionContextOccupancy).toHaveBeenCalledWith('session-1')
     expect(contextOccupancy).toEqual({
@@ -3955,16 +3391,11 @@ describe('dispatchDeepchatRoute', () => {
       measuredAt: 123
     })
 
-    const retryResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.retryMessage',
-      {
-        sessionId: 'session-1',
-        messageId: 'message-1',
-        attachmentFallbackPolicy: 'send_without_image_content'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const retryResult = await dispatch('sessions.retryMessage', {
+      sessionId: 'session-1',
+      messageId: 'message-1',
+      attachmentFallbackPolicy: 'send_without_image_content'
+    })
 
     expect(sessionTurnPort.retryMessage).toHaveBeenCalledWith('session-1', 'message-1', {
       attachmentFallbackPolicy: 'send_without_image_content'
@@ -3981,12 +3412,10 @@ describe('dispatchDeepchatRoute', () => {
       messageId: null,
       attachmentPreparation: blockedSummary
     })
-    const blockedRetry = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.retryMessage',
-      { sessionId: 'session-1', messageId: 'message-1' },
-      createRendererRouteContext(88, 3)
-    )
+    const blockedRetry = await dispatch('sessions.retryMessage', {
+      sessionId: 'session-1',
+      messageId: 'message-1'
+    })
 
     expect(sessionTurnPort.retryMessage).toHaveBeenLastCalledWith('session-1', 'message-1')
     expect(blockedRetry).toEqual({
@@ -3997,7 +3426,7 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('enforces renderer ownership when cancelling attachment acceptance', async () => {
-    const { runtime, sessionTurnPort } = createRuntime()
+    const { dispatch, sessionTurnPort } = createRuntime(createRendererRouteContext(88, 3))
     let notifyStarted!: () => void
     const started = new Promise<void>((resolve) => {
       notifyStarted = resolve
@@ -4019,24 +3448,18 @@ describe('dispatchDeepchatRoute', () => {
       })
     })
 
-    const pendingSend = dispatchDeepchatRoute(
-      runtime,
-      'chat.sendMessage',
-      {
-        sessionId: 'session-1',
-        content: {
-          text: '',
-          files: [{ name: 'scan.png', path: '/tmp/scan.png', mimeType: 'image/png' }]
-        },
-        submissionId: 'submission-1'
+    const pendingSend = dispatch('chat.sendMessage', {
+      sessionId: 'session-1',
+      content: {
+        text: '',
+        files: [{ name: 'scan.png', path: '/tmp/scan.png', mimeType: 'image/png' }]
       },
-      createRendererRouteContext(88, 3)
-    )
+      submissionId: 'submission-1'
+    })
     await started
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
+      dispatch(
         'chat.cancelSubmission',
         { submissionId: 'submission-1' },
         createRendererRouteContext(99, 4)
@@ -4045,49 +3468,29 @@ describe('dispatchDeepchatRoute', () => {
     expect(acceptanceSignal?.aborted).toBe(false)
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'chat.cancelSubmission',
-        { submissionId: 'submission-1' },
-        createRendererRouteContext(88, 3)
-      )
+      dispatch('chat.cancelSubmission', { submissionId: 'submission-1' })
     ).resolves.toEqual({ cancelled: true })
     await expect(pendingSend).rejects.toMatchObject({ name: 'AbortError' })
     expect(sessionTurnPort.cancelGeneration).not.toHaveBeenCalled()
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'chat.cancelSubmission',
-        { submissionId: 'submission-1' },
-        createRendererRouteContext(88, 3)
-      )
+      dispatch('chat.cancelSubmission', { submissionId: 'submission-1' })
     ).resolves.toEqual({ cancelled: false })
   })
 
   it('dispatches session generation settings routes without dropping timeout', async () => {
-    const { runtime, sessionAssignmentPort } = createRuntime()
+    const { dispatch, sessionAssignmentPort } = createRuntime(createRendererRouteContext(88, 3))
 
-    const updateResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.updateGenerationSettings',
-      {
-        sessionId: 'session-1',
-        settings: {
-          timeout: 5000
-        }
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const updateResult = await dispatch('sessions.updateGenerationSettings', {
+      sessionId: 'session-1',
+      settings: {
+        timeout: 5000
+      }
+    })
 
-    const getResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.getGenerationSettings',
-      {
-        sessionId: 'session-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const getResult = await dispatch('sessions.getGenerationSettings', {
+      sessionId: 'session-1'
+    })
 
     expect(sessionAssignmentPort.updateSessionGenerationSettings).toHaveBeenCalledWith(
       'session-1',
@@ -4118,33 +3521,21 @@ describe('dispatchDeepchatRoute', () => {
 
   it('dispatches moved session read routes through explicit owners', async () => {
     const {
-      runtime,
+      dispatch,
       sessionProjectionPort,
       sessionHistorySearch,
       sessionTranslation,
       agentSessionExportService,
       providerSettings
-    } = createRuntime()
-    const context = createRendererRouteContext(88, 3)
+    } = createRuntime(createRendererRouteContext(88, 3))
 
-    await dispatchDeepchatRoute(
-      runtime,
-      'sessions.searchHistory',
-      { query: 'release', options: { limit: 5 } },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'sessions.translateText',
-      { text: 'hello', locale: 'fr-FR', agentId: 'deepchat' },
-      context
-    )
-    await dispatchDeepchatRoute(
-      runtime,
-      'sessions.export',
-      { sessionId: 'session-1', format: 'markdown' },
-      context
-    )
+    await dispatch('sessions.searchHistory', { query: 'release', options: { limit: 5 } })
+    await dispatch('sessions.translateText', {
+      text: 'hello',
+      locale: 'fr-FR',
+      agentId: 'deepchat'
+    })
+    await dispatch('sessions.export', { sessionId: 'session-1', format: 'markdown' })
     sessionProjectionPort.getTapeContext.mockResolvedValueOnce({
       sessionId: 'session-1',
       sourceSessionId: 'acp-child',
@@ -4152,17 +3543,12 @@ describe('dispatchDeepchatRoute', () => {
       matchedEntryIds: [7],
       entries: []
     })
-    const tapeContext = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.getTapeContext',
-      {
-        sessionId: 'session-1',
-        entryIds: [7],
-        options: { before: 1, sourceSessionId: 'acp-child' }
-      },
-      context
-    )
-    const agents = await dispatchDeepchatRoute(runtime, 'sessions.getAgents', {}, context)
+    const tapeContext = await dispatch('sessions.getTapeContext', {
+      sessionId: 'session-1',
+      entryIds: [7],
+      options: { before: 1, sourceSessionId: 'acp-child' }
+    })
+    const agents = await dispatch('sessions.getAgents')
 
     expect(sessionHistorySearch.search).toHaveBeenCalledWith('release', { limit: 5 })
     expect(sessionTranslation.translate).toHaveBeenCalledWith('hello', 'fr-FR', 'deepchat')
@@ -4182,69 +3568,42 @@ describe('dispatchDeepchatRoute', () => {
     expect(agents).toEqual({ agents: [expect.objectContaining({ id: 'deepchat' })] })
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'sessions.getTapeContext',
-        {
-          sessionId: 'session-1',
-          entryIds: [7],
-          options: { sourceSessionId: '   ' }
-        },
-        context
-      )
+      dispatch('sessions.getTapeContext', {
+        sessionId: 'session-1',
+        entryIds: [7],
+        options: { sourceSessionId: '   ' }
+      })
     ).rejects.toThrow()
     expect(sessionProjectionPort.getTapeContext).toHaveBeenCalledTimes(1)
   })
 
   it('dispatches typed Tape Inspector reads and rejects invalid cursors', async () => {
-    const { runtime, sessionProjectionPort } = createRuntime()
-    const context = createRendererRouteContext(88, 3)
+    const { dispatch, sessionProjectionPort } = createRuntime(createRendererRouteContext(88, 3))
 
-    const page = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.listTapeInspectorPage',
-      {
-        sessionId: 'session-1',
-        expectedTapeIncarnationId: 'incarnation-1',
-        mode: 'tail'
-      },
-      context
-    )
-    const evidence = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.listTapeInspectorEvidence',
-      { sessionId: 'session-1', mode: 'newer', physicalAttempt: null },
-      context
-    )
-    const evidenceEntries = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.resolveTapeInspectorEvidenceEntries',
-      {
-        sessionId: 'session-1',
-        expectedTapeIncarnationId: 'incarnation-1',
-        identities: [{ messageId: 'message-1', requestSeq: 2, physicalAttempt: 0 }]
-      },
-      context
-    )
-    const detail = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.getTapeInspectorRecordDetail',
-      {
-        sessionId: 'session-1',
-        expectedTapeIncarnationId: 'incarnation-1',
-        entryId: 1
-      },
-      context
-    )
-    const supportTrace = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.exportTapeInspectorSupportTrace',
-      {
-        sessionId: 'session-1',
-        expectedTapeIncarnationId: 'incarnation-1'
-      },
-      context
-    )
+    const page = await dispatch('sessions.listTapeInspectorPage', {
+      sessionId: 'session-1',
+      expectedTapeIncarnationId: 'incarnation-1',
+      mode: 'tail'
+    })
+    const evidence = await dispatch('sessions.listTapeInspectorEvidence', {
+      sessionId: 'session-1',
+      mode: 'newer',
+      physicalAttempt: null
+    })
+    const evidenceEntries = await dispatch('sessions.resolveTapeInspectorEvidenceEntries', {
+      sessionId: 'session-1',
+      expectedTapeIncarnationId: 'incarnation-1',
+      identities: [{ messageId: 'message-1', requestSeq: 2, physicalAttempt: 0 }]
+    })
+    const detail = await dispatch('sessions.getTapeInspectorRecordDetail', {
+      sessionId: 'session-1',
+      expectedTapeIncarnationId: 'incarnation-1',
+      entryId: 1
+    })
+    const supportTrace = await dispatch('sessions.exportTapeInspectorSupportTrace', {
+      sessionId: 'session-1',
+      expectedTapeIncarnationId: 'incarnation-1'
+    })
 
     expect(page).toMatchObject({ status: 'ok', tapeIncarnationId: 'incarnation-1' })
     expect(evidence).toEqual({ records: [], nextCursor: null, newerCursor: null })
@@ -4281,27 +3640,21 @@ describe('dispatchDeepchatRoute', () => {
       expectedTapeIncarnationId: 'incarnation-1'
     })
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'sessions.listTapeInspectorPage',
-        {
-          sessionId: 'session-1',
-          mode: 'tail',
-          cursor: { sort: 'entryId', entryId: 1 }
-        },
-        context
-      )
+      dispatch('sessions.listTapeInspectorPage', {
+        sessionId: 'session-1',
+        mode: 'tail',
+        cursor: { sort: 'entryId', entryId: 1 }
+      })
     ).rejects.toThrow()
     expect(sessionProjectionPort.listTapeInspectorPage).toHaveBeenCalledTimes(1)
   })
 
   it('scopes Tape Inspector head subscriptions to the calling renderer', async () => {
-    const { runtime, tapeInspectorHeadWatcher } = createRuntime()
+    const { dispatch, tapeInspectorHeadWatcher } = createRuntime()
     const renderer = createRendererRouteContext(88, 3)
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
+      dispatch(
         'sessions.subscribeTapeInspectorHead',
         { sessionId: 'session-1', subscriptionId: 'subscription-1' },
         renderer
@@ -4312,8 +3665,7 @@ describe('dispatchDeepchatRoute', () => {
       maxEntryId: 20
     })
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
+      dispatch(
         'sessions.unsubscribeTapeInspectorHead',
         { subscriptionId: 'subscription-1' },
         renderer
@@ -4339,8 +3691,7 @@ describe('dispatchDeepchatRoute', () => {
       }
     }
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
+      dispatch(
         'sessions.subscribeTapeInspectorHead',
         { sessionId: 'session-1', subscriptionId: 'subscription-2' },
         cliContext
@@ -4349,8 +3700,7 @@ describe('dispatchDeepchatRoute', () => {
     expect(tapeInspectorHeadWatcher.subscribe).toHaveBeenCalledOnce()
 
     await expect(
-      dispatchDeepchatRoute(
-        runtime,
+      dispatch(
         'sessions.subscribeTapeInspectorHead',
         { sessionId: 'missing-session', subscriptionId: 'subscription-3' },
         renderer
@@ -4360,119 +3710,70 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches provider query and tool interaction routes through typed services', async () => {
-    const { runtime, providerSettings, providerRuntime, acpProviderAdminPort, sessionTurnPort } =
-      createRuntime()
+    const { dispatch, providerSettings, providerRuntime, acpProviderAdminPort, sessionTurnPort } =
+      createRuntime(createRendererRouteContext(88, 3))
 
-    const modelsResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.listModels',
-      {
-        providerId: 'openai'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const modelsResult = await dispatch('providers.listModels', {
+      providerId: 'openai'
+    })
 
-    const checkResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.testConnection',
-      {
-        providerId: 'openai',
-        modelId: 'gpt-5.4'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const checkResult = await dispatch('providers.testConnection', {
+      providerId: 'openai',
+      modelId: 'gpt-5.4'
+    })
 
-    const keyStatusResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.getKeyStatus',
-      {
-        providerId: 'openai'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const keyStatusResult = await dispatch('providers.getKeyStatus', {
+      providerId: 'openai'
+    })
 
-    const rateLimitStatusResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.getRateLimitStatus',
-      {
-        providerId: 'openai'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const rateLimitStatusResult = await dispatch('providers.getRateLimitStatus', {
+      providerId: 'openai'
+    })
 
-    const updateRateLimitResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.updateRateLimit',
-      {
-        providerId: 'openai',
-        enabled: true,
-        qpsLimit: 2
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const updateRateLimitResult = await dispatch('providers.updateRateLimit', {
+      providerId: 'openai',
+      enabled: true,
+      qpsLimit: 2
+    })
 
-    const embeddingDimensionsResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.getEmbeddingDimensions',
-      {
-        providerId: 'openai',
-        modelId: 'text-embedding-3-small'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const embeddingDimensionsResult = await dispatch('providers.getEmbeddingDimensions', {
+      providerId: 'openai',
+      modelId: 'text-embedding-3-small'
+    })
 
-    const modelScopeSyncResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.syncModelScopeMcpServers',
-      {
-        providerId: 'modelscope',
-        syncOptions: {
-          page_number: 1,
-          page_size: 50
-        }
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const modelScopeSyncResult = await dispatch('providers.syncModelScopeMcpServers', {
+      providerId: 'modelscope',
+      syncOptions: {
+        page_number: 1,
+        page_size: 50
+      }
+    })
 
-    const acpDebugResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.runAcpDebugAction',
-      {
-        requestId: 'debug-request-1',
-        agentId: 'codex-acp',
-        action: 'initialize',
-        payload: {}
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const acpDebugResult = await dispatch('providers.runAcpDebugAction', {
+      requestId: 'debug-request-1',
+      agentId: 'codex-acp',
+      action: 'initialize',
+      payload: {}
+    })
 
-    const acpWarmupResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.warmupAcpProcess',
-      { agentId: 'codex-acp', workdir: '/repo' },
-      createRendererRouteContext(88, 3)
-    )
-    const acpConfigResult = await dispatchDeepchatRoute(
-      runtime,
-      'providers.getAcpProcessConfigOptions',
-      { agentId: 'codex-acp', workdir: '/repo' },
-      createRendererRouteContext(88, 3)
-    )
+    const acpWarmupResult = await dispatch('providers.warmupAcpProcess', {
+      agentId: 'codex-acp',
+      workdir: '/repo'
+    })
+    const acpConfigResult = await dispatch('providers.getAcpProcessConfigOptions', {
+      agentId: 'codex-acp',
+      workdir: '/repo'
+    })
 
-    const interactionResult = await dispatchDeepchatRoute(
-      runtime,
-      'chat.respondToolInteraction',
-      {
-        sessionId: 'session-1',
-        messageId: 'message-1',
-        toolCallId: 'tool-1',
-        response: {
-          kind: 'permission',
-          granted: true
-        }
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const interactionResult = await dispatch('chat.respondToolInteraction', {
+      sessionId: 'session-1',
+      messageId: 'message-1',
+      toolCallId: 'tool-1',
+      response: {
+        kind: 'permission',
+        granted: true
+      }
+    })
 
     expect(providerSettings.getProviderModels).toHaveBeenCalledWith('openai')
     expect(providerRuntime.check).toHaveBeenCalledWith('openai', 'gpt-5.4')
@@ -4589,7 +3890,7 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('activates, deactivates, and reads the active session through typed routes', async () => {
-    const { runtime, desktopSessionBinding } = createRuntime()
+    const { dispatch, desktopSessionBinding } = createRuntime(createRendererRouteContext(88, 3))
     desktopSessionBinding.getActive.mockResolvedValueOnce({
       id: 'session-1',
       agentId: 'deepchat',
@@ -4608,28 +3909,13 @@ describe('dispatchDeepchatRoute', () => {
       modelId: 'gpt-5.4'
     })
 
-    const activateResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.activate',
-      {
-        sessionId: 'session-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
+    const activateResult = await dispatch('sessions.activate', {
+      sessionId: 'session-1'
+    })
 
-    const deactivateResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.deactivate',
-      {},
-      createRendererRouteContext(88, 3)
-    )
+    const deactivateResult = await dispatch('sessions.deactivate')
 
-    const activeResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.getActive',
-      {},
-      createRendererRouteContext(88, 3)
-    )
+    const activeResult = await dispatch('sessions.getActive')
 
     expect(desktopSessionBinding.activate).toHaveBeenCalledWith(88, 'session-1')
     expect(desktopSessionBinding.deactivate).toHaveBeenCalledWith(88)
@@ -4644,102 +3930,46 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches phase3 window routes with current window state', async () => {
-    const { runtime, windowPresenter } = createRuntime()
+    const { dispatch, windowPresenter } = createRuntime()
 
-    const initialState = await dispatchDeepchatRoute(
-      runtime,
-      'window.getCurrentState',
-      {},
-      createRendererRouteContext(42, 7)
-    )
+    const initialState = await dispatch('window.getCurrentState')
 
-    const minimizedState = await dispatchDeepchatRoute(
-      runtime,
-      'window.minimizeCurrent',
-      {},
-      createRendererRouteContext(42, 7)
-    )
+    const minimizedState = await dispatch('window.minimizeCurrent')
 
-    const maximizedState = await dispatchDeepchatRoute(
-      runtime,
-      'window.toggleMaximizeCurrent',
-      {},
-      createRendererRouteContext(42, 7)
-    )
+    const maximizedState = await dispatch('window.toggleMaximizeCurrent')
 
-    const previewResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.previewFile',
-      {
-        filePath: 'C:/workspace/README.md'
-      },
-      createRendererRouteContext(42, 7)
-    )
+    const previewResult = await dispatch('window.previewFile', {
+      filePath: 'C:/workspace/README.md'
+    })
 
-    const closeFloatingResult = await dispatchDeepchatRoute(
-      runtime,
+    const closeFloatingResult = await dispatch(
       'window.closeFloatingCurrent',
       {},
       createRendererRouteContext(444, 7)
     )
 
-    const closeResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.closeCurrent',
-      {},
-      createRendererRouteContext(42, 7)
+    const closeResult = await dispatch('window.closeCurrent')
+
+    const closeSettingsResult = await dispatch('window.closeSettings')
+
+    const focusMainResult = await dispatch('window.focusMain')
+
+    const notifySettingsReadyResult = await dispatch('window.notifySettingsReady')
+
+    const pendingProviderInstallResult = await dispatch(
+      'window.consumePendingSettingsProviderInstall'
     )
 
-    const closeSettingsResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.closeSettings',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-
-    const focusMainResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.focusMain',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-
-    const notifySettingsReadyResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.notifySettingsReady',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-
-    const pendingProviderInstallResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.consumePendingSettingsProviderInstall',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-
-    const requeueProviderInstallResult = await dispatchDeepchatRoute(
-      runtime,
+    const requeueProviderInstallResult = await dispatch(
       'window.requeuePendingSettingsProviderInstall',
       {
         preview: pendingProviderInstallResult.preview
-      },
-      createRendererRouteContext(42, 7)
+      }
     )
 
-    const resumeGuidedOnboardingResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.resumeGuidedOnboarding',
-      {},
-      createRendererRouteContext(42, 7)
-    )
+    const resumeGuidedOnboardingResult = await dispatch('window.resumeGuidedOnboarding')
 
-    const startGuidedOnboardingResult = await dispatchDeepchatRoute(
-      runtime,
-      'window.startGuidedOnboarding',
-      {},
-      createRendererRouteContext(42, 7)
-    )
+    const startGuidedOnboardingResult = await dispatch('window.startGuidedOnboarding')
 
     expect(initialState).toEqual({
       state: {
@@ -4813,7 +4043,7 @@ describe('dispatchDeepchatRoute', () => {
 
   it('dispatches phase3 device, project, file, and workspace routes', async () => {
     const {
-      runtime,
+      dispatch,
       deviceService,
       appDataReset,
       projectPresenter,
@@ -4821,278 +4051,108 @@ describe('dispatchDeepchatRoute', () => {
       workspaceService
     } = createRuntime()
 
-    const appVersion = await dispatchDeepchatRoute(
-      runtime,
-      'device.getAppVersion',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-    const deviceInfo = await dispatchDeepchatRoute(
-      runtime,
-      'device.getInfo',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-    const directorySelection = await dispatchDeepchatRoute(
-      runtime,
-      'device.selectDirectory',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-    const fileSelection = await dispatchDeepchatRoute(
-      runtime,
-      'device.selectFiles',
-      {
-        filters: [{ name: 'ZIP Files', extensions: ['zip'] }]
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const restartResult = await dispatchDeepchatRoute(
-      runtime,
-      'device.restartApp',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-    const resetDataResult = await dispatchDeepchatRoute(
-      runtime,
-      'device.resetDataByType',
-      {
-        resetType: 'chat'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const sanitizeResult = await dispatchDeepchatRoute(
-      runtime,
-      'device.sanitizeSvg',
-      {
-        svgContent: '<svg unsafe="1" />'
-      },
-      createRendererRouteContext(42, 7)
-    )
+    const appVersion = await dispatch('device.getAppVersion')
+    const deviceInfo = await dispatch('device.getInfo')
+    const directorySelection = await dispatch('device.selectDirectory')
+    const fileSelection = await dispatch('device.selectFiles', {
+      filters: [{ name: 'ZIP Files', extensions: ['zip'] }]
+    })
+    const restartResult = await dispatch('device.restartApp')
+    const resetDataResult = await dispatch('device.resetDataByType', {
+      resetType: 'chat'
+    })
+    const sanitizeResult = await dispatch('device.sanitizeSvg', {
+      svgContent: '<svg unsafe="1" />'
+    })
 
-    const recentProjects = await dispatchDeepchatRoute(
-      runtime,
-      'project.listRecent',
-      {
-        limit: 5
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const environments = await dispatchDeepchatRoute(
-      runtime,
-      'project.listEnvironments',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-    const reorderEnvironmentsResult = await dispatchDeepchatRoute(
-      runtime,
-      'project.reorderEnvironments',
-      {
-        paths: ['C:/workspace', 'C:/other']
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const archiveEnvironmentResult = await dispatchDeepchatRoute(
-      runtime,
-      'project.archiveEnvironment',
-      {
-        path: 'C:/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const restoreEnvironmentResult = await dispatchDeepchatRoute(
-      runtime,
-      'project.restoreEnvironment',
-      {
-        path: 'C:/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const removeEnvironmentResult = await dispatchDeepchatRoute(
-      runtime,
-      'project.removeEnvironment',
-      {
-        path: 'C:/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const openDirectoryResult = await dispatchDeepchatRoute(
-      runtime,
-      'project.openDirectory',
-      {
-        path: 'C:/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const pathExistsResult = await dispatchDeepchatRoute(
-      runtime,
-      'project.pathExists',
-      {
-        path: 'C:/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const selectedDirectory = await dispatchDeepchatRoute(
-      runtime,
-      'project.selectDirectory',
-      {},
-      createRendererRouteContext(42, 7)
-    )
+    const recentProjects = await dispatch('project.listRecent', {
+      limit: 5
+    })
+    const environments = await dispatch('project.listEnvironments')
+    const reorderEnvironmentsResult = await dispatch('project.reorderEnvironments', {
+      paths: ['C:/workspace', 'C:/other']
+    })
+    const archiveEnvironmentResult = await dispatch('project.archiveEnvironment', {
+      path: 'C:/workspace'
+    })
+    const restoreEnvironmentResult = await dispatch('project.restoreEnvironment', {
+      path: 'C:/workspace'
+    })
+    const removeEnvironmentResult = await dispatch('project.removeEnvironment', {
+      path: 'C:/workspace'
+    })
+    const openDirectoryResult = await dispatch('project.openDirectory', {
+      path: 'C:/workspace'
+    })
+    const pathExistsResult = await dispatch('project.pathExists', {
+      path: 'C:/workspace'
+    })
+    const selectedDirectory = await dispatch('project.selectDirectory')
 
-    const mimeType = await dispatchDeepchatRoute(
-      runtime,
-      'file.getMimeType',
-      {
-        path: '/workspace/demo.txt'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const preparedFile = await dispatchDeepchatRoute(
-      runtime,
-      'file.prepareFile',
-      {
-        path: '/workspace/demo.txt',
-        mimeType: 'text/plain'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const preparedDirectory = await dispatchDeepchatRoute(
-      runtime,
-      'file.prepareDirectory',
-      {
-        path: '/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const readFile = await dispatchDeepchatRoute(
-      runtime,
-      'file.readFile',
-      {
-        path: '/workspace/demo.txt'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const isDirectory = await dispatchDeepchatRoute(
-      runtime,
-      'file.isDirectory',
-      {
-        path: '/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const imagePath = await dispatchDeepchatRoute(
-      runtime,
-      'file.writeImageBase64',
-      {
-        name: 'capture.png',
-        content: 'data:image/png;base64,abc'
-      },
-      createRendererRouteContext(42, 7)
-    )
+    const mimeType = await dispatch('file.getMimeType', {
+      path: '/workspace/demo.txt'
+    })
+    const preparedFile = await dispatch('file.prepareFile', {
+      path: '/workspace/demo.txt',
+      mimeType: 'text/plain'
+    })
+    const preparedDirectory = await dispatch('file.prepareDirectory', {
+      path: '/workspace'
+    })
+    const readFile = await dispatch('file.readFile', {
+      path: '/workspace/demo.txt'
+    })
+    const isDirectory = await dispatch('file.isDirectory', {
+      path: '/workspace'
+    })
+    const imagePath = await dispatch('file.writeImageBase64', {
+      name: 'capture.png',
+      content: 'data:image/png;base64,abc'
+    })
 
-    const registerWorkspace = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.register',
-      {
-        workspacePath: '/workspace',
-        mode: 'workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const registerWorkdir = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.register',
-      {
-        workspacePath: '/workspace',
-        mode: 'workdir'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const readDirectory = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.readDirectory',
-      {
-        path: '/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const preview = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.readFilePreview',
-      {
-        path: '/workspace/src/app.ts'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const gitStatus = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.getGitStatus',
-      {
-        workspacePath: '/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const gitDiff = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.getGitDiff',
-      {
-        workspacePath: '/workspace',
-        filePath: '/workspace/src/app.ts'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const resolution = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.resolveMarkdownLinkedFile',
-      {
-        workspacePath: '/workspace',
-        href: './docs/guide.md',
-        sourceFilePath: '/workspace/README.md'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const searchResult = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.searchFiles',
-      {
-        workspacePath: '/workspace',
-        query: 'app'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const openFileResult = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.openFile',
-      {
-        path: '/workspace/src/app.ts'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const revealResult = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.revealFileInFolder',
-      {
-        path: '/workspace/src/app.ts'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const unwatchResult = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.unwatch',
-      {
-        workspacePath: '/workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
-    const unregisterResult = await dispatchDeepchatRoute(
-      runtime,
-      'workspace.unregister',
-      {
-        workspacePath: '/workspace',
-        mode: 'workspace'
-      },
-      createRendererRouteContext(42, 7)
-    )
+    const registerWorkspace = await dispatch('workspace.register', {
+      workspacePath: '/workspace',
+      mode: 'workspace'
+    })
+    const registerWorkdir = await dispatch('workspace.register', {
+      workspacePath: '/workspace',
+      mode: 'workdir'
+    })
+    const readDirectory = await dispatch('workspace.readDirectory', {
+      path: '/workspace'
+    })
+    const preview = await dispatch('workspace.readFilePreview', {
+      path: '/workspace/src/app.ts'
+    })
+    const gitStatus = await dispatch('workspace.getGitStatus', {
+      workspacePath: '/workspace'
+    })
+    const gitDiff = await dispatch('workspace.getGitDiff', {
+      workspacePath: '/workspace',
+      filePath: '/workspace/src/app.ts'
+    })
+    const resolution = await dispatch('workspace.resolveMarkdownLinkedFile', {
+      workspacePath: '/workspace',
+      href: './docs/guide.md',
+      sourceFilePath: '/workspace/README.md'
+    })
+    const searchResult = await dispatch('workspace.searchFiles', {
+      workspacePath: '/workspace',
+      query: 'app'
+    })
+    const openFileResult = await dispatch('workspace.openFile', {
+      path: '/workspace/src/app.ts'
+    })
+    const revealResult = await dispatch('workspace.revealFileInFolder', {
+      path: '/workspace/src/app.ts'
+    })
+    const unwatchResult = await dispatch('workspace.unwatch', {
+      workspacePath: '/workspace'
+    })
+    const unregisterResult = await dispatch('workspace.unregister', {
+      workspacePath: '/workspace',
+      mode: 'workspace'
+    })
 
     expect(deviceService.getAppVersion).toHaveBeenCalledTimes(1)
     expect(appVersion).toEqual({ version: '1.2.3' })
@@ -5255,79 +4315,39 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches phase3 browser routes with host window context', async () => {
-    const { runtime, yoBrowserPresenter } = createRuntime()
+    const { dispatch, yoBrowserPresenter } = createRuntime(createRendererRouteContext(88, 3))
 
-    const statusResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.getStatus',
-      {
-        sessionId: 'session-1'
+    const statusResult = await dispatch('browser.getStatus', {
+      sessionId: 'session-1'
+    })
+    const loadResult = await dispatch('browser.loadUrl', {
+      sessionId: 'session-1',
+      url: 'https://example.com/docs',
+      timeoutMs: 5000
+    })
+    const attachResult = await dispatch('browser.attachCurrentWindow', {
+      sessionId: 'session-1'
+    })
+    const updateResult = await dispatch('browser.updateCurrentWindowBounds', {
+      sessionId: 'session-1',
+      bounds: {
+        x: 10,
+        y: 20,
+        width: 400,
+        height: 300
       },
-      createRendererRouteContext(88, 3)
-    )
-    const loadResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.loadUrl',
-      {
-        sessionId: 'session-1',
-        url: 'https://example.com/docs',
-        timeoutMs: 5000
-      },
-      createRendererRouteContext(88, 3)
-    )
-    const attachResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.attachCurrentWindow',
-      {
-        sessionId: 'session-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
-    const updateResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.updateCurrentWindowBounds',
-      {
-        sessionId: 'session-1',
-        bounds: {
-          x: 10,
-          y: 20,
-          width: 400,
-          height: 300
-        },
-        visible: true
-      },
-      createRendererRouteContext(88, 3)
-    )
-    const backResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.goBack',
-      {
-        sessionId: 'session-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
-    const detachResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.detach',
-      {
-        sessionId: 'session-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
-    const destroyResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.destroy',
-      {
-        sessionId: 'session-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
-    const clearSandboxResult = await dispatchDeepchatRoute(
-      runtime,
-      'browser.clearSandboxData',
-      {},
-      createRendererRouteContext(88, 3)
-    )
+      visible: true
+    })
+    const backResult = await dispatch('browser.goBack', {
+      sessionId: 'session-1'
+    })
+    const detachResult = await dispatch('browser.detach', {
+      sessionId: 'session-1'
+    })
+    const destroyResult = await dispatch('browser.destroy', {
+      sessionId: 'session-1'
+    })
+    const clearSandboxResult = await dispatch('browser.clearSandboxData')
 
     expect(statusResult).toEqual({
       status: expect.objectContaining({
@@ -5378,16 +4398,11 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('restricts browser keyboard entry to the caller window and active session', async () => {
-    const { runtime, desktopSessionBinding, yoBrowserPresenter, sessionLifecyclePort } =
+    const { dispatch, desktopSessionBinding, yoBrowserPresenter, sessionLifecyclePort } =
       createRuntime()
     desktopSessionBinding.getActiveId.mockReturnValue('session-1')
     const focus = (sessionId: string, windowId: number | null = 3) =>
-      dispatchDeepchatRoute(
-        runtime,
-        'browser.focusContent',
-        { sessionId },
-        createRendererRouteContext(88, windowId)
-      )
+      dispatch('browser.focusContent', { sessionId }, createRendererRouteContext(88, windowId))
 
     expect(await focus('session-1')).toEqual({ focused: true })
     expect(yoBrowserPresenter.focusSessionBrowser).toHaveBeenCalledWith('session-1', 3)
@@ -5403,43 +4418,33 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('scopes Computer Use preview routes to the active sender session', async () => {
-    const { runtime, computerUsePreviewPresenter, desktopSessionBinding, yoBrowserPresenter } =
-      createRuntime()
-    const context = createRendererRouteContext(88, 3)
+    const { dispatch, computerUsePreviewPresenter, desktopSessionBinding, yoBrowserPresenter } =
+      createRuntime(createRendererRouteContext(88, 3))
+
     desktopSessionBinding.getActiveId.mockReturnValue('session-1')
 
-    const eligible = await dispatchDeepchatRoute(
-      runtime,
-      'computerUse.setPreviewMode',
-      { sessionId: 'session-1', mode: 'eligible' },
-      context
-    )
-    const browserDismissed = await dispatchDeepchatRoute(
-      runtime,
-      'browser.dismissPreview',
-      { sessionId: 'session-1', runId: 'run-1' },
-      context
-    )
-    const dismissed = await dispatchDeepchatRoute(
-      runtime,
-      'computerUse.dismissPreview',
-      { sessionId: 'session-1', runId: 'run-1' },
-      context
-    )
+    const eligible = await dispatch('computerUse.setPreviewMode', {
+      sessionId: 'session-1',
+      mode: 'eligible'
+    })
+    const browserDismissed = await dispatch('browser.dismissPreview', {
+      sessionId: 'session-1',
+      runId: 'run-1'
+    })
+    const dismissed = await dispatch('computerUse.dismissPreview', {
+      sessionId: 'session-1',
+      runId: 'run-1'
+    })
 
     desktopSessionBinding.getActiveId.mockReturnValue('session-2')
-    const rejected = await dispatchDeepchatRoute(
-      runtime,
-      'computerUse.setPreviewMode',
-      { sessionId: 'session-1', mode: 'eligible' },
-      context
-    )
-    const cleanup = await dispatchDeepchatRoute(
-      runtime,
-      'computerUse.setPreviewMode',
-      { sessionId: 'session-1', mode: 'stopped' },
-      context
-    )
+    const rejected = await dispatch('computerUse.setPreviewMode', {
+      sessionId: 'session-1',
+      mode: 'eligible'
+    })
+    const cleanup = await dispatch('computerUse.setPreviewMode', {
+      sessionId: 'session-1',
+      mode: 'stopped'
+    })
 
     expect(eligible).toEqual({ updated: true, surface: 'renderer-canvas' })
     expect(computerUsePreviewPresenter.setPreviewMode).toHaveBeenNthCalledWith(
@@ -5463,36 +4468,26 @@ describe('dispatchDeepchatRoute', () => {
   })
 
   it('dispatches phase3 tab routes through the renderer tab adapter', async () => {
-    const { runtime, tabPresenter } = createRuntime()
+    const { dispatch, tabPresenter } = createRuntime(createRendererRouteContext(88, 3))
 
-    const captureResult = await dispatchDeepchatRoute(
-      runtime,
-      'tab.captureCurrentArea',
-      {
-        rect: {
-          x: 0,
-          y: 0,
-          width: 100,
-          height: 80
+    const captureResult = await dispatch('tab.captureCurrentArea', {
+      rect: {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 80
+      }
+    })
+    const stitchResult = await dispatch('tab.stitchImagesWithWatermark', {
+      images: ['data:image/png;base64,1', 'data:image/png;base64,2'],
+      watermark: {
+        isDark: false,
+        version: '1.2.3',
+        texts: {
+          brand: 'DeepChat'
         }
-      },
-      createRendererRouteContext(88, 3)
-    )
-    const stitchResult = await dispatchDeepchatRoute(
-      runtime,
-      'tab.stitchImagesWithWatermark',
-      {
-        images: ['data:image/png;base64,1', 'data:image/png;base64,2'],
-        watermark: {
-          isDark: false,
-          version: '1.2.3',
-          texts: {
-            brand: 'DeepChat'
-          }
-        }
-      },
-      createRendererRouteContext(88, 3)
-    )
+      }
+    })
 
     expect(tabPresenter.captureTabArea).toHaveBeenCalledWith(88, {
       x: 0,

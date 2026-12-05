@@ -33,6 +33,7 @@ const sharedPackagePaths = new Set([
   'scripts/install-runtime.mjs',
   'scripts/install-sharp-for-platform.js',
   'scripts/installVss.js',
+  'scripts/lib/native-target.mjs',
   'scripts/package-plugin.mjs',
   'scripts/plugin.mjs',
   'scripts/smoke-duckdb-vss.js',

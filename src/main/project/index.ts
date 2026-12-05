@@ -108,8 +108,6 @@ export class ProjectService {
     defaultProjectPath: string | null
     defaultChatWorkspacePath: string | null
   }> {
-    // All reads are synchronous SQLite/settings reads in this process. Keep them in
-    // one uninterrupted turn and stamp the resulting projection with its version.
     const version = this.snapshotVersion
     const preferences = this.sqlitePresenter.newEnvironmentPreferencesTable.list()
     const preferenceByPath = new Map(preferences.map((row) => [row.path, row]))

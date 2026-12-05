@@ -258,7 +258,6 @@ struct Limits {
     max_output_tokens: u64,
 }
 
-/// Merge only fields understood by the pinned native ModelConfig.
 pub fn merge(base: ModelConfig, patch: ModelConfig) -> Result<ModelConfig, RpcError> {
     validate(&patch)?;
     let mut value = serde_json::to_value(base)
@@ -286,7 +285,6 @@ pub fn merge(base: ModelConfig, patch: ModelConfig) -> Result<ModelConfig, RpcEr
             .and_then(|thinking| thinking.thinking_type),
         Some(AnthropicThinkingType::Enabled | AnthropicThinkingType::Adaptive)
     ) {
-        // Aimux rejects these sampling parameters when Anthropic thinking is enabled.
         merged.temperature = None;
         merged.top_p = None;
         merged.top_k = None;

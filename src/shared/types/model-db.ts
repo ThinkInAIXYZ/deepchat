@@ -1,9 +1,6 @@
 import { z } from 'zod'
 import { ToolModeSchema } from '../toolMode'
 
-// ---------- Zod Schemas ----------
-
-// Capability sub-schemas
 export const REASONING_EFFORT_VALUES = [
   'none',
   'minimal',
@@ -377,14 +374,11 @@ export const getReasoningEffectiveEnabledForProvider = (
   return getReasoningEffectiveEnabled(portrait, state)
 }
 
-// ---------- Helpers ----------
-
 export function isImageInputSupported(model: ProviderModel | undefined): boolean {
   if (!model || !model.modalities || !model.modalities.input) return false
   return model.modalities.input.includes('image')
 }
 
-// strengthened id check: lowercase and allowed chars
 const PROVIDER_ID_REGEX = /^[a-z0-9][a-z0-9-_]*$/
 const MODEL_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9\-_.:/]*$/
 export function isValidLowercaseProviderId(id: unknown): id is string {
@@ -396,7 +390,6 @@ export function isValidModelId(id: unknown): id is string {
   return typeof id === 'string' && id.length > 0 && MODEL_ID_REGEX.test(id)
 }
 
-// Sanitize an unknown aggregate object: filter out invalid providers/models
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
 }
@@ -500,7 +493,6 @@ function getReasoningBudget(obj: unknown):
 function getModelTypeValue(v: unknown): ModelTypeValue | undefined {
   if (typeof v !== 'string') return undefined
 
-  // First try exact match (for standard format)
   switch (v) {
     case 'chat':
     case 'embedding':
@@ -511,7 +503,6 @@ function getModelTypeValue(v: unknown): ModelTypeValue | undefined {
       return v
   }
 
-  // Normalize and handle variants (like image_generation, image-generation, etc.)
   const normalized = v.toLowerCase().replace(/[_-]/g, '')
   switch (normalized) {
     case 'chat':
@@ -710,7 +701,6 @@ export function sanitizeAggregate(input: unknown): ProviderAggregate | null {
       if (!isValidModelId(mid)) continue
       const defaultToolMode = ToolModeSchema.safeParse(rm['default_tool_mode'])
 
-      // limit
       let limit: ProviderModel['limit'] | undefined
       const rlimit = rm['limit']
       if (isRecord(rlimit)) {
@@ -722,7 +712,6 @@ export function sanitizeAggregate(input: unknown): ProviderAggregate | null {
         if (lim.context !== undefined || lim.output !== undefined) limit = lim
       }
 
-      // modalities
       let modalities: ProviderModel['modalities'] | undefined
       const rmods = rm['modalities']
       if (isRecord(rmods)) {

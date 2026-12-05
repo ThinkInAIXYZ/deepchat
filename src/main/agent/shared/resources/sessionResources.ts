@@ -9,7 +9,6 @@ export interface SessionToolProfileCacheEntry {
   readonly tools: MCPToolDefinition[]
 }
 
-/** Desktop resource selection only. No generation, model, queue or tool executor state. */
 export class SessionResources {
   private runtimeState?: DeepChatSessionState
   private agentId?: string

@@ -20,10 +20,6 @@ export class ShortcutPresenter implements IShortcutPresenter {
     ...defaultShortcutKey
   }
 
-  /**
-   * 创建一个新的 ShortcutPresenter 实例
-   * @param shortKey 可选的自定义快捷键设置
-   */
   constructor(
     settings: Pick<DesktopSettings, 'getShortcutKeys' | 'getLanguage'>,
     windowPresenter: IWindowPresenter,
@@ -253,7 +249,6 @@ export class ShortcutPresenter implements IShortcutPresenter {
   private closeFocusedWindow(): void {
     const focusedWindow = this.getFocusedWindow()
     if (!focusedWindow) {
-      // Auxiliary windows, such as plugin settings, are not owned by the chat presenter.
       const auxiliaryWindow = BrowserWindow.getFocusedWindow()
       if (auxiliaryWindow && !auxiliaryWindow.isDestroyed()) auxiliaryWindow.close()
       return

@@ -10,11 +10,6 @@ import type { usePluginCatalogStore } from '@/stores/pluginCatalog'
 const REMOTE_STATUS_ACTIVE_POLL_MS = 2_000
 const REMOTE_STATUS_IDLE_POLL_MS = 30_000
 
-/**
- * 'applied' committed a fresh snapshot; 'discarded' fetched fine but lost to a newer
- * refresh or a concurrent store mutation (not an error, no backoff); 'failed' is a
- * fetch error that counts toward backoff.
- */
 type RemoteRefreshOutcome = 'applied' | 'discarded' | 'failed'
 
 interface UseSidebarRemoteControlOptions {
@@ -24,11 +19,6 @@ interface UseSidebarRemoteControlOptions {
   t: (key: string) => string
 }
 
-/**
- * Remote-control button state for the sidebar rail: polls channel statuses (fast while a
- * channel is enabled, slow otherwise, exponential backoff on errors, paused while the
- * document is hidden) and derives the aggregate button presentation.
- */
 export function useSidebarRemoteControl(options: UseSidebarRemoteControlOptions) {
   const { pluginCatalogStore, settingsClient, router, t } = options
   const remoteControlClient = createRemoteControlClient()
@@ -36,11 +26,6 @@ export function useSidebarRemoteControl(options: UseSidebarRemoteControlOptions)
     storeToRefs(pluginCatalogStore)
 
   let statusRefreshErrors = 0
-  /**
-   * Increments per refresh run. A run that is no longer current (e.g. superseded by a
-   * hide/show-triggered refresh) must not write its snapshot, count toward backoff,
-   * or schedule the next poll — the newer run owns the outcome.
-   */
   let statusRefreshSequence = 0
   let disposed = false
 

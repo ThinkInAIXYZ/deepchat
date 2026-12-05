@@ -3,9 +3,7 @@ import { onUnmounted, ref } from 'vue'
 export type DcFormSubmitStatus = 'idle' | 'submitting' | 'success' | 'error'
 
 export interface DcFormSubmitOptions {
-  /** 成功后保持 ✅ 反馈的时长（默认 1800ms） */
   successDuration?: number
-  /** 失败后保持 ⚠ 反馈的时长（默认 1200ms） */
   errorDuration?: number
   onSuccess?: () => void
   onError?: (error: unknown) => void

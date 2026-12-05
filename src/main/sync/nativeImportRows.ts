@@ -3,7 +3,6 @@ import type Database from 'better-sqlite3-multiple-ciphers'
 type Row = Record<string, unknown>
 const scopeKey = (row: Row) => JSON.stringify([row.dim_session_id, row.branch_id])
 
-/** Product metadata only. Canonical histories have already been admitted by the storage plugin. */
 export class NativeImportRows {
   private readonly protectedSessions = new Set<string>()
   private readonly messages = new Set<string>()
@@ -20,8 +19,6 @@ export class NativeImportRows {
       if (!existing.has(row.id)) continue
       const before = local.find((binding) => binding.session_id === row.id)
       const after = incoming.find((binding) => binding.session_id === row.id)
-      // Existing native projections replay an admitted tail from their own cursor.
-      // Importing another device's derived rows would bypass that cursor fence.
       if (before || after) this.protectedSessions.add(String(row.id))
     }
     for (const row of this.rows(source, 'deepchat_messages')) {
@@ -48,8 +45,6 @@ export class NativeImportRows {
       let generation = known?.generation ?? row.generation
       if (!Number.isSafeInteger(generation)) throw new Error('Invalid imported Native generation')
       if (!known && existing.has(row.session_id)) {
-        // Imported closed scopes must not occupy a future active generation. Immutable
-        // content references use native identity; negative slots retain read-only ownership.
         generation =
           occupied.reduce(
             (lowest, scope) =>

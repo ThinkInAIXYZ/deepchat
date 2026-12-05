@@ -52,7 +52,6 @@ export class DimProfileRecoveryError extends Error {
   }
 }
 
-/** Opaque profile lifecycle. All content inspection continues through the storage plugin. */
 export class DimProfileBackups implements SyncNativeProfilePort {
   constructor(
     private readonly options: {
@@ -114,14 +113,11 @@ export class DimProfileBackups implements SyncNativeProfilePort {
           Date.now() >= deadline
         )
           throw error
-        // Background owners may still be publishing just after the UI turn ends. Retry only
-        // cold-profile admission; restore observers and keep every native task alive meanwhile.
         await delay(500, undefined, { ref: false })
       }
     }
   }
 
-  /** Read selected content through live native owners without stopping other Sessions. */
   async exportSessions(sessionIds: readonly string[]): Promise<DimProfileSnapshot> {
     const identity = await this.identity()
     const root = await mkdtemp(path.join(this.options.temporaryRoot, 'dim-export-owner-'))
@@ -137,8 +133,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
         { targetDirectory: directory, sessionIds: [...sessionIds] },
         30 * 60_000
       )
-      // Only a successful native reply acknowledges the target owner's release.
-      // A forwarding plugin can report an error after losing its native connection.
       ownerMayBeActive = false
       return await captureDimProfile(directory, this.options.temporaryRoot, identity)
     } finally {
@@ -147,7 +141,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
     }
   }
 
-  /** A subset is produced by native owners from a verified, cold snapshot. */
   async selectSessions(
     snapshot: DimProfileSnapshot,
     sessionIds: readonly string[]
@@ -185,7 +178,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
     const stopped = await Promise.allSettled([coordinator.stop()])
     const closeFailures = stopped.filter((result) => result.status === 'rejected')
     for (const result of closeFailures) failures.push(result.reason)
-    // Keep private working files if an owner has not confirmed that it released them.
     if (!closeFailures.length) {
       try {
         await rm(root, { recursive: true, force: true })
@@ -207,7 +199,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
     return this.prepare(directory, value)
   }
 
-  /** The caller holds the common cold-profile/database barrier throughout admission. */
   async prepareMerge(directory: string, value: unknown): Promise<PreparedDimProfile> {
     const identity = await this.identity()
     const incoming = await validateDimProfile(directory, value, identity)
@@ -220,8 +211,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
       const manifest = await current.manifest()
       if (!incoming.files.some((file) => file.path === 'rust/dimcode.sqlite'))
         return await this.prepare(current.directory, manifest)
-      // Native read-only opens may create SQLite sidecars. Never open the verified
-      // immutable backup itself; even catalogue reads use this disposable working copy.
       const working = await captureDimProfile(directory, this.options.temporaryRoot, identity)
       try {
         await validateDimProfile(working.directory, incoming, identity)
@@ -237,7 +226,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
     }
   }
 
-  /** LWW admission replaces selected canonical owners only in disposable cold staging. */
   async prepareReplica(
     incoming: { directory: string; manifest: unknown } | undefined,
     sessionIds: readonly string[],
@@ -289,7 +277,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
     let state: 'staged' | 'swapping' | 'installed' | 'settled' = 'staged'
     let retainStaging = false
     const nativeSessionIds: string[] = []
-    // A failed rollback retains its private recovery directory for explicit recovery.
     const dispose = async () => {
       if (!retainStaging && (state === 'staged' || state === 'settled'))
         await rm(container, { recursive: true, force: true })
@@ -311,8 +298,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
       }
       if (merge || manifest.files.some((file) => file.path === 'rust/dimcode.sqlite')) {
         await mkdir(path.join(next, 'rust'), { recursive: true, mode: 0o700 })
-        // The application's supervisor remains fenced. This empty coordinator opens only
-        // the disposable store through the storage plugin and restores no Agents from it.
         const coordinatorRoot = await mkdtemp(
           path.join(this.options.temporaryRoot, 'dim-restore-owner-')
         )
@@ -324,8 +309,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
             replaceSessionIds &&
             manifest.files.some((file) => file.path === 'rust/dimcode.sqlite')
           ) {
-            // Copied command-output ownership initially points at the live source.
-            // Relocate it before the native deletion owner can touch physical files.
             await client.call(
               'deepchat.storage.archive_rebase',
               {
@@ -417,7 +400,6 @@ export class DimProfileBackups implements SyncNativeProfilePort {
         recoveryDirectory: path.basename(container),
         nativeSessionIds,
         dispose,
-        // The caller already holds the common cold-profile/database maintenance barrier.
         install: async () => {
           if (state !== 'staged') throw new Error('Native restore was already consumed')
           state = 'swapping'

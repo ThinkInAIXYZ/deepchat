@@ -3,11 +3,6 @@ import { ModelType } from '@shared/model'
 import type { MODEL_META } from '@shared/types/provider'
 import { AiSdkProvider } from './aiSdkProvider'
 
-/**
- * Workers AI catalogue and model-type guards. Native decision execution uses the
- * account's run API through the product decision plugin; catalogue discovery
- * derives its API root from the configured OpenAI-compatible base URL.
- */
 export const WORKERS_AI_BASE_URL_HINT =
   'https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1'
 
@@ -15,23 +10,15 @@ export const WORKERS_AI_BASE_URL_ERROR = `Cloudflare base URL must look like ${W
 
 const MODEL_SEARCH_PATH = '/models/search'
 
-/** Hosts for which plain HTTP is accepted: a proxy on this machine cannot be reached over TLS. */
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]'])
 
-/** Cloudflare's model search is paginated; the catalog is well under this ceiling today. */
 const MODEL_SEARCH_PAGE_SIZE = 100
 const MAX_MODEL_SEARCH_PAGES = 5
 
-/** The Workers AI model id for TypeSafe's Jev, and the id the profile ships in its catalog. */
 export const WORKERS_AI_JEV_MODEL_ID = 'typesafe/jev'
 
-/** Workers AI documents a 32k context window for that model. */
 const JEV_CONTEXT_LENGTH = 32_000
 
-/**
- * Workers AI task names whose models the OpenAI-compatible endpoints can serve. Everything else in
- * the catalog (image, speech, classification, rerank) needs a different transport and is not offered.
- */
 const OPENAI_COMPATIBLE_TASK_TYPES: Record<string, ModelType> = {
   'text generation': ModelType.Chat,
   'text embeddings': ModelType.Embedding
@@ -54,14 +41,9 @@ const normalizeString = (value: unknown): string | undefined => {
   return trimmed || undefined
 }
 
-/** Task names arrive as `Text Generation`, `text-generation` or `text_generation`. */
 const normalizeTaskKey = (value: string | undefined): string =>
   (value ?? '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
 
-/**
- * The search response reports a model's task as a string, as `{ name }`, or as `{ id }`, where the id
- * is hyphenated (`text-generation`). All three are normalized to the task-name form the map uses.
- */
 const resolveTaskName = (value: unknown): string | undefined => {
   const raw =
     typeof value === 'string'
@@ -70,11 +52,6 @@ const resolveTaskName = (value: unknown): string | undefined => {
   return raw ? normalizeTaskKey(raw) : undefined
 }
 
-/**
- * Reads the model records out of a Workers AI model search response. An unrecognized shape yields no
- * records instead of throwing, so the caller keeps the last-known catalog rather than clearing the
- * per-provider store the pickers read.
- */
 export function extractWorkersAiModelRecords(payload: unknown): WorkersAiModelRecord[] {
   const result = asRecord(payload)?.result
   if (!Array.isArray(result)) return []
@@ -93,10 +70,6 @@ export function extractWorkersAiModelRecords(payload: unknown): WorkersAiModelRe
   return records
 }
 
-/**
- * Cloudflare's V4 envelope reports pagination in `result_info`. A missing total is not a page count:
- * the envelope can carry only `page`/`per_page`, so the caller keeps paging until a page is empty.
- */
 function resolveTotalPages(payload: unknown): number | undefined {
   const totalPages = asRecord(asRecord(payload)?.result_info)?.total_pages
   return typeof totalPages === 'number' && Number.isFinite(totalPages) && totalPages > 0
@@ -104,10 +77,6 @@ function resolveTotalPages(payload: unknown): number | undefined {
     : undefined
 }
 
-/**
- * Cloudflare reports a failed request in the envelope, which can arrive with a 2xx status. Without
- * this, a 200 body carrying `success: false` would read as an account with no models.
- */
 export function assertWorkersAiSuccess(payload: unknown): void {
   const root = asRecord(payload)
   if (!root || root.success !== false) return
@@ -120,16 +89,11 @@ export function assertWorkersAiSuccess(payload: unknown): void {
   throw new Error(messages.join('; ') || 'Cloudflare reported an unsuccessful response')
 }
 
-/** `undefined` means this transport cannot serve the model, which is why it is not offered. */
 export function resolveWorkersAiModelType(record: WorkersAiModelRecord): ModelType | undefined {
   if (isJevJudgmentModelId(record.name)) return ModelType.Judgment
   return OPENAI_COMPATIBLE_TASK_TYPES[normalizeTaskKey(record.task)]
 }
 
-/**
- * The run API wraps the model output in `result`. An already-unwrapped body is accepted as well, so
- * a proxy that forwards the System One payload directly keeps working.
- */
 export function unwrapWorkersAiResult(payload: unknown): unknown {
   const root = asRecord(payload)
   if (!root) return payload
@@ -144,9 +108,6 @@ export class WorkersAiProvider extends AiSdkProvider {
     }
 
     try {
-      // The authenticated model search is the check. It spends no neurons, and unlike the shared
-      // `fetch-models` check it proves the account id in the base URL as well: that check would ask
-      // the OpenAI-compatible path for a catalog it does not serve.
       await this.searchModels()
       return { isOk: true, errorMsg: null }
     } catch (error: unknown) {
@@ -155,8 +116,6 @@ export class WorkersAiProvider extends AiSdkProvider {
   }
 
   protected override async fetchProviderModels(): Promise<MODEL_META[]> {
-    // `fetchModels` persists whatever this returns, so an empty list on a missing key or one
-    // transient failure would clear the per-provider store the pickers read.
     const fallback = this.models.length > 0 ? this.models : (this.provider.models ?? [])
     if (!this.provider.apiKey) return this.withJudgmentModel(fallback)
 
@@ -191,14 +150,6 @@ export class WorkersAiProvider extends AiSdkProvider {
     ]
   }
 
-  /**
-   * The judgment model id is fixed and shipped by Workers AI, while the catalog is third-party: it
-   * may omit the model, the refresh may fail, and a custom `workers-ai` provider has no bundled seed
-   * at all. None of those may empty the judgment-model slot, so the fixed id is always merged back
-   * in — from the bundled seed when there is one and from the built definition when there is not.
-   * Other Jev-family entries the catalog lists are kept as they are: a variant does not stand in for
-   * the id the native decision adapter sends.
-   */
   private withJudgmentModel(models: MODEL_META[]): MODEL_META[] {
     const seeded = (this.provider.models ?? []).find(
       (model) => model.id === WORKERS_AI_JEV_MODEL_ID
@@ -233,33 +184,19 @@ export class WorkersAiProvider extends AiSdkProvider {
       )
       assertWorkersAiSuccess(payload)
 
-      // Keyed by id: a repeated page must not duplicate models in the persisted catalog.
       const pageRecords = extractWorkersAiModelRecords(payload)
       for (const record of pageRecords) {
         records.set(record.name, record)
       }
 
-      // A page that comes back empty is the end of the catalog. When the envelope reports no total,
-      // paging continues instead of stopping after the first page, bounded by
-      // MAX_MODEL_SEARCH_PAGES.
       const totalPages = resolveTotalPages(payload)
       if (pageRecords.length === 0 || (totalPages !== undefined && page >= totalPages)) break
     }
     return [...records.values()]
   }
 
-  /**
-   * The Workers AI API root, `.../accounts/<ACCOUNT_ID>/ai`, derived from the configured
-   * OpenAI-compatible base URL.
-   *
-   * The account id is a path segment, so an unconfigured or placeholder base URL is refused here
-   * rather than falling back to another vendor's host — that fallback would send the token to the
-   * wrong vendor and report a confusing error.
-   */
   private resolveApiRoot(): string {
     const raw = this.provider.baseUrl?.trim().replace(/\/+$/, '') ?? ''
-    // A leftover `<ACCOUNT_ID>` placeholder is not a configuration, and `new URL` percent-encodes the
-    // angle brackets, so this check has to happen before parsing.
     if (!raw || raw.includes('<') || raw.includes('>')) {
       throw new Error(WORKERS_AI_BASE_URL_ERROR)
     }
@@ -271,15 +208,11 @@ export class WorkersAiProvider extends AiSdkProvider {
       throw new Error(WORKERS_AI_BASE_URL_ERROR)
     }
 
-    // The bearer token must not travel in cleartext, so the transport is HTTPS. HTTP is allowed only
-    // for a loopback host, which is what a local proxy or a tunnel on this machine uses.
     const isLoopback = LOOPBACK_HOSTNAMES.has(url.hostname.toLowerCase())
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
       throw new Error(WORKERS_AI_BASE_URL_ERROR)
     }
 
-    // A query or fragment would be spliced into the request path, and a base URL without `/v1` would
-    // break the chat endpoints the inherited transport derives from it.
     const path = url.pathname.replace(/\/+$/, '')
     if (url.search || url.hash || !/\/accounts\/[^/]+\/ai\/v1$/.test(path)) {
       throw new Error(WORKERS_AI_BASE_URL_ERROR)
@@ -288,12 +221,6 @@ export class WorkersAiProvider extends AiSdkProvider {
     return `${url.origin}${path.replace(/\/v1$/, '')}`
   }
 
-  /**
-   * The AI SDK transport throws its own private `ProviderHttpError` (the shared `providerFailure`
-   * class is a different type), so the status is read structurally rather than by `instanceof`. An
-   * error without a status is a configuration or transport failure whose own message is the useful
-   * one — an unconfigured base URL, for instance — so it is passed through unchanged.
-   */
   private describeCheckFailure(error: unknown): string {
     const message = (error instanceof Error ? error.message : String(error)).trim()
     const status = (error as { status?: unknown } | undefined)?.status

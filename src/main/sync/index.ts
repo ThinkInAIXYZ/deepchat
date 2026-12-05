@@ -54,9 +54,6 @@ const MIGRATED_APP_SETTINGS_KEYS = new Set([
   'customPrompts',
   'systemPrompts'
 ])
-// These values are meaningful only on the machine that created them. Cloud secrets cannot be
-// decrypted elsewhere, and executable paths must not overwrite another device's local selection.
-// Strip them from backups and preserve the receiving machine's values on import.
 const MACHINE_LOCAL_APP_SETTINGS_KEYS = [
   'cloudSyncConfig',
   'cloudSyncSecret',
@@ -162,8 +159,6 @@ export class SyncService {
     return { isBackingUp: this.isBackingUp, lastBackupTime }
   }
 
-  // === Cloud sync (S3-compatible) ===
-
   private async buildCloudService(): Promise<CloudStorageService> {
     const resolved = this.settings.getResolvedCloudConfig()
     if (!resolved) {
@@ -177,12 +172,6 @@ export class SyncService {
     return new CloudStorageService(resolved)
   }
 
-  /**
-   * S3-compatible auth/permission failures surface as opaque Rust error strings from
-   * OpenDAL (the napi binding does not expose a structured error code), so we fall back
-   * to substring matching. Keep the list focused on credential/permission signals that
-   * map cleanly to a single user-facing key.
-   */
   private static readonly CLOUD_UNAUTHORIZED_SIGNALS = [
     'unauthorized',
     'accessdenied',
@@ -306,7 +295,6 @@ export class SyncService {
     return this.createHostBackup()
   }
 
-  /** Shared local export pipeline; host publishing does not enable legacy/cloud sync. */
   public async createHostBackup(): Promise<SyncBackupInfo | null> {
     if (this.isBackingUp) return null
     try {
@@ -352,7 +340,6 @@ export class SyncService {
     return this.importBackupFile(backupZipPath, importMode, database, legacyPassword)
   }
 
-  /** Internal entry point for a fully downloaded and verified private staging file. */
   public async importBackupFile(
     backupZipPath: string,
     importMode: 'increment' | 'overwrite',
@@ -413,8 +400,6 @@ export class SyncService {
       if (backupDbSource.type === 'agent' && !manifest?.nativeProfile) {
         const backupDb = this.openBackupDatabase(backupDbSource.path, backupDatabasePassword)
         try {
-          // Product mappings alone cannot recover canonical Native content. Old legacy-only
-          // packages remain valid; incomplete early Native packages must not bind to live data.
           if (this.countTableRows(backupDb, 'dim_session_bindings') > 0)
             throw new Error('sync.error.noValidBackup')
         } finally {
@@ -454,8 +439,6 @@ export class SyncService {
       database.close()
       sqliteClosed = true
 
-      // Publish durable originals before the first live SQL/config mutation. The journal is
-      // also recovered before settings/SQL/Native open on the next application startup.
       recovery = await SyncImportRecovery.begin(
         app.getPath('userData'),
         preparedNative?.recoveryDirectory
@@ -570,7 +553,6 @@ export class SyncService {
       }
       await recovery.commit()
       if (installedNative) {
-        // Cleanup is past the transaction's commit point and must not roll back imported SQL.
         await installedNative
           .commit()
           .catch((error) => console.warn('[Sync] Native rollback cleanup failed:', error))
@@ -898,9 +880,6 @@ export class SyncService {
   }
 
   private async readBackupFilesFallback(): Promise<Record<string, Uint8Array>> {
-    // The drain failed, so a checkpoint can still backfill mid-copy. Pin a read mark for
-    // the whole copy: while it is held the WAL cannot be reset, and any backfilled frames
-    // are at or below the mark, so the shipped db + WAL pair replays to one generation.
     return withBackupSnapshot(
       () => this.database.openDatabaseConnection(this.DB_PATH),
       async () => {
@@ -1040,9 +1019,7 @@ export class SyncService {
       for (const provider of this.providerDatabase.settingsTable.listProviders()) {
         providerIds.add(provider.id)
       }
-    } catch {
-      // During import the main SQLite connection can be closed; settings still carry legacy IDs.
-    }
+    } catch {}
 
     return new Set(Array.from(providerIds, (providerId) => `${providerId}_models`))
   }
@@ -1144,7 +1121,6 @@ export class SyncService {
     preservedSettings.syncFolderPath = this.settings.getFolderPath()
     preservedSettings.lastSyncTime = this.settings.getLastSyncTime()
 
-    // A backup never carries machine-local settings, so restore them from the receiving target.
     const localSettings = this.readSettingsFile(targetPath)
     for (const key of [
       ...MACHINE_LOCAL_APP_SETTINGS_KEYS,
@@ -1175,15 +1151,10 @@ export class SyncService {
     fs.copyFileSync(source, target)
   }
 
-  private async resetShellWindowsToSingleNewChatTab(): Promise<void> {
-    // Shell windows no longer manage chat tabs; nothing to reset
-  }
+  private async resetShellWindowsToSingleNewChatTab(): Promise<void> {}
 
   private restoreBackupWalSidecar(sourceDbPath: string, targetDbPath: string): void {
     const sourceWalPath = `${sourceDbPath}-wal`
-    // Ships un-checkpointed transactions from a fallback archive; the next
-    // read-write open replays them. Placed after cleanupDatabaseSidecarFiles so
-    // stale sidecars from the previous database cannot mix with this image.
     try {
       this.copyFile(sourceWalPath, `${targetDbPath}-wal`)
     } catch (error) {

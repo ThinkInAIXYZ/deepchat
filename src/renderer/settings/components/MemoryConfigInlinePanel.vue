@@ -364,7 +364,6 @@ const advancedOpen = ref(false)
 const originalConfig = ref<DeepChatAgentConfig>({})
 const resolvedConfig = ref<DeepChatAgentConfig | null>(null)
 const requestVersions = new Map<string, number>()
-// Serializes writes per config key so a clear can never overtake its preceding set on the wire.
 const submitChains = new Map<string, Promise<void>>()
 const pendingCounts = ref<ReadonlyMap<string, number>>(new Map())
 let loadRequestId = 0
@@ -635,8 +634,6 @@ async function load(): Promise<void> {
   }
 }
 
-// On save failure, resync only the affected field's form value and originalConfig entry from the
-// server instead of reloading the whole form (which would clobber other in-flight optimistic edits).
 function resetField(key: string, config: DeepChatAgentConfig, resolved: DeepChatAgentConfig): void {
   const next = { ...originalConfig.value } as Record<string, unknown>
   const configRecord = config as Record<string, unknown>
@@ -699,8 +696,6 @@ async function runSubmit(
 ): Promise<void> {
   const fallbackConfig = originalConfig.value
   const fallbackResolved = resolvedConfig.value ?? fallbackConfig
-  // Merge optimistically before the request settles so a same-key clear issued while this set is
-  // still in flight sees the pending value and produces an explicit null patch instead of a no-op.
   if (props.agentId === agentId && props.open) {
     syncOriginalConfig(patch)
   }

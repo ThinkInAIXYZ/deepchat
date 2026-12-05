@@ -3,14 +3,12 @@ import { z } from 'zod'
 import { toDeepChatJsonSchema } from '@shared/lib/zodJsonSchema'
 import axios from 'axios'
 
-// Schema definitions
 const FastGptKnowledgeSearchArgsSchema = z.object({
   query: z.string().describe('搜索查询内容 (必填)'),
   topK: z.number().optional().default(5).describe('返回结果数量 (默认5条)'),
   scoreThreshold: z.number().optional().default(0.2).describe('相似度阈值 (0-1之间，默认0.2)')
 })
 
-// 定义FastGPT API返回的数据结构
 interface FastGptSearchResponse {
   code: number
   statusText: string
@@ -32,7 +30,6 @@ interface FastGptSearchResponse {
   }
 }
 
-// 导入MCPTextContent接口
 import type { MCPTextContent } from '@shared/types/mcp'
 
 export class FastGptKnowledgeServer {
@@ -56,7 +53,6 @@ export class FastGptKnowledgeServer {
       throw new Error('需要提供至少一个FastGPT知识库配置')
     }
 
-    // 处理每个配置
     for (const env of envs) {
       const config = env && typeof env === 'object' ? (env as Record<string, unknown>) : {}
       const apiKey = String(config.apiKey ?? '')
@@ -83,7 +79,6 @@ export class FastGptKnowledgeServer {
       })
     }
 
-    // 创建服务器实例
     this.server = new Server(
       {
         name: 'deepchat-inmemory/fastgpt-knowledge-server',
@@ -96,18 +91,14 @@ export class FastGptKnowledgeServer {
       }
     )
 
-    // 设置请求处理器
     this.setupRequestHandlers()
   }
 
-  // 启动服务器
   public startServer(transport: Transport): void {
     this.server.connect(transport)
   }
 
-  // 设置请求处理器
   private setupRequestHandlers(): void {
-    // 设置工具列表处理器
     this.server.setRequestHandler('tools/list', async () => {
       const tools = this.configs
         .filter((conf) => conf.enabled)
@@ -127,27 +118,21 @@ export class FastGptKnowledgeServer {
       return { tools }
     })
 
-    // 设置工具调用处理器
     this.server.setRequestHandler('tools/call', async (request) => {
       const { name, arguments: parameters } = request.params
 
-      // 检查是否是FastGPT知识库搜索工具
       if (name.startsWith('fastgpt_knowledge_search')) {
         try {
-          // 过滤出启用的配置
           const enabledConfigs = this.configs.filter((config) => config.enabled)
-          // 提取索引
           let configIndex = 0
           const match = name.match(/_([0-9]+)$/)
           if (match) {
             configIndex = parseInt(match[1], 10) - 1
           }
 
-          // 确保索引有效
           if (configIndex < 0 || configIndex >= enabledConfigs.length) {
             throw new Error(`无效的知识库索引: ${configIndex}`)
           }
-          // 获取实际配置的索引
           const actualConfigIndex = this.configs.findIndex(
             (config) => config === enabledConfigs[configIndex]
           )
@@ -177,7 +162,6 @@ export class FastGptKnowledgeServer {
     })
   }
 
-  // 执行FastGPT知识库搜索
   private async performFastGptKnowledgeSearch(
     parameters: Record<string, unknown> | undefined,
     configIndex: number = 0
@@ -196,7 +180,6 @@ export class FastGptKnowledgeServer {
       throw new Error('查询内容不能为空')
     }
 
-    // 获取当前配置
     const config = this.configs[configIndex]
 
     try {
@@ -224,7 +207,6 @@ export class FastGptKnowledgeServer {
         throw new Error(`FastGPT API错误: ${response.data.statusText}`)
       }
 
-      // 处理响应数据
       const results = response.data.data.list.slice(0, topK).map((record) => {
         return {
           title: record.sourceName || '未知文档',
@@ -234,7 +216,6 @@ export class FastGptKnowledgeServer {
         }
       })
 
-      // 构建响应
       let resultText = `### 查询: ${query}\n\n`
 
       if (results.length === 0) {

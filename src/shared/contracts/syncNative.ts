@@ -13,7 +13,6 @@ const Relative = z
       value.split('/').every((part) => part && part !== '.' && part !== '..')
   )
 
-/** Opaque native files. Content is admitted only by the native profile owner. */
 export const SyncNativeProfileSchema = z
   .object({
     version: z.literal(1),

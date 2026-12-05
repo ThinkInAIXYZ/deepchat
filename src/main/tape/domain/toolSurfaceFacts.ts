@@ -22,7 +22,6 @@ import {
 import { isDeepChatTaskContractRef } from './taskContract'
 import { normalizeAbsoluteWorkspacePath } from './workspacePath'
 
-/** A Tool Surface fact input broke its canonical contract: shape, limits, hashes or ordering. */
 export class ToolSurfaceFactError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
@@ -366,9 +365,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null
 }
 
-// JavaScript has no bounded own-key enumeration primitive. These limits bound accepted detached
-// data and all work after reflection; rejecting a pre-existing hostile object remains linear in the
-// number of its own properties. Callers must not expose this in-process predicate as a remote parser.
 function assertBoundedProxyFreePlainData(value: unknown, maxBytes: number): void {
   type Visit = { kind: 'enter'; value: unknown; depth: number } | { kind: 'exit'; value: object }
 

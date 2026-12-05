@@ -1,5 +1,3 @@
-// Strong-typed LLM core stream events (discriminated union)
-
 import type { ChatMessageProviderOptions } from './chat-message'
 import type { SearchResult } from './search'
 

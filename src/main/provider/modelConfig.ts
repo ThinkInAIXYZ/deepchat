@@ -102,10 +102,6 @@ export class ModelConfigHelper {
     this.modelConfigStore = store
   }
 
-  /**
-   * Infer model type from provider model data
-   * Priority: 1. modalities.output includes image 2. model.type (from provider.json) 3. default Chat
-   */
   private inferModelType(model: ProviderModel): ModelType {
     const videoGenerationType = resolveVideoGenerationCompatType({
       modelId: model.id,
@@ -116,12 +112,10 @@ export class ModelConfigHelper {
       return videoGenerationType
     }
 
-    // Priority 1: Output modality indicates image generation
     if (Array.isArray(model.modalities?.output) && model.modalities.output.includes('image')) {
       return ModelType.ImageGeneration
     }
 
-    // Priority 2: Use type from provider.json if present and valid
     if (model.type) {
       switch (model.type) {
         case 'chat':
@@ -137,12 +131,10 @@ export class ModelConfigHelper {
         case 'tts':
           return ModelType.TTS
         default:
-          // Invalid type, fall through to default
           break
       }
     }
 
-    // Priority 3: Default to Chat
     return ModelType.Chat
   }
 
@@ -320,21 +312,14 @@ export class ModelConfigHelper {
     }
   }
 
-  /**
-   * Generate a safe cache key by escaping special characters that could cause JSON parsing issues
-   * @param providerId - The provider ID
-   * @param modelId - The model ID
-   * @returns Safe cache key string
-   */
   generateCacheKey(providerId: string, modelId: string): string {
-    // Replace dots and other problematic characters that could interfere with electron-store's key parsing
     const sanitizeString = (str: string): string => {
       return str
-        .replace(/\./g, '_DOT_') // Replace dots with _DOT_
-        .replace(/\[/g, '_LBRACKET_') // Replace [ with _LBRACKET_
-        .replace(/\]/g, '_RBRACKET_') // Replace ] with _RBRACKET_
-        .replace(/"/g, '_QUOTE_') // Replace " with _QUOTE_
-        .replace(/'/g, '_SQUOTE_') // Replace ' with _SQUOTE_
+        .replace(/\./g, '_DOT_')
+        .replace(/\[/g, '_LBRACKET_')
+        .replace(/\]/g, '_RBRACKET_')
+        .replace(/"/g, '_QUOTE_')
+        .replace(/'/g, '_SQUOTE_')
     }
 
     const sanitizedProviderId = sanitizeString(providerId)
@@ -343,11 +328,6 @@ export class ModelConfigHelper {
     return sanitizedProviderId + SPECIAL_CONCAT_CHAR + sanitizedModelId
   }
 
-  /**
-   * Reverse the sanitization process to get original IDs from cache key
-   * @param sanitizedString - The sanitized string
-   * @returns Original string with special characters restored
-   */
   private desanitizeString(sanitizedString: string): string {
     return sanitizedString
       .replace(/_DOT_/g, '.')
@@ -357,11 +337,6 @@ export class ModelConfigHelper {
       .replace(/_SQUOTE_/g, "'")
   }
 
-  /**
-   * Parse cache key to extract original provider ID and model ID
-   * @param cacheKey - The cache key to parse
-   * @returns Object with providerId and modelId
-   */
   private parseCacheKey(cacheKey: string): { providerId: string; modelId: string } {
     const [sanitizedProviderId, sanitizedModelId] = cacheKey.split(SPECIAL_CONCAT_CHAR)
     return {
@@ -370,10 +345,6 @@ export class ModelConfigHelper {
     }
   }
 
-  /**
-   * Initialize memory cache by loading all data from store
-   * This is called lazily on first access
-   */
   private initializeCache(): void {
     if (this.cacheInitialized) return
 
@@ -428,9 +399,6 @@ export class ModelConfigHelper {
     }
   }
 
-  /**
-   * Resolve model configuration from safe defaults, catalog data, provider facts, and user intent.
-   */
   getModelConfig(
     modelId: string,
     providerId?: string,
@@ -441,9 +409,7 @@ export class ModelConfigHelper {
   ): ModelConfig {
     this.initializeCache()
 
-    // 统一小写用于 DB 严格匹配；用户配置读取先原样，再尝试小写键
     const normModelIdRaw = modelId ? modelId.toLowerCase() : modelId
-    // 兼容 Google Gemini SDK 返回的 `models/` 前缀模型ID
     const normModelId = normModelIdRaw ? normModelIdRaw.replace(/^models\//, '') : normModelIdRaw
     const normProviderId = providerId ? providerId.toLowerCase() : providerId
 
@@ -524,12 +490,6 @@ export class ModelConfigHelper {
     return normalizedFinalConfig
   }
 
-  /**
-   * Set model configuration for a specific provider and model
-   * @param modelId - The model ID
-   * @param providerId - The provider ID
-   * @param config - The model configuration
-   */
   prepareModelConfig(modelId: string, providerId: string, config: ModelConfig): IModelConfig {
     const normalizedTimeout =
       typeof config.timeout === 'number' && Number.isFinite(config.timeout) && config.timeout > 0
@@ -554,18 +514,12 @@ export class ModelConfigHelper {
     const cacheKey = this.generateCacheKey(providerId, modelId)
     const configData = this.prepareModelConfig(modelId, providerId, config)
 
-    // Update both store and cache
     this.modelConfigStore.set(cacheKey, configData)
     this.memoryCache.set(cacheKey, configData)
 
     return configData.config
   }
 
-  /**
-   * Reset model configuration for a specific provider and model
-   * @param modelId - The model ID
-   * @param providerId - The provider ID
-   */
   resetModelConfig(modelId: string, providerId: string): void {
     const cacheKeys = new Set([
       this.generateCacheKey(providerId, modelId),
@@ -575,22 +529,15 @@ export class ModelConfigHelper {
       )
     ])
 
-    // Remove from both store and cache
     for (const cacheKey of cacheKeys) {
       this.modelConfigStore.delete(cacheKey)
       this.memoryCache.delete(cacheKey)
     }
   }
 
-  /**
-   * Get all user-defined model configurations
-   * @returns Record of all configurations
-   */
   getAllModelConfigs(): Record<string, IModelConfig> {
-    // Initialize cache if not already done
     this.initializeCache()
 
-    // Return data from cache for better performance
     const result: Record<string, IModelConfig> = {}
     this.memoryCache.forEach((value, key) => {
       result[key] = value
@@ -598,11 +545,6 @@ export class ModelConfigHelper {
     return result
   }
 
-  /**
-   * Get configurations for a specific provider
-   * @param providerId - The provider ID
-   * @returns Array of model configurations
-   */
   getProviderModelConfigs(providerId: string): Array<{ modelId: string; config: ModelConfig }> {
     const allConfigs = this.getAllModelConfigs()
     const result: Array<{ modelId: string; config: ModelConfig }> = []
@@ -620,25 +562,13 @@ export class ModelConfigHelper {
     return result
   }
 
-  /**
-   * Check if a model has user-defined configuration
-   * @param modelId - The model ID
-   * @param providerId - The provider ID
-   * @returns boolean
-   */
   hasUserConfig(modelId: string, providerId: string): boolean {
     this.initializeCache()
     return Boolean(this.getStoredConfigEntry(modelId, providerId))
   }
 
-  /**
-   * Import model configurations (used for sync restore)
-   * @param configs - Model configurations to import
-   * @param overwrite - Whether to overwrite existing configurations
-   */
   importConfigs(configs: Record<string, IModelConfig>, overwrite: boolean = false): void {
     if (overwrite) {
-      // Clear existing configs from both store and cache
       this.clearStore()
       this.memoryCache.clear()
       this.cacheInitialized = false
@@ -659,34 +589,20 @@ export class ModelConfigHelper {
     this.cacheInitialized = false
   }
 
-  /**
-   * Export all model configurations for backup
-   * @returns Object containing all configurations
-   */
   exportConfigs(): Record<string, IModelConfig> {
     return this.getAllModelConfigs()
   }
 
-  /**
-   * Clear all configurations
-   */
   clearAllConfigs(): void {
     this.clearStore()
     this.memoryCache.clear()
     this.cacheInitialized = false
   }
 
-  /**
-   * Get store path for sync backup
-   * @returns Store file path
-   */
   getStorePath(): string {
     return this.modelConfigStore.path ?? ''
   }
 
-  /**
-   * Clear memory cache (useful for testing or memory management)
-   */
   clearMemoryCache(): void {
     this.memoryCache.clear()
     this.cacheInitialized = false

@@ -1,11 +1,12 @@
 import { createOnboardingClient } from '@api/OnboardingClient'
-import { guidedOnboardingStepIds, type GuidedOnboardingStepId } from '@shared/contracts/routes'
+import {
+  isGuidedOnboardingStepId,
+  type SharedGuidedOnboardingStepId as GuidedOnboardingStepId
+} from '@shared/guidedOnboarding'
 
 export const GUIDED_ONBOARDING_RESUME_STORAGE_KEY = '__deepchat_guided_onboarding_resume'
 export const GUIDED_ONBOARDING_RESUME_REQUESTED_EVENT =
   'deepchat:guided-onboarding-resume-requested'
-
-const GUIDED_ONBOARDING_STEP_IDS: GuidedOnboardingStepId[] = [...guidedOnboardingStepIds]
 
 const GUIDED_ONBOARDING_RESUME_TRIGGERS = ['window-focus', 'step-completed'] as const
 
@@ -23,9 +24,6 @@ export type GuidedOnboardingResumeRequestDetail = {
 
 const canUseSessionStorage = () =>
   typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined'
-
-const isGuidedOnboardingStepId = (value: unknown): value is GuidedOnboardingStepId =>
-  typeof value === 'string' && GUIDED_ONBOARDING_STEP_IDS.includes(value as GuidedOnboardingStepId)
 
 const isGuidedOnboardingResumeTrigger = (value: unknown): value is GuidedOnboardingResumeTrigger =>
   typeof value === 'string' &&
@@ -76,9 +74,7 @@ export function persistGuidedOnboardingResumeIntent(input: {
         createdAt: Date.now()
       } satisfies GuidedOnboardingResumeIntent)
     )
-  } catch {
-    // Ignore storage write failures in non-persistent environments.
-  }
+  } catch {}
 }
 
 export function clearGuidedOnboardingResumeIntent() {
@@ -88,9 +84,7 @@ export function clearGuidedOnboardingResumeIntent() {
 
   try {
     window.sessionStorage.removeItem(GUIDED_ONBOARDING_RESUME_STORAGE_KEY)
-  } catch {
-    // Ignore storage cleanup failures in non-persistent environments.
-  }
+  } catch {}
 }
 
 export function requestGuidedOnboardingResume(trigger: GuidedOnboardingResumeTrigger) {

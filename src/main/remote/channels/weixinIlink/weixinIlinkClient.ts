@@ -238,9 +238,7 @@ const normalizeHttpError = async (response: Response): Promise<string> => {
     if (data.errcode !== undefined) {
       return `Weixin iLink API error ${String(data.errcode)}`
     }
-  } catch {
-    // Fall through to the fallback status text.
-  }
+  } catch {}
 
   return fallback
 }

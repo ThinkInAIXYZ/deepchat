@@ -2,7 +2,6 @@ import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 import type { DimSessionRef } from './sessionConnection'
 import { createHash } from 'node:crypto'
 
-/** Catalog bytes and lifetime belong to native Session files, including fork/backup/GC. */
 export class DimSkillCatalog {
   constructor(private readonly host: DimRuntimeSupervisor) {}
 

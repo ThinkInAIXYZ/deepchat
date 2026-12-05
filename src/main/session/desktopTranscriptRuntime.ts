@@ -2,7 +2,6 @@ import type { SessionDatabase } from './data/database'
 import type { SessionTranscriptRuntimePort } from './data/contracts'
 import type { SessionPendingInputs } from './data/pendingInputs'
 
-/** Direct ACP transcript edits only. Native transcript edits use dim's owner instead. */
 export function createDesktopTranscriptRuntime(options: {
   database: SessionDatabase
   pending: SessionPendingInputs

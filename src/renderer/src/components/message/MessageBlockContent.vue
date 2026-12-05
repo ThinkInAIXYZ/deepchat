@@ -1,10 +1,8 @@
-<!-- eslint-disable @typescript-eslint/no-explicit-any -->
 <template>
   <p v-if="acpPhase" class="mb-1 text-xs text-muted-foreground">
     {{ t(`chat.acpExtensions.${acpPhase}`) }}
   </p>
   <template v-for="(part, index) in processedContent" :key="index">
-    <!-- 使用结构化渲染器替代 v-html -->
     <MarkdownRenderer
       v-if="part.type === 'text'"
       :content="part.content"

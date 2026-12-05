@@ -25,7 +25,6 @@ export type ExecutionRecoveryClassification =
   | 'indeterminate'
   | 'corruption'
 
-/** Query-only ownership hint for malformed recovery candidates; never persisted or authoritative. */
 export interface ExecutionJournalRecoveryRow extends DeepChatTapeEntryRow {
   recovery_run_id?: string
 }

@@ -18,18 +18,12 @@ const scrollWritePatterns: ReadonlyArray<[ScrollWriteKind, RegExp]> = [
   ['scrollIntoView', /\.scrollIntoView\s*\(/g]
 ]
 
-// These target independent surfaces such as the sidebar, editor, popovers, page capture,
-// the message map rail, or document anchors. Any new direct renderer scroll API must be reviewed
-// explicitly.
 const allowedDirectScrollWrites: Record<string, ScrollWriteKind[]> = {
-  // ChatInputBox: focusInput(), focusAndInsertText(), and the Shift-Enter hard break all
-  // scroll the composer itself into view rather than the message list.
   'src/renderer/src/components/chat/ChatInputBox.vue': [
     'scrollIntoView',
     'scrollIntoView',
     'scrollIntoView'
   ],
-  // Toolbar focus reveal scrolls its independent settings strip after label expansion.
   'src/renderer/src/components/chat/ChatInputToolbar.vue': ['scrollIntoView'],
   'src/renderer/src/components/chat/ChatMinimap.vue': ['scrollTop'],
   'src/renderer/src/components/chat/mentions/SuggestionList.vue': ['scrollIntoView'],

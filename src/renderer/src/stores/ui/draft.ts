@@ -28,10 +28,7 @@ export interface StartDeeplinkPayload {
   mentions: string[]
 }
 
-// --- Store ---
-
 export const useDraftStore = defineStore('draft', () => {
-  // --- State ---
   const newThreadComposerDrafts = shallowReactive(new Map<string, ComposerSessionDraft>())
   const providerId = ref<string | undefined>(undefined)
   const modelId = ref<string | undefined>(undefined)
@@ -64,8 +61,6 @@ export const useDraftStore = defineStore('draft', () => {
   const toolModeOverride = ref<ToolModeOverride>(null)
   const pendingStartDeeplink = ref<StartDeeplinkPayload | null>(null)
   let nextStartToken = 0
-
-  // --- Actions ---
 
   function getNewThreadComposerDraft(agentId: string): ComposerSessionDraft {
     let draft = newThreadComposerDrafts.get(agentId)
@@ -101,7 +96,6 @@ export const useDraftStore = defineStore('draft', () => {
     if (contextLength.value !== undefined) settings.contextLength = contextLength.value
     if (maxTokens.value !== undefined) settings.maxTokens = maxTokens.value
     if (timeout.value !== undefined) settings.timeout = timeout.value
-    // An untouched draft inherits model defaults; an explicit clear must survive IPC.
     if (touchedReasoningFields.has('thinkingBudget') || thinkingBudget.value !== undefined) {
       settings.thinkingBudget = thinkingBudget.value
     }

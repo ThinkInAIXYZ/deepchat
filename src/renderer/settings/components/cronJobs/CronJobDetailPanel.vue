@@ -885,13 +885,6 @@ const presetOptions = computed(() => [
   { value: 'custom', label: t('settings.cronJobs.presets.custom') }
 ])
 
-/**
- * Whether the user selected the `custom` preset and has not moved the edit on since. A cron
- * expression cannot express `custom`: choosing it keeps the current expression, which
- * `describeCronSchedule` then classifies back to its preset kind, so the select would reset itself.
- * The selection is dropped as soon as it stops describing the edit in front of the user — another
- * task, a new draft, or a different expression.
- */
 const customPresetSelected = ref(false)
 
 const presetKind = computed(() =>

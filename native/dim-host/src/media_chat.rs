@@ -1,5 +1,3 @@
-//! Media conversations use the native Agent loop and input queue. This model
-//! host translates one native model request into a native Modality task.
 use crate::media::MediaCatalog;
 use crate::media_files::MediaFiles;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -42,8 +40,6 @@ struct Ready {
 }
 pub fn install(builder: &mut AgentBuilder) {
     let shared = Shared::default();
-    // Agent-local process values preserve the host's own native providers.
-    // Root auxiliary calls still use the default Aimux implementation.
     builder.process_value(Arc::new(ModelHost(Arc::new(Driver(shared.clone())))));
     builder.process_value(Arc::new(AuxiliaryModelHost(Arc::new(Auxiliary(
         shared.clone(),
@@ -377,8 +373,6 @@ async fn run(
     let task:TaskSubmit=serde_json::from_value(json!({"category":plan.category,"operation":if plan.category=="speech"{"synthesize"}else if files.is_empty(){"generate"}else{"edit"},
         "model":plan.target,"params":params,"files":files,"client_task_id":format!("deepchat/media/{}/{}",source.session_id,source.request_id)}))
         .map_err(|_|HostError::failed("Invalid native media task"))?;
-    // Native admission is completed once. A dropped stream cancels the returned
-    // task instead of guessing whether a cancelled submission was accepted.
     let admitted = state
         .tasks
         .submit(task, &state.stop)
@@ -711,8 +705,6 @@ impl ResolveContextModel for MediaContext {
             }) {
                 return Ok(base);
             }
-            // Media endpoints receive the consumed operator input, not the
-            // conversational history. Preserve that history in the native owner.
             let source = input(&state, &request, &cancel).await?;
             let mut measured = (*request).clone();
             measured.system = None;

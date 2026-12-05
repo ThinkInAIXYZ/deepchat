@@ -15,7 +15,6 @@
 
 @custom-variant dark (&:where(.dark &, [data-theme='dark'] &));
 
-/* Width alone retains outline-none on keyboard focus, including grouped fields. */
 @utility outline-2 {
   --tw-outline-style: solid;
   outline-style: solid;
@@ -98,7 +97,6 @@
   @import 'markstream-vue/index.tailwind.css';
 
   :root {
-    /* Shared reading width for messages and composers; not a panel or settings width. */
     --dc-chat-content-width: 52rem;
     --dc-font-scale: 1;
     --dc-font-family:
@@ -204,16 +202,10 @@
     --dc-ease-out-express: cubic-bezier(0.16, 1, 0.3, 1);
     --dc-ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
 
-    /* Glass blur tokens — prefer these over ad-hoc backdrop-blur utilities */
     --dc-blur-soft: 8px;
     --dc-blur-panel: 16px;
     --dc-blur-overlay: 26px;
 
-    /*
-     * Stacking scale (lowest → highest). Use the named layer for the relevant surface.
-     * base < sticky chrome < floats < sidepanel fullscreen < popover/tooltip < spotlight < modal < toast
-     * Note: tooltips/popovers use --dc-z-popover, never --dc-z-toast.
-     */
     --dc-z-base: 0;
     --dc-z-sticky: 10;
     --dc-z-float: 20;
@@ -241,9 +233,6 @@
     --dc-notification-error-bg: hsl(0 58% 96%);
     --dc-notification-error-text: var(--destructive);
     --dc-notification-error-border: hsl(0 36% 82%);
-    /* new Theme */
-    /* light */
-    /* color */
     --bg-accent: var(--accent);
     --bg-window-background: var(--sidebar);
     --bg-background-70: rgb(255 255 255 / 0.7);
@@ -366,7 +355,6 @@
     --color-background: var(--background);
     --color-card: var(--card);
     --color-foreground: var(--foreground);
-    /* --color-card: var(--card); */
     --color-card-foreground: var(--card-foreground);
     --color-popover: var(--popover);
     --color-popover-foreground: var(--popover-foreground);
@@ -414,9 +402,6 @@
     --radius-lg: calc(var(--radius) - 2px);
     --radius-md: calc(var(--radius) - 4px);
     --radius-sm: calc(var(--radius) - 6px);
-    /* new theme*/
-    /* Default */
-    /* color */
     --color-black: hsl(0 0 0%);
     --color-transparent: hsl(0 0 100% / 0);
     --color-white: hsl(0 0 100%);
@@ -694,7 +679,6 @@
     --theme-sidebar-primary: var(--color-slate-900);
     --theme-sidebar-primary-foreground: var(--color-slate-50);
     --theme-sidebar-ring: var(--theme-primary);
-    /* number */
     --blur-none: 0px;
     --blur-xs: 4px;
     --blur-sm: 8px;
@@ -843,7 +827,6 @@
     outline-color: color-mix(in oklab, var(--ring) 50%, transparent);
   }
 
-  /* 主题切换瞬间临时关闭所有过渡，避免上百个元素同时触发颜色过渡导致的重绘卡顿 */
   .dc-theme-switching,
   .dc-theme-switching *,
   .dc-theme-switching *::before,
@@ -1068,12 +1051,6 @@
     scrollbar-width: thin;
   }
 
-  /*
-   * Always-visible thin scrollbars on all platforms.
-   * (Previous darwin "transparent until hover" made ChatPage thumbs effectively
-   * invisible: Chromium does not reliably style ::-webkit-scrollbar-thumb via
-   * ancestor :hover.)
-   */
   *::-webkit-scrollbar {
     width: 8px;
     height: 8px;
@@ -1111,20 +1088,11 @@
     background: rgba(148, 163, 184, 0.7);
   }
 
-  /*
-   * Layers teleported to <body> (reka-ui portals: dialog overlays/contents,
-   * popper wrappers of dropdowns, selects, tooltips) can stack above areas
-   * declaring `-webkit-app-region: drag` (AppBar, sidebar, welcome pages).
-   * Electron resolves drag regions from plain element geometry, ignoring
-   * z-index, so such a layer would swallow every mouse click as a window
-   * drag while only keyboard events get through.
-   */
   body > :not(#app) {
     -webkit-app-region: no-drag;
   }
 }
 
-/* Keep the primary keyboard entry above window chrome and outside drag regions. */
 .skip-to-content {
   position: fixed;
   inset-inline-start: 1rem;

@@ -32,8 +32,6 @@ export const useShortcutKeyStore = defineStore('shortcutKey', () => {
     await shortcutClient.destroy()
   }
 
-  // Load at store setup top level (not in a component lifecycle hook) so the data is
-  // fetched regardless of which component first uses the store. No cleanup semantics.
   void loadShortcutKeys()
 
   return {

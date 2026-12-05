@@ -629,9 +629,6 @@ export class AgentCliTokenAuthority {
       Math.min(binding.quotas.maxDurationMs, MAX_AGENT_CLI_TOKEN_TTL_MS),
       'ttlMs'
     )
-    // Transport framing is not part of the capability's canonical input/output quotas. Keep the
-    // bearer transport hard-bounded independently so a changed but route-bounded request reaches
-    // exact-hash admission and receives the same fail-closed shape instead of a quota oracle.
     const maxInputBytes = PROGRAMMATIC_TOOL_RPC_MAX_BODY_BYTES
     const maxOutputBytes = LOCAL_CONTROL_MAX_JSON_RESPONSE_BYTES
     const maxBytes = maxInputBytes + maxOutputBytes
@@ -701,9 +698,6 @@ export class AgentCliTokenAuthority {
       record.usedInputBytes >= record.maxInputBytes ||
       record.usedOutputBytes >= record.maxOutputBytes
     ) {
-      // Exact one-use grants deliberately collapse replay into the same authentication shape as
-      // changed route/body, expiry, and revocation. Ordinary reusable Agent tokens retain their
-      // explicit quota response.
       return { status: programmaticOperation ? 'invalid' : 'quota-exhausted' }
     }
     const validatesProgrammaticAuthority = Boolean(record.assertAuthorityActive)

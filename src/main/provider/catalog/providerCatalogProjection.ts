@@ -25,10 +25,6 @@ const toCatalogIdentity = (model: RENDERER_MODEL_META): MODEL_META => ({
   type: model.type
 })
 
-/**
- * Build the effective provider catalog from the three persisted sources. Catalog contents are
- * sparse provider facts, never a materialized effective projection.
- */
 export function buildProviderCatalogModels(
   input: ProviderCatalogProjectionInput
 ): RENDERER_MODEL_META[] {

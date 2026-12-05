@@ -1,6 +1,3 @@
-/**
- * ToolScanner Unit Tests
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -13,7 +10,6 @@ import {
   resolveSkillsDir
 } from '../../../../src/main/skill/sync/toolScanner'
 
-// Mock fs module
 vi.mock('fs', () => ({
   promises: {
     stat: vi.fn(),
@@ -23,14 +19,11 @@ vi.mock('fs', () => ({
   realpathSync: vi.fn()
 }))
 
-// Mock security module to avoid complex fs interactions in unit tests
 vi.mock('../../../../src/main/skill/sync/security', () => ({
   resolveSafePath: vi.fn((target, base) => {
-    // Simple mock: return null for paths with ../ or paths outside base
     if (target.includes('..')) return null
     const resolved = path.resolve(base, target)
     const basePath = path.resolve(base)
-    // Check if resolved path is within base (with proper separator handling)
     const baseWithSep = basePath.endsWith(path.sep) ? basePath : `${basePath}${path.sep}`
     if (resolved === basePath || resolved.startsWith(baseWithSep)) {
       return resolved
@@ -130,42 +123,33 @@ describe('ToolScanner', () => {
 
   describe('scanExternalTools', () => {
     it('should skip project-level tools when no project root provided', async () => {
-      // Mock all user-level tools as unavailable
       vi.mocked(fs.promises.stat).mockRejectedValue(new Error('ENOENT'))
 
       const results = await scanner.scanExternalTools()
 
-      // Should only include user-level tools
       const toolIds = results.map((r) => r.toolId)
       expect(toolIds).toContain('agents')
       expect(toolIds).toContain('claude-code')
-      expect(toolIds).toContain('cursor') // cursor is now user-level
-      expect(toolIds).not.toContain('cursor-project') // cursor-project is project-level
+      expect(toolIds).toContain('cursor')
+      expect(toolIds).not.toContain('cursor-project')
       expect(toolIds).not.toContain('windsurf')
     })
   })
-
-  // ============================================================================
-  // Security Tests
-  // ============================================================================
 
   describe('Security - Path Traversal Prevention', () => {
     it('should reject directory names with path traversal', async () => {
       const skillsDir = path.join(homedir(), '.claude/skills/')
 
-      // Mock directory exists
       vi.mocked(fs.promises.stat).mockResolvedValueOnce({
         isDirectory: () => true
       } as fs.Stats)
 
-      // Mock readdir with malicious directory name
       vi.mocked(fs.promises.readdir).mockResolvedValueOnce([
         { name: '../../../etc', isDirectory: () => true, isFile: () => false }
       ] as unknown as fs.Dirent[])
 
       const result = await scanner.scanTool('claude-code')
 
-      // Should not include the malicious directory
       expect(result.skills).toHaveLength(0)
     })
 
@@ -204,7 +188,6 @@ describe('ToolScanner', () => {
         { name: '..', isDirectory: () => true, isFile: () => false }
       ] as unknown as fs.Dirent[])
 
-      // Mock the valid skill
       vi.mocked(fs.promises.stat).mockResolvedValueOnce({
         isFile: () => true,
         mtime: new Date()
@@ -216,7 +199,6 @@ describe('ToolScanner', () => {
 
       const result = await scanner.scanTool('claude-code')
 
-      // Should only include valid-skill
       expect(result.skills.length).toBeLessThanOrEqual(1)
     })
   })
@@ -233,12 +215,10 @@ describe('ToolScanner', () => {
         { name: 'large-skill', isDirectory: () => true, isFile: () => false }
       ] as unknown as fs.Dirent[])
 
-      // Mock SKILL.md file exists
       vi.mocked(fs.promises.stat).mockResolvedValueOnce({
         isFile: () => true
       } as fs.Stats)
 
-      // Mock oversized file
       vi.mocked(validateFileSize).mockResolvedValueOnce({
         valid: false,
         size: 15 * 1024 * 1024,
@@ -247,7 +227,6 @@ describe('ToolScanner', () => {
 
       const result = await scanner.scanTool('claude-code')
 
-      // Should skip the oversized skill
       expect(result.skills).toHaveLength(0)
     })
   })

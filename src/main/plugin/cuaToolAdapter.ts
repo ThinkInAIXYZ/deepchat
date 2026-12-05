@@ -10,8 +10,6 @@ const CUA_SNAPSHOT_TARGET_TOOLS = new Set([
   'scroll'
 ])
 
-// Mirrors cua-driver-contract 0.6.0 ACTION_RESULT_TOOLS, excluding the hidden
-// type_text_chars invoke alias that cannot appear in DeepChat's closed catalog.
 const CUA_ACTION_RESULT_TOOLS = new Set([
   'click',
   'double_click',
@@ -79,8 +77,6 @@ const CUA_DEGRADED_REASON_CODES = [
 const CUA_WINDOW_ESCALATION_TARGETS = new Set(['px', 'foreground'])
 
 const CUA_REFUSAL_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/
-// Lexical trust-boundary checks for cua-driver-contract 0.6.0. Callers still treat both handles
-// as opaque and never derive, increment, or synthesize them.
 const CUA_SNAPSHOT_ID_PATTERN = /^s[0-9a-f]{8}$/
 const CUA_ELEMENT_TOKEN_PATTERN = /^s[0-9a-f]{8}:[0-9]+$/
 const CUA_MAX_PROJECTED_ELEMENT_TOKENS = 256
@@ -136,9 +132,6 @@ export function normalizeCuaToolArguments(
     return args
   }
 
-  // CUA declares an optional unconstrained string, but its resolver rejects "" and requires every
-  // additional target field to agree with a non-empty token. Keep this compatibility shim local to
-  // CUA until the upstream schema rejects empty tokens and providers stop zero-filling them.
   const normalized = { ...args }
   delete normalized.element_token
   return normalized

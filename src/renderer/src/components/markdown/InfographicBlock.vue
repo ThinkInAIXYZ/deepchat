@@ -34,16 +34,11 @@ const ready = ref(false)
 const failed = ref(false)
 const mode = ref<'preview' | 'source'>('preview')
 const collapsed = ref(false)
-// The sandbox can send notifications on its own, so only an export the user asked for may start a
-// download.
 const exportRequested = ref(false)
-// The last chunk's status can arrive after loading ends; falling back before it would drop a valid
-// final render.
 const pendingRenders = ref(0)
 const showSource = computed(() => failed.value && !props.loading && pendingRenders.value === 0)
 const canExport = computed(() => ready.value && !failed.value && !exportRequested.value)
 
-// Each frame is its own renderer process, so offscreen blocks wait until they near the viewport.
 const { stop } = useIntersectionObserver(
   placeholder,
   ([entry]) => {
@@ -96,11 +91,8 @@ const handleNotification = (method: string, params: Record<string, unknown>) => 
   }
 }
 
-// The SVG comes from the sandbox and may carry handlers. Decoded as an image it cannot run script or
-// fetch anything, and re-encoding it to PNG leaves none of its markup in the downloaded file.
 const rasterize = async (svg: string): Promise<Blob> => {
   const image = new Image()
-  // Loaded from a blob: URL, AntV output taints the canvas in the packaged app and toBlob throws.
   image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
   await image.decode()
   const { naturalWidth: width, naturalHeight: height } = image

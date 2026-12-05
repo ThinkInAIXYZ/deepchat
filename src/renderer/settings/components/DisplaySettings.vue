@@ -5,7 +5,6 @@
     data-testid="settings-appearance-page"
   >
     <DcSectionCard class="divide-y divide-border [&>div]:py-4">
-      <!-- Theme settings -->
       <div class="flex flex-col gap-2 px-2 py-2">
         <div class="flex items-center gap-3">
           <span
@@ -82,7 +81,6 @@
         </div>
       </div>
 
-      <!-- Language selection -->
       <div class="flex flex-col gap-2 px-2 py-2">
         <div class="flex items-center gap-3">
           <span
@@ -125,7 +123,6 @@
         </div>
       </div>
 
-      <!-- System notifications -->
       <DcToggleRow
         id="notifications-switch"
         icon="lucide:bell"
@@ -137,7 +134,6 @@
         @update:model-value="handleNotificationsChange"
       />
 
-      <!-- Font size settings -->
       <div class="flex flex-wrap items-center gap-3 px-2 py-2">
         <span
           class="flex min-w-fit flex-1 items-center gap-2 text-sm font-medium"
@@ -166,7 +162,6 @@
 
       <FontSettingsSection />
 
-      <!-- Content protection toggle -->
       <DcToggleRow
         id="content-protection-switch"
         icon="lucide:monitor"
@@ -177,7 +172,6 @@
         @update:model-value="handleContentProtectionChange"
       />
 
-      <!-- Floating button toggle -->
       <DcToggleRow
         v-if="FLOATING_BUTTON_AVAILABLE"
         id="floating-button-switch"
@@ -192,7 +186,6 @@
     </DcSectionCard>
   </SettingsPageShell>
 
-  <!-- Content protection confirmation dialog -->
   <Dialog v-model:open="isContentProtectionDialogOpen">
     <DialogContent>
       <DialogHeader>
@@ -265,8 +258,6 @@ const themeStore = useThemeStore()
 const { t } = useI18n()
 const { themeMode } = storeToRefs(themeStore)
 
-// --- Language Settings ---
-// Mount options on focus for keyboard typeahead, or on open for pointer and touch.
 const languageMenuReady = ref(false)
 const selectedLanguage = computed({
   get: () => languageStore.language,
@@ -277,7 +268,6 @@ const languageOptions = computed(() => [
   ...SUPPORTED_LOCALES.map((value) => ({ value, label: LOCALE_DISPLAY_NAMES[value] }))
 ])
 
-// --- Theme Settings ---
 const themeOptions = computed(() => [
   { value: 'light' as ThemeMode, label: t('settings.common.themeLight') },
   { value: 'dark' as ThemeMode, label: t('settings.common.themeDark') },
@@ -298,7 +288,6 @@ const selectThemeMode = async (mode: ThemeMode) => {
   }
 }
 
-// --- Font Size Settings ---
 const fontSizeOptions = ['text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl']
 
 const fontSizeLevel = computed({
@@ -306,14 +295,11 @@ const fontSizeLevel = computed({
   set: (value) => uiSettingsStore.updateFontSizeLevel(value)
 })
 
-// --- Content Protection Settings ---
 const contentProtectionEnabled = computed({
   get: () => {
     return uiSettingsStore.contentProtectionEnabled
   },
-  set: () => {
-    // Setter handled by handleContentProtectionChange.
-  }
+  set: () => {}
 })
 const isContentProtectionDialogOpen = ref(false)
 const newContentProtectionValue = ref(false)
@@ -333,7 +319,6 @@ const confirmContentProtectionChange = () => {
   isContentProtectionDialogOpen.value = false
 }
 
-// --- Notifications Settings ---
 const notificationsEnabled = computed({
   get: () => uiSettingsStore.notificationsEnabled,
   set: (value) => uiSettingsStore.setNotificationsEnabled(value)

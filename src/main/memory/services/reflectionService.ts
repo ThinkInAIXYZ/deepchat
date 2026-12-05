@@ -170,7 +170,6 @@ export class ReflectionService {
         })
       })
       if (!reflectionIds.length) {
-        // A concurrent source edit is not an empty result: allow a fresh attempt next pass.
         if (!rejectedStaleEvidence) this.reflectionAttemptWatermark.set(agentId, maxUnitCreatedAt)
         return finish(null)
       }

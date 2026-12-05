@@ -28,7 +28,6 @@ describe('draft store generation settings', () => {
       reasoningEffort: undefined
     })
 
-    // A new model must inherit its own defaults, even when submitted in the same tick.
     draftStore.modelId = 'qwen3.8-flash'
     expect(draftStore.toGenerationSettings()).toBeUndefined()
     draftStore.updateGenerationSettings({ reasoningEffort: undefined })

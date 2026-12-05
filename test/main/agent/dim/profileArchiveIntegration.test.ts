@@ -696,7 +696,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       await cp(path.join(root, 'source/dim'), path.join(root, 'target/dim'), { recursive: true })
       await append(target, ids[0], 'LOCAL_DIVERGENT')
       await append(target, ids[1], 'LOCAL_UNRELATED')
-      // Native shutdown publishes its final stop fact. Compare the committed cold baseline.
       await target.stop()
       const before = await history(target, ids[0])
       const unrelated = await history(target, ids[1])

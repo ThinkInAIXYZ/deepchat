@@ -6,7 +6,6 @@ import { readLodySessionMeta } from './acpLodyExtensions'
 import { createState } from '@/agent/shared/messageStream'
 import { accumulate } from '@/agent/shared/streamAccumulator'
 
-/** History is staged as a complete ordered response, never merged by matching text. */
 export function buildAcpHistory(
   updates: SessionNotification[],
   verifiedComplete: boolean

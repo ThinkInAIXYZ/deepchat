@@ -95,7 +95,6 @@ describe('MemoryService.maybeEvolvePersona (guarded, default off)', () => {
     await presenter.approvePersonaDraft('a', v1!)
     seedUnits(repo, 'a', 6, 3000)
     await presenter.maybeEvolvePersona('a', model)
-    // The active persona text is unchanged until the new draft is explicitly approved.
     expect((await presenter.buildInjection('a', 'q'))?.payload.selfModel).toBe(
       'approved self-model'
     )

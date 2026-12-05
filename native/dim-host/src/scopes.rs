@@ -1,5 +1,3 @@
-//! Public native owner metadata and the branch that owns one model request.
-//! The desktop never opens dim's private database or infers parentage from model input.
 use dim_agent_capabilities::{
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
     timeline_tree::TreeCommands,
@@ -75,8 +73,6 @@ impl DynPlugin for StoredScope {
                             || text.chars().any(|c|c.is_control() || matches!(c,'\u{2028}'|'\u{2029}')) {
                             return Err(RpcError::invalid("Invalid desktop title"));
                         }
-                        // Preserve the desktop's existing manual-name contract independently of
-                        // SessionTitle's shared length setting, using the public owner writer.
                         owner.creation_record(&rename.session_id).await?;
                         for _ in 0..=3 {
                             if cancel.is_cancelled() { return Err(RpcError::interrupted()); }
@@ -98,8 +94,6 @@ impl DynPlugin for StoredScope {
                             || seed.title.text.len()>64*1024 {
                             return Err(RpcError::invalid("Invalid migrated title"));
                         }
-                        // The owner CAS makes recovery idempotent. Migration never overwrites
-                        // an existing title, including a concurrently generated or manual one.
                         owner.creation_record(&seed.session_id).await?;
                         let stored=owner.metadata(&seed.session_id).await
                             .map_err(|_|RpcError::service("scope_unavailable","Native title metadata is unavailable"))?;
@@ -201,8 +195,6 @@ impl DynPlugin for FrameScope {
     }
 }
 
-/// Read the current turn's consumed operator input at the request's fixed prefix.
-/// Queued inputs, runtime envelopes and keyed environment/state blocks cannot become hook input.
 async fn accepted_content(
     tree: &TreeCommands,
     branch: &str,
@@ -234,8 +226,6 @@ async fn accepted_content(
         .ok_or_else(|| RpcError::invalid("Missing turn input boundary"))?
         .event
         .sequence;
-    // Resolve consumed facts in the public branch prefix first. An EXISTS
-    // relation can otherwise see a later consumption beyond this request cut.
     let mut consumed_query = latest(super::facts::and(vec![
         super::facts::equal("kind", json!("input/consumed")),
         json!({"op":"compare","left":super::facts::field("position.sequence"),"comparison":"gt","right":{"kind":"value","value":start}}),

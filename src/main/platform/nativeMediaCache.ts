@@ -17,8 +17,6 @@ export function registerNativeMediaCache(media: typeof owner, files?: typeof own
   owned = files
 }
 
-/** Immutable task references; this directory is a disposable desktop read cache. */
-
 export async function materializeNativeMedia(source: string): Promise<void> {
   if (!source.startsWith(PREFIX)) return
   const reference = nativeMediaReference(source)

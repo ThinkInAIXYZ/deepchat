@@ -536,9 +536,7 @@ const syncWorkdirIntoPayload = () => {
     if (editorCreated) {
       updateCode(content, 'json')
     }
-  } catch {
-    // ignore sync errors to avoid interrupting editing
-  }
+  } catch {}
 }
 
 const selectMethod = (method: AcpDebugRequest['action']) => {

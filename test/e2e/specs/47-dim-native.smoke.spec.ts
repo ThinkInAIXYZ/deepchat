@@ -257,7 +257,6 @@ test('desktop chat uses persistent native dim sessions @smoke', async ({
   app,
   launchApp
 }, testInfo) => {
-  // Busy backup admission can take 30 seconds before restore, relaunch, and another turn.
   test.setTimeout(150_000)
   const manualTitle = 'NATIVE_MANUAL_TITLE_'.repeat(12)
   const backupFolder = path.join(app.userDataDir, 'native-backups')
@@ -577,7 +576,6 @@ test('desktop chat uses persistent native dim sessions @smoke', async ({
       return window.deepchat.invoke('sessions.getDisabledAgentTools', { sessionId: id })
     }, sessionId)
     expect(disabled.disabledAgentTools).toEqual(['ask_user', 'exec_stop', 'schedule'])
-    // Product HTML tools are opt-in, then run through the same Native tool provider.
     expect(
       requests
         .filter((request) => request.tools)
@@ -703,8 +701,6 @@ test('desktop chat uses persistent native dim sessions @smoke', async ({
       firstPage.messages.map((message) => message.id)
     )
     expect(await app.close()).toBe('graceful')
-    // Leave an uncommitted import on disk, as if the process exited after the directory swap.
-    // Startup must recover it before settings/SQL load; canonical Native bytes stay opaque.
     const lock = JSON.parse(
       await readFile(path.resolve('runtime/dim/plugins/native-host-lock.json'), 'utf8')
     )

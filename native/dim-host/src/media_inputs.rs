@@ -1,4 +1,3 @@
-//! File-backed media admission. Modality owns the task and its complete lifecycle.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dim_agent_capabilities::{
     file_storage::FileStorage,
@@ -92,7 +91,7 @@ fn observe(
                 .await
             {
                 Ok(reply) => record = reply.task,
-                Err(_) => return, // Retain inputs while the native outcome is unknown.
+                Err(_) => return,
             }
         }
         remove(&files, names).await;
@@ -128,8 +127,6 @@ impl DynPlugin for MediaInputs {
                 cleanup.wait().await;
                 Ok(())
             })?;
-            // TasksReady is published after Modality recovery; its service alone is
-            // published earlier. Only that owner decides which inputs survive restart.
             let mut retained = HashSet::new();
             let mut after = None;
             loop {
@@ -236,8 +233,6 @@ impl DynPlugin for MediaInputs {
                                 staged = true;
                             }
                         }
-                        // On an uncertain admission the staging directory survives. Startup
-                        // reconciliation can safely remove it after Modality recovery.
                         let result = tasks.submit(input, &cancel).await?;
                         if staged && !owned(&result.task, &root).contains(&directory) {
                             files.remove(&directory).await.map_err(|_| failed())?;

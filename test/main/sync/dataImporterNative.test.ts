@@ -160,7 +160,6 @@ describeIfSqlite('DataImporter native copy order', () => {
         { dim_session_id: 'new-native', generation: 1 },
         { dim_session_id: 'shared-native', generation: 2 }
       ])
-      // The next active generation remains available after importing a closed scope.
       expect(() =>
         target
           .prepare('INSERT INTO dim_session_scopes VALUES (?,4,?,?,1)')

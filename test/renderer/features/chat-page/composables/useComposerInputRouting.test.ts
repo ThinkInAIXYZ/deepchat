@@ -45,7 +45,6 @@ describe('useComposerInputRouting', () => {
     control.focus()
 
     control.dispatchEvent(new Event('paste', { bubbles: true, cancelable: true }))
-    // Clipboard events may target the selection outside the focused control.
     document.body.dispatchEvent(new Event('paste', { bubbles: true, cancelable: true }))
 
     expect(harness.focusAndPaste).not.toHaveBeenCalled()

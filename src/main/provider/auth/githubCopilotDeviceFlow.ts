@@ -139,18 +139,12 @@ export class GitHubCopilotDeviceFlow {
     this.config = config
   }
 
-  /**
-   * Start Device Flow authentication process
-   */
   async startDeviceFlow(): Promise<string> {
     try {
-      // Step 1: Request device code
       const deviceCodeResponse = await this.requestDeviceCode()
 
-      // Step 2: Show user code and open browser
       await this.showUserCodeAndOpenBrowser(deviceCodeResponse)
 
-      // Step 3: Poll for access token
       const accessToken = await this.pollForAccessToken(deviceCodeResponse)
 
       return accessToken
@@ -162,9 +156,6 @@ export class GitHubCopilotDeviceFlow {
     }
   }
 
-  /**
-   * Step 1: Request device code
-   */
   private async requestDeviceCode(): Promise<DeviceCodeResponse> {
     const url = 'https://github.com/login/device/code'
     const body = {
@@ -198,12 +189,8 @@ export class GitHubCopilotDeviceFlow {
     }
   }
 
-  /**
-   * Step 2: Show user code and open browser
-   */
   private async showUserCodeAndOpenBrowser(deviceCodeResponse: DeviceCodeResponse): Promise<void> {
     return new Promise((resolve) => {
-      // Create a window to display user code
       const instructionWindow = new BrowserWindow({
         width: 340,
         height: 320,
@@ -219,7 +206,6 @@ export class GitHubCopilotDeviceFlow {
         maximizable: false
       })
 
-      // 创建HTML内容
       const htmlContent = `
         <!DOCTYPE html>
         <html>
@@ -331,13 +317,10 @@ export class GitHubCopilotDeviceFlow {
             async function openBrowser() {
               try {
                 const githubUrl = GITHUB_DEVICE_URL;
-                // Try to copy link to clipboard
                 await window.electronAPI.copyToClipboard(githubUrl);
 
-                // Try to open browser
                 window.electronAPI.openExternal(githubUrl);
 
-                // Show fallback message
                 setTimeout(() => {
                   const msg = document.createElement('div');
                   msg.style.fontSize = '12px';
@@ -368,33 +351,27 @@ export class GitHubCopilotDeviceFlow {
         </html>
       `
 
-      // Load HTML content
       instructionWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(htmlContent)}`)
 
-      // Inject API
       instructionWindow.webContents.on('dom-ready', () => {
         instructionWindow.webContents.executeJavaScript(`
           window.electronAPI = {
             openExternal: (url) => {
-              // Send message via console.log, main process receives via console-message event
               console.log(JSON.stringify({ type: 'open-external', url }));
             },
             copyToClipboard: (text) => {
-              // Send message via console.log, main process receives via console-message event
               console.log(JSON.stringify({ type: 'copy-to-clipboard', text }));
             },
           };
         `)
       })
 
-      // Handle messages
       instructionWindow.webContents.on('ipc-message', (_event, channel, ...args) => {
         if (channel === 'open-external') {
           shell.openExternal(args[0])
         }
       })
 
-      // Listen to page messages
       instructionWindow.webContents.on('console-message', (_event, _level, message) => {
         try {
           const msg = typeof message === 'string' ? JSON.parse(message) : message
@@ -405,34 +382,26 @@ export class GitHubCopilotDeviceFlow {
               clipboard.writeText(msg.text)
             }
           }
-        } catch {
-          // ignore
-        }
+        } catch {}
       })
 
       instructionWindow.show()
 
-      // Automatically open browser
       setTimeout(async () => {
         try {
-          // Use fixed GitHub device activation page
           const url = GITHUB_DEVICE_URL
           logger.info('Attempting to open URL:', url)
 
           if (process.platform === 'win32') {
-            // First try using explorer command
             exec(`explorer "${url}"`, (error) => {
               if (error) {
                 console.error('Explorer command failed:', error)
-                // If explorer fails, try using start command
                 exec(`start "" "${url}"`, (startError) => {
                   if (startError) {
                     console.error('Start command failed:', startError)
-                    // Use a safer method for clipboard operations
                     instructionWindow.webContents.executeJavaScript(`
                       const shouldCopy = confirm('Cannot automatically open browser. Copy link to clipboard?');
                       if (shouldCopy) {
-                        // use the exposed Electron API for clipboard access
                         window.electronAPI.copyToClipboard('${url}');
                         alert('Link copied to clipboard. Please paste it into your browser address bar.');
                       } else {
@@ -444,7 +413,6 @@ export class GitHubCopilotDeviceFlow {
               }
             })
           } else {
-            // Non-Windows systems use default shell.openExternal
             await shell.openExternal(url)
           }
         } catch (error) {
@@ -455,24 +423,19 @@ export class GitHubCopilotDeviceFlow {
         }
       }, 1000)
 
-      // Set timeout to close window
       setTimeout(() => {
         if (!instructionWindow.isDestroyed()) {
           instructionWindow.close()
         }
         resolve()
-      }, 30000) // Auto close after 30 seconds
+      }, 30000)
 
-      // Handle window close
       instructionWindow.on('closed', () => {
         resolve()
       })
     })
   }
 
-  /**
-   * Step 3: Poll for access token
-   */
   private async pollForAccessToken(deviceCodeResponse: DeviceCodeResponse): Promise<string> {
     return new Promise((resolve, reject) => {
       const startTime = Date.now()
@@ -484,7 +447,6 @@ export class GitHubCopilotDeviceFlow {
         pollCount++
 
         if (pollCount > 100) {
-          // 增加最大轮询次数
           if (this.pollingInterval) {
             clearInterval(this.pollingInterval)
             this.pollingInterval = null
@@ -493,7 +455,6 @@ export class GitHubCopilotDeviceFlow {
           return
         }
 
-        // Check if timed out
         if (Date.now() >= expiresAt) {
           if (this.pollingInterval) {
             clearInterval(this.pollingInterval)
@@ -519,7 +480,7 @@ export class GitHubCopilotDeviceFlow {
           })
 
           if (!response.ok) {
-            return // Continue polling
+            return
           }
 
           const data = (await response.json()) as AccessTokenResponse
@@ -527,10 +488,9 @@ export class GitHubCopilotDeviceFlow {
           if (data.error) {
             switch (data.error) {
               case 'authorization_pending':
-                return // Continue polling
+                return
 
               case 'slow_down':
-                // Increase polling interval by at least 5 seconds as per OAuth 2.0 spec
                 currentInterval += 5
                 if (this.pollingInterval) {
                   clearInterval(this.pollingInterval)
@@ -573,22 +533,16 @@ export class GitHubCopilotDeviceFlow {
             return
           }
         } catch {
-          // Continue polling, network errors may be temporary
           return
         }
       }
 
-      // Start polling
       this.pollingInterval = setInterval(poll, deviceCodeResponse.interval * 1000)
 
-      // Execute first poll immediately
       poll()
     })
   }
 
-  /**
-   * Stop polling
-   */
   public stopPolling(): void {
     if (this.pollingInterval) {
       clearInterval(this.pollingInterval)
@@ -596,15 +550,11 @@ export class GitHubCopilotDeviceFlow {
     }
   }
 
-  /**
-   * 清理资源
-   */
   public dispose(): void {
     this.stopPolling()
   }
 }
 
-// GitHub Copilot Device Flow configuration
 export function createGitHubCopilotDeviceFlow(clientIdOverride?: string): GitHubCopilotDeviceFlow {
   const clientId =
     clientIdOverride?.trim() ||
@@ -624,9 +574,6 @@ export function createGitHubCopilotDeviceFlow(clientIdOverride?: string): GitHub
   return new GitHubCopilotDeviceFlow(config)
 }
 
-/**
- * 创建一个全局的 GitHub Copilot Device Flow 实例
- */
 let globalDeviceFlowInstance: GitHubCopilotDeviceFlow | null = null
 let globalDeviceFlowClientId: string | null = null
 

@@ -179,7 +179,6 @@ function findConcreteTapeFacadeImportViolations(source: string, file: string): s
   })
 }
 
-/** Session data may consume Tape ports, but it must not become an import path for Tape again. */
 function findTapeReexportViolations(source: string, file: string): string[] {
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
   const tapeBindings = new Set<string>()

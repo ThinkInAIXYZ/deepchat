@@ -189,7 +189,6 @@ export class TapeFactService
     return incarnation
   }
 
-  /** Read-only source identity; legacy hashes must never become runtime incarnation UUIDs. */
   getSessionReferenceIdentity(sessionId: string): string | null {
     const first = this.table.getFirstEntriesBySessions([sessionId])[0]
     if (!first) return null
@@ -206,7 +205,6 @@ export class TapeFactService
       isRecordObject(meta) &&
       !Object.hasOwn(meta, TAPE_INCARNATION_META_KEY)
     ) {
-      // Do not stamp the old anchor: its exact bytes identify existing lineage snapshots.
       return `legacy:${computeTapeIdentity(first)}`
     }
     throw new Error('Session Tape bootstrap is missing or invalid.')

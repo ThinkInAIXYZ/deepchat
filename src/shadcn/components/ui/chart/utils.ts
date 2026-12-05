@@ -3,7 +3,6 @@ import { isClient } from "@vueuse/core"
 import { useId } from "reka-ui"
 import { h, render } from "vue"
 
-// Simple cache using a Map to store serialized object keys
 const cache = new Map<string, string>()
 
 function stableNormalize(value: unknown): unknown {
@@ -40,10 +39,8 @@ export function componentToString<P>(config: ChartConfig, component: Constructor
   if (!isClient)
     return
 
-  // This function will be called once during mount lifecycle
   const id = useId()
 
-  // https://unovis.dev/docs/auxiliary/Crosshair#component-props
   return (_data: any, x: number | Date) => {
     const data = "data" in _data ? _data.data : _data
     const serializedKey = `${id}-${serializeKey(data)}`

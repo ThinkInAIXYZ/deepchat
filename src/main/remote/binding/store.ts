@@ -35,22 +35,88 @@ import {
   type WeixinIlinkRemoteRuntimeConfig
 } from '../types'
 
-export interface RemoteDeliveryState {
+const remoteChannels = ['telegram', 'feishu', 'qqbot', 'discord', 'weixin-ilink'] as const
+
+export interface RemoteDeliveryState<MessageId = string | number | null> {
   sourceMessageId: string
   segments: Array<{
     key: string
     kind: 'process' | 'answer' | 'terminal'
-    messageIds: Array<string | number | null>
+    messageIds: MessageId[]
     lastText: string
   }>
+}
+
+function copyDeliveryState(state: RemoteDeliveryState): RemoteDeliveryState {
+  return {
+    sourceMessageId: state.sourceMessageId,
+    segments: state.segments.map((segment) => ({
+      key: segment.key,
+      kind: segment.kind,
+      messageIds: [...segment.messageIds],
+      lastText: segment.lastText
+    }))
+  }
+}
+
+class CallbackStates<T extends { createdAt: number; endpointKey: string }> {
+  private readonly states = new Map<string, T>()
+
+  constructor(private readonly ttlMs: number) {}
+
+  create(endpointKey: string, makeState: () => T): string {
+    this.clearExpired()
+    this.clearEndpoint(endpointKey)
+    const token = createTelegramCallbackToken()
+    this.states.set(token, makeState())
+    return token
+  }
+
+  get(token: string, ttlMs: number): T | null {
+    this.clearExpired()
+    const state = this.states.get(token)
+    if (!state) return null
+    if (Date.now() - state.createdAt > ttlMs) {
+      this.delete(token)
+      return null
+    }
+    return state
+  }
+
+  delete(token: string): void {
+    this.states.delete(token)
+  }
+
+  clearEndpoint(endpointKey: string): void {
+    for (const [token, state] of this.states) {
+      if (state.endpointKey === endpointKey) this.delete(token)
+    }
+  }
+
+  clear(): void {
+    this.states.clear()
+  }
+
+  private clearExpired(): void {
+    const now = Date.now()
+    for (const [token, state] of this.states) {
+      if (now - state.createdAt > this.ttlMs) this.delete(token)
+    }
+  }
 }
 
 export class RemoteBindingStore {
   private readonly activeEvents = new Map<string, string>()
   private readonly sessionSnapshots = new Map<string, string[]>()
-  private readonly modelMenuStates = new Map<string, TelegramModelMenuState>()
-  private readonly agentMenuStates = new Map<string, TelegramAgentMenuState>()
-  private readonly pendingInteractionStates = new Map<string, TelegramPendingInteractionState>()
+  private readonly modelMenuStates = new CallbackStates<TelegramModelMenuState>(
+    TELEGRAM_MODEL_MENU_TTL_MS
+  )
+  private readonly agentMenuStates = new CallbackStates<TelegramAgentMenuState>(
+    TELEGRAM_AGENT_MENU_TTL_MS
+  )
+  private readonly pendingInteractionStates = new CallbackStates<TelegramPendingInteractionState>(
+    TELEGRAM_INTERACTION_CALLBACK_TTL_MS
+  )
   private readonly remoteDeliveryStates = new Map<string, RemoteDeliveryState>()
 
   constructor(private readonly settings: Pick<SettingsStore, 'get' | 'set'>) {}
@@ -61,19 +127,9 @@ export class RemoteBindingStore {
     )
   }
 
-  getChannelConfig(channel: 'telegram'): TelegramRemoteRuntimeConfig
-  getChannelConfig(channel: 'feishu'): FeishuRemoteRuntimeConfig
-  getChannelConfig(channel: 'qqbot'): QQBotRemoteRuntimeConfig
-  getChannelConfig(channel: 'discord'): DiscordRemoteRuntimeConfig
+  getChannelConfig<K extends PairableRemoteChannel>(channel: K): RemoteControlConfig[K]
   getChannelConfig(channel: 'weixin-ilink'): WeixinIlinkRemoteRuntimeConfig
-  getChannelConfig(
-    channel: RemoteChannel
-  ):
-    | TelegramRemoteRuntimeConfig
-    | FeishuRemoteRuntimeConfig
-    | QQBotRemoteRuntimeConfig
-    | DiscordRemoteRuntimeConfig
-    | WeixinIlinkRemoteRuntimeConfig
+  getChannelConfig(channel: RemoteChannel): RemoteControlConfig[keyof RemoteControlConfig]
   getChannelConfig(channel: RemoteChannel) {
     const config = this.getConfig()
     return channel === 'weixin-ilink' ? config.weixinIlink : config[channel]
@@ -99,64 +155,44 @@ export class RemoteBindingStore {
     return this.getChannelConfig('weixin-ilink')
   }
 
+  private updateChannelConfig<K extends keyof RemoteControlConfig>(
+    key: K,
+    updater: (config: RemoteControlConfig[K]) => RemoteControlConfig[K]
+  ): RemoteControlConfig[K] {
+    const current = this.getConfig()
+    const next = normalizeRemoteControlConfig({ ...current, [key]: updater(current[key]) })
+    this.settings.set(REMOTE_CONTROL_SETTING_KEY, next)
+    return next[key]
+  }
+
   updateTelegramConfig(
     updater: (config: TelegramRemoteRuntimeConfig) => TelegramRemoteRuntimeConfig
   ): TelegramRemoteRuntimeConfig {
-    const current = this.getConfig()
-    const next = normalizeRemoteControlConfig({
-      ...current,
-      telegram: updater(current.telegram)
-    })
-    this.settings.set(REMOTE_CONTROL_SETTING_KEY, next)
-    return next.telegram
+    return this.updateChannelConfig('telegram', updater)
   }
 
   updateFeishuConfig(
     updater: (config: FeishuRemoteRuntimeConfig) => FeishuRemoteRuntimeConfig
   ): FeishuRemoteRuntimeConfig {
-    const current = this.getConfig()
-    const next = normalizeRemoteControlConfig({
-      ...current,
-      feishu: updater(current.feishu)
-    })
-    this.settings.set(REMOTE_CONTROL_SETTING_KEY, next)
-    return next.feishu
+    return this.updateChannelConfig('feishu', updater)
   }
 
   updateQQBotConfig(
     updater: (config: QQBotRemoteRuntimeConfig) => QQBotRemoteRuntimeConfig
   ): QQBotRemoteRuntimeConfig {
-    const current = this.getConfig()
-    const next = normalizeRemoteControlConfig({
-      ...current,
-      qqbot: updater(current.qqbot)
-    })
-    this.settings.set(REMOTE_CONTROL_SETTING_KEY, next)
-    return next.qqbot
+    return this.updateChannelConfig('qqbot', updater)
   }
 
   updateDiscordConfig(
     updater: (config: DiscordRemoteRuntimeConfig) => DiscordRemoteRuntimeConfig
   ): DiscordRemoteRuntimeConfig {
-    const current = this.getConfig()
-    const next = normalizeRemoteControlConfig({
-      ...current,
-      discord: updater(current.discord)
-    })
-    this.settings.set(REMOTE_CONTROL_SETTING_KEY, next)
-    return next.discord
+    return this.updateChannelConfig('discord', updater)
   }
 
   updateWeixinIlinkConfig(
     updater: (config: WeixinIlinkRemoteRuntimeConfig) => WeixinIlinkRemoteRuntimeConfig
   ): WeixinIlinkRemoteRuntimeConfig {
-    const current = this.getConfig()
-    const next = normalizeRemoteControlConfig({
-      ...current,
-      weixinIlink: updater(current.weixinIlink)
-    })
-    this.settings.set(REMOTE_CONTROL_SETTING_KEY, next)
-    return next.weixinIlink
+    return this.updateChannelConfig('weixinIlink', updater)
   }
 
   getEndpointKey(
@@ -180,59 +216,33 @@ export class RemoteBindingStore {
       return
     }
 
+    const bind = (bindings: Record<string, RemoteEndpointBinding>) => {
+      const bindingMeta = meta ?? bindings[endpointKey]?.meta
+      return {
+        ...bindings,
+        [endpointKey]: {
+          sessionId,
+          updatedAt: Date.now(),
+          meta: bindingMeta ? { ...bindingMeta, channel: resolvedChannel } : undefined
+        }
+      }
+    }
     if (resolvedChannel === 'weixin-ilink') {
       const parsed = parseWeixinIlinkEndpointKey(endpointKey)
-      if (!parsed) {
-        return
-      }
-
+      if (!parsed) return
       this.updateWeixinIlinkAccount(parsed.accountId, (account) => ({
         ...account,
-        bindings: {
-          ...account.bindings,
-          [endpointKey]: {
-            sessionId,
-            updatedAt: Date.now(),
-            meta: meta
-              ? {
-                  ...meta,
-                  channel: resolvedChannel
-                }
-              : account.bindings[endpointKey]?.meta
-                ? {
-                    ...account.bindings[endpointKey].meta,
-                    channel: resolvedChannel
-                  }
-                : undefined
-          }
-        }
+        bindings: bind(account.bindings)
       }))
       this.clearTransientStateForEndpoint(endpointKey)
       return
     }
 
-    this.updateBindings(resolvedChannel, (bindings) => ({
-      ...bindings,
-      [endpointKey]: {
-        sessionId,
-        updatedAt: Date.now(),
-        meta: meta
-          ? {
-              ...meta,
-              channel: resolvedChannel
-            }
-          : bindings[endpointKey]?.meta
-            ? {
-                ...bindings[endpointKey].meta,
-                channel: resolvedChannel
-              }
-            : undefined
-      }
-    }))
+    this.updateBindings(resolvedChannel, bind)
     this.activeEvents.delete(endpointKey)
-    this.clearModelMenuStatesForEndpoint(endpointKey)
-    this.clearAgentMenuStatesForEndpoint(endpointKey)
-    this.clearPendingInteractionStatesForEndpoint(endpointKey)
+    this.modelMenuStates.clearEndpoint(endpointKey)
+    this.agentMenuStates.clearEndpoint(endpointKey)
+    this.pendingInteractionStates.clearEndpoint(endpointKey)
     this.clearRemoteDeliveryState(endpointKey)
   }
 
@@ -272,76 +282,28 @@ export class RemoteBindingStore {
     endpointKey: string
     binding: RemoteEndpointBinding
   }> {
-    const configs =
-      channel === undefined
-        ? (['telegram', 'feishu', 'qqbot', 'discord', 'weixin-ilink'] as const).map(
-            (key) => [key, this.getChannelBindings(key)] as const
-          )
-        : ([[channel, this.getChannelBindings(channel)]] as const)
-
-    return configs.flatMap((entry) => {
-      const bindings = entry[1]
-      return Object.entries(bindings).map(([endpointKey, binding]) => ({
+    const channels = channel === undefined ? remoteChannels : [channel]
+    return channels.flatMap((key) =>
+      Object.entries(this.getChannelBindings(key)).map(([endpointKey, binding]) => ({
         endpointKey,
         binding
       }))
-    })
+    )
   }
 
   clearBindings(channel?: RemoteChannel): number {
     const entries = this.listBindings(channel)
-    if (channel === 'telegram') {
-      this.updateTelegramConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-    } else if (channel === 'feishu') {
-      this.updateFeishuConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-    } else if (channel === 'qqbot') {
-      this.updateQQBotConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-    } else if (channel === 'discord') {
-      this.updateDiscordConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-    } else if (channel === 'weixin-ilink') {
-      this.updateWeixinIlinkConfig((config) => ({
-        ...config,
-        accounts: config.accounts.map((account) => ({
-          ...account,
-          bindings: {}
+    const channels =
+      channel !== undefined && remoteChannels.includes(channel) ? [channel] : remoteChannels
+    for (const key of channels) {
+      if (key === 'weixin-ilink') {
+        this.updateWeixinIlinkConfig((config) => ({
+          ...config,
+          accounts: config.accounts.map((account) => ({ ...account, bindings: {} }))
         }))
-      }))
-    } else {
-      this.updateTelegramConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-      this.updateFeishuConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-      this.updateQQBotConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-      this.updateDiscordConfig((config) => ({
-        ...config,
-        bindings: {}
-      }))
-      this.updateWeixinIlinkConfig((config) => ({
-        ...config,
-        accounts: config.accounts.map((account) => ({
-          ...account,
-          bindings: {}
-        }))
-      }))
+      } else {
+        this.updateBindings(key, () => ({}))
+      }
     }
 
     for (const { endpointKey } of entries) {
@@ -744,27 +706,7 @@ export class RemoteBindingStore {
 
   createPairCode(channel: PairableRemoteChannel = 'telegram'): { code: string; expiresAt: number } {
     const pairing = createPairCode()
-    if (channel === 'telegram') {
-      this.updateTelegramConfig((config) => ({
-        ...config,
-        pairing
-      }))
-    } else if (channel === 'feishu') {
-      this.updateFeishuConfig((config) => ({
-        ...config,
-        pairing
-      }))
-    } else if (channel === 'qqbot') {
-      this.updateQQBotConfig((config) => ({
-        ...config,
-        pairing
-      }))
-    } else {
-      this.updateDiscordConfig((config) => ({
-        ...config,
-        pairing
-      }))
-    }
+    this.updatePairing(channel, () => pairing)
     return {
       code: pairing.code!,
       expiresAt: pairing.expiresAt!
@@ -772,50 +714,7 @@ export class RemoteBindingStore {
   }
 
   clearPairCode(channel: PairableRemoteChannel = 'telegram'): void {
-    if (channel === 'telegram') {
-      this.updateTelegramConfig((config) => ({
-        ...config,
-        pairing: {
-          code: null,
-          expiresAt: null,
-          failedAttempts: 0
-        }
-      }))
-      return
-    }
-
-    if (channel === 'feishu') {
-      this.updateFeishuConfig((config) => ({
-        ...config,
-        pairing: {
-          code: null,
-          expiresAt: null,
-          failedAttempts: 0
-        }
-      }))
-      return
-    }
-
-    if (channel === 'qqbot') {
-      this.updateQQBotConfig((config) => ({
-        ...config,
-        pairing: {
-          code: null,
-          expiresAt: null,
-          failedAttempts: 0
-        }
-      }))
-      return
-    }
-
-    this.updateDiscordConfig((config) => ({
-      ...config,
-      pairing: {
-        code: null,
-        expiresAt: null,
-        failedAttempts: 0
-      }
-    }))
+    this.updatePairing(channel, () => ({ code: null, expiresAt: null, failedAttempts: 0 }))
   }
 
   recordPairCodeFailure(
@@ -827,101 +726,24 @@ export class RemoteBindingStore {
       exhausted: false
     }
 
-    if (channel === 'telegram') {
-      this.updateTelegramConfig((config) => {
-        const attempts = config.pairing.failedAttempts + 1
-        const exhausted = attempts >= maxAttempts
-        result = {
-          attempts,
-          exhausted
-        }
-
-        return {
-          ...config,
-          pairing: exhausted
-            ? {
-                code: null,
-                expiresAt: null,
-                failedAttempts: 0
-              }
-            : {
-                ...config.pairing,
-                failedAttempts: attempts
-              }
-        }
-      })
-    } else if (channel === 'feishu') {
-      this.updateFeishuConfig((config) => {
-        const attempts = config.pairing.failedAttempts + 1
-        const exhausted = attempts >= maxAttempts
-        result = {
-          attempts,
-          exhausted
-        }
-
-        return {
-          ...config,
-          pairing: exhausted
-            ? {
-                code: null,
-                expiresAt: null,
-                failedAttempts: 0
-              }
-            : {
-                ...config.pairing,
-                failedAttempts: attempts
-              }
-        }
-      })
-    } else if (channel === 'qqbot') {
-      this.updateQQBotConfig((config) => {
-        const attempts = config.pairing.failedAttempts + 1
-        const exhausted = attempts >= maxAttempts
-        result = {
-          attempts,
-          exhausted
-        }
-
-        return {
-          ...config,
-          pairing: exhausted
-            ? {
-                code: null,
-                expiresAt: null,
-                failedAttempts: 0
-              }
-            : {
-                ...config.pairing,
-                failedAttempts: attempts
-              }
-        }
-      })
-    } else {
-      this.updateDiscordConfig((config) => {
-        const attempts = config.pairing.failedAttempts + 1
-        const exhausted = attempts >= maxAttempts
-        result = {
-          attempts,
-          exhausted
-        }
-
-        return {
-          ...config,
-          pairing: exhausted
-            ? {
-                code: null,
-                expiresAt: null,
-                failedAttempts: 0
-              }
-            : {
-                ...config.pairing,
-                failedAttempts: attempts
-              }
-        }
-      })
-    }
-
+    this.updatePairing(channel, (pairing) => {
+      const attempts = pairing.failedAttempts + 1
+      const exhausted = attempts >= maxAttempts
+      result = { attempts, exhausted }
+      return exhausted
+        ? { code: null, expiresAt: null, failedAttempts: 0 }
+        : { ...pairing, failedAttempts: attempts }
+    })
     return result
+  }
+
+  private updatePairing(
+    channel: PairableRemoteChannel,
+    updater: (pairing: TelegramPairingState) => TelegramPairingState
+  ): void {
+    const key =
+      channel === 'telegram' || channel === 'feishu' || channel === 'qqbot' ? channel : 'discord'
+    this.updateChannelConfig(key, (config) => ({ ...config, pairing: updater(config.pairing) }))
   }
 
   rememberActiveEvent(endpointKey: string, eventId: string): void {
@@ -937,32 +759,12 @@ export class RemoteBindingStore {
   }
 
   rememberRemoteDeliveryState(endpointKey: string, state: RemoteDeliveryState): void {
-    this.remoteDeliveryStates.set(endpointKey, {
-      sourceMessageId: state.sourceMessageId,
-      segments: state.segments.map((segment) => ({
-        key: segment.key,
-        kind: segment.kind,
-        messageIds: [...segment.messageIds],
-        lastText: segment.lastText
-      }))
-    })
+    this.remoteDeliveryStates.set(endpointKey, copyDeliveryState(state))
   }
 
   getRemoteDeliveryState(endpointKey: string): RemoteDeliveryState | null {
     const state = this.remoteDeliveryStates.get(endpointKey)
-    if (!state) {
-      return null
-    }
-
-    return {
-      sourceMessageId: state.sourceMessageId,
-      segments: state.segments.map((segment) => ({
-        key: segment.key,
-        kind: segment.kind,
-        messageIds: [...segment.messageIds],
-        lastText: segment.lastText
-      }))
-    }
+    return state ? copyDeliveryState(state) : null
   }
 
   clearRemoteDeliveryState(endpointKey: string): void {
@@ -982,10 +784,7 @@ export class RemoteBindingStore {
     sessionId: string,
     providers: TelegramModelMenuState['providers']
   ): string {
-    this.clearExpiredModelMenuStates()
-    this.clearModelMenuStatesForEndpoint(endpointKey)
-    const token = createTelegramCallbackToken()
-    this.modelMenuStates.set(token, {
+    return this.modelMenuStates.create(endpointKey, () => ({
       endpointKey,
       sessionId,
       createdAt: Date.now(),
@@ -993,21 +792,12 @@ export class RemoteBindingStore {
         ...provider,
         models: provider.models.map((model) => ({ ...model }))
       }))
-    })
-    return token
+    }))
   }
 
   getModelMenuState(token: string, ttlMs: number): TelegramModelMenuState | null {
-    this.clearExpiredModelMenuStates()
-    const state = this.modelMenuStates.get(token)
-    if (!state) {
-      return null
-    }
-
-    if (Date.now() - state.createdAt > ttlMs) {
-      this.modelMenuStates.delete(token)
-      return null
-    }
+    const state = this.modelMenuStates.get(token, ttlMs)
+    if (!state) return null
 
     return {
       ...state,
@@ -1027,29 +817,17 @@ export class RemoteBindingStore {
     sessionId: string,
     agents: TelegramAgentOption[]
   ): string {
-    this.clearExpiredAgentMenuStates()
-    this.clearAgentMenuStatesForEndpoint(endpointKey)
-    const token = createTelegramCallbackToken()
-    this.agentMenuStates.set(token, {
+    return this.agentMenuStates.create(endpointKey, () => ({
       endpointKey,
       sessionId,
       createdAt: Date.now(),
       agents: agents.map((agent) => ({ ...agent }))
-    })
-    return token
+    }))
   }
 
   getAgentMenuState(token: string, ttlMs: number): TelegramAgentMenuState | null {
-    this.clearExpiredAgentMenuStates()
-    const state = this.agentMenuStates.get(token)
-    if (!state) {
-      return null
-    }
-
-    if (Date.now() - state.createdAt > ttlMs) {
-      this.agentMenuStates.delete(token)
-      return null
-    }
+    const state = this.agentMenuStates.get(token, ttlMs)
+    if (!state) return null
 
     return {
       ...state,
@@ -1067,50 +845,25 @@ export class RemoteBindingStore {
       return
     }
 
-    if (channel === 'telegram') {
-      this.updateTelegramConfig((config) => ({ ...config, defaultAgentId: agentId }))
-    } else if (channel === 'feishu') {
-      this.updateFeishuConfig((config) => ({ ...config, defaultAgentId: agentId }))
-    } else if (channel === 'qqbot') {
-      this.updateQQBotConfig((config) => ({ ...config, defaultAgentId: agentId }))
-    } else if (channel === 'discord') {
-      this.updateDiscordConfig((config) => ({ ...config, defaultAgentId: agentId }))
-    } else if (channel === 'weixin-ilink') {
-      this.updateWeixinIlinkConfig((config) => ({ ...config, defaultAgentId: agentId }))
-    }
+    const key = channel === 'weixin-ilink' ? 'weixinIlink' : channel
+    this.updateChannelConfig(key, (config) => ({ ...config, defaultAgentId: agentId }))
   }
 
   createPendingInteractionState(
     endpointKey: string,
     interaction: Pick<RemotePendingInteraction, 'messageId' | 'toolCallId'>
   ): string {
-    this.clearExpiredPendingInteractionStates()
-    this.clearPendingInteractionStatesForEndpoint(endpointKey)
-    const token = createTelegramCallbackToken()
-    this.pendingInteractionStates.set(token, {
+    return this.pendingInteractionStates.create(endpointKey, () => ({
       endpointKey,
       createdAt: Date.now(),
       messageId: interaction.messageId,
       toolCallId: interaction.toolCallId
-    })
-    return token
+    }))
   }
 
   getPendingInteractionState(token: string, ttlMs: number = TELEGRAM_INTERACTION_CALLBACK_TTL_MS) {
-    this.clearExpiredPendingInteractionStates()
-    const state = this.pendingInteractionStates.get(token)
-    if (!state) {
-      return null
-    }
-
-    if (Date.now() - state.createdAt > ttlMs) {
-      this.pendingInteractionStates.delete(token)
-      return null
-    }
-
-    return {
-      ...state
-    }
+    const state = this.pendingInteractionStates.get(token, ttlMs)
+    return state ? { ...state } : null
   }
 
   clearPendingInteractionState(token: string): void {
@@ -1128,77 +881,25 @@ export class RemoteBindingStore {
       )
     }
 
-    if (channel === 'telegram') {
-      return this.getTelegramConfig().bindings
-    }
-
-    if (channel === 'feishu') {
-      return this.getFeishuConfig().bindings
-    }
-
-    if (channel === 'qqbot') {
-      return this.getQQBotConfig().bindings
-    }
-
-    return this.getDiscordConfig().bindings
+    const key =
+      channel === 'telegram' || channel === 'feishu' || channel === 'qqbot' ? channel : 'discord'
+    return this.getChannelConfig(key).bindings
   }
 
   private updateBindings(
-    channel: RemoteChannel,
+    channel: PairableRemoteChannel,
     updater: (
       bindings: Record<string, RemoteEndpointBinding>
     ) => Record<string, RemoteEndpointBinding>
   ): void {
-    if (channel === 'telegram') {
-      this.updateTelegramConfig((config) => ({
-        ...config,
-        bindings: updater(config.bindings)
-      }))
-      return
-    }
-
-    if (channel === 'feishu') {
-      this.updateFeishuConfig((config) => ({
-        ...config,
-        bindings: updater(config.bindings)
-      }))
-      return
-    }
-
-    if (channel === 'qqbot') {
-      this.updateQQBotConfig((config) => ({
-        ...config,
-        bindings: updater(config.bindings)
-      }))
-      return
-    }
-
-    if (channel === 'discord') {
-      this.updateDiscordConfig((config) => ({
-        ...config,
-        bindings: updater(config.bindings)
-      }))
-      return
-    }
+    this.updateChannelConfig(channel, (config) => ({
+      ...config,
+      bindings: updater(config.bindings)
+    }))
   }
 
   private resolveChannelFromEndpointKey(endpointKey: string): RemoteChannel | null {
-    if (endpointKey.startsWith('telegram:')) {
-      return 'telegram'
-    }
-    if (endpointKey.startsWith('feishu:')) {
-      return 'feishu'
-    }
-    if (endpointKey.startsWith('qqbot:')) {
-      return 'qqbot'
-    }
-    if (endpointKey.startsWith('discord:')) {
-      return 'discord'
-    }
-    if (endpointKey.startsWith('weixin-ilink:')) {
-      return 'weixin-ilink'
-    }
-    return null
+    return remoteChannels.find((channel) => endpointKey.startsWith(`${channel}:`)) ?? null
   }
 
   private getWeixinIlinkBindingsForAccount(
@@ -1210,60 +911,9 @@ export class RemoteBindingStore {
   private clearTransientStateForEndpoint(endpointKey: string): void {
     this.activeEvents.delete(endpointKey)
     this.sessionSnapshots.delete(endpointKey)
-    this.clearModelMenuStatesForEndpoint(endpointKey)
-    this.clearAgentMenuStatesForEndpoint(endpointKey)
-    this.clearPendingInteractionStatesForEndpoint(endpointKey)
+    this.modelMenuStates.clearEndpoint(endpointKey)
+    this.agentMenuStates.clearEndpoint(endpointKey)
+    this.pendingInteractionStates.clearEndpoint(endpointKey)
     this.clearRemoteDeliveryState(endpointKey)
-  }
-
-  private clearExpiredModelMenuStates(): void {
-    const now = Date.now()
-    for (const [token, state] of this.modelMenuStates.entries()) {
-      if (now - state.createdAt > TELEGRAM_MODEL_MENU_TTL_MS) {
-        this.modelMenuStates.delete(token)
-      }
-    }
-  }
-
-  private clearModelMenuStatesForEndpoint(endpointKey: string): void {
-    for (const [token, state] of this.modelMenuStates.entries()) {
-      if (state.endpointKey === endpointKey) {
-        this.modelMenuStates.delete(token)
-      }
-    }
-  }
-
-  private clearExpiredAgentMenuStates(): void {
-    const now = Date.now()
-    for (const [token, state] of this.agentMenuStates.entries()) {
-      if (now - state.createdAt > TELEGRAM_AGENT_MENU_TTL_MS) {
-        this.agentMenuStates.delete(token)
-      }
-    }
-  }
-
-  private clearAgentMenuStatesForEndpoint(endpointKey: string): void {
-    for (const [token, state] of this.agentMenuStates.entries()) {
-      if (state.endpointKey === endpointKey) {
-        this.agentMenuStates.delete(token)
-      }
-    }
-  }
-
-  private clearExpiredPendingInteractionStates(): void {
-    const now = Date.now()
-    for (const [token, state] of this.pendingInteractionStates.entries()) {
-      if (now - state.createdAt > TELEGRAM_INTERACTION_CALLBACK_TTL_MS) {
-        this.pendingInteractionStates.delete(token)
-      }
-    }
-  }
-
-  private clearPendingInteractionStatesForEndpoint(endpointKey: string): void {
-    for (const [token, state] of this.pendingInteractionStates.entries()) {
-      if (state.endpointKey === endpointKey) {
-        this.pendingInteractionStates.delete(token)
-      }
-    }
   }
 }

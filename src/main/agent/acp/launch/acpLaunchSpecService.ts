@@ -509,7 +509,6 @@ export class AcpLaunchSpecService {
       let modes: Map<string, number> | undefined
       if (process.platform !== 'win32') {
         try {
-          // fflate returns file contents without the Unix modes stored in the central directory.
           modes = readZipFileModes(archiveData)
         } catch {
           modes = undefined
@@ -529,9 +528,7 @@ export class AcpLaunchSpecService {
         if (mode !== undefined) {
           try {
             fs.chmodSync(outputPath, mode)
-          } catch {
-            // Keep installation working on mounts that reject chmod; main command is checked later.
-          }
+          } catch {}
         }
       })
       return

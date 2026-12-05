@@ -9,7 +9,6 @@ import type { DimPreparedInput } from './backend'
 interface InputPreparationOptions {
   capabilities(sessionId: string): { vision: boolean; audio: boolean }
   attachments: AttachmentPreparationPort
-  // Audio understanding uses native auxiliary inference before Agent input admission.
   audio?(
     sessionId: string,
     part: Extract<ChatMessageContent, { type: 'input_audio' }>,
@@ -18,7 +17,6 @@ interface InputPreparationOptions {
   ): Promise<JsonValue[]>
 }
 
-/** Product attachment choices and presentation; no admission, history writes or queue ownership. */
 export class DimInputPreparation {
   constructor(private readonly options: InputPreparationOptions) {}
 

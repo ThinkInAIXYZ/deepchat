@@ -12,14 +12,12 @@ const signedOut: ChatGPTAuthStatus = {
   notices: { codexRetired: false }
 }
 
-/** The ChatGPT account status as the main process reports it, plus its actions. */
 export function useChatGPTAuth() {
   const oauthClient = createOAuthClient()
   const status = ref<ChatGPTAuthStatus>(signedOut)
   const busy = ref(false)
   let unsubscribe: (() => void) | null = null
 
-  // Every reply passes through here; an absent reply keeps the last known status.
   const apply = (next: ChatGPTAuthStatus | undefined) => {
     if (next?.notices) status.value = next
   }

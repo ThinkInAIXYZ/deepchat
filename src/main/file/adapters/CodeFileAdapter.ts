@@ -11,7 +11,7 @@ export class CodeFileAdapter extends BaseFileAdapter {
     super(filePath)
     this.maxFileSize = maxFileSize
     this.fileContent = undefined
-    this.mimeType = 'text/code' //set a default mime type
+    this.mimeType = 'text/code'
   }
 
   protected getFileDescription(): string | undefined {

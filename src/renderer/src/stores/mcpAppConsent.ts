@@ -29,8 +29,6 @@ export const useMcpAppConsentStore = defineStore('mcpAppConsent', () => {
     }
   }
 
-  // Subscribe at store setup top level (not in a component lifecycle hook) so global
-  // consent events are not lost when the first consuming component unmounts.
   eventCleanups.push(
     mcpClient.onAppConsentRequest(({ request: next }) => {
       if (queue.value.some((entry) => entry.requestId === next.requestId)) {

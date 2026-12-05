@@ -209,7 +209,6 @@ async function resolveSessionReferences(
       })
       return
     }
-    // Validate and insert in the same continuation; no intervening draft-restore microtask.
     isInsertingSessionReference = true
     insert(references)
   } finally {
@@ -269,7 +268,6 @@ const files = useChatInputFiles(
   t
 )
 
-// ── Inline Node action wiring ──────────────────────────────────
 let isSyncingNodes = false
 let isSubmittingCommandForm = false
 
@@ -377,8 +375,6 @@ provide(ATTACHMENT_NODE_CONTEXT, {
   refreshOcrAvailability: refreshAttachmentOcrAvailability
 })
 
-// ── Editor helpers ─────────────────────────────────────────────
-
 const sameFiles = (a: MessageFile[], b: MessageFile[]) => {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i += 1) {
@@ -471,7 +467,6 @@ function reconcileEditorNodes() {
       void skillsData.deactivateSkill(name)
     })
 
-  // Undo can restore an old reference after its material was explicitly removed from the shelf.
   syncFileNodes()
 
   if (!hasCommandFormNode() && !isSubmittingCommandForm) {
@@ -479,7 +474,6 @@ function reconcileEditorNodes() {
   }
 }
 
-/** Ensure editor SkillChip nodes mirror skillsData.activeSkills */
 function syncSkillNodes() {
   if (isSyncingNodes) return
 
@@ -515,7 +509,6 @@ function syncSkillNodes() {
   })
 }
 
-/** Keep every legacy inline reference consistent with its authoritative shelf material. */
 function syncFileNodes() {
   if (isSyncingNodes) return
 
@@ -549,8 +542,6 @@ function syncFileNodes() {
     }
   })
 }
-
-// ── Editor setup ───────────────────────────────────────────────
 
 const editor = new VueEditor({
   editable: props.editable,
@@ -597,8 +588,6 @@ const editor = new VueEditor({
   onTransaction: ({ transaction }) => {
     if (!transaction.docChanged) return
     for (const request of pendingSessionReferences) {
-      // Mentions/pastes capture a range; drops use the live selection and survive other insertions.
-      // User edits and silent draft restores cancel every pending insertion.
       if (!isInsertingSessionReference || request.kind !== 'drop') {
         pendingSessionReferences.delete(request)
       }
@@ -611,9 +600,6 @@ const editor = new VueEditor({
     }
     isSubmittingCommandForm = false
 
-    // File/skill chip reconciliation changes the TipTap document without changing the user's
-    // typed text. During submit, the parent clears modelValue and files in the same tick; if the
-    // file-node removal emits the old text here, it can restore the just-sent draft.
     if (isInternalSync) {
       return
     }
@@ -627,8 +613,6 @@ const editor = new VueEditor({
 })
 
 editorInstance = editor
-
-// ── Watchers ───────────────────────────────────────────────────
 
 watch(
   () => [props.sessionId, props.agentId, props.workspacePath, props.isAcpSession, props.editable],
@@ -655,7 +639,6 @@ watch(
       setCaretToEnd(editor)
     })
 
-    // Re-sync chips after content replacement
     void nextTick(() => {
       syncSkillNodes()
       syncFileNodes()
@@ -672,7 +655,6 @@ watch(
   { deep: true, immediate: true }
 )
 
-// Sync files → editor nodes
 watch(
   () => [...files.selectedFiles.value],
   () => {
@@ -681,7 +663,6 @@ watch(
   { deep: true, immediate: true }
 )
 
-// Sync skills → editor nodes
 watch(
   () => [...activeSkillNames.value],
   () => {
@@ -715,8 +696,6 @@ onUnmounted(() => {
   editor.destroy()
 })
 
-// ── Event handlers ─────────────────────────────────────────────
-
 function onCompositionStart() {
   isComposing.value = true
 }
@@ -746,7 +725,6 @@ function handleKeydown(e: KeyboardEvent) {
     return
   }
 
-  // Embedded controls own Enter/Space activation and Tab navigation.
   if (
     e.target instanceof HTMLElement &&
     e.target.closest('button, input, textarea, select, [role="combobox"]')
@@ -760,7 +738,6 @@ function handleKeydown(e: KeyboardEvent) {
     return
   }
 
-  // IME confirmation belongs to the editor, even while submission is blocked.
   const isImeComposing = isComposing.value || e.isComposing || e.keyCode === 229
   if (isImeComposing) {
     return
@@ -1036,7 +1013,6 @@ function focusAndPaste(event: ClipboardEvent) {
   focusInput()
   onPaste(event)
 
-  // Routed pastes are handled before reaching their target, so insert through the editor API.
   if (!event.defaultPrevented) {
     if (html) {
       editor.view.pasteHTML(html, event)
@@ -1047,13 +1023,6 @@ function focusAndPaste(event: ClipboardEvent) {
   }
 }
 
-/**
- * Focuses the composer and types `text` at the end of the existing draft.
- *
- * Used by type-to-focus: the triggering keystroke already happened outside the
- * editor, so the character has to be inserted rather than replayed. Unlike
- * `insertRecognizedText` this keeps whitespace intact.
- */
 function focusAndInsertText(text: string) {
   if (!props.editable || !text) {
     return
@@ -1061,7 +1030,6 @@ function focusAndInsertText(text: string) {
 
   editor.chain().focus().scrollIntoView().run()
   setCaretToEnd(editor)
-  // A text node (not a string) so a lone space is not collapsed by the parser.
   editor.chain().insertContent({ type: 'text', text }).run()
 }
 
@@ -1092,9 +1060,6 @@ defineExpose({
   pointer-events: none;
 }
 
-/* ProseMirror injects an unlayered `.ProseMirror { overflow-wrap: break-word }` rule, which
-   wins over layered utilities. `anywhere` (unlike `break-word`) also collapses intrinsic
-   min-content, so long unbroken tokens (e.g. pasted paths) wrap instead of widening the composer. */
 :deep(.chat-input-editor .tiptap) {
   overflow-wrap: anywhere;
 }

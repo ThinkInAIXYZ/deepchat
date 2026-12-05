@@ -204,7 +204,6 @@ it.each([
     })
     expect(f.mcpSettings.getMcpVariableBindings(first)).toEqual({})
 
-    // The fixture mocks safeStorage and connections; this checks storage boundaries, not OS encryption.
     const token = randomUUID()
     expect((await f.service.configureMcp(id, key, { [variable]: token })).ok).toBe(true)
     expect(f.mcpSettings.getMcpVariableBindings(first)).toEqual({ [variable]: token })
@@ -256,7 +255,6 @@ it.each([
     expect(updated.customHeaders).toEqual(current.customHeaders)
     expect(updated.environmentVariables).toEqual(current.environmentVariables)
     expect(f.wrappedSecrets.get(secretKey)).toBe(savedSecret)
-    // Versioned plugin-root paths change the scope even though the MCP declaration is unchanged.
     expect(updated.env?.PLUGIN_ROOT).not.toBe(current.env?.PLUGIN_ROOT)
     expect(updated.env?.CLAUDE_PLUGIN_ROOT).not.toBe(current.env?.CLAUDE_PLUGIN_ROOT)
     expect(mcpVariableBindingScope(updated)).not.toBe(mcpVariableBindingScope(current))

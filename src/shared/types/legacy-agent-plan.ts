@@ -1,4 +1,3 @@
-/** Persisted fields from the retired plan capability. Read compatibility only; no new producer. */
 export interface LegacyAgentPlanMetadata {
   plan_entries?: LegacyAgentPlanEntry[]
   plan_explanation?: string

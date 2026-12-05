@@ -111,8 +111,6 @@ function isUnmarkedLegacyTape(row: DeepChatTapeEntryRow): boolean {
 }
 
 function subagentTapeLinkProvenanceKey(input: SubagentTapeLinkInput): string {
-  // This version belongs to the stable task-identity key, independently of the evolving event
-  // payload's linkVersion.
   const identityHash = createHash('sha256')
     .update(
       JSON.stringify([input.parentSessionId, input.childSessionId, input.runId, input.taskId])

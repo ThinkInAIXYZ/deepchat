@@ -151,8 +151,6 @@ export function isEmbeddingEligibleState(row: CanonicalMemoryStateSource): boole
   return isRecallableMemoryState(row) && row.embedding_state === 'pending'
 }
 
-// The only row shape a correction decision may UPDATE, SUPERSEDE, or CHALLENGE: owned by the
-// Agent, current head of its chain, active, and not already inside a conflict.
 export function isLiveDecisionTarget(
   agentId: string,
   row: CanonicalAgentMemoryRow | undefined
@@ -166,8 +164,6 @@ export function isLiveDecisionTarget(
   )
 }
 
-// A chain head that is itself under challenge cannot absorb new evidence until the conflict
-// resolves; writes that land on it stay conservative no-ops.
 export function isChallengedDecisionHead(
   agentId: string,
   row: CanonicalAgentMemoryRow | undefined

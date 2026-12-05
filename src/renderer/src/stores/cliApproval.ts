@@ -33,8 +33,6 @@ export const useCliApprovalStore = defineStore('cliApproval', () => {
     }
   }
 
-  // Subscribe at store setup top level (not in a component lifecycle hook) so global
-  // approval events are not lost when the first consuming component unmounts.
   cleanups.push(
     client.onRequested((next) => {
       if (queue.value.some((entry) => entry.requestId === next.requestId)) return

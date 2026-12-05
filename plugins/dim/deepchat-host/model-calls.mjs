@@ -2,9 +2,6 @@ import { withNativeClient } from './native-client.mjs'
 import { createHash } from 'node:crypto'
 import { definePlugin } from '@arcships/rutis'
 
-// alpha.21 exposes model execution as a service, and provider editing as native management
-// methods. Keep that small configuration boundary here; never delegate a model call to desktop.
-
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical)
   if (value && typeof value === 'object')
@@ -17,9 +14,6 @@ function canonical(value) {
 }
 
 function providerId(config) {
-  // Each connection/model configuration is immutable. Reuse it on restart; changing credentials
-  // never silently repoints a provider used by an existing native Session. Only the native owner
-  // stores credentials; this digest and the in-memory admission map contain no plaintext secret.
   const bytes = createHash('sha256')
     .update('deepchat/provider/v1\0')
     .update(JSON.stringify(canonical(config)))

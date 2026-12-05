@@ -133,7 +133,6 @@
     </DialogContent>
   </Dialog>
 
-  <!-- Conflict confirmation dialog -->
   <DcConfirmDialog
     :open="conflictDialogOpen"
     :title="t('settings.skills.conflict.title')"
@@ -199,7 +198,6 @@ const validationError = ref('')
 const operationError = ref<string | null>(null)
 const { status: installStatus, run: runInstall, reset: resetInstallStatus } = useDcFormSubmit()
 
-// Drag and drop state: which zone is currently being dragged over
 const dragActive = ref<'folder' | 'zip' | null>(null)
 
 type ConflictRequest =
@@ -207,7 +205,6 @@ type ConflictRequest =
   | { status: 'confirming'; skillName: string; overwrite: () => Promise<void> }
   | { status: 'pending'; skillName: string; overwrite: () => Promise<void> }
 
-// Preserve request identity so a settled overwrite cannot clear a newer conflict.
 const conflictRequest = shallowRef<ConflictRequest>({ status: 'idle' })
 const conflictDialogOpen = computed(() => conflictRequest.value.status === 'confirming')
 const conflictSkillName = computed(() =>
@@ -248,7 +245,6 @@ const showValidationError = (message: string) => {
   validationError.value = message
 }
 
-// Invalidate non-cancellable picker and IPC results when the dialog closes.
 watch(
   () => props.open,
   (open) => {
@@ -263,7 +259,6 @@ watch(
   }
 )
 
-// Folder / ZIP / URL installation
 const executeInstall = async (
   request: () => Promise<SkillInstallResult>,
   retryWithOverwrite: () => Promise<void>
@@ -287,13 +282,9 @@ const executeInstall = async (
     }
   })
     .then(() => {
-      // A conflict leaves the overwrite confirmation open; do not let the
-      // submit button settle into a misleading success state.
       if (conflictRequest.value.status !== 'idle') resetInstallStatus()
     })
     .catch(() => {
-      // runInstall already settled the status to error; the inline error is
-      // set by showError/handleInstallResult, keep a fallback for edge cases.
       if (!operationError.value) {
         operationError.value = t('common.error.requestFailed')
         installing.value = false
@@ -353,7 +344,6 @@ const tryInstallFromZip = async (zipPath: string, overwrite = false) => {
   )
 }
 
-// Drag and drop handlers
 const onDragEnter = (zone: 'folder' | 'zip') => {
   if (installing.value) return
   dragActive.value = zone
@@ -390,7 +380,6 @@ const handleDrop = async (event: DragEvent) => {
     return
   }
 
-  // Route by dropped content type, independent of the active tab
   if (entry?.isDirectory) {
     await tryInstallFromFolder(path)
   } else if (file.name.toLowerCase().endsWith('.zip')) {
@@ -404,7 +393,6 @@ const showDropError = () => {
   showValidationError(t('settings.skills.install.dragInvalid'))
 }
 
-// URL validation helper
 const isValidUrl = (url: string): boolean => {
   try {
     const parsed = new URL(url)
@@ -431,7 +419,6 @@ const tryInstallFromUrl = async (url: string, overwrite = false) => {
   )
 }
 
-// Common result handling
 const handleInstallResult = (
   result: SkillInstallResult,
   retryWithOverwrite: () => Promise<void>,

@@ -1,9 +1,6 @@
 export interface DocumentInput<Metadata extends Record<string, any> = Record<string, any>> {
-  /** The content of the page */
   pageContent: string
-  /** Arbitrary metadata */
   metadata?: Metadata
-  /** Optional document identifier */
   id?: string
 }
 
@@ -27,19 +24,8 @@ export class Document<Metadata extends Record<string, any> = Record<string, any>
   }
 }
 
-/**
- * Base class for document transformers.
- * Stubbing - methods should be overridden in subclasses.
- */
 export abstract class BaseDocumentTransformer {
-  /**
-   * Transform an array of documents.
-   * Must be implemented by subclasses.
-   */
   abstract transformDocuments(documents: Document[], options?: any): Promise<Document[]>
 
-  /**
-   * Optional invoke alias for transformDocuments.
-   */
   invoke?(input: Document[], options?: any): Promise<Document[]>
 }

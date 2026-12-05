@@ -17,11 +17,6 @@ export function getVisibleMentionLabel(block: DisplayUserMessageMentionBlock): s
   return block.content
 }
 
-/**
- * Returns the structured blocks shown in a user message body. Rich persisted blocks
- * replace raw text and inline items; otherwise valid inline items are inserted into
- * the raw text at their recorded offsets.
- */
 export function getVisibleUserContentBlocks(
   content: DisplayUserMessageContent
 ): DisplayUserMessageInlineBlock[] {
@@ -80,7 +75,6 @@ export function getVisibleUserContentBlocks(
   return blocks
 }
 
-/** Returns the text rendered in a user message body for collapse measurement and search indexing. */
 export function collectVisibleUserMessageText(content: DisplayUserMessageContent): string {
   const blocks = getVisibleUserContentBlocks(content)
   if (blocks.length === 0) {

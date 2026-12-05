@@ -93,7 +93,6 @@ const MCPServerConfigUpdateSchema: z.ZodType<Partial<MCPServerConfig>> =
     message: 'MCP server configuration exceeds the 3 MiB route limit'
   })
 
-// Leave room for the route envelope inside ApprovalBroker's 1 MiB argument binding.
 export const PUBLIC_MCP_CONFIG_MAX_BYTES = 768 * 1024
 export const PUBLIC_MCP_DESCRIPTION_MAX_CHARACTERS = 16 * 1024
 export const PUBLIC_MCP_ICON_MAX_CHARACTERS = 128
@@ -919,12 +918,12 @@ export const mcpGetServersRoute = defineRouteContract({
   })
 })
 
+const enabledPayloadSchema = () => z.object({ enabled: z.boolean() })
+
 export const mcpGetEnabledRoute = defineRouteContract({
   name: 'mcp.getEnabled',
   input: z.object({}),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  output: enabledPayloadSchema()
 })
 
 export const mcpGetClientsRoute = defineRouteContract({
@@ -1010,19 +1009,13 @@ export const mcpSetServerEnabledRoute = defineRouteContract({
     serverName: z.string(),
     enabled: z.boolean()
   }),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  output: enabledPayloadSchema()
 })
 
 export const mcpSetEnabledRoute = defineRouteContract({
   name: 'mcp.setEnabled',
-  input: z.object({
-    enabled: z.boolean()
-  }),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  input: enabledPayloadSchema(),
+  output: enabledPayloadSchema()
 })
 
 export const mcpIsServerRunningRoute = defineRouteContract({
@@ -1055,24 +1048,19 @@ export const mcpStopServerRoute = defineRouteContract({
   })
 })
 
+const serverIdPayloadSchema = () => z.object({ serverId: z.string().uuid() })
+const serverAuthStatusResultSchema = () => z.object({ status: McpServerAuthStatusSchema })
+
 export const mcpGetServerAuthStatusRoute = defineRouteContract({
   name: 'mcp.getServerAuthStatus',
-  input: z.object({
-    serverId: z.string().uuid()
-  }),
-  output: z.object({
-    status: McpServerAuthStatusSchema
-  })
+  input: serverIdPayloadSchema(),
+  output: serverAuthStatusResultSchema()
 })
 
 export const mcpStartServerAuthRoute = defineRouteContract({
   name: 'mcp.startServerAuth',
-  input: z.object({
-    serverId: z.string().uuid()
-  }),
-  output: z.object({
-    status: McpServerAuthStatusSchema
-  })
+  input: serverIdPayloadSchema(),
+  output: serverAuthStatusResultSchema()
 })
 
 export const mcpCompleteServerAuthFromCallbackUrlRoute = defineRouteContract({
@@ -1081,26 +1069,18 @@ export const mcpCompleteServerAuthFromCallbackUrlRoute = defineRouteContract({
     serverId: z.string().uuid(),
     callbackUrl: z.url().max(8192)
   }),
-  output: z.object({
-    status: McpServerAuthStatusSchema
-  })
+  output: serverAuthStatusResultSchema()
 })
 
 export const mcpLogoutServerAuthRoute = defineRouteContract({
   name: 'mcp.logoutServerAuth',
-  input: z.object({
-    serverId: z.string().uuid()
-  }),
-  output: z.object({
-    status: McpServerAuthStatusSchema
-  })
+  input: serverIdPayloadSchema(),
+  output: serverAuthStatusResultSchema()
 })
 
 export const mcpCredentialsGetStatusRoute = defineRouteContract({
   name: 'mcp.credentials.getStatus',
-  input: z.object({
-    serverId: z.string().uuid()
-  }),
+  input: serverIdPayloadSchema(),
   output: z.object({
     credentials: z.array(McpCredentialStatusSchema).max(3)
   })
@@ -1146,15 +1126,18 @@ export const mcpEnterpriseProfilesSaveRoute = defineRouteContract({
   })
 })
 
+const enterpriseProfileIdPayloadSchema = () => z.object({ profileId: z.string().min(1).max(128) })
+
 export const mcpEnterpriseProfilesRemoveRoute = defineRouteContract({
   name: 'mcp.enterpriseProfiles.remove',
-  input: z.object({
-    profileId: z.string().min(1).max(128)
-  }),
+  input: enterpriseProfileIdPayloadSchema(),
   output: z.object({
     removed: z.literal(true)
   })
 })
+
+const enterpriseIdentityStatusResultSchema = () =>
+  z.object({ status: McpEnterpriseIdentityStatusSchema })
 
 export const mcpEnterpriseProfilesSetClientSecretRoute = defineRouteContract({
   name: 'mcp.enterpriseProfiles.setClientSecret',
@@ -1162,29 +1145,19 @@ export const mcpEnterpriseProfilesSetClientSecretRoute = defineRouteContract({
     profileId: z.string().min(1).max(128),
     secret: z.string().min(1).max(8192)
   }),
-  output: z.object({
-    status: McpEnterpriseIdentityStatusSchema
-  })
+  output: enterpriseIdentityStatusResultSchema()
 })
 
 export const mcpEnterpriseProfilesGetStatusRoute = defineRouteContract({
   name: 'mcp.enterpriseProfiles.getStatus',
-  input: z.object({
-    profileId: z.string().min(1).max(128)
-  }),
-  output: z.object({
-    status: McpEnterpriseIdentityStatusSchema
-  })
+  input: enterpriseProfileIdPayloadSchema(),
+  output: enterpriseIdentityStatusResultSchema()
 })
 
 export const mcpEnterpriseProfilesStartAuthRoute = defineRouteContract({
   name: 'mcp.enterpriseProfiles.startAuth',
-  input: z.object({
-    profileId: z.string().min(1).max(128)
-  }),
-  output: z.object({
-    status: McpEnterpriseIdentityStatusSchema
-  })
+  input: enterpriseProfileIdPayloadSchema(),
+  output: enterpriseIdentityStatusResultSchema()
 })
 
 export const mcpEnterpriseProfilesCompleteAuthRoute = defineRouteContract({
@@ -1193,19 +1166,13 @@ export const mcpEnterpriseProfilesCompleteAuthRoute = defineRouteContract({
     profileId: z.string().min(1).max(128),
     callbackUrl: z.url().max(8192)
   }),
-  output: z.object({
-    status: McpEnterpriseIdentityStatusSchema
-  })
+  output: enterpriseIdentityStatusResultSchema()
 })
 
 export const mcpEnterpriseProfilesLogoutRoute = defineRouteContract({
   name: 'mcp.enterpriseProfiles.logout',
-  input: z.object({
-    profileId: z.string().min(1).max(128)
-  }),
-  output: z.object({
-    status: McpEnterpriseIdentityStatusSchema
-  })
+  input: enterpriseProfileIdPayloadSchema(),
+  output: enterpriseIdentityStatusResultSchema()
 })
 
 export const mcpGetServerDiagnosticsRoute = defineRouteContract({
@@ -1350,12 +1317,15 @@ export const mcpAppsCallToolRoute = defineRouteContract({
   })
 })
 
-export const mcpAppsListToolsRoute = defineRouteContract({
-  name: 'mcp.apps.listTools',
-  input: z.object({
+const appListPageInputSchema = () =>
+  z.object({
     instanceId: z.string().min(16).max(128),
     cursor: z.string().min(1).max(4096).optional()
-  }),
+  })
+
+export const mcpAppsListToolsRoute = defineRouteContract({
+  name: 'mcp.apps.listTools',
+  input: appListPageInputSchema(),
   output: z.object({
     tools: z.array(McpAppServerToolSchema).max(512),
     nextCursor: z.string().max(4096).optional(),
@@ -1365,10 +1335,7 @@ export const mcpAppsListToolsRoute = defineRouteContract({
 
 export const mcpAppsListResourcesRoute = defineRouteContract({
   name: 'mcp.apps.listResources',
-  input: z.object({
-    instanceId: z.string().min(16).max(128),
-    cursor: z.string().min(1).max(4096).optional()
-  }),
+  input: appListPageInputSchema(),
   output: z.object({
     resources: z.array(McpAppServerResourceSchema).max(512),
     nextCursor: z.string().max(4096).optional(),
@@ -1378,10 +1345,7 @@ export const mcpAppsListResourcesRoute = defineRouteContract({
 
 export const mcpAppsListResourceTemplatesRoute = defineRouteContract({
   name: 'mcp.apps.listResourceTemplates',
-  input: z.object({
-    instanceId: z.string().min(16).max(128),
-    cursor: z.string().min(1).max(4096).optional()
-  }),
+  input: appListPageInputSchema(),
   output: z.object({
     resourceTemplates: z.array(McpAppServerResourceTemplateSchema).max(512),
     nextCursor: z.string().max(4096).optional(),
@@ -1391,10 +1355,7 @@ export const mcpAppsListResourceTemplatesRoute = defineRouteContract({
 
 export const mcpAppsListPromptsRoute = defineRouteContract({
   name: 'mcp.apps.listPrompts',
-  input: z.object({
-    instanceId: z.string().min(16).max(128),
-    cursor: z.string().min(1).max(4096).optional()
-  }),
+  input: appListPageInputSchema(),
   output: z.object({
     prompts: z.array(McpAppServerPromptSchema).max(512),
     nextCursor: z.string().max(4096).optional(),
@@ -1516,12 +1477,8 @@ export const mcpSetCustomNpmRegistryRoute = defineRouteContract({
 
 export const mcpSetAutoDetectNpmRegistryRoute = defineRouteContract({
   name: 'mcp.setAutoDetectNpmRegistry',
-  input: z.object({
-    enabled: z.boolean()
-  }),
-  output: z.object({
-    enabled: z.boolean()
-  })
+  input: enabledPayloadSchema(),
+  output: enabledPayloadSchema()
 })
 
 export const mcpClearNpmRegistryCacheRoute = defineRouteContract({

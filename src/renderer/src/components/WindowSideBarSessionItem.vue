@@ -276,7 +276,6 @@ const startSessionReferenceDrag = (event: DragEvent) => {
   top: 50%;
   left: var(--pin-inline-start);
   z-index: 3;
-  /* Keep hidden actions reachable by Tab, including with reduced motion. */
   pointer-events: none;
   opacity: 0;
   color: var(--muted-foreground);

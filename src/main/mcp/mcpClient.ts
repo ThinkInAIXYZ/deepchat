@@ -38,7 +38,6 @@ import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { app } from 'electron'
-// import { NO_PROXY, proxyConfig } from '@/platform/proxy'
 import type { InMemoryServerFactory } from './inMemoryServers/builder'
 import { RuntimeHelper } from '@/lib/runtimeHelper'
 import { ToolchainService } from '@/toolchains'
@@ -202,7 +201,6 @@ export type McpClientRuntime = {
   config: Pick<ProviderSettingsPort, 'getProviderModels' | 'getCustomModels'>
 }
 
-// Static bearer adapter. Configured headers take precedence over managed OAuth modes.
 class SimpleOAuthProvider implements AuthProvider {
   private accessToken: string | null = null
 
@@ -229,7 +227,6 @@ function isUnsupportedCapabilityError(error: unknown): boolean {
   return /method not found|unknown method|not supported|unsupported|mcp error -32601/i.test(message)
 }
 
-// MCP client class
 const isAbortError = (error: unknown): boolean =>
   error instanceof Error && (error.name === 'AbortError' || error.name === 'CanceledError')
 
@@ -253,10 +250,6 @@ const withUnsupportedCapabilityFallback = async <T>(
   }
 }
 
-// Records the spawned server process in the child process registry as soon as
-// start() spawns it, so failed, cancelled, or hard-timed-out connects still
-// leave a reapable record with a recordedAt close to the process start time.
-// Client.connect() calls start() itself, so never start this transport manually.
 class RegistryRecordedStdioTransport extends StdioClientTransport {
   readonly registryRecordId: string
   private readonly registryCommandLine: string[]
@@ -398,7 +391,6 @@ export class McpClient {
     )
   }
 
-  // Connect to MCP server
   async connect(options: McpConnectOptions = {}): Promise<McpConnectResult> {
     if (this.isConnected && this.client) {
       console.info(`MCP server ${this.serverName} is already running`)
@@ -503,7 +495,6 @@ export class McpClient {
         type: this.serverConfig.type
       })
 
-      // Handle customHeaders and AuthProvider
       let authProvider: SimpleOAuthProvider | null = null
       const userPlugin =
         typeof this.serverConfig.ownerPluginId === 'string' &&
@@ -562,19 +553,14 @@ export class McpClient {
         _server.startServer(serverTransport)
         this.transport = clientTransport
       } else if (this.serverConfig.type === 'stdio') {
-        // Initialize runtime paths if not already done
-
-        // Create appropriate transport
         let command = resolveBinding(this.serverConfig.command as string)
         let args = (this.serverConfig.args as string[]).map(resolveBinding)
 
-        // Handle path expansion (including ~ and environment variables)
         command = this.runtimeHelper.expandPath(command)
         args = args.map((arg) => this.runtimeHelper.expandPath(arg))
 
         const HOME_DIR = app.getPath('home')
 
-        // Define allowed environment variables whitelist
         const allowedEnvVars = [
           'PATH',
           'path',
@@ -587,14 +573,10 @@ export class McpClient {
           'NPM_CONFIG_CACHE',
           'NPM_CONFIG_PREFIX',
           'NPM_CONFIG_TMP'
-          // 'GRPC_PROXY',
-          // 'grpc_proxy'
         ]
 
-        // Fix env type issue
         const env: Record<string, string> = {}
 
-        // Handle command and argument replacement
         const processedCommand = this.toolchainService.rewriteCommand(command, args)
         command = processedCommand.command
         args = processedCommand.args
@@ -605,11 +587,9 @@ export class McpClient {
           Object.assign(env, createMinimalProcessEnvironment(process.env, process.platform))
           this.addRuntimePathsToEnvironment(env, HOME_DIR)
         } else if (isNodeCommand) {
-          // Node.js/UV commands use whitelist processing
           if (process.env) {
             const existingPaths: string[] = []
 
-            // Collect all PATH-related values
             Object.entries(process.env).forEach(([key, value]) => {
               if (value !== undefined) {
                 if (['PATH', 'Path', 'path'].includes(key)) {
@@ -626,14 +606,12 @@ export class McpClient {
             this.addRuntimePathsToEnvironment(env, HOME_DIR, existingPaths)
           }
         } else {
-          // 非 Node.js/UV 命令，保留所有系统环境变量，只补充 PATH
           Object.entries(process.env).forEach(([key, value]) => {
             if (value !== undefined) {
               env[key] = value
             }
           })
 
-          // 补充 PATH
           const existingPaths: string[] = []
           if (env.PATH) {
             existingPaths.push(env.PATH)
@@ -645,13 +623,11 @@ export class McpClient {
           this.addRuntimePathsToEnvironment(env, HOME_DIR, existingPaths)
         }
 
-        // 添加自定义环境变量
         if (this.serverConfig.env) {
           Object.entries(this.serverConfig.env as Record<string, unknown>).forEach(
             ([key, value]) => {
               if (value !== undefined) {
                 const stringValue = resolveBinding(String(value ?? ''))
-                // 如果是PATH相关变量，合并到主PATH中
                 if (['PATH', 'Path', 'path'].includes(key)) {
                   setPathEntriesOnEnv(env, [stringValue, getPathEntriesFromEnv(env)], {
                     includeDefaultPaths: false
@@ -678,8 +654,6 @@ export class McpClient {
             ? resolveBinding(this.serverConfig.cwd)
             : undefined
         const pluginRoot = this.serverConfig.source === 'plugin' ? env.PLUGIN_ROOT : undefined
-        // Each transport instance gets a unique registry record id so overlapping
-        // reconnects of the same server never overwrite or delete each other's record.
         const registryRecordId = `${this.serverName}:${randomUUID()}`
         this.stdioRegistryRecordId = registryRecordId
         this.transport = new RegistryRecordedStdioTransport(
@@ -706,7 +680,6 @@ export class McpClient {
               ? { redirect: 'error' as const }
               : {})
           },
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           authProvider: (runtimeOAuthProvider ?? undefined) as any
         })
       } else if (this.serverConfig.baseUrl && this.serverConfig.type === 'http') {
@@ -719,7 +692,6 @@ export class McpClient {
                 ? { redirect: 'error' as const }
                 : {})
             },
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
             authProvider: (runtimeOAuthProvider ?? undefined) as any
           }
         )
@@ -727,7 +699,6 @@ export class McpClient {
         throw new Error(`Unsupported transport type: ${this.serverConfig.type}`)
       }
 
-      // 创建 MCP 客户端
       this.probe = { outcome: 'not-run' }
       const authorizationExtensions =
         this.mcpOAuthManager?.getUsableAuthorizationExtensions(
@@ -797,7 +768,6 @@ export class McpClient {
         })
       }
 
-      // 注册采样请求处理器
       this.client.setRequestHandler('sampling/createMessage', async (request, ctx) => {
         return this.handleSamplingCreateMessage(request, ctx)
       })
@@ -809,7 +779,6 @@ export class McpClient {
         async (_request: ListRootsRequest): Promise<ListRootsResult> => ({ roots: [] })
       )
 
-      // 设置连接超时
       const timeoutPromise = new Promise<void>((_, reject) => {
         this.connectionTimeout = setTimeout(() => {
           console.error(`Connection to MCP server ${this.serverName} timed out`)
@@ -817,13 +786,10 @@ export class McpClient {
         }, MCP_CONNECT_HARD_TIMEOUT_MS)
       })
 
-      // 连接到服务器
       const connectPromise = this.client.connect(this.transport)
 
-      // 等待连接完成或硬超时
       await Promise.race([connectPromise, timeoutPromise])
 
-      // 清除超时
       if (this.connectionTimeout) {
         clearTimeout(this.connectionTimeout)
         this.connectionTimeout = null
@@ -845,13 +811,11 @@ export class McpClient {
 
       this.emitServerStatusChanged('connected', { phase, attempt })
     } catch (error) {
-      // 清除超时
       if (this.connectionTimeout) {
         clearTimeout(this.connectionTimeout)
         this.connectionTimeout = null
       }
 
-      // 清理资源
       await this.cleanupResources({ emitStopped: false })
 
       if (error instanceof McpConnectionCancelledError || this.connectAborted) {
@@ -878,7 +842,6 @@ export class McpClient {
     }
   }
 
-  // 断开与 MCP 服务器的连接
   async disconnect(): Promise<void> {
     if (!this.client && !this.transport && !this.connectPromise) {
       return
@@ -888,7 +851,6 @@ export class McpClient {
     this.emitServerStatusChanged('stopped', { phase: 'shutdown', reason: 'shutdown' })
 
     try {
-      // Use internal disconnect method for normal disconnection
       await this.internalDisconnect(undefined, 'shutdown')
     } catch (error) {
       console.error(`Failed to disconnect from MCP server ${this.serverName}:`, error)
@@ -896,9 +858,7 @@ export class McpClient {
     }
   }
 
-  // 清理资源
   private async cleanupResources(options: { emitStopped?: boolean } = {}): Promise<void> {
-    // 清除超时定时器
     if (this.connectionTimeout) {
       clearTimeout(this.connectionTimeout)
       this.connectionTimeout = null
@@ -909,7 +869,6 @@ export class McpClient {
       this.client.onerror = undefined
     }
 
-    // 关闭transport
     const transport = this.transport
     this.stdioPidForShutdown = this.getStdioPid(transport) ?? this.stdioPidForShutdown
     this.stdioRegistryRecordId =
@@ -923,7 +882,6 @@ export class McpClient {
       }
     }
 
-    // 重置状态
     this.client = null
     this.isConnected = false
 
@@ -948,8 +906,6 @@ export class McpClient {
     return transport.registryRecordId
   }
 
-  // Terminates the stdio process tree and only clears its launch record when
-  // termination is confirmed, so a still-running process keeps its recovery record.
   private async terminateStdioProcessTreeAndClearRecord(
     pid: number,
     recordId: string | undefined
@@ -1003,8 +959,6 @@ export class McpClient {
       if (pid) {
         const terminated = await this.terminateStdioProcessTreeAndClearRecord(pid, recordId)
         if (!terminated) {
-          // Termination is unconfirmed: keep the pid and launch record so the
-          // process can still be force-terminated or reaped on next startup.
           this.stdioPidForShutdown = pid
           this.stdioRegistryRecordId = recordId ?? this.stdioRegistryRecordId
         }
@@ -1421,7 +1375,6 @@ export class McpClient {
     return sanitized
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private normalizeModelPreferences(
     preferences: any
   ): McpSamplingRequestPayload['modelPreferences'] {
@@ -1512,7 +1465,6 @@ export class McpClient {
     return undefined
   }
 
-  // 检查服务器是否正在运行
   isServerRunning(): boolean {
     return this.isConnected && !!this.client
   }
@@ -1533,7 +1485,6 @@ export class McpClient {
     reason?: string,
     statusReason: McpServerStatusReason = 'shutdown'
   ): Promise<void> {
-    // Clean up all resources
     await this.cleanupResources()
 
     const logMessage = reason
@@ -1563,7 +1514,6 @@ export class McpClient {
         name: toolName,
         arguments: args
       }
-      // The v2 client compiles outputSchema in legacy mode, while the v1 client did not.
       const toolDefinition =
         options?.toolDefinition?.outputSchema && this.getToolSchemaPolicy() === 'legacy'
           ? { ...options.toolDefinition, outputSchema: undefined }

@@ -30,11 +30,6 @@ function toView(record: SyncHostDeviceRecord): SyncHostDeviceView {
   }
 }
 
-/**
- * Owns per-device bearer tokens for the sync host endpoint: issuance, authentication, revocation
- * and expiry. Records live in the machine-local host state, never in the synced settings blob, and
- * only token hashes are stored.
- */
 export class SyncHostDeviceStore {
   private readonly lastSeenPersistedAt = new Map<string, number>()
 
@@ -85,10 +80,6 @@ export class SyncHostDeviceStore {
     return { device: toView(record), token }
   }
 
-  /**
-   * Verifies a presented bearer token. Returns the device view on success and `null` for
-   * unknown, malformed, revoked or expired tokens.
-   */
   authenticate(token: string, now: number = Date.now()): SyncHostDeviceView | null {
     if (!token) return null
     const presented = Buffer.from(hashToken(token), 'hex')
@@ -166,7 +157,6 @@ export class SyncHostDeviceStore {
     const lastPersisted = this.lastSeenPersistedAt.get(deviceId) ?? 0
     if (now - lastPersisted < LAST_SEEN_PERSIST_INTERVAL_MS) return
     this.lastSeenPersistedAt.set(deviceId, now)
-    // Fire-and-forget: a failed last-seen write must never fail an authorized request.
     void this.state
       .update((state) => {
         const target = state.devices.find((record) => record.deviceId === deviceId)

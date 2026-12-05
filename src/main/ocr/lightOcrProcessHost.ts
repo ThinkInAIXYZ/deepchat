@@ -1609,9 +1609,7 @@ export class LightOcrProcessHost {
     if (!this.child) return
     try {
       await this.sendRequest({ type: 'shutdown', id: randomUUID() }, this.shutdownGraceMs)
-    } catch {
-      // The process is disposed below even when graceful shutdown fails.
-    }
+    } catch {}
     this.disposeProcess(new LightOcrProcessHostError('closed', 'OCR helper stopped'), true)
   }
 

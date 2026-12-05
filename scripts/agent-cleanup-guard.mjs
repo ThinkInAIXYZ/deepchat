@@ -59,7 +59,6 @@ function resolve(file, specifier) {
   return null
 }
 
-/** Native execution and direct ACP are separate owners; neither may reintroduce the retired loop. */
 export function findAgentBoundaryViolations(source, filePath) {
   const file = path.resolve(filePath)
   const result = []

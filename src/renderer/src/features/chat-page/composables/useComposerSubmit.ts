@@ -131,7 +131,6 @@ type ActiveSubmissionPreparation = {
 
 type UseComposerSubmitOptions = {
   sessionId: () => string
-  /** Session-view write gate; both values captured before every await chain. */
   currentRestoreRequestId: () => number
   canWriteSessionView: (sessionId: string, restoreRequestId: number) => boolean
   messageStore: MessageStore
@@ -150,7 +149,6 @@ type UseComposerSubmitOptions = {
   setManualCompacting: (sessionId: string, compacting: boolean) => void
   hasBlockingInteraction: () => boolean
   getActiveModelSelection: () => { providerId: string; modelId: string } | null
-  /** Outgoing-turn UX: pending-assistant placeholder and post-submit scrolling. */
   createPendingAssistantPlaceholder: (sessionId: string) => string
   clearPendingAssistantPlaceholder: (id?: string) => void
   schedulePostSubmitScrollToBottom: () => void
@@ -161,13 +159,6 @@ type UseComposerSubmitOptions = {
   t: (key: string, params?: Record<string, unknown>) => string
 }
 
-/**
- * Owns the composer draft (text + attachments) and every submit path — send,
- * queue, steer, slash-command, manual compaction — with the session-view write
- * gate re-checked after every await so a mid-flight session switch can never
- * write into the wrong session. Send-vs-queue-vs-steer priority given
- * `isGenerating` is decided here, in one place.
- */
 export function useComposerSubmit(options: UseComposerSubmitOptions) {
   const {
     messageStore,
@@ -491,10 +482,6 @@ export function useComposerSubmit(options: UseComposerSubmitOptions) {
 
   let composerDraftPersistTimer: ReturnType<typeof setTimeout> | null = null
 
-  /**
-   * Read-only snapshot of the live composer for persistence. Unlike `captureLiveDraft` it never
-   * bumps revisions or fingerprints, so a debounced background timer cannot perturb draft tracking.
-   */
   function captureDraftForPersistence(sessionId: string): ComposerSessionDraft {
     const deferredDraft =
       !chatInputRef.value && pendingHandleRestoreSessionId === sessionId
@@ -541,8 +528,6 @@ export function useComposerSubmit(options: UseComposerSubmitOptions) {
     }
   }
 
-  // Window teardown (app close / crash-free reload) can bypass the component unmount hook in
-  // Electron, so flush synchronously on pagehide/beforeunload as well.
   const flushComposerDraftOnPageHide = () => flushComposerDraftPersist()
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', flushComposerDraftOnPageHide)
@@ -647,16 +632,11 @@ export function useComposerSubmit(options: UseComposerSubmitOptions) {
   }
 
   function switchComposerSession(previousSessionId: string | undefined, sessionId: string): void {
-    // Flush any pending debounce before the editor starts to show another session's content, so a
-    // late timer can never persist the incoming draft under the outgoing session's storage key.
     if (composerDraftPersistTimer) {
       clearTimeout(composerDraftPersistTimer)
       composerDraftPersistTimer = null
     }
     const outgoingSessionId = previousSessionId || activeDraftSessionId
-    // On initial mount previousSessionId is undefined and outgoing === incoming, so there is no
-    // draft to take away — persisting the empty initial draft there would wipe a stored draft
-    // before it can be restored below.
     if (
       outgoingSessionId &&
       outgoingSessionId === activeDraftSessionId &&

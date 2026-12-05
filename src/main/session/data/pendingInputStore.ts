@@ -159,7 +159,6 @@ export class SessionPendingInputStore {
 
     const existing = this.decodePayload(row)
     const next = input
-    // Inline offsets refer to these exact strings, including whitespace around reference atoms.
     const existingText = existing.text
     const nextText = next.text
     const separator = existingText && nextText ? '\n\n' : ''
@@ -640,9 +639,7 @@ export class SessionPendingInputStore {
     try {
       const parsed = AttachmentPreparationSummarySchema.safeParse(JSON.parse(row.blocking_json))
       if (parsed.success) return parsed.data
-    } catch {
-      // Fall through to a body-free recovery result for corrupt derived queue metadata.
-    }
+    } catch {}
     return {
       status: 'needs_user_action',
       issues: [],

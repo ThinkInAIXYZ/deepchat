@@ -1,52 +1,40 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  upgradeErrorEvent,
-  upgradeProgressEvent,
-  upgradeStatusChangedEvent,
-  upgradeWillRestartEvent
-} from '@shared/contracts/events'
-import {
-  upgradeCheckRoute,
-  upgradeClearMockRoute,
-  upgradeGetStatusRoute,
-  upgradeMockDownloadedRoute,
-  upgradeOpenDownloadRoute,
-  upgradeRestartToUpdateRoute,
-  upgradeStartDownloadRoute
-} from '@shared/contracts/routes'
+import * as events from '@shared/contracts/events/upgrade.events'
+import * as routes from '@shared/contracts/routes/upgrade.routes'
+
 import { getDeepchatBridge } from './core'
 
 export function createUpgradeClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function getUpdateStatus() {
-    const result = await bridge.invoke(upgradeGetStatusRoute.name, {})
+    const result = await bridge.invoke(routes.upgradeGetStatusRoute.name, {})
     return result.snapshot
   }
 
   async function checkUpdate(type?: string) {
-    await bridge.invoke(upgradeCheckRoute.name, { type })
+    await bridge.invoke(routes.upgradeCheckRoute.name, { type })
   }
 
   async function goDownloadUpgrade(type: 'github' | 'official') {
-    await bridge.invoke(upgradeOpenDownloadRoute.name, { type })
+    await bridge.invoke(routes.upgradeOpenDownloadRoute.name, { type })
   }
 
   async function startDownloadUpdate() {
-    const result = await bridge.invoke(upgradeStartDownloadRoute.name, {})
+    const result = await bridge.invoke(routes.upgradeStartDownloadRoute.name, {})
     return result.started
   }
 
   async function mockDownloadedUpdate() {
-    const result = await bridge.invoke(upgradeMockDownloadedRoute.name, {})
+    const result = await bridge.invoke(routes.upgradeMockDownloadedRoute.name, {})
     return result.updated
   }
 
   async function clearMockUpdate() {
-    const result = await bridge.invoke(upgradeClearMockRoute.name, {})
+    const result = await bridge.invoke(routes.upgradeClearMockRoute.name, {})
     return result.updated
   }
 
   async function restartToUpdate() {
-    const result = await bridge.invoke(upgradeRestartToUpdateRoute.name, {})
+    const result = await bridge.invoke(routes.upgradeRestartToUpdateRoute.name, {})
     return result.restarted
   }
 
@@ -73,7 +61,7 @@ export function createUpgradeClient(bridge: DeepchatBridge = getDeepchatBridge()
       version: number
     }) => void
   ) {
-    return bridge.on(upgradeStatusChangedEvent.name, listener)
+    return bridge.on(events.upgradeStatusChangedEvent.name, listener)
   }
 
   function onProgress(
@@ -85,15 +73,15 @@ export function createUpgradeClient(bridge: DeepchatBridge = getDeepchatBridge()
       version: number
     }) => void
   ) {
-    return bridge.on(upgradeProgressEvent.name, listener)
+    return bridge.on(events.upgradeProgressEvent.name, listener)
   }
 
   function onWillRestart(listener: (payload: { version: number }) => void) {
-    return bridge.on(upgradeWillRestartEvent.name, listener)
+    return bridge.on(events.upgradeWillRestartEvent.name, listener)
   }
 
   function onError(listener: (payload: { error: string; version: number }) => void) {
-    return bridge.on(upgradeErrorEvent.name, listener)
+    return bridge.on(events.upgradeErrorEvent.name, listener)
   }
 
   return {

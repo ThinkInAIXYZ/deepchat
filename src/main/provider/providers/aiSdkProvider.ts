@@ -101,8 +101,6 @@ function toModelRecordArray(payload: unknown): Array<Record<string, unknown>> {
   return []
 }
 
-// LiteLLM `model_info.mode` -> the DeepChat model type whose route the proxy also serves.
-// `responses` aliases are served on chat completions too.
 const LITELLM_MODE_TYPES: Record<string, ModelType | undefined> = {
   chat: ModelType.Chat,
   responses: ModelType.Chat,
@@ -112,8 +110,6 @@ const LITELLM_MODE_TYPES: Record<string, ModelType | undefined> = {
   audio_speech: ModelType.TTS
 }
 
-// LiteLLM `litellm_provider` -> model group, e.g. `vertex_ai-language-models` -> `vertex_ai` and
-// `text-completion-codestral` -> `codestral`.
 function toLiteLLMProviderGroup(value: unknown): string {
   if (typeof value !== 'string' || !value) return 'default'
   return value.replace(/^text-completion-/i, '').split('-')[0] || 'default'
@@ -123,8 +119,6 @@ function toPositiveFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-// Id fragments that mark a catalog entry as clearly not a chat model, for public catalogs that
-// carry no capability field (embedding, rerank, image, audio, speech).
 const NON_CHAT_MODEL_ID_PATTERNS = [
   'embed',
   'rerank',
@@ -200,8 +194,6 @@ export class AiSdkProvider extends BaseLLMProvider {
       ...decision.providerPatch
     }
 
-    // Older built-in Fireworks configs omitted /v1. Normalize only that official endpoint;
-    // never rewrite a custom proxy or mutate the user's saved configuration.
     if (
       this.definition.providerDbSourceId === 'fireworks-ai' &&
       /^https:\/\/api\.fireworks\.ai\/inference\/?$/.test(base.baseUrl)
@@ -304,7 +296,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     }
 
     try {
-      // Refresh Grok OAuth tokens before model/list requests that use sync headers.
       const runtimeProvider = this.getRuntimeProvider(resolvedDecision)
       const useGrokOAuth =
         shouldUseXaiGrokOAuthFetch(runtimeProvider) && isTrustedXaiApiEndpoint(url)
@@ -381,7 +372,6 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
-      // Infer documents Responses tool continuation for GPT. Other families use different reasoning records.
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||
@@ -599,7 +589,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     }))
   }
 
-  /** The signed-in account's own model list, in server order; hidden and media models are omitted. */
   private async fetchChatGPTModels(): Promise<MODEL_META[]> {
     const accessToken = await getGlobalChatGPTAuth().getAccessToken()
     const { signal, dispose } = this.createModelRequestSignal({
@@ -619,7 +608,6 @@ export class AiSdkProvider extends BaseLLMProvider {
         )
       }
       const payload: unknown = await response.json()
-      // An invalid envelope must not pass as an empty catalog and delete the saved models.
       if (
         !payload ||
         typeof payload !== 'object' ||
@@ -628,7 +616,6 @@ export class AiSdkProvider extends BaseLLMProvider {
         throw new Error('Invalid ChatGPT model list JSON response')
       }
       const list = (payload as { models: unknown[] }).models
-      // One malformed entry must not hide the account's other models.
       const records = list.filter(
         (record): record is Record<string, unknown> =>
           Boolean(record) && typeof record === 'object' && !Array.isArray(record)
@@ -649,8 +636,6 @@ export class AiSdkProvider extends BaseLLMProvider {
           typeof record.display_name === 'string' && record.display_name.trim()
             ? record.display_name.trim()
             : id
-        // The account catalog states these limits for this plan; they take precedence over the
-        // public API catalog, whose context window is larger than the plan grants.
         const contextLength =
           typeof record.context_window === 'number' && record.context_window > 0
             ? record.context_window
@@ -667,7 +652,6 @@ export class AiSdkProvider extends BaseLLMProvider {
             providerId: this.provider.id,
             isCustom: false,
             type: ModelType.Chat,
-            // Every listed model runs local tools through Responses function calls.
             functionCall: true,
             ...(contextLength ? { contextLength } : {}),
             ...(modalities ? { vision: modalities.includes('image') } : {}),
@@ -1025,11 +1009,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     }
   }
 
-  /**
-   * Requesty lists its curated managed policies (short ids such as `gpt-5.4-mini`) separately from
-   * the full `vendor/model` catalog. Both are valid chat model ids, so both are listed, managed
-   * policies first. The catalog request is authenticated and doubles as the key check.
-   */
   private async fetchRequestyModels(): Promise<MODEL_META[]> {
     const timeout = this.getModelFetchTimeout()
     const catalog = await this.fetchOpenAIModelRecords({ timeout })
@@ -1079,17 +1058,10 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /** LiteLLM management routes (`/model/info`, `/key/info`) live at the proxy root, not `/v1`. */
   private getLiteLLMProxyRoot(): string {
     return (this.provider.baseUrl || '').replace(/\/+$/, '').replace(/\/v1$/i, '')
   }
 
-  /**
-   * LiteLLM model names are aliases chosen by whoever runs the proxy, so the shared model catalog
-   * cannot describe them. The proxy's `/model/info` carries the routed model's mode, limits and
-   * capabilities per alias; `/models` (ids only) is the fallback when the proxy returns no model
-   * records or the key cannot read them (401, 403, 404). Other errors are surfaced.
-   */
   private async fetchLiteLLMModels(): Promise<MODEL_META[]> {
     const timeout = this.getModelFetchTimeout()
     const infoUrl = `${this.getLiteLLMProxyRoot()}/model/info`
@@ -1106,7 +1078,6 @@ export class AiSdkProvider extends BaseLLMProvider {
       records = []
     }
 
-    // Single-model CLI proxies return a data object with a wildcard name; /models has callable IDs.
     if (records.length === 0) {
       const listed = await this.fetchDefaultOpenAIModels({ timeout })
       return listed.filter((model) => !model.id.includes('*'))
@@ -1119,8 +1090,6 @@ export class AiSdkProvider extends BaseLLMProvider {
         record.model_info && typeof record.model_info === 'object'
           ? (record.model_info as Record<string, unknown>)
           : {}
-      // Modes without a DeepChat route (rerank, audio_transcription, moderation, ...) are skipped,
-      // and so are wildcard routes (`*`, `openai/*`), which are patterns rather than callable names.
       const type = LITELLM_MODE_TYPES[typeof info.mode === 'string' ? info.mode : 'chat']
       if (!modelId || modelId.includes('*') || !type) {
         continue
@@ -1129,8 +1098,6 @@ export class AiSdkProvider extends BaseLLMProvider {
       const maxTokens = toPositiveFiniteNumber(info.max_output_tokens)
       const existing = models.get(modelId)
       if (existing) {
-        // Deployments of one alias are load balanced, so a request can land on any of them: keep
-        // the smallest limits and only the capabilities every deployment reports.
         if (contextLength !== undefined) {
           existing.contextLength = Math.min(existing.contextLength ?? contextLength, contextLength)
         }
@@ -1164,7 +1131,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return [...models.values()]
   }
 
-  /** Keep Rapid-MLX text models, including cards from older servers without capabilities. */
   private async fetchRapidMlxModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
@@ -1191,11 +1157,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /**
-   * OpenLLM's `/v1/models` cards carry `capabilities`, `context_window` and `max_output_tokens`.
-   * List the chat models and read those facts; ids are kept verbatim (aliases and
-   * `<provider>/<model>` ids).
-   */
   private async fetchOpenLLMModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
@@ -1232,10 +1193,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /**
-   * DemonRoute exposes a standard OpenAI-compatible model catalog at `{baseUrl}/models`.
-   * The catalog request is authenticated and doubles as the key check.
-   */
   private async fetchDemonRouteModels(): Promise<MODEL_META[]> {
     const timeout = this.getModelFetchTimeout()
     const catalog = await this.fetchOpenAIModelRecords({ timeout })
@@ -1265,10 +1222,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /**
-   * Runcrate's public catalog also lists image, video, audio and embedding models.
-   * Keep the text-in, text-out models and read the limits and features it publishes.
-   */
   private async fetchRuncrateModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const toStrings = (value: unknown): string[] | undefined =>
@@ -1308,10 +1261,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /**
-   * CloudGPU's public catalog answers without a key and has no capability field. List every id
-   * except the ones that are clearly not chat models (embedding, rerank, image, audio, speech).
-   */
   private async fetchCloudgpuModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
@@ -1335,12 +1284,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /**
-   * Obscurify.ai's public catalog answers without a key and publishes each model's context length
-   * and whether it accepts tools. It also lists models that are not chat models: decision models
-   * (flagged `decisions: true`, which include the Jev judgment models) and an image model. Those are
-   * left out so they cannot be picked in chat.
-   */
   private async fetchObscurifyModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
@@ -1369,11 +1312,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /**
-   * UncensoredLabs's `/v1/models` catalog lists chat models with their display name, limits,
-   * capability strings (`text`, `streaming`, `tools`, `images`), and supported `reasoning_efforts`.
-   * Fields left out by the catalog stay unset rather than being guessed.
-   */
   private async fetchUncensoredLabsModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
@@ -1435,12 +1373,6 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  /**
-   * Wiro AI's `/v1/models` catalog needs the key and lists chat models only. Each record publishes
-   * the context length, the output limit, the input modalities and whether the model accepts
-   * tools; a value the catalog leaves out is not guessed. Ids are lowercase `owner/model` and are
-   * kept verbatim.
-   */
   private async fetchWiroModels(): Promise<MODEL_META[]> {
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
@@ -1575,7 +1507,6 @@ export class AiSdkProvider extends BaseLLMProvider {
   }
 
   private async fetchLazuModels(): Promise<MODEL_META[]> {
-    // Unlike /v1/models, the scoped catalog requires a key even for an empty model list.
     const baseUrl = (this.provider.baseUrl || 'https://api.lazu.ai/v1').replace(/\/+$/, '')
     const catalog = await this.requestProviderJson<{
       data?: Array<{
@@ -1760,7 +1691,6 @@ export class AiSdkProvider extends BaseLLMProvider {
         return keyStatus
       }
       case 'litellm': {
-        // Spend and budget exist for virtual keys only; a keyless proxy or the master key has none.
         if (!this.provider.apiKey) return null
         const { signal, dispose } = this.createModelRequestSignal({
           timeout: this.getModelFetchTimeout()
@@ -1781,7 +1711,6 @@ export class AiSdkProvider extends BaseLLMProvider {
           const payload = (await response.json()) as {
             info?: { spend?: number | null; max_budget?: number | null }
           }
-          // Per-request spend is often below a cent; keep enough digits to show it.
           const usd = (value: number) => `$${value.toFixed(Math.abs(value) < 0.01 ? 6 : 2)}`
           const spend = Number(payload.info?.spend ?? 0)
           const keyStatus: KeyStatus = { usage: usd(spend) }
@@ -1926,7 +1855,6 @@ export class AiSdkProvider extends BaseLLMProvider {
         if (!balance || !Number.isFinite(balance.available_usd)) {
           throw new Error('Invalid UberLLM balance response')
         }
-        // Prepaid credit is not required for requests routed through a BYOK provider.
         return { limit_remaining: `$${balance.available_usd}` }
       }
       case 'modelscope': {

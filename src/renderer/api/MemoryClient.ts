@@ -1,66 +1,36 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  memoryAddRoute,
-  memoryApproveDirectiveRoute,
-  memoryArchiveRoute,
-  memoryApprovePersonaDraftRoute,
-  memoryClearRoute,
-  memoryCreateDirectiveRoute,
-  memoryDeleteRoute,
-  memoryDeleteDirectiveRoute,
-  memoryGetImpactRoute,
-  memoryArchiveImpactRoute,
-  memoryGetArchiveCandidateLifecyclePreviewRoute,
-  memoryGetByIdsRoute,
-  memoryGetSourceSpanRoute,
-  memoryGetHealthRoute,
-  memoryGetLifecycleRoute,
-  memoryGetLineageRoute,
-  memoryGetStatusRoute,
-  memoryListAuditEventsRoute,
-  memoryListConflictsRoute,
-  memoryListDirectivesRoute,
-  memoryListPersonaDraftsRoute,
-  memoryListPersonaVersionsRoute,
-  memoryPageRoute,
-  memoryListViewManifestsRoute,
-  memoryRejectDirectiveRoute,
-  memoryRejectPersonaDraftRoute,
-  memoryReindexRoute,
-  memoryResolveConflictRoute,
-  memoryRestoreRoute,
-  memoryRollbackPersonaRoute,
-  memorySearchRoute,
-  memorySetPersonaAnchorRoute,
-  memoryUpdateRoute,
-  type MemoryAddResult,
-  type MemoryArchiveCandidateLifecyclePreview,
-  type MemoryConflictItem,
-  type MemoryAuditEvent,
-  type MemoryDirectiveCreateInput,
-  type MemoryDirectiveCommandResult,
-  type MemoryDirectiveItem,
-  type MemoryHealthDto,
-  type MemoryItem,
-  type MemoryPage,
-  type MemoryLifecycle,
-  type MemoryLineageCursor,
-  type MemoryLineagePage,
-  type MemoryImpactPage,
-  type MemoryCommandResult,
-  type MemorySearchResult,
-  type MemoryScopeContextInput,
-  type MemoryScopeInput,
-  type MemorySourceSpan,
-  type MemoryStatusDto,
-  type MemoryUpdateResult,
-  type MemoryViewManifest
+import * as routes from '@shared/contracts/routes/memory.routes'
+import * as events from '@shared/contracts/events/memory.events'
+import type {
+  MemoryAddResult,
+  MemoryArchiveCandidateLifecyclePreview,
+  MemoryConflictItem,
+  MemoryAuditEvent,
+  MemoryDirectiveCreateInput,
+  MemoryDirectiveCommandResult,
+  MemoryDirectiveItem,
+  MemoryHealthDto,
+  MemoryItem,
+  MemoryPage,
+  MemoryLifecycle,
+  MemoryLineageCursor,
+  MemoryLineagePage,
+  MemoryImpactPage,
+  MemoryCommandResult,
+  MemorySearchResult,
+  MemoryScopeContextInput,
+  MemoryScopeInput,
+  MemorySourceSpan,
+  MemoryStatusDto,
+  MemoryUpdateResult,
+  MemoryViewManifest
 } from '@shared/contracts/routes'
-import { memoryUpdatedEvent, type DeepchatEventPayload } from '@shared/contracts/events'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
+
 import type { AgentMemoryCategory } from '@shared/types/agent-memory'
 import { getDeepchatBridge } from './core'
 
-export type MemoryUpdatedPayload = DeepchatEventPayload<typeof memoryUpdatedEvent.name>
+export type MemoryUpdatedPayload = DeepchatEventPayload<typeof events.memoryUpdatedEvent.name>
 
 type MemoryAddKind = 'episodic' | 'semantic'
 type MemoryAddInputBase = {
@@ -98,7 +68,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     agentId: string,
     options: { cursor?: string; limit?: number } = {}
   ): Promise<MemoryPage> {
-    return bridge.invoke(memoryPageRoute.name, {
+    return bridge.invoke(routes.memoryPageRoute.name, {
       agentId,
       cursor: options.cursor,
       limit: options.limit
@@ -106,17 +76,17 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
   }
 
   async function getStatus(agentId: string): Promise<MemoryStatusDto> {
-    const result = await bridge.invoke(memoryGetStatusRoute.name, { agentId })
+    const result = await bridge.invoke(routes.memoryGetStatusRoute.name, { agentId })
     return result.status
   }
 
   async function getHealth(agentId: string): Promise<MemoryHealthDto> {
-    const result = await bridge.invoke(memoryGetHealthRoute.name, { agentId })
+    const result = await bridge.invoke(routes.memoryGetHealthRoute.name, { agentId })
     return result.health
   }
 
   async function getLifecycle(agentId: string, memoryId: string): Promise<MemoryLifecycle | null> {
-    const result = await bridge.invoke(memoryGetLifecycleRoute.name, { agentId, memoryId })
+    const result = await bridge.invoke(routes.memoryGetLifecycleRoute.name, { agentId, memoryId })
     return result.lifecycle
   }
 
@@ -126,7 +96,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     direction: 'parents' | 'children',
     options: { cursor?: MemoryLineageCursor | null; limit?: number } = {}
   ): Promise<MemoryLineagePage | null> {
-    const result = await bridge.invoke(memoryGetLineageRoute.name, {
+    const result = await bridge.invoke(routes.memoryGetLineageRoute.name, {
       agentId,
       memoryId,
       direction,
@@ -141,7 +111,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     memoryId: string,
     options: { cursor?: MemoryLineageCursor | null; limit?: number } = {}
   ): Promise<MemoryImpactPage | null> {
-    const result = await bridge.invoke(memoryGetImpactRoute.name, {
+    const result = await bridge.invoke(routes.memoryGetImpactRoute.name, {
       agentId,
       memoryId,
       cursor: options.cursor,
@@ -153,7 +123,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
   async function getArchiveCandidateLifecyclePreview(
     agentId: string
   ): Promise<MemoryArchiveCandidateLifecyclePreview> {
-    const result = await bridge.invoke(memoryGetArchiveCandidateLifecyclePreviewRoute.name, {
+    const result = await bridge.invoke(routes.memoryGetArchiveCandidateLifecyclePreviewRoute.name, {
       agentId
     })
     return result.preview
@@ -164,7 +134,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     query: string,
     options?: { limit?: number; scopeContext?: MemoryScopeContextInput }
   ): Promise<MemorySearchResult[]> {
-    const result = await bridge.invoke(memorySearchRoute.name, {
+    const result = await bridge.invoke(routes.memorySearchRoute.name, {
       agentId,
       query,
       limit: options?.limit,
@@ -187,7 +157,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
       payload.kind = input.kind
     }
 
-    const result = await bridge.invoke(memoryAddRoute.name, payload)
+    const result = await bridge.invoke(routes.memoryAddRoute.name, payload)
     return result.result
   }
 
@@ -196,12 +166,12 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     memoryId: string,
     patch: MemoryUpdateInput
   ): Promise<MemoryUpdateResult> {
-    const result = await bridge.invoke(memoryUpdateRoute.name, { agentId, memoryId, patch })
+    const result = await bridge.invoke(routes.memoryUpdateRoute.name, { agentId, memoryId, patch })
     return result.result
   }
 
   async function getByIds(agentId: string, memoryIds: string[]): Promise<MemoryItem[]> {
-    const result = await bridge.invoke(memoryGetByIdsRoute.name, { agentId, memoryIds })
+    const result = await bridge.invoke(routes.memoryGetByIdsRoute.name, { agentId, memoryIds })
     return result.memories
   }
 
@@ -217,7 +187,10 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
       limit?: number
     }
   ): Promise<MemoryAuditEvent[]> {
-    const result = await bridge.invoke(memoryListAuditEventsRoute.name, { agentId, ...options })
+    const result = await bridge.invoke(routes.memoryListAuditEventsRoute.name, {
+      agentId,
+      ...options
+    })
     return result.events
   }
 
@@ -225,7 +198,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     agentId: string,
     options?: { sessionId?: string; messageId?: string; limit?: number }
   ): Promise<MemoryViewManifest[]> {
-    const result = await bridge.invoke(memoryListViewManifestsRoute.name, {
+    const result = await bridge.invoke(routes.memoryListViewManifestsRoute.name, {
       agentId,
       sessionId: options?.sessionId,
       messageId: options?.messageId,
@@ -235,11 +208,11 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
   }
 
   async function remove(agentId: string, memoryId: string): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryDeleteRoute.name, { agentId, memoryId })
+    return bridge.invoke(routes.memoryDeleteRoute.name, { agentId, memoryId })
   }
 
   async function archive(agentId: string, memoryId: string): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryArchiveRoute.name, { agentId, memoryId })
+    return bridge.invoke(routes.memoryArchiveRoute.name, { agentId, memoryId })
   }
 
   async function archiveImpact(
@@ -248,7 +221,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     derivedMemoryId: string,
     expectedRevision: number
   ): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryArchiveImpactRoute.name, {
+    return bridge.invoke(routes.memoryArchiveImpactRoute.name, {
       agentId,
       memoryId,
       derivedMemoryId,
@@ -259,24 +232,24 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
   async function clear(
     agentId: string
   ): Promise<{ removed: number; cleanupPendingRestart: boolean }> {
-    return bridge.invoke(memoryClearRoute.name, { agentId })
+    return bridge.invoke(routes.memoryClearRoute.name, { agentId })
   }
 
   async function restore(agentId: string, memoryId: string): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryRestoreRoute.name, { agentId, memoryId })
+    return bridge.invoke(routes.memoryRestoreRoute.name, { agentId, memoryId })
   }
 
   async function reindex(agentId: string): Promise<{ started: boolean }> {
-    return bridge.invoke(memoryReindexRoute.name, { agentId })
+    return bridge.invoke(routes.memoryReindexRoute.name, { agentId })
   }
 
   async function getSourceSpan(agentId: string, memoryId: string): Promise<MemorySourceSpan> {
-    const result = await bridge.invoke(memoryGetSourceSpanRoute.name, { agentId, memoryId })
+    const result = await bridge.invoke(routes.memoryGetSourceSpanRoute.name, { agentId, memoryId })
     return result.span
   }
 
   async function listConflicts(agentId: string): Promise<MemoryConflictItem[]> {
-    const result = await bridge.invoke(memoryListConflictsRoute.name, { agentId })
+    const result = await bridge.invoke(routes.memoryListConflictsRoute.name, { agentId })
     return result.conflicts
   }
 
@@ -285,7 +258,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     challengerId: string,
     outcome: 'keep_target' | 'keep_challenger' | 'keep_both'
   ): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryResolveConflictRoute.name, {
+    return bridge.invoke(routes.memoryResolveConflictRoute.name, {
       agentId,
       challengerId,
       outcome
@@ -293,16 +266,16 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
   }
 
   async function listPersonaVersions(agentId: string): Promise<MemoryItem[]> {
-    const result = await bridge.invoke(memoryListPersonaVersionsRoute.name, { agentId })
+    const result = await bridge.invoke(routes.memoryListPersonaVersionsRoute.name, { agentId })
     return result.versions
   }
 
   async function rollbackPersona(agentId: string, versionId: string): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryRollbackPersonaRoute.name, { agentId, versionId })
+    return bridge.invoke(routes.memoryRollbackPersonaRoute.name, { agentId, versionId })
   }
 
   async function listPersonaDrafts(agentId: string): Promise<MemoryItem[]> {
-    const result = await bridge.invoke(memoryListPersonaDraftsRoute.name, { agentId })
+    const result = await bridge.invoke(routes.memoryListPersonaDraftsRoute.name, { agentId })
     return result.drafts
   }
 
@@ -310,14 +283,14 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     agentId: string,
     draftId: string
   ): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryApprovePersonaDraftRoute.name, { agentId, draftId })
+    return bridge.invoke(routes.memoryApprovePersonaDraftRoute.name, { agentId, draftId })
   }
 
   async function rejectPersonaDraft(
     agentId: string,
     draftId: string
   ): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryRejectPersonaDraftRoute.name, { agentId, draftId })
+    return bridge.invoke(routes.memoryRejectPersonaDraftRoute.name, { agentId, draftId })
   }
 
   async function setPersonaAnchor(
@@ -325,7 +298,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     versionId: string,
     anchored: boolean
   ): Promise<MemoryCommandResult> {
-    return bridge.invoke(memorySetPersonaAnchorRoute.name, {
+    return bridge.invoke(routes.memorySetPersonaAnchorRoute.name, {
       agentId,
       versionId,
       anchored
@@ -339,7 +312,7 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
       limit?: number
     } = {}
   ): Promise<MemoryDirectiveItem[]> {
-    const result = await bridge.invoke(memoryListDirectivesRoute.name, {
+    const result = await bridge.invoke(routes.memoryListDirectivesRoute.name, {
       agentId,
       statuses: options.statuses,
       limit: options.limit
@@ -351,32 +324,32 @@ export function createMemoryClient(bridge: DeepchatBridge = getDeepchatBridge())
     agentId: string,
     directive: MemoryDirectiveCreateInput
   ): Promise<MemoryDirectiveCommandResult> {
-    return bridge.invoke(memoryCreateDirectiveRoute.name, { agentId, directive })
+    return bridge.invoke(routes.memoryCreateDirectiveRoute.name, { agentId, directive })
   }
 
   async function approveDirective(
     agentId: string,
     directiveId: string
   ): Promise<MemoryDirectiveCommandResult> {
-    return bridge.invoke(memoryApproveDirectiveRoute.name, { agentId, directiveId })
+    return bridge.invoke(routes.memoryApproveDirectiveRoute.name, { agentId, directiveId })
   }
 
   async function rejectDirective(
     agentId: string,
     directiveId: string
   ): Promise<MemoryDirectiveCommandResult> {
-    return bridge.invoke(memoryRejectDirectiveRoute.name, { agentId, directiveId })
+    return bridge.invoke(routes.memoryRejectDirectiveRoute.name, { agentId, directiveId })
   }
 
   async function deleteDirective(
     agentId: string,
     directiveId: string
   ): Promise<MemoryCommandResult> {
-    return bridge.invoke(memoryDeleteDirectiveRoute.name, { agentId, directiveId })
+    return bridge.invoke(routes.memoryDeleteDirectiveRoute.name, { agentId, directiveId })
   }
 
   function onUpdated(listener: (payload: MemoryUpdatedPayload) => void): () => void {
-    return bridge.on(memoryUpdatedEvent.name, listener)
+    return bridge.on(events.memoryUpdatedEvent.name, listener)
   }
 
   return {

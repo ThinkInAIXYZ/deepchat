@@ -9,7 +9,6 @@
     </span>
 
     <div class="shrink-0 flex items-center gap-1">
-      <!-- 减小按钮 -->
       <DcButton
         variant="outline"
         size="icon"
@@ -22,7 +21,6 @@
         :disabled="fileMaxSize <= minSize"
       />
 
-      <!-- 当前值 / 输入框 -->
       <div class="relative">
         <Input
           :aria-label="`${t('settings.common.fileMaxSize')} (MB)`"
@@ -35,7 +33,6 @@
         />
       </div>
 
-      <!-- 增大按钮 -->
       <DcButton
         variant="outline"
         size="icon"
@@ -50,7 +47,6 @@
 
       <span role="status" class="sr-only">{{ fileMaxSize }} MB</span>
 
-      <!-- 单位 -->
       <span class="text-xs text-muted-foreground ml-1">{{ 'MB' }}</span>
     </div>
   </div>
@@ -68,9 +64,9 @@ const { t } = useI18n()
 const configClient = createConfigClient()
 
 const minSize = 1
-const maxSize = 1024 // 1024MB
+const maxSize = 1024
 
-const fileMaxSize = ref(30) // 默认值
+const fileMaxSize = ref(30)
 
 const handleChange = async (value: string | number) => {
   const numValue = typeof value === 'string' ? parseInt(value, 10) : value

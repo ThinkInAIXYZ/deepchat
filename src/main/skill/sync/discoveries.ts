@@ -5,8 +5,6 @@ export function compareWithCacheAndSkills(
   cache: ScanCache | null,
   existingSkillNames: Set<string>
 ): NewDiscovery[] {
-  // Persisted cache is not runtime-validated. Ignore malformed entries so a
-  // successful scan can replace it instead of failing in both execution paths.
   const cacheMap = new Map<string, Set<string>>()
   if (Array.isArray(cache?.tools)) {
     for (const tool of cache.tools) {

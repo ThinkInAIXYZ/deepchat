@@ -107,9 +107,6 @@ describe('ProviderSettings provider model capability mapping', () => {
       const { ProviderSettings, modelCapabilities } = await loadProviderSettings()
       const { SessionAssignmentPolicy } = await import('../../../src/main/session/assignmentPolicy')
       vi.spyOn(modelCapabilities, 'getProviderCapabilityModelMatch').mockReturnValue(undefined)
-      // Provider IDs are matched case-sensitively, like the SQLite provider_models lookup for
-      // provider-listed and manually added models. The config stub is stricter than the real
-      // ModelConfigHelper, which also tries a lowercased key.
       const stored = { provider: new Map(), custom: new Map(), config: new Map() }
       stored[source].set(providerId, [{ id: 'my-local-model', name: 'My Local Model' }])
       const hasUserConfig = (mid: string, pid: string) =>

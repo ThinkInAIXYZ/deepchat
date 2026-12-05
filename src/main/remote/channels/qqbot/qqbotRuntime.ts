@@ -1,3 +1,4 @@
+import { getSnapshotDeliverySegments } from '../../delivery/segments'
 import {
   FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
@@ -7,6 +8,7 @@ import {
   type QQBotRuntimeStatusSnapshot,
   type QQBotTransportTarget
 } from '../../types'
+import { EndpointOperationQueue } from '../endpointOperationQueue'
 import { RemoteBindingStore } from '../../binding/store'
 import { REMOTE_NO_RESPONSE_TEXT } from '../../conversation/blockRenderer'
 import type { QQBotCommandRouteResult } from './commandRouter'
@@ -73,7 +75,9 @@ export class QQBotRuntime {
     botUser: null
   }
   private readonly processedInboundByMessage = new Map<string, QQBotProcessedInboundEntry>()
-  private readonly endpointOperations = new Map<string, Promise<void>>()
+  private readonly endpointOperations = new EndpointOperationQueue((runId) =>
+    this.isCurrentRun(runId)
+  )
   private readonly endpointToolBuffers = new Map<string, QQBotToolBufferState>()
 
   constructor(private readonly deps: QQBotRuntimeDeps) {
@@ -178,7 +182,7 @@ export class QQBotRuntime {
       return
     }
 
-    this.enqueueEndpointOperation(endpointKey, runId, async () => {
+    this.endpointOperations.enqueue(endpointKey, runId, async () => {
       await this.processInboundMessage(parsed, runId)
     })
   }
@@ -214,30 +218,6 @@ export class QQBotRuntime {
       }
       this.processedInboundByMessage.delete(messageKey)
     }
-  }
-
-  private enqueueEndpointOperation(
-    endpointKey: string,
-    runId: number,
-    operation: () => Promise<void>
-  ): void {
-    const previous = this.endpointOperations.get(endpointKey) ?? Promise.resolve()
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        if (!this.isCurrentRun(runId)) {
-          return
-        }
-
-        await operation()
-      })
-      .finally(() => {
-        if (this.endpointOperations.get(endpointKey) === next) {
-          this.endpointOperations.delete(endpointKey)
-        }
-      })
-
-    this.endpointOperations.set(endpointKey, next)
   }
 
   private async processInboundMessage(parsed: QQBotInboundMessage, runId: number): Promise<void> {
@@ -332,7 +312,7 @@ export class QQBotRuntime {
       }
 
       const sourceMessageId = this.getConversationSourceMessageId(message, execution, snapshot)
-      const deliverySegments = this.getSnapshotDeliverySegments(snapshot, sourceMessageId)
+      const deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
       const timedOut = Date.now() - startedAt >= FEISHU_CONVERSATION_POLL_TIMEOUT_MS
       this.syncToolBuffer(endpointKey, sourceMessageId, deliverySegments, {
         flushTrailingBatch: snapshot.completed || timedOut
@@ -401,43 +381,6 @@ export class QQBotRuntime {
       message.messageId?.trim() ||
       null
     )
-  }
-
-  private getSnapshotDeliverySegments(
-    snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>,
-    sourceMessageId: string | null
-  ): RemoteDeliverySegment[] {
-    if (snapshot.deliverySegments !== undefined) {
-      return snapshot.deliverySegments.filter((segment) => segment.text.trim().length > 0)
-    }
-
-    if (!sourceMessageId) {
-      return []
-    }
-
-    const segments: RemoteDeliverySegment[] = []
-    const traceText = snapshot.traceText?.trim() || ''
-    const answerText = snapshot.text?.trim() || ''
-
-    if (traceText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:process`,
-        kind: 'process',
-        text: traceText,
-        sourceMessageId
-      })
-    }
-
-    if (answerText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:answer`,
-        kind: 'answer',
-        text: answerText,
-        sourceMessageId
-      })
-    }
-
-    return segments
   }
 
   private syncToolBuffer(

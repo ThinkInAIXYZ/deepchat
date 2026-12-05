@@ -3,61 +3,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { normalizeArch, normalizePlatform, parseArgs } from './lib/native-target.mjs'
 
 const SMOKE_CONTENT = Buffer.from('deepchat-opendal-smoke')
 const REQUIRED_CONSTRUCTORS = ['Operator', 'RetryLayer', 'TimeoutLayer']
 
-export function parseArgs(argv) {
-  const options = {}
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index]
-    if (arg === '--') continue
-    if (!arg.startsWith('--')) continue
-    const [rawKey, inlineValue] = arg.slice(2).split('=', 2)
-    let value = inlineValue
-    if (value === undefined) {
-      const next = argv[index + 1]
-      if (next === undefined || next === '--' || next.startsWith('--')) {
-        throw new Error(`Missing value for --${rawKey}`)
-      }
-      value = next
-      index += 1
-    }
-    options[rawKey] = value
-  }
-  return options
-}
-
-function normalizePlatform(value) {
-  switch (value) {
-    case 'darwin':
-    case 'mac':
-    case 'macos':
-    case 'osx':
-      return 'darwin'
-    case 'win32':
-    case 'windows':
-    case 'win':
-      return 'win32'
-    case 'linux':
-      return 'linux'
-    default:
-      throw new Error(`Unsupported OpenDAL platform: ${value}`)
-  }
-}
-
-function normalizeArch(value) {
-  switch (value) {
-    case 'x64':
-    case 'amd64':
-      return 'x64'
-    case 'arm64':
-    case 'aarch64':
-      return 'arm64'
-    default:
-      throw new Error(`Unsupported OpenDAL architecture: ${value}`)
-  }
-}
+export { parseArgs }
 
 function getOpendalNativePackage(platform, arch) {
   switch (`${platform}:${arch}`) {
@@ -213,8 +164,8 @@ async function smokeNodeModules({ nodeModulesDir, platform, arch, label }) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2))
-  const platform = args.platform ? normalizePlatform(args.platform) : process.platform
-  const arch = args.arch ? normalizeArch(args.arch) : process.arch
+  const platform = args.platform ? normalizePlatform(args.platform, 'OpenDAL') : process.platform
+  const arch = args.arch ? normalizeArch(args.arch, 'OpenDAL') : process.arch
   const projectDir = path.resolve(args.projectDir ?? args['project-dir'] ?? process.cwd())
   const resourcesPath = args.resourcesPath ?? args['resources-path']
 

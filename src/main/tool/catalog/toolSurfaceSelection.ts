@@ -55,9 +55,7 @@ export interface ToolSurfacePolicySelectionInputs {
 
 export interface AutomaticToolSurfaceRunModeAssignment {
   readonly mode: 'automatic'
-  /** A trusted rollout result backed by measured provider/model evidence, never an inference. */
   readonly cliProgrammaticCapability: 'proven' | 'unproven'
-  /** Optional cross-process rollout hint. Process-live history fills this when absent. */
   readonly previousMode?: Exclude<ToolSurfaceMode, 'legacy'>
 }
 
@@ -140,7 +138,6 @@ function isBoundedAdapterHistoryScopeField(value: string): boolean {
   )
 }
 
-/** Process-live cache-stability hint. It never grants eligibility or survives an instance reset. */
 export class ToolSurfaceAdapterHistory {
   private readonly entriesByInstance = new WeakMap<
     SessionResourceHandle,

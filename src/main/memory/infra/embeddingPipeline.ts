@@ -1119,8 +1119,6 @@ export class EmbeddingPipeline {
             this.ports.vectorStore.isGenerationCurrent(agentId, generation)
           if (!store.isUsable() || !isCurrent()) return { verified: false, generation }
 
-          // Coverage is bounded by the lease deadline, not the embedding drain's batch budget.
-          // Yield even on synchronous SQLite pages so the deadline and cancellation can run.
           const missingIds = new Set<string>()
           let afterId: string | null = null
           while (isCurrent()) {
@@ -1151,9 +1149,6 @@ export class EmbeddingPipeline {
             await this.waitForBackgroundTick()
           }
           if (!isCurrent()) return { verified: false, generation }
-          // A ready row without a vector only needs its own embedding again. Requeueing exactly
-          // those rows removes them from the ready set, so the certificate below stays truthful
-          // and the ordinary backfill drain repairs them without resetting the store.
           if (missingIds.size > 0) {
             let requeued = 0
             let remaining = missingIds.size

@@ -15,7 +15,6 @@ export async function validateStapledTicket(artifactPath, runCommand) {
       return
     } catch (error) {
       const output = [error.message, error.stdout, error.stderr].filter(Boolean).join('\n')
-      // EX_NOHOST also covers unexpected ticket-service responses; validation still must pass.
       if (error.code !== 68 || attempt === 3) {
         throw new Error(
           `Notarization ticket validation failed (exit ${error.code ?? 'unknown'}): ${artifactPath}\n${output}`,

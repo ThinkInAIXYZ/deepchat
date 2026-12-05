@@ -154,7 +154,6 @@ export const useChatSessionStore = defineStore('chat-session', () => {
           summary: attachmentPreparation
         })
       }
-      // Creation is durable even if the user has navigated elsewhere while it was pending.
       commitSessionSnapshot(session)
       if (activationNavigationRequestId === requestId) {
         setActiveSessionId(session.id)
@@ -170,7 +169,6 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     } catch (createError) {
       if (input.draftSessionId) {
         try {
-          // The reply can be lost after the draft was promoted, before any message is projected.
           const recovered = await sessionClient.restore(input.draftSessionId, 1)
           const session = recovered.session
           if (session && !session.isDraft) {
@@ -276,7 +274,6 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     error.value = null
     const requestId = createActivationNavigationRequest()
     if (expectedTapeIncarnationId !== undefined) {
-      // Reference validation is part of navigation, so newer selections/close cancel it too.
       try {
         await sessionClient.resolveReference({ sessionId, expectedTapeIncarnationId })
       } catch (referenceError) {

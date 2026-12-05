@@ -604,9 +604,6 @@ function createTapeTableMock() {
         entries.filter((entry) => entry.session_id === sessionId && entry.entry_id > entryId).length
     ),
     search: vi.fn((sessionId: string, query: string, options: any = {}) => {
-      // Mirrors the store's LIKE predicate: the whole phrase, or every whitespace token when the
-      // token count fits the clause cap, matched against payload, meta and name. SQLite's LIKE
-      // folds ASCII case only, so the mock must not fold the rest of Unicode.
       const foldAscii = (value: string) => value.replace(/[A-Z]/g, (char) => char.toLowerCase())
       const normalizedQuery = foldAscii(query.trim())
       if (!normalizedQuery) {
@@ -717,10 +714,6 @@ function createRecord(overrides: Partial<ChatMessageRecord>): ChatMessageRecord 
   }
 }
 
-/**
- * A transcript standing in for `TapeTranscriptProjection`: `getMessages` feeds the one-time
- * backfill, the cursor lives in memory, and replayed rows are collected in `applied`.
- */
 function createTranscriptProjectionMock(records: ChatMessageRecord[] = []) {
   let cursor: TapeProjectionCursor | null = null
   const applied: DeepChatTapeEntryRow[] = []

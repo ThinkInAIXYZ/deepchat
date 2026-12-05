@@ -5,7 +5,8 @@ import {
   type WeixinIlinkInboundMessage,
   type WeixinIlinkRuntimeStatusSnapshot
 } from '../../types'
-import { RemoteBindingStore } from '../../binding/store'
+import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import type { RemoteConversationExecution } from '../../conversation/runner'
 import type { WeixinIlinkCommandRouteResult } from './commandRouter'
 import { WeixinIlinkCommandRouter } from './commandRouter'
@@ -54,15 +55,7 @@ type WeixinIlinkSendContext = {
   contextToken: string | null
 }
 
-type WeixinIlinkRemoteDeliveryState = {
-  sourceMessageId: string
-  segments: Array<{
-    key: string
-    kind: 'process' | 'answer' | 'terminal'
-    messageIds: Array<string | null>
-    lastText: string
-  }>
-}
+type WeixinIlinkRemoteDeliveryState = RemoteDeliveryState<string | null>
 
 const isFatalWeixinError = (error: unknown): boolean =>
   error instanceof WeixinIlinkApiError &&
@@ -74,7 +67,9 @@ export class WeixinIlinkRuntime {
   private started = false
   private stopRequested = false
   private readonly processedInboundByMessage = new Map<string, WeixinIlinkProcessedInboundEntry>()
-  private readonly endpointOperations = new Map<string, Promise<void>>()
+  private readonly endpointOperations = new EndpointOperationQueue((runId) =>
+    this.isCurrentRun(runId)
+  )
   private statusSnapshot: WeixinIlinkRuntimeStatusSnapshot
 
   constructor(private readonly deps: WeixinIlinkRuntimeDeps) {
@@ -211,7 +206,7 @@ export class WeixinIlinkRuntime {
             continue
           }
 
-          this.enqueueEndpointOperation(endpointKey, runId, async () => {
+          this.endpointOperations.enqueue(endpointKey, runId, async () => {
             await this.processInboundMessage(parsed, runId)
           })
         }
@@ -290,30 +285,6 @@ export class WeixinIlinkRuntime {
       }
       this.processedInboundByMessage.delete(messageKey)
     }
-  }
-
-  private enqueueEndpointOperation(
-    endpointKey: string,
-    runId: number,
-    operation: () => Promise<void>
-  ): void {
-    const previous = this.endpointOperations.get(endpointKey) ?? Promise.resolve()
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        if (!this.isCurrentRun(runId)) {
-          return
-        }
-
-        await operation()
-      })
-      .finally(() => {
-        if (this.endpointOperations.get(endpointKey) === next) {
-          this.endpointOperations.delete(endpointKey)
-        }
-      })
-
-    this.endpointOperations.set(endpointKey, next)
   }
 
   private async processInboundMessage(

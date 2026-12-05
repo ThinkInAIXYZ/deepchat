@@ -1,4 +1,3 @@
-/* Shared motion overrides for Reka primitives consumed through dc-ui. */
 [data-slot='tooltip-content'] {
   transform-origin: var(--reka-tooltip-content-transform-origin);
 }

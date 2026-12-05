@@ -1348,8 +1348,6 @@ function matchesTerminalEvaluationRetry(
   if (stored.schemaVersion === evaluation.schemaVersion) {
     return stored.evaluationHash === evaluation.evaluationHash
   }
-  // Legacy and current schemas hash different content. Preserve the immutable legacy fact only
-  // when the complete terminal run identity is unchanged.
   return (
     stored.turnId === evaluation.turnId &&
     stored.taskContractHash === evaluation.taskContractHash &&

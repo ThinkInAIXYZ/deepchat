@@ -220,8 +220,6 @@ export const useMcpElicitationStore = defineStore('mcpElicitation', () => {
     }
   }
 
-  // Subscribe at store setup top level (not in a component lifecycle hook) so the global
-  // elicitation listeners are not lost when the first consuming component unmounts.
   const registerEvents = () => {
     const cleanups = [
       mcpClient.onElicitationRequest(({ request: next }) => queueOrOpenRequest(next)),

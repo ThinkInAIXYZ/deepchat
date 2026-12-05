@@ -22,10 +22,6 @@ function decodePart<T>(part: string): T {
   }
 }
 
-/**
- * Verifies an RS256 ID token against the issuer's JWKS: signature, issuer, audience (the issued
- * client), authorized party, expiry and the attempt's nonce.
- */
 export async function verifyChatGPTIdToken(options: {
   idToken: string
   issuer: string
@@ -45,7 +41,6 @@ export async function verifyChatGPTIdToken(options: {
   let key = (await options.getKeys(false)).find(
     (entry) => entry.kid === header.kid && entry.kty === 'RSA'
   )
-  // Keys rotate; one refetch covers a token signed by a newly published key.
   key ??= (await options.getKeys(true)).find(
     (entry) => entry.kid === header.kid && entry.kty === 'RSA'
   )

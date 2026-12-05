@@ -1,4 +1,3 @@
-//! Desktop-only wire protocols. Modality remains the task, file and recovery owner.
 use crate::video_compat;
 use aimux_core::{AbortSignal, AiMuxError};
 use aimux_provider_utils::{

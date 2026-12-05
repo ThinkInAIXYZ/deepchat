@@ -9,17 +9,19 @@ import {
   isDocumentOcrBudgetCompatible,
   isValidDocumentOcrArtifact,
   truncateDocumentOcrArtifact,
-  type DocumentOcrArtifact,
   type DocumentOcrArtifactIdentity,
   type DocumentOcrArtifactValue
 } from './documentOcrArtifact'
 import type { DocumentOcrArtifactStorePort } from './ocrArtifactStore'
+import { readCachedOcrArtifact, writeCachedOcrArtifact } from './ocrArtifactCache'
+import { OcrExtractionFlights } from './ocrExtractionFlights'
 import {
-  OcrExtractionScheduler,
+  type OcrExtractionScheduler,
   OcrSchedulerError,
   type OcrExtractionPriority
 } from './ocrExtractionScheduler'
 import {
+  hasSameExecutionIdentity,
   LIGHT_OCR_DOCUMENT_MAX_PAGES,
   LIGHT_OCR_DOCUMENT_MAX_PAGE_PIXELS,
   LIGHT_OCR_DOCUMENT_MAX_TOTAL_PIXELS,
@@ -115,17 +117,7 @@ export interface DocumentTextExtractionServiceOptions {
   readonly onDiagnostic?: (event: { code: 'cache_read_failed' | 'cache_write_failed' }) => void
 }
 
-interface SharedDocumentExtractionFlight {
-  readonly controller: AbortController
-  readonly promise: Promise<DocumentTextExtractionResult>
-  readonly snapshot: ImmutablePdfSnapshot
-  owners: number
-  settled: boolean
-}
-
 export class DocumentTextExtractionService implements DocumentTextExtractionPort {
-  private readonly scheduler: OcrExtractionScheduler
-  private readonly closeSchedulerOnClose: boolean
   private readonly snapshotBudget: OcrSourceSnapshotBudget
   private readonly facadeVersion: string
   private readonly runtimeVersion: string
@@ -136,14 +128,13 @@ export class DocumentTextExtractionService implements DocumentTextExtractionPort
   private readonly snapshotReader: (
     input: LightOcrCreateDocumentSourceSnapshotInput
   ) => Promise<LightOcrDocumentSourceSnapshot>
-  private readonly flights = new Map<string, SharedDocumentExtractionFlight>()
+  private readonly flights: OcrExtractionFlights<DocumentTextExtractionResult>
   private readonly closeController = new AbortController()
   private activeSnapshotCreations = 0
   private closed = false
 
   constructor(private readonly options: DocumentTextExtractionServiceOptions) {
-    this.scheduler = options.scheduler ?? new OcrExtractionScheduler()
-    this.closeSchedulerOnClose = options.closeSchedulerOnClose ?? true
+    this.flights = new OcrExtractionFlights(options, cancelledError, normalizeRuntimeError)
     this.snapshotBudget = options.snapshotBudget ?? new OcrSourceSnapshotBudget()
     this.facadeVersion = options.facadeVersion ?? runtimeVersions.lightOcr.facadeVersion
     this.runtimeVersion = options.runtimeVersion ?? runtimeVersions.lightOcr.runtimeVersion
@@ -163,8 +154,6 @@ export class DocumentTextExtractionService implements DocumentTextExtractionPort
     const effectiveMaxFileBytes = normalizeDocumentSourceByteLimit(input.maxFileSize)
     const startedAt = performance.now()
     const snapshotStartedAt = performance.now()
-    // Reserve the declared maximum before copying so concurrent disk snapshots cannot bypass the
-    // shared pending-source budget. The reservation is reduced to the actual immutable size below.
     this.reserveSnapshotBytes(effectiveMaxFileBytes)
     let reservedSnapshotBytes = effectiveMaxFileBytes
     const snapshotSignal = input.signal
@@ -216,8 +205,7 @@ export class DocumentTextExtractionService implements DocumentTextExtractionPort
     if (this.closed) return
     this.closed = true
     this.closeController.abort()
-    for (const flight of this.flights.values()) flight.controller.abort()
-    if (this.closeSchedulerOnClose) this.scheduler.close()
+    this.flights.close()
   }
 
   hasActiveExtractions(): boolean {
@@ -247,36 +235,28 @@ export class DocumentTextExtractionService implements DocumentTextExtractionPort
         input.generationTokenLimit,
         input.sourcePageCountHint
       ])
-      let flight = this.flights.get(flightKey)
-      if (flight) {
+      const existing = this.flights.get(flightKey)
+      if (existing) {
         releaseUnusedSnapshot = false
         await this.releaseSnapshot(snapshot)
-        return await this.joinFlight(flightKey, flight, input.signal)
+        return await this.flights.join(existing, input.signal)
       }
-      if (!flight) {
-        const controller = new AbortController()
-        const promise = this.scheduler.schedule(
-          () =>
-            this.runExtraction(
-              snapshot,
-              input.backend,
-              input.maxFileBytes,
-              input.generationTokenLimit,
-              input.sourcePageCountHint,
-              controller.signal
-            ),
-          input.priority ?? 'interactive',
-          controller.signal
-        )
-        flight = { controller, promise, snapshot, owners: 0, settled: false }
-        releaseUnusedSnapshot = false
-        this.flights.set(flightKey, flight)
-        promise.then(
-          () => this.finishFlight(flightKey, flight!),
-          () => this.finishFlight(flightKey, flight!)
-        )
-      }
-      return await this.joinFlight(flightKey, flight, input.signal)
+      const flight = this.flights.start(
+        flightKey,
+        input.priority,
+        (signal) =>
+          this.runExtraction(
+            snapshot,
+            input.backend,
+            input.maxFileBytes,
+            input.generationTokenLimit,
+            input.sourcePageCountHint,
+            signal
+          ),
+        () => this.releaseSnapshot(snapshot)
+      )
+      releaseUnusedSnapshot = false
+      return await this.flights.join(flight, input.signal)
     } finally {
       if (releaseUnusedSnapshot) await this.releaseSnapshot(snapshot)
     }
@@ -323,7 +303,9 @@ export class DocumentTextExtractionService implements DocumentTextExtractionPort
         backend
       }
     )
-    const cached = await this.findCachedArtifact(identity)
+    const cached = await readCachedOcrArtifact(this.options, () =>
+      this.options.artifactStore.findDocument(identity)
+    )
     if (cached && isDocumentOcrBudgetCompatible(cached, generationTokenLimit)) {
       const bounded = withSourcePageCountHint(
         truncateDocumentOcrArtifact(cached, generationTokenLimit),
@@ -400,87 +382,13 @@ export class DocumentTextExtractionService implements DocumentTextExtractionPort
         'Document OCR produced an invalid cache artifact'
       )
     }
-    await this.storeArtifact(identity, value)
+    await writeCachedOcrArtifact(this.options, () =>
+      this.options.artifactStore.putDocument(identity, value)
+    )
     return resultFromArtifact(value, false, {
       recognition: performance.now() - recognitionStartedAt,
       total: performance.now() - startedAt
     })
-  }
-
-  private async findCachedArtifact(
-    identity: DocumentOcrArtifactIdentity
-  ): Promise<DocumentOcrArtifact | null> {
-    try {
-      return await this.options.artifactStore.findDocument(identity)
-    } catch {
-      this.emitDiagnostic('cache_read_failed')
-      return null
-    }
-  }
-
-  private async storeArtifact(
-    identity: DocumentOcrArtifactIdentity,
-    value: DocumentOcrArtifactValue
-  ): Promise<void> {
-    try {
-      await this.options.artifactStore.putDocument(identity, value)
-    } catch {
-      this.emitDiagnostic('cache_write_failed')
-    }
-  }
-
-  private joinFlight(
-    flightKey: string,
-    flight: SharedDocumentExtractionFlight,
-    signal?: AbortSignal
-  ): Promise<DocumentTextExtractionResult> {
-    flight.owners += 1
-    return new Promise<DocumentTextExtractionResult>((resolve, reject) => {
-      let finished = false
-      const finish = () => {
-        if (finished) return
-        finished = true
-        if (signal) signal.removeEventListener('abort', onAbort)
-        flight.owners -= 1
-        if (flight.owners === 0 && !flight.settled) {
-          flight.controller.abort()
-          if (this.flights.get(flightKey) === flight) this.flights.delete(flightKey)
-        }
-      }
-      const onAbort = () => {
-        finish()
-        reject(cancelledError())
-      }
-      if (signal) signal.addEventListener('abort', onAbort, { once: true })
-      if (signal?.aborted) {
-        onAbort()
-        return
-      }
-      flight.promise.then(
-        (value) => {
-          if (!finished) resolve(cloneExtractionResult(value))
-          finish()
-        },
-        (error) => {
-          if (!finished) reject(normalizeRuntimeError(error))
-          finish()
-        }
-      )
-    })
-  }
-
-  private finishFlight(key: string, flight: SharedDocumentExtractionFlight): void {
-    flight.settled = true
-    if (this.flights.get(key) === flight) this.flights.delete(key)
-    void this.releaseSnapshot(flight.snapshot)
-  }
-
-  private emitDiagnostic(code: 'cache_read_failed' | 'cache_write_failed'): void {
-    try {
-      this.options.onDiagnostic?.({ code })
-    } catch {
-      // Diagnostics are best-effort and must not change attachment preparation semantics.
-    }
   }
 
   private reserveSnapshotBytes(byteLength: number): void {
@@ -604,18 +512,6 @@ function assertEngineIdentity(
   }
 }
 
-function hasSameExecutionIdentity(
-  left: LightOcrEngineStatus,
-  right: LightOcrEngineStatus
-): boolean {
-  return (
-    sameStringArray(left.detection.actualProviderChain, right.detection.actualProviderChain) &&
-    left.detection.precision === right.detection.precision &&
-    sameStringArray(left.recognition.actualProviderChain, right.recognition.actualProviderChain) &&
-    left.recognition.precision === right.recognition.precision
-  )
-}
-
 function normalizeRuntimeError(error: unknown): Error {
   if (error instanceof DocumentTextExtractionError) return error
   if (error instanceof LightOcrProcessHostError) {
@@ -659,12 +555,4 @@ function normalizeSourcePageCountHint(value: number | undefined): number | undef
 
 function cancelledError(): DocumentTextExtractionError {
   return new DocumentTextExtractionError('cancelled', 'Document OCR extraction was cancelled')
-}
-
-function cloneExtractionResult(result: DocumentTextExtractionResult): DocumentTextExtractionResult {
-  return structuredClone(result)
-}
-
-function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index])
 }

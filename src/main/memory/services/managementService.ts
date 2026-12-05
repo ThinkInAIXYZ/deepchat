@@ -196,7 +196,6 @@ export class ManagementService {
 
   async resumePendingMemoryClears(): Promise<void> {
     const jobs = this.ports.repository.listPendingMemoryClearJobs()
-    // Database maintenance may replace SQLite rather than reopen the same file.
     this.ctx.syncPendingMemoryClears(jobs.map((job) => job.agentId))
     for (const job of jobs) {
       if (this.ctx.isPaused || this.ctx.isDisposed) return
@@ -743,8 +742,6 @@ export class ManagementService {
       importance: importanceProvided
     }
 
-    // Wrapped in one transaction so the row mutation and its audit event commit atomically, same as
-    // the metadata-only path below — a suppressed/noop outcome writes neither.
     const now = this.ctx.now()
     const result = this.ports.repository.runInTransaction((): MemoryUpdateResult => {
       const update = this.ports.rows.applyManualContentEdit(

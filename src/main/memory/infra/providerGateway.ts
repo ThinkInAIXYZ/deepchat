@@ -30,14 +30,6 @@ const DEADLINE_MS: Record<MemoryProviderPurpose, number> = {
 const MAX_UNSETTLED_REQUESTS_PER_KEY = 2
 const MAX_UNSETTLED_REQUESTS_GLOBAL = 64
 
-/**
- * Wall time of single-text embedding calls for one provider model. Warm-up calls feed it too, so
- * the first recall after startup already knows the network it is on. After a deadline miss every
- * attempt runs at the ceiling until one succeeds, so a slow-but-alive provider reports a real
- * latency instead of failing at the floor forever; the recall breaker bounds what a dead provider
- * can cost. Samples are capped at the ceiling: a cold model load or a long admission queue must
- * not leave the smoothed value so far above it that fast queries take many turns to pull it back.
- */
 class QueryEmbeddingLatencyProfile {
   private smoothedMs: number | null = null
   private relaxNext = false
@@ -124,8 +116,6 @@ export class MemoryProviderGateway implements MemoryProviderGatewayPort {
       'query-embedding' | 'embedding-batch' | 'embedding-warm'
     >
   ): Promise<number[][]> {
-    // Only a single text describes the round trip a recall query will see. Decision batches embed
-    // many claims under the same purpose and must neither learn nor consume its adaptive deadline.
     const latencyProfile =
       texts.length === 1 ? this.queryLatencyProfile(purpose, providerId, modelId) : undefined
     return this.execute(

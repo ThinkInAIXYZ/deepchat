@@ -91,7 +91,6 @@ test('Memory impact review archives only selected reflections @smoke', async ({
   )
   await panel.screenshot({ path: testInfo.outputPath('memory-impact-edit.png') })
 
-  // Deleting the source without another selection must preserve the remaining reflection.
   await panel.getByTestId('memory-inline-delete-trigger').click()
   dialog = page.getByRole('alertdialog')
   await dialog.getByTestId('memory-impact-trigger').click()

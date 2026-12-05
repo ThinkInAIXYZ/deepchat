@@ -10,7 +10,6 @@ export interface DcButtonProps extends PrimitiveProps {
   loading?: boolean
   disabled?: boolean
   active?: boolean
-  /** Visible tooltip. `label` alone only provides the accessible name. */
   tooltip?: string
   tooltipSide?: DcTooltipSide
   tooltipSideOffset?: number

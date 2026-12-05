@@ -180,7 +180,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         providerKind: 'gemini',
         modelId: 'gemini-3-pro-preview',
         reasoningPortrait: { mode: 'effort', effort: 'high' },
-        // A stale budget must not survive effort selection in the final provider body.
         thinkingBudget: 2048,
         reasoningEffort: 'high',
         expected: { generationConfig: { thinkingConfig: { thinkingLevel: 'high' } } }

@@ -124,8 +124,6 @@ export function useNewThreadComposerDraft(
     (_next, [, previousHandle]) => {
       const handle = input.value
       if (!handle || disposed) return
-      // Local editor changes already own the document. Replaying their saved snapshot can
-      // interrupt a node-view render and replace a newly inserted chip with stale content.
       if (!restoring && handle === previousHandle) return
       const snapshot = draft.value
       const skills = handle.getPendingSkillsSnapshot?.()

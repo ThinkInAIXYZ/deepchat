@@ -32,17 +32,151 @@ afterEach(() => {
   window.sessionStorage.removeItem(GUIDED_ONBOARDING_RESUME_STORAGE_KEY)
 })
 
+function mockProviderSelection(
+  onboardingStart: ReturnType<typeof vi.fn>,
+  onboardingSetStepStatus: ReturnType<typeof vi.fn>
+) {
+  vi.doMock('@api/OnboardingClient', () => ({
+    createOnboardingClient: vi.fn(() => ({
+      getState: vi.fn().mockResolvedValue({
+        version: 4,
+        status: 'active',
+        startedAt: 1,
+        completedAt: null,
+        lastActiveAt: 1,
+        currentStepId: 'select-provider',
+        steps: [
+          {
+            id: 'select-provider',
+            required: true,
+            status: 'in_progress',
+            startedAt: 1,
+            completedAt: null,
+            skippedAt: null
+          },
+          {
+            id: 'provider-api-key',
+            required: false,
+            status: 'pending',
+            startedAt: null,
+            completedAt: null,
+            skippedAt: null
+          },
+          {
+            id: 'provider-model',
+            required: false,
+            status: 'pending',
+            startedAt: null,
+            completedAt: null,
+            skippedAt: null
+          },
+          {
+            id: 'mcp',
+            required: false,
+            status: 'pending',
+            startedAt: null,
+            completedAt: null,
+            skippedAt: null
+          },
+          {
+            id: 'skills',
+            required: false,
+            status: 'pending',
+            startedAt: null,
+            completedAt: null,
+            skippedAt: null
+          },
+          {
+            id: 'switch-agent',
+            required: true,
+            status: 'pending',
+            startedAt: null,
+            completedAt: null,
+            skippedAt: null
+          },
+          {
+            id: 'switch-model',
+            required: true,
+            status: 'pending',
+            startedAt: null,
+            completedAt: null,
+            skippedAt: null
+          },
+          {
+            id: 'first-chat',
+            required: true,
+            status: 'pending',
+            startedAt: null,
+            completedAt: null,
+            skippedAt: null
+          }
+        ]
+      }),
+      start: onboardingStart,
+      setStepStatus: onboardingSetStepStatus
+    }))
+  }))
+}
+
+async function mountWelcomePage() {
+  const router = {
+    replace: vi.fn().mockResolvedValue(undefined)
+  }
+  const pageRouter = {
+    goToNewThread: vi.fn()
+  }
+  vi.doMock('@/stores/ui/pageRouter', () => ({
+    usePageRouterStore: () => pageRouter
+  }))
+  vi.doMock('@iconify/vue', () => ({
+    Icon: {
+      name: 'Icon',
+      template: '<span />'
+    }
+  }))
+  vi.doMock('@/stores/theme', () => ({
+    useThemeStore: () => ({
+      isDark: false
+    })
+  }))
+  vi.doMock('@/components/icons/ModelIcon.vue', () => ({
+    default: {
+      name: 'ModelIcon',
+      template: '<span />'
+    }
+  }))
+  vi.doMock('vue-router', async () => {
+    const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+    return {
+      ...actual,
+      useRoute: () => ({
+        name: 'welcome'
+      }),
+      useRouter: () => router
+    }
+  })
+  vi.doMock('vue-i18n', () => ({
+    useI18n: () => ({
+      t: (key: string) => key
+    })
+  }))
+  const WelcomePage = (await import('@/pages/WelcomePage.vue')).default
+  const wrapper = mount(WelcomePage, {
+    global: {
+      stubs: {
+        Icon: true
+      }
+    }
+  })
+  await flushPromises()
+  return { wrapper, router, pageRouter }
+}
+
 describe('WelcomePage', () => {
   it('marks init complete and navigates provider entry to provider settings', async () => {
     vi.resetModules()
     vi.useFakeTimers()
 
-    const router = {
-      replace: vi.fn().mockResolvedValue(undefined)
-    }
-    const pageRouter = {
-      goToNewThread: vi.fn()
-    }
     const configService = {
       setSetting: vi.fn().mockResolvedValue(undefined)
     }
@@ -61,132 +195,9 @@ describe('WelcomePage', () => {
         openSettings
       }))
     }))
-    vi.doMock('@api/OnboardingClient', () => ({
-      createOnboardingClient: vi.fn(() => ({
-        getState: vi.fn().mockResolvedValue({
-          version: 4,
-          status: 'active',
-          startedAt: 1,
-          completedAt: null,
-          lastActiveAt: 1,
-          currentStepId: 'select-provider',
-          steps: [
-            {
-              id: 'select-provider',
-              required: true,
-              status: 'in_progress',
-              startedAt: 1,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'provider-api-key',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'provider-model',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'mcp',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'skills',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'switch-agent',
-              required: true,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'switch-model',
-              required: true,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'first-chat',
-              required: true,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            }
-          ]
-        }),
-        start: onboardingStart,
-        setStepStatus: onboardingSetStepStatus
-      }))
-    }))
-    vi.doMock('@/stores/ui/pageRouter', () => ({
-      usePageRouterStore: () => pageRouter
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    vi.doMock('@/stores/theme', () => ({
-      useThemeStore: () => ({
-        isDark: false
-      })
-    }))
-    vi.doMock('@/components/icons/ModelIcon.vue', () => ({
-      default: {
-        name: 'ModelIcon',
-        template: '<span />'
-      }
-    }))
-    vi.doMock('vue-router', async () => {
-      const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
-      return {
-        ...actual,
-        useRoute: () => ({
-          name: 'welcome'
-        }),
-        useRouter: () => router
-      }
-    })
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
+    mockProviderSelection(onboardingStart, onboardingSetStepStatus)
 
-    const WelcomePage = (await import('@/pages/WelcomePage.vue')).default
-
-    const wrapper = mount(WelcomePage, {
-      global: {
-        stubs: {
-          Icon: true
-        }
-      }
-    })
-    await flushPromises()
+    const { wrapper, router, pageRouter } = await mountWelcomePage()
 
     const guideImportButton = wrapper.find('[data-testid="welcome-guide-import-action"]')
     expect(guideImportButton.exists()).toBe(true)
@@ -249,12 +260,6 @@ describe('WelcomePage', () => {
   it('uses the primary onboarding action to resume the first chat step', async () => {
     vi.resetModules()
 
-    const router = {
-      replace: vi.fn().mockResolvedValue(undefined)
-    }
-    const pageRouter = {
-      goToNewThread: vi.fn()
-    }
     const openSettings = vi.fn().mockResolvedValue(undefined)
     const onboardingStart = vi.fn().mockResolvedValue({
       status: 'active',
@@ -329,52 +334,8 @@ describe('WelcomePage', () => {
         start: onboardingStart
       }))
     }))
-    vi.doMock('@/stores/ui/pageRouter', () => ({
-      usePageRouterStore: () => pageRouter
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    vi.doMock('@/stores/theme', () => ({
-      useThemeStore: () => ({
-        isDark: false
-      })
-    }))
-    vi.doMock('@/components/icons/ModelIcon.vue', () => ({
-      default: {
-        name: 'ModelIcon',
-        template: '<span />'
-      }
-    }))
-    vi.doMock('vue-router', async () => {
-      const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
-      return {
-        ...actual,
-        useRoute: () => ({
-          name: 'welcome'
-        }),
-        useRouter: () => router
-      }
-    })
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
 
-    const WelcomePage = (await import('@/pages/WelcomePage.vue')).default
-
-    const wrapper = mount(WelcomePage, {
-      global: {
-        stubs: {
-          Icon: true
-        }
-      }
-    })
-    await flushPromises()
+    const { wrapper, router, pageRouter } = await mountWelcomePage()
 
     await wrapper.get('[data-testid="welcome-guide-primary-action"]').trigger('click')
 
@@ -388,12 +349,6 @@ describe('WelcomePage', () => {
   it('blocks background clicks and lets the spotlight coachmark continue the real select-provider step', async () => {
     vi.resetModules()
 
-    const router = {
-      replace: vi.fn().mockResolvedValue(undefined)
-    }
-    const pageRouter = {
-      goToNewThread: vi.fn()
-    }
     const openSettings = vi.fn().mockResolvedValue(undefined)
     const onboardingSetStepStatus = vi.fn().mockResolvedValue({
       status: 'active',
@@ -409,132 +364,9 @@ describe('WelcomePage', () => {
         openSettings
       }))
     }))
-    vi.doMock('@api/OnboardingClient', () => ({
-      createOnboardingClient: vi.fn(() => ({
-        getState: vi.fn().mockResolvedValue({
-          version: 4,
-          status: 'active',
-          startedAt: 1,
-          completedAt: null,
-          lastActiveAt: 1,
-          currentStepId: 'select-provider',
-          steps: [
-            {
-              id: 'select-provider',
-              required: true,
-              status: 'in_progress',
-              startedAt: 1,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'provider-api-key',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'provider-model',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'mcp',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'skills',
-              required: false,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'switch-agent',
-              required: true,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'switch-model',
-              required: true,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            },
-            {
-              id: 'first-chat',
-              required: true,
-              status: 'pending',
-              startedAt: null,
-              completedAt: null,
-              skippedAt: null
-            }
-          ]
-        }),
-        start: onboardingStart,
-        setStepStatus: onboardingSetStepStatus
-      }))
-    }))
-    vi.doMock('@/stores/ui/pageRouter', () => ({
-      usePageRouterStore: () => pageRouter
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-    vi.doMock('@/stores/theme', () => ({
-      useThemeStore: () => ({
-        isDark: false
-      })
-    }))
-    vi.doMock('@/components/icons/ModelIcon.vue', () => ({
-      default: {
-        name: 'ModelIcon',
-        template: '<span />'
-      }
-    }))
-    vi.doMock('vue-router', async () => {
-      const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
-      return {
-        ...actual,
-        useRoute: () => ({
-          name: 'welcome'
-        }),
-        useRouter: () => router
-      }
-    })
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
+    mockProviderSelection(onboardingStart, onboardingSetStepStatus)
 
-    const WelcomePage = (await import('@/pages/WelcomePage.vue')).default
-
-    const wrapper = mount(WelcomePage, {
-      global: {
-        stubs: {
-          Icon: true
-        }
-      }
-    })
-    await flushPromises()
+    const { wrapper, router, pageRouter } = await mountWelcomePage()
 
     const coachmark = wrapper.get('[data-testid="welcome-guide-coachmark"]')
     expect(coachmark.attributes('data-guide-target')).toBe('providers')

@@ -58,11 +58,6 @@ export interface ChatServiceProjectionPort {
   getMessage(messageId: string): Promise<ChatMessageRecord | null>
 }
 
-/**
- * Route-layer chat operations. Generation concurrency is owned by the agent runtime
- * (queue / pending / active generation), not by this service's AbortController map.
- * Controllers here only support route-level abort for the in-flight accept path.
- */
 export class ChatService {
   private readonly acceptControllers = new Map<string, Set<AbortController>>()
 

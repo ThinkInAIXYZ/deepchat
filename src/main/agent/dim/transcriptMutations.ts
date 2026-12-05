@@ -19,7 +19,6 @@ interface MutationOptions {
   invalidate(sessionId: string, fromOrderSeq: number): void | Promise<void>
 }
 
-/** A product history edit selects a new native generation; it never rewrites native facts. */
 export class DimTranscriptMutations implements SessionTranscriptMutationPort {
   private readonly content: DimContent
   constructor(private readonly options: MutationOptions) {
@@ -64,7 +63,6 @@ export class DimTranscriptMutations implements SessionTranscriptMutationPort {
         messageId
       }
     )
-    // A fork starts a separate memory ingestion lineage; no source cursor can authorize it.
     await this.options.invalidate(targetSessionId, 1)
   }
 
@@ -85,8 +83,6 @@ export class DimTranscriptMutations implements SessionTranscriptMutationPort {
       )
     )
       throw new Error('Finish or remove queued input before retrying this message')
-    // A consumed input already has a turn. Read the queue first so a retry
-    // admitted just before this check is visible in at least one read.
     const { messages, activeTurnId } = await this.content.transcript(ref, sessionId)
     if (activeTurnId) throw new Error('Wait for the current generation before regenerating.')
     const target = this.requireMessage(messages, messageId)

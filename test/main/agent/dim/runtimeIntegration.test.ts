@@ -89,12 +89,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const records = path.join(profile, 'child-processes', 'dim-host')
       const [recordFile] = await readdir(records)
       const file = path.join(records, recordFile)
-      // Allow the Windows identity query to finish and persist the host creation time.
       await expect
         .poll(async () => JSON.parse(await readFile(file, 'utf8')).startedAtMs, { timeout: 20_000 })
         .toBeTypeOf('number')
       const record = JSON.parse(await readFile(file, 'utf8'))
-      // Simulate a dead desktop owner while keeping the separately spawned host alive.
       await writeFile(file, JSON.stringify({ ...record, ownerPid: 2 ** 31 - 1 }))
       client.close()
       const newClient = await replacement.start()
@@ -106,7 +104,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
   },
   60_000
 )
-// Explicit smoke target: no network requests or runtime downloads during tests.
 it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
   'runs through the injected plugins and restores committed content',
   async () => {
@@ -1140,7 +1137,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         abort.signal,
         nativePlugins ? {} : undefined
       )
-      // Attach the rejection handler before cancelling so it cannot become an unhandled promise.
       const cancelled = expect(completion).rejects.toThrow()
       await expect.poll(() => conversationRequests().length, { timeout: 10_000 }).toBe(3)
       abort.abort()
@@ -1178,7 +1174,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           },
           stopping.signal
         )
-        // A delta arrives while HTTP is still open, proving this is a native live stream.
         expect(await stream.next()).toMatchObject({
           value: { type: 'text', content: 'NATIVE_PARTIAL_STREAM' },
           done: false
@@ -1361,9 +1356,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
             .at(-1)
         const waitForQuestion = async (prompt: string, callId: string) => {
           try {
-            // Model preparation and response delivery precede the question projection.
-            // Keep both assertions bounded separately so a slow fixture request cannot
-            // consume the desktop's entire projection assertion window.
             await expect.poll(() => answeredQuestions.has(callId), { timeout: 20_000 }).toBe(true)
             await expect.poll(() => pendingAction()?.block.action_type).toBe('question_request')
           } catch (cause) {
@@ -1484,8 +1476,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           toolFlushWaiters.set('native-write', resolve)
         })
         await desktop.submit('product-ui', [{ type: 'text', text: 'native approval fixture' }])
-        // Assert projection latency only after the model fixture has actually sent the call.
-        // The enclosing test's deadline still bounds model preparation and transport.
         await approvalResponseFlushed
         const approvalState = () => ({
           action: pendingAction()?.block.action_type,
@@ -1542,8 +1532,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         expect(await readFile(path.join(profile, 'native-auto-consent.txt'), 'utf8')).toBe(
           'Auto-approved by dim'
         )
-        // The reviewer saw the exact call and its verdict replaced the user prompt. dim sends its
-        // canonical path, whose spelling is platform-specific (`/private/var`, `\\?\C:`).
         expect(toolReviews).toEqual([
           expect.objectContaining({
             callId: 'native-auto-write',
@@ -1558,7 +1546,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         expect(interactionHooks.filter(({ event }) => event === 'PermissionRequest')).toHaveLength(
           1
         )
-        // A verdict other than auto_allow falls back to asking the user.
         toolReviewDecision = 'ask_user'
         nextTools = [
           {
@@ -1669,7 +1656,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           }
         })
         await desktop.close('product-ui')
-        // An interrupted, checksummed legacy import resumes before the first native turn.
         stage('legacy migration')
         const legacyProduct = 'legacy-product'
         grants.data.newSessionsTable.create(legacyProduct, 'deepchat', 'Legacy session', profile)
@@ -1896,7 +1882,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         expect(grants.data.deepchatMessagesTable.getBySession(legacyProduct)).toHaveLength(5)
         await importedRuntime.close(legacyProduct)
         await host.stop()
-        // Lose the desktop receipt and cache. The native seal recovers both without legacy reads.
         grants.data
           .getDatabase()
           .prepare('UPDATE dim_session_imports SET sealed_cursor=NULL WHERE session_id=?')
@@ -2007,7 +1992,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         )
         expect(await queue.listPendingInputs('product-ui')).toEqual([])
 
-        // A sealed target survives interruption before the atomic product binding switch.
         stage('scope transitions')
         const scopeProduct = 'scope-product'
         grants.data.newSessionsTable.create(scopeProduct, 'deepchat', 'Scope session', profile)
@@ -2173,7 +2157,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         providerEnabled = true
         expect(importFailures).toEqual([])
 
-        // Exercise the composed desktop backend, including its asynchronous retry boundary.
         const facadeId = toAppSessionId('facade-product')
         const notifications: HookEvent[] = []
         grants.data.newSessionsTable.create(facadeId, 'deepchat', 'Facade session', profile)
@@ -2483,8 +2466,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         expect(conversationRequests()).toHaveLength(beforeCancelledRetry)
         expect(grants.data.deepchatMessagesTable.get(facadeUser.id)?.role).toBe('user')
         expect(grants.data.deepchatMessagesTable.getBySession(facadeId)).toHaveLength(3)
-        // Reopening must preserve the unsubmitted prompt; the next ordinary input restores its
-        // historical context through native Append, without running a separate turn for it.
         await facade.runtime.close(facadeId)
         await host.stop()
         await facade.runtime.open(facadeId)
@@ -2527,8 +2508,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         await facade.runtime.waitIdle(facadeId)
         await expect.poll(() => contextCancelled, { timeout: 10_000 }).toBe(true)
         expect(conversationRequests()).toHaveLength(beforeBlockedContext)
-        // dim's own agent tool creates and runs the member. The desktop authorizes its
-        // immutable native parent link; it never creates, schedules or calls the child model.
         mcpEnabled = true
         await facade.backend.setPermissionMode(facadeId, 'full_access')
         const leaderBinding = grants.data.dimSessionBindingsTable.get(facadeId)!
@@ -2777,7 +2756,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       let payload = ''
       for await (const chunk of request) payload += chunk
       const body = JSON.parse(payload)
-      // Native state can follow the operator's input in a user-role message.
       const last = body.messages?.findLast(
         (message: { role: string; content: unknown }) =>
           message.role !== 'user' ||

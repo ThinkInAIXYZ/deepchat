@@ -64,13 +64,11 @@ interface CatalogOptions {
   ): Promise<DimOAuthConnection | null>
 }
 
-/** Converts product catalog facts, never an inference request or a provider response. */
 export class DimModelCatalog {
   private readonly drafts = new Map<string, DimModelCatalog>()
   private activeDrafts = 0
   constructor(private readonly options: CatalogOptions) {}
 
-  /** Draft credentials are scoped to this call and never replace persisted product grants. */
   async withDraft<T>(
     provider: LLM_PROVIDER,
     work: (catalog: DimModelCatalog) => Promise<T>
@@ -137,7 +135,6 @@ export class DimModelCatalog {
     try {
       return await work(scoped)
     } finally {
-      // Revoke first: a late native request cannot use a draft after the caller has settled.
       active = false
       this.activeDrafts--
       grants.clear()
@@ -161,7 +158,6 @@ export class DimModelCatalog {
       : this.configure(providerId, modelId, options, false)
   }
 
-  /** Drop explicit caller overrides the provider rejects, after they are merged over defaults. */
   restrictParameters(providerId: string, parameters: DimModelParameters): DimModelParameters {
     const provider = this.options.settings.getProviderById(providerId)
     if (!provider || !isChatGPT(provider)) return parameters
@@ -176,7 +172,6 @@ export class DimModelCatalog {
     )
   }
 
-  /** Register a frozen history container. This never authorizes inference or credential access. */
   async registerForHistory(
     providerId: string,
     modelId: string,
@@ -401,7 +396,6 @@ export class DimModelCatalog {
       throw new Error('Provider connection was replaced')
     let value: DimCredential
     if (reference === grant.reference) {
-      // Acknowledgement only: Anonymous never places this value in provider HTTP.
       value = isAnonymous(provider)
         ? 'deepchat-admission-v1'
         : await this.options.credential(provider, signal)
@@ -434,8 +428,6 @@ export class DimModelCatalog {
   }
 
   private legacyApiKeyConnectionFingerprint(provider: LLM_PROVIDER): string | null {
-    // Pre-#2539 grants included `openaiAuthMode: 'api-key'` for all non-Codex providers;
-    // the `chatgpt` provider never existed under that format.
     if (isChatGPT(provider)) return null
     return fingerprint({ ...this.credentialScope(provider), openaiAuthMode: 'api-key' })
   }
@@ -530,7 +522,6 @@ export class DimModelCatalog {
           ? 'https://dev.voice.ai'
           : '')
     ).replace(/\/+$/, '')
-    // The plan grant is issued for this resource only; the profile's base URL is not consulted.
     if (isChatGPT(provider)) baseUrl = CHATGPT_API_BASE_URL
     if (kind === 'gemini') baseUrl = normalizeGeminiBaseUrl(provider.baseUrl)
     if (kind === 'anthropic' && !baseUrl.endsWith('/messages'))
@@ -630,8 +621,6 @@ function isAnonymous(provider: LLM_PROVIDER): boolean {
 }
 
 function headerReference(providerId: string, name: string, value: string): string {
-  // Rotation creates a different immutable connection and revokes previous grants. Only a
-  // digest is durable; the product's protected credential owner retains the actual value.
   return `deepchat/header/v1/${encodeURIComponent(providerId)}/${encodeURIComponent(name)}/${fingerprint(value)}`
 }
 
@@ -673,7 +662,6 @@ type ReasoningContext = {
   providerKind: string
   modelId?: string
   providerId?: string
-  /** Set from the provider with the same rule connection selection uses. */
   chatgptPlan?: boolean
   reasoningPortrait?: ReasoningPortrait | null
 }
@@ -719,8 +707,6 @@ export function dimModelParameters(
   settings: GenerationParameters,
   { providerKind, modelId, chatgptPlan, reasoningPortrait }: ReasoningContext
 ): DimModelParameters {
-  // The ChatGPT plan's Responses preview rejects sampling and output-limit overrides
-  // (`Unsupported model parameter: temperature`); send none of them for that provider.
   const parameters = chatgptPlan
     ? {}
     : {

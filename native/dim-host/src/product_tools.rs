@@ -1,5 +1,3 @@
-//! A Session-scoped tool source over desktop-only capabilities. dim owns binding,
-//! permission, dispatch, cancellation and results; this plugin adds no execution loop.
 use dim_agent_capabilities::{
     host::{HostError, HostFuture, ToolExecutionContext},
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
@@ -93,12 +91,8 @@ impl DynPlugin for ProductTools {
             let registry = ctx.require_at(&self.registry)?;
             let methods = ctx.require_at(&self.methods)?;
             let tree = ctx.require_at(&self.tree)?;
-            // Client Sessions remain empty until the desktop durably binds and refreshes them.
             let source = Arc::new(Source::default());
             registry.register_source(ctx, SOURCE, source.clone())?;
-            // The native creation owner commits internal parentage before Session
-            // initialization. Mount desktop capabilities before branch/start; dim's
-            // ToolBinding opening barrier adopts them before the first model request.
             let store = ctx.require::<SessionStore>()?;
             let (origin, parent) =
                 store
@@ -173,9 +167,6 @@ impl DynPlugin for ProductTools {
                             guard = lane.lock() => guard,
                         };
                         let (version, count) = refresh_source(&source, &registry, &identity, &ctx, instance, cancel.clone()).await?;
-                        // Registry acceptance precedes ToolBinding's asynchronous adoption.
-                        // Observe its public native state before desktop admits an input, including
-                        // MCP sources changed by the same preparation. No private owner call or poll.
                         let adopted = async {
                             let mut sources = registry.sources_state();
                             loop {
@@ -306,8 +297,6 @@ async fn refresh_source(
     }
     Ok((catalog.version, count))
 }
-// A failed replacement withdraws future availability. Retained prefixes may still hold an old
-// handler; the desktop independently reauthorizes its version on every invocation.
 fn withdraw(
     source: &Source,
     registry: &ToolRegistry,
@@ -380,7 +369,6 @@ async fn request(value: Value, cancel: CancellationToken) -> Result<Value, HostE
     let value = tokio::select! {
         result = operation => result?,
         _ = cancel.cancelled() => {
-            // One invocation, never replayed. Closing also aborts the desktop gateway's signal.
             if let Some(frame) = super::gateway::frame(json!({"kind":"cancel"}), 256) {
                 let _ = tokio::time::timeout(Duration::from_secs(1), write.write_all(&frame)).await;
             }

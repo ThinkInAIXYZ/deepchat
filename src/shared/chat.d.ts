@@ -25,7 +25,6 @@ export type Message = {
   model_provider: string
   status: 'sent' | 'pending' | 'error'
   error: string
-  // user messages only have prompt_tokens, other values can be left as 0
   usage: {
     context_usage: number
     tokens_per_second: number
@@ -218,7 +217,6 @@ export type AssistantMessageExtra = Record<string, string | number | object[] | 
     toolCallSkippedReason?: 'max_tool_calls' | 'max_tokens'
     toolCallIncompleteReason?: 'max_tokens'
   }
-// Search-related message block types
 export type SearchBlock = {
   type: 'search'
   status: 'loading' | 'success' | 'error'

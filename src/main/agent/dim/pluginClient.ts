@@ -30,7 +30,6 @@ interface PendingCall {
   written: boolean
 }
 
-// Native timeline sequence numbers are u64. Preserve unsafe JSON integers verbatim.
 function parseFrame(text: string): Record<string, unknown> {
   const parse = JSON.parse as (
     text: string,
@@ -122,7 +121,6 @@ export class DimPluginClient extends EventEmitter {
         written: false
       }
       this.pending.set(id, pending)
-      // Socket errors after this boundary cannot prove that the server rejected the command.
       pending.written = true
       this.socket.write(frame, (error) => {
         if (error) this.close()

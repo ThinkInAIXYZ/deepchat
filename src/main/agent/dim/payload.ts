@@ -6,7 +6,6 @@ import type { JsonValue } from '@shared/contracts/json'
 const INLINE_BYTES = 4 * 1024 * 1024
 const MAX_BYTES = 256 * 1024 * 1024
 
-/** Private transport files only. Native FileStorage verifies and reads the complete request. */
 export async function prepareDimPayload(
   root: string,
   value: JsonValue,

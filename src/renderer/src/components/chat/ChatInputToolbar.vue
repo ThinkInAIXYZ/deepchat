@@ -7,7 +7,6 @@
     @transitionend="keepFocusedControlVisible"
   >
     <div class="flex shrink-0 items-center gap-1">
-      <!-- Attach button -->
       <DcButton
         variant="ghost"
         size="icon-sm"
@@ -46,7 +45,6 @@
         @click="emit('toggle-search')"
       />
 
-      <!-- Mic button -->
       <DcButton
         v-if="showVoiceInput"
         data-testid="chat-voice-input-button"
@@ -142,7 +140,6 @@
         <span class="text-xs font-medium">{{ t('chat.input.steer') }}</span>
       </DcButton>
 
-      <!-- Primary action button -->
       <DcButton
         :key="buttonMode"
         :data-testid="
@@ -249,7 +246,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-// Keep revealed controls stable while moving between them or into an open menu.
 function resetRevealedControls(event: PointerEvent) {
   const toolbar = event.currentTarget as HTMLElement
   if (toolbar.querySelector('[aria-expanded="true"]')) return
@@ -263,7 +259,6 @@ function revealControl(event: PointerEvent) {
   event.target.closest('.composer-control')?.setAttribute('data-composer-revealed', '')
 }
 
-// Label expansion can push a focused control past the scroll container's edge.
 function keepFocusedControlVisible(event: TransitionEvent) {
   if (
     event.propertyName !== 'grid-template-columns' ||

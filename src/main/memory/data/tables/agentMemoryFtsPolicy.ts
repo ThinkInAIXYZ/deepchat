@@ -39,8 +39,6 @@ export function buildRecallablePredicate(alias?: string): string {
 }
 
 export function agentFtsScope(agentId: string): string {
-  // Four base64url characters keep trigram scope matching bounded. A collision can only reduce
-  // recall because every returned row is still revalidated with the authoritative agent_id.
   return createHash('sha256').update(agentId, 'utf8').digest('base64url').slice(0, 4)
 }
 

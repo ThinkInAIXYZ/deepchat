@@ -17,7 +17,6 @@ import type { SessionTerminalService } from './sessionTerminalService'
 export function createTerminalRoutes(dependencies: {
   terminals: SessionTerminalService
   isChatWindowContext(caller: RendererRouteCaller): boolean
-  /** The caller window is showing the session, or owns it as an unsent draft. */
   isViewingSession(caller: RendererRouteCaller, sessionId: string): boolean
 }): DeepchatRouteMap {
   const requireChatWindow = (context: RouteContext): RendererRouteCaller => {

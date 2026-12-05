@@ -49,7 +49,6 @@ import type {
 } from './acpSessionManager'
 import type { AcpSessionPersistence } from './acpSessionPersistence'
 
-// Expand only after verifying replay completion and rewritten fork anchors on the wire.
 const hasVerifiedHistoryBoundary = (agentInfo: AcpSessionRecord['agentInfo']) =>
   agentInfo?.name === 'dimcode' && agentInfo.version === '0.5.12'
 
@@ -256,7 +255,6 @@ export class AcpSessionController {
     )
     pendingUpdates.clear()
     this.emitReady(conversationId, session)
-    // DimCode also uses the first extension request to enable usage notifications.
     if (session.extensions?.rateLimits?.query)
       void this.refreshRateLimits(conversationId).catch(() => {})
     return session

@@ -452,8 +452,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       mark('host ready')
       if (mediaChat) {
         const artifacts: Array<{ fileId: string; sha256: string; bytes: number }> = []
-        // A media model is selected by an Agent-local native host. The real model
-        // remains non-chat; only the conversation alias enters the native loop.
         const conversations = [
           ['gpt-image-1', 'native image', 'image/png'],
           ['tts-1', 'native speech', 'audio/wav'],
@@ -1094,7 +1092,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           (await client.call<TaskReply>('modality.task.status', { task_id: heldTask.task_id })).task
             .state
         ).toBe('cancelled')
-        // Lose only the product receipt after native admission. Never replay the task.
         const uncertain = new DimModality({
           payloadRoot: host.payloadRoot,
           openConnection: async () => {
@@ -1127,7 +1124,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           (await client.call<TaskReply>('modality.task.status', { task_id: image.task.task_id }))
             .task.state
         ).toBe('succeeded')
-        // No configure/alias refresh call after restart: reconstruct through the native public owner.
         const restored = await client.call<TaskReply>('modality.task.submit', {
           ...submission,
           client_task_id: randomUUID(),

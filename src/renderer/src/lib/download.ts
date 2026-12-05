@@ -1,6 +1,3 @@
-/**
- * Download blob as file
- */
 export const downloadBlob = (blob: Blob, filename: string) => {
   const url = URL.createObjectURL(blob)
   let link: HTMLAnchorElement | undefined

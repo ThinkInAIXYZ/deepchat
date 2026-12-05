@@ -177,8 +177,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
     })
     try {
       const model = await catalog.admit(provider.id, 'local')
-      // Bypass subsequent TS admission deliberately: an already configured native
-      // connection must still consult the current desktop owner on every request.
       const complete = () =>
         bridge.complete(
           model,
@@ -291,8 +289,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         expect(replaced.providerId).not.toBe(model.providerId)
         await expect(complete()).rejects.toThrow()
         expect(calls).toBe(previousCalls)
-        // Exercise native Bedrock configuration without sending credentials or inference
-        // to AWS. SigV4, model execution and endpoint admission remain upstream owners.
         await catalog.withDraft(
           {
             ...provider,
@@ -324,7 +320,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       }
       if (apiType === 'ollama' && !apiKey) {
         const id = randomUUID()
-        // Simulate an exit after owner creation, before the caller can release its draft.
         const orphan = await client.call<{ providerId: string }>('deepchat.model.configure', {
           key: `deepchat/draft/v1/${id}/interrupted`,
           displayName: `DeepChat draft validation ${id}`,

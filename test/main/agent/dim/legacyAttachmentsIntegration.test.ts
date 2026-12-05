@@ -145,7 +145,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const originals = [
       {
         ...message('legacy-user', 1, 'user', JSON.stringify(user)),
-        // Force a genuinely interrupted multi-chunk upload without bloating model context.
         metadata: JSON.stringify({ archiveOnly: '历史🐳'.repeat(70000) })
       },
       message(
@@ -294,7 +293,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         await expect(readFile(neverRunPath)).rejects.toMatchObject({ code: 'ENOENT' })
       }
       await assertOriginals()
-      // Both the first continuation and the next one must read the sealed native context.
       for (const text of ['FIRST_NATIVE_CONTINUATION', 'SECOND_NATIVE_CONTINUATION']) {
         await host.stop()
         await migration.prepare(binding)
@@ -376,7 +374,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         await assertOriginals()
       }
 
-      // Rebuilding a sealed scope must carry the sanitized sidecar, not replay archive JSON.
       const runtime = new DimSessionRuntime({
         database: database.data,
         host,

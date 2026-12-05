@@ -21,21 +21,9 @@ interface TerminalState {
   released: boolean
 }
 
-/**
- * Manages PTY-based terminals for ACP agent command execution.
- *
- * This manager implements the ACP terminal protocol, allowing agents to:
- * - Create terminals to execute commands
- * - Read terminal output
- * - Wait for command completion
- * - Kill running commands
- * - Release terminal resources
- *
- * @see https://agentclientprotocol.com/protocol/terminals
- */
 export class AcpTerminalManager {
   private readonly terminals = new Map<string, TerminalState>()
-  private readonly defaultMaxOutputBytes = 1024 * 1024 // 1MB default
+  private readonly defaultMaxOutputBytes = 1024 * 1024
 
   private resolveTerminalCwd(cwd?: string | null): string {
     const normalized = cwd?.trim()
@@ -58,9 +46,6 @@ export class AcpTerminalManager {
     }
   }
 
-  /**
-   * Create a new terminal to execute a command.
-   */
   async createTerminal(
     params: schema.CreateTerminalRequest
   ): Promise<schema.CreateTerminalResponse> {
@@ -75,7 +60,6 @@ export class AcpTerminalManager {
       }
     )
 
-    // Build environment from env array
     const env: Record<string, string> = { ...process.env } as Record<string, string>
     if (params.env) {
       for (const envVar of params.env) {
@@ -105,7 +89,6 @@ export class AcpTerminalManager {
       released: false
     }
 
-    // Collect output
     ptyProcess.onData((data) => {
       if (state.released) return
       const nextBuffer = state.outputBuffer + data
@@ -114,7 +97,6 @@ export class AcpTerminalManager {
         state.truncated || Buffer.byteLength(nextBuffer, 'utf-8') > state.maxOutputBytes
     })
 
-    // Handle exit
     ptyProcess.onExit(({ exitCode, signal }) => {
       state.exitStatus = {
         exitCode: exitCode ?? null,
@@ -127,9 +109,6 @@ export class AcpTerminalManager {
     return { terminalId: id }
   }
 
-  /**
-   * Get current terminal output without waiting.
-   */
   async terminalOutput(
     params: schema.TerminalOutputRequest
   ): Promise<schema.TerminalOutputResponse> {
@@ -153,9 +132,6 @@ export class AcpTerminalManager {
     }
   }
 
-  /**
-   * Wait for a terminal command to exit.
-   */
   async waitForTerminalExit(
     params: schema.WaitForTerminalExitRequest
   ): Promise<schema.WaitForTerminalExitResponse> {
@@ -164,9 +140,6 @@ export class AcpTerminalManager {
     return status
   }
 
-  /**
-   * Kill a terminal command without releasing the terminal.
-   */
   async killTerminal(params: schema.KillTerminalRequest): Promise<schema.KillTerminalResponse> {
     const state = this.getTerminal(params.terminalId, params.sessionId)
 
@@ -182,14 +155,11 @@ export class AcpTerminalManager {
     return {}
   }
 
-  /**
-   * Release a terminal and free all associated resources.
-   */
   async releaseTerminal(
     params: schema.ReleaseTerminalRequest
   ): Promise<schema.ReleaseTerminalResponse> {
     const state = this.terminals.get(params.terminalId)
-    if (!state) return {} // Already released, idempotent
+    if (!state) return {}
     this.getTerminal(params.terminalId, params.sessionId)
 
     if (!state.killed && !state.exitStatus) {
@@ -208,9 +178,6 @@ export class AcpTerminalManager {
     return {}
   }
 
-  /**
-   * Clean up all terminals for a session.
-   */
   async releaseSessionTerminals(sessionId: string): Promise<void> {
     const toRelease = Array.from(this.terminals.values())
       .filter((t) => t.sessionId === sessionId)
@@ -219,9 +186,6 @@ export class AcpTerminalManager {
     await Promise.all(toRelease.map((id) => this.releaseTerminal({ terminalId: id, sessionId })))
   }
 
-  /**
-   * Shutdown all terminals.
-   */
   async shutdown(): Promise<void> {
     await Promise.all(
       Array.from(this.terminals.values()).map((t) =>

@@ -131,10 +131,6 @@ function updateReasoningMetadata(state: StreamState, start: number, end: number)
   state.metadata.reasoningEndTime = relativeEnd
 }
 
-/**
- * Apply a single stream event to the accumulator state.
- * Pure block mutations only — no I/O, no finalization, no emit.
- */
 export function accumulate(state: StreamState, event: LLMCoreStreamEvent): void {
   switch (event.type) {
     case 'text': {
@@ -304,8 +300,6 @@ export function accumulate(state: StreamState, event: LLMCoreStreamEvent): void 
       break
     }
     case 'usage': {
-      // Providers may emit more than one cumulative usage snapshot for a request. Keep only the
-      // latest snapshot for this provider round; processStream commits it once before the next round.
       state.roundUsage = {
         inputTokens: event.usage.prompt_tokens,
         outputTokens: event.usage.completion_tokens,
@@ -316,8 +310,6 @@ export function accumulate(state: StreamState, event: LLMCoreStreamEvent): void 
       break
     }
     case 'stop': {
-      // Keep an explicit stream error terminal reason even if the provider later emits a
-      // generic complete stop after the error event.
       if (state.stopReason !== 'error') {
         state.stopReason = event.stop_reason
       }

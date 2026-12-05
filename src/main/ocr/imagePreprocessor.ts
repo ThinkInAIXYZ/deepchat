@@ -212,7 +212,6 @@ async function decodeBmpToRgba(bytes: Buffer, signal?: AbortSignal): Promise<Dec
       rgba[outputOffset] = bytes[sourceOffset + 2]
       rgba[outputOffset + 1] = bytes[sourceOffset + 1]
       rgba[outputOffset + 2] = bytes[sourceOffset]
-      // BI_RGB with a 40-byte info header does not define an alpha channel.
       rgba[outputOffset + 3] = 255
     }
   }

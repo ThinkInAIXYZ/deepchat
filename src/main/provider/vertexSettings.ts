@@ -13,7 +13,6 @@ export function normalizeVertexBaseUrl(
     : `${normalized}/${apiVersion}/publishers/google`
 }
 
-/** Public connection facts only; private keys and access tokens never enter this projection. */
 export function resolveVertexSettings(provider: VERTEX_PROVIDER) {
   const apiKey = !!(provider.apiKey || process.env.GOOGLE_VERTEX_API_KEY)
   const apiVersion = provider.apiVersion ?? 'v1'

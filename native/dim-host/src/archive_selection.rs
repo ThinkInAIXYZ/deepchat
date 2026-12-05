@@ -1,4 +1,3 @@
-//! A portable Session closure, read only through native ownership owners.
 use dim_agent_capabilities::methods::RpcError;
 use dim_app_server::{AgentRecords, storage::SessionStore};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -25,8 +24,6 @@ pub(crate) async fn select(
     };
     let mut visited = BTreeMap::new();
     let mut pending: VecDeque<_> = roots.iter().cloned().map(|id| (id, true)).collect();
-    // Native's Agent directory always has one default profile, even when the
-    // selected Sessions use another Agent. It need not bring unrelated Sessions.
     if let Some(default) = profiles.iter().find(|profile| profile.default) {
         selected.agents.insert(default.id.clone());
         if let Some(parent) = &default.owner {
@@ -58,7 +55,6 @@ pub(crate) async fn select(
             .ok_or_else(|| RpcError::invalid("Selected archive Agent ownership is unavailable"))?;
         selected.sessions.insert(id.clone());
         selected.agents.insert(agent.id.clone());
-        // Required ancestors do not pull in their unrelated siblings.
         if let Some(parent) = &agent.owner {
             pending.push_back((parent.clone(), false));
         }

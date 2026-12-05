@@ -18,19 +18,11 @@ import {
   MAX_TAPE_SEARCH_TOKEN_CLAUSES
 } from '@/tape/infrastructure/sqlite/tapeEntryStore'
 
-/**
- * `createTapeTableMock` is a second implementation of the Tape entry store. Every method it
- * implements with its own logic is exercised here against the SQLite store on identical input,
- * so a store change that is not mirrored in the mock fails in CI instead of silently letting
- * mock-backed suites drift from production semantics.
- */
-
 type MockTable = ReturnType<typeof createTapeTableMock>['table']
 type Store = DeepChatExecutionJournalStore | MockTable
 
 const SESSION = 's1'
 const OTHER_SESSION = 's2'
-/** One token more than the store's LIKE clause cap, so a reversed query cannot phrase-match. */
 const SEARCH_TOKENS = Array.from({ length: MAX_TAPE_SEARCH_TOKEN_CLAUSES + 1 }, (_, i) => `t${i}`)
 
 function openStores() {
@@ -38,12 +30,10 @@ function openStores() {
   const real = new DeepChatExecutionJournalStore(db)
   real.createTable()
   const { table: mock } = createTapeTableMock()
-  // Appends without an explicit `createdAt` stamp `Date.now()` on both sides.
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
   return {
     real,
     mock,
-    // The Contract writer is a sibling store class over the same table.
     realContract: new DeepChatContractStore(db),
     realLifecycle: new SqliteTapeLifecycleAdapter(db),
     close: () => {
@@ -53,7 +43,6 @@ function openStores() {
   }
 }
 
-/** Parses JSON columns and masks the random bootstrap incarnation so rows compare by content. */
 function normalize(value: unknown): unknown {
   if (value instanceof Map) return normalize([...value.entries()])
   if (value !== null && typeof value === 'object' && Symbol.iterator in value) {
@@ -85,11 +74,6 @@ function expectParity(
   }
 }
 
-/**
- * `ensureBootstrapAnchor` mints a random incarnation on each side; content-addressed facts
- * (skill materialization) hash it, so the shared fixture pins the bootstrap explicitly and lets
- * the store's own bootstrap become a no-op.
- */
 function bootstrap(store: Store, sessionId: string, incarnation: string) {
   store.appendAnchor({
     sessionId,
@@ -213,7 +197,6 @@ function seedConversation(store: Store) {
     data: { usage: { totalTokens: 12 } },
     createdAt: 192
   })
-  // The strict materialization writer is the only producer of `context` rows.
   const fixtureHash = hashSkillEffectiveContent('fixture')
   new TapeSkillMaterializationService({
     getSkillMaterializationStore: () => store as DeepChatExecutionJournalStore
@@ -237,7 +220,6 @@ function seedConversation(store: Store) {
       }
     }
   ])
-  // Search edge cases: non-ASCII case and a token list at the LIKE clause cap.
   store.appendEvent({
     sessionId: SESSION,
     name: 'search/fixture',
@@ -260,13 +242,6 @@ function seedConversation(store: Store) {
 
 const REVISION_SESSION = 's3'
 
-/**
- * One assistant message written three times: a sent revision that is retracted, a sent revision
- * at a shifted orderSeq that supersedes it, and a pending revision that must not. Its tool rows
- * use the production payload shape (`messageId`/`orderSeq` in the payload, `toolCall` as an
- * object for the first call and as legacy JSON text for the second) so the join, the orderSeq
- * rewrite and both `toolCall` encodings are compared between the SQL and JS effective views.
- */
 function seedRevisedAssistant(store: Store) {
   bootstrap(store, REVISION_SESSION, '00000000-0000-4000-8000-000000000003')
   const assistant = (orderSeq: number, text: string, status: 'sent' | 'pending', seq: number) =>
@@ -309,16 +284,16 @@ function seedRevisedAssistant(store: Store) {
       createdAt
     })
 
-  assistant(2, 'draft one', 'sent', 0) // entry 2
-  toolCall('tc1', 2, { id: 'tc1', name: 'read_file' }, 110) // entry 3
-  toolResult('tc1', 2, 'needle one', 111) // entry 4
+  assistant(2, 'draft one', 'sent', 0)
+  toolCall('tc1', 2, { id: 'tc1', name: 'read_file' }, 110)
+  toolResult('tc1', 2, 'needle one', 111)
   store.appendEvent({
     sessionId: REVISION_SESSION,
     name: 'message/retracted',
     source: { type: 'message', id: 'a1', seq: 0 },
     data: { messageId: 'a1', reason: 'edit' },
     createdAt: 120
-  }) // entry 5
+  })
   store.append({
     sessionId: REVISION_SESSION,
     kind: 'message',
@@ -327,11 +302,11 @@ function seedRevisedAssistant(store: Store) {
     payload: { record: createRecord({ id: 'u1', sessionId: REVISION_SESSION, orderSeq: 1 }) },
     meta: { status: 'sent' },
     createdAt: 125
-  }) // entry 6
-  assistant(4, 'draft two', 'sent', 1) // entry 7, orderSeq shifted from 2 to 4
-  toolCall('tc2', 4, JSON.stringify({ id: 'tc2', name: 'read_file' }), 130) // entry 8
-  toolResult('tc2', 4, 'needle two', 131) // entry 9
-  assistant(4, 'draft three', 'pending', 2) // entry 10
+  })
+  assistant(4, 'draft two', 'sent', 1)
+  toolCall('tc2', 4, JSON.stringify({ id: 'tc2', name: 'read_file' }), 130)
+  toolResult('tc2', 4, 'needle two', 131)
+  assistant(4, 'draft three', 'pending', 2)
 }
 
 describe('Tape table mock contract', () => {
@@ -385,9 +360,7 @@ describe('Tape table mock contract', () => {
     try {
       for (const store of [stores.real, stores.mock]) {
         seedConversation(store)
-        // An empty session gets a fresh `session/start` with a store-minted incarnation.
         store.ensureBootstrapAnchor('fresh')
-        // A session whose first anchor is not `session/start` is already bootstrapped.
         store.appendAnchor({
           sessionId: 'anchored',
           name: 'compaction/manual',
@@ -462,7 +435,6 @@ describe('Tape table mock contract', () => {
           () => stores.mock.append(input)
         )
       }
-      // A strict writer may not step outside its own facts either.
       const foreign = { sessionId: SESSION, name: 'view/assembled', data: {} } as never
       sameRejection(
         'journal writer',
@@ -540,7 +512,6 @@ describe('Tape table mock contract', () => {
             [2],
             { before: 1, after: 3, limit: 10 }
           ),
-        // The retracted m2 (entry 8) neither anchors a window nor appears in its neighbour's.
         retractedIsNotAnAnchor: (store) =>
           store.getEffectiveContextRowsAtHead(
             { sessionId: SESSION, maxEntryId: store.getMaxEntryId(SESSION) },
@@ -579,26 +550,20 @@ describe('Tape table mock contract', () => {
         maxEntryId: store.getMaxEntryId(REVISION_SESSION)
       })
       expectParity(stores, {
-        // The surviving a1 revision (entry 7) with every tool row joined onto it, each tool row's
-        // stored orderSeq rewritten to the revision's orderSeq.
         effectiveWindow: (store) =>
           store.getEffectiveContextRowsAtHead(head(store), [7], { before: 5, after: 5, limit: 20 }),
-        // The retracted first revision is not an effective row, so nothing anchors the window.
         retractedRevision: (store) =>
           store.getEffectiveContextRowsAtHead(head(store), [2], { before: 1, after: 1, limit: 20 }),
-        // Before the retraction the first revision and its object-form tool call are effective.
         firstRevisionWindow: (store) =>
           store.getEffectiveContextRowsAtHead({ sessionId: REVISION_SESSION, maxEntryId: 4 }, [2], {
             before: 1,
             after: 3,
             limit: 20
           }),
-        // Tool results of both revisions match; the pending third revision contributes nothing.
         toolResultSearch: (store) => store.searchEffectiveSourcesAtHeads([head(store)], 'needle'),
         pendingSearch: (store) => store.searchEffectiveSourcesAtHeads([head(store)], 'draft three')
       })
 
-      // The reader lists requested rows before their neighbours; sort to assert the window's content.
       const window = stores.real
         .getEffectiveContextRowsAtHead(head(stores.real), [7], { before: 5, after: 5, limit: 20 })
         .sort((left, right) => left.entry_id - right.entry_id)
@@ -644,11 +609,8 @@ describe('Tape table mock contract', () => {
         emptyQuery: (store) => store.search(SESSION, '   '),
         noMatch: (store) => store.search(SESSION, 'definitely-absent'),
         contextHidden: (store) => store.search(SESSION, 'hidden skill'),
-        // SQLite's LIKE folds ASCII case only: 'éclair' must not find 'Éclair'.
         unicodeCaseKept: (store) => store.search(SESSION, 'éclair'),
         unicodeExact: (store) => store.search(SESSION, 'Éclair'),
-        // Reversed token lists cannot phrase-match; only the token clause finds them, and the
-        // store drops that clause above the cap.
         tokensAtCap: (store) => store.search(SESSION, SEARCH_TOKENS.slice(1).reverse().join(' ')),
         tokensOverCap: (store) => store.search(SESSION, [...SEARCH_TOKENS].reverse().join(' '))
       })
@@ -744,8 +706,6 @@ describe('Tape table mock contract', () => {
             createdAt
           })
 
-        // Two unterminated runs interleave so the recovery order across runs is part of the
-        // contract, not an artifact of one run finishing before the next starts.
         start(RUNS.open, 'assistant-open', 100)
         start(RUNS.nested, 'assistant-nested', 200)
         dispatch(RUNS.open, 'assistant-open', 110)

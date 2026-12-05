@@ -14,7 +14,6 @@ import { pluginRelativePath, readUserPluginPackage } from './userPluginPackage'
 
 const LIMITS = DEFAULT_SKILL_ARCHIVE_LIMITS
 
-/** Uses lstat on every entry. Neither imported links nor device files are materialized. */
 export async function snapshotPluginTree(
   source: string,
   destination?: string,
@@ -51,7 +50,6 @@ export async function snapshotPluginTree(
     } else {
       if (stat.size > LIMITS.maxEntryBytes || (total += stat.size) > LIMITS.maxExtractedBytes)
         throw new Error('Plugin exceeds extracted size limits')
-      // Reject a source changed into a link between inspection and opening.
       const file = await fs.promises.open(
         filename,
         fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)
@@ -262,7 +260,6 @@ export class UserPluginSources {
         await extractPluginArchive(source.path, inputRoot, signal)
       } else inputRoot = source.path
       signal.throwIfAborted()
-      // Snapshot before parsing so inspection and publication use the same bytes.
       const snapshot = path.join(staging, 'snapshot')
       await snapshotPluginTree(inputRoot, snapshot, signal)
       let root = source.subdirectory ? pluginRelativePath(snapshot, source.subdirectory) : snapshot

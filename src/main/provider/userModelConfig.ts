@@ -6,7 +6,6 @@ export const USER_MODEL_CONFIG_MIGRATION_ID = 'user-model-config-only-v1'
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
-/** Retire the old harness replay toggle at every model-config load/import/write boundary. */
 export function omitRetiredModelConfigFields(config: ModelConfig): ModelConfig {
   const supported = { ...config } as ModelConfig & { forceInterleavedThinkingCompat?: unknown }
   delete supported.forceInterleavedThinkingCompat

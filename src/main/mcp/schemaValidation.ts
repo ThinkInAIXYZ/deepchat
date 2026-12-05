@@ -44,10 +44,6 @@ const jsonValueKind = (value: unknown): string => {
 const appendJsonPointerSegment = (path: string, segment: string): string =>
   `${path}/${segment.replaceAll('~', '~0').replaceAll('/', '~1')}`
 
-/**
- * Compares values that already crossed the bounded MCP JSON validation boundary. JSON object
- * prototypes and insertion order are intentionally ignored because neither is protocol data.
- */
 export function findJsonValueDifference(
   expected: unknown,
   actual: unknown,

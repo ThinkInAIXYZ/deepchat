@@ -1,5 +1,4 @@
 <template>
-  <!-- Approved Sign in with ChatGPT button: black with the white mark, fixed label. -->
   <button
     type="button"
     data-testid="continue-with-chatgpt"

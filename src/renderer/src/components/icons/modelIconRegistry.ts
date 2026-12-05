@@ -267,9 +267,6 @@ export const modelIcons = {
   llama: metaColorIcon,
   o4: openaiColorIcon,
   glm: zhipuColorIcon,
-  // Deliberately after `glm`: resolution is first-substring-wins in key order, and a provider-db
-  // model id like `cloudflare-glm-5.2` must keep resolving to the model family, not to the vendor
-  // hosting it.
   cloudflare: cloudflareColorIcon,
   'workers-ai': cloudflareColorIcon,
   meta: metaColorIcon,

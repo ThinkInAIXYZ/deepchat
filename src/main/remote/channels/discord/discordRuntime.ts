@@ -1,4 +1,12 @@
 import {
+  getSnapshotDeliverySegments,
+  getFinalDeliveryText,
+  appendTerminalDeliverySegment,
+  isDeliveryStateCompatible,
+  prepareDeliveryStateForSource,
+  createDeliveryState
+} from '../../delivery/segments'
+import {
   DISCORD_REMOTE_COMMANDS,
   FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
@@ -8,11 +16,11 @@ import {
   type DiscordTransportTarget,
   type RemoteDeliverySegment
 } from '../../types'
-import { RemoteBindingStore } from '../../binding/store'
+import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import type { DiscordCommandRouteResult } from './commandRouter'
 import { DiscordCommandRouter } from './commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
-import { REMOTE_NO_RESPONSE_TEXT } from '../../conversation/blockRenderer'
 import { buildFeishuPendingInteractionText } from '../feishu/feishuInteractionPrompt'
 import {
   DiscordClient,
@@ -48,15 +56,7 @@ type DiscordProcessedInboundEntry = {
   receivedAt: number
 }
 
-type DiscordRemoteDeliveryState = {
-  sourceMessageId: string
-  segments: Array<{
-    key: string
-    kind: 'process' | 'answer' | 'terminal'
-    messageIds: string[]
-    lastText: string
-  }>
-}
+type DiscordRemoteDeliveryState = RemoteDeliveryState<string>
 
 const chunkDiscordText = (text: string, limit: number = DISCORD_OUTBOUND_TEXT_LIMIT): string[] => {
   const normalized = text.trim() || '(No text output)'
@@ -113,7 +113,9 @@ export class DiscordRuntime {
     botUser: null
   }
   private readonly processedInboundByMessage = new Map<string, DiscordProcessedInboundEntry>()
-  private readonly endpointOperations = new Map<string, Promise<void>>()
+  private readonly endpointOperations = new EndpointOperationQueue((runId) =>
+    this.isCurrentRun(runId)
+  )
   private applicationId: string | null = null
   private lastEditAt = 0
 
@@ -239,7 +241,7 @@ export class DiscordRuntime {
       return
     }
 
-    this.enqueueEndpointOperation(endpointKey, runId, async () => {
+    this.endpointOperations.enqueue(endpointKey, runId, async () => {
       await this.processInboundMessage(parsed, runId)
     })
   }
@@ -275,30 +277,6 @@ export class DiscordRuntime {
       }
       this.processedInboundByMessage.delete(messageKey)
     }
-  }
-
-  private enqueueEndpointOperation(
-    endpointKey: string,
-    runId: number,
-    operation: () => Promise<void>
-  ): void {
-    const previous = this.endpointOperations.get(endpointKey) ?? Promise.resolve()
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        if (!this.isCurrentRun(runId)) {
-          return
-        }
-
-        await operation()
-      })
-      .finally(() => {
-        if (this.endpointOperations.get(endpointKey) === next) {
-          this.endpointOperations.delete(endpointKey)
-        }
-      })
-
-    this.endpointOperations.set(endpointKey, next)
   }
 
   private async processInboundMessage(parsed: DiscordInboundMessage, runId: number): Promise<void> {
@@ -428,15 +406,16 @@ export class DiscordRuntime {
 
       const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
       let deliveryState = this.getStoredDeliveryState(endpointKey)
-      deliveryState = await this.prepareDeliveryStateForSource(
+      deliveryState = await prepareDeliveryStateForSource(
+        this.deps.bindingStore,
         endpointKey,
         sourceMessageId,
         deliveryState
       )
-      let deliverySegments = this.getSnapshotDeliverySegments(snapshot, sourceMessageId)
+      let deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
 
       if (sourceMessageId) {
-        deliveryState = deliveryState ?? this.createDeliveryState(sourceMessageId)
+        deliveryState = deliveryState ?? createDeliveryState(sourceMessageId)
       }
 
       if (snapshot.completed) {
@@ -458,8 +437,8 @@ export class DiscordRuntime {
           return
         }
 
-        const finalText = this.getFinalDeliveryText(snapshot)
-        deliverySegments = this.appendTerminalDeliverySegment(
+        const finalText = getFinalDeliveryText(snapshot)
+        deliverySegments = appendTerminalDeliverySegment(
           deliverySegments,
           sourceMessageId,
           finalText
@@ -489,7 +468,7 @@ export class DiscordRuntime {
             target,
             endpointKey,
             deliveryState,
-            this.appendTerminalDeliverySegment(deliverySegments, sourceMessageId, timeoutText)
+            appendTerminalDeliverySegment(deliverySegments, sourceMessageId, timeoutText)
           )
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
         } else {
@@ -539,85 +518,6 @@ export class DiscordRuntime {
     return state
   }
 
-  private createDeliveryState(sourceMessageId: string): DiscordRemoteDeliveryState {
-    return {
-      sourceMessageId,
-      segments: []
-    }
-  }
-
-  private async prepareDeliveryStateForSource(
-    endpointKey: string,
-    sourceMessageId: string | null,
-    state: DiscordRemoteDeliveryState | null
-  ): Promise<DiscordRemoteDeliveryState | null> {
-    if (!state) {
-      return sourceMessageId ? this.createDeliveryState(sourceMessageId) : null
-    }
-
-    if (sourceMessageId && state.sourceMessageId === sourceMessageId) {
-      return state
-    }
-
-    this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-
-    if (!sourceMessageId) {
-      return null
-    }
-
-    return this.createDeliveryState(sourceMessageId)
-  }
-
-  private getSnapshotDeliverySegments(
-    snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>,
-    sourceMessageId: string | null
-  ): RemoteDeliverySegment[] {
-    if (snapshot.deliverySegments !== undefined) {
-      return snapshot.deliverySegments.filter((segment) => segment.text.trim().length > 0)
-    }
-
-    if (!sourceMessageId) {
-      return []
-    }
-
-    const segments: RemoteDeliverySegment[] = []
-    const traceText = snapshot.traceText?.trim() || ''
-    const answerText = snapshot.text?.trim() || ''
-
-    if (traceText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:process`,
-        kind: 'process',
-        text: traceText,
-        sourceMessageId
-      })
-    }
-
-    if (answerText) {
-      segments.push({
-        key: `${sourceMessageId}:legacy:answer`,
-        kind: 'answer',
-        text: answerText,
-        sourceMessageId
-      })
-    }
-
-    return segments
-  }
-
-  private getFinalDeliveryText(
-    snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
-  ): string {
-    const finalText = snapshot.finalText?.trim() ?? ''
-    if (finalText) {
-      return finalText
-    }
-    if ((snapshot.generatedImages?.length ?? 0) > 0) {
-      return ''
-    }
-    return (snapshot.fullText ?? snapshot.text).trim()
-  }
-
   private async sendGeneratedImages(
     target: DiscordTransportTarget,
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
@@ -638,47 +538,6 @@ export class DiscordRuntime {
     }
   }
 
-  private appendTerminalDeliverySegment(
-    segments: RemoteDeliverySegment[],
-    sourceMessageId: string | null,
-    finalText: string
-  ): RemoteDeliverySegment[] {
-    const normalized = finalText.trim()
-    if (!sourceMessageId || !normalized) {
-      return segments
-    }
-
-    const lastAnswerSegment = [...segments].reverse().find((segment) => segment.kind === 'answer')
-    if (lastAnswerSegment?.text === normalized) {
-      return segments
-    }
-
-    if (normalized === REMOTE_NO_RESPONSE_TEXT && segments.length > 0) {
-      return segments
-    }
-
-    return [
-      ...segments,
-      {
-        key: `${sourceMessageId}:terminal`,
-        kind: 'terminal',
-        text: normalized,
-        sourceMessageId
-      }
-    ]
-  }
-
-  private isDeliveryStateCompatible(
-    state: DiscordRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
-  ): boolean {
-    if (segments.length < state.segments.length) {
-      return false
-    }
-
-    return state.segments.every((segment, index) => segments[index]?.key === segment.key)
-  }
-
   private async syncDeliverySegments(
     target: DiscordTransportTarget,
     endpointKey: string,
@@ -690,9 +549,9 @@ export class DiscordRuntime {
     }
 
     let nextState = state
-    if (!this.isDeliveryStateCompatible(nextState, segments)) {
+    if (!isDeliveryStateCompatible(nextState, segments)) {
       this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-      nextState = this.createDeliveryState(state.sourceMessageId)
+      nextState = createDeliveryState(state.sourceMessageId)
     }
 
     const syncedSegments: DiscordRemoteDeliveryState['segments'] = []

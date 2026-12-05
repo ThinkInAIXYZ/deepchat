@@ -91,8 +91,6 @@ interface RecallState {
   readonly latencyMs: Partial<Record<MemoryRecallLatencyStage, number>>
   readonly degradations: Set<MemoryRetrievalDegradationCause>
   activeStage: MemoryRecallLatencyStage | 'idle'
-  // Eligible candidates after the latest revalidation round; reported even when a later round
-  // is cancelled so diagnostics reflect the work that was actually done.
   ftsCandidates: number
   vectorCandidates: number
   readonly keywordQuery: string
@@ -105,8 +103,6 @@ interface RecallState {
   rawVectorMatches: MemoryVectorMatch[]
   vecCandidates: { memoryId: string; similarity: number }[]
   vectorContext: { embedding: MemoryModelRef; dimensions: number } | null
-  // Output of the latest revalidation round: authoritative rows for every candidate id, the vector
-  // matches whose rows are still live, and the temporally eligible rows that reach fusion.
   authoritativeRows: AgentMemoryRow[]
   structurallyValidVecMatches: Array<{ row: AgentMemoryRow; similarity: number }>
   authoritativeFtsRows: AgentMemoryRow[]
@@ -354,9 +350,6 @@ export class RetrievalService {
       let vectorContext: { embedding: MemoryModelRef; dimensions: number } | null = null
       if (currentEmbedding && this.ctx.canUseCurrentMemoryEmbedding(agentId, currentEmbedding)) {
         if (this.prepareVectorRecall(agentId, currentEmbedding, degradations)) {
-          // Query embeddings are only worth a provider round trip once the store can answer. A
-          // supplied vector array is a retry snapshot: undefined slots stay FTS-only so contention
-          // never performs a second embedding call after the first attempt failed or omitted one.
           if (queryVectors === undefined) {
             const missingIndexes = vectors
               .map((vector, index) => (vector ? -1 : index))
@@ -456,8 +449,6 @@ export class RetrievalService {
           .filter((row): row is AgentMemoryRow => isLiveDecisionRow(agentId, row))
         const currentVectorMatches: Array<{ row: AgentMemoryRow; similarity: number }> = []
         if (vectorContext && vectorFingerprint) {
-          // As in normal recall, scan once and widen locally when scope or row revalidation
-          // removes the nearest hits. Keep the initial page when it already supplies neighbors.
           let limit = vectorCandidateLimit
           const matches = vectorMatches[index]
           for (let matchIndex = 0; matchIndex < matches.length; matchIndex += 1) {
@@ -628,8 +619,6 @@ export class RetrievalService {
     return search.rows.filter((row) => row.kind !== 'persona' && row.kind !== 'working')
   }
 
-  // The exact scan costs the same for any top-K, so one query fetches the whole candidate budget
-  // and adaptive refills widen the visible page locally instead of rescanning the store.
   private takeVectorCandidates(state: RecallState, limit: number): void {
     state.vectorCandidateLimit = limit
     state.rawVectorMatches = state.vectorPool?.slice(0, limit) ?? []
@@ -641,13 +630,6 @@ export class RetrievalService {
     }
   }
 
-  /**
-   * Vector stage: health gate, cold warm-up, breaker-guarded query embedding, one exact scan, and
-   * the ready-certificate re-check before the pool is admitted. Returns false when the execution
-   * fence moved while a provider call was in flight so the caller reports a cancelled recall.
-   * Provider or store failures degrade to FTS unless the fence is already stale, in which case
-   * the error propagates and the outer handler classifies it.
-   */
   private async recallVectorCandidates(
     state: RecallState,
     currentEmbedding: MemoryModelRef,
@@ -674,7 +656,6 @@ export class RetrievalService {
       }
       const embeddingStartedAt = performance.now()
       state.activeStage = 'queryEmbedding'
-      // The gateway owns the deadline; its rejection lands in the catch below.
       const vectors = await queryEmbedding.promise
       throwIfAborted(signal)
       state.latencyMs.queryEmbedding = performance.now() - embeddingStartedAt
@@ -763,12 +744,6 @@ export class RetrievalService {
     )
   }
 
-  /**
-   * Refill stage: revalidate every candidate against the authoritative rows, apply directive
-   * suppression and temporal eligibility, and widen the FTS page or the local vector page
-   * geometrically until top-K is covered or both sources saturate. Returns null when the fence
-   * or read epoch moved between rounds.
-   */
   private refillCandidates(
     state: RecallState,
     limits: {
@@ -876,12 +851,6 @@ export class RetrievalService {
     }
   }
 
-  /**
-   * Prune stage: delete vectors whose rows are gone or no longer live. Temporal ineligibility is
-   * not structural deletion (future states can become eligible later), and an unmatched vector may
-   * belong to a valid row outside this request's scope, so misses are resolved against the owner
-   * namespace before anything is deleted.
-   */
   private pruneStaleVectors(
     state: RecallState,
     vectorContext: { embedding: MemoryModelRef; dimensions: number }
@@ -984,8 +953,6 @@ export class RetrievalService {
             ? DIRECTIVE_RETRIEVAL_CANDIDATE_MULTIPLIER
             : LEGACY_RETRIEVAL_CANDIDATE_MULTIPLIER
       const candidateLimit = effectiveTopK * candidateMultiplier
-      // Shared by the keyword, vector, refill, and prune stages; every stage reads the same fence
-      // and read epoch so a cancelled request never reaches assembly.
       state = {
         agentId,
         now,

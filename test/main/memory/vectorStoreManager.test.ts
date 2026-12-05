@@ -298,7 +298,6 @@ describe('VectorStoreManager query deadlines', () => {
     await timedOut
     nativeQuery.resolve([])
 
-    // The stale store is converged before admission reopens, not by the next lease.
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
     expect(manager.getRecallHealth('agent')).toBe('available')
     await expect(manager.query('agent', nextEmbedding, 4, [1, 2, 3, 4], 4)).resolves.toEqual([])
@@ -331,7 +330,6 @@ describe('VectorStoreManager query deadlines', () => {
     nativeQuery.resolve([])
     await switchRejected
 
-    // The abandoned 4-dim store is converged before admission reopens.
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
     expect(manager.getRecallHealth('agent')).toBe('available')
     await expect(

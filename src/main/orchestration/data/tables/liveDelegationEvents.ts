@@ -170,7 +170,7 @@ export class LiveDelegationEventsTable extends BaseTable {
       ]
       return statements.length > 0
         ? statements.map((statement) => `${statement.trimEnd()};`).join('\n')
-        : 'SELECT 1 /* live delegation event evaluation schema already present */;'
+        : 'SELECT 1;'
     }
     return null
   }

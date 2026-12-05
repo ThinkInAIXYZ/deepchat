@@ -28,7 +28,6 @@ export interface EffectiveMessageEntry {
 export interface EffectiveTapeView {
   rows: DeepChatTapeEntryRow[]
   messageRecords: ChatMessageRecord[]
-  /** Effective messages paired with their tape entry_id, ordered by orderSeq (for lineage). */
   messageEntries: EffectiveMessageEntry[]
 }
 
@@ -42,11 +41,6 @@ interface EffectiveTapeViewOptions {
   includeAuditEvents?: boolean
 }
 
-/**
- * Event names hidden from effective views and ordinary search. Retractions, compaction markers,
- * backfill receipts and View manifests are bookkeeping written through the generic append path;
- * every other audit event is declared by the strict writer that owns it.
- */
 export const DEFAULT_EXCLUDED_TAPE_EVENT_NAMES: readonly string[] = [
   TAPE_MESSAGE_RETRACTED_EVENT_NAME,
   'message/compaction_indicator',
@@ -62,12 +56,10 @@ type EffectiveMessageCandidate = {
   record: ChatMessageRecord
 }
 
-/** A tool row with everything the fold needs already parsed, so no JSON is parsed twice. */
 type EffectiveToolCandidate = {
   row: DeepChatTapeEntryRow
   messageId: string
   rank: number
-  /** `payload.orderSeq` as stored; when it already matches the message, projection is a no-op. */
   storedOrderSeq: unknown
 }
 
@@ -191,7 +183,6 @@ export function buildEffectiveTapeView(
   const eventRows: DeepChatTapeEntryRow[] = []
 
   for (const row of [...rows].sort((left, right) => left.entry_id - right.entry_id)) {
-    // Context facts are behavioral evidence, never transcript/effective/search content.
     if (row.kind === 'context') {
       continue
     }
@@ -254,8 +245,6 @@ export function buildEffectiveTapeView(
   const effectiveMessageOrderSeqById = new Map(
     messageRows.map((candidate) => [candidate.record.id, candidate.record.orderSeq])
   )
-  // Tool rows only survive when their message did; the stored orderSeq matches unless a
-  // compaction shift moved the message, so the re-serialising projection is the rare path.
   const effectiveToolRows: DeepChatTapeEntryRow[] = []
   for (const candidate of toolCandidates.values()) {
     const effectiveOrderSeq = effectiveMessageOrderSeqById.get(candidate.messageId)

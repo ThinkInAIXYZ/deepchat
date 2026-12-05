@@ -1073,7 +1073,6 @@ const handleOpenSyncFolder = async () => {
   }
 }
 
-// === Cloud sync (S3-compatible) ===
 const cloudProviderMode = ref<CloudSyncProviderMode>('r2')
 const syncTab = ref('r2')
 function onSyncTabChange(value: string | number) {

@@ -4,7 +4,6 @@ import { test, expect } from '../fixtures/electronApp'
 import { getActiveSessionId, selectAgent, createNewChat, sendMessage } from '../helpers/chat'
 import { waitForAppReady } from '../helpers/wait'
 
-// A local stdio peer exercises the real transport, IPC, form and persisted projection.
 test('ACP questions resume the owning prompt and keep child output separate @smoke', async ({
   app
 }) => {

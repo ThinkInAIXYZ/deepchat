@@ -5,9 +5,6 @@ import { protocol } from 'electron'
 
 export const WORKSPACE_PREVIEW_PROTOCOL = 'workspace-preview'
 
-/**
- * Bidirectional map for managing path-to-id mappings
- */
 class BidirectionalMap {
   private readonly pathToId = new Map<string, string>()
   private readonly idToPath = new Map<string, string>()
@@ -61,12 +58,6 @@ export function isPathInsideRoot(rootPath: string, targetPath: string): boolean 
   )
 }
 
-/**
- * Get or create an ID for a given path using the specified registry
- * @param registry The bidirectional map to use
- * @param path The path to get/create an ID for
- * @param prefix Optional prefix for the generated ID
- */
 function getOrCreateId(registry: BidirectionalMap, path: string, prefix = ''): string {
   const existingId = registry.getIdByPath(path)
   if (existingId) {
@@ -87,11 +78,6 @@ function getOrCreateWorkspaceFileId(filePath: string): string {
   return getOrCreateId(fileRegistry, filePath, 'file-')
 }
 
-/**
- * Build a workspace preview URL from an ID and path components
- * @param id The workspace or file ID
- * @param pathComponents Path components to encode and join
- */
 function buildPreviewUrl(id: string, ...pathComponents: string[]): string {
   const encodedPath = pathComponents
     .flatMap((component) => component.split(path.sep))

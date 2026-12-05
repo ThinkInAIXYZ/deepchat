@@ -46,7 +46,6 @@ export interface SyncReplicaStoreDeps {
   applied(kind: string, id: string, deleted: boolean): void
 }
 
-/** Latest-state index and canonical writes share the same SQLite transaction. */
 export class SyncReplicaStore {
   replicaId: string
   private connection: Database.Database | null = null
@@ -200,7 +199,6 @@ export class SyncReplicaStore {
       const notifyTrigger = q(`_sync_notify_${table.table}_${operation.toLowerCase()}`)
       const timing = operation === 'DELETE' ? 'BEFORE' : 'AFTER'
       const condition = `(SELECT suppress FROM _sync_state WHERE singleton=1)=0 AND ${key} IS NOT NULL ${filter} ${changed}`
-      // BEFORE DELETE preserves a child's parent identity while a cascade still has it available.
       db.exec(`DROP TRIGGER IF EXISTS ${trigger}; CREATE TRIGGER ${trigger}
         ${timing} ${operation} ON ${q(table.table)}
         WHEN ${condition}
@@ -381,8 +379,6 @@ export class SyncReplicaStore {
     }
     const commit = (nativeToken?: string) => {
       if (!authorized()) throw new Error('sync.tunnel.error.cancelled')
-      // Native preparation awaited IO. A changed winner set requires retry before either
-      // side's cursor advances, including a unit newly winning outside the held locks.
       return (
         unchanged() &&
         this.cursor(batch.replicaId) === initialCursor &&
@@ -546,8 +542,6 @@ export class SyncReplicaStore {
         if (this.memoryDeleted(db, row)) {
           db.prepare('DELETE FROM agent_memory WHERE id=?').run(row.id)
           const prior = this.change(db, 'memory', String(row.id))
-          // A domain tombstone also deletes matching duplicate IDs. Derive its stamp from the
-          // original facts, never the receiver clock, so that deletion can propagate onward.
           this.record(
             db,
             'memory',
@@ -616,7 +610,6 @@ export class SyncReplicaStore {
     for (const listener of this.listeners) listener()
   }
 
-  /** Runs local maintenance writes that other replicas must not receive as user edits. */
   untracked<T>(write: () => T): T {
     const db = this.database()
     return db.transaction(() => {

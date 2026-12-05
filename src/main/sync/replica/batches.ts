@@ -15,7 +15,6 @@ import {
 const compress = promisify(gzip)
 const decompress = promisify(gunzip)
 
-/** Private immutable transfer files; neither credentials nor received data enters the backup folder. */
 export class SyncBatchFiles {
   constructor(private readonly directory: string) {}
 

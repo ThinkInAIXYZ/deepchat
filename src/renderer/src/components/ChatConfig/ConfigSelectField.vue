@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// === Components ===
 import {
   Select,
   SelectContent,
@@ -10,7 +9,6 @@ import {
 import ConfigFieldHeader from './ConfigFieldHeader.vue'
 import type { SelectOption } from './types'
 
-// === Props ===
 defineProps<{
   icon: string
   label: string

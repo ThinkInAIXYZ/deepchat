@@ -244,9 +244,7 @@ const formatDraft = () => {
     submitError.value = ''
     if (editorCreated) updateCode(draft.value, 'json')
     getEditorView()?.focus()
-  } catch {
-    // The existing inline validation explains malformed JSON.
-  }
+  } catch {}
 }
 
 const handleOpenChange = (nextOpen: boolean) => {

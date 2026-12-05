@@ -282,7 +282,7 @@ export class DeepChatUsageStatsTable extends BaseTable {
       return this.getCategoryMigrationSQL('deepchat_usage_stats_v68')
     }
     if (version === USAGE_STATS_CATEGORY_RECOVERY_SCHEMA_VERSION) {
-      return 'SELECT 1 /* recover usage stats schemas that already recorded version 68 */;'
+      return 'SELECT 1;'
     }
     return null
   }

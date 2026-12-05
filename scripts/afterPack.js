@@ -140,7 +140,6 @@ async function resolveInstalledPackageDir(projectDir, packageName, expectedVersi
       }
     }
   } catch {
-    // Non-pnpm installs only need the direct node_modules candidates above.
   }
 
   for (const candidate of candidates) {

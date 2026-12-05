@@ -261,7 +261,6 @@ export class SyncReplicaEndpoint {
           json(403, { error: 'replicaMismatch' })
           return
         }
-        // Revocation can occur while disk IO is pending; an erased upload loses permission to commit.
         if (this.uploads.get(device) !== manifest || !this.deps.available()) {
           json(403, {})
           return

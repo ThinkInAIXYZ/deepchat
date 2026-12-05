@@ -4,7 +4,6 @@ import type { ChatMessageProviderOptions } from '@shared/types/core/chat-message
 import type { DeepChatOutputPort } from './output'
 import type { SessionTranscriptPort } from '@/session/data/contracts'
 
-/** Desktop stream projection only; it owns no inference, loop, queue or tool execution. */
 export interface ToolCallResult {
   id: string
   name: string

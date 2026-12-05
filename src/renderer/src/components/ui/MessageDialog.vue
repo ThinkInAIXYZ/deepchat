@@ -85,11 +85,6 @@ const handleClick = (button: string) => {
   })
 }
 
-/**
- * convert milliseconds to human-readable format
- * @param ms milliseconds
- * @return string in the format of "1 s", "2 m", "3 h", etc. max is weeks
- */
 const perfectTime = (ms: number) => {
   if (ms < 0 || !Number.isFinite(ms)) return '0 s'
   if (ms < 1000) return '1 s'

@@ -18,17 +18,10 @@ interface UseSessionListAutoFillOptions {
   sessionListRef: Ref<HTMLElement | null>
   collapsed: MaybeRefOrGetter<boolean>
   canAutoFill: MaybeRefOrGetter<boolean>
-  /** While true (e.g. during a group drag) scrolling and auto-fill are paused. */
   suspended: MaybeRefOrGetter<boolean>
-  /** Extra reactive sources that should re-trigger the fill check when they change. */
   fillCheckSources: MaybeRefOrGetter<unknown>[]
 }
 
-/**
- * Keeps the session list paginated: loads the next page near the scroll bottom, and when
- * the first pages are too short to produce a scrollbar keeps loading until the viewport
- * is filled (issue #1762).
- */
 export function useSessionListAutoFill(options: UseSessionListAutoFillOptions) {
   const { sessionStore, sessionListRef } = options
 
@@ -77,7 +70,6 @@ export function useSessionListAutoFill(options: UseSessionListAutoFillOptions) {
     }
     isFillingSessionList = true
     try {
-      // 轮数上限兜底，避免异常情况下（如 cursor 不推进）陷入死循环。
       const MAX_FILL_ROUNDS = 50
       for (let round = 0; round < MAX_FILL_ROUNDS; round += 1) {
         await nextTick()
@@ -93,7 +85,6 @@ export function useSessionListAutoFill(options: UseSessionListAutoFillOptions) {
         ) {
           return
         }
-        // 内容高度已超过容器（存在可滚动空间），交还给滚动事件处理后续分页。
         if (listElement.scrollHeight > listElement.clientHeight + 1) {
           return
         }
@@ -124,8 +115,6 @@ export function useSessionListAutoFill(options: UseSessionListAutoFillOptions) {
     })
   }
 
-  // Recheck short viewports after content or container size changes (issue #1762).
-  // Fill short viewports only while all groups are expanded, without exhausting hidden pages.
   watch(
     [
       () => sessionStore.sessions.length,

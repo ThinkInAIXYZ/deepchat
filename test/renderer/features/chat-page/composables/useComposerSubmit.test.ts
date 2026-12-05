@@ -294,7 +294,6 @@ describe('useComposerSubmit attachment preflight', () => {
         projectDir: null,
         tapeIncarnationId: 'incarnation'
       }
-      // Tiptap snapshots are not reactive; only explicit editor events invalidate the cache.
       let liveDocument = createComposerTextDocument('', hasReference ? [] : [reference])
       harness.inputHandle.getDocumentSnapshot = () => JSON.parse(JSON.stringify(liveDocument))
       harness.inputHandle.getInlineItemsSnapshot = () =>

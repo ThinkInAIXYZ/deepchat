@@ -199,7 +199,6 @@ const deviceClient = createDeviceClient()
 const notificationClient = createNotificationClient()
 const windowClient = createWindowClient()
 
-// Initialize stores
 const uiSettingsStore = useUiSettingsStore()
 const { setupFontListener } = useFontManager()
 setupFontListener()
@@ -219,7 +218,6 @@ try {
 }
 const providerDeeplinkImportStore = useProviderDeeplinkImportStore()
 const { setup: setupMcpDeeplink, cleanup: cleanupMcpDeeplink } = useMcpInstallDeeplinkHandler()
-// Register MCP deeplink listener immediately to avoid race with incoming IPC
 setupMcpDeeplink()
 
 const isImportingProvider = ref(false)
@@ -228,7 +226,6 @@ const toasterTheme = computed(() =>
   themeStore.themeMode === 'system' ? (themeStore.isDark ? 'dark' : 'light') : themeStore.themeMode
 )
 
-// Detect platform to apply proper styling
 const { isMacOS } = useDeviceVersion()
 const { t, locale } = useI18n()
 const settingsContent = ref<HTMLElement | null>(null)
@@ -630,12 +627,10 @@ const filteredSettingGroups = computed(() => {
 })
 
 onMounted(() => {
-  // Ensure icons are loaded
   void ensureIconsLoaded()
   logSettingsStartup('app mounted')
 })
 
-// Update title function
 const updateTitle = () => {
   const currentRoute = route.name as string
   const currentSetting = settings.value.find((s) => s.name === currentRoute)
@@ -646,7 +641,6 @@ const updateTitle = () => {
   }
 }
 
-// Watch route changes
 watch(
   () => [route.name, route.params.providerId],
   async ([routeName, providerId]) => {
@@ -738,8 +732,6 @@ watch(
   { immediate: true }
 )
 
-// The language store owns the sole initial IPC snapshot and its change listener.
-// Settings only projects that resolved state onto this window's document.
 void languageStore.initLanguage?.()
 
 watch(
@@ -770,7 +762,6 @@ onMounted(async () => {
       console.error('[Notification] Failed to register settings renderer', error)
     })
 
-  // Listen for window maximize/unmaximize events
   deviceClient.getDeviceInfo().then((deviceInfo) => {
     isMacOS.value = deviceInfo.platform === 'darwin'
   })
@@ -814,7 +805,6 @@ onMounted(async () => {
   logSettingsStartup('settings window ready IPC sent')
 })
 
-// Same focus handler as before; VueUse manages lifecycle cleanup.
 useEventListener(window, 'focus', handleWindowFocus)
 
 const performWindowClose = async () => {

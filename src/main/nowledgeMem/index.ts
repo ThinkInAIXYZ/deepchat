@@ -81,7 +81,6 @@ export class NowledgeMemConnections {
     if (!state) return { connection: null }
     if ('connection' in state)
       return { connection: state.connection ?? null, credentials: state.credentials }
-    // Retain the selected destination and all destination-bound credentials from profile settings.
     return {
       connection:
         state.connections?.[state.exportProfile ?? 'local'] ??
@@ -144,9 +143,7 @@ export class NowledgeMemConnections {
           mcpUrl: `${base}/mcp/`,
           apiKey: legacy.apiKey ?? ''
         })
-      } catch {
-        /* Keep invalid legacy settings intact for manual recovery. */
-      }
+      } catch {}
     }
     const mcp = (await this.mcpSettings.getMcpServers())['nowledge-mem']
     if (mcp?.baseUrl && !mcp.ownerPluginId) {
@@ -165,9 +162,7 @@ export class NowledgeMemConnections {
           mcpUrl,
           apiKey: key.includes('${') ? '' : key
         })
-      } catch {
-        /* Legacy MCP entries remain user-owned. */
-      }
+      } catch {}
     }
     return result
   }
@@ -251,7 +246,6 @@ export class NowledgeMemConnections {
         }
         apiKey ||= legacy.apiKey
       }
-      // Reuse only credentials bound to these exact destinations, never ambient nmem settings.
       const suppliedKey = apiKey
       const savedCredential = state.credentials?.[this.credentialId(endpoints)]
       apiKey ||= savedCredential ? this.secrets.get(savedCredential) : ''

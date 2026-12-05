@@ -23,11 +23,9 @@ const runtimeBasePath = path
 const extensionDir = path.join(runtimeBasePath, 'duckdb', 'extensions')
 const extensionSuffix = '.duckdb_extension'
 
-// 数据库版本常量
 const CURRENT_DB_VERSION = 1
 const DB_VERSION_KEY = 'db_version'
 
-// 迁移接口定义
 interface DatabaseMigration {
   version: number
   description: string
@@ -35,30 +33,14 @@ interface DatabaseMigration {
   down?: (database: KnowledgeDatabase) => Promise<void>
 }
 
-// 数据库迁移定义
 const MIGRATIONS: DatabaseMigration[] = [
   {
     version: 1,
     description: 'Initial database schema',
     up: async (_database: KnowledgeDatabase) => {
-      // 初始版本的迁移在 initialize 方法中已经处理
       logger.info('[DuckDB Migration] Applied initial schema (v1)')
     }
   }
-  // 未来的迁移示例：
-  // {
-  //   version: 2,
-  //   description: 'Add file size and hash columns',
-  //   up: async (database: KnowledgeDatabase) => {
-  //     await database.safeRun('ALTER TABLE file ADD COLUMN file_size BIGINT;')
-  //     await database.safeRun('ALTER TABLE file ADD COLUMN file_hash VARCHAR;')
-  //     await database.safeRun('CREATE INDEX IF NOT EXISTS idx_file_hash ON file (file_hash);')
-  //   },
-  //   down: async (database: KnowledgeDatabase) => {
-  //     await database.safeRun('ALTER TABLE file DROP COLUMN file_size;')
-  //     await database.safeRun('ALTER TABLE file DROP COLUMN file_hash;')
-  //   }
-  // }
 ]
 
 export class KnowledgeDatabase implements KnowledgeDatabasePort {
@@ -117,13 +99,11 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
       try {
         await this.repairIndex()
       } catch (error) {
-        // TODO 数据库已无法修复，提示用户重建
         console.error('[DuckDB] Error opening database:', error)
         throw new Error('Failed to open database, please check the logs for details.')
       }
     }
 
-    // 清理任何残留的事务队列
     if (this.transactionQueue.length > 0) {
       this.transactionQueue = []
     }
@@ -144,7 +124,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
 
   async close(): Promise<void> {
     try {
-      // 等待当前事务处理完成
       if (this.isProcessingTransaction && this.currentTransactionPromise) {
         try {
           await this.currentTransactionPromise
@@ -153,7 +132,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
         }
       }
 
-      // 清理任何剩余的事务队列
       if (this.transactionQueue.length > 0) {
         const remainingOperations = [...this.transactionQueue]
         this.transactionQueue = []
@@ -162,9 +140,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
           reject(error)
         }
       }
-
-      // CLOSE 时不需要显式执行 CHECKPOINT，因为 DuckDB 会自动处理 WAL 文件
-      // await this.safeRun('CHECKPOINT;')
 
       if (this.connection) {
         this.connection.closeSync()
@@ -180,7 +155,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
 
   async destroy(): Promise<void> {
     await this.close()
-    // 删除数据库文件
     try {
       if (fs.existsSync(this.dbPath)) {
         fs.rmSync(this.dbPath, { recursive: true })
@@ -193,8 +167,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
       console.error(`[DuckDB] Error destroying database at ${this.dbPath}:`, err)
     }
   }
-
-  // ==================== KnowledgeDatabasePort 接口实现 ====================
 
   async insertFile(file: KnowledgeFileMessage): Promise<void> {
     const sql = `
@@ -360,7 +332,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async insertVector(opts: KnowledgeVectorInsert): Promise<void> {
-    // 查询文件是否存在
     const file = await this.queryFile(opts.fileId)
     if (!file) {
       throw new Error(`File with ID ${opts.fileId} does not exist`)
@@ -377,7 +348,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
 
   async insertVectors(records: KnowledgeVectorInsert[]): Promise<void> {
     if (!records.length) return
-    // 构造批量插入 SQL
     const valuesSql = records.map(() => '(?, ?::FLOAT[], ?, ?)').join(', ')
     const sql = `INSERT INTO ${this.vectorTable} (id, embedding, file_id, chunk_id) VALUES ${valuesSql};`
     const params: any[] = []
@@ -438,8 +408,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     })
   }
 
-  // ==================== 转换工具 ====================
-
   private toKnowledgeFileMessage(o: any): KnowledgeFileMessage {
     return {
       id: o.id,
@@ -463,21 +431,17 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     }
   }
 
-  // ==================== 事务管理 ====================
   private transactionQueue: Array<{
     operation: () => Promise<any>
     resolve: (value: any) => void
     reject: (error: any) => void
-    timestamp: number // 添加时间戳用于超时检测
+    timestamp: number
   }> = []
 
   private isProcessingTransaction = false
   private currentTransactionPromise: Promise<void> | null = null
-  private readonly TRANSACTION_TIMEOUT = 30000 // 30秒超时
+  private readonly TRANSACTION_TIMEOUT = 30000
 
-  /**
-   * 将操作添加到事务队列中，确保所有数据库操作串行执行
-   */
   private async executeInTransaction<T>(operation: () => Promise<T>): Promise<T> {
     return new Promise((resolve, reject) => {
       this.transactionQueue.push({
@@ -487,16 +451,12 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
         timestamp: Date.now()
       })
 
-      // 如果当前没有正在处理事务，则开始处理队列
       if (!this.isProcessingTransaction) {
         this.processTransactionQueue()
       }
     })
   }
 
-  /**
-   * 处理事务队列，确保所有操作串行执行
-   */
   private async processTransactionQueue(): Promise<void> {
     if (this.isProcessingTransaction || this.transactionQueue.length === 0) {
       return
@@ -504,17 +464,13 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
 
     this.isProcessingTransaction = true
 
-    // 创建当前事务 Promise，供 close 方法等待
     this.currentTransactionPromise = (async () => {
       try {
-        // 开始事务
         await this.safeRun('BEGIN TRANSACTION;')
 
-        // 处理队列中的所有操作
         const operations = [...this.transactionQueue]
         this.transactionQueue = []
 
-        // 检查是否有超时的操作
         const now = Date.now()
         const timeoutOps = operations.filter((op) => now - op.timestamp > this.TRANSACTION_TIMEOUT)
 
@@ -526,13 +482,12 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
           }
         }
 
-        // 只处理未超时的操作
         const validOperations = operations.filter(
           (op) => now - op.timestamp <= this.TRANSACTION_TIMEOUT
         )
 
         if (validOperations.length === 0) {
-          return // 没有有效操作需要处理
+          return
         }
 
         const results: any[] = []
@@ -553,28 +508,23 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
         }
 
         if (hasError) {
-          // 如果有错误，回滚事务
           await this.safeRun('ROLLBACK;')
 
-          // 拒绝所有操作
           for (const { success, error, reject } of results) {
             if (success) {
-              reject(errorToThrow) // 即使成功的操作也要因为事务回滚而失败
+              reject(errorToThrow)
             } else {
               reject(error)
             }
           }
         } else {
-          // 如果没有错误，提交事务
           await this.safeRun('COMMIT;')
 
-          // 解析所有操作
           for (const { result, resolve } of results) {
             resolve(result)
           }
         }
       } catch (error) {
-        // 处理事务操作本身的错误
         console.error('[DuckDB] Transaction processing error:', error)
 
         try {
@@ -583,7 +533,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
           console.error('[DuckDB] Rollback error:', rollbackError)
         }
 
-        // 拒绝所有队列中的操作
         for (const { reject } of this.transactionQueue) {
           reject(error)
         }
@@ -592,9 +541,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
         this.isProcessingTransaction = false
         this.currentTransactionPromise = null
 
-        // 如果队列中还有新的操作，继续处理
         if (this.transactionQueue.length > 0) {
-          // 使用 setImmediate 避免递归调用栈过深
           setImmediate(() => this.processTransactionQueue())
         }
       }
@@ -618,13 +565,11 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async pauseAllRunningTasks(): Promise<void> {
-    // paused chunk
     await this.executeInTransaction(async () => {
       await this.safeRun(
         `UPDATE ${this.chunkTable} SET status = 'paused' WHERE status = 'processing';`
       )
     })
-    // paused file
     await this.executeInTransaction(async () => {
       await this.safeRun(
         `UPDATE ${this.fileTable} SET status = 'paused' WHERE status = 'processing';`
@@ -633,21 +578,17 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async resumeAllPausedTasks(): Promise<void> {
-    // resumed chunk
     await this.executeInTransaction(async () => {
       await this.safeRun(
         `UPDATE ${this.chunkTable} SET status = 'processing' WHERE status = 'paused';`
       )
     })
-    // resumed file
     await this.executeInTransaction(async () => {
       await this.safeRun(
         `UPDATE ${this.fileTable} SET status = 'processing' WHERE status = 'paused';`
       )
     })
   }
-
-  // ==================== 初始化相关 ====================
 
   private async create() {
     this.dbInstance = await DuckDBInstance.create(this.dbPath)
@@ -661,18 +602,10 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     logger.info(`[DuckDB] Connected to DuckDB at ${this.dbPath}`)
   }
 
-  /**
-   * 通过 memory 附加 DuckDB 数据库并修复索引问题
-   *
-   * - 正常关闭链接时会自动checkpoint，但异常关闭软件（崩溃， kill）无法触发
-   * - 连接时如果存在wal文件会自动checkpoint，但由于使用了vss插件，自动checkpoint会失败导致无法连接
-   * - 必须先通过内存安装并加载vss插件，附加到本地数据库，再执行checkpoint
-   */
   private async repairIndex(): Promise<void> {
     const ins = await DuckDBInstance.create(':memory:')
     const conn = await ins.connect()
 
-    // load vss
     const extensionPath = path.join(extensionDir, `vss${extensionSuffix}`)
     if (fs.existsSync(extensionPath)) {
       const escapedPath = extensionPath.replace(/\\/g, '\\\\')
@@ -685,16 +618,12 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     }
     await conn.run(`SET hnsw_enable_experimental_persistence = true;`)
 
-    // attach to the existing database
     await conn.run(`ATTACH DATABASE '${this.dbPath}' AS db;`)
-    // await conn.run(`CHECKPOINT;`)
 
-    // close
     conn.closeSync()
     ins.closeSync()
   }
 
-  /** 安装并加载 VSS 扩展 */
   private async installAndLoadExtension(
     name: string,
     afterRun?: () => Promise<void>
@@ -712,7 +641,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     if (afterRun instanceof Function) await afterRun()
   }
 
-  /** 创建文件元数据表 */
   private async initFileTable(): Promise<void> {
     await this.safeRun(
       `CREATE TABLE IF NOT EXISTS ${this.fileTable} (
@@ -727,7 +655,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     )
   }
 
-  /** 创建chunks表 */
   private async initChunkTable(): Promise<void> {
     await this.safeRun(
       `CREATE TABLE IF NOT EXISTS ${this.chunkTable} (
@@ -741,7 +668,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     )
   }
 
-  /** 创建定长向量表 */
   private async initVectorTable(dimensions: number): Promise<void> {
     await this.safeRun(
       `CREATE TABLE IF NOT EXISTS ${this.vectorTable} (
@@ -753,9 +679,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     )
   }
 
-  /** 创建索引 */
   private async initTableIndex(opts?: KnowledgeIndexOptions): Promise<void> {
-    // file
     await this.safeRun(
       `CREATE INDEX IF NOT EXISTS idx_${this.fileTable}_file_id ON ${this.fileTable} (id);`
     )
@@ -765,7 +689,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     await this.safeRun(
       `CREATE INDEX IF NOT EXISTS idx_${this.fileTable}_file_path ON ${this.fileTable} (path);`
     )
-    // chunk
     await this.safeRun(
       `CREATE INDEX IF NOT EXISTS idx_${this.chunkTable}_chunk_id ON ${this.chunkTable} (id);`
     )
@@ -775,8 +698,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     await this.safeRun(
       `CREATE INDEX IF NOT EXISTS idx_${this.chunkTable}_status ON ${this.chunkTable} (status);`
     )
-    // vector
-    const metric = opts?.metric || 'cosine' // 支持 'l2sq' | 'cosine' | 'ip'
+    const metric = opts?.metric || 'cosine'
     const M = opts?.M || 16
     const efConstruction = opts?.efConstruction || 200
     const sql = `CREATE INDEX IF NOT EXISTS idx_${this.vectorTable}_emb
@@ -796,37 +718,23 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     )
   }
 
-  /**
-   * 清理异常任务引入的脏数据
-   */
   private async clearDirtyData(): Promise<void> {
-    // 清理向量表中没有对应文件的向量
     await this.safeRun(`
       DELETE FROM ${this.vectorTable}
       WHERE file_id NOT IN (SELECT id FROM ${this.fileTable});
     `)
 
-    // 清理chunks表中没有对应文件的分块
     await this.safeRun(`
       DELETE FROM ${this.chunkTable}
       WHERE file_id NOT IN (SELECT id FROM ${this.fileTable});
     `)
   }
 
-  /**
-   * 检查是否存在 WAL 文件
-   * @returns 是否存在 WAL 文件
-   */
   private async hasWal(): Promise<boolean> {
     const walPath = this.dbPath + '.wal'
     return fs.existsSync(walPath)
   }
 
-  // ==================== 数据库版本控制和迁移 ====================
-
-  /**
-   * 初始化元数据表
-   */
   private async initMetadataTable(): Promise<void> {
     await this.safeRun(
       `CREATE TABLE IF NOT EXISTS ${this.metadataTable} (
@@ -836,11 +744,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     )
   }
 
-  /**
-   * 运行数据库迁移
-   */
   private async runMigrations(): Promise<void> {
-    // 确保元数据表存在
     await this.initMetadataTable()
 
     const currentVersion = await this.getDatabaseVersion()
@@ -859,7 +763,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
       return
     }
 
-    // 执行从当前版本到目标版本的所有迁移
     const migrationsToRun = MIGRATIONS.filter(
       (m) => m.version > currentVersion && m.version <= CURRENT_DB_VERSION
     )
@@ -871,7 +774,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
 
     logger.info(`[DuckDB] Running ${migrationsToRun.length} migrations...`)
 
-    // 按版本号排序执行迁移
     migrationsToRun.sort((a, b) => a.version - b.version)
 
     for (const migration of migrationsToRun) {
@@ -895,9 +797,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     )
   }
 
-  /**
-   * 获取数据库元数据信息
-   */
   async getDatabaseMetadata(): Promise<Record<string, any>> {
     try {
       const sql = `SELECT key, value FROM ${this.metadataTable};`
@@ -916,9 +815,6 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     }
   }
 
-  /**
-   * 设置数据库元数据
-   */
   async setDatabaseMetadata(key: string, value: string): Promise<void> {
     const sql = `
       INSERT OR REPLACE INTO ${this.metadataTable} (key, value)
@@ -928,24 +824,17 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
       await this.safeRun(sql, [key, value])
     })
   }
-  /**
-   * 获取数据库版本
-   */
   private async getDatabaseVersion(): Promise<number> {
     try {
       const metadata = await this.getDatabaseMetadata()
       const version = metadata[DB_VERSION_KEY]
       return version ? parseInt(typeof version === 'string' ? version : String(version), 10) : 0
     } catch (error) {
-      // 如果元数据表不存在，说明是旧版本数据库
       console.warn('[DuckDB] Cannot get database version, assuming version 0:', error)
       return 0
     }
   }
 
-  /**
-   * 设置数据库版本
-   */
   private async setDatabaseVersion(version: number): Promise<void> {
     await this.setDatabaseMetadata(DB_VERSION_KEY, String(version))
   }

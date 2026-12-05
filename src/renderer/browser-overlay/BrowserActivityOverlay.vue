@@ -101,7 +101,6 @@ onBeforeUnmount(() => {
 .halo {
   position: absolute;
   inset: 2px;
-  /* The dark and light strokes keep activity visible over arbitrary guest content. */
   border: 2px solid #56565c;
   border-radius: 8px;
   box-shadow: inset 0 0 0 1px #f6f6f7;

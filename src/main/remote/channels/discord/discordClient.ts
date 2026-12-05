@@ -56,9 +56,7 @@ const normalizeResponseError = async (response: Response): Promise<string> => {
     if (message) {
       return message
     }
-  } catch {
-    // Fall through to the fallback status text.
-  }
+  } catch {}
 
   return fallback || 'Discord API request failed.'
 }

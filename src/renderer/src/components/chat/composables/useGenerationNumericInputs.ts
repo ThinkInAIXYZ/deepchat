@@ -6,18 +6,10 @@ import type {
   GenerationNumericValidationCode
 } from '@shared/utils/generationSettingsValidation'
 
-/**
- * Draft/error state machine shared by all generation numeric fields
- * (temperature, topP, contextLength, maxTokens, timeout, thinkingBudget).
- *
- * While a field is being edited (or holds a validation error) its draft value is
- * displayed; otherwise the committed value from `localSettings` is shown.
- */
 export function useGenerationNumericInputs(options: {
   localSettings: Ref<SessionGenerationSettings | null>
   thinkingBudgetRange: Ref<ReasoningPortrait['budget'] | null>
   t: (key: string, values?: Record<string, unknown>) => string
-  /** Called whenever a draft value actually changes (drives persistence revision tracking) */
   onDraftChange: () => void
 }) {
   const { localSettings, t, onDraftChange } = options

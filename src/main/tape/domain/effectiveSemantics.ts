@@ -5,21 +5,8 @@ const TERMINAL_TAPE_TOOL_STATUSES = new Set(['success', 'error'])
 
 export const TAPE_MESSAGE_RETRACTED_EVENT_NAME = 'message/retracted'
 
-/**
- * Kinds an effective-state reader may select wholesale. `event` is excluded because the only event
- * the effective view acts on is `message/retracted`, which every input set already selects by
- * name (listing `event` would return those rows twice); `context` rows are behavioural evidence
- * the fold skips outright.
- */
 export type EffectiveInputKind = Exclude<DeepChatTapeEntryKind, 'event' | 'context'>
 
-/**
- * Rows that can change effective message/tool state or anchor positions, plus `message/retracted`
- * events. Every other row (ViewManifests, Journal, provider attempts, contracts, tool-surface
- * provenance, indicators) is evidence the effective view only passes through, so readers that need
- * effective state skip it at the store. `TapeEntryStore.getEffectiveViewInputRows` selects by the
- * same constant.
- */
 export const EFFECTIVE_VIEW_INPUT_KINDS = [
   'message',
   'tool_call',
@@ -27,12 +14,6 @@ export const EFFECTIVE_VIEW_INPUT_KINDS = [
   'anchor'
 ] as const satisfies readonly EffectiveInputKind[]
 
-/**
- * The subset that decides `messageRecords`/`messageEntries`: message rows plus the retraction
- * events that remove them. Tool rows only join onto messages and anchors only pass through, so
- * readers that need effective messages alone skip both at the store.
- * `TapeEntryStore.getEffectiveMessageInputRows` selects by the same constant.
- */
 export const EFFECTIVE_MESSAGE_INPUT_KINDS = [
   'message'
 ] as const satisfies readonly EffectiveInputKind[]
@@ -187,7 +168,6 @@ export function tapeToolRank(row: DeepChatTapeEntryRow, includePending: boolean)
   return tapeToolRankFromStatus(readTapeToolStatus(row), includePending)
 }
 
-/** `readTapeToolIdentity` for a caller that has already parsed `payload_json`. */
 export function readTapeToolIdentityFromPayload(
   kind: DeepChatTapeEntryRow['kind'],
   payload: Record<string, unknown>

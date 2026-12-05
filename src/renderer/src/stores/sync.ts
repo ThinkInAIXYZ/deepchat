@@ -22,7 +22,6 @@ export const useSyncStore = defineStore('sync', () => {
     importedSessions?: number
   } | null>(null)
 
-  // Cloud sync (S3-compatible) state
   const cloudConfig = ref<CloudSyncConfigView | null>(null)
   const isCloudBusy = ref(false)
 

@@ -163,7 +163,6 @@ describeIfSqlite('canonicalizeMessageContent matches the transcript tables', () 
     const canonical = canonicalizeMessageContent('assistant', raw, UPDATED_AT)
     expect(canonical).toBe(stored)
     expect(canonicalizeMessageContent('assistant', canonical, UPDATED_AT)).toBe(canonical)
-    // A block that arrived without a timestamp reports the write time once persisted.
     expect(JSON.parse(canonical).at(-1).timestamp).toBe(UPDATED_AT)
   })
 })

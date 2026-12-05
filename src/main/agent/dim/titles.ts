@@ -15,7 +15,6 @@ interface TitleScope {
   titleRevision: string
 }
 
-/** SessionStore owns titles. The desktop projects metadata and supplies migration seeds only. */
 export class DimTitles {
   private readonly refreshing = new Map<string, { dirty: boolean; promise: Promise<void> }>()
   private readonly watches = new Map<
@@ -62,7 +61,6 @@ export class DimTitles {
       }
     )
     try {
-      // The native owner subscribes before the initial metadata read. Titles are not Timeline facts.
       await client.call('session.attach', { sessionId: binding.dimSessionId })
       if (this.watches.get(binding.sessionId) !== watch)
         throw new Error('Native title watch was closed')

@@ -67,7 +67,6 @@ describe('fetch-provider-db', () => {
   })
 })
 
-// Both ingestion paths must consume the same public catalog contract.
 describe.each([
   ['build', sanitizeAggregateJson],
   ['runtime', sanitizeAggregate]

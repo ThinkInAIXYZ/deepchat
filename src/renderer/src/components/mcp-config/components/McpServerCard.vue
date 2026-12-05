@@ -77,7 +77,6 @@ const getLocalizedServerDesc = (serverName: string, fallbackDesc: string) => {
   return t(`mcp.inmemory.${serverName}.desc`, fallbackDesc)
 }
 
-// 计算服务器状态
 const serverStatus = computed(() => {
   if (props.isLoading) return 'loading'
   if (props.server.authStatus?.state === 'authenticating') return 'loading'
@@ -101,7 +100,6 @@ const showAuthenticateButton = computed(() => {
 
 const isAuthenticating = computed(() => props.server.authStatus?.state === 'authenticating')
 
-// 计算状态样式
 const statusConfig = computed(() => {
   switch (serverStatus.value) {
     case 'running':
@@ -143,7 +141,6 @@ const statusConfig = computed(() => {
   }
 })
 
-// 获取完整描述
 const fullDescription = computed(() => {
   return props.isBuiltIn
     ? getLocalizedServerDesc(props.server.name, props.server.descriptions)
@@ -152,22 +149,18 @@ const fullDescription = computed(() => {
 
 const canEdit = computed(() => !props.isManaged)
 
-// 检查文本是否溢出
 const checkTextOverflow = async () => {
   await nextTick()
   if (!descriptionRef.value) return
 
   const element = descriptionRef.value
-  // 检查是否有文本溢出（scrollHeight > clientHeight）
   needsExpansion.value = element.scrollHeight > element.clientHeight
 }
 
-// 监听描述变化，重新检查是否需要展开
 onMounted(() => {
   checkTextOverflow()
 })
 
-// 当描述内容变化时重新检查
 const watchDescription = computed(() => fullDescription.value)
 watch(watchDescription, () => {
   checkTextOverflow()
@@ -179,19 +172,15 @@ watch(watchDescription, () => {
     class="bg-card flex flex-col shadow-sm border rounded-lg overflow-hidden transition-all duration-200 hover:shadow-md group"
   >
     <div class="px-4 py-2 flex-1">
-      <!-- 头部：图标、名称、状态、菜单 -->
       <div class="flex items-center justify-between mb-1">
         <div class="flex items-center gap-1.5 flex-1 min-w-0">
-          <!-- 服务器图标 -->
           <span class="shrink-0">{{ server.icons }}</span>
 
-          <!-- 名称 -->
           <h3 class="text-sm font-bold truncate flex-1">
             {{ isBuiltIn ? getLocalizedServerName(server.name) : server.name }}
           </h3>
         </div>
 
-        <!-- 操作菜单 -->
         <DropdownMenu v-if="!agentScoped">
           <DropdownMenuTrigger as-child>
             <DcButton
@@ -232,7 +221,6 @@ watch(watchDescription, () => {
         </DropdownMenu>
       </div>
 
-      <!-- 描述 -->
       <p
         ref="descriptionRef"
         class="text-xs text-secondary-foreground overflow-hidden leading-5 break-all mb-2"
@@ -246,9 +234,7 @@ watch(watchDescription, () => {
         {{ fullDescription }}
       </p>
 
-      <!-- 底部控制 -->
       <div class="flex items-center justify-between">
-        <!-- 状态 -->
         <div class="flex items-center space-x-1.5">
           <DcStatusPill
             :status="serverStatus"
@@ -258,7 +244,6 @@ watch(watchDescription, () => {
 
           <span v-if="server.errorMessage" class="sr-only">{{ server.errorMessage }}</span>
           <span v-if="server.authStatus?.error" class="sr-only">{{ server.authStatus.error }}</span>
-          <!-- 错误提示 -->
           <DcTooltip v-if="server.errorMessage" :content="server.errorMessage" side="top">
             <Icon icon="lucide:alert-circle" class="w-3 h-3 text-red-500" />
           </DcTooltip>
@@ -268,7 +253,6 @@ watch(watchDescription, () => {
           </DcTooltip>
         </div>
 
-        <!-- 开关 -->
         <div class="flex shrink-0 items-center gap-2" @click.stop @keydown.stop>
           <DcButton
             v-if="!agentScoped && showAuthenticateButton"
@@ -292,7 +276,6 @@ watch(watchDescription, () => {
       </div>
     </div>
     <div v-if="!agentScoped" class="flex flex-row border-t h-9 items-center">
-      <!-- 工具按钮 -->
       <DcButton
         v-if="toolsCount !== undefined"
         :aria-label="`${server.name}: ${t('settings.mcp.tabs.tools')} (${toolsCount})`"
@@ -304,7 +287,6 @@ watch(watchDescription, () => {
         <Icon icon="lucide:wrench" class="h-3 w-3 mr-1" />
         {{ toolsCount }}
       </DcButton>
-      <!-- 提示词按钮 -->
       <Separator orientation="vertical" class="h-5" />
       <DcButton
         v-if="promptsCount !== undefined"
@@ -318,7 +300,6 @@ watch(watchDescription, () => {
         {{ promptsCount }}
       </DcButton>
       <Separator orientation="vertical" class="h-5" />
-      <!-- 资源按钮 -->
       <DcButton
         v-if="resourcesCount !== undefined"
         :aria-label="`${server.name}: ${t('settings.mcp.tabs.resources')} (${resourcesCount})`"

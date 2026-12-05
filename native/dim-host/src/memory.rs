@@ -1,5 +1,3 @@
-//! Product memory audit facts have no model-context effect. The same native
-//! metadata lane fences these writes against generation retirement.
 use dim_agent_capabilities::{
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
     timeline_tree::TreeCommands,

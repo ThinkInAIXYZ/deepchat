@@ -217,7 +217,6 @@ function mcpPane(ui, selected) {
   return `<section class="wx-preview"><header>${ui.icon('panels-top-left', 16)} <b>评审笔记</b><small>MCP 应用预览</small></header><article><div class="wx-browser-nav"><b>评审笔记</b><span>本地样例</span></div><div class="wx-preview-content"><h2>引用摘录</h2><div class="wx-mcp-nav">${references.map((r, i) => button(r.title, `data-mcp="${i}" aria-pressed="${i === selected}"`, 'wx-mode-button')).join('')}</div><blockquote class="wx-quote">${references[selected].excerpt}</blockquote><small>${references[selected].location}</small></div></article></section>`
 }
 
-// Keep local fixture actions when the reviewer moves between workspace tabs.
 const session = {
   browser: 0,
   mcp: 0,

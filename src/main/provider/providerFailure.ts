@@ -211,9 +211,7 @@ export function createProviderHttpErrorFromResponse(
   try {
     const cancellation = response.body?.cancel()
     if (cancellation) void cancellation.catch(() => {})
-  } catch {
-    // Releasing an unread error body is best effort and must not hide the provider failure.
-  }
+  } catch {}
   return new ProviderHttpError(message, {
     statusCode: response.status,
     code,

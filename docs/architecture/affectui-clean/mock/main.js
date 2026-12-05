@@ -68,7 +68,7 @@ function updateTheme() {
 function setTheme(value) {
   if (!['system','dark','light'].includes(value)) return
   preference = value
-  try { localStorage.setItem('deepchat.mock.theme', value) } catch { /* file previews can disable storage */ }
+  try { localStorage.setItem('deepchat.mock.theme', value) } catch {  }
   updateTheme()
 }
 function go(path) {

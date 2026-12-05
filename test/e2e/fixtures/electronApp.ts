@@ -57,8 +57,6 @@ const isMainAppWindow = async (page: Page): Promise<boolean> => {
     url.includes('/renderer/index.html') ||
     (url.includes('/renderer/') && url.endsWith('/index.html'))
   if (!knownMainUrl && (await page.title().catch(() => '')) !== 'DeepChat') return false
-  // Startup and fallback windows can share the application title/renderer entry. Wait for
-  // the actual chat root before returning a Page that tests will retain across startup.
   return page
     .getByTestId('app-root')
     .isVisible()
@@ -204,7 +202,6 @@ const seedE2eUserDataDir = (userDataDir: string, providerDb: ProviderAggregate |
       {
         init_complete: true,
         loggingEnabled: true,
-        // Keep the seeded catalog in place during the automatic startup refresh.
         ...(providerDb && { privacyModeEnabled: true }),
         guidedOnboardingState: {
           version: GUIDED_ONBOARDING_VERSION,
@@ -263,7 +260,6 @@ export const test = base.extend<ElectronFixtures>({
     const launchedApps = new Set<ElectronAppInstance>()
     let launchCount = 0
     const originalE2eUserDataDir = process.env.DEEPCHAT_E2E_USER_DATA_DIR
-    // A catalog fixture always owns a fresh profile, including when a shared profile is supplied.
     const sharedUserDataDir = providerDb ? undefined : originalE2eUserDataDir
     const userDataDir = sharedUserDataDir ?? mkdtempSync(join(tmpdir(), 'deepchat-e2e-user-data-'))
     const ownsUserDataDir = !sharedUserDataDir
@@ -348,7 +344,6 @@ export const test = base.extend<ElectronFixtures>({
         const page = await waitForMainAppWindow(electronApp)
         attachPageListeners(page, `main-${currentLaunch}`)
         await page.waitForLoadState('domcontentloaded')
-        // Development-only panels change native content bounds and can intercept UI automation.
         await electronApp.evaluate(({ app, webContents }) => {
           const closeDevTools = (contents: Electron.WebContents) => {
             contents.on('devtools-opened', () => {

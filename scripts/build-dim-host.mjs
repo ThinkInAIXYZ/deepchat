@@ -99,7 +99,6 @@ await writeFile(
     'DeepChat adds configuration, auxiliary-model, context and credential-reference plugins.\n' +
     'Execution implementations are supplied by dim. DeepChat additions: Apache-2.0.\n'
 )
-// The release tag's Cargo package still says alpha.18. Record both identities explicitly.
 await writeFile(
   path.join(destination, 'manifest.json'),
   JSON.stringify(

@@ -1,5 +1,3 @@
-//! Custom desktop providers retain their UUID identity. Only their media vendor
-//! name is adapted; execution, connections, files and task recovery belong to dim.
 use crate::video_compat;
 use dim_agent_capabilities::host::ModalityConnection;
 use dim_agent_capabilities::methods::{Interruption, MethodDecl, RpcError, params, reply};
@@ -53,9 +51,6 @@ pub fn install(builder: &mut AgentBuilder) {
     dim_agent_runtime::names::register::<TasksReady>(builder.catalog_mut(), None);
     builder.plugin(|names| Ok(Box::new(Media::new(names)?)));
 }
-/// Native startup recovery must see the product adapter and its restored aliases.
-/// The SDK plugin reads this optional binding without declaring a dependency;
-/// compose its public plugin with that dependency instead of changing recovery.
 pub fn install_tasks(builder: &mut AgentBuilder, options: dim_modality::InstallOptions) {
     builder.optional_plugin(move |names| {
         Ok(Box::new(OrderedModality {
@@ -121,10 +116,7 @@ impl DynPlugin for Media {
                 )
             })?;
             for provider in ids.providers {
-                // Bundled vendors already use dim's own identity and need no mapping.
                 if provider.source == "custom" && vendor::vendor(&provider.provider_id).is_none() {
-                    // A broken provider stays unavailable without preventing other native
-                    // providers or history readers from starting. Explicit admission reports it.
                     let _ = refresh(&providers, &adapter, &provider.provider_id, &cancel).await;
                 }
             }
@@ -165,7 +157,6 @@ async fn refresh(
     id: &str,
     cancel: &CancellationToken,
 ) -> Result<usize, RpcError> {
-    // Public safe management view: no credential, private store or model request is read here.
     let view = providers
         .management(Some(id.into()), cancel)
         .await

@@ -204,7 +204,6 @@ export function parseLodyNotification(
   method: LodyExtensionNotificationMethod,
   params: unknown
 ): AcpExtensionNotification | null {
-  // Bound unknown producer data before storing it or invoking the Core guards.
   try {
     if (JSON.stringify(params).length > 1_048_576) return null
   } catch {

@@ -23,12 +23,8 @@ const props = withDefaults(
   { displayMode: 'inline', decorateHtml: undefined }
 )
 
-// The page initializes before its own scripts run, so one that has not done so was wiped (for
-// example by document.open()) or is stuck, and would otherwise stay an invisible gap.
 const INITIALIZE_TIMEOUT_MS = 10_000
 const OSCILLATION_WINDOW_MS = 2000
-// A page restoring many sections or loading charts rises several times in a row; a page whose height
-// feeds back on its frame rises on every report, so it passes this within a second.
 const MAX_CONSECUTIVE_RISES = 20
 const MAX_DIRECTION_CHANGES = 4
 
@@ -76,9 +72,6 @@ const isOscillating = (entries: Array<{ height: number }>): boolean => {
   return false
 }
 
-// The sandboxed page controls the reported height, so cap it to keep a hostile view from pushing the
-// rest of the chat out of reach, and stop following a page whose height feeds back on its frame.
-// Taller content scrolls inside the frame.
 const handleSizeChange = (next: unknown) => {
   if (!Number.isFinite(next) || heightLocked) return
   const now = performance.now()
@@ -194,9 +187,6 @@ const load = async () => {
   }
 }
 
-// A moved iframe reloads, and a page that bakes colors in needs a reload on theme change. Sandbox
-// instances expire after 30 minutes, so each reload prepares a fresh one; until it is ready, the old
-// frame must not reconnect when the move reloads it.
 const reload = () => {
   if (disposed || !prepared.value) return
   const currentBridge = bridge.value

@@ -16,11 +16,6 @@ type UsePendingInputActionsOptions = {
   t: (key: string) => string
 }
 
-/**
- * Owns operations on already-queued composer input. It intentionally stays
- * separate from useComposerSubmit, which owns creating new drafts and submit
- * dispatch, so queue-item mutations retain a narrow dependency surface.
- */
 export function usePendingInputActions(options: UsePendingInputActionsOptions) {
   async function onPendingInputUpdate(payload: {
     itemId: string

@@ -2084,7 +2084,6 @@ const stopLeaveRiskSync = watch(
   { immediate: true, flush: 'sync' }
 )
 
-// 失败的内联错误随下一次表单编辑清除
 const stopSaveErrorSync = watch(currentFormSignature, () => {
   saveError.value = null
 })

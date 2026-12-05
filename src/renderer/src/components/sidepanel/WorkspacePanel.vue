@@ -304,7 +304,6 @@ function handleDragOver(event: DragEvent) {
 }
 
 function handleDragLeave(event: DragEvent) {
-  // Only reset dragging if we're leaving the drop zone entirely, not entering a child element
   const relatedTarget = event.relatedTarget as EventTarget | null
   if (
     !relatedTarget ||

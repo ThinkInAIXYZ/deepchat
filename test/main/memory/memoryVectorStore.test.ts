@@ -377,7 +377,6 @@ async function setupRealFileSystem() {
   return actualFs
 }
 
-// meta: undefined => meta table missing (legacy file); null => present but empty; object => stored identity.
 function makeOpenableStore(opts: { meta?: EmbeddingMeta | null }) {
   const store = Object.create(MemoryVectorStore.prototype) as unknown as OpenableStore
   store.usable = true

@@ -1,4 +1,3 @@
-/* Session inspector and workspace share their visual tokens with the active design. */
 :is(.wx-inspector, .wx-workspace) { color: var(--text); min-width: 0; font-size: 13px; }
 :is(.wx-inspector, .wx-workspace) :is(h1, h2, h3, p, ul, ol, dl, dd, pre, form) { margin: 0; }
 .wx-button { appearance: none; border: 0; margin: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; line-height: 1.4; }

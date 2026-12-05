@@ -82,7 +82,6 @@ export const useSidepanelStore = defineStore('sidepanel', () => {
     navCollapsed.value = !navCollapsed.value
   }
 
-  // Keep the original handler semantics; only replace listener lifecycle with VueUse.
   if (typeof window !== 'undefined') {
     useEventListener(window, 'resize', () => {
       viewportWidth.value = window.innerWidth

@@ -168,8 +168,6 @@ export class AttachmentCapabilityRouter implements AttachmentPreparationPort {
           file.requestedRepresentation
         )
 
-        // Retrying a legacy sent message must reuse its persisted body instead of opening the
-        // original path or silently changing representation under a historical turn.
         if (input.preserveResolvedRepresentations && !existing) {
           if (hasUsableEmbeddedPdfText(file)) {
             file.resolvedRepresentation = { kind: 'embedded_text' }
@@ -299,7 +297,6 @@ export class AttachmentCapabilityRouter implements AttachmentPreparationPort {
       content: {
         ...input.content,
         files,
-        // The fallback is a pending-input instruction, not a fact stored with the message.
         attachmentFallbackPolicy: input.content.attachmentFallbackPolicy
       },
       summary
@@ -640,9 +637,7 @@ export class AttachmentCapabilityRouter implements AttachmentPreparationPort {
   private emitDiagnostic(event: AttachmentRoutingDiagnostic): void {
     try {
       this.options.onDiagnostic?.(event)
-    } catch {
-      // Diagnostics never influence attachment routing.
-    }
+    } catch {}
   }
 }
 
@@ -835,8 +830,6 @@ function prepareLlmFriendlyImagePayload(file: MessageFile): boolean {
   const thumbnail = normalizeLlmFriendlyImageDataUrl(file.thumbnail)
   if (!thumbnail) return false
 
-  // The synchronous context builder prefers any data:image content over the thumbnail. Remove an
-  // invalid primary payload from this routed copy so its valid thumbnail is actually selected.
   file.content = undefined
   file.thumbnail = thumbnail
   return true

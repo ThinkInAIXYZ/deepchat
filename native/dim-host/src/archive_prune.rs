@@ -1,5 +1,3 @@
-//! Replace only a cold staging profile's selected Session ownership closure.
-//! Paths must already have been rebased into staging before deletion is admitted.
 use dim_agent_capabilities::{file_storage::FileStorage, methods::RpcError};
 use dim_app_server::{
     AgentRecords,
@@ -26,7 +24,6 @@ pub(crate) async fn replace(
     cancel: &CancellationToken,
 ) -> Result<Value, RpcError> {
     let root = super::archive::root(&input.directory).await?;
-    // An explicit private dim home is required before any physical output deletion.
     super::archive_rebase::installed_home(&input.directory).await?;
     let root_index = files
         .register_root(root.clone(), cancel)
@@ -44,8 +41,6 @@ pub(crate) async fn replace(
             .cloned()
             .collect();
         if !known.is_empty() {
-            // A paused native queue can be idle without being safe to replace. Read its
-            // committed input state through the same native query owner as export.
             super::archive_live::heads(ctx, &store, &records, &known, cancel).await?;
         }
         prune(&store, &records, &root, &input.session_ids, cancel).await
@@ -111,8 +106,6 @@ pub(crate) async fn prune(
         children.dedup();
         pending.extend(children.into_iter().map(|child| (child, false)));
     }
-    // Validate the entire deletion closure before touching any physical output.
-    // A copied ownership row must never authorize deleting an original profile.
     for id in &ordered {
         for path in store.owned_paths(id).await? {
             if super::archive_files::managed_id(&path, root).is_none()

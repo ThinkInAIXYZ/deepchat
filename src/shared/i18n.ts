@@ -1,6 +1,5 @@
 import { FALLBACK_LOCALE, resolveSupportedLocale, type SupportedLocale } from './locales'
 
-// Translation key-value type interface
 export interface TranslationMap {
   [key: string]: string
 }
@@ -33,7 +32,6 @@ export const databaseMigrationTranslations: TranslationCollection = {
   }
 }
 
-// Context menu translations
 export const contextMenuTranslations: TranslationCollection = {
   'mn-Mong-CN': {
     copy: 'ᠬᠠᠭᠤᠯᠪᠤᠷᠢᠯᠠᠬᠤ',
@@ -614,12 +612,6 @@ Object.assign(contextMenuTranslations, {
   }
 })
 
-/**
- * Get the best matching translation based on language code
- * @param locale Language code
- * @param translations Translation mapping table
- * @returns Matching translation object
- */
 export function getBestMatchTranslation(
   locale: string,
   translations: TranslationCollection
@@ -634,11 +626,6 @@ export function getBestMatchTranslation(
   }
 }
 
-/**
- * Get context menu translations
- * @param locale Language code
- * @returns Context menu translations
- */
 export function getContextMenuLabels(locale: string): TranslationMap {
   return getBestMatchTranslation(locale, contextMenuTranslations)
 }

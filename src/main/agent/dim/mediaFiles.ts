@@ -7,7 +7,6 @@ export interface DimMediaFileMetadata {
   sha256: string
 }
 
-/** Session-owned immutable files; reads never need a live conversation or media task. */
 export class DimMediaFiles {
   constructor(private readonly host: DimRuntimeSupervisor) {}
 

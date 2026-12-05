@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { createHash, randomUUID } from 'node:crypto'
 
-/** All writes use the fixture's isolated profile, including the legacy backup destination. */
 test('tunnel host requires consent, prepares data on demand with legacy sync off, and restarts on its fixed port @smoke', async ({
   app,
   launchApp
@@ -44,7 +43,6 @@ test('tunnel host requires consent, prepares data on demand with legacy sync off
     .filter({ hasText: /Advanced settings|高级设置/ })
     .click()
   await section.locator('#tunnel-port').fill(String(port))
-  // The initial enable action opens the credential-transfer confirmation, never the listener.
   await section.getByRole('button', { name: /Enable sharing|开启共享/ }).click()
   const confirmation = settings.getByRole('alertdialog')
   await expect(confirmation).toBeVisible()
@@ -96,7 +94,6 @@ test('tunnel host requires consent, prepares data on demand with legacy sync off
       )
     )
     .toBe(true)
-  // Legacy pairing cannot write; v2 requires the separate bidirectional grant.
   expect(
     (
       await fetch(`http://127.0.0.1:${port}/sync/v2/status`, {

@@ -61,7 +61,6 @@ const cursorFor = (
             createdAt: record.createdAt
           }
 
-/** Read-only native facts behind the existing inspector UI; the SQL index is disposable metadata. */
 export class DimTimelineInspector {
   private readonly lanes = new Map<string, Promise<DimInspectorHead | null>>()
   constructor(
@@ -229,7 +228,6 @@ export class DimTimelineInspector {
     if (!head) throw new Error('Native inspector session is unavailable')
     if (head.tapeIncarnationId !== input.expectedTapeIncarnationId)
       return { status: 'reset', tapeIncarnationId: head.tapeIncarnationId }
-    // Old product HTTP traces remain a separate evidence lane. Native requests use native identities.
     return {
       status: 'ok',
       tapeIncarnationId: head.tapeIncarnationId,

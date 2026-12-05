@@ -4,7 +4,6 @@ import type { FileValidationResult } from '../../../src/shared/types/knowledge'
 import { KnowledgeDatabase } from '../../../src/main/knowledge/database/knowledgeDatabase'
 import { KnowledgeBase } from '../../../src/main/knowledge/knowledgeBase'
 
-// Mock all external dependencies
 vi.mock('electron', () => ({
   app: {
     getPath: vi.fn().mockReturnValue('/mock/user/data'),
@@ -26,7 +25,6 @@ vi.mock('path', () => ({
   }
 }))
 
-// Mock KnowledgeDatabase
 vi.mock('../../../src/main/knowledge/database/knowledgeDatabase', () => ({
   KnowledgeDatabase: vi.fn().mockImplementation(function () {
     return {
@@ -37,7 +35,6 @@ vi.mock('../../../src/main/knowledge/database/knowledgeDatabase', () => ({
   })
 }))
 
-// Mock KnowledgeBase
 vi.mock('../../../src/main/knowledge/knowledgeBase', () => ({
   KnowledgeBase: vi.fn().mockImplementation(function KnowledgeBase() {
     return {
@@ -56,7 +53,6 @@ vi.mock('../../../src/main/knowledge/knowledgeBase', () => ({
   })
 }))
 
-// Mock KnowledgeTaskQueue
 vi.mock('../../../src/main/knowledge/taskQueue', () => ({
   KnowledgeTaskQueue: vi.fn().mockImplementation(function KnowledgeTaskQueue() {
     return {
@@ -65,7 +61,6 @@ vi.mock('../../../src/main/knowledge/taskQueue', () => ({
   })
 }))
 
-// Mock text splitters
 vi.mock('../../../src/main/lib/textsplitters', () => ({
   RecursiveCharacterTextSplitter: {
     getSeparatorsForLanguage: vi.fn().mockReturnValue(['\n\n', '\n', ' ', ''])
@@ -73,12 +68,10 @@ vi.mock('../../../src/main/lib/textsplitters', () => ({
   SupportedTextSplitterLanguages: ['javascript', 'python', 'markdown']
 }))
 
-// Mock vector utils
 vi.mock('../../../src/main/utils/vector', () => ({
   getMetric: vi.fn().mockReturnValue('cosine')
 }))
 
-// Mock the dependencies
 const mockProviderSettings = {
   getKnowledgeConfigs: vi.fn(),
   diffKnowledgeConfigs: vi.fn(),

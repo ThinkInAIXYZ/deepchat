@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent } from 'vue'
+import { defineComponent, type Component } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ModelType } from '../../../src/shared/model'
 
@@ -156,6 +156,70 @@ vi.mock('@/components/ModelSelect.vue', () => ({
   })
 }))
 
+const selectStubs = () => ({
+  Select: passthrough('Select'),
+  SelectContent: passthrough('SelectContent'),
+  SelectItem: passthrough('SelectItem'),
+  SelectTrigger: passthrough('SelectTrigger'),
+  SelectValue: passthrough('SelectValue')
+})
+
+async function mountAgentForm(
+  configService: unknown,
+  modelStore: unknown,
+  extraStubs: Record<string, Component | boolean>
+) {
+  vi.doMock('@api/ConfigClient', () => ({
+    createConfigClient: () => configService
+  }))
+  vi.doMock('@/stores/modelStore', () => ({
+    useModelStore: () => modelStore
+  }))
+  vi.doMock('vue-i18n', () => ({
+    useI18n: () => ({
+      t: (key: string) => key
+    })
+  }))
+  vi.doMock('@iconify/vue', () => ({
+    Icon: {
+      name: 'Icon',
+      template: '<span />'
+    }
+  }))
+  const DeepChatAgentsSettings = (
+    await import('../../../src/renderer/settings/components/DeepChatAgentsSettings.vue')
+  ).default
+  const wrapper = mount(DeepChatAgentsSettings, {
+    global: {
+      stubs: {
+        DcButton: ButtonStub,
+        Badge: passthrough('Badge'),
+        Input: InputStub,
+        Textarea: TextareaStub,
+        Switch: SwitchStub,
+        Dialog: DialogStub,
+        DialogContent: passthrough('DialogContent'),
+        DialogHeader: passthrough('DialogHeader'),
+        DialogTitle: passthrough('DialogTitle'),
+        DropdownMenu: passthrough('DropdownMenu'),
+        DropdownMenuContent: passthrough('DropdownMenuContent'),
+        DropdownMenuItem: DropdownMenuItemStub,
+        DropdownMenuSeparator: passthrough('DropdownMenuSeparator'),
+        DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
+        Popover: passthrough('Popover'),
+        PopoverContent: passthrough('PopoverContent'),
+        PopoverTrigger: passthrough('PopoverTrigger'),
+        AgentAvatar: passthrough('AgentAvatar'),
+        ModelIcon: passthrough('ModelIcon'),
+        Icon: true,
+        ...extraStubs
+      }
+    }
+  })
+  await flushPromises()
+  return wrapper
+}
+
 describe('DeepChatAgentsSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -222,69 +286,17 @@ describe('DeepChatAgentsSettings', () => {
 
     bindClientMocks(projectPresenter, toolService)
 
-    vi.doMock('@api/ConfigClient', () => ({
-      createConfigClient: () => configService
-    }))
-    vi.doMock('@/stores/modelStore', () => ({
-      useModelStore: () => modelStore
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-
-    const DeepChatAgentsSettings = (
-      await import('../../../src/renderer/settings/components/DeepChatAgentsSettings.vue')
-    ).default
-
-    const wrapper = mount(DeepChatAgentsSettings, {
-      global: {
-        stubs: {
-          DcButton: ButtonStub,
-          Badge: passthrough('Badge'),
-          Input: InputStub,
-          InputGroup: passthrough('InputGroup'),
-          InputGroupAddon: passthrough('InputGroupAddon'),
-          InputGroupInput: InputStub,
-          InputGroupText: passthrough('InputGroupText'),
-          Textarea: TextareaStub,
-          Switch: SwitchStub,
-          Collapsible: passthrough('Collapsible'),
-          CollapsibleContent: passthrough('CollapsibleContent'),
-          CollapsibleTrigger: passthrough('CollapsibleTrigger'),
-          Dialog: DialogStub,
-          DialogContent: passthrough('DialogContent'),
-          DialogHeader: passthrough('DialogHeader'),
-          DialogTitle: passthrough('DialogTitle'),
-          DropdownMenu: passthrough('DropdownMenu'),
-          DropdownMenuContent: passthrough('DropdownMenuContent'),
-          DropdownMenuItem: DropdownMenuItemStub,
-          DropdownMenuSeparator: passthrough('DropdownMenuSeparator'),
-          DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
-          Popover: passthrough('Popover'),
-          PopoverContent: passthrough('PopoverContent'),
-          PopoverTrigger: passthrough('PopoverTrigger'),
-          Select: passthrough('Select'),
-          SelectContent: passthrough('SelectContent'),
-          SelectItem: passthrough('SelectItem'),
-          SelectTrigger: passthrough('SelectTrigger'),
-          SelectValue: passthrough('SelectValue'),
-          AgentAvatar: passthrough('AgentAvatar'),
-          AgentTransferDialog: AgentTransferDialogStub,
-          ModelIcon: passthrough('ModelIcon'),
-          Icon: true
-        }
-      }
+    const wrapper = await mountAgentForm(configService, modelStore, {
+      ...selectStubs(),
+      InputGroup: passthrough('InputGroup'),
+      InputGroupAddon: passthrough('InputGroupAddon'),
+      InputGroupInput: InputStub,
+      InputGroupText: passthrough('InputGroupText'),
+      Collapsible: passthrough('Collapsible'),
+      CollapsibleContent: passthrough('CollapsibleContent'),
+      CollapsibleTrigger: passthrough('CollapsibleTrigger'),
+      AgentTransferDialog: AgentTransferDialogStub
     })
-
-    await flushPromises()
 
     return {
       wrapper,
@@ -382,7 +394,6 @@ describe('DeepChatAgentsSettings', () => {
     await flushPromises()
 
     expect(updateDeepChatAgent).toHaveBeenCalledTimes(2)
-    // 重试成功走按钮 ✅ 态，内联错误清除
     expect(clientMocks.notifyRenderer).not.toHaveBeenCalledWith(
       expect.objectContaining({ code: 'settings.deepchatAgent.saved' })
     )
@@ -568,61 +579,7 @@ describe('DeepChatAgentsSettings', () => {
       )
     }
 
-    vi.doMock('@api/ConfigClient', () => ({
-      createConfigClient: () => configService
-    }))
-    vi.doMock('@/stores/modelStore', () => ({
-      useModelStore: () => modelStore
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-
-    const DeepChatAgentsSettings = (
-      await import('../../../src/renderer/settings/components/DeepChatAgentsSettings.vue')
-    ).default
-
-    const wrapper = mount(DeepChatAgentsSettings, {
-      global: {
-        stubs: {
-          DcButton: ButtonStub,
-          Badge: passthrough('Badge'),
-          Input: InputStub,
-          Textarea: TextareaStub,
-          Switch: SwitchStub,
-          Dialog: DialogStub,
-          DialogContent: passthrough('DialogContent'),
-          DialogHeader: passthrough('DialogHeader'),
-          DialogTitle: passthrough('DialogTitle'),
-          DropdownMenu: passthrough('DropdownMenu'),
-          DropdownMenuContent: passthrough('DropdownMenuContent'),
-          DropdownMenuItem: DropdownMenuItemStub,
-          DropdownMenuSeparator: passthrough('DropdownMenuSeparator'),
-          DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
-          Popover: passthrough('Popover'),
-          PopoverContent: passthrough('PopoverContent'),
-          PopoverTrigger: passthrough('PopoverTrigger'),
-          Select: passthrough('Select'),
-          SelectContent: passthrough('SelectContent'),
-          SelectItem: passthrough('SelectItem'),
-          SelectTrigger: passthrough('SelectTrigger'),
-          SelectValue: passthrough('SelectValue'),
-          AgentAvatar: passthrough('AgentAvatar'),
-          ModelIcon: passthrough('ModelIcon'),
-          Icon: true
-        }
-      }
-    })
-
-    await flushPromises()
+    const wrapper = await mountAgentForm(configService, modelStore, selectStubs())
 
     expect(wrapper.text()).not.toContain('settings.deepchatAgents.temperature')
     expect(wrapper.text()).not.toContain('settings.deepchatAgents.reasoningEffort')
@@ -869,62 +826,10 @@ describe('DeepChatAgentsSettings', () => {
       findModelByIdOrName: vi.fn(() => null)
     }
 
-    vi.doMock('@api/ConfigClient', () => ({
-      createConfigClient: () => configService
-    }))
-    vi.doMock('@/stores/modelStore', () => ({
-      useModelStore: () => modelStore
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-
-    const DeepChatAgentsSettings = (
-      await import('../../../src/renderer/settings/components/DeepChatAgentsSettings.vue')
-    ).default
-
-    const wrapper = mount(DeepChatAgentsSettings, {
-      global: {
-        stubs: {
-          DcButton: ButtonStub,
-          Badge: passthrough('Badge'),
-          Input: InputStub,
-          Textarea: TextareaStub,
-          Switch: SwitchStub,
-          Dialog: DialogStub,
-          DialogContent: passthrough('DialogContent'),
-          DialogHeader: passthrough('DialogHeader'),
-          DialogTitle: passthrough('DialogTitle'),
-          DropdownMenu: passthrough('DropdownMenu'),
-          DropdownMenuContent: passthrough('DropdownMenuContent'),
-          DropdownMenuItem: DropdownMenuItemStub,
-          DropdownMenuSeparator: passthrough('DropdownMenuSeparator'),
-          DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
-          Popover: passthrough('Popover'),
-          PopoverContent: passthrough('PopoverContent'),
-          PopoverTrigger: passthrough('PopoverTrigger'),
-          Select: passthrough('Select'),
-          SelectContent: passthrough('SelectContent'),
-          SelectItem: passthrough('SelectItem'),
-          SelectTrigger: passthrough('SelectTrigger'),
-          SelectValue: passthrough('SelectValue'),
-          ModelSelect: passthrough('ModelSelect'),
-          AgentAvatar: passthrough('AgentAvatar'),
-          ModelIcon: passthrough('ModelIcon'),
-          Icon: true
-        }
-      }
+    const wrapper = await mountAgentForm(configService, modelStore, {
+      ...selectStubs(),
+      ModelSelect: passthrough('ModelSelect')
     })
-
-    await flushPromises()
 
     const pickerButton = wrapper
       .findAll('button')
@@ -998,57 +903,9 @@ describe('DeepChatAgentsSettings', () => {
       findModelByIdOrName: vi.fn(() => null)
     }
 
-    vi.doMock('@api/ConfigClient', () => ({
-      createConfigClient: () => configService
-    }))
-    vi.doMock('@/stores/modelStore', () => ({
-      useModelStore: () => modelStore
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-
-    const DeepChatAgentsSettings = (
-      await import('../../../src/renderer/settings/components/DeepChatAgentsSettings.vue')
-    ).default
-
-    const wrapper = mount(DeepChatAgentsSettings, {
-      global: {
-        stubs: {
-          DcButton: ButtonStub,
-          Badge: passthrough('Badge'),
-          Input: InputStub,
-          Textarea: TextareaStub,
-          Switch: SwitchStub,
-          Dialog: DialogStub,
-          DialogContent: passthrough('DialogContent'),
-          DialogHeader: passthrough('DialogHeader'),
-          DialogTitle: passthrough('DialogTitle'),
-          DropdownMenu: passthrough('DropdownMenu'),
-          DropdownMenuContent: passthrough('DropdownMenuContent'),
-          DropdownMenuItem: DropdownMenuItemStub,
-          DropdownMenuSeparator: passthrough('DropdownMenuSeparator'),
-          DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
-          Popover: passthrough('Popover'),
-          PopoverContent: passthrough('PopoverContent'),
-          PopoverTrigger: passthrough('PopoverTrigger'),
-          ModelSelect: passthrough('ModelSelect'),
-          AgentAvatar: passthrough('AgentAvatar'),
-          ModelIcon: passthrough('ModelIcon'),
-          Icon: true
-        }
-      }
+    const wrapper = await mountAgentForm(configService, modelStore, {
+      ModelSelect: passthrough('ModelSelect')
     })
-
-    await flushPromises()
 
     const directoryTrigger = wrapper
       .findAll('button')
@@ -1247,62 +1104,10 @@ describe('DeepChatAgentsSettings', () => {
       findModelByIdOrName: vi.fn(() => null)
     }
 
-    vi.doMock('@api/ConfigClient', () => ({
-      createConfigClient: () => configService
-    }))
-    vi.doMock('@/stores/modelStore', () => ({
-      useModelStore: () => modelStore
-    }))
-    vi.doMock('vue-i18n', () => ({
-      useI18n: () => ({
-        t: (key: string) => key
-      })
-    }))
-    vi.doMock('@iconify/vue', () => ({
-      Icon: {
-        name: 'Icon',
-        template: '<span />'
-      }
-    }))
-
-    const DeepChatAgentsSettings = (
-      await import('../../../src/renderer/settings/components/DeepChatAgentsSettings.vue')
-    ).default
-
-    const wrapper = mount(DeepChatAgentsSettings, {
-      global: {
-        stubs: {
-          DcButton: ButtonStub,
-          Badge: passthrough('Badge'),
-          Input: InputStub,
-          Textarea: TextareaStub,
-          Switch: SwitchStub,
-          Dialog: DialogStub,
-          DialogContent: passthrough('DialogContent'),
-          DialogHeader: passthrough('DialogHeader'),
-          DialogTitle: passthrough('DialogTitle'),
-          DropdownMenu: passthrough('DropdownMenu'),
-          DropdownMenuContent: passthrough('DropdownMenuContent'),
-          DropdownMenuItem: DropdownMenuItemStub,
-          DropdownMenuSeparator: passthrough('DropdownMenuSeparator'),
-          DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
-          Popover: passthrough('Popover'),
-          PopoverContent: passthrough('PopoverContent'),
-          PopoverTrigger: passthrough('PopoverTrigger'),
-          Select: passthrough('Select'),
-          SelectContent: passthrough('SelectContent'),
-          SelectItem: passthrough('SelectItem'),
-          SelectTrigger: passthrough('SelectTrigger'),
-          SelectValue: passthrough('SelectValue'),
-          ModelSelect: passthrough('ModelSelect'),
-          AgentAvatar: passthrough('AgentAvatar'),
-          ModelIcon: passthrough('ModelIcon'),
-          Icon: true
-        }
-      }
+    const wrapper = await mountAgentForm(configService, modelStore, {
+      ...selectStubs(),
+      ModelSelect: passthrough('ModelSelect')
     })
-
-    await flushPromises()
 
     expect(wrapper.text()).not.toContain('settings.deepchatAgents.subagentTargetType')
 

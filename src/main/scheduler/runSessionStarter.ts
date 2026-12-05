@@ -127,7 +127,6 @@ export const createCronJobRunSessionStarter = (deps: {
       ...(job.toolPolicy === 'snapshot' && snapshotConfig?.disabledAgentTools
         ? { disabledAgentTools: snapshotConfig.disabledAgentTools }
         : {}),
-      // null pins the model default; only snapshots captured before the field existed follow the agent.
       ...(job.toolPolicy === 'snapshot' && snapshotConfig?.defaultToolMode !== undefined
         ? { toolModeOverride: snapshotConfig.defaultToolMode }
         : {}),

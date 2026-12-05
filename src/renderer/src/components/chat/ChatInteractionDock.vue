@@ -1,6 +1,4 @@
 <template>
-  <!-- The bar comes first in DOM (flex-col-reverse keeps it visually below the
-       panel) so Tab moves forward from a chip into the panel it just opened. -->
   <div class="flex w-full flex-col-reverse items-center gap-2" data-testid="agent-interaction-dock">
     <div
       v-if="hasDockChips"
@@ -38,8 +36,6 @@
         class="interaction-dock-panel pointer-events-auto w-full max-w-2xl overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-[var(--dc-panel-shadow)]"
         data-testid="agent-interaction-dock-panel"
       >
-        <!-- Header mirrors the chip slot grid (chevron slot, icon slot, label) so
-             collapsing swaps the panel for a chip in the same columns. -->
         <div class="flex items-center gap-1.5 px-2 pb-1 pt-2">
           <button
             ref="panelHeaderRef"
@@ -117,8 +113,6 @@ const { t } = useI18n()
 
 const hasQuestion = computed(() => Boolean(props.interaction || props.elicitation))
 
-// Question expansion is transient per interaction, so it lives here instead of
-// a persisted store: every new interaction re-derives its default state below.
 const questionExpanded = ref(false)
 
 const questionChipVisible = computed(() => hasQuestion.value && !questionExpanded.value)
@@ -132,8 +126,6 @@ const interactionKey = computed(() =>
       : null
 )
 
-// A pending question blocks the turn until the user responds, so it always
-// opens expanded by default.
 watch(
   interactionKey,
   (key) => {
@@ -142,8 +134,6 @@ watch(
   { immediate: true }
 )
 
-// Expanding/collapsing unmounts the previously focused control, so move focus
-// to its replacement explicitly instead of letting it fall to the document.
 const panelHeaderRef = ref<HTMLButtonElement | null>(null)
 const questionChipRef = ref<HTMLButtonElement | null>(null)
 
@@ -217,7 +207,6 @@ const questionChipText = computed(() => {
   transition: transform var(--dc-motion-fast) var(--dc-ease-out-soft);
 }
 
-/* Keep the collapse button in reach while long request arguments scroll. */
 .interaction-dock-panel__body {
   max-height: min(60vh, calc(100vh - 14rem));
   overflow-x: hidden;

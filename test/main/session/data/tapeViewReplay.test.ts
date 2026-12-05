@@ -177,7 +177,6 @@ describe('SessionTape view and replay', () => {
       (entry) => entry.kind === 'message' && entry.source_id === pending.id
     )!.entry_id
     expect(service.getEffectiveUserMessageSourceEntryId('s1', user.id)).toBe(userEntryId)
-    // Pending steer messages are valid active-turn sources until the claim is settled.
     expect(service.getEffectiveUserMessageSourceEntryId('s1', pending.id)).toBe(pendingEntryId)
     expect(service.getEffectiveUserMessageSourceEntryId('s1', assistant.id)).toBeNull()
     expect(table.getBySessionExcludingContext).not.toHaveBeenCalled()

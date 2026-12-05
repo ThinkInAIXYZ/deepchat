@@ -6,9 +6,6 @@ type ForeignKeyRow = {
   table: string
 }
 
-// These dependencies are enforced by triggers rather than FOREIGN KEY clauses, so SQLite cannot
-// expose them through PRAGMA foreign_key_list. Keep them beside the generic copy planner instead of
-// duplicating ad-hoc preferred-order arrays in import and encryption paths.
 const TRIGGER_ENFORCED_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
   live_delegations: ['new_sessions']
 }
@@ -33,12 +30,6 @@ function readForeignKeyParents(
     .filter((name): name is string => typeof name === 'string' && name.length > 0)
 }
 
-/**
- * Orders a database snapshot so every referenced parent row is copied before its children.
- *
- * A cycle is rejected explicitly: copying cyclic immediate foreign keys requires a separate,
- * transaction-wide deferral contract and must not silently fall back to an unsafe lexical order.
- */
 export function orderSqliteTablesForCopy<T extends NamedTable>(
   db: Database.Database,
   tables: readonly T[],

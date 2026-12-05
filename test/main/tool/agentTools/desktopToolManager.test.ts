@@ -145,7 +145,6 @@ it('keeps desktop MCP and settings navigation behind native consent', async () =
     const risks = (await catalog(data.dimSessionBindingsTable.bind('root', 'native'))).map(
       (tool) => tool.risk
     )
-    // `session` is admitted silently by dim; `network` asks in default mode.
     expect(risks).toEqual(['session', 'product_approval', 'network', 'session', 'product_approval'])
   } finally {
     policy.mockRestore()

@@ -1,4 +1,3 @@
-//! Backup admission reads the native owners' activity, never a second task queue.
 use dim_agent_capabilities::methods::{Interruption, MethodDecl, RpcError, reply};
 use dim_agent_runtime::{AgentBuilder, Names};
 use dim_app_server::{AgentIndex, methods::ManagementMethods, provider::ProviderService};
@@ -53,7 +52,6 @@ impl DynPlugin for Profile {
                         };
                         media |= !page.tasks.is_empty();
                     }
-                    // Includes activity holds and every branch's running/publishing work.
                     let sessions = agents.hosts().iter().flat_map(|host| host.agent.sessions())
                         .any(|session| session.in_use().is_some());
                     let provider = providers.has_active_work();

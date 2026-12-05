@@ -1,4 +1,3 @@
-//! Preserve immutable history: only a compatible source tail may be appended.
 use dim_agent_capabilities::methods::RpcError;
 use dim_agent_runtime::{TimelineKey, TimelineStore};
 use std::{collections::BTreeSet, sync::Arc};
@@ -38,8 +37,6 @@ pub(crate) async fn copy(
                 "Native history has conflicting branch ancestry",
             ));
         }
-        // Parent publication creates new child directories. A missing head here is
-        // invalid ancestry; the native writer remains the only branch owner.
         let target_head = target.head(&key).await?;
         let shared = target_head.min(branch.sequence);
         source.batch_end(&key, shared).await?;

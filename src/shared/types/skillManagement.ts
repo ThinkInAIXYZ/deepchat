@@ -44,7 +44,6 @@ export interface SkillManagementItem {
   canonicalPath: string
   disabled: boolean
   extension: SkillExtensionConfig
-  /** Opaque revision for external runtime environment values; never contains those values. */
   runtimeBindingId?: string
   source: SkillSource
   agentLinks?: Record<string, AgentLinkInfo>
@@ -60,7 +59,6 @@ export interface SharedSkillManagementItem {
 export interface AgentSkillBinding {
   assigned: boolean
   extension: SkillExtensionConfig
-  /** Opaque revision for external runtime environment values; never contains those values. */
   runtimeBindingId?: string
 }
 
@@ -105,7 +103,6 @@ export interface SharedSkillMigrationState {
   status: 'planned' | 'committing' | 'completed'
   startedAt: string
   completedAt?: string
-  /** Maps an Agent's legacy Skill name to its canonical global name. */
   agentSkillNames: Record<string, Record<string, string>>
 }
 
@@ -117,7 +114,6 @@ export interface SkillManagementState {
   migration?: SharedSkillMigrationState
 }
 
-/** Read-only compatibility shape for settings written before Agent-owned Skill roots. */
 export interface LegacySkillManagementState {
   version: 1
   skills: Record<string, LegacySkillManagementItem>
@@ -143,12 +139,9 @@ export interface UnifiedSkillItem {
   ownerPluginId?: string
   canonicalPath: string
   sourceType: SkillSourceType
-  /** True when this item belongs to the requested Agent's derived catalog. */
   assigned: boolean
-  /** Populated for global views; empty for callers that do not request enabled Agent impact. */
   assignedAgentIds: string[]
   disabled: boolean
-  /** @deprecated Renderer compatibility during the scoped-Skill migration. */
   deepchatDisabled: boolean
   agentLinks: Record<string, AgentLinkInfo>
   mutable: boolean

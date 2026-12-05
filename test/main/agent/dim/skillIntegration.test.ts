@@ -53,9 +53,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([true, false])(
         const marker = 'Agent skills catalog: '
         const line = text.split('\n').find((line: string) => line.startsWith(marker))
         catalogPath = line ? JSON.parse(line.slice(marker.length)) : undefined
-      } catch {
-        /* Record failed discovery outside the asynchronous HTTP handler. */
-      }
+      } catch {}
       const tools = body.messages.filter((message: { role: string }) => message.role === 'tool')
       observedCatalog ||= JSON.stringify(tools).includes('Private test skill')
       const finished = tools.some((message: { content: unknown }) =>

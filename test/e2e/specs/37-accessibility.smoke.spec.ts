@@ -113,7 +113,6 @@ test('keyboard users can enter content, compose, and navigate settings @smoke', 
   await expect(page.getByRole('navigation')).toHaveAccessibleName(/.+/)
   await expect(page.getByRole('main')).toHaveCount(1)
 
-  // Reset keyboard traversal to the beginning of this isolated window.
   await page.bringToFront()
   await page.evaluate(() => (document.activeElement as HTMLElement)?.blur())
   await page.keyboard.press('Tab')
@@ -186,7 +185,6 @@ test('keyboard users can enter content, compose, and navigate settings @smoke', 
   await appearance.focus()
   await settings.keyboard.press('Enter')
   await expect(appearance).toHaveAttribute('aria-current', 'page')
-  // Detached development DevTools can take native focus while the settings route loads.
   await settings.bringToFront()
   await expect(settings.getByRole('main')).toBeFocused()
   const general = settings.getByTestId('settings-tab-general')

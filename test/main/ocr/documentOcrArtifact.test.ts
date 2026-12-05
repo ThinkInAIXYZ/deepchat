@@ -9,29 +9,8 @@ import {
   type DocumentOcrArtifactIdentity,
   type DocumentOcrArtifactValue
 } from '../../../src/main/ocr/documentOcrArtifact'
-import type {
-  LightOcrDocumentPage,
-  LightOcrEngineStatus
-} from '../../../src/main/ocr/lightOcrProtocol'
-
-function engine(): LightOcrEngineStatus {
-  return {
-    coreVersion: 'core-1',
-    modelBundleId: 'bundle-1',
-    requestedProvider: 'auto',
-    strategy: 'bounded-960',
-    detection: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'detection-q'
-    },
-    recognition: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'recognition-q'
-    }
-  }
-}
+import type { LightOcrDocumentPage } from '../../../src/main/ocr/lightOcrProtocol'
+import { engine } from './engine'
 
 function identity(): DocumentOcrArtifactIdentity {
   return {

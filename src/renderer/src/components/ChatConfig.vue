@@ -1,9 +1,7 @@
 <script setup lang="ts">
-// === Vue Core ===
 import { computed, watch, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-// === Components ===
 import { Label } from '@shadcn/components/ui/label'
 import { Icon } from '@iconify/vue'
 import { Textarea } from '@shadcn/components/ui/textarea'
@@ -18,17 +16,14 @@ import ConfigInputField from './ChatConfig/ConfigInputField.vue'
 import ConfigSelectField from './ChatConfig/ConfigSelectField.vue'
 import GenerationParameterLoadingSkeleton from './GenerationParameterLoadingSkeleton.vue'
 
-// === Composables ===
 import { useModelCapabilities } from '@/composables/useModelCapabilities'
 import { useThinkingBudget } from '@/composables/useThinkingBudget'
 import { useModelTypeDetection } from '@/composables/useModelTypeDetection'
 import { useChatConfigFields } from '@/composables/useChatConfigFields'
 import type { ReasoningEffort, Verbosity } from '@shared/types/model-db'
 
-// === Stores ===
 import { useLanguageStore } from '@/stores/language'
 
-// === Props & Emits ===
 const props = defineProps<{
   contextLengthLimit?: number
   maxTokensLimit?: number
@@ -55,27 +50,21 @@ const emit = defineEmits<{
   'update:verbosity': [value: Verbosity]
 }>()
 
-// === Stores ===
 const { t } = useI18n()
 const langStore = useLanguageStore()
 
-// === Composable Integrations ===
-
-// Model type detection
 const modelTypeDetection = useModelTypeDetection({
   modelId: toRef(props, 'modelId'),
   providerId: toRef(props, 'providerId'),
   modelType: toRef(props, 'modelType')
 })
 
-// Model capabilities
 const capabilities = useModelCapabilities({
   providerId: toRef(props, 'providerId'),
   modelId: toRef(props, 'modelId')
 })
 const temperatureControl = capabilities.temperatureControl
 
-// Thinking budget
 const thinkingBudget = useThinkingBudget({
   thinkingBudget: toRef(props, 'thinkingBudget'),
   budgetRange: capabilities.budgetRange,
@@ -83,11 +72,6 @@ const thinkingBudget = useThinkingBudget({
   supportsReasoning: capabilities.supportsReasoning
 })
 
-// === Utility Functions ===
-
-/**
- * Format token size for display (K, M notation)
- */
 const formatSize = (size: number): string => {
   if (size >= 1024 * 1024) {
     return `${(size / (1024 * 1024)).toFixed(1)}M`
@@ -97,9 +81,7 @@ const formatSize = (size: number): string => {
   return `${size}`
 }
 
-// === Field Configurations ===
 const { sliderFields, inputFields, selectFields } = useChatConfigFields({
-  // Props
   temperature: toRef(props, 'temperature'),
   contextLength: toRef(props, 'contextLength'),
   maxTokens: toRef(props, 'maxTokens'),
@@ -110,22 +92,16 @@ const { sliderFields, inputFields, selectFields } = useChatConfigFields({
   verbosity: toRef(props, 'verbosity'),
   providerId: toRef(props, 'providerId'),
 
-  // Composables
   temperatureControl: capabilities.temperatureControl,
   showThinkingBudget: thinkingBudget.showThinkingBudget,
   thinkingBudgetError: thinkingBudget.validationError,
   budgetRange: capabilities.budgetRange,
 
-  // Utils
   formatSize,
 
-  // Emits
   emit
 })
 
-// === Local State & Computed ===
-
-// Clear system prompt when switching to image generation model
 watch(
   () => props.modelType,
   (newType) => {
@@ -135,7 +111,6 @@ watch(
   }
 )
 
-// Model type icon mapping
 const modelTypeIcon = computed(() => {
   const icons = {
     chat: 'lucide:message-circle',
@@ -151,14 +126,12 @@ const modelTypeIcon = computed(() => {
 
 <template>
   <div class="pt-2 pb-6 px-2" :dir="langStore.dir">
-    <!-- Header -->
     <div class="flex items-center gap-2 px-2 mb-2">
       <h2 class="text-xs text-muted-foreground">{{ t('settings.model.title') }}</h2>
       <Icon :icon="modelTypeIcon" class="w-3 h-3 text-muted-foreground" />
     </div>
 
     <div class="space-y-6">
-      <!-- System Prompt (hidden for image generation models) -->
       <div
         v-if="
           !modelTypeDetection.isImageGenerationModel.value &&
@@ -191,7 +164,6 @@ const modelTypeIcon = computed(() => {
         class="mx-2"
       />
 
-      <!-- Slider Fields (Temperature, Context Length, Response Length) -->
       <ConfigSliderField
         v-for="field in sliderFields"
         :key="field.key"
@@ -208,7 +180,6 @@ const modelTypeIcon = computed(() => {
         @update:model-value="field.setValue"
       />
 
-      <!-- Input Fields (Thinking Budget) -->
       <ConfigInputField
         v-for="field in inputFields"
         :key="field.key"
@@ -226,7 +197,6 @@ const modelTypeIcon = computed(() => {
         @update:model-value="field.setValue"
       />
 
-      <!-- Select Fields (Reasoning Effort, Verbosity) -->
       <ConfigSelectField
         v-for="field in selectFields"
         :key="field.key"

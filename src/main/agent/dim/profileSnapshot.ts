@@ -54,7 +54,6 @@ async function digest(file: string): Promise<string> {
   return hash.digest('hex')
 }
 
-/** The caller owns a closed native target or the supervisor's graceful-shutdown barrier. */
 export async function captureDimProfile(
   source: string,
   temporaryRoot: string,
@@ -88,13 +87,11 @@ export async function captureDimProfile(
       const info = await lstat(input)
       if (!info.isFile() || info.isSymbolicLink())
         throw new Error('Native profile changed during capture')
-      // Preserve native immutable files (0400) and executable bits without widening access.
       await chmod(output, 0o400 | (info.mode & 0o300))
     }
     return {
       directory,
       dispose,
-      // Hash the immutable clone after releasing the native host, using bounded buffers.
       manifest: async () => {
         const entries: DimProfileManifest['files'] = []
         for (const relative of files) {
@@ -116,7 +113,6 @@ export async function captureDimProfile(
   }
 }
 
-/** Validate the complete opaque file closure before any live profile or product SQL is replaced. */
 export async function validateDimProfile(
   directory: string,
   value: unknown,

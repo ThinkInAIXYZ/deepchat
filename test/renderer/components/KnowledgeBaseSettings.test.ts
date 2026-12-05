@@ -77,9 +77,7 @@ async function setup(leaveAllowed: boolean) {
           name: 'SettingsPageShell',
           template: '<main><slot /></main>'
         }),
-        RagflowKnowledgeSettings: true,
-        DifyKnowledgeSettings: true,
-        FastGptKnowledgeSettings: true,
+        ExternalKnowledgeSettings: true,
 
         BuiltinKnowledgeSettings,
         KnowledgeFile

@@ -187,7 +187,6 @@ export class ProviderInstanceManager {
       if (updatedProvider.enable) {
         try {
           const instance = this.getProviderInstance(change.providerId)
-          // For ACP provider, trigger model loading when enabled
           if (change.providerId === 'acp' && instance && 'handleEnableStateChange' in instance) {
             logger.info(`[ACP] Provider rebuilt and enabled, triggering model loading`)
             void (instance as any).handleEnableStateChange()
@@ -208,7 +207,6 @@ export class ProviderInstanceManager {
           try {
             logger.info(`Provider ${change.providerId} enabled, creating instance`)
             const instance = this.getProviderInstance(change.providerId)
-            // For ACP provider, trigger model loading when enabled
             if (change.providerId === 'acp' && instance && 'handleEnableStateChange' in instance) {
               logger.info(`[ACP] Provider enabled, triggering model loading`)
               void (instance as any).handleEnableStateChange()
@@ -255,8 +253,6 @@ export class ProviderInstanceManager {
     )
 
     const currentProviderId = this.options.getCurrentProviderId()
-    // A protocol rebuild keeps the provider enabled and selected; only an actual removal or disable
-    // should drop the user's current selection.
     if (!preserveCurrent && currentProviderId === providerId) {
       logger.info(`Clearing current provider as it was disabled: ${providerId}`)
       this.options.setCurrentProviderId(null)
@@ -269,8 +265,6 @@ export class ProviderInstanceManager {
 
   private replaceProviders(providers: LLM_PROVIDER[]): void {
     const nextProviders = new Map(providers.map((provider) => [provider.id, provider]))
-    // Snapshot before `this.providers` is replaced below: a protocol change is decided by comparing
-    // the api type an existing instance was built for with the incoming one.
     const previousApiTypes = new Map(
       Array.from(this.providers, ([id, provider]) => [id, provider.apiType])
     )
@@ -293,9 +287,6 @@ export class ProviderInstanceManager {
         continue
       }
 
-      // A protocol change cannot be applied to a live instance: an AI SDK provider cannot become a
-      // Workers AI provider, and the reverse would keep the old protocol's routing overrides. The
-      // instance is dropped instead, and the next lookup builds one for the new api type.
       if (previousApiTypes.get(provider.id) !== provider.apiType) {
         logger.info(`Rebuilding provider instance after a protocol change: ${provider.id}`)
         this.cleanupProviderInstance(provider.id, true)
@@ -322,20 +313,11 @@ export class ProviderInstanceManager {
     }
   }
 
-  /**
-   * Creates a transient instance for draft validation. The instance is not
-   * registered in the runtime maps, so validating a draft never touches the
-   * persisted provider list or an existing provider's live instance.
-   */
   createDraftInstance(draft: LLM_PROVIDER): BaseLLMProvider | undefined {
     if (this.closed) throw new Error('[Provider] Runtime is closed')
     return this.createProviderInstance(draft)
   }
 
-  /**
-   * Creates a provider instance while preserving backward compatibility.
-   * Lookup order MUST remain id -> apiType so that legacy configs lacking ids continue to work.
-   */
   private createProviderInstance(provider: LLM_PROVIDER): BaseLLMProvider | undefined {
     try {
       if (provider.id === 'acp') {
@@ -370,16 +352,10 @@ export class ProviderInstanceManager {
         return new OllamaProvider(provider, this.options.providerSettings, this.options.locale)
       }
 
-      // apiType-only on purpose: the built-in `typesafe` profile already declares `apiType: 'jev'`,
-      // so an id check adds nothing, and it would pin the provider to JevProvider even if a user
-      // repointed that entry at a different api type.
       if (provider.apiType === 'jev') {
         return new JevProvider(provider, this.options.providerSettings, this.options.locale)
       }
 
-      // Workers AI is its own protocol rather than a `jev` variant: it serves ordinary chat and
-      // embedding models through the OpenAI-compatible endpoints as well as the judgment model, so
-      // the provider is an AI SDK provider with the judgment capability added.
       if (provider.apiType === 'workers-ai') {
         return new WorkersAiProvider(provider, this.options.providerSettings, this.options.locale)
       }

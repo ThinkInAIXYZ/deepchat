@@ -1,8 +1,6 @@
 import { definePlugin } from '@arcships/rutis'
 import { withNativeClient } from '../deepchat-host/native-client.mjs'
 
-// Desktop coordinates cross JSON as decimal strings. The public query owner expects numeric
-// sequence operands; convert only this declared field without rounding u64 through Number.
 function nativeFilter(filter) {
   if (!filter || typeof filter !== 'object') return filter
   if (filter.op === 'and' || filter.op === 'or')
@@ -23,7 +21,6 @@ function nativeFilter(filter) {
   return filter
 }
 
-// Reads belong to dim. This plugin never opens its SQLite database or copies its event log.
 export default definePlugin({
   name: 'DeepChatStorage',
   inject: ['managementMethods', 'sessions', 'partRegistry'],

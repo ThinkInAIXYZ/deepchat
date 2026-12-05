@@ -10,33 +10,12 @@ import {
 } from '../../../src/main/ocr/documentTextExtractionService'
 import { OcrArtifactStore } from '../../../src/main/ocr/ocrArtifactStore'
 import type { OcrCacheKeyProvider } from '../../../src/main/ocr/ocrCacheKeyProvider'
-import type {
-  LightOcrDocumentPage,
-  LightOcrEngineStatus
-} from '../../../src/main/ocr/lightOcrProtocol'
+import type { LightOcrDocumentPage } from '../../../src/main/ocr/lightOcrProtocol'
 import { LightOcrProcessHostError } from '../../../src/main/ocr/lightOcrProcessHost'
 import { OcrSourceSnapshotBudget } from '../../../src/main/ocr/ocrSourceSnapshotBudget'
+import { engine } from './engine'
 
 const nullKeyProvider: OcrCacheKeyProvider = { loadOrCreateKey: async () => null }
-
-function engine(): LightOcrEngineStatus {
-  return {
-    coreVersion: 'core-1',
-    modelBundleId: 'bundle-1',
-    requestedProvider: 'auto',
-    strategy: 'bounded-960',
-    detection: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'detection-q'
-    },
-    recognition: {
-      actualProviderChain: ['coreml', 'cpu'],
-      precision: 'fp16',
-      qualificationId: 'recognition-q'
-    }
-  }
-}
 
 function page(index: number, text: string): LightOcrDocumentPage {
   return {

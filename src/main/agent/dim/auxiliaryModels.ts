@@ -25,13 +25,9 @@ interface AuxiliaryOptions {
   parameters?(providerId: string, modelId: string): DimModelParameters
 }
 
-/** Product catalog admission and neutral messages. Rust owns every model invocation. */
 export class DimAuxiliaryModels {
   constructor(private readonly options: AuxiliaryOptions) {}
 
-  /** Input preparation only: the native Agent image policy cannot carry audio.
-   * Native auxiliary inference reads the original file; the Agent receives evidence.
-   */
   async audioEvidence(
     providerId: string,
     modelId: string,
@@ -115,7 +111,6 @@ export class DimAuxiliaryModels {
             )
           }
         : undefined
-    // Explicit caller values are merged last, so provider restrictions apply after the merge.
     const parameters =
       merged && this.options.models.restrictParameters
         ? this.options.models.restrictParameters(input.providerId, merged)
@@ -124,7 +119,6 @@ export class DimAuxiliaryModels {
   }
 }
 
-/** Translate the desktop message contract to dim's language-neutral auxiliary contract. */
 export function dimAuxiliaryRequest(messages: readonly ChatMessage[]): DimAuxiliaryRequest {
   const system: string[] = []
   const content: JsonObject[] = []
@@ -170,9 +164,6 @@ export function dimAuxiliaryRequest(messages: readonly ChatMessage[]): DimAuxili
   return { ...(system.length ? { system: system.join('\n\n') } : {}), messages: content }
 }
 
-/** The pinned native ImageSource is a MIME-bearing file source: its Aimux
- * request mapper forwards it as FilePart, including audio. Keep bytes and MIME
- * intact so native provider adapters perform the actual audio request. */
 export function dimContentBlocks(
   content: ChatMessage['content'],
   owner: 'agent' | 'auxiliary' = 'agent'

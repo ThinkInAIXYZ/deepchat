@@ -30,18 +30,15 @@ describe('memory scoring', () => {
       rrfK: 30,
       similarityThreshold: 0.5
     })
-    // Illegal values fall back rather than corrupting recall.
     expect(resolveRetrieval({ rrfK: 0, similarityThreshold: 2 })).toMatchObject({
       rrfK: 60,
       similarityThreshold: 0.2
     })
-    // Non-finite / out-of-range numbers fall back instead of producing a runaway LIMIT or NaN.
     expect(
       resolveRetrieval({ topK: Infinity, rrfK: Number.NaN, similarityThreshold: Number.NaN })
     ).toMatchObject({ topK: 6, rrfK: 60, similarityThreshold: 0.2 })
     expect(resolveRetrieval({ topK: 10_000 }).topK).toBe(100)
     expect(resolveRetrieval({ rrfK: 10_000 }).rrfK).toBe(1000)
-    // A single bad weight discards the whole set so scores never go NaN.
     expect(
       resolveRetrieval({ weights: { similarity: Number.NaN, recency: 0.3, importance: 0.2 } })
         .weights
@@ -193,7 +190,6 @@ describe('MemoryService recall + injection', () => {
     })
 
     expect(recalled.map((item) => item.id)).toEqual([applicableId])
-    // One exact scan fetches the whole candidate budget; refills widen the page locally.
     expect(querySpy.mock.calls.map(([, options]) => options.topK)).toEqual([
       MEMORY_RETRIEVAL_MAX_CANDIDATES
     ])
@@ -412,7 +408,6 @@ describe('MemoryService forgetting score (T-B1..T-B2)', () => {
     )
     expect(confident).toBeGreaterThan(neutral)
 
-    // Heavily decayed, low confidence, but high importance: floored at coef * importance.
     const floored = retrievalScore(
       { importance: 1, created_at: now - 5_000 * DAY, confidence: 0 },
       0,

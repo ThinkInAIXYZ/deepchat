@@ -20,8 +20,6 @@ export type DimMcpServer =
 interface McpOptions {
   host: Pick<DimRuntimeSupervisor, 'start'>
   isCurrent(binding: DimSessionBinding): boolean
-  // DeepChat resolves selection, environment bindings and credentials. No MCP transport or
-  // execution handle crosses this port. The returned secrets live only in the native lease.
   resolve(binding: DimSessionBinding): Promise<Record<string, DimMcpServer>>
   failed(sessionId: string, error: unknown): void
 }
@@ -33,7 +31,6 @@ interface Lease {
   timer?: ReturnType<typeof setTimeout>
 }
 
-/** Desktop selection and authorization feed dim's native Session MCP tool provider. */
 export class DimMcp {
   private readonly leases = new Map<string, Lease>()
   private readonly lanes = new Map<string, Promise<unknown>>()
@@ -101,8 +98,6 @@ export class DimMcp {
             bindingId: lease.id
           })
         } catch (error) {
-          // Only the native owner's explicit absent-lease answer permits rebuilding it.
-          // An unknown outcome is surfaced; no tool invocation is ever retried here.
           if (!(error instanceof DimMethodError) || !isMissing(error.data)) throw error
           await this.detach(binding.sessionId)
           lease = undefined
@@ -123,8 +118,6 @@ export class DimMcp {
       }
       if (!current()) throw new Error('Native MCP belongs to a replaced session scope')
       const retained = lease
-      // dim owns the 30-second lease. This timer only renews desktop authorization; it never
-      // schedules inputs, model calls or tools. A failed renewal removes the native catalog.
       lease.timer = setTimeout(() => {
         if (this.leases.get(binding.sessionId) !== retained) return
         void this.refresh(binding).catch((error) => {
@@ -143,7 +136,6 @@ export class DimMcp {
     if (!lease) return
     this.leases.delete(sessionId)
     if (lease.timer) clearTimeout(lease.timer)
-    // Use the existing connection: closing a desktop session must not start a stopped host.
     await (client ?? lease.client).call('session.mcp_temporary.detach', {
       sessionId: lease.binding.dimSessionId,
       bindingId: lease.id

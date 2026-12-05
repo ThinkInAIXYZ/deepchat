@@ -138,15 +138,6 @@ const MESSAGE_RECORD_DIVERGENCE_FIELDS = [
   'isContextEdge'
 ] as const
 
-/**
- * A sent record's live or backfill fact is keyed by message id alone, so the store returns the
- * entry it already holds without looking at the payload. That is the intended idempotency for a
- * message that is finalized once; it also means a transcript row whose content changed without a
- * replacement fact would leave Tape stale in silence. Compare what came back with what was asked
- * for and say so when they differ. Payload text stays out of the log. Only live appends report:
- * a backfill re-reading an old Session compares today's materialized content with a fact written
- * by an earlier version, and that difference is format history rather than a bypassed write.
- */
 function warnOnDivergentMessageFact(
   row: DeepChatTapeEntryRow,
   payload: Record<string, unknown>,
@@ -311,10 +302,6 @@ function describeTapeToolFact(input: TapeToolFactInput): {
   }
 }
 
-/**
- * The provenance key a live `appendTapeToolFact` would assign to this input; null when the input
- * is not appendable. Callers use it to recognise facts they already appended without a lookup.
- */
 export function buildTapeToolFactProvenanceKey(input: TapeToolFactInput): string | null {
   const prepared = prepareTapeToolFact(input)
   if (!prepared) return null

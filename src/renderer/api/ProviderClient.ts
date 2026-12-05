@@ -1,39 +1,8 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  providersChangedEvent,
-  providersAcpDebugEvent,
-  providersOllamaPullProgressEvent,
-  providersRateLimitConfigUpdatedEvent,
-  providersRateLimitRequestExecutedEvent,
-  providersRateLimitRequestQueuedEvent
-} from '@shared/contracts/events'
-import {
-  providersAddRoute,
-  providersGetAcpProcessConfigOptionsRoute,
-  providersGetEmbeddingDimensionsRoute,
-  providersGetKeyStatusRoute,
-  providersGetRateLimitStatusRoute,
-  providersImportApplyRoute,
-  providersImportScanRoute,
-  providersListDefaultsRoute,
-  providersListModelsRoute,
-  providersListOllamaModelsRoute,
-  providersListOllamaRunningModelsRoute,
-  providersListRoute,
-  providersListSummariesRoute,
-  providersPullOllamaModelRoute,
-  providersRefreshModelsRoute,
-  providersRemoveRoute,
-  providersReorderRoute,
-  providersRunAcpDebugActionRoute,
-  providersSetByIdRoute,
-  providersSyncModelScopeMcpServersRoute,
-  providersTestConnectionRoute,
-  providersUpdateRoute,
-  providersValidateDraftRoute,
-  providersUpdateRateLimitRoute,
-  providersWarmupAcpProcessRoute
-} from '@shared/contracts/routes'
+import * as providersEvents from '@shared/contracts/events/providers.events'
+import * as miscEvents from '@shared/contracts/events/misc.providers.events'
+import * as routes from '@shared/contracts/routes/providers.routes'
+
 import type { ProviderImportSelection } from '@shared/providerImport'
 import type {
   KeyStatus,
@@ -51,22 +20,22 @@ type ProviderModelScopeMcpSyncOptions = ModelScopeMcpSyncOptions & {
 
 export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function getProviders() {
-    const result = await bridge.invoke(providersListRoute.name, {})
+    const result = await bridge.invoke(routes.providersListRoute.name, {})
     return result.providers
   }
 
   async function getProviderSummaries() {
-    const result = await bridge.invoke(providersListSummariesRoute.name, {})
+    const result = await bridge.invoke(routes.providersListSummariesRoute.name, {})
     return result.providers
   }
 
   async function getDefaultProviders() {
-    const result = await bridge.invoke(providersListDefaultsRoute.name, {})
+    const result = await bridge.invoke(routes.providersListDefaultsRoute.name, {})
     return result.providers
   }
 
   async function setProviderById(providerId: string, provider: LLM_PROVIDER) {
-    const result = await bridge.invoke(providersSetByIdRoute.name, {
+    const result = await bridge.invoke(routes.providersSetByIdRoute.name, {
       providerId,
       provider
     })
@@ -74,7 +43,7 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function updateProviderAtomic(providerId: string, updates: Partial<LLM_PROVIDER>) {
-    const result = await bridge.invoke(providersUpdateRoute.name, {
+    const result = await bridge.invoke(routes.providersUpdateRoute.name, {
       providerId,
       updates
     })
@@ -82,47 +51,47 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function addProviderAtomic(provider: LLM_PROVIDER) {
-    const result = await bridge.invoke(providersAddRoute.name, { provider })
+    const result = await bridge.invoke(routes.providersAddRoute.name, { provider })
     return result.provider
   }
 
   async function validateDraftProvider(provider: LLM_PROVIDER, options?: { loadModels?: boolean }) {
-    return await bridge.invoke(providersValidateDraftRoute.name, {
+    return await bridge.invoke(routes.providersValidateDraftRoute.name, {
       provider,
       ...(options?.loadModels === undefined ? {} : { loadModels: options.loadModels })
     })
   }
 
   async function removeProviderAtomic(providerId: string) {
-    const result = await bridge.invoke(providersRemoveRoute.name, { providerId })
+    const result = await bridge.invoke(routes.providersRemoveRoute.name, { providerId })
     return result.removed
   }
 
   async function reorderProvidersAtomic(providers: LLM_PROVIDER[]) {
-    const result = await bridge.invoke(providersReorderRoute.name, { providers })
+    const result = await bridge.invoke(routes.providersReorderRoute.name, { providers })
     return result.providers
   }
 
   async function listModels(providerId: string) {
-    return await bridge.invoke(providersListModelsRoute.name, { providerId })
+    return await bridge.invoke(routes.providersListModelsRoute.name, { providerId })
   }
 
   async function testConnection(input: { providerId: string; modelId?: string }) {
-    return await bridge.invoke(providersTestConnectionRoute.name, input)
+    return await bridge.invoke(routes.providersTestConnectionRoute.name, input)
   }
 
   async function getProviderRateLimitStatus(providerId: string) {
-    const result = await bridge.invoke(providersGetRateLimitStatusRoute.name, { providerId })
+    const result = await bridge.invoke(routes.providersGetRateLimitStatusRoute.name, { providerId })
     return result.status
   }
 
   async function getKeyStatus(providerId: string): Promise<KeyStatus | null> {
-    const result = await bridge.invoke(providersGetKeyStatusRoute.name, { providerId })
+    const result = await bridge.invoke(routes.providersGetKeyStatusRoute.name, { providerId })
     return result.status
   }
 
   async function updateProviderRateLimit(providerId: string, enabled: boolean, qpsLimit: number) {
-    const result = await bridge.invoke(providersUpdateRateLimitRoute.name, {
+    const result = await bridge.invoke(routes.providersUpdateRateLimitRoute.name, {
       providerId,
       enabled,
       qpsLimit
@@ -131,7 +100,7 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function getEmbeddingDimensions(providerId: string, modelId: string) {
-    const result = await bridge.invoke(providersGetEmbeddingDimensionsRoute.name, {
+    const result = await bridge.invoke(routes.providersGetEmbeddingDimensionsRoute.name, {
       providerId,
       modelId
     })
@@ -142,7 +111,7 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
     providerId: string,
     syncOptions?: ProviderModelScopeMcpSyncOptions
   ): Promise<ModelScopeMcpSyncResult> {
-    const result = await bridge.invoke(providersSyncModelScopeMcpServersRoute.name, {
+    const result = await bridge.invoke(routes.providersSyncModelScopeMcpServersRoute.name, {
       providerId,
       syncOptions
     })
@@ -150,7 +119,7 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function runAcpDebugAction(request: AcpDebugRequest): Promise<AcpDebugRunResult> {
-    const result = await bridge.invoke(providersRunAcpDebugActionRoute.name, {
+    const result = await bridge.invoke(routes.providersRunAcpDebugActionRoute.name, {
       requestId: request.requestId,
       agentId: request.agentId,
       action: request.action,
@@ -163,23 +132,23 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function refreshModels(providerId: string) {
-    return await bridge.invoke(providersRefreshModelsRoute.name, { providerId })
+    return await bridge.invoke(routes.providersRefreshModelsRoute.name, { providerId })
   }
 
   async function listOllamaModels(providerId: string) {
-    const result = await bridge.invoke(providersListOllamaModelsRoute.name, { providerId })
+    const result = await bridge.invoke(routes.providersListOllamaModelsRoute.name, { providerId })
     return result.models
   }
 
   async function listOllamaRunningModels(providerId: string) {
-    const result = await bridge.invoke(providersListOllamaRunningModelsRoute.name, {
+    const result = await bridge.invoke(routes.providersListOllamaRunningModelsRoute.name, {
       providerId
     })
     return result.models
   }
 
   async function pullOllamaModels(providerId: string, modelName: string) {
-    const result = await bridge.invoke(providersPullOllamaModelRoute.name, {
+    const result = await bridge.invoke(routes.providersPullOllamaModelRoute.name, {
       providerId,
       modelName
     })
@@ -187,14 +156,14 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function warmupAcpProcess(agentId: string, workdir?: string) {
-    return await bridge.invoke(providersWarmupAcpProcessRoute.name, {
+    return await bridge.invoke(routes.providersWarmupAcpProcessRoute.name, {
       agentId,
       workdir
     })
   }
 
   async function getAcpProcessConfigOptions(agentId: string, workdir?: string) {
-    const result = await bridge.invoke(providersGetAcpProcessConfigOptionsRoute.name, {
+    const result = await bridge.invoke(routes.providersGetAcpProcessConfigOptionsRoute.name, {
       agentId,
       workdir
     })
@@ -202,11 +171,11 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function scanProviderImports() {
-    return await bridge.invoke(providersImportScanRoute.name, {})
+    return await bridge.invoke(routes.providersImportScanRoute.name, {})
   }
 
   async function applyProviderImports(sessionId: string, selections: ProviderImportSelection[]) {
-    return await bridge.invoke(providersImportApplyRoute.name, {
+    return await bridge.invoke(routes.providersImportApplyRoute.name, {
       sessionId,
       selections: selections.map((selection) => {
         const providerOptions = selection.providerOptions
@@ -241,7 +210,7 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
       version: number
     }) => void
   ) {
-    return bridge.on(providersChangedEvent.name, listener)
+    return bridge.on(providersEvents.providersChangedEvent.name, listener)
   }
 
   function onOllamaPullProgress(
@@ -255,7 +224,7 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
       version: number
     }) => void
   ) {
-    return bridge.on(providersOllamaPullProgressEvent.name, listener)
+    return bridge.on(miscEvents.providersOllamaPullProgressEvent.name, listener)
   }
 
   function onRateLimitEvent(
@@ -272,9 +241,12 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
       version: number
     }) => void
   ) {
-    const offConfig = bridge.on(providersRateLimitConfigUpdatedEvent.name, listener)
-    const offQueued = bridge.on(providersRateLimitRequestQueuedEvent.name, listener)
-    const offExecuted = bridge.on(providersRateLimitRequestExecutedEvent.name, listener)
+    const offConfig = bridge.on(providersEvents.providersRateLimitConfigUpdatedEvent.name, listener)
+    const offQueued = bridge.on(providersEvents.providersRateLimitRequestQueuedEvent.name, listener)
+    const offExecuted = bridge.on(
+      providersEvents.providersRateLimitRequestExecutedEvent.name,
+      listener
+    )
 
     return () => {
       offConfig()
@@ -291,7 +263,7 @@ export function createProviderClient(bridge: DeepchatBridge = getDeepchatBridge(
       version: number
     }) => void
   ) {
-    return bridge.on(providersAcpDebugEvent.name, listener)
+    return bridge.on(providersEvents.providersAcpDebugEvent.name, listener)
   }
 
   return {

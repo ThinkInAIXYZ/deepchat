@@ -201,8 +201,6 @@ describe.each([
     ['button', (harness: ReturnType<typeof mountHarness>) => harness.subject()],
     ['descendant', (harness: ReturnType<typeof mountHarness>) => harness.child()]
   ])('preserves native stop propagation from the %s target', async (_label, target) => {
-    // This documents native event behavior only. The source guard forbids application call sites
-    // from using `.stop` as a dialog lifecycle API.
     const harness = mountHarness({
       kind,
       subjectProps: {

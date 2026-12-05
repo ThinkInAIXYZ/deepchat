@@ -9,7 +9,6 @@ export interface DimProviderGrant {
   connectionFingerprint: string
 }
 
-/** Non-secret authorization for the native credential-reference callback. */
 export class DimProviderGrantsTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'dim_provider_grants')

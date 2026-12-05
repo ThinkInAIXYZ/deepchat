@@ -106,9 +106,7 @@ document.getElementById('preset-docs')?.addEventListener('click', async (e) => {
     await getPluginApi().invokeAction('shell.openExternal', {
       url: 'https://github.com/larksuite/lark-openapi-mcp/blob/main/docs/reference/tool-presets/presets.md'
     })
-  } catch {
-    // ignore
-  }
+  } catch {}
 })
 
 Promise.all([loadConfig(), refreshStatus()]).catch((error) => {

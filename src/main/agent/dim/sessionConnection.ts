@@ -41,7 +41,6 @@ export function dimSequence(value: number | string): bigint {
   return result
 }
 
-/** One desktop reader of a native branch. It never owns turn progression or a pending-input pump. */
 export class DimSessionConnection {
   private watchId: string | null = null
   private reading = false
@@ -79,8 +78,6 @@ export class DimSessionConnection {
       this.reportFailure(new Error('dim event subscription overflowed; reconnect and catch up'))
       return
     }
-    // Notifications can cross asynchronous plugin callbacks in a different order. They invalidate
-    // the read model; only an ordered, fixed-through owner read may advance its durable cursor.
     this.needsCatchup = true
     this.refresh()
   }
@@ -113,8 +110,6 @@ export class DimSessionConnection {
         this.ref as unknown as JsonValue
       )
       this.watchId = watchId
-      // The watch is active before reading history. Notifications received during a fixed read
-      // request another read without trusting their delivery order or retaining event payloads.
       do {
         this.needsCatchup = false
         await this.catchUp()
@@ -138,7 +133,6 @@ export class DimSessionConnection {
     options: { mode?: 'queue' | 'steer' | 'append'; submissionId?: string } = {}
   ): Promise<DimInputReceipt> {
     if (this.stopped || !this.started) throw new Error('dim session reader is not connected')
-    // Callers persist this ID before sending; this layer never retries a model input.
     return this.client.call('deepchat.host.input', {
       ...this.ref,
       mode: options.mode ?? 'queue',
@@ -172,8 +166,6 @@ export class DimSessionConnection {
   }
 
   synchronize(): Promise<void> {
-    // A caller arriving during a fixed-through read needs a subsequent read: joining the old
-    // one could miss facts committed before this caller (notably stop/retirement acknowledgements).
     const operation = this.work.then(() => this.synchronizeCommitted())
     this.work = operation.catch((error) => this.reportFailure(error))
     return operation

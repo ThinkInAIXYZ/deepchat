@@ -92,7 +92,6 @@ import {
 } from '@/tape/domain/executionContract'
 import { HTML_RENDER_AGENT_TOOL_NAMES } from '@shared/agentTools'
 
-// Historical tool names remain readable in old settings and prompt receipts only.
 const APPLY_PATCH_TOOL_NAME = 'apply_patch'
 const STR_REPLACE_EDITOR_TOOL_NAME = 'str_replace_editor'
 
@@ -172,9 +171,6 @@ type SubagentExecutionToolPolicy = {
   enabledMcpServerIds: string[] | undefined
 }
 
-/**
- * Owns the merged Tool catalog and routes calls to MCP or built-in handlers.
- */
 export class ToolService implements ToolServicePort {
   private readonly mapper: ToolMapper
   private readonly conversationMappers: Map<string, ToolMapper>
@@ -213,10 +209,6 @@ export class ToolService implements ToolServicePort {
     return this.agentToolManager
   }
 
-  /**
-   * Get all tool definitions from all sources
-   * Returns unified MCP-format tool definitions
-   */
   async getAllToolDefinitions(context: ToolDefinitionContext): Promise<MCPToolDefinition[]> {
     const agentWorkspacePath = context.agentWorkspacePath || null
     this.rememberConversationMcpAccessContext(context.conversationId, {
@@ -241,9 +233,6 @@ export class ToolService implements ToolServicePort {
     return resolved.definitions
   }
 
-  /**
-   * Resolve the full owned definition universe without changing runtime dispatch state.
-   */
   async getToolDefinitionUniverse(
     context: ToolDefinitionContext,
     options: { readonly signal?: AbortSignal } = {}
@@ -397,10 +386,6 @@ export class ToolService implements ToolServicePort {
     return { definitions, mcpDefinitions, mapper, complete, unavailableSourceCount }
   }
 
-  /**
-   * Get only user-configurable Agent tool definitions for renderer settings.
-   * This query intentionally does not touch runtime mappings or MCP access context.
-   */
   async getConfigurableAgentToolDefinitions(
     context: ToolDefinitionContext
   ): Promise<MCPToolDefinition[]> {
@@ -466,9 +451,6 @@ export class ToolService implements ToolServicePort {
     this.permissionBroker.cancelConversation(normalizedConversationId)
   }
 
-  /**
-   * Call a tool, routing to the appropriate source based on mapping
-   */
   async callTool(
     request: MCPToolCall,
     options?: MainProcessToolCallOptions
@@ -621,7 +603,6 @@ export class ToolService implements ToolServicePort {
       this.assertSubagentAgentToolAllowed(dispatchPolicy, toolName)
       assertToolSurfaceDispatchAllowed()
       await this.assertExecutionContractDispatchAllowed(request, source, options)
-      // Route to Agent tool manager
       const response = await this.agentToolManager.callTool(
         toolName,
         args,
@@ -679,7 +660,6 @@ export class ToolService implements ToolServicePort {
       }
     }
 
-    // Route to MCP (default)
     const storedAccess = this.getConversationMcpAccessContext(request.conversationId)
     const definition = this.getMcpDefinition(toolName, request.conversationId)
     const expectedTarget = this.createExpectedMcpTarget(toolName, definition)
@@ -732,10 +712,6 @@ export class ToolService implements ToolServicePort {
     })
   }
 
-  /**
-   * Pre-check tool permissions without executing the tool
-   * Routes to the appropriate source based on tool mapping
-   */
   async preCheckToolPermission(
     request: MCPToolCall,
     options?: MainProcessToolPreCheckOptions
@@ -755,7 +731,6 @@ export class ToolService implements ToolServicePort {
     this.assertToolSurfaceAuthority(request, options)
 
     if (source === 'agent') {
-      // Agent tools: delegate to AgentToolManager for pre-check
       if (!this.agentToolManager) {
         return null
       }
@@ -1418,7 +1393,6 @@ export class ToolService implements ToolServicePort {
       ...(executionId ? { executionId } : {}),
       arguments: parsedArguments,
       source: 'model' as const,
-      // Remote MCP annotations are not trusted to downgrade host permission checks.
       permissionType: 'write' as const,
       permissionMode: policy?.managed && policy.decision === 'ask' ? undefined : permissionMode
     }

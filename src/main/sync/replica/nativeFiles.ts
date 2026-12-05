@@ -21,7 +21,6 @@ import {
 } from '@shared/contracts/syncNative'
 import type { DimProfileSnapshot } from '@/agent/dim/profileSnapshot'
 
-/** Bounded, resumable transfer of an opaque cold profile; this never opens native SQLite. */
 export class SyncNativeFiles {
   private readonly validated = new WeakMap<SyncNativeTransfer, SyncNativeTransfer>()
   constructor(private readonly directory: string) {}
@@ -34,8 +33,6 @@ export class SyncNativeFiles {
       createHash('sha256').update(JSON.stringify(transfer.manifest)).digest('hex') !== transfer.id
     )
       throw new Error('sync.tunnel.error.integrityFailed')
-    // A transfer descriptor is immutable across its many bounded file parts.
-    // Validate once per received object without trusting another object with the same id.
     for (const file of transfer.manifest.files) Object.freeze(file)
     Object.freeze(transfer.manifest.files)
     Object.freeze(transfer.manifest)
@@ -80,7 +77,6 @@ export class SyncNativeFiles {
     for (const file of value.manifest.files) {
       const destination = path.join(root, 'profile', file.path)
       await this.directories(path.dirname(destination))
-      // A descriptor is immutable. Preserve a transfer still leased by another peer.
       const exists = await stat(destination).catch((error) => {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
         throw error

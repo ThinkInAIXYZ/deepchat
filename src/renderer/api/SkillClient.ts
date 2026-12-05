@@ -1,44 +1,8 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  skillsCatalogChangedEvent,
-  skillsSessionChangedEvent,
-  type DeepchatEventPayload
-} from '@shared/contracts/events'
-import {
-  skillsGetActiveRoute,
-  skillsGetDirectoryRoute,
-  skillsGetExtensionRoute,
-  skillsGetFolderTreeRoute,
-  skillsGetSyncConfigRoute,
-  skillsExecuteAgentImportRoute,
-  skillsDeleteRoute,
-  skillsExecuteSyncDirectoryExportRoute,
-  skillsExecuteSyncDirectoryImportRoute,
-  skillsInstallFromGitRoute,
-  skillsInstallFromFolderRoute,
-  skillsInstallFromUrlRoute,
-  skillsInstallFromZipRoute,
-  skillsListCatalogRoute,
-  skillsListAllRoute,
-  skillsListAgentImportSourcesRoute,
-  skillsListMetadataRoute,
-  skillsListScriptsRoute,
-  skillsOpenFolderRoute,
-  skillsPreviewSyncDirectoryExportRoute,
-  skillsPreviewSyncDirectoryImportRoute,
-  skillsPreviewAgentImportRoute,
-  skillsReadFileRoute,
-  skillsRemoveActiveRoute,
-  skillsScanGitRepoRoute,
-  skillsSaveExtensionRoute,
-  skillsSaveWithExtensionRoute,
-  skillsSetActiveRoute,
-  skillsSetDisabledRoute,
-  skillsSetAssignmentsRoute,
-  skillsSetSyncDirectoryRoute,
-  skillsUninstallRoute,
-  skillsUpdateFileRoute
-} from '@shared/contracts/routes'
+import * as events from '@shared/contracts/events/skills.events'
+import * as routes from '@shared/contracts/routes/skills.routes'
+import type { DeepchatEventPayload } from '@shared/contracts/events'
+
 import type {
   GitSkillInstallInput,
   SkillExtensionConfig,
@@ -56,7 +20,7 @@ const BUILTIN_SKILL_AGENT_ID = 'deepchat'
 
 export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) {
   async function getMetadataList(agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsListMetadataRoute.name, { agentId })
+    const result = await bridge.invoke(routes.skillsListMetadataRoute.name, { agentId })
     return result.skills
   }
 
@@ -64,30 +28,36 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     agentId: string = BUILTIN_SKILL_AGENT_ID,
     workspacePath?: string
   ) {
-    const result = await bridge.invoke(skillsListCatalogRoute.name, { agentId, workspacePath })
+    const result = await bridge.invoke(routes.skillsListCatalogRoute.name, {
+      agentId,
+      workspacePath
+    })
     return result.skills
   }
 
   async function getAllSkills() {
-    const result = await bridge.invoke(skillsListAllRoute.name, {})
+    const result = await bridge.invoke(routes.skillsListAllRoute.name, {})
     return result.skills
   }
 
   async function setSkillAssignments(agentId: string, skillNames: string[]) {
-    const result = await bridge.invoke(skillsSetAssignmentsRoute.name, { agentId, skillNames })
+    const result = await bridge.invoke(routes.skillsSetAssignmentsRoute.name, {
+      agentId,
+      skillNames
+    })
     return result.skillNames
   }
 
   async function deleteSkill(name: string, acknowledgedAgentIds: string[]) {
     const result = await bridge.invoke(
-      skillsDeleteRoute.name,
-      skillsDeleteRoute.input.parse({ name, acknowledgedAgentIds })
+      routes.skillsDeleteRoute.name,
+      routes.skillsDeleteRoute.input.parse({ name, acknowledgedAgentIds })
     )
     return result.result
   }
 
   async function getSkillsDir(agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsGetDirectoryRoute.name, { agentId })
+    const result = await bridge.invoke(routes.skillsGetDirectoryRoute.name, { agentId })
     return result.path
   }
 
@@ -96,7 +66,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     options?: SkillInstallOptions,
     agentId?: string
   ) {
-    const result = await bridge.invoke(skillsInstallFromFolderRoute.name, {
+    const result = await bridge.invoke(routes.skillsInstallFromFolderRoute.name, {
       folderPath,
       options,
       agentId: agentId ?? BUILTIN_SKILL_AGENT_ID,
@@ -106,7 +76,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function installFromZip(zipPath: string, options?: SkillInstallOptions, agentId?: string) {
-    const result = await bridge.invoke(skillsInstallFromZipRoute.name, {
+    const result = await bridge.invoke(routes.skillsInstallFromZipRoute.name, {
       zipPath,
       options,
       agentId: agentId ?? BUILTIN_SKILL_AGENT_ID,
@@ -116,7 +86,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function installFromUrl(url: string, options?: SkillInstallOptions, agentId?: string) {
-    const result = await bridge.invoke(skillsInstallFromUrlRoute.name, {
+    const result = await bridge.invoke(routes.skillsInstallFromUrlRoute.name, {
       url,
       options,
       agentId: agentId ?? BUILTIN_SKILL_AGENT_ID,
@@ -126,12 +96,12 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function scanGitSkillRepo(repoUrl: string, agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsScanGitRepoRoute.name, { repoUrl, agentId })
+    const result = await bridge.invoke(routes.skillsScanGitRepoRoute.name, { repoUrl, agentId })
     return result.result
   }
 
   async function installFromGit(input: GitSkillInstallInput, agentId?: string) {
-    const result = await bridge.invoke(skillsInstallFromGitRoute.name, {
+    const result = await bridge.invoke(routes.skillsInstallFromGitRoute.name, {
       ...input,
       agentId: agentId ?? BUILTIN_SKILL_AGENT_ID,
       assignToAgent: Boolean(agentId)
@@ -140,37 +110,37 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function getSkillsSyncConfig() {
-    const result = await bridge.invoke(skillsGetSyncConfigRoute.name, {})
+    const result = await bridge.invoke(routes.skillsGetSyncConfigRoute.name, {})
     return result.config
   }
 
   async function setSkillsSyncDirectory(skillsDirectory: string) {
-    const result = await bridge.invoke(skillsSetSyncDirectoryRoute.name, { skillsDirectory })
+    const result = await bridge.invoke(routes.skillsSetSyncDirectoryRoute.name, { skillsDirectory })
     return result.config
   }
 
   async function previewSyncDirectoryExport(input: SkillSyncDirectoryExportInput) {
-    const result = await bridge.invoke(skillsPreviewSyncDirectoryExportRoute.name, input)
+    const result = await bridge.invoke(routes.skillsPreviewSyncDirectoryExportRoute.name, input)
     return result.preview
   }
 
   async function executeSyncDirectoryExport(input: SkillSyncDirectoryExportInput) {
-    const result = await bridge.invoke(skillsExecuteSyncDirectoryExportRoute.name, input)
+    const result = await bridge.invoke(routes.skillsExecuteSyncDirectoryExportRoute.name, input)
     return result.result
   }
 
   async function previewSyncDirectoryImport() {
-    const result = await bridge.invoke(skillsPreviewSyncDirectoryImportRoute.name, {})
+    const result = await bridge.invoke(routes.skillsPreviewSyncDirectoryImportRoute.name, {})
     return result.preview
   }
 
   async function executeSyncDirectoryImport(input: SkillSyncDirectoryImportInput) {
-    const result = await bridge.invoke(skillsExecuteSyncDirectoryImportRoute.name, input)
+    const result = await bridge.invoke(routes.skillsExecuteSyncDirectoryImportRoute.name, input)
     return result.result
   }
 
   async function listAgentImportSources() {
-    const result = await bridge.invoke(skillsListAgentImportSourcesRoute.name, {})
+    const result = await bridge.invoke(routes.skillsListAgentImportSourcesRoute.name, {})
     return result.sources
   }
 
@@ -178,7 +148,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     source: AgentSkillImportSource
     skillNames?: string[]
   }) {
-    const result = await bridge.invoke(skillsPreviewAgentImportRoute.name, input)
+    const result = await bridge.invoke(routes.skillsPreviewAgentImportRoute.name, input)
     return result.preview
   }
 
@@ -187,19 +157,19 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     items: AgentSkillImportSelection[]
   }) {
     const result = await bridge.invoke(
-      skillsExecuteAgentImportRoute.name,
-      skillsExecuteAgentImportRoute.input.parse(input)
+      routes.skillsExecuteAgentImportRoute.name,
+      routes.skillsExecuteAgentImportRoute.input.parse(input)
     )
     return result.result
   }
 
   async function uninstallSkill(name: string, agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsUninstallRoute.name, { name, agentId })
+    const result = await bridge.invoke(routes.skillsUninstallRoute.name, { name, agentId })
     return result.result
   }
 
   async function readSkillFile(name: string, agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsReadFileRoute.name, { name, agentId })
+    const result = await bridge.invoke(routes.skillsReadFileRoute.name, { name, agentId })
     return result.content
   }
 
@@ -208,7 +178,11 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     content: string,
     agentId: string = BUILTIN_SKILL_AGENT_ID
   ) {
-    const result = await bridge.invoke(skillsUpdateFileRoute.name, { name, content, agentId })
+    const result = await bridge.invoke(routes.skillsUpdateFileRoute.name, {
+      name,
+      content,
+      agentId
+    })
     return result.result
   }
 
@@ -218,7 +192,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     config: SkillExtensionConfig,
     agentId: string = BUILTIN_SKILL_AGENT_ID
   ) {
-    const result = await bridge.invoke(skillsSaveWithExtensionRoute.name, {
+    const result = await bridge.invoke(routes.skillsSaveWithExtensionRoute.name, {
       name,
       content,
       config,
@@ -228,16 +202,16 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function getSkillFolderTree(name: string, agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsGetFolderTreeRoute.name, { name, agentId })
+    const result = await bridge.invoke(routes.skillsGetFolderTreeRoute.name, { name, agentId })
     return result.nodes
   }
 
   async function openSkillsFolder(agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    await bridge.invoke(skillsOpenFolderRoute.name, { agentId })
+    await bridge.invoke(routes.skillsOpenFolderRoute.name, { agentId })
   }
 
   async function getSkillExtension(name: string, agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsGetExtensionRoute.name, { name, agentId })
+    const result = await bridge.invoke(routes.skillsGetExtensionRoute.name, { name, agentId })
     return result.config
   }
 
@@ -246,7 +220,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     config: SkillExtensionConfig,
     agentId: string = BUILTIN_SKILL_AGENT_ID
   ) {
-    await bridge.invoke(skillsSaveExtensionRoute.name, { name, config, agentId })
+    await bridge.invoke(routes.skillsSaveExtensionRoute.name, { name, config, agentId })
   }
 
   async function setSkillDisabled(
@@ -254,7 +228,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     disabled: boolean,
     agentId: string = BUILTIN_SKILL_AGENT_ID
   ) {
-    await bridge.invoke(skillsSetDisabledRoute.name, { name, disabled, agentId })
+    await bridge.invoke(routes.skillsSetDisabledRoute.name, { name, disabled, agentId })
   }
 
   async function setSkillAssigned(
@@ -266,17 +240,17 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function listSkillScripts(name: string, agentId: string = BUILTIN_SKILL_AGENT_ID) {
-    const result = await bridge.invoke(skillsListScriptsRoute.name, { name, agentId })
+    const result = await bridge.invoke(routes.skillsListScriptsRoute.name, { name, agentId })
     return result.scripts
   }
 
   async function getActiveSkills(conversationId: string) {
-    const result = await bridge.invoke(skillsGetActiveRoute.name, { conversationId })
+    const result = await bridge.invoke(routes.skillsGetActiveRoute.name, { conversationId })
     return result.skills
   }
 
   async function setActiveSkills(conversationId: string, skills: string[]) {
-    const result = await bridge.invoke(skillsSetActiveRoute.name, {
+    const result = await bridge.invoke(routes.skillsSetActiveRoute.name, {
       conversationId,
       skills
     })
@@ -284,7 +258,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   async function removeActiveSkill(conversationId: string, skill: string) {
-    const result = await bridge.invoke(skillsRemoveActiveRoute.name, {
+    const result = await bridge.invoke(routes.skillsRemoveActiveRoute.name, {
       conversationId,
       skill
     })
@@ -292,9 +266,9 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
   }
 
   function onCatalogChanged(
-    listener: (payload: DeepchatEventPayload<typeof skillsCatalogChangedEvent.name>) => void
+    listener: (payload: DeepchatEventPayload<typeof events.skillsCatalogChangedEvent.name>) => void
   ) {
-    return bridge.on(skillsCatalogChangedEvent.name, listener)
+    return bridge.on(events.skillsCatalogChangedEvent.name, listener)
   }
 
   function onSessionChanged(
@@ -305,7 +279,7 @@ export function createSkillClient(bridge: DeepchatBridge = getDeepchatBridge()) 
       version: number
     }) => void
   ) {
-    return bridge.on(skillsSessionChangedEvent.name, listener)
+    return bridge.on(events.skillsSessionChangedEvent.name, listener)
   }
 
   return {

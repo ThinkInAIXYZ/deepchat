@@ -185,7 +185,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const skillClient = createSkillClient()
 
-const repoUrl = ref('https://github.com/op7418/guizang-ppt-skill') // sample repo pre-filled for convenience
+const repoUrl = ref('https://github.com/op7418/guizang-ppt-skill')
 const scanResult = ref<GitSkillRepoScanResult | null>(null)
 const scanResults = ref<HTMLElement | null>(null)
 const selectedNames = ref<Set<string>>(new Set())

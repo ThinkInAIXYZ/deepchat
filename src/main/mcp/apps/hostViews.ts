@@ -10,13 +10,10 @@ import {
 type HostViewDefinition = {
   title: string
   document: string
-  // Published path under /lib/ → file name in resources/cdn.
   libraries: ReadonlyMap<string, string>
   csp: McpAppCsp
 }
 
-// AntV runs inside the sandbox origin because it inserts SVG from the DSL into the live DOM
-// without sanitizing it. An empty CSP keeps its remote resource loaders from reaching the network.
 const INFOGRAPHIC_DOCUMENT = `<!doctype html>
 <html>
 <head>
@@ -74,8 +71,6 @@ html,body{margin:0;background:transparent;color-scheme:light dark}
         instance.on('error', () => { errored = true })
         instance.on('rendered', () => { rendered = true })
       }
-      // AntV reports an invalid or incomplete DSL through the error event and skips rendering
-      // instead of throwing.
       instance.render(source)
     } catch {
       errored = true
@@ -97,7 +92,6 @@ html,body{margin:0;background:transparent;color-scheme:light dark}
       const svg = root.querySelector('svg')
       let markup = null
       if (svg) {
-        // The live SVG is sized by CSS; the host rasterizes it as an image, which needs its own size.
         const { width, height } = svg.getBoundingClientRect()
         const clone = svg.cloneNode(true)
         clone.setAttribute('width', String(Math.ceil(width)))

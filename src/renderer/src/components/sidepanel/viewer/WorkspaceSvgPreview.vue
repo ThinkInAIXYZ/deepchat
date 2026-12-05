@@ -3,7 +3,6 @@
     class="artifact-dialog-content flex h-full min-h-0 w-full items-stretch justify-center overflow-auto p-4"
     data-testid="svg-artifact-root"
   >
-    <!-- Loading state -->
     <div
       v-if="isLoading"
       class="flex min-h-full w-full flex-1 flex-col items-center justify-center p-8 text-center"
@@ -12,7 +11,6 @@
       <p class="text-sm text-muted-foreground mt-2">{{ t('artifacts.sanitizingSvg') }}</p>
     </div>
 
-    <!-- Error state -->
     <div
       v-else-if="hasError"
       class="flex min-h-full w-full flex-1 flex-col items-center justify-center p-8 text-center"
@@ -21,7 +19,6 @@
       <p class="text-sm text-muted-foreground mt-2">{{ t('artifacts.svgSanitizationFailed') }}</p>
     </div>
 
-    <!-- Success state - render sanitized content -->
     <div
       v-else-if="sanitizedContent"
       class="flex min-h-full w-full flex-1 items-center justify-center [&_svg]:max-h-full [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:w-auto"
@@ -29,7 +26,6 @@
       v-html="sanitizedContent"
     ></div>
 
-    <!-- Empty state -->
     <div
       v-else
       class="flex min-h-full w-full flex-1 flex-col items-center justify-center p-8 text-center"
@@ -74,7 +70,6 @@ const sanitizeSvgContent = async (content: string) => {
   hasError.value = false
 
   try {
-    // Call main process to sanitize SVG content
     const result = await deviceClient.sanitizeSvgContent(content)
     sanitizedContent.value = result || ''
 
@@ -91,7 +86,6 @@ const sanitizeSvgContent = async (content: string) => {
   }
 }
 
-// Watch for content changes
 watch(
   () => props.block.content,
   (newContent) => {

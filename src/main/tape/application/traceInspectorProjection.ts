@@ -698,11 +698,6 @@ function semanticProjection(row: DeepChatTapeEntryRow): Partial<TapeInspectorFac
   )
 }
 
-/**
- * List-row projection. Stored-string `payloadHash` / `metaHash` are a detail concern
- * (`projectTapeInspectorDetail`); only View rows carry a hash here because the renderer keys the
- * integrity section off `manifestHash` + `integrity` before any detail is loaded.
- */
 export function projectTapeInspectorFact(row: DeepChatTapeEntryRow): TapeInspectorFactRecord {
   const semantic = semanticProjection(row)
   return {
@@ -834,7 +829,6 @@ function projectToolDetailData(row: DeepChatTapeEntryRow):
       'orderSeq',
       'toolCallId',
       'response',
-      // Accept retired metadata so historical tool results remain inspectable.
       'rtkApplied',
       'rtkMode',
       'rtkFallbackReason',

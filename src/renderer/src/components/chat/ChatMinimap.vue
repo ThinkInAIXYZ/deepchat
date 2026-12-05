@@ -10,29 +10,10 @@ import {
   type MinimapViewportWindow
 } from '@/features/chat-page/model/minimapTicks'
 
-/**
- * Message map: equal short marks down the right gutter. Hovering extends a mark to the left and
- * tapers its three neighbours on either side into a wave. Clicking jumps to the message, and the
- * arrow keys walk the marks one at a time.
- *
- * Marks are laid out on a constant pitch rather than by their position in the conversation, so the
- * spacing is the same everywhere: it never depends on how tall a single message is, and it does not
- * grow when the conversation is short. Once the marks no longer fit, the map scrolls.
- *
- * The mark at the top of the viewport is drawn brighter than the rest, and the rail scrolls itself
- * to keep it visible, so the map always answers "where am I" without the user hunting for it.
- *
- * It never scrolls the conversation by itself — it emits the message to act on and lets ChatPage
- * route the request through the scroll controller, so every programmatic scroll still carries an
- * explicit reason.
- *
- * The parent reserves space for the rail between the message content and its scrollbar.
- */
 const props = defineProps<{
   visible: boolean
   ticks: MinimapTick[]
   viewport: MinimapViewportWindow | null
-  /** Text of the hovered message, or null while nothing is hovered. */
   previewText?: string | null
 }>()
 
@@ -45,28 +26,20 @@ const { t } = useI18n()
 const railRef = ref<HTMLElement | null>(null)
 const contentRef = ref<HTMLElement | null>(null)
 const hoveredIndex = ref<number | null>(null)
-// Allow the pointer to cross from the rail into its teleported preview.
 const { start: scheduleHoverClear, stop: cancelHoverClear } = useTimeoutFn(clearHover, 150, {
   immediate: false
 })
 
-/** Vertical distance between two marks: constant, so the rail reads the same in every conversation. */
 const MARK_PITCH = 16
 const REST_MARK_WIDTH = 6
 const HOVER_MARK_WIDTHS = [40, 28, 18, 10]
 
-/** The message at the top of the viewport: what the rail reports as its current position. */
 const activeIndex = computed(() => findMinimapTickIndexAt(props.ticks, props.viewport))
 const hoveredTick = computed(() =>
   hoveredIndex.value === null ? null : (props.ticks[hoveredIndex.value] ?? null)
 )
 const marksHeight = computed(() => props.ticks.length * MARK_PITCH)
 
-/**
- * The mark a pointer is on. Marks share a pitch, so a position resolves straight to a slot — and the
- * space between two marks belongs to one of them rather than being a dead zone. The content box is
- * measured rather than assumed, because a short conversation centres its marks in the rail.
- */
 function indexAt(clientY: number): number | null {
   const rail = railRef.value
   if (!rail || props.ticks.length === 0) return null
@@ -127,15 +100,10 @@ function onRailKeydown(event: KeyboardEvent): void {
       return
   }
 
-  // The rail owns these keys while it has focus; they must not also scroll the message list.
   event.preventDefault()
   jumpToIndex(target)
 }
 
-/**
- * Keep the reading position on screen. A mark that is already visible is left alone, so scrolling
- * the rail by hand is not undone the next time the conversation moves.
- */
 watch(
   activeIndex,
   (index) => {
@@ -154,7 +122,6 @@ watch(
 )
 
 const label = computed(() => t('chat.messages.minimap'))
-/** Hovered wins over current, and both stand out against the resting grey. */
 const markClass = (index: number) => {
   if (index === hoveredIndex.value) return 'bg-foreground'
   if (index === activeIndex.value) return 'bg-foreground/70'
@@ -192,9 +159,6 @@ const markTop = (index: number) => `${index * MARK_PITCH}px`
       @pointermove="onRailPointerMove"
       @pointerleave="scheduleHoverClear()"
     >
-      <!-- Absolutely positioned marks give the scroll container no height of its own, so the content
-           box carries the full stacked height. -->
-      <!-- `my-auto` centres a short stack in the rail and collapses to 0 once the marks overflow. -->
       <div ref="contentRef" class="relative my-auto w-full" :style="{ height: `${marksHeight}px` }">
         <span
           v-for="(tick, index) in props.ticks"
@@ -217,8 +181,6 @@ const markTop = (index: number) => `${index * MARK_PITCH}px`
           @pointerleave="scheduleHoverClear()"
         >
           <template #trigger>
-            <!-- Invisible anchor that follows the hovered mark, so the card points at the message the
-                 pointer is actually on rather than at the middle of the rail. -->
             <span
               aria-hidden="true"
               class="absolute right-10 h-0 w-0"

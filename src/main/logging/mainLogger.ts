@@ -188,9 +188,7 @@ export class MainLogger {
         this.warnOnce('record_rejected')
         return result
       }
-    } catch {
-      // Persistence is best-effort and must not affect application behavior.
-    }
+    } catch {}
     this.failPersistence()
     return 'failed'
   }
@@ -215,9 +213,7 @@ export class MainLogger {
     this.startupDropped = 0
     try {
       this.options.persistence.disable()
-    } catch {
-      // Disabling diagnostics is fail-closed even if the transport rejects the request.
-    }
+    } catch {}
   }
 
   private failPersistence(): void {
@@ -233,9 +229,7 @@ export class MainLogger {
     if (!this.writeConsole) return
     try {
       this.writeConsole(level, `[main] ${event} ${JSON.stringify(context)}`)
-    } catch {
-      // Console diagnostics must never affect event persistence or application behavior.
-    }
+    } catch {}
   }
 
   private warnOnce(warning: MainLogInternalWarning): void {
@@ -243,8 +237,6 @@ export class MainLogger {
     this.emittedWarnings.add(warning)
     try {
       this.warn(warning)
-    } catch {
-      // Logger-internal warnings are intentionally fail-open and payload-free.
-    }
+    } catch {}
   }
 }

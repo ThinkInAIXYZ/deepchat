@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Build-time fetch of Provider DB (aggregated all.json) into resources/model-db/providers.json
 
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -169,7 +168,6 @@ export function sanitizeAggregateJson(json) {
         const outArr = Array.isArray(rmods.output) ? rmods.output.filter((v) => typeof v === 'string') : undefined
         if (inp || outArr) modalities = { input: inp, output: outArr }
       }
-      // reasoning (object in new schema; boolean legacy)
       let reasoning
       const r = m.reasoning
       if (typeof r === 'boolean') {
@@ -188,7 +186,6 @@ export function sanitizeAggregateJson(json) {
             bd.max = r.budget.max
           if (Object.keys(bd).length) rs.budget = bd
         }
-        // effort / verbosity are nested under reasoning in upstream schema
         const effort = r.effort
         if (typeof effort === 'string' && REASONING_EFFORT_VALUES.includes(effort)) {
           rs.effort = effort
@@ -234,7 +231,6 @@ export function sanitizeAggregateJson(json) {
         extra_capabilities = { reasoning: extraReasoning }
       }
 
-      // search (new schema)
       let search
       const s = m.search
       if (s && typeof s === 'object') {
@@ -246,12 +242,10 @@ export function sanitizeAggregateJson(json) {
         if (Object.keys(so).length) search = so
       }
 
-      // Normalize model type variants while preserving every type understood by the app.
       let modelType
       const t = m.type
       if (typeof t === 'string') {
         const normalized = t.toLowerCase().replace(/[_-]/g, '')
-        // Map normalized variants to standard format
         if (normalized === 'chat') {
           modelType = 'chat'
         } else if (normalized === 'embedding') {
@@ -269,12 +263,9 @@ export function sanitizeAggregateJson(json) {
       modelType ??= inferTtsModelTypeFromId(mid)
 
       if (pid === 'aihubmix') {
-        // https://developers.openai.com/api/docs/models/gpt-5.3-codex
         if (mid === 'gpt-5.3-codex' && limit?.output > 128000) {
           limit.output = 128000
         }
-        // https://docs.cohere.com/docs/reranking-best-practices
-        // https://docs.cohere.com/v2/docs/rerank
         if (mid === 'cohere-rerank-v4.0-fast' || mid === 'cohere-rerank-v4.0-pro') {
           modalities = { ...modalities, input: ['text'] }
           limit = { ...limit, context: 32768 }
@@ -377,7 +368,6 @@ async function main() {
     try {
       await fsp.rename(tmpFile, outFile)
     } catch (e) {
-      // Cross-platform replace fallback
       await fsp.rm(outFile, { force: true })
       await fsp.rename(tmpFile, outFile)
     }

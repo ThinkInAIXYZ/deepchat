@@ -1,5 +1,3 @@
-//! Rebase native output ownership in a disposable, exclusively leased restore.
-//! Immutable Timeline facts and original filesystem paths are never modified.
 use dim_agent_capabilities::{file_storage::FileStorage, methods::RpcError};
 use dim_app_server::{
     AgentRecords,

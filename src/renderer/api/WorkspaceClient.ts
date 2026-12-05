@@ -1,26 +1,8 @@
 import type { DeepchatBridge } from '@shared/contracts/bridge'
-import {
-  workspaceInvalidatedEvent,
-  workspaceWatchStatusChangedEvent
-} from '@shared/contracts/events'
+import * as events from '@shared/contracts/events/workspace.events'
+import * as routes from '@shared/contracts/routes/workspace.routes'
 import type { WorkspaceWatchStatusEvent } from '@shared/types/workspace'
-import {
-  workspaceExpandDirectoryRoute,
-  workspaceGetGitDiffRoute,
-  workspaceGetGitStatusRoute,
-  workspaceListFileOpenAppsRoute,
-  workspaceOpenFileRoute,
-  workspaceOpenFileWithAppRoute,
-  workspaceReadDirectoryRoute,
-  workspaceReadFilePreviewRoute,
-  workspaceRegisterRoute,
-  workspaceResolveMarkdownLinkedFileRoute,
-  workspaceRevealFileInFolderRoute,
-  workspaceSearchFilesRoute,
-  workspaceUnregisterRoute,
-  workspaceUnwatchRoute,
-  workspaceWatchRoute
-} from '@shared/contracts/routes'
+
 import { getDeepchatBridge } from './core'
 
 type WorkspaceRegistrationMode = 'workspace' | 'workdir'
@@ -30,53 +12,53 @@ export function createWorkspaceClient(bridge: DeepchatBridge = getDeepchatBridge
     workspacePath: string,
     mode: WorkspaceRegistrationMode = 'workspace'
   ) {
-    return await bridge.invoke(workspaceRegisterRoute.name, { workspacePath, mode })
+    return await bridge.invoke(routes.workspaceRegisterRoute.name, { workspacePath, mode })
   }
 
   async function unregisterWorkspace(
     workspacePath: string,
     mode: WorkspaceRegistrationMode = 'workspace'
   ) {
-    return await bridge.invoke(workspaceUnregisterRoute.name, { workspacePath, mode })
+    return await bridge.invoke(routes.workspaceUnregisterRoute.name, { workspacePath, mode })
   }
 
   async function watchWorkspace(workspacePath: string) {
-    return await bridge.invoke(workspaceWatchRoute.name, { workspacePath })
+    return await bridge.invoke(routes.workspaceWatchRoute.name, { workspacePath })
   }
 
   async function unwatchWorkspace(workspacePath: string) {
-    return await bridge.invoke(workspaceUnwatchRoute.name, { workspacePath })
+    return await bridge.invoke(routes.workspaceUnwatchRoute.name, { workspacePath })
   }
 
   async function readDirectory(path: string) {
-    const result = await bridge.invoke(workspaceReadDirectoryRoute.name, { path })
+    const result = await bridge.invoke(routes.workspaceReadDirectoryRoute.name, { path })
     return result.nodes
   }
 
   async function expandDirectory(path: string) {
-    const result = await bridge.invoke(workspaceExpandDirectoryRoute.name, { path })
+    const result = await bridge.invoke(routes.workspaceExpandDirectoryRoute.name, { path })
     return result.nodes
   }
 
   async function revealFileInFolder(path: string) {
-    return await bridge.invoke(workspaceRevealFileInFolderRoute.name, { path })
+    return await bridge.invoke(routes.workspaceRevealFileInFolderRoute.name, { path })
   }
 
   async function openFile(path: string) {
-    return await bridge.invoke(workspaceOpenFileRoute.name, { path })
+    return await bridge.invoke(routes.workspaceOpenFileRoute.name, { path })
   }
 
   async function listFileOpenApps(path: string) {
-    const result = await bridge.invoke(workspaceListFileOpenAppsRoute.name, { path })
+    const result = await bridge.invoke(routes.workspaceListFileOpenAppsRoute.name, { path })
     return result.apps
   }
 
   async function openFileWithApp(path: string, appId: string) {
-    return await bridge.invoke(workspaceOpenFileWithAppRoute.name, { path, appId })
+    return await bridge.invoke(routes.workspaceOpenFileWithAppRoute.name, { path, appId })
   }
 
   async function readFilePreview(path: string) {
-    const result = await bridge.invoke(workspaceReadFilePreviewRoute.name, { path })
+    const result = await bridge.invoke(routes.workspaceReadFilePreviewRoute.name, { path })
     return result.preview
   }
 
@@ -85,17 +67,17 @@ export function createWorkspaceClient(bridge: DeepchatBridge = getDeepchatBridge
     href: string
     sourceFilePath?: string | null
   }) {
-    const result = await bridge.invoke(workspaceResolveMarkdownLinkedFileRoute.name, input)
+    const result = await bridge.invoke(routes.workspaceResolveMarkdownLinkedFileRoute.name, input)
     return result.resolution
   }
 
   async function getGitStatus(workspacePath: string) {
-    const result = await bridge.invoke(workspaceGetGitStatusRoute.name, { workspacePath })
+    const result = await bridge.invoke(routes.workspaceGetGitStatusRoute.name, { workspacePath })
     return result.state
   }
 
   async function getGitDiff(workspacePath: string, filePath?: string) {
-    const result = await bridge.invoke(workspaceGetGitDiffRoute.name, {
+    const result = await bridge.invoke(routes.workspaceGetGitDiffRoute.name, {
       workspacePath,
       filePath
     })
@@ -103,7 +85,7 @@ export function createWorkspaceClient(bridge: DeepchatBridge = getDeepchatBridge
   }
 
   async function searchFiles(workspacePath: string, query: string) {
-    const result = await bridge.invoke(workspaceSearchFilesRoute.name, {
+    const result = await bridge.invoke(routes.workspaceSearchFilesRoute.name, {
       workspacePath,
       query
     })
@@ -118,11 +100,11 @@ export function createWorkspaceClient(bridge: DeepchatBridge = getDeepchatBridge
       version: number
     }) => void
   ) {
-    return bridge.on(workspaceInvalidatedEvent.name, listener)
+    return bridge.on(events.workspaceInvalidatedEvent.name, listener)
   }
 
   function onWatchStatusChanged(listener: (payload: WorkspaceWatchStatusEvent) => void) {
-    return bridge.on(workspaceWatchStatusChangedEvent.name, listener)
+    return bridge.on(events.workspaceWatchStatusChangedEvent.name, listener)
   }
 
   return {

@@ -22,8 +22,6 @@ describe('ModelIcon', () => {
   })
 
   it('lets a model family outrank the vendor hosting it', async () => {
-    // Provider-db ids like this one carry both names. Resolution is first-substring-wins in key
-    // order, so the vendor key must stay behind the model-family keys.
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const zhipuIcon = (await import('@/assets/llm-icons/zhipu-color.svg?url')).default
     const wrapper = mount(ModelIcon, {

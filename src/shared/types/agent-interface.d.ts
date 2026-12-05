@@ -24,8 +24,6 @@ export type {
   AttachmentUnavailableReason
 } from './attachment'
 
-/** Shared route, session, message and persistence DTOs for agent features. */
-
 export type SessionStatus = 'idle' | 'generating' | 'error'
 export type PermissionMode = 'default' | 'auto_approve' | 'full_access'
 export type SessionCompactionStatus = 'idle' | 'compacting' | 'compacted'
@@ -229,8 +227,6 @@ export interface SessionAgentContextUpdate {
   permissionMode: PermissionMode
   generationSettings?: Partial<SessionGenerationSettings>
 }
-
-// ---- Message Types ----
 
 export type UserMessageInlineItem =
   | {
@@ -482,10 +478,10 @@ export interface ChatMessageRecord {
   sessionId: string
   orderSeq: number
   role: 'user' | 'assistant'
-  content: string // JSON string: UserMessageContent or AssistantMessageBlock[]
+  content: string
   status: 'pending' | 'sent' | 'error'
   isContextEdge: number
-  metadata: string // JSON string: MessageMetadata
+  metadata: string
   traceCount?: number
   hasNestedExecutionAudit?: boolean
   createdAt: number
@@ -590,8 +586,6 @@ export interface MessageTraceRecord {
   createdAt: number
 }
 
-// ---- Session / Agent Types ----
-
 export type AgentType = 'deepchat' | 'acp'
 export type AgentSource = 'builtin' | 'manual' | 'registry'
 
@@ -672,18 +666,6 @@ export interface DeepChatAgentMemoryRetrieval {
 export interface DeepChatAgentConfig {
   defaultModelPreset?: DeepChatAgentModelPreset | null
   assistantModel?: DeepChatAgentModelSelection | null
-  /**
-   * Opt-in, experimental System One (Jev) model used for tool-permission review and for pruning stale
-   * closed tool results. Restricted to judgment-type models. When unset, nothing changes: review
-   * falls back to `assistantModel` and pruning does not run. Compaction and every other
-   * `assistantModel` reader stay on `assistantModel` regardless.
-   *
-   * The two uses activate differently, which is worth knowing when setting this. Permission review
-   * additionally requires `auto` permission mode; pruning does not depend on permission mode at all,
-   * because it manages context rather than granting or denying anything. So selecting this model
-   * enables pruning on its own — it is on because it was configured, not because some other mode
-   * happens to be active.
-   */
   judgmentModel?: DeepChatAgentModelSelection | null
   visionModel?: DeepChatAgentModelSelection | null
   imageGenerationModel?: DeepChatAgentModelSelection | null
@@ -707,10 +689,7 @@ export interface DeepChatAgentConfig {
   memoryEmbedding?: DeepChatAgentMemoryEmbedding | null
   memoryExtractionModel?: DeepChatAgentModelSelection | null
   memoryRetrieval?: DeepChatAgentMemoryRetrieval | null
-  // Approximate token ceiling for the assembled memory injection (persona + working + recalled).
   memoryInjectionTokenBudget?: number | null
-  // Opt-in, experimental guarded persona evolution. Independent of memoryEnabled and default false:
-  // when off, reflection still runs but no persona draft is ever produced or injected.
   personaEvolutionEnabled?: boolean
 }
 
@@ -782,7 +761,6 @@ export interface SessionRecord {
   toolModeOverride: import('../toolMode').ToolModeOverride
   createdAt: number
   updatedAt: number
-  /** Monotonic durable revision for ordering snapshots of one session. */
   revision?: number
   metadata?: SessionMetadata | null
 }
@@ -909,8 +887,6 @@ export type SessionMetadata =
   | {
       source: 'cli_run'
     }
-
-// ---- Project Types ----
 
 export type EnvironmentStatus = 'active' | 'archived' | 'removed'
 

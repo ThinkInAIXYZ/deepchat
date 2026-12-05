@@ -2,7 +2,6 @@ import { ref } from 'vue'
 import { describe, it, expect, vi } from 'vitest'
 import { useThinkingBudget, type ThinkingBudgetRange } from '@/composables/useThinkingBudget'
 
-// mock i18n -> return the key so we can assert on it
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (k: string, _p?: any) => k })
 }))

@@ -135,7 +135,6 @@ describe('SessionTerminalService', () => {
     pty.emitData('prompt$ ')
     vi.advanceTimersByTime(10)
     const replay = await service.attach('session-1', 7, size)
-    // Trimmed replay restarts at a line boundary after an attribute reset.
     expect(replay.replay.startsWith('\x1b[0m' + line)).toBe(true)
     expect(replay.replay.endsWith('prompt$ ')).toBe(true)
     expect(replay.replay.length).toBeLessThanOrEqual(TERMINAL_REPLAY_LIMIT + 4)

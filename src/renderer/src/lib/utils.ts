@@ -1,20 +1,10 @@
 import { type ClassValue, clsx } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 
-/**
- * 合并 Tailwind CSS 类名
- * @param inputs
- * @returns
- */
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-/**
- * Get file icon based on MIME type
- * @param mimeType The MIME type string to match
- * @returns The corresponding vscode-icons identifier
- */
 export function getMimeTypeIcon(mimeType: string) {
   if (
     mimeType.startsWith('text/plain') ||
@@ -60,7 +50,6 @@ export function getMimeTypeIcon(mimeType: string) {
   } else if (mimeType.startsWith('directory')) {
     return 'vscode-icons:default-folder-opened'
   } else {
-    // Default file icon
     return 'vscode-icons:default-file'
   }
 }

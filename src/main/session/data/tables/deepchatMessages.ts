@@ -47,10 +47,6 @@ const COMPACTION_RECOVERY_INDEX_SQL = `
     WHERE ${COMPACTION_RECOVERY_PREDICATE};
 `
 
-/**
- * Every UPDATE here must stamp `updated_at = Date.now()`: the Tape reconciler treats unchanged
- * per-row `(id, order_seq, status, updated_at)` as proof the session transcript did not change.
- */
 export class DeepChatMessagesTable extends BaseTable {
   constructor(db: Database.Database) {
     super(db, 'deepchat_messages')
@@ -136,12 +132,6 @@ export class DeepChatMessagesTable extends BaseTable {
       )
   }
 
-  /**
-   * Writes the whole row from a terminal message record. The record is authoritative for every
-   * column, including `created_at`, so a replayed fact reproduces the row it was appended from.
-   * A row never moves between Sessions: an id that already belongs to another Session is refused,
-   * the way `insert` refused the duplicate key.
-   */
   upsert(row: {
     id: string
     sessionId: string
@@ -284,8 +274,6 @@ export class DeepChatMessagesTable extends BaseTable {
       } | null
     }
   ): DeepChatMessageRow[] {
-    // Allow the internal helper to fetch one extra row for hasMore detection while
-    // keeping the public page size contract capped at 500.
     const limit = Math.min(Math.max(Math.floor(options?.limit ?? 100), 1), 501)
     const cursor = options?.cursor ?? null
 
@@ -477,7 +465,6 @@ export class DeepChatMessagesTable extends BaseTable {
   }
 
   deleteByIds(messageIds: string[]): void {
-    // Chunked below SQLite's bound-variable floor; a range delete can hand over a whole Session.
     for (let offset = 0; offset < messageIds.length; offset += 500) {
       const chunk = messageIds.slice(offset, offset + 500)
       const placeholders = chunk.map(() => '?').join(', ')

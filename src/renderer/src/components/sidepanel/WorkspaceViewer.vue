@@ -450,7 +450,6 @@ const handleOpenFile = () =>
       return
     }
 
-    // Keep the stored id: a missing probe is not proof the app was uninstalled.
     await workspaceClient.openFile(filePath)
     if (preferredAppId.value) {
       notifyRenderer({

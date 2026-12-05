@@ -85,7 +85,6 @@ export class ConversationExporterService implements IConversationExporter {
     data?: NowledgeMemThread
     errors?: string[]
   }> {
-    // Capture the destination before loading/serializing the conversation.
     let connection: NowledgeMemConfig | undefined
     try {
       connection = this.deps.nowledgeMemConnections?.getExportConfig()

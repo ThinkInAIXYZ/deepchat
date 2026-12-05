@@ -30,13 +30,11 @@ const unavailable = (): SessionContextOccupancySnapshot => ({
 })
 const initial = (): SessionCompactionState => ({
   status: 'idle',
-  // Neutral legacy UI index. Native boundaries are identified only by snapshot.timeline.
   cursorOrderSeq: 1,
   summaryUpdatedAt: null,
   boundaryReason: null
 })
 
-/** Native context commands and read models, with lossless Timeline identities separate from Tape. */
 export class DimContext {
   private readonly snapshots = new Map<string, SessionCompactionSnapshot>()
   private version = Date.now()

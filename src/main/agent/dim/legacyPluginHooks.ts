@@ -17,7 +17,6 @@ export interface DimHookInvocation extends UserPluginHookDiagnostic {
   legacy?: { entryId: number; productSessionId: string }
 }
 
-/** Read-only archive conversion. This port never accepts input or executes commands. */
 export function readLegacyPluginHooks(
   database: SessionDatabase,
   sessionId: string
@@ -114,9 +113,7 @@ export function readLegacyPluginHooks(
           : {}),
         legacy: { entryId: row.entry_id, productSessionId: sessionId }
       })
-    } catch {
-      // Malformed archived rows remain inspectable; they cannot become executable retry input.
-    }
+    } catch {}
   }
   return [...latest.values()]
 }

@@ -265,7 +265,6 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
     effortOptions: ['none', 'low', 'high', 'max']
   })
 
-  // Start an untouched chat while the model reasoning effort is unset.
   await fixture.sessionSettings.initSession('untouched-session', { providerId, modelId })
   expect(fixture.persistedReasoningEffort('untouched-session')).toBeNull()
   expect(
@@ -278,11 +277,9 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   await fixture.sessionSettings.prepare(untouchedBinding)
   expect(fixture.latestConfigureConfig()).not.toHaveProperty('reasoning')
 
-  // Updating an unrelated setting keeps reasoning_effort NULL (untouched).
   await fixture.sessionSettings.updateGenerationSettings('untouched-session', { temperature: 0.5 })
   expect(fixture.persistedReasoningEffort('untouched-session')).toBeNull()
 
-  // Later saving High in model settings is inherited by the untouched chat on reopen.
   fixture.modelConfig.reasoningEffort = 'high'
   expect(
     (await fixture.sessionSettings.getGenerationSettings('untouched-session'))?.reasoningEffort
@@ -290,7 +287,6 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   await fixture.sessionSettings.prepare(untouchedBinding)
   expect(fixture.latestConfigureConfig()).toMatchObject({ reasoning: { effort: 'high' } })
 
-  // Opening a new chat with High saved in model settings starts with high.
   await fixture.sessionSettings.initSession('session', { providerId, modelId })
   expect((await fixture.sessionSettings.getGenerationSettings('session'))?.reasoningEffort).toBe(
     'high'
@@ -299,7 +295,6 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   await fixture.sessionSettings.prepare(binding)
   expect(fixture.latestConfigureConfig()).toMatchObject({ reasoning: { effort: 'high' } })
 
-  // Choosing None explicitly sends none.
   const noneSettings = await fixture.sessionSettings.updateGenerationSettings('session', {
     reasoningEffort: 'none'
   })
@@ -310,8 +305,6 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   await fixture.sessionSettings.prepare(binding)
   expect(fixture.latestConfigureConfig()).toMatchObject({ reasoning: { effort: 'none' } })
 
-  // Choosing Use default persists an explicit reset, stays unset after reload,
-  // and omits reasoning.effort in the runtime parameter builder.
   const resetSettings = await fixture.sessionSettings.updateGenerationSettings('session', {
     reasoningEffort: undefined
   })
@@ -326,7 +319,6 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   await fixture.sessionSettings.prepare(binding)
   expect(fixture.latestConfigureConfig()).not.toHaveProperty('reasoning')
 
-  // Updating an unrelated setting preserves the explicit reset across reload.
   await fixture.sessionSettings.updateGenerationSettings('session', { temperature: 0.4 })
   expect(fixture.persistedReasoningEffort('session')).toBe(PERSISTED_REASONING_EFFORT_RESET)
   expect(
@@ -335,7 +327,6 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   await fixture.sessionSettings.prepare(binding)
   expect(fixture.latestConfigureConfig()).not.toHaveProperty('reasoning')
 
-  // A fresh session created with an explicit draft clear also stays unset after reload.
   await fixture.sessionSettings.initSession('cleared-draft-session', {
     providerId,
     modelId,

@@ -160,10 +160,6 @@ interface IndexedCandidate {
   context: WriteContext
 }
 
-// Everything a single write shares across preparation, decision, and apply. `options.scope` is
-// already normalized. `beforeMutation` is the caller's dispatch-commit boundary, armed once by the
-// MemoryService facade; the kernel only promises to call it outside any store transaction and never
-// for a candidate that a local gate (provenance, tombstone, challenged head) already rejected.
 interface WriteContext {
   agentId: string
   scope: MemoryScope
@@ -178,7 +174,6 @@ interface PreparedCoordinateCandidate extends IndexedCandidate {
   queryVector?: MemoryDecisionQueryVectorSnapshot
 }
 
-// Ownership states that settle a candidate on the spot, without recall or a decision.
 type OwnedClaim = Exclude<ClaimOwnership, { state: 'unowned' | 'superseded' }>
 
 type PrepareCoordinateCandidateResult =
@@ -194,7 +189,6 @@ interface BatchWriteResult {
   casRetries: number
 }
 
-// Mutable bookkeeping for one coordinateBatchWrites call.
 interface BatchRun {
   ctx: WriteContext
   operationFence: MemoryOperationFence
@@ -316,7 +310,6 @@ export class WriteCoordinator {
         { allowSuperseded: false }
       )
       if (ownership.state !== 'unowned') {
-        // Never 'superseded' here: without allowSuperseded a superseded owner reads as duplicate.
         if (ownership.state === 'superseded') continue
         const settled = this.settleOwnedClaim(options.agentId, ownership, normalized.temporal)
         if (settled.action === 'updated') {
@@ -458,8 +451,6 @@ export class WriteCoordinator {
         decisionBudgetFallbacks: batch.decisionBudgetFallbacks,
         failed: batch.failed
       })
-      // If a non-empty extraction is disabled mid-batch, keep the cursor for retry; any rows
-      // already written are picked up by the next embedding/backfill drain.
       if (batch.failed) return { ok: false }
       if (!this.ctx.canContinueOperation(operationFence)) {
         extractionOutcome = 'cancelled'
@@ -591,8 +582,6 @@ export class WriteCoordinator {
     })
     switch (ownership.state) {
       case 'unowned':
-        // A forgotten claim never reaches recall or the decision model. insertMemory still checks
-        // the tombstone inside its own transaction; this only saves the provider round trips.
         if (this.isForgottenClaim(agentId, indexed.candidate, scope)) {
           return { settled: { state: 'forgotten' } }
         }
@@ -606,11 +595,6 @@ export class WriteCoordinator {
     }
   }
 
-  // The one response to a claim someone already owns: restore an archived owner, fold temporal
-  // metadata into a live duplicate, leave suppressed and challenged chains untouched. Only the two
-  // writing branches reach the dispatch boundary, and they do so right before they write.
-  // Transactional callers omit `beforeMutation` because the boundary cannot run inside their
-  // transaction and has already been committed before they entered it.
   private settleOwnedClaim(
     agentId: string,
     ownership: OwnedClaim,
@@ -662,8 +646,6 @@ export class WriteCoordinator {
     })
   }
 
-  // Re-resolves ownership inside the transaction because provider round trips separate the
-  // prepared snapshot from this write. Callers commit the dispatch boundary before entering.
   private applyCurrentProvenanceOrInsert(
     ctx: WriteContext,
     candidate: NormalizedMemoryCandidate
@@ -710,9 +692,6 @@ export class WriteCoordinator {
     return outcome
   }
 
-  // A prepared candidate is past every local gate; recall and the decision model above have no
-  // side effects, so the dispatch boundary commits here, right before the first store write.
-  // Retries stay conservative: no insert, no fallback ADD, no second retry.
   private applyPreparedCandidate(
     prepared: PreparedCoordinateCandidate,
     parsed: { decision: MemoryDecision; valid: boolean } | undefined,
@@ -819,10 +798,6 @@ export class WriteCoordinator {
     return { decisions, fallbackCandidateIndexes, calls }
   }
 
-  // Resolves ownership for each candidate and settles the provenance-decided ones right away,
-  // before any provider round trip can age their owner snapshot. Settling may write (restore or
-  // temporal enrichment), so it runs under the same failure accounting as every other apply.
-  // Returns the candidates that still need neighbors and a decision.
   private settleImmediateCandidates(
     run: BatchRun,
     candidates: readonly IndexedCandidate[],
@@ -864,17 +839,12 @@ export class WriteCoordinator {
     outcome: MemoryWriteOutcome
   ): void {
     run.outcomesByIndex.set(candidateIndex, outcome)
-    // Commit bookkeeping cannot wait for the batch: another provider await may be cancelled
-    // after this claim is durable. Events and follow-up jobs still obey the caller's fence.
     if (outcomeTouched(outcome)) {
       this.ctx.markDomainMutationCommitted(run.ctx.agentId)
       this.ports.markWorkingMemoryDirty(run.ctx.agentId)
     }
   }
 
-  // The single decision kernel for extraction batches and one-off remembers alike: settle
-  // provenance-decided candidates synchronously, recall neighbors and ask the decision model once
-  // for the rest, apply, then give CAS losers one bounded retry that reuses their query vectors.
   private async coordinateBatchWrites(
     ctx: WriteContext,
     candidates: readonly IndexedCandidate[],
@@ -924,8 +894,6 @@ export class WriteCoordinator {
       }
     }
 
-    // CAS losers get one more round, bounded in count and only while the embedding identity that
-    // produced their query vectors is still current; everyone else settles as concurrent-update.
     const retrySlice = retryCandidates.slice(0, DECISION_RETRY_MAX_CANDIDATES)
     for (const skipped of retryCandidates.slice(DECISION_RETRY_MAX_CANDIDATES)) {
       outcomesByIndex.set(skipped.candidateIndex, { action: 'noop', reason: 'concurrent-update' })
@@ -950,8 +918,6 @@ export class WriteCoordinator {
       const oldVectors = new Map(
         retryEligible.map((candidate) => [candidate.candidateIndex, candidate.queryVector])
       )
-      // Ownership may have moved since the first pass, so retried candidates are re-resolved and
-      // may settle immediately instead of asking the model again.
       const retryBase = this.settleImmediateCandidates(run, retryEligible, 'retry preparation')
       if (!result.failed && retryBase.length) {
         const retryPrepared = await this.retrievePreparedCandidates(
@@ -1293,7 +1259,6 @@ export class WriteCoordinator {
       return { action: 'noop', reason: ownership.reason, id: owner.id }
     }
     const ownerIsSuperseded = ownership.state === 'superseded' || ownership.state === 'challenged'
-    // Only a live chain head can coincide with the (live) decision target.
     const ownerHeadIsTarget = ownership.state === 'superseded' && ownership.head?.id === target.id
 
     try {
@@ -1391,8 +1356,6 @@ export class WriteCoordinator {
     model?: MemoryModelRef | null,
     beforeMutation?: () => void
   ): Promise<MemoryWriteOutcome> {
-    // Runtime/model writes are not user authorization. They use the same tombstone-preserving
-    // contract as extraction, maintenance, and replay.
     return this.rememberMemoryWithPolicy(candidate, options, model, 'preserve', beforeMutation)
   }
 
@@ -1418,8 +1381,6 @@ export class WriteCoordinator {
     if (explicitlyRelearned) {
       outcome = explicitlyRelearned
     } else if (resolvedModel) {
-      // A single remember is a one-candidate batch. Apply failures are not partial here, so the
-      // caller's fail-closed contract (for example a journal commit that cannot persist) surfaces.
       const batch = await this.coordinateBatchWrites(
         ctx,
         [{ candidateIndex: 0, candidate: normalized, context: ctx }],
@@ -1469,7 +1430,6 @@ export class WriteCoordinator {
       : null
   }
 
-  // No decision model: dedupe by provenance, respect tombstones, otherwise insert.
   private directAddMemory(
     ctx: WriteContext,
     normalized: NormalizedMemoryCandidate
@@ -1486,7 +1446,6 @@ export class WriteCoordinator {
         beforeMutation: ctx.beforeMutation
       }
     )
-    // Never 'superseded' here: without allowSuperseded a superseded owner reads as duplicate.
     if (ownership.state === 'superseded') {
       return { action: 'noop', reason: 'duplicate', id: ownership.owner.id }
     }

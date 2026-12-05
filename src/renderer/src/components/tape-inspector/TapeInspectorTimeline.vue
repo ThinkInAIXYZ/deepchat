@@ -355,9 +355,7 @@ function pointerPosition(target: HTMLElement, clientX: number): number | null {
 function releasePointerCapture(target: HTMLElement, pointerId: number): void {
   try {
     if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId)
-  } catch {
-    // The browser can release capture before a cancelled gesture reaches Vue.
-  }
+  } catch {}
 }
 
 function startBrush(event: PointerEvent): void {

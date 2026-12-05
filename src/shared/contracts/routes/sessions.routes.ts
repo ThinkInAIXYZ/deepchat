@@ -361,15 +361,17 @@ export const CreateSessionInputSchema = z.object({
   generationSettings: SessionGenerationSettingsPatchSchema.optional()
 })
 
+const sessionIdPayloadSchema = () => z.object({ sessionId: EntityIdSchema })
+
 export const sessionsCreateDraftRoute = defineRouteContract({
   name: 'sessions.createDraft',
   input: z.object({ agentId: EntityIdSchema, projectDir: z.string().nullable() }),
-  output: z.object({ sessionId: EntityIdSchema })
+  output: sessionIdPayloadSchema()
 })
 
 export const sessionsDiscardDraftRoute = defineRouteContract({
   name: 'sessions.discardDraft',
-  input: z.object({ sessionId: EntityIdSchema }),
+  input: sessionIdPayloadSchema(),
   output: z.object({ discarded: z.boolean() })
 })
 
@@ -454,9 +456,7 @@ export const sessionsGetLightweightByIdsRoute = defineRouteContract({
 
 export const sessionsActivateRoute = defineRouteContract({
   name: 'sessions.activate',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     activated: z.literal(true)
   })
@@ -500,9 +500,7 @@ export const sessionsEnsureAcpDraftRoute = defineRouteContract({
 
 export const sessionsListPendingInputsRoute = defineRouteContract({
   name: 'sessions.listPendingInputs',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     items: z.array(PendingSessionInputRecordSchema),
     resumeAvailable: z.boolean()
@@ -511,20 +509,18 @@ export const sessionsListPendingInputsRoute = defineRouteContract({
 
 export const sessionsResumePendingQueueRoute = defineRouteContract({
   name: 'sessions.resumePendingQueue',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     started: z.boolean()
   })
 })
 
+const pendingInputIdPayloadSchema = () =>
+  z.object({ sessionId: EntityIdSchema, itemId: EntityIdSchema })
+
 export const sessionsRetryPendingQueueInputRoute = defineRouteContract({
   name: 'sessions.retryPendingQueueInput',
-  input: z.object({
-    sessionId: EntityIdSchema,
-    itemId: EntityIdSchema
-  }),
+  input: pendingInputIdPayloadSchema(),
   output: z.object({
     accepted: z.boolean(),
     started: z.boolean()
@@ -533,15 +529,15 @@ export const sessionsRetryPendingQueueInputRoute = defineRouteContract({
 
 const PendingInputPayloadSchema = z.union([z.string(), SendMessageInputSchema])
 
+const pendingInputResultSchema = () => z.object({ item: PendingSessionInputRecordSchema })
+
 export const sessionsQueuePendingInputRoute = defineRouteContract({
   name: 'sessions.queuePendingInput',
   input: z.object({
     sessionId: EntityIdSchema,
     content: PendingInputPayloadSchema
   }),
-  output: z.object({
-    item: PendingSessionInputRecordSchema
-  })
+  output: pendingInputResultSchema()
 })
 
 export const sessionsUpdateQueuedInputRoute = defineRouteContract({
@@ -551,9 +547,7 @@ export const sessionsUpdateQueuedInputRoute = defineRouteContract({
     itemId: EntityIdSchema,
     content: PendingInputPayloadSchema
   }),
-  output: z.object({
-    item: PendingSessionInputRecordSchema
-  })
+  output: pendingInputResultSchema()
 })
 
 export const sessionsMoveQueuedInputRoute = defineRouteContract({
@@ -568,36 +562,21 @@ export const sessionsMoveQueuedInputRoute = defineRouteContract({
   })
 })
 
-// Compatibility alias for queue-to-Steer promotion. It follows the same admission lifecycle as
-// sessions.steerPendingInput.
 export const sessionsConvertPendingInputToSteerRoute = defineRouteContract({
   name: 'sessions.convertPendingInputToSteer',
-  input: z.object({
-    sessionId: EntityIdSchema,
-    itemId: EntityIdSchema
-  }),
-  output: z.object({
-    item: PendingSessionInputRecordSchema
-  })
+  input: pendingInputIdPayloadSchema(),
+  output: pendingInputResultSchema()
 })
 
 export const sessionsSteerPendingInputRoute = defineRouteContract({
   name: 'sessions.steerPendingInput',
-  input: z.object({
-    sessionId: EntityIdSchema,
-    itemId: EntityIdSchema
-  }),
-  output: z.object({
-    item: PendingSessionInputRecordSchema
-  })
+  input: pendingInputIdPayloadSchema(),
+  output: pendingInputResultSchema()
 })
 
 export const sessionsDeletePendingInputRoute = defineRouteContract({
   name: 'sessions.deletePendingInput',
-  input: z.object({
-    sessionId: EntityIdSchema,
-    itemId: EntityIdSchema
-  }),
+  input: pendingInputIdPayloadSchema(),
   output: z.object({
     deleted: z.literal(true)
   })
@@ -610,9 +589,7 @@ export const sessionsResolveBlockedPendingInputRoute = defineRouteContract({
     itemId: EntityIdSchema,
     action: z.enum(['retry', 'send_without_image_content'])
   }),
-  output: z.object({
-    item: PendingSessionInputRecordSchema
-  })
+  output: pendingInputResultSchema()
 })
 
 export const sessionsRetryMessageRoute = defineRouteContract({
@@ -653,6 +630,8 @@ export const sessionsEditUserMessageRoute = defineRouteContract({
   })
 })
 
+const sessionResultSchema = () => z.object({ session: SessionWithStateSchema })
+
 export const sessionsForkRoute = defineRouteContract({
   name: 'sessions.fork',
   input: z.object({
@@ -660,9 +639,7 @@ export const sessionsForkRoute = defineRouteContract({
     targetMessageId: EntityIdSchema,
     newTitle: z.string().optional()
   }),
-  output: z.object({
-    session: SessionWithStateSchema
-  })
+  output: sessionResultSchema()
 })
 
 export const sessionsSearchReferenceCandidatesRoute = defineRouteContract({
@@ -983,9 +960,7 @@ export const sessionsRenameRoute = defineRouteContract({
     sessionId: EntityIdSchema,
     title: z.string().min(1)
   }),
-  output: z.object({
-    session: SessionWithStateSchema
-  })
+  output: sessionResultSchema()
 })
 
 export const sessionsTogglePinnedRoute = defineRouteContract({
@@ -994,16 +969,12 @@ export const sessionsTogglePinnedRoute = defineRouteContract({
     sessionId: EntityIdSchema,
     pinned: z.boolean()
   }),
-  output: z.object({
-    session: SessionWithStateSchema
-  })
+  output: sessionResultSchema()
 })
 
 export const sessionsClearMessagesRoute = defineRouteContract({
   name: 'sessions.clearMessages',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     cleared: z.literal(true)
   })
@@ -1011,9 +982,7 @@ export const sessionsClearMessagesRoute = defineRouteContract({
 
 export const sessionsCompactRoute = defineRouteContract({
   name: 'sessions.compact',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     compacted: z.boolean(),
     state: SessionCompactionStateSchema
@@ -1022,17 +991,13 @@ export const sessionsCompactRoute = defineRouteContract({
 
 export const sessionsGetCompactionSnapshotRoute = defineRouteContract({
   name: 'sessions.getCompactionSnapshot',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: SessionCompactionSnapshotSchema
 })
 
 export const sessionsGetContextOccupancyRoute = defineRouteContract({
   name: 'sessions.getContextOccupancy',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: SessionContextOccupancySnapshotSchema
 })
 
@@ -1050,9 +1015,7 @@ export const sessionsExportRoute = defineRouteContract({
 
 export const sessionsDeleteRoute = defineRouteContract({
   name: 'sessions.delete',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     deleted: z.literal(true)
   })
@@ -1096,16 +1059,12 @@ export const sessionsMoveToAgentRoute = defineRouteContract({
     sessionId: EntityIdSchema,
     toAgentId: EntityIdSchema
   }),
-  output: z.object({
-    session: SessionWithStateSchema
-  })
+  output: sessionResultSchema()
 })
 
 export const sessionsGetAcpSessionCommandsRoute = defineRouteContract({
   name: 'sessions.getAcpSessionCommands',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     commands: z.array(AcpSessionCommandSchema)
   })
@@ -1113,9 +1072,7 @@ export const sessionsGetAcpSessionCommandsRoute = defineRouteContract({
 
 export const sessionsGetAcpSessionConfigOptionsRoute = defineRouteContract({
   name: 'sessions.getAcpSessionConfigOptions',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     state: AcpConfigStateSchema.nullable()
   })
@@ -1135,9 +1092,7 @@ export const sessionsSetAcpSessionConfigOptionRoute = defineRouteContract({
 
 export const sessionsGetPermissionModeRoute = defineRouteContract({
   name: 'sessions.getPermissionMode',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     mode: PermissionModeSchema
   })
@@ -1161,9 +1116,7 @@ export const sessionsSetModelRoute = defineRouteContract({
     providerId: z.string().min(1),
     modelId: z.string().min(1)
   }),
-  output: z.object({
-    session: SessionWithStateSchema
-  })
+  output: sessionResultSchema()
 })
 
 export const sessionsSetProjectDirRoute = defineRouteContract({
@@ -1172,16 +1125,12 @@ export const sessionsSetProjectDirRoute = defineRouteContract({
     sessionId: EntityIdSchema,
     projectDir: z.string().nullable()
   }),
-  output: z.object({
-    session: SessionWithStateSchema
-  })
+  output: sessionResultSchema()
 })
 
 export const sessionsGetGenerationSettingsRoute = defineRouteContract({
   name: 'sessions.getGenerationSettings',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     settings: SessionGenerationSettingsSchema.nullable()
   })
@@ -1189,9 +1138,7 @@ export const sessionsGetGenerationSettingsRoute = defineRouteContract({
 
 export const sessionsGetDisabledAgentToolsRoute = defineRouteContract({
   name: 'sessions.getDisabledAgentTools',
-  input: z.object({
-    sessionId: EntityIdSchema
-  }),
+  input: sessionIdPayloadSchema(),
   output: z.object({
     disabledAgentTools: z.array(z.string())
   })
@@ -1203,9 +1150,7 @@ export const sessionsSetToolModeRoute = defineRouteContract({
     sessionId: EntityIdSchema,
     override: ToolModeSchema.nullable()
   }),
-  output: z.object({
-    session: SessionWithStateSchema
-  })
+  output: sessionResultSchema()
 })
 
 export const sessionsUpdateDisabledAgentToolsRoute = defineRouteContract({

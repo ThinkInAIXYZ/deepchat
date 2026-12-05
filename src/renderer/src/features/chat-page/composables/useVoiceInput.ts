@@ -39,11 +39,6 @@ type UseVoiceInputOptions = {
   t: (key: string) => string
 }
 
-/**
- * Owns the voice-input capability state and its model-configuration race gate.
- * The page remains responsible for resolving the active model, while this
- * composable prevents stale config reads from changing the current input state.
- */
 export function useVoiceInput(options: UseVoiceInputOptions) {
   const isVoiceInputEnabled = ref(false)
   let voiceInputConfigToken = 0

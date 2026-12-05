@@ -1,18 +1,7 @@
 import type { ChatMessage } from '@shared/types/core/chat-message'
 
-/**
- * Text shaping shared by both permission-review paths. It lives in its own module so the System One
- * state builder can use it without importing the reviewer that calls the builder.
- */
-
 export const AUTO_APPROVE_REVIEW_MAX_CONTENT_CHARS = 2_000
 
-/**
- * `head` keeps the leading characters only, which is the generative path's existing behaviour.
- * `head-and-tail` also keeps the trailing characters, because an instruction that tries to steer the
- * decision often sits at the end of a long tool result and head-only truncation would hide exactly
- * the content the injection question exists to see.
- */
 export type ReviewTextTruncation = 'head' | 'head-and-tail'
 
 export const HEAD_AND_TAIL_MARKER = '...[truncated]...'
@@ -28,7 +17,6 @@ export function truncateReviewText(
   if (value.length <= maxChars) return value
 
   if (truncation === 'head-and-tail') {
-    // The marker counts against the budget, and neither cut may land inside a surrogate pair.
     const budget = Math.max(0, maxChars - HEAD_AND_TAIL_MARKER.length)
     const headBudget = Math.ceil(budget / 2)
 

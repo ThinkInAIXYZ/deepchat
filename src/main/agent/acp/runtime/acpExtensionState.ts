@@ -39,7 +39,6 @@ export function mergeAcpUsage(
   const priorRows = next.scopes[key] ?? {}
   if (!update.modelUsage) next.incomplete = true
   else if (!Object.hasOwn(next.scopes, key) && Object.keys(next.scopes).length >= 4096) {
-    // ponytail: bounded metadata ledger; use an on-disk ledger for longer accounting lifetimes.
     next.incomplete = true
   } else {
     const rows: Record<string, ModelUsage> = Object.assign(Object.create(null), priorRows)

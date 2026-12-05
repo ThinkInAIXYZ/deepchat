@@ -5,7 +5,6 @@ import type { ModelRouteConfig } from '@shared/types/provider'
 import { isVideoGenerationModelConfig } from '@shared/videoGenerationSettings'
 import type { ProviderTransportKind } from './providerEndpoints'
 
-// The caller supplies the effective transport, never the capability/catalog owner.
 export function resolveMediaSettingsCapabilities(
   providerKind: ProviderTransportKind | undefined,
   modelId: string,
@@ -13,8 +12,6 @@ export function resolveMediaSettingsCapabilities(
   endpointType?: NewApiEndpointType | 'grok-image',
   grokImageProtocol = false
 ): MediaSettingsCapabilities {
-  // Azure routes image requests only through an explicit Image endpoint, including
-  // deployment aliases that do not carry an image model name.
   if (providerKind === 'azure') {
     return { image: modelConfig.apiEndpoint === ApiEndpointType.Image, video: false }
   }

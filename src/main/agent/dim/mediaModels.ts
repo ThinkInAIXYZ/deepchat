@@ -28,7 +28,6 @@ interface MediaOptions {
 
 const MAX_RESULT_BYTES = 256 * 1024 * 1024
 
-/** Desktop request/result shapes only. Native Modality owns tasks, HTTP, files and cancellation. */
 export class DimMediaModels {
   constructor(private readonly options: MediaOptions) {}
 

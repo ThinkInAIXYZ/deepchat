@@ -10,7 +10,6 @@ import type { SyncReplicaStore } from '@/sync/replica/store'
 vi.unmock('fs')
 vi.unmock('node:fs')
 
-// Observe exchange starts through the protocol, with virtual time and real private-file persistence.
 describe('Automatic sync timing contract', () => {
   let automatic: AutomaticSync | undefined
   let directory: string
@@ -102,7 +101,6 @@ describe('Automatic sync timing contract', () => {
     })
     await automatic.setEnabled(true)
     await vi.waitFor(() => expect(automatic!.status().phase).toBe('idle'))
-    // Leave the minimum interval behind; a burst then waits for 15 quiet seconds.
     await vi.advanceTimersByTimeAsync(60_000)
     const before = starts.length
     changed()
