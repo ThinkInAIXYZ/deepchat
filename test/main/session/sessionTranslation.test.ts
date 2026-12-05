@@ -51,6 +51,7 @@ describe('SessionTranslation', () => {
     ['da-DK', 'Danish'],
     ['fa-IR', 'Persian'],
     ['he-IL', 'Hebrew'],
+    ['ar-SA', 'Arabic'],
     ['en-US', 'English'],
     ['unknown', 'English'],
     [undefined, 'English']
