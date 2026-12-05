@@ -465,4 +465,132 @@ describe('BrowserTab', () => {
       tab.sendCdpCommand('Page.handleJavaScriptDialog', { accept: true })
     ).resolves.toEqual({})
   })
+
+  it('waits for the same in-flight CDP session setup on retries instead of dispatching early', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    let resolvePageEnable!: (value: Record<string, unknown>) => void
+    const dispatchedMethods: string[] = []
+
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.detach.mockImplementation(() => {
+      attached = false
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      dispatchedMethods.push(method)
+      if (method === 'Page.enable') {
+        return new Promise((resolve) => {
+          resolvePageEnable = resolve
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    const firstAttempt = tab.sendCdpCommand(
+      'Page.captureScreenshot',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      20
+    )
+    const firstExpectation = expect(firstAttempt).rejects.toThrow(
+      'Timed out waiting for CDP command Page.captureScreenshot after 20ms.'
+    )
+    await vi.advanceTimersByTimeAsync(20)
+    await firstExpectation
+    expect(dispatchedMethods).toEqual(['Page.enable'])
+
+    const secondAttempt = tab.sendCdpCommand(
+      'Page.captureScreenshot',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      20
+    )
+    const secondExpectation = expect(secondAttempt).rejects.toThrow(
+      'Timed out waiting for CDP command Page.captureScreenshot after 20ms.'
+    )
+    await vi.advanceTimersByTimeAsync(20)
+    await secondExpectation
+    expect(dispatchedMethods).toEqual(['Page.enable'])
+    expect(webContents.debugger.attach).toHaveBeenCalledTimes(1)
+
+    const thirdAttempt = tab.sendCdpCommand(
+      'Page.captureScreenshot',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      20
+    )
+    await vi.advanceTimersByTimeAsync(5)
+    expect(dispatchedMethods).toEqual(['Page.enable'])
+
+    resolvePageEnable({})
+    await expect(thirdAttempt).resolves.toEqual({})
+    expect(dispatchedMethods).toEqual([
+      'Page.enable',
+      'DOM.enable',
+      'Runtime.enable',
+      'Page.captureScreenshot'
+    ])
+  })
+
+  it('detaches incomplete CDP sessions when setup fails so retries re-enable domains', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    let pageEnableAttempts = 0
+    const dispatchedMethods: string[] = []
+
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.detach.mockImplementation(() => {
+      attached = false
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      dispatchedMethods.push(method)
+      if (method === 'Page.enable') {
+        pageEnableAttempts += 1
+        if (pageEnableAttempts === 1) {
+          return Promise.reject(new Error('Target closed during setup'))
+        }
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).rejects.toThrow(
+      'Target closed during setup'
+    )
+    expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
+    expect(attached).toBe(false)
+
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).resolves.toEqual({})
+    expect(webContents.debugger.attach).toHaveBeenCalledTimes(2)
+    expect(dispatchedMethods).toEqual([
+      'Page.enable',
+      'Page.enable',
+      'DOM.enable',
+      'Runtime.enable',
+      'Page.captureScreenshot'
+    ])
+  })
 })

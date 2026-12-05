@@ -6,9 +6,20 @@ export class CDPManager {
     const session = webContents.debugger
     if (!session.isAttached()) {
       session.attach('1.3')
-      await session.sendCommand('Page.enable')
-      await session.sendCommand('DOM.enable')
-      await session.sendCommand('Runtime.enable')
+      try {
+        await session.sendCommand('Page.enable')
+        await session.sendCommand('DOM.enable')
+        await session.sendCommand('Runtime.enable')
+      } catch (error) {
+        if (session.isAttached()) {
+          try {
+            session.detach()
+          } catch {
+            // Ignore cleanup errors when detaching an incomplete session.
+          }
+        }
+        throw error
+      }
     }
     return session
   }

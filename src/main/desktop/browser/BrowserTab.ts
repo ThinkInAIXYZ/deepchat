@@ -38,6 +38,7 @@ export class BrowserTab {
   private readonly cdpManager: CDPManager
   private readonly screenshotManager: ScreenshotManager
   private isAttached = false
+  private pendingSessionPromise: Promise<void> | null = null
   private awaitingMainFrameInteractive = false
   private interactiveReady = false
   private lastInteractiveAt: number | null = null
@@ -68,6 +69,7 @@ export class BrowserTab {
   private readonly onDebuggerDetach = (): void => {
     this.sessionGeneration += 1
     this.isAttached = false
+    this.pendingSessionPromise = null
     this.activeJavaScriptDialog = null
   }
 
@@ -192,7 +194,7 @@ export class BrowserTab {
     const deadline = hasTimeout ? Date.now() + timeoutMs : null
 
     const session = await this.awaitCdpCommandResponse(
-      this.ensureSession(),
+      this.ensureSession({ allowPendingAttached: DIALOG_ALLOWED_CDP_METHODS.has(method) }),
       method,
       timeoutMs,
       signal,
@@ -853,6 +855,7 @@ export class BrowserTab {
     } finally {
       this.sessionGeneration += 1
       this.isAttached = false
+      this.pendingSessionPromise = null
       this.activeJavaScriptDialog = null
     }
   }
@@ -861,7 +864,7 @@ export class BrowserTab {
     return error instanceof Error && /Object has been destroyed/i.test(error.message)
   }
 
-  private async ensureSession() {
+  private async ensureSession(options?: { allowPendingAttached?: boolean }) {
     if (this.webContents.isDestroyed()) {
       throw new Error('WebContents destroyed')
     }
@@ -874,15 +877,43 @@ export class BrowserTab {
 
     this.bindDebuggerEvents()
     if (!this.isAttached) {
-      const generation = this.sessionGeneration
-      try {
-        await this.cdpManager.createSession(this.webContents)
-        if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
-          this.isAttached = true
-        }
-      } catch (error) {
-        console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
-        throw error
+      if (
+        options?.allowPendingAttached &&
+        this.pendingSessionPromise &&
+        this.webContents.debugger?.isAttached?.()
+      ) {
+        return this.webContents.debugger
+      }
+
+      if (!this.pendingSessionPromise) {
+        const generation = this.sessionGeneration
+        let setupPromise: Promise<void> | null = null
+        setupPromise = (async () => {
+          try {
+            await this.cdpManager.createSession(this.webContents)
+            if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
+              this.isAttached = true
+            }
+          } catch (error) {
+            console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
+            throw error
+          } finally {
+            if (this.pendingSessionPromise === setupPromise) {
+              this.pendingSessionPromise = null
+            }
+          }
+        })()
+        void setupPromise.catch(() => undefined)
+        this.pendingSessionPromise = setupPromise
+      }
+
+      const pendingSession = this.pendingSessionPromise
+      await pendingSession
+      if (this.webContents.isDestroyed()) {
+        throw new Error('WebContents destroyed')
+      }
+      if (!this.isAttached) {
+        throw new Error('CDP session detached before setup completed')
       }
     }
     return this.webContents.debugger
