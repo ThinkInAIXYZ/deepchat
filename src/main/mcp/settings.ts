@@ -446,6 +446,17 @@ const DEFAULT_MCP_SERVERS = {
       icons: '🔀',
       disable: false,
       type: 'stdio' as MCPServerType
+    },
+    logbrew: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Read production errors in LogBrew with their stack traces, logs, traces and releases. Sign in with your LogBrew account in the browser for read-only access by default. Docs: https://docs.logbrew.co/guides/mcp.',
+      icons: '🍺',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://logbrew.co/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false // MCP functionality is disabled by default
