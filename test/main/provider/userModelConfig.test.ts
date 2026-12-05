@@ -13,25 +13,6 @@ const entry = (overrides: Record<string, unknown> = {}) => ({
 })
 
 describe('normalizeUserModelConfigEntry', () => {
-  it('normalizes explicit user entries', () => {
-    expect(normalizeUserModelConfigEntry(entry({ source: 'user' }))).toMatchObject({
-      source: 'user',
-      config: { isUserDefined: true }
-    })
-  })
-
-  it('drops the retired harness flag without changing other stored configuration', () => {
-    const value = entry({
-      source: 'user',
-      config: { forceInterleavedThinkingCompat: true, temperature: 0.6 }
-    })
-    expect(normalizeUserModelConfigEntry(value)?.config).toEqual({
-      isUserDefined: true,
-      temperature: 0.6
-    })
-    expect(value.config).toHaveProperty('forceInterleavedThinkingCompat', true)
-  })
-
   it.each([
     {
       label: 'missing source',

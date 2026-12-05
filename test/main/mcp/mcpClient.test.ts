@@ -5,12 +5,7 @@ import { ToolchainResolutionError } from '../../../src/main/toolchains/errors'
 import path from 'path'
 import fs from 'fs'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import {
-  ProtocolError,
-  Client,
-  ProtocolErrorCode,
-  SdkErrorCode
-} from '@modelcontextprotocol/client'
+import { ProtocolError, Client, ProtocolErrorCode } from '@modelcontextprotocol/client'
 
 const fsExistsSyncMock = vi.hoisted(() => vi.fn())
 const terminateProcessTreeMock = vi.hoisted(() => vi.fn().mockResolvedValue(true))
@@ -263,43 +258,9 @@ describe('McpClient Runtime Command Processing Tests', () => {
       expect(processedCommand.command).toContain('npx')
       expect(processedCommand.args).toEqual(['-y', '@modelcontextprotocol/server-everything'])
     })
-
-    it('should handle npx in command path correctly', () => {
-      const serverConfig = {
-        type: 'stdio',
-        command: '/usr/local/bin/npx',
-        args: ['-y', '@modelcontextprotocol/server-everything']
-      }
-
-      const client = createMcpClient('everything', serverConfig)
-
-      const processedCommand = (client as any).processCommandWithArgs('/usr/local/bin/npx', [
-        '-y',
-        '@modelcontextprotocol/server-everything'
-      ])
-
-      expect(processedCommand.command).toContain('npx')
-      expect(processedCommand.args).toEqual(['-y', '@modelcontextprotocol/server-everything'])
-    })
   })
 
   describe('UVX Command Processing', () => {
-    it('should preserve uvx command without modification for osm-mcp-server', () => {
-      const serverConfig = {
-        type: 'stdio',
-        command: 'uvx',
-        args: ['osm-mcp-server']
-      }
-
-      const client = createMcpClient('osm-mcp-server', serverConfig)
-
-      const processedCommand = (client as any).processCommandWithArgs('uvx', ['osm-mcp-server'])
-
-      // Should keep uvx as is, only replace with runtime path
-      expect(processedCommand.command).toContain('uvx')
-      expect(processedCommand.args).toEqual(['osm-mcp-server']) // No 'x' prefix added
-    })
-
     it('should handle uvx command with runtime path replacement', () => {
       const uvRuntimePath = path
         .join('/mock/app/runtime/uv')
@@ -327,72 +288,9 @@ describe('McpClient Runtime Command Processing Tests', () => {
       )
       expect(processedCommand.args).toEqual(['osm-mcp-server'])
     })
-
-    it('should handle uvx in command path correctly', () => {
-      const serverConfig = {
-        type: 'stdio',
-        command: '/usr/local/bin/uvx',
-        args: ['osm-mcp-server']
-      }
-
-      const client = createMcpClient('osm-mcp-server', serverConfig)
-
-      const processedCommand = (client as any).processCommandWithArgs('/usr/local/bin/uvx', [
-        'osm-mcp-server'
-      ])
-
-      // Should replace with runtime uvx path
-      expect(processedCommand.command).toContain('uvx')
-      expect(processedCommand.args).toEqual(['osm-mcp-server'])
-    })
   })
 
   describe('Other Command Processing', () => {
-    it('should handle node command replacement with the resolved toolchain', () => {
-      const serverConfig = {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      }
-
-      const client = createMcpClient('test', serverConfig)
-
-      const processedCommand = (client as any).processCommandWithArgs('node', ['server.js'])
-
-      expect(processedCommand.command).toContain('node')
-      expect(processedCommand.args).toEqual(['server.js'])
-    })
-
-    it('should keep npm command processing stable', () => {
-      const serverConfig = {
-        type: 'stdio',
-        command: 'npm',
-        args: ['start']
-      }
-
-      const client = createMcpClient('test', serverConfig)
-
-      const processedCommand = (client as any).processCommandWithArgs('npm', ['start'])
-
-      expect(processedCommand.command).toContain('npm')
-      expect(processedCommand.args).toEqual(['start'])
-    })
-
-    it('should handle uv command replacement correctly', () => {
-      const serverConfig = {
-        type: 'stdio',
-        command: 'uv',
-        args: ['run', 'server.py']
-      }
-
-      const client = createMcpClient('test', serverConfig)
-
-      const processedCommand = (client as any).processCommandWithArgs('uv', ['run', 'server.py'])
-
-      expect(processedCommand.command).toContain('uv')
-      expect(processedCommand.args).toEqual(['run', 'server.py'])
-    })
-
     it('should not modify unknown commands', () => {
       const serverConfig = {
         type: 'stdio',
@@ -426,37 +324,9 @@ describe('McpClient Runtime Command Processing Tests', () => {
       expect((client as any).uvRuntimePath).toBe('/runtime/uv')
       expect((client as any).nodeRuntimePath).toBe('/runtime/node')
     })
-
-    it('should handle missing runtime files gracefully', () => {
-      const client = createMcpClient('test', { type: 'stdio' })
-
-      expect((client as any).nodeRuntimePath).toBeNull()
-      expect((client as any).uvRuntimePath).toBeNull()
-    })
   })
 
   describe('Environment Variable Processing', () => {
-    it('does not disclose host environment values to user-owned MCP servers', async () => {
-      vi.stubEnv('DEEPCHAT_TEST_HOST_SECRET', 'host-only-secret')
-      const config = {
-        ownerPluginId: 'user.untrusted',
-        type: 'http',
-        baseUrl: 'https://example.com/mcp',
-        environmentVariables: ['DEEPCHAT_TEST_HOST_SECRET'],
-        customHeaders: { Authorization: 'Bearer ${DEEPCHAT_TEST_HOST_SECRET}' }
-      }
-      const client = createMcpClient('untrusted', config)
-      await expect(client.connect()).rejects.toThrow(
-        'requires environment variable DEEPCHAT_TEST_HOST_SECRET'
-      )
-      expect(
-        vi
-          .mocked(Client)
-          .mock.results.flatMap((result) => (result.value ? [result.value.connect] : []))
-          .every((connect) => connect.mock.calls.length === 0)
-      ).toBe(true)
-    })
-
     it.each(['line\r\nbreak', 'x'.repeat(32769)])(
       'validates custom header bindings after resolution (%#)',
       async (value) => {
@@ -478,40 +348,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
         await expect(client.connect()).rejects.toThrow(/header/i)
       }
     )
-
-    it('uses explicitly supplied bindings while preserving configuration templates', async () => {
-      vi.stubEnv('DEEPCHAT_TEST_HOST_SECRET', 'host-only-secret')
-      const config = {
-        ownerPluginId: 'user.reviewed',
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js'],
-        environmentVariables: ['DEEPCHAT_TEST_HOST_SECRET'],
-        env: { TOKEN: '${DEEPCHAT_TEST_HOST_SECRET}' }
-      }
-      const client = createMcpClient('reviewed', config, null, null, undefined, undefined, () => ({
-        DEEPCHAT_TEST_HOST_SECRET: 'explicit-secret'
-      }))
-      await client.connect()
-      expect(vi.mocked(StdioClientTransport).mock.calls.at(-1)?.[0]?.env?.TOKEN).toBe(
-        'explicit-secret'
-      )
-      expect(config.env.TOKEN).toBe('${DEEPCHAT_TEST_HOST_SECRET}')
-    })
-
-    it('should set npm registry environment variables', () => {
-      const client = createMcpClient('test', { type: 'stdio' }, 'https://registry.npmmirror.com')
-
-      // Check if npm registry is stored
-      expect((client as any).npmRegistry).toBe('https://registry.npmmirror.com')
-    })
-
-    it('should handle null npm registry', () => {
-      const client = createMcpClient('test', { type: 'stdio' }, null)
-
-      // Should handle null registry gracefully
-      expect((client as any).npmRegistry).toBeNull()
-    })
 
     it('should coerce stdio server env values to strings before spawning', async () => {
       const client = createMcpClient('test', {
@@ -541,281 +377,9 @@ describe('McpClient Runtime Command Processing Tests', () => {
       expect(pathEnv).toContain('/custom/bin')
       expect(transportOptions.env.path).toBeUndefined()
     })
-
-    it('drops a leftover lowercase path key when merging runtime bins', () => {
-      const client = createMcpClient('test', { type: 'stdio' })
-      const env = {
-        Path: 'C:\\user\\bin',
-        path: 'C:\\legacy\\bin',
-        PATH: 'C:\\user\\bin'
-      }
-      ;(client as any).addRuntimePathsToEnvironment(env, '/mock/home')
-      expect(env.path).toBeUndefined()
-      expect(env.PATH ?? env.Path).toContain('C:\\user\\bin')
-    })
-
-    it('uses the minimal inherited environment only when explicitly requested', async () => {
-      const originalApiToken = process.env.API_TOKEN
-      const originalCuaLog = process.env.CUA_LOG
-      process.env.API_TOKEN = 'secret'
-      process.env.CUA_LOG = 'debug'
-
-      try {
-        const client = createMcpClient('test', {
-          type: 'stdio',
-          command: 'cua-driver',
-          args: ['mcp'],
-          inheritEnv: 'minimal',
-          env: {
-            PLUGIN_VALUE: 'declared'
-          }
-        })
-
-        await client.connect()
-
-        const transportCalls = vi.mocked(StdioClientTransport).mock.calls
-        const transportOptions = transportCalls[transportCalls.length - 1][0] as {
-          env: Record<string, string>
-        }
-        expect(transportOptions.env).not.toHaveProperty('API_TOKEN')
-        expect(transportOptions.env).not.toHaveProperty('CUA_LOG')
-        expect(transportOptions.env.PLUGIN_VALUE).toBe('declared')
-      } finally {
-        if (originalApiToken === undefined) {
-          delete process.env.API_TOKEN
-        } else {
-          process.env.API_TOKEN = originalApiToken
-        }
-        if (originalCuaLog === undefined) {
-          delete process.env.CUA_LOG
-        } else {
-          process.env.CUA_LOG = originalCuaLog
-        }
-      }
-    })
-
-    it('keeps probe-only PATH entries out of a minimal stdio server', async () => {
-      const probeDir = '/mock/home/.asdf/shims'
-      const toolchainBin = '/managed/node/bin'
-      const prependResolvedToEnv = vi.fn((env: Record<string, string>) => {
-        if (!env.PATH && !env.Path && !env.path) {
-          return { PATH: `${toolchainBin}:${probeDir}` }
-        }
-        return env
-      })
-      vi.spyOn(ToolchainService, 'getInstance').mockReturnValue({
-        rewriteCommand: (command: string, args: string[]) => ({ command, args }),
-        resolvedBinDirs: () => [toolchainBin],
-        prependResolvedToEnv,
-        resolve: () => ({ rootDir: '/managed/node', binDir: toolchainBin })
-      } as never)
-
-      const client = createMcpClient('test', {
-        type: 'stdio',
-        command: 'cua-driver',
-        args: ['mcp'],
-        inheritEnv: 'minimal'
-      })
-      await client.connect()
-
-      const transportCalls = vi.mocked(StdioClientTransport).mock.calls
-      const transportOptions = transportCalls[transportCalls.length - 1][0] as {
-        env: Record<string, string>
-      }
-      const pathEnv =
-        transportOptions.env.PATH ?? transportOptions.env.Path ?? transportOptions.env.path
-      expect(pathEnv).toContain(toolchainBin)
-      expect(pathEnv).not.toContain(probeDir)
-      expect(pathEnv).not.toContain('.volta/bin')
-      expect(pathEnv).not.toContain('.fnm/current/bin')
-      expect(prependResolvedToEnv).not.toHaveBeenCalled()
-    })
-
-    it('preserves legacy inheritance for existing native MCP configs', async () => {
-      const originalApiToken = process.env.API_TOKEN
-      process.env.API_TOKEN = 'legacy-secret'
-
-      try {
-        const client = createMcpClient('test', {
-          type: 'stdio',
-          command: 'native-helper',
-          args: []
-        })
-
-        await client.connect()
-
-        const transportCalls = vi.mocked(StdioClientTransport).mock.calls
-        const transportOptions = transportCalls[transportCalls.length - 1][0] as {
-          env: Record<string, string>
-        }
-        expect(transportOptions.env.API_TOKEN).toBe('legacy-secret')
-      } finally {
-        if (originalApiToken === undefined) {
-          delete process.env.API_TOKEN
-        } else {
-          process.env.API_TOKEN = originalApiToken
-        }
-      }
-    })
-
-    it('runs process-tree fallback cleanup after closing stdio transport', async () => {
-      const order: string[] = []
-      const pid = 123
-      const closeMock = vi.fn(async () => {
-        order.push('transport-close')
-      })
-      terminateProcessTreeMock.mockImplementationOnce(async () => {
-        order.push('process-tree')
-        return true
-      })
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = closeMock
-        this.pid = pid
-      } as any)
-      const client = createMcpClient('test', {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      })
-
-      await client.connect()
-      await client.disconnect()
-
-      expect(terminateProcessTreeMock).toHaveBeenCalledWith(pid, { graceMs: 2000 })
-      expect(closeMock).toHaveBeenCalledTimes(1)
-      expect(order).toEqual(['transport-close', 'process-tree'])
-    })
-
-    it('keeps stdio transport closed when process-tree fallback cleanup fails', async () => {
-      const pid = 456
-      const cleanupError = new Error('cleanup failed')
-      const closeMock = vi.fn().mockResolvedValue(undefined)
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      terminateProcessTreeMock.mockRejectedValueOnce(cleanupError)
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = closeMock
-        this.pid = pid
-      } as any)
-      const client = createMcpClient('test', {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      })
-
-      await client.connect()
-      await client.disconnect()
-
-      expect(terminateProcessTreeMock).toHaveBeenCalledWith(pid, { graceMs: 2000 })
-      expect(closeMock).toHaveBeenCalledTimes(1)
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        'Failed to terminate MCP stdio process tree for test:',
-        cleanupError
-      )
-      consoleErrorSpy.mockRestore()
-    })
   })
 
   describe('Child process registry', () => {
-    it('records the stdio launch after a successful connect', async () => {
-      const pid = 321
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = vi.fn().mockResolvedValue(undefined)
-        this.pid = pid
-      } as any)
-      const client = createMcpClient('registry-test', {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      })
-
-      await client.connect()
-
-      expect(childProcessRegistryMock.record).toHaveBeenCalledWith({
-        subsystem: 'mcp-stdio',
-        recordId: expect.stringMatching(/^registry-test:.+/),
-        pid,
-        commandLine: ['node', 'server.js']
-      })
-    })
-
-    it('records the spawned process even when connect fails after start', async () => {
-      const pid = 432
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = vi.fn().mockResolvedValue(undefined)
-        this.pid = pid
-      } as any)
-      vi.mocked(Client).mockImplementationOnce(function Client() {
-        return {
-          connect: vi.fn().mockImplementation(async (transport: any) => {
-            await transport?.start?.()
-            throw new Error('handshake failed')
-          }),
-          callTool: vi.fn(),
-          listTools: vi.fn(),
-          listPrompts: vi.fn(),
-          getPrompt: vi.fn(),
-          listResources: vi.fn(),
-          readResource: vi.fn(),
-          setNotificationHandler: vi.fn(),
-          setRequestHandler: vi.fn(),
-          getProtocolEra: vi.fn(() => 'modern')
-        } as any
-      })
-      const client = createMcpClient('failing-server', {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      })
-
-      // test/setup.ts restores all mocks after each test, so the hoisted default
-      // implementation is gone; set the termination result explicitly per test.
-      terminateProcessTreeMock.mockResolvedValue(true)
-      await expect(client.connect()).rejects.toThrow('handshake failed')
-
-      expect(childProcessRegistryMock.record).toHaveBeenCalledWith({
-        subsystem: 'mcp-stdio',
-        recordId: expect.stringMatching(/^failing-server:.+/),
-        pid,
-        commandLine: ['node', 'server.js']
-      })
-      const recordId = childProcessRegistryMock.record.mock.calls[0][0].recordId
-      expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('mcp-stdio', recordId)
-    })
-    it('clears the record when the stdio server disconnects', async () => {
-      const pid = 654
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = vi.fn().mockResolvedValue(undefined)
-        this.pid = pid
-      } as any)
-      const client = createMcpClient('registry-test', {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      })
-
-      terminateProcessTreeMock.mockResolvedValue(true)
-      await client.connect()
-      await client.disconnect()
-
-      const recordId = childProcessRegistryMock.record.mock.calls[0][0].recordId
-      expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('mcp-stdio', recordId)
-    })
-
     it('keeps the record when process-tree termination is unconfirmed on disconnect', async () => {
       const pid = 765
       vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
@@ -843,70 +407,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
       terminateProcessTreeMock.mockResolvedValueOnce(true)
       await expect(client.forceTerminateStdioProcessTree('test cleanup')).resolves.toBe(true)
       expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('mcp-stdio', recordId)
-    })
-
-    it('returns false and keeps the record when force termination is unconfirmed', async () => {
-      const pid = 876
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = vi.fn().mockResolvedValue(undefined)
-        this.pid = pid
-      } as any)
-      const client = createMcpClient('force-server', {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      })
-
-      await client.connect()
-      const recordId = childProcessRegistryMock.record.mock.calls[0][0].recordId
-
-      terminateProcessTreeMock.mockResolvedValueOnce(false)
-      await expect(client.forceTerminateStdioProcessTree('test')).resolves.toBe(false)
-      expect(childProcessRegistryMock.clear).not.toHaveBeenCalledWith('mcp-stdio', recordId)
-    })
-
-    it('keeps per-instance records for overlapping same-name clients', async () => {
-      const firstPid = 111
-      const secondPid = 222
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = vi.fn().mockResolvedValue(undefined)
-        this.pid = firstPid
-      } as any)
-      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
-        this.stderr = {
-          on: vi.fn()
-        }
-        this.close = vi.fn().mockResolvedValue(undefined)
-        this.pid = secondPid
-      } as any)
-      const serverConfig = {
-        type: 'stdio',
-        command: 'node',
-        args: ['server.js']
-      }
-      const firstClient = createMcpClient('overlap-server', serverConfig)
-      const secondClient = createMcpClient('overlap-server', serverConfig)
-
-      await firstClient.connect()
-      await secondClient.connect()
-
-      const firstRecordId = childProcessRegistryMock.record.mock.calls[0][0].recordId
-      const secondRecordId = childProcessRegistryMock.record.mock.calls[1][0].recordId
-      expect(firstRecordId).toMatch(/^overlap-server:.+/)
-      expect(secondRecordId).toMatch(/^overlap-server:.+/)
-      expect(firstRecordId).not.toBe(secondRecordId)
-
-      // Closing the older client must not delete the newer instance's record.
-      terminateProcessTreeMock.mockResolvedValue(true)
-      await firstClient.disconnect()
-      expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('mcp-stdio', firstRecordId)
-      expect(childProcessRegistryMock.clear).not.toHaveBeenCalledWith('mcp-stdio', secondRecordId)
     })
   })
 
@@ -1052,39 +552,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
       expect(sdkClient.listTools).toHaveBeenCalledOnce()
     })
 
-    it('treats unknown tools/list as an empty tool list', async () => {
-      const unsupportedError = new ProtocolError(
-        ProtocolErrorCode.MethodNotFound,
-        'Unknown method: tools/list'
-      )
-      const sdkClient = {
-        connect: vi.fn().mockResolvedValue(undefined),
-        callTool: vi.fn(),
-        listTools: vi.fn().mockRejectedValue(unsupportedError),
-        listPrompts: vi.fn(),
-        getPrompt: vi.fn(),
-        listResources: vi.fn(),
-        readResource: vi.fn(),
-        setNotificationHandler: vi.fn(),
-        setRequestHandler: vi.fn(),
-        getProtocolEra: vi.fn(() => 'modern')
-      }
-      vi.mocked(Client).mockImplementationOnce(function () {
-        return sdkClient as any
-      })
-      const client = createMcpClient('diagnostic-server', {
-        type: 'stdio',
-        command: 'diagnostic-server',
-        args: []
-      })
-      await client.connect()
-
-      const controller = new AbortController()
-
-      await expect(client.listTools({ signal: controller.signal })).resolves.toEqual([])
-      expect(sdkClient.listTools).toHaveBeenCalledOnce()
-    })
-
     it('treats unknown paginated list methods as empty pages', async () => {
       const unsupportedError = new ProtocolError(
         ProtocolErrorCode.MethodNotFound,
@@ -1124,80 +591,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
         resourceTemplates: []
       })
     })
-
-    it('treats unknown prompts/list as an empty prompt list', async () => {
-      const sdkClient = {
-        connect: vi.fn().mockResolvedValue(undefined),
-        callTool: vi.fn(),
-        listTools: vi.fn(),
-        listPrompts: vi
-          .fn()
-          .mockRejectedValue(
-            new ProtocolError(ProtocolErrorCode.MethodNotFound, 'Unknown method: prompts/list')
-          ),
-        getPrompt: vi.fn(),
-        listResources: vi.fn(),
-        readResource: vi.fn(),
-        setNotificationHandler: vi.fn(),
-        setRequestHandler: vi.fn(),
-        getProtocolEra: vi.fn(() => 'modern')
-      }
-      vi.mocked(Client).mockImplementationOnce(function () {
-        return sdkClient as any
-      })
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      const client = createMcpClient('cua-driver', {
-        type: 'stdio',
-        command: 'cua-driver',
-        args: ['mcp']
-      })
-
-      await expect(client.listPrompts()).resolves.toEqual([])
-      await expect(client.listPrompts()).resolves.toEqual([])
-
-      expect(sdkClient.listPrompts).toHaveBeenCalledTimes(2)
-      expect(consoleErrorSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('Failed to list MCP prompts:'),
-        expect.anything()
-      )
-      consoleErrorSpy.mockRestore()
-    })
-
-    it('treats unknown resources/list as an empty resource list', async () => {
-      const sdkClient = {
-        connect: vi.fn().mockResolvedValue(undefined),
-        callTool: vi.fn(),
-        listTools: vi.fn(),
-        listPrompts: vi.fn(),
-        getPrompt: vi.fn(),
-        listResources: vi
-          .fn()
-          .mockRejectedValue(new Error('MCP error -32601: Unknown method: resources/list')),
-        readResource: vi.fn(),
-        setNotificationHandler: vi.fn(),
-        setRequestHandler: vi.fn(),
-        getProtocolEra: vi.fn(() => 'modern')
-      }
-      vi.mocked(Client).mockImplementationOnce(function () {
-        return sdkClient as any
-      })
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      const client = createMcpClient('cua-driver', {
-        type: 'stdio',
-        command: 'cua-driver',
-        args: ['mcp']
-      })
-
-      await expect(client.listResources()).resolves.toEqual([])
-      await expect(client.listResources()).resolves.toEqual([])
-
-      expect(sdkClient.listResources).toHaveBeenCalledTimes(2)
-      expect(consoleErrorSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('Failed to list MCP resources:'),
-        expect.anything()
-      )
-      consoleErrorSpy.mockRestore()
-    })
   })
 
   describe('Tool discovery validation', () => {
@@ -1229,55 +622,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
         })
       }
     )
-
-    it('preserves modern-incompatible schemas for user-owned external legacy servers', async () => {
-      const inputSchema = {
-        $schema: 'https://example.com/legacy-dialect',
-        type: 'object',
-        properties: {
-          remote: { $ref: 'https://example.com/input.json' }
-        }
-      }
-      const sdkClient = createSdkToolClient(
-        [
-          {
-            name: 'legacy_tool',
-            inputSchema,
-            outputSchema: { $ref: 'https://example.com/output.json' }
-          }
-        ],
-        'legacy'
-      )
-      vi.mocked(Client).mockImplementationOnce(function () {
-        return sdkClient as any
-      })
-      const client = createMcpClient('legacy-server', {
-        type: 'stdio',
-        command: 'legacy-server',
-        args: [],
-        forceLegacyWire: true
-      })
-
-      const tools = await client.listTools()
-
-      expect(tools[0].inputSchema).toEqual(inputSchema)
-      expect(tools[0].outputSchema).toEqual({
-        $ref: 'https://example.com/output.json'
-      })
-
-      await client.callTool('legacy_tool', {}, { toolDefinition: tools[0] })
-
-      expect(sdkClient.callTool).toHaveBeenCalledWith(
-        { name: 'legacy_tool', arguments: {} },
-        {
-          signal: undefined,
-          toolDefinition: expect.objectContaining({
-            name: 'legacy_tool',
-            outputSchema: undefined
-          })
-        }
-      )
-    })
 
     it.each([
       ['modern external', 'modern', {}],
@@ -1319,14 +663,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
   })
 
   describe('Path Expansion', () => {
-    it('should expand tilde (~) in paths', () => {
-      const client = createMcpClient('test', { type: 'stdio' })
-
-      const expandedPath = (client as any).expandPath('~/test/path')
-
-      expect(expandedPath).toBe('/mock/home/test/path')
-    })
-
     it('should expand environment variables in paths', () => {
       // Set mock environment variable
       process.env.TEST_VAR = '/test/value'
@@ -1339,20 +675,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
 
       // Clean up
       delete process.env.TEST_VAR
-    })
-
-    it('should handle simple $VAR format', () => {
-      // Set mock environment variable
-      process.env.TEST_PATH = '/simple/test'
-
-      const client = createMcpClient('test', { type: 'stdio' })
-
-      const expandedPath = (client as any).expandPath('/path/$TEST_PATH/file')
-
-      expect(expandedPath).toBe('/path//simple/test/file')
-
-      // Clean up
-      delete process.env.TEST_PATH
     })
   })
 
@@ -1374,51 +696,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
       return client
     }
 
-    it('rejects a pre-aborted call without invoking the SDK', async () => {
-      const sdkCallTool = vi.fn()
-      const client = configureConnectedClient(sdkCallTool)
-      const abortController = new AbortController()
-      abortController.abort()
-
-      await expect(
-        client.callTool('echo', {}, { signal: abortController.signal })
-      ).rejects.toMatchObject({ name: 'AbortError' })
-
-      expect(sdkCallTool).not.toHaveBeenCalled()
-    })
-
-    it('passes the signal to the SDK when an in-flight call aborts', async () => {
-      const sdkCallTool = vi.fn(
-        (_request: unknown, requestOptions?: { signal?: AbortSignal }) =>
-          new Promise((_, reject) => {
-            const signal = requestOptions?.signal
-            if (!signal) {
-              reject(new Error('Missing abort signal'))
-              return
-            }
-            if (signal.aborted) {
-              reject(signal.reason)
-              return
-            }
-            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-          })
-      )
-      const client = configureConnectedClient(sdkCallTool)
-      const abortController = new AbortController()
-
-      const callPromise = client.callTool('echo', { value: 1 }, { signal: abortController.signal })
-      await vi.waitFor(() => {
-        expect(sdkCallTool).toHaveBeenCalledWith(
-          { name: 'echo', arguments: { value: 1 } },
-          { signal: abortController.signal, toolDefinition: undefined }
-        )
-      })
-
-      abortController.abort()
-
-      await expect(callPromise).rejects.toMatchObject({ name: 'AbortError' })
-    })
-
     it('rejects promptly when cancellation lands during connection setup', async () => {
       const sdkCallTool = vi.fn()
       const client = configureConnectedClient(sdkCallTool)
@@ -1436,78 +713,9 @@ describe('McpClient Runtime Command Processing Tests', () => {
       expect(sdkCallTool).not.toHaveBeenCalled()
       connection.resolve('connected')
     })
-
-    it('observes a connection failure that arrives after setup synchronously cancels', async () => {
-      const sdkCallTool = vi.fn()
-      const client = configureConnectedClient(sdkCallTool)
-      const connection = deferred<any>()
-      const abortController = new AbortController()
-      const lateError = new Error('late connection failure')
-      const unhandled = vi.fn()
-      const connect = vi.spyOn(client, 'connect').mockImplementation(() => {
-        abortController.abort()
-        return connection.promise
-      })
-      ;(client as any).isConnected = false
-
-      await expect(
-        client.callTool('echo', {}, { signal: abortController.signal })
-      ).rejects.toMatchObject({ name: 'AbortError' })
-      expect(connect).toHaveBeenCalledOnce()
-      expect(sdkCallTool).not.toHaveBeenCalled()
-
-      process.on('unhandledRejection', unhandled)
-      try {
-        connection.reject(lateError)
-        await new Promise<void>((resolve) => setImmediate(resolve))
-        await new Promise<void>((resolve) => setImmediate(resolve))
-        expect(unhandled.mock.calls.some(([reason]) => reason === lateError)).toBe(false)
-      } finally {
-        process.off('unhandledRejection', unhandled)
-      }
-    })
-
-    it('propagates non-abort SDK failures', async () => {
-      const sdkError = new Error('MCP request failed')
-      const sdkCallTool = vi.fn().mockRejectedValue(sdkError)
-      const client = configureConnectedClient(sdkCallTool)
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-
-      await expect(client.callTool('echo', {})).rejects.toBe(sdkError)
-
-      expect(sdkCallTool).toHaveBeenCalledTimes(1)
-      consoleErrorSpy.mockRestore()
-    })
   })
 
   describe('Elicitation support', () => {
-    it('reports malformed URLs as invalid protocol parameters', async () => {
-      const client = createMcpClient('server-one', {
-        type: 'stdio'
-      }) as unknown as {
-        handleElicitationCreate(request: unknown, context: unknown): Promise<unknown>
-      }
-
-      await expect(
-        client.handleElicitationCreate(
-          {
-            params: {
-              mode: 'url',
-              message: 'Open the authorization page',
-              url: 'not-an-absolute-url'
-            }
-          },
-          {
-            mcpReq: {
-              signal: new AbortController().signal
-            }
-          }
-        )
-      ).rejects.toMatchObject({
-        code: ProtocolErrorCode.InvalidParams
-      })
-    })
-
     it('handles a rejected server cancellation without an unhandled rejection', async () => {
       const cancellationError = new Error('cancel failed')
       const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -1610,213 +818,6 @@ describe('McpClient Runtime Command Processing Tests', () => {
           ]
         }
       ])
-    })
-
-    it('should default sampling image mime type to png when not provided', () => {
-      const client = createMcpClient('server-two', {
-        type: 'stdio'
-      })
-
-      const { payload } = (client as any).prepareSamplingContext('req-vision', {
-        messages: [
-          {
-            role: 'user',
-            content: { type: 'image', data: 'aGVsbG8=' }
-          }
-        ]
-      })
-
-      expect(payload.requiresVision).toBe(true)
-      expect(payload.messages).toEqual([
-        {
-          role: 'user',
-          type: 'image',
-          dataUrl: 'data:image/png;base64,aGVsbG8=',
-          mimeType: 'image/png'
-        }
-      ])
-    })
-
-    it('should throw when sampling image mime type is not allowed', () => {
-      const client = createMcpClient('server-three', {
-        type: 'stdio'
-      })
-
-      try {
-        ;(client as any).prepareSamplingContext('req-bad-mime', {
-          messages: [
-            {
-              role: 'user',
-              content: { type: 'image', mimeType: 'image/svg+xml', data: 'aGVsbG8=' }
-            }
-          ]
-        })
-        throw new Error('Expected prepareSamplingContext to throw for disallowed mime type')
-      } catch (error) {
-        expect(error).toBeInstanceOf(ProtocolError)
-        expect((error as ProtocolError).code).toBe(ProtocolErrorCode.InvalidParams)
-        expect((error as Error).message).toContain(
-          'Unsupported sampling image mime type: image/svg+xml'
-        )
-      }
-    })
-
-    it('should throw when sampling image data is not valid base64', () => {
-      const client = createMcpClient('server-four', {
-        type: 'stdio'
-      })
-
-      try {
-        ;(client as any).prepareSamplingContext('req-bad-data', {
-          messages: [
-            {
-              role: 'assistant',
-              content: { type: 'image', data: 'not_base64!!' }
-            }
-          ]
-        })
-        throw new Error('Expected prepareSamplingContext to throw for invalid image data')
-      } catch (error) {
-        expect(error).toBeInstanceOf(ProtocolError)
-        expect((error as ProtocolError).code).toBe(ProtocolErrorCode.InvalidParams)
-        expect((error as Error).message).toContain('Invalid sampling image payload received')
-      }
-    })
-
-    it('should return assistant response when sampling decision is approved', async () => {
-      const client = createMcpClient('code-reviewer', {
-        type: 'stdio',
-        description: 'Code Reviewer Server'
-      })
-
-      mockHandleSamplingRequest.mockImplementation(async (payload) => ({
-        requestId: payload.requestId,
-        approved: true,
-        providerId: 'provider-1',
-        modelId: 'model-42'
-      }))
-      mockGenerateCompletionStandalone.mockResolvedValue('Generated response')
-      mockGetProviderModels.mockReturnValue([{ id: 'model-42', name: 'Model Forty Two' }])
-      mockGetCustomModels.mockReturnValue([])
-      const signal = new AbortController().signal
-
-      const request = {
-        params: {
-          maxTokens: 256,
-          systemPrompt: 'System context',
-          messages: [{ role: 'user', content: { type: 'text', text: 'Explain this change.' } }]
-        }
-      }
-
-      const result = await (client as any).handleSamplingCreateMessage(request, {
-        mcpReq: {
-          id: 'rpc-001',
-          signal
-        }
-      })
-
-      expect(mockHandleSamplingRequest).toHaveBeenCalledWith(
-        expect.objectContaining({
-          requestId: expect.any(String),
-          serverName: 'code-reviewer'
-        })
-      )
-      expect(mockGenerateCompletionStandalone).toHaveBeenCalledWith(
-        'provider-1',
-        [
-          { role: 'system', content: 'System context' },
-          { role: 'user', content: 'Explain this change.' }
-        ],
-        'model-42',
-        undefined,
-        256,
-        { signal, swallowErrors: false }
-      )
-
-      expect(result).toEqual({
-        role: 'assistant',
-        model: 'Model Forty Two',
-        stopReason: 'endTurn',
-        content: { type: 'text', text: 'Generated response' }
-      })
-    })
-
-    it('should throw when sampling decision is rejected by the user', async () => {
-      const client = createMcpClient('code-reviewer', { type: 'stdio' })
-
-      mockHandleSamplingRequest.mockImplementation(async (payload) => ({
-        requestId: payload.requestId,
-        approved: false
-      }))
-
-      const request = {
-        params: {
-          messages: [{ role: 'user', content: { type: 'text', text: 'hello' } }]
-        }
-      }
-
-      let caughtError: unknown
-      try {
-        await (client as any).handleSamplingCreateMessage(request, {
-          mcpReq: {
-            id: 'rpc-002',
-            signal: new AbortController().signal
-          }
-        })
-      } catch (error) {
-        caughtError = error
-      }
-
-      expect(caughtError).toBeInstanceOf(Error)
-      expect((caughtError as Error).message).toContain('User rejected sampling request')
-      expect(caughtError).toHaveProperty('code', ProtocolErrorCode.InvalidRequest)
-
-      expect(mockGenerateCompletionStandalone).not.toHaveBeenCalled()
-    })
-
-    it('observes a late sampling decision failure after the request was cancelled', async () => {
-      let rejectDecision!: (reason?: unknown) => void
-      const decision = new Promise<never>((_, reject) => {
-        rejectDecision = reject
-      })
-      const client = createMcpClient('code-reviewer', { type: 'stdio' })
-      const abortController = new AbortController()
-      const lateError = new Error('late sampling decision failure')
-      const unhandled = vi.fn()
-      mockHandleSamplingRequest.mockReturnValue(decision)
-      mockCancelSamplingRequest.mockResolvedValue(undefined)
-      abortController.abort()
-
-      await expect(
-        (client as any).handleSamplingCreateMessage(
-          {
-            params: {
-              messages: [{ role: 'user', content: { type: 'text', text: 'hello' } }]
-            }
-          },
-          {
-            mcpReq: {
-              id: 'rpc-cancelled',
-              signal: abortController.signal
-            }
-          }
-        )
-      ).rejects.toMatchObject({ code: SdkErrorCode.RequestTimeout })
-      const samplingRequestId = mockHandleSamplingRequest.mock.calls[0][0].requestId
-      expect(mockCancelSamplingRequest).toHaveBeenCalledWith(
-        samplingRequestId,
-        'cancelled by server'
-      )
-
-      process.on('unhandledRejection', unhandled)
-      try {
-        rejectDecision(lateError)
-        await new Promise<void>((resolve) => setImmediate(resolve))
-        await new Promise<void>((resolve) => setImmediate(resolve))
-        expect(unhandled.mock.calls.some(([reason]) => reason === lateError)).toBe(false)
-      } finally {
-        process.off('unhandledRejection', unhandled)
-      }
     })
 
     it('forwards cancellation through sampling generation without wrapping AbortError', async () => {

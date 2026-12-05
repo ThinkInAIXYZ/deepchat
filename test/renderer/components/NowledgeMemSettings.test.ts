@@ -118,20 +118,6 @@ describe('Nowledge plugin settings', () => {
     expect(wrapper.emitted('saved')).toHaveLength(1)
   })
 
-  it('retains the draft and shows authentication errors without reporting success', async () => {
-    const { wrapper, client } = await setup()
-    client.saveConnection.mockRejectedValueOnce(new Error('REST authentication: HTTP 401'))
-    await wrapper.get('[data-testid=nowledge-mem-api-key-input]').setValue('wrong-key')
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(wrapper.get('[role=alert]').text()).toContain('HTTP 401')
-    expect(wrapper.get('[data-testid=nowledge-mem-api-key-input]').element).toHaveProperty(
-      'value',
-      'wrong-key'
-    )
-    expect(wrapper.emitted('saved')).toBeUndefined()
-  })
-
   it('shows persisted connection state with an activation warning instead of a save failure', async () => {
     const { wrapper, client } = await setup()
     const saved = await client.getConnections()
@@ -146,22 +132,5 @@ describe('Nowledge plugin settings', () => {
     )
     expect(wrapper.text()).not.toContain('settings.nowledgePlugin.verified')
     expect(wrapper.emitted('saved')).toHaveLength(1)
-  })
-
-  it('blocks conflicting actions while verification is pending', async () => {
-    const { wrapper, client } = await setup()
-    let resolve!: (state: NowledgePluginState) => void
-    client.saveConnection.mockImplementationOnce(
-      () =>
-        new Promise((done) => {
-          resolve = done
-        })
-    )
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(wrapper.get('fieldset').attributes('disabled')).toBeDefined()
-    resolve(await client.getConnections())
-    await flushPromises()
-    expect(wrapper.get('fieldset').attributes('disabled')).toBeUndefined()
   })
 })

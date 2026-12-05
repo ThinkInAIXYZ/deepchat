@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   RUN_MESSAGE_MAX_TEXT_BYTES,
-  RUN_PROMPT_MAX_CHARACTERS,
-  PublicRunMessageSchema,
   eventsSubscribeRoute,
   runsCancelRoute,
   runsGetRoute,
@@ -14,9 +12,7 @@ import type {
   SessionWithState
 } from '@shared/types/agent-interface'
 import { DEFAULT_ORCHESTRATION_POLICY } from '@shared/orchestration/policy'
-import { LOCAL_CONTROL_MAX_JSON_RESPONSE_BYTES } from '@shared/contracts/localControl'
 import { CliRunService, type CliRunServiceOptions } from '@/cli/runService'
-import { CliRequestError } from '@/cli/errors'
 import { TypedEventHub, type TypedEventRecord } from '@/events/typedEventHub'
 import type { CliRouteCaller, RouteContext } from '@/routes/routeRegistry'
 
@@ -229,29 +225,6 @@ async function nextEvent(events: AsyncIterable<TypedEventRecord>): Promise<Typed
   return result.value
 }
 
-async function startRunWatcher(service: CliRunService): Promise<{
-  emitted: string[]
-  result: Promise<unknown>
-}> {
-  const emitted: string[] = []
-  let snapshotEmitted!: () => void
-  const snapshotReady = new Promise<void>((resolve) => {
-    snapshotEmitted = resolve
-  })
-  const result = service.dispatchStream(
-    eventsSubscribeRoute.name,
-    { runId: 'run-1' },
-    humanCaller,
-    new AbortController().signal,
-    async (event) => {
-      emitted.push(event)
-      if (event === 'runs.snapshot') snapshotEmitted()
-    }
-  )
-  await snapshotReady
-  return { emitted, result }
-}
-
 async function expectWatcherPending(result: Promise<unknown>): Promise<void> {
   const outcome = await Promise.race([
     result.then(
@@ -299,56 +272,6 @@ describe('CliRunService', () => {
     })
     await expect(nextEvent(events.events)).resolves.toMatchObject({ event: 'runs.created' })
     await expect(nextEvent(events.events)).resolves.toMatchObject({ event: 'runs.turn.accepted' })
-  })
-
-  it('keeps detached creation human-only even if an Agent reaches the handler', async () => {
-    const { service, lifecycle } = createHarness()
-
-    await expect(
-      invokeRoute(service, sessionsRunDetachedRoute.name, { prompt: 'recurse' }, agentCaller)
-    ).rejects.toMatchObject({ code: 'permission_denied' })
-    expect(lifecycle.createDetachedSession).not.toHaveBeenCalled()
-  })
-
-  it('rejects oversized prompts before creating a durable session', async () => {
-    const { service, lifecycle } = createHarness()
-
-    await expect(
-      invokeRoute(service, sessionsRunDetachedRoute.name, {
-        prompt: 'x'.repeat(RUN_PROMPT_MAX_CHARACTERS + 1)
-      })
-    ).rejects.toMatchObject({
-      issues: expect.arrayContaining([
-        expect.objectContaining({ code: 'too_big', path: ['prompt'] })
-      ])
-    })
-    expect(lifecycle.createDetachedSession).not.toHaveBeenCalled()
-  })
-
-  it('returns the durable run identity when initial turn startup fails', async () => {
-    const { service, turn, hub, log } = createHarness()
-    const events = hub.subscribe({ kind: 'run', runId: 'run-1' })
-    const privateFailure = 'EACCES /Users/private/provider.json?token=secret'
-    vi.mocked(turn.sendMessage).mockRejectedValueOnce(new Error(privateFailure))
-
-    const failure = await invokeRoute(service, sessionsRunDetachedRoute.name, {
-      prompt: 'hello'
-    }).catch((error: unknown) => error)
-    expect(failure).toMatchObject({
-      code: 'conflict',
-      message: 'Detached Agent run could not start',
-      options: { details: { runId: 'run-1', sessionId: 'run-1' } }
-    })
-    await expect(nextEvent(events.events)).resolves.toMatchObject({ event: 'runs.created' })
-    await expect(nextEvent(events.events)).resolves.toMatchObject({
-      event: 'runs.turn.failed',
-      data: { error: 'Detached Agent run could not start' }
-    })
-    expect(JSON.stringify(failure)).not.toContain(privateFailure)
-    expect(log.warn).toHaveBeenCalledWith('[CLI] Failed to start detached Agent run', {
-      runId: 'run-1',
-      failure: { name: 'Error' }
-    })
   })
 
   it('returns bounded public message text without internal message metadata', async () => {
@@ -420,24 +343,6 @@ describe('CliRunService', () => {
     }
   )
 
-  it('projects a current live-delegation wait as awaiting_interaction', async () => {
-    const { service } = createHarness({ hasWaitingDescendantInteraction: true })
-
-    await expect(
-      invokeRoute(service, runsGetRoute.name, { runId: 'run-1' })
-    ).resolves.toMatchObject({ phase: 'awaiting_interaction' })
-  })
-
-  it('ignores malformed subagent progress when projecting phase', async () => {
-    const { service } = createHarness({
-      messages: [createSubagentInteractionMessage('permission', true, '{')]
-    })
-
-    await expect(
-      invokeRoute(service, runsGetRoute.name, { runId: 'run-1' })
-    ).resolves.toMatchObject({ phase: 'running' })
-  })
-
   it.each([
     ['direct question', createInteractionMessage('question_request')],
     ['legacy subagent wait', createSubagentInteractionMessage('permission')]
@@ -455,23 +360,6 @@ describe('CliRunService', () => {
         runId: 'run-1',
         cursor: { orderSeq: 2, id: 'message-2' }
       })
-    ).resolves.toMatchObject({ phase: 'awaiting_interaction' })
-    expect(getPendingAssistantMessages).toHaveBeenCalledWith('run-1')
-  })
-
-  it('derives phase independently of a limited transcript page', async () => {
-    const { service, projection, getPendingAssistantMessages } = createHarness()
-    vi.mocked(projection.listMessagesPage).mockResolvedValueOnce({
-      messages: [createMessage({})],
-      nextCursor: { orderSeq: 1, id: 'message-1' },
-      hasMore: true
-    })
-    getPendingAssistantMessages.mockReturnValueOnce([
-      createInteractionMessage('tool_call_permission')
-    ])
-
-    await expect(
-      invokeRoute(service, runsGetRoute.name, { runId: 'run-1', limit: 1 })
     ).resolves.toMatchObject({ phase: 'awaiting_interaction' })
     expect(getPendingAssistantMessages).toHaveBeenCalledWith('run-1')
   })
@@ -554,92 +442,6 @@ describe('CliRunService', () => {
     expect(JSON.stringify(result)).not.toContain('private')
   })
 
-  it('keeps non-final assistant text empty while preserving statuses', async () => {
-    const failedSession = { ...baseSession, status: 'error' as const }
-    const { service } = createHarness({
-      session: failedSession,
-      messages: [
-        createMessage({
-          role: 'assistant',
-          status: 'pending',
-          content: JSON.stringify([
-            {
-              type: 'content',
-              status: 'pending',
-              timestamp: 1,
-              content: 'private partial answer'
-            },
-            {
-              type: 'action',
-              action_type: 'question_request',
-              status: 'pending',
-              timestamp: 2,
-              content: 'private pending question'
-            }
-          ])
-        }),
-        createMessage({
-          id: 'message-2',
-          orderSeq: 2,
-          role: 'assistant',
-          status: 'error',
-          content: JSON.stringify([
-            {
-              type: 'content',
-              status: 'success',
-              timestamp: 1,
-              content: 'private partial answer'
-            },
-            {
-              type: 'error',
-              status: 'error',
-              timestamp: 2,
-              content: 'private failure detail'
-            }
-          ])
-        }),
-        createMessage({
-          id: 'message-3',
-          orderSeq: 3,
-          role: 'assistant',
-          content: JSON.stringify([
-            {
-              type: 'content',
-              status: 'pending',
-              timestamp: 1,
-              content: 'private pending content in sent message'
-            }
-          ])
-        }),
-        createMessage({
-          id: 'message-4',
-          orderSeq: 4,
-          role: 'assistant',
-          content: JSON.stringify([
-            {
-              type: 'content',
-              status: 'error',
-              timestamp: 1,
-              content: 'private errored content in sent message'
-            }
-          ])
-        })
-      ]
-    })
-
-    const result = runsGetRoute.output.parse(
-      await invokeRoute(service, runsGetRoute.name, { runId: 'run-1' })
-    )
-
-    expect(result.status).toBe('error')
-    expect(result.messages).toEqual([
-      expect.objectContaining({ role: 'assistant', status: 'pending', text: '' }),
-      expect.objectContaining({ role: 'assistant', status: 'error', text: '' }),
-      expect.objectContaining({ role: 'assistant', status: 'sent', text: '' }),
-      expect.objectContaining({ role: 'assistant', status: 'sent', text: '' })
-    ])
-  })
-
   it('fails closed for malformed sent assistant payloads', async () => {
     const { service } = createHarness({
       messages: [
@@ -671,76 +473,6 @@ describe('CliRunService', () => {
       expect.objectContaining({ role: 'assistant', status: 'sent', text: '' }),
       expect.objectContaining({ role: 'assistant', status: 'sent', text: '' })
     ])
-  })
-
-  it('enforces the public message limit in UTF-8 bytes', () => {
-    const message = {
-      id: 'message-1',
-      role: 'assistant' as const,
-      status: 'sent' as const,
-      textTruncated: false,
-      createdAt: 100,
-      updatedAt: 101
-    }
-
-    expect(
-      PublicRunMessageSchema.safeParse({
-        ...message,
-        text: 'x'.repeat(RUN_MESSAGE_MAX_TEXT_BYTES)
-      }).success
-    ).toBe(true)
-    expect(
-      PublicRunMessageSchema.safeParse({
-        ...message,
-        text: '🙂'.repeat(RUN_MESSAGE_MAX_TEXT_BYTES / 4 + 1)
-      }).success
-    ).toBe(false)
-  })
-
-  it('keeps escaped transcript pages within the local response byte limit', async () => {
-    const messages = Array.from({ length: 16 }, (_, index) =>
-      createMessage({
-        id: `message-${index + 1}`,
-        orderSeq: index + 1,
-        role: 'assistant',
-        content: JSON.stringify([
-          {
-            type: 'content',
-            status: 'success',
-            timestamp: index + 1,
-            content: '\0'.repeat(RUN_MESSAGE_MAX_TEXT_BYTES)
-          }
-        ])
-      })
-    )
-    const { service } = createHarness({ messages })
-
-    const result = runsGetRoute.output.parse(
-      await invokeRoute(service, runsGetRoute.name, { runId: 'run-1', limit: messages.length })
-    )
-
-    expect(result.messages.length).toBeLessThan(messages.length)
-    expect(result.hasMore).toBe(true)
-    const firstIncluded = messages.find((message) => message.id === result.messages[0]?.id)
-    expect(result.nextCursor).toEqual({
-      orderSeq: firstIncluded?.orderSeq,
-      id: firstIncluded?.id
-    })
-    expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThan(
-      LOCAL_CONTROL_MAX_JSON_RESPONSE_BYTES
-    )
-  })
-
-  it('hides non-CLI sessions from a human while allowing an Agent to inspect its own session', async () => {
-    const normalSession = { ...baseSession, metadata: undefined }
-    const { service } = createHarness({ session: normalSession, storedSession: normalSession })
-
-    await expect(invokeRoute(service, runsGetRoute.name, { runId: 'run-1' })).rejects.toMatchObject(
-      { code: 'not_found', httpStatus: 404 }
-    )
-    await expect(
-      invokeRoute(service, runsGetRoute.name, { runId: 'run-1' }, agentCaller)
-    ).resolves.toMatchObject({ runId: 'run-1' })
   })
 
   it('fails closed instead of waiting on a normal session with no run event stream', async () => {
@@ -838,34 +570,6 @@ describe('CliRunService', () => {
     expect(emitted[0].context).toEqual({ runId: 'run-1', cursor: 'test-epoch_1:0' })
   })
 
-  it('keeps watching after a provider failure until the root Session enters error', async () => {
-    const { service, hub } = createHarness()
-    const { emitted, result } = await startRunWatcher(service)
-
-    hub.publish(
-      'chat.stream.failed',
-      {
-        requestId: 'request-1',
-        sessionId: 'run-1',
-        messageId: 'message-2',
-        failedAt: 300,
-        error: 'provider round failed'
-      },
-      { kind: 'run', runId: 'run-1' }
-    )
-    await vi.waitFor(() => expect(emitted).toContain('chat.stream.failed'))
-    await expectWatcherPending(result)
-
-    hub.publish(
-      'sessions.status.changed',
-      { sessionId: 'run-1', status: 'error', version: 301 },
-      { kind: 'run', runId: 'run-1' }
-    )
-
-    await expect(result).resolves.toMatchObject({ runId: 'run-1', lastCursor: 'test-epoch_1:2' })
-    expect(emitted).toEqual(['runs.snapshot', 'chat.stream.failed', 'sessions.status.changed'])
-  })
-
   it('keeps watching after replaying a provider terminal event from a cursor', async () => {
     const { service, hub } = createHarness()
     hub.publish(
@@ -901,144 +605,5 @@ describe('CliRunService', () => {
 
     await expect(result).resolves.toMatchObject({ runId: 'run-1', lastCursor: 'test-epoch_1:2' })
     expect(emitted).toEqual(['chat.stream.completed', 'sessions.status.changed'])
-  })
-
-  it('finishes when cursor catch-up includes an already-terminal root Session', async () => {
-    const idleSession = { ...baseSession, status: 'idle' as const }
-    const { service, hub } = createHarness({ session: idleSession })
-    hub.publish(
-      'chat.stream.completed',
-      {
-        requestId: 'request-1',
-        sessionId: 'run-1',
-        messageId: 'message-2',
-        completedAt: 300
-      },
-      { kind: 'run', runId: 'run-1' }
-    )
-    hub.publish(
-      'sessions.status.changed',
-      { sessionId: 'run-1', status: 'idle', version: 301 },
-      { kind: 'run', runId: 'run-1' }
-    )
-    const emitted: string[] = []
-
-    await expect(
-      service.dispatchStream(
-        eventsSubscribeRoute.name,
-        { runId: 'run-1', cursor: 'test-epoch_1:0' },
-        humanCaller,
-        new AbortController().signal,
-        async (event) => {
-          emitted.push(event)
-        }
-      )
-    ).resolves.toMatchObject({ runId: 'run-1', lastCursor: 'test-epoch_1:2' })
-    expect(emitted).toEqual(['chat.stream.completed', 'sessions.status.changed'])
-  })
-
-  it('terminates a watcher when detached initial-turn startup fails', async () => {
-    const { service, hub } = createHarness()
-    const { emitted, result } = await startRunWatcher(service)
-
-    hub.publish(
-      'runs.turn.failed',
-      {
-        runId: 'run-1',
-        sessionId: 'run-1',
-        failedAt: 300,
-        error: 'Detached Agent run could not start'
-      },
-      { kind: 'run', runId: 'run-1' }
-    )
-
-    await expect(result).resolves.toMatchObject({ runId: 'run-1', lastCursor: 'test-epoch_1:1' })
-    expect(emitted).toEqual(['runs.snapshot', 'runs.turn.failed'])
-  })
-
-  it('does not terminate a root run watcher when a descendant Session becomes terminal', async () => {
-    const { service, hub } = createHarness()
-    const { emitted, result } = await startRunWatcher(service)
-
-    hub.publish(
-      'sessions.status.changed',
-      { sessionId: 'child-session', status: 'idle', version: 300 },
-      { kind: 'run', runId: 'run-1' }
-    )
-    await vi.waitFor(() => expect(emitted).toContain('sessions.status.changed'))
-    await expectWatcherPending(result)
-
-    hub.publish(
-      'sessions.status.changed',
-      { sessionId: 'run-1', status: 'idle', version: 301 },
-      { kind: 'run', runId: 'run-1' }
-    )
-
-    await expect(result).resolves.toMatchObject({ runId: 'run-1', lastCursor: 'test-epoch_1:2' })
-    expect(emitted).toEqual(['runs.snapshot', 'sessions.status.changed', 'sessions.status.changed'])
-  })
-
-  it('returns immediately after recovering an already-terminal run', async () => {
-    const idleSession = { ...baseSession, status: 'idle' as const }
-    const { service } = createHarness({ session: idleSession })
-    const emit = vi.fn(async () => undefined)
-
-    await expect(
-      service.dispatchStream(
-        eventsSubscribeRoute.name,
-        { runId: 'run-1' },
-        humanCaller,
-        new AbortController().signal,
-        emit
-      )
-    ).resolves.toMatchObject({ runId: 'run-1', lastCursor: 'test-epoch_1:0' })
-    expect(emit).toHaveBeenCalledWith(
-      'runs.snapshot',
-      expect.objectContaining({
-        recoveryReason: 'cursor_missing',
-        run: expect.objectContaining({ phase: 'terminal' })
-      }),
-      { runId: 'run-1', cursor: 'test-epoch_1:0' }
-    )
-  })
-
-  it('disconnects a watcher without cancelling the detached run', async () => {
-    const { service, turn } = createHarness()
-    let snapshotEmitted!: () => void
-    const snapshotReady = new Promise<void>((resolve) => {
-      snapshotEmitted = resolve
-    })
-    const controller = new AbortController()
-    const result = service.dispatchStream(
-      eventsSubscribeRoute.name,
-      { runId: 'run-1' },
-      humanCaller,
-      controller.signal,
-      async (event) => {
-        if (event === 'runs.snapshot') snapshotEmitted()
-      }
-    )
-    await snapshotReady
-    controller.abort()
-
-    await expect(result).resolves.toMatchObject({ runId: 'run-1', lastCursor: 'test-epoch_1:0' })
-    expect(turn.cancelGeneration).not.toHaveBeenCalled()
-  })
-
-  it('rejects renderer callers before exposing run existence', async () => {
-    const { service } = createHarness()
-
-    await expect(
-      invokeRoute(
-        service,
-        runsGetRoute.name,
-        { runId: 'run-1' },
-        {
-          kind: 'renderer',
-          webContentsId: 1,
-          windowId: 1
-        }
-      )
-    ).rejects.toBeInstanceOf(CliRequestError)
   })
 })

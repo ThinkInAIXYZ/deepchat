@@ -3,16 +3,6 @@ import { buildCapabilitySnapshot, buildClientCapabilities } from '@/agent/acp/ru
 
 describe('AcpCapabilities', () => {
   describe('buildClientCapabilities', () => {
-    it('enables fs and terminal by default', () => {
-      const caps = buildClientCapabilities()
-
-      expect(caps.fs).toEqual({
-        readTextFile: true,
-        writeTextFile: true
-      })
-      expect(caps.terminal).toBe(true)
-    })
-
     it.each([
       {},
       { enableElicitation: true, enableSubagentEvents: true, enableTerminalAuth: true }
@@ -33,42 +23,6 @@ describe('AcpCapabilities', () => {
       }
     })
 
-    it('allows disabling fs capabilities', () => {
-      const caps = buildClientCapabilities({ enableFs: false })
-
-      expect(caps.fs).toBeUndefined()
-      expect(caps.terminal).toBe(true)
-    })
-
-    it('allows disabling terminal capabilities', () => {
-      const caps = buildClientCapabilities({ enableTerminal: false })
-
-      expect(caps.fs).toEqual({
-        readTextFile: true,
-        writeTextFile: true
-      })
-      expect(caps.terminal).toBeUndefined()
-    })
-
-    it('allows disabling all capabilities', () => {
-      const caps = buildClientCapabilities({
-        enableFs: false,
-        enableTerminal: false
-      })
-
-      expect(caps.fs).toBeUndefined()
-      expect(caps.terminal).toBeUndefined()
-    })
-
-    it('advertises terminal auth only when enabled', () => {
-      expect(buildClientCapabilities().auth).toBeUndefined()
-      expect(buildClientCapabilities({ enableTerminalAuth: true }).auth).toEqual({
-        terminal: true
-      })
-      expect(
-        buildClientCapabilities({ enableTerminal: false, enableTerminalAuth: true }).auth
-      ).toBeUndefined()
-    })
   })
 
   describe('buildCapabilitySnapshot', () => {

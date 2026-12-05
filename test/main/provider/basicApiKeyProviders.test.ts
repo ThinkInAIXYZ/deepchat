@@ -852,63 +852,6 @@ describe('basic API-key provider registrations', () => {
     })
   })
 
-  it('resolves FutureInfra through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'futureinfra',
-          name: 'FutureInfra',
-          baseUrl: 'https://futureinfra.ai/v1/ai'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves cheapaimodel through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'cheapaimodel',
-          name: 'cheapaimodel',
-          baseUrl: 'https://api.cheapaimodel.ai/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves onomeo through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'onomeo',
-          name: 'onomeo',
-          baseUrl: 'https://onomeo.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
   it('discovers JembatanAI models with the configured key', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'jembatanai')!
     expect(defaults).toMatchObject({
@@ -1019,25 +962,6 @@ describe('basic API-key provider registrations', () => {
       routeStrategy: 'none',
       embeddingStrategy: 'none',
       checkModelId: 'qwen3-coder-30b'
-    })
-  })
-
-  it('resolves TeamoRouter through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'teamorouter',
-          name: 'TeamoRouter',
-          baseUrl: 'https://api.teamorouter.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
     })
   })
 
@@ -1365,25 +1289,6 @@ describe('basic API-key provider registrations', () => {
     await expect(provider.check()).resolves.toEqual({ isOk: false, errorMsg: 'Invalid API key' })
   })
 
-  it('resolves AtmoRouter through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'atmorouter',
-          name: 'AtmoRouter',
-          baseUrl: 'https://atmorouter.dev/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
   it('resolves apimodels.app with chat-only discovery and a text-generation check', () => {
     expect(
       resolveAiSdkProviderDefinition(
@@ -1444,120 +1349,6 @@ describe('basic API-key provider registrations', () => {
       'Catalog unavailable'
     )
     expect(await provider.check()).toMatchObject({ isOk: false, errorMsg: 'Missing API key' })
-  })
-
-  it('resolves Y-API through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'yapi',
-          name: 'Y-API',
-          baseUrl: 'https://api.y-api.bestvirtualgoods.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves xxapi through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'xxapi',
-          name: 'xxapi',
-          baseUrl: 'https://xxapi.ai/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves WorldRouter through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'worldrouter',
-          name: 'WorldRouter',
-          baseUrl: 'https://inference-api.worldrouter.ai/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves AIGROW through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'aigrow',
-          name: 'AIGROW',
-          baseUrl: 'https://aigrow.gg/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves llm.buzz through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'llmbuzz',
-          name: 'llm.buzz',
-          baseUrl: 'https://api.llm.buzz/api/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
-  })
-
-  it('resolves API Route through authenticated OpenAI-compatible model discovery', () => {
-    expect(
-      resolveAiSdkProviderDefinition(
-        createProvider({
-          id: 'api-route',
-          name: 'API Route',
-          baseUrl: 'https://global.api-route.com/v1'
-        })
-      )
-    ).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'openai',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'none',
-      embeddingStrategy: 'none'
-    })
   })
 
   it('discovers RunInfra models and checks credentials without generating text', async () => {

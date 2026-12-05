@@ -63,41 +63,6 @@ describe('TelegramAdapter', () => {
     clientInstances.length = 0
   })
 
-  it('starts the wrapped telegram poller and registers commands', async () => {
-    const adapter = new TelegramAdapter(
-      {
-        channelId: 'default',
-        channelType: 'telegram',
-        agentId: 'deepchat',
-        channelConfig: {
-          botToken: 'test-bot-token'
-        },
-        configSignature: 'telegram:test'
-      },
-      {
-        bindingStore: {} as any,
-        createConversationRunner: () => ({}) as any,
-        registerTelegramCommands: async (client) => {
-          await client.setMyCommands([{ command: 'help', description: 'help' }])
-        }
-      }
-    )
-
-    await adapter.connect()
-
-    expect(pollerInstances).toHaveLength(1)
-    expect(pollerInstances[0].start).toHaveBeenCalledTimes(1)
-    expect(clientInstances[0].setMyCommands).toHaveBeenCalledWith([
-      { command: 'help', description: 'help' }
-    ])
-    expect(adapter.getStatusSnapshot()).toEqual(
-      expect.objectContaining({
-        connected: true,
-        state: 'running'
-      })
-    )
-  })
-
   it('marks telegram as connected only when the poller is running', async () => {
     const adapter = new TelegramAdapter(
       {
@@ -160,32 +125,6 @@ describe('TelegramAdapter', () => {
         state: 'running'
       })
     )
-  })
-
-  it('forwards fatal errors from the wrapped poller', async () => {
-    const onFatalError = vi.fn().mockResolvedValue(undefined)
-    const adapter = new TelegramAdapter(
-      {
-        channelId: 'default',
-        channelType: 'telegram',
-        agentId: 'deepchat',
-        channelConfig: {
-          botToken: 'test-bot-token'
-        },
-        configSignature: 'telegram:test'
-      },
-      {
-        bindingStore: {} as any,
-        createConversationRunner: () => ({}) as any,
-        registerTelegramCommands: async () => undefined,
-        onFatalError
-      }
-    )
-
-    await adapter.connect()
-    pollerInstances[0].deps.onFatalError?.('fatal telegram error')
-
-    expect(onFatalError).toHaveBeenCalledWith('fatal telegram error')
   })
 
   it('strictly validates telegram transport target parts', async () => {

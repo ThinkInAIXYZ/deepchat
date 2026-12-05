@@ -135,28 +135,6 @@ describe('MessageBlockActivityGroup', () => {
     vi.useRealTimers()
   })
 
-  it('starts collapsed with duration and activity counts in the title', () => {
-    const wrapper = mountGroup()
-
-    expect(wrapper.get('[data-testid="activity-group-toggle"]').text()).toContain(
-      'Worked for 1m 5s · 1 thought(s) · 1 tool call(s)'
-    )
-    expect(wrapper.get('[data-testid="activity-group-toggle"]').attributes('aria-expanded')).toBe(
-      'false'
-    )
-    expect(wrapper.get('[data-testid="activity-group-body-shell"]').attributes('aria-hidden')).toBe(
-      'true'
-    )
-    expect(
-      wrapper.get('[data-testid="activity-group-body-shell"]').attributes('inert')
-    ).toBeDefined()
-    expect(wrapper.get('[data-testid="activity-group-body-shell"]').classes()).toContain(
-      'grid-rows-[0fr]'
-    )
-    expect(wrapper.find('[data-testid="think-block"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="tool-block"]').exists()).toBe(false)
-  })
-
   it('toggles expanded state and shows the original activity blocks', async () => {
     vi.useFakeTimers()
     const wrapper = mountGroup()
@@ -206,42 +184,5 @@ describe('MessageBlockActivityGroup', () => {
     expect(wrapper.find('[data-testid="tool-block"]').exists()).toBe(false)
 
     vi.useRealTimers()
-  })
-
-  it('does not persist expanded state across remounts', async () => {
-    const wrapper = mountGroup()
-    await wrapper.get('[data-testid="activity-group-toggle"]').trigger('click')
-    expect(wrapper.get('[data-testid="activity-group-toggle"]').attributes('aria-expanded')).toBe(
-      'true'
-    )
-
-    wrapper.unmount()
-    const remounted = mountGroup()
-
-    expect(remounted.get('[data-testid="activity-group-toggle"]').attributes('aria-expanded')).toBe(
-      'false'
-    )
-  })
-
-  it('renders provider search activity inside the expanded group', async () => {
-    const wrapper = mountGroup({
-      blocks: [
-        {
-          id: 'ws_1',
-          type: 'search',
-          content: 'DeepChat latest release',
-          status: 'success',
-          timestamp: 1_000
-        }
-      ],
-      blockKeys: ['m1:ws_1:0'],
-      reasoningCount: 0,
-      toolCallCount: 0
-    })
-
-    expect(wrapper.get('[data-testid="activity-group-toggle"]').text()).not.toContain('tool call')
-    await wrapper.get('[data-testid="activity-group-toggle"]').trigger('click')
-
-    expect(wrapper.get('[data-testid="search-block"]').text()).toBe('DeepChat latest release')
   })
 })

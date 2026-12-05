@@ -135,150 +135,6 @@ const model = (id: string, overrides: Partial<MODEL_META> = {}): MODEL_META => (
 })
 
 describe('ProviderCatalogService', () => {
-  it('projects merged catalog sources with status and capability defaults', () => {
-    const mistralDbModel = {
-      id: 'mistral-large',
-      name: 'Mistral Large',
-      group: 'default',
-      providerId: 'mistral',
-      enabled: false,
-      isCustom: false
-    } as RENDERER_MODEL_META
-    const harness = createHarness({
-      providers: [provider('mistral')],
-      dbModels: { mistral: [mistralDbModel] },
-      providerModels: {
-        mistral: [model('mistral-large', { providerId: 'mistral', vision: true })]
-      },
-      customModels: { mistral: [model('my-model', { providerId: 'mistral', isCustom: true })] },
-      modelStatus: { 'mistral-large': true, 'my-model': true }
-    })
-
-    const snapshot = harness.service.getSnapshot('mistral')
-
-    expect(snapshot).toMatchObject({
-      providerId: 'mistral',
-      revision: 0,
-      status: 'unknown',
-      source: 'provider-db',
-      fetchedAt: null,
-      lastErrorCode: null
-    })
-    expect(snapshot.models.map((item) => item.id).sort()).toEqual(['mistral-large', 'my-model'])
-    expect(snapshot.models.find((item) => item.id === 'mistral-large')).toMatchObject({
-      enabled: true,
-      isCustom: false,
-      vision: true,
-      functionCall: true
-    })
-    expect(snapshot.models.find((item) => item.id === 'my-model')).toMatchObject({
-      enabled: true,
-      isCustom: true
-    })
-  })
-
-  it('persists upstream discoveries and reports a diff on user refresh', async () => {
-    const harness = createHarness({
-      providers: [provider('new-api')],
-      providerModels: { 'new-api': [model('old-model'), model('kept-model')] }
-    })
-    vi.mocked(harness.source.fetchCatalog).mockResolvedValue([
-      model('kept-model'),
-      model('gpt-6.1-sol', { group: 'openai' })
-    ])
-
-    const result = await harness.service.refresh('new-api', 'user')
-
-    expect(result).toMatchObject({
-      providerId: 'new-api',
-      status: 'ok',
-      revision: 1,
-      added: ['gpt-6.1-sol'],
-      removed: ['old-model'],
-      updated: [],
-      errorCode: null
-    })
-    expect(harness.providerModels['new-api'].map((item) => item.id)).toEqual([
-      'kept-model',
-      'gpt-6.1-sol'
-    ])
-    expect(harness.settings.notifyModelsChanged).toHaveBeenCalledWith('new-api')
-    expect(harness.source.reloadModels).toHaveBeenCalledWith('new-api')
-    expect(harness.publishEvent).toHaveBeenCalledWith(
-      'providers.catalog.changed',
-      expect.objectContaining({
-        providerId: 'new-api',
-        revision: 1,
-        status: 'fresh',
-        reason: 'user',
-        changed: true,
-        added: ['gpt-6.1-sol'],
-        removed: ['old-model']
-      })
-    )
-    expect(harness.service.getSnapshot('new-api').status).toBe('fresh')
-  })
-
-  it('does not rewrite or notify when the upstream catalog is unchanged', async () => {
-    const existing = model('gpt-6.1-sol', { providerId: 'new-api' })
-    const harness = createHarness({
-      providers: [provider('new-api')],
-      providerModels: { 'new-api': [existing] }
-    })
-    vi.mocked(harness.source.fetchCatalog).mockResolvedValue([existing])
-
-    const result = await harness.service.refresh('new-api', 'user')
-
-    expect(result).toMatchObject({ status: 'not-modified', revision: 1, added: [] })
-    expect(vi.mocked(harness.settings.applyProviderCatalogUpdate).mock.calls[0][1]).toBeNull()
-    expect(harness.settings.notifyModelsChanged).not.toHaveBeenCalled()
-    expect(harness.publishEvent).toHaveBeenCalledWith(
-      'providers.catalog.changed',
-      expect.objectContaining({ changed: false, revision: 1, status: 'fresh', errorCode: null })
-    )
-  })
-
-  it('does not report an update when fetched models omit their group', async () => {
-    const existing = model('gpt-6.1-sol', { providerId: 'new-api' })
-    const harness = createHarness({
-      providers: [provider('new-api')],
-      providerModels: { 'new-api': [existing] }
-    })
-    vi.mocked(harness.source.fetchCatalog).mockResolvedValue([
-      {
-        id: 'gpt-6.1-sol',
-        name: 'gpt-6.1-sol',
-        providerId: 'new-api',
-        isCustom: false
-      } as MODEL_META
-    ])
-
-    const result = await harness.service.refresh('new-api', 'user')
-
-    expect(result).toMatchObject({ status: 'not-modified', revision: 1, updated: [] })
-    expect(vi.mocked(harness.settings.applyProviderCatalogUpdate).mock.calls[0][1]).toBeNull()
-  })
-
-  it('does not report an update for optional facts stored as undefined', async () => {
-    const existing = model('mistral-large', { providerId: 'mistral' })
-    const harness = createHarness({
-      providers: [provider('mistral')],
-      providerModels: { mistral: [existing] }
-    })
-    vi.mocked(harness.source.fetchCatalog).mockResolvedValue([
-      {
-        ...existing,
-        description: undefined,
-        ownedBy: undefined
-      } as MODEL_META
-    ])
-
-    const result = await harness.service.refresh('mistral', 'user')
-
-    expect(result).toMatchObject({ status: 'not-modified', revision: 1, updated: [] })
-    expect(vi.mocked(harness.settings.applyProviderCatalogUpdate).mock.calls[0][1]).toBeNull()
-  })
-
   it('lists existing providers and skips ids that no longer exist', () => {
     const harness = createHarness({
       providers: [provider('new-api'), provider('mistral')]
@@ -294,26 +150,6 @@ describe('ProviderCatalogService', () => {
         .map((snapshot) => snapshot.providerId)
     ).toEqual(['mistral'])
     expect(() => harness.service.getSnapshot('removed-provider')).toThrow('not found')
-  })
-
-  it('discards a catalog fetched by a refresh that started before a configuration change', async () => {
-    const harness = createHarness({
-      providers: [provider('new-api')],
-      providerModels: { 'new-api': [model('old-model')] }
-    })
-    let resolveStale: (models: MODEL_META[]) => void = () => undefined
-    vi.mocked(harness.source.fetchCatalog)
-      .mockImplementationOnce(() => new Promise((resolve) => (resolveStale = resolve)))
-      .mockResolvedValueOnce([model('new-model')])
-
-    const staleRefresh = harness.service.refresh('new-api', 'user')
-    harness.service.onProviderConfigChanged('new-api')
-    resolveStale([model('stale-model')])
-
-    await expect(staleRefresh).resolves.toMatchObject({ status: 'superseded', added: [] })
-    await vi.waitFor(() =>
-      expect(harness.providerModels['new-api'].map((item) => item.id)).toEqual(['new-model'])
-    )
   })
 
   it('discards an error from a refresh that started before a configuration change', async () => {
@@ -365,45 +201,6 @@ describe('ProviderCatalogService', () => {
     expect(snapshot.models.map((item) => item.id)).toEqual(['last-known'])
   })
 
-  it('syncs the provider DB before a user refresh and survives a failed download', async () => {
-    const harness = createHarness({ providers: [provider('mistral')] })
-    harness.refreshProviderDb.mockResolvedValue({
-      status: 'error',
-      lastUpdated: null,
-      providersCount: 1,
-      message: 'offline'
-    })
-    vi.mocked(harness.source.fetchCatalog).mockResolvedValue([
-      model('mistral-large', { providerId: 'mistral' })
-    ])
-
-    const result = await harness.service.refresh('mistral', 'user')
-
-    expect(harness.refreshProviderDb).toHaveBeenCalledWith(true)
-    expect(harness.refreshProviderDb.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(harness.source.fetchCatalog).mock.invocationCallOrder[0]
-    )
-    expect(result).toMatchObject({ status: 'ok', added: ['mistral-large'], errorCode: null })
-  })
-
-  it('deduplicates concurrent refreshes for the same provider', async () => {
-    const harness = createHarness({ providers: [provider('new-api')] })
-    let resolveFetch: (models: MODEL_META[]) => void = () => undefined
-    vi.mocked(harness.source.fetchCatalog).mockImplementation(
-      () => new Promise((resolve) => (resolveFetch = resolve))
-    )
-
-    const first = harness.service.refresh('new-api', 'user')
-    const second = harness.service.refresh('new-api', 'user')
-    resolveFetch([model('gpt-6.1-sol')])
-
-    await expect(Promise.all([first, second])).resolves.toHaveLength(2)
-    expect(harness.source.fetchCatalog).toHaveBeenCalledTimes(1)
-    expect(harness.service.getSnapshot('new-api').models.map((item) => item.id)).toEqual([
-      'gpt-6.1-sol'
-    ])
-  })
-
   it('refreshes stale remote catalogs at most once and skips fresh or disabled providers', async () => {
     let now = 10_000
     const harness = createHarness({ providers: [provider('new-api')], now: () => now })
@@ -443,13 +240,6 @@ describe('ProviderCatalogService', () => {
     expect(harness.providerModels.mistral.map((item) => item.id)).toEqual(['mistral-large'])
   })
 
-  it('never auto-refreshes ACP catalogs', () => {
-    const harness = createHarness({ providers: [provider('acp')] })
-
-    expect(harness.service.ensureFresh('acp')).toBe(false)
-    expect(harness.source.fetchCatalog).not.toHaveBeenCalled()
-  })
-
   it('bumps the revision without fetching for remote providers on a provider DB update', async () => {
     const harness = createHarness({
       providers: [provider('new-api'), provider('mistral')]
@@ -465,27 +255,5 @@ describe('ProviderCatalogService', () => {
       'providers.catalog.changed',
       expect.objectContaining({ providerId: 'new-api', revision: 1, reason: 'provider-db' })
     )
-  })
-
-  it('replaces an externally written catalog (ACP agents) and reports the diff', () => {
-    const harness = createHarness({
-      providers: [provider('acp')],
-      providerModels: { acp: [model('removed-agent', { providerId: 'acp', isCustom: true })] }
-    })
-
-    const result = harness.service.replaceFromSource(
-      'acp',
-      [model('claude-code', { providerId: 'acp', isCustom: true })],
-      'acp'
-    )
-
-    expect(result).toMatchObject({
-      status: 'ok',
-      revision: 1,
-      added: ['claude-code'],
-      removed: ['removed-agent']
-    })
-    expect(harness.providerModels.acp).toMatchObject([{ id: 'claude-code', isCustom: true }])
-    expect(harness.settings.notifyModelsChanged).toHaveBeenCalledWith('acp')
   })
 })

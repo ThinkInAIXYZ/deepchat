@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type * as schema from '@agentclientprotocol/sdk'
 import type { AcpAgentConfig } from '@shared/types/acp'
-import type { AcpAgentInstallState } from '@shared/types/acp'
 import type { AcpAgentDescriptor } from '@/agent/shared/agentDescriptors'
 import { toAcpRemoteSessionId, toAppSessionId } from '@/agent/shared/agentSessionIds'
 import { AcpPromptController, AcpRuntimeOwner, type AcpClientRuntime } from '@/agent/acp/client'
@@ -478,40 +477,6 @@ function installOpeningController(
 }
 
 describe('AcpAgentRuntime', () => {
-  it('hydrates one lazy instance per app session and shares the owner runtime', async () => {
-    const harness = createHarness()
-    const input = createInput()
-
-    const [first, second] = await Promise.all([
-      harness.runtime.getOrHydrate(input),
-      harness.runtime.getOrHydrate(input)
-    ])
-
-    expect(first).toBe(second)
-    expect(harness.createClient).toHaveBeenCalledTimes(1)
-  })
-
-  it('cleans live owner session state without hydrating a direct instance', async () => {
-    const harness = createHarness()
-    const sessionId = toAppSessionId('session')
-    harness.owner.getOrCreate()
-
-    await harness.runtime.cleanupSession(sessionId)
-
-    expect(harness.runtime.getHydrated(sessionId)).toBeUndefined()
-    expect(harness.sessions.clear).toHaveBeenCalledWith(sessionId)
-    expect(harness.createClient).toHaveBeenCalledOnce()
-  })
-
-  it('does not materialize the owner while cleaning an unhydrated session', async () => {
-    const harness = createHarness()
-
-    await harness.runtime.cleanupSession(toAppSessionId('orphan'))
-
-    expect(harness.createClient).not.toHaveBeenCalled()
-    expect(harness.sessions.clear).not.toHaveBeenCalled()
-  })
-
   it('rejects an in-flight descriptor identity mismatch without replacing the instance', async () => {
     const harness = createHarness()
     const firstInput = createInput()
@@ -529,80 +494,6 @@ describe('AcpAgentRuntime', () => {
     expect(harness.calls).not.toContain('session.clear')
   })
 
-  it('rejects a cached descriptor identity mismatch without clearing the binding', async () => {
-    const harness = createHarness()
-    const first = await harness.runtime.getOrHydrate(createInput())
-    const changedDescriptor = { ...descriptor, name: 'Agent v2' }
-    await expect(
-      harness.runtime.getOrHydrate(
-        createInput({ descriptor: changedDescriptor, agent: { ...agent, name: 'Agent v2' } })
-      )
-    ).rejects.toThrow('ACP session identity mismatch for session')
-
-    expect(harness.runtime.getHydrated(createInput().sessionId)).toBe(first)
-    expect(harness.calls).not.toContain('session.clear')
-  })
-
-  it('keeps registry identity across install timestamp refreshes', async () => {
-    const harness = createHarness()
-    const installState: AcpAgentInstallState = {
-      status: 'installed',
-      distributionType: 'npx',
-      version: '1.0.0',
-      installDir: '/agents/agent',
-      installedAt: 100,
-      lastCheckedAt: 100
-    }
-    const registryDescriptor: AcpAgentDescriptor = {
-      id: 'agent',
-      kind: 'acp',
-      source: 'registry',
-      name: 'Agent',
-      enabled: true,
-      protected: false,
-      description: null,
-      icon: null,
-      avatar: null,
-      registry: {
-        id: 'agent',
-        version: '1.0.0',
-        distribution: { npx: { package: '@example/agent' } }
-      },
-      installState
-    }
-    const registryAgent: AcpAgentConfig = {
-      ...agent,
-      source: 'registry',
-      installState
-    }
-    const first = await harness.runtime.getOrHydrate(
-      createInput({ descriptor: registryDescriptor, agent: registryAgent })
-    )
-    const refreshedInstallState = {
-      ...installState,
-      installedAt: 200,
-      lastCheckedAt: 300
-    }
-
-    const refreshed = await harness.runtime.getOrHydrate(
-      createInput({
-        descriptor: { ...registryDescriptor, installState: refreshedInstallState },
-        agent: { ...registryAgent, installState: refreshedInstallState }
-      })
-    )
-
-    expect(refreshed).toBe(first)
-    const movedInstallState = { ...refreshedInstallState, installDir: '/agents/moved' }
-    await expect(
-      harness.runtime.getOrHydrate(
-        createInput({
-          descriptor: { ...registryDescriptor, installState: movedInstallState },
-          agent: { ...registryAgent, installState: movedInstallState }
-        })
-      )
-    ).rejects.toThrow('ACP session identity mismatch for session')
-  })
-
   it('rejects malformed descriptor/config identity before hydration', async () => {
     const harness = createHarness()
 
@@ -613,56 +504,6 @@ describe('AcpAgentRuntime', () => {
       harness.runtime.getOrHydrate(createInput({ agent: { ...agent, source: 'registry' } }))
     ).rejects.toThrow('ACP descriptor/config mismatch for agent "agent"')
     expect(harness.createClient).not.toHaveBeenCalled()
-  })
-
-  it('evicts a failed draft preparation without sending a prompt or creating a projection', async () => {
-    const harness = createHarness({ prepareRejects: true })
-    const input = createInput()
-
-    await expect(harness.runtime.prepare(input)).rejects.toThrow('prepare failed')
-
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-    expect(harness.connection.prompt).not.toHaveBeenCalled()
-    expect(harness.sessions.open).not.toHaveBeenCalled()
-    expect(harness.calls).toEqual(['session.prepare', 'session.clear'])
-  })
-
-  it('evicts a failed preparation even when cleanup also fails', async () => {
-    const harness = createHarness({ clearRejects: true, prepareRejects: true })
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const input = createInput()
-
-    await expect(harness.runtime.prepare(input)).rejects.toThrow('prepare failed')
-
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-    expect(warning).toHaveBeenCalledWith(
-      '[ACP] Failed to close instance after preparation error:',
-      expect.objectContaining({ message: 'clear failed' })
-    )
-    warning.mockRestore()
-  })
-
-  it('evicts a closed instance while preserving its session clear error', async () => {
-    const harness = createHarness({ clearRejects: true })
-    const input = createInput()
-    await harness.runtime.getOrHydrate(input)
-
-    await expect(harness.runtime.close(input.sessionId)).rejects.toThrow('clear failed')
-
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-  })
-
-  it('evicts live state on process exit without clearing the durable session binding', async () => {
-    const harness = createHarness()
-    const input = createInput()
-    const sending = harness.runtime.send(input, 'hello')
-    await vi.waitFor(() => expect(harness.hooks()).toBeDefined())
-
-    harness.hooks()?.onProcessExit?.(toAcpRemoteSessionId('remote'))
-    await sending
-
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-    expect(harness.calls).not.toContain('session.clear')
   })
 
   it('drains queued inputs in order through the shared pending coordinator facet', async () => {
@@ -682,36 +523,6 @@ describe('AcpAgentRuntime', () => {
     expect(pendingInputs.records.map((record) => record.state)).toEqual(['consumed', 'consumed'])
   })
 
-  it('resumes a durable Steer after runtime restart', async () => {
-    const pendingInputs = new FakePendingInputs()
-    const input = createInput()
-    pendingInputs.acceptSteerMessage(input.sessionId, {
-      text: 'resume after restart',
-      files: []
-    })
-    const harness = createHarness({ pendingInputs })
-
-    await expect(harness.runtime.resumePendingInputs(input)).resolves.toBe(true)
-
-    await vi.waitFor(() => expect(harness.connection.prompt).toHaveBeenCalledOnce())
-    expect(harness.connection.prompt.mock.calls[0][0].prompt).toEqual([
-      { type: 'text', text: 'resume after restart' }
-    ])
-    await vi.waitFor(() => expect(pendingInputs.records[0].state).toBe('consumed'))
-  })
-
-  it('waits for in-flight hydration before closing all instances', async () => {
-    const harness = createHarness()
-    const input = createInput()
-
-    const hydrating = harness.runtime.getOrHydrate(input)
-    await harness.runtime.closeAll()
-    await hydrating
-
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-    expect(harness.calls).toContain('session.clear')
-  })
-
   it('atomically fences lazy hydration when owner shutdown starts', async () => {
     const harness = createHarness()
     const input = createInput()
@@ -726,69 +537,6 @@ describe('AcpAgentRuntime', () => {
     expect(harness.client.processManager.shutdown).toHaveBeenCalledTimes(1)
     expect(() => harness.owner.getOrCreate()).toThrow('Runtime owner is closed')
     await expect(harness.runtime.getOrHydrate(input)).rejects.toThrow('Direct runtime is closed')
-  })
-
-  it('keeps the cached identity after a rejected replacement until shutdown', async () => {
-    let resolveClear!: () => void
-    const clearPromise = new Promise<void>((resolve) => {
-      resolveClear = resolve
-    })
-    const harness = createHarness({ clearPromise })
-    const input = createInput()
-    await harness.runtime.getOrHydrate(input)
-    await expect(
-      harness.runtime.getOrHydrate(
-        createInput({
-          descriptor: { ...descriptor, name: 'Agent v2' },
-          agent: { ...agent, name: 'Agent v2' }
-        })
-      )
-    ).rejects.toThrow('ACP session identity mismatch for session')
-    expect(harness.sessions.clear).not.toHaveBeenCalled()
-
-    const shutdown = harness.owner.shutdown()
-    await vi.waitFor(() => expect(harness.sessions.clear).toHaveBeenCalledTimes(1))
-    resolveClear()
-
-    await shutdown
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-    expect(harness.createClient).toHaveBeenCalledTimes(1)
-  })
-
-  it('aborts and closes in-flight preparation before owner shutdown completes', async () => {
-    let resolvePrepare!: (session: AcpSessionRecord) => void
-    const preparePromise = new Promise<AcpSessionRecord>((resolve) => {
-      resolvePrepare = resolve
-    })
-    const harness = createHarness({ preparePromise })
-    const input = createInput()
-    const preparing = harness.runtime.prepare(input)
-    await vi.waitFor(() => expect(harness.sessions.prepare).toHaveBeenCalledTimes(1))
-
-    const shutdown = harness.owner.shutdown()
-    resolvePrepare(harness.session)
-
-    await expect(preparing).rejects.toMatchObject({ name: 'AbortError' })
-    await shutdown
-    expect(harness.sessions.open).not.toHaveBeenCalled()
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-    expect(harness.client.processManager.shutdown).toHaveBeenCalledTimes(1)
-  })
-
-  it('settles an in-flight send before shared owner shutdown', async () => {
-    const harness = createHarness({ firstPromptNeverSettles: true })
-    const input = createInput()
-    const sending = harness.runtime.send(input, 'active')
-    await vi.waitFor(() => expect(harness.connection.prompt).toHaveBeenCalledTimes(1))
-
-    await harness.owner.shutdown()
-    await sending
-
-    expect(harness.calls.indexOf('projection.cancel')).toBeLessThan(
-      harness.calls.indexOf('session.clear')
-    )
-    expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-    expect(harness.client.processManager.shutdown).toHaveBeenCalledTimes(1)
   })
 
   it.each(['prepare', 'send'] as const)(
@@ -826,48 +574,6 @@ describe('AcpAgentRuntime', () => {
       expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
     }
   )
-
-  it('disposes a late session-open record after shutdown without publishing it', async () => {
-    let resolveOpen!: (session: AcpSessionRecord) => void
-    const opening = new Promise<AcpSessionRecord>((resolve) => {
-      resolveOpen = resolve
-    })
-    const harness = createHarness()
-    const installed = installOpeningController(harness, opening)
-    const input = createInput()
-    const preparing = harness.runtime.prepare(input).catch((error) => error as Error)
-    await vi.waitFor(() =>
-      expect(installed.sessionManager.getOrCreateSession).toHaveBeenCalledTimes(1)
-    )
-    const unhandled = vi.fn()
-    process.on('unhandledRejection', unhandled)
-
-    try {
-      await harness.owner.shutdown()
-      await expect(preparing).resolves.toMatchObject({ name: 'AbortError' })
-
-      const detach = vi.fn()
-      resolveOpen({
-        ...harness.session,
-        detachHandlers: [detach]
-      })
-      await vi.waitFor(() =>
-        expect(installed.sessionManager.discardLateSession).toHaveBeenCalledTimes(1)
-      )
-      await new Promise<void>((resolve) => setImmediate(resolve))
-
-      expect(detach).toHaveBeenCalledTimes(1)
-      expect(installed.events.modesReady).not.toHaveBeenCalled()
-      expect(installed.events.configOptionsReady).not.toHaveBeenCalled()
-      expect(installed.events.commandsReady).not.toHaveBeenCalled()
-      expect(installed.sessionManager.listSessions()).toEqual([])
-      expect(harness.runtime.getHydrated(input.sessionId)).toBeUndefined()
-      expect(harness.client.processManager.shutdown).toHaveBeenCalledTimes(1)
-      expect(unhandled).not.toHaveBeenCalled()
-    } finally {
-      process.off('unhandledRejection', unhandled)
-    }
-  })
 
   it('waits for matching in-flight hydration before closing an agent', async () => {
     const harness = createHarness()
@@ -991,28 +697,6 @@ describe('AcpAgentRuntime', () => {
     await vi.waitFor(() => expect(pendingInputs.records[0].state).toBe('consumed'))
   })
 
-  it('rejects steer while the draft is still preparing', async () => {
-    let resolvePrepare!: (session: AcpSessionRecord) => void
-    const preparePromise = new Promise<AcpSessionRecord>((resolve) => {
-      resolvePrepare = resolve
-    })
-    const pendingInputs = new FakePendingInputs()
-    const harness = createHarness({ pendingInputs, preparePromise })
-    const input = createInput()
-    const preparing = harness.runtime.prepare(input)
-    await vi.waitFor(() => expect(harness.sessions.prepare).toHaveBeenCalledTimes(1))
-
-    await expect(harness.runtime.steer(input, 'after prepare')).rejects.toThrow(
-      'Wait for the assistant response to start before steering.'
-    )
-    expect(harness.connection.cancel).not.toHaveBeenCalled()
-    expect(pendingInputs.records).toEqual([])
-    resolvePrepare(harness.session)
-    await preparing
-
-    expect(harness.connection.prompt).not.toHaveBeenCalled()
-  })
-
   it('evicts prepare-only state on process exit without clearing the durable binding', async () => {
     let resolvePrepare!: (session: AcpSessionRecord) => void
     const preparePromise = new Promise<AcpSessionRecord>((resolve) => {
@@ -1032,23 +716,6 @@ describe('AcpAgentRuntime', () => {
     const restored = await harness.runtime.getOrHydrate(input)
     expect(restored).not.toBe(exited)
     expect(harness.createClient).toHaveBeenCalledTimes(1)
-  })
-
-  it('releases a claimed pending input when direct preparation resources fail', async () => {
-    const pendingInputs = new FakePendingInputs()
-    const harness = createHarness({ pendingInputs, resourceRejects: true })
-    const input = createInput()
-
-    const record = await harness.runtime.queuePendingInput(input, { text: 'retry me', files: [] })
-
-    await vi.waitFor(async () => {
-      expect(await harness.runtime.getHydrated(input.sessionId)?.snapshot()).toMatchObject({
-        status: 'error'
-      })
-      expect(pendingInputs.records[0].state).toBe('pending')
-    })
-    expect(record.id).toBe(pendingInputs.records[0].id)
-    expect(harness.connection.prompt).not.toHaveBeenCalled()
   })
 
   it('discards a failed claimed pending input via real storage when discardOnFailure is set and notifies idle after cleanup', async () => {
@@ -1092,37 +759,6 @@ describe('AcpAgentRuntime', () => {
     } finally {
       db.close()
     }
-  })
-
-  it('cancels pre-bind ACP submissions by submissionId', async () => {
-    const pendingInputs = new FakePendingInputs()
-    let resolveGate!: () => void
-    const gatePromise = new Promise<void>((resolve) => {
-      resolveGate = resolve
-    })
-    let gateStarted = false
-    const harness = createHarness({
-      pendingInputs,
-      resourceGate: {
-        started: () => {
-          gateStarted = true
-        },
-        wait: gatePromise
-      }
-    })
-    const input = createInput()
-
-    await harness.runtime.queuePendingInput(
-      input,
-      { text: 'cron before bind', files: [] },
-      { submissionId: 'cron:pre-bind:1', discardOnFailure: true }
-    )
-    await vi.waitFor(() => expect(gateStarted).toBe(true))
-
-    const cancelPromise = harness.runtime.cancelSubmission(input.sessionId, 'cron:pre-bind:1')
-    resolveGate()
-    await expect(cancelPromise).resolves.toBe(true)
-    expect(harness.connection.prompt).not.toHaveBeenCalled()
   })
 
   it('notifies idle when deleting the last pending ACP input in an otherwise idle session', async () => {

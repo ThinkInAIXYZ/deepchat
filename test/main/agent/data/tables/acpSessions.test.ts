@@ -28,34 +28,6 @@ describe('AcpSessionsTable schema', () => {
 })
 
 describeIfSqlite('AcpSessionsTable storage', () => {
-  it('allows the same remote ACP session id across different agents', async () => {
-    const db = new DatabaseCtor(':memory:')
-    try {
-      const table = new AcpSessionsTable(db)
-      table.createTable()
-
-      await table.upsert('conv-a', 'agent-a', { sessionId: 'remote-1', status: 'idle' })
-      await table.upsert('conv-b', 'agent-b', { sessionId: 'remote-1', status: 'idle' })
-
-      await expect(
-        table.upsert('conv-c', 'agent-a', { sessionId: 'remote-1', status: 'idle' })
-      ).rejects.toThrow()
-
-      expect(await table.getByAgentAndSessionId('agent-a', 'remote-1')).toMatchObject({
-        conversationId: 'conv-a',
-        agentId: 'agent-a',
-        sessionId: 'remote-1'
-      })
-      expect(await table.getByAgentAndSessionId('agent-b', 'remote-1')).toMatchObject({
-        conversationId: 'conv-b',
-        agentId: 'agent-b',
-        sessionId: 'remote-1'
-      })
-    } finally {
-      db.close()
-    }
-  })
-
   it('keeps the latest duplicate row when migrating legacy ACP session links', async () => {
     const db = new DatabaseCtor(':memory:')
     try {

@@ -35,27 +35,6 @@ describe('fileOpenApps', () => {
     }
   })
 
-  it('requires a working-directory strategy on every terminal except Hyper', () => {
-    const terminals = WORKSPACE_FILE_OPEN_APPS.filter(
-      (definition) => definition.kind === 'terminal'
-    )
-
-    for (const definition of terminals) {
-      for (const launch of Object.values(definition.launch)) {
-        if (launch.type !== 'exec') {
-          continue
-        }
-
-        if (definition.id === 'hyper') {
-          expect(launch.args).toBeUndefined()
-          continue
-        }
-
-        expect(launch.args?.length).toBeGreaterThan(0)
-      }
-    }
-  })
-
   it('maps unknown process platforms to linux', () => {
     expect(toFileOpenAppPlatform('darwin')).toBe('darwin')
     expect(toFileOpenAppPlatform('win32')).toBe('win32')

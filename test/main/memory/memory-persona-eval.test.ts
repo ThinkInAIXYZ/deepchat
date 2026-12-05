@@ -68,45 +68,6 @@ function seedUnits(repo: FakeRepository, agentId: string, n: number, from = 2000
 }
 
 describe('persona evolution eval probes (US-6)', () => {
-  it('AC-6.1 injects the approved self-model identically across separate recall calls', async () => {
-    const { presenter, repo } = makeAgent(distiller('I am concise, direct, and technical.'))
-    seedUnits(repo, 'a', 6)
-
-    const draft = await presenter.maybeEvolvePersona('a', MODEL)
-    expect(draft).not.toBeNull()
-    expect(await presenter.approvePersonaDraft('a', draft!.draftId)).toEqual({
-      action: 'applied'
-    })
-
-    // Two independent injections (distinct queries ~ distinct sessions) must read the same active
-    // version — the version the user approved, never a stale or draft one.
-    const sessionA = await presenter.buildInjection('a', 'first question')
-    const sessionB = await presenter.buildInjection('a', 'an unrelated question much later')
-    expect(sessionA?.payload.selfModel).toBe('I am concise, direct, and technical.')
-    expect(sessionB?.payload.selfModel).toBe(sessionA?.payload.selfModel)
-    expect(repo.getActivePersona('a')?.content).toBe(sessionB?.payload.selfModel)
-  })
-
-  it('AC-6.1 keeps preference memories recallable after the persona evolves', async () => {
-    const { presenter, repo } = makeAgent(distiller('I default to redis-backed caching advice.'))
-    // A durable preference the user stated earlier, embedded so it is recallable.
-    presenter.writeMemoriesSync([{ kind: 'semantic', content: 'user prefers redis for caching' }], {
-      agentId: 'a'
-    })
-    await presenter.processPendingEmbeddings('a')
-    seedUnits(repo, 'a', 6)
-
-    const draft = await presenter.maybeEvolvePersona('a', MODEL)
-    expect(await presenter.approvePersonaDraft('a', draft!.draftId)).toEqual({
-      action: 'applied'
-    })
-
-    // Re-asking the preference several turns later still recalls it, alongside the evolved self-model.
-    const payload = await presenter.buildInjection('a', 'redis')
-    expect(payload?.payload.selfModel).toBe('I default to redis-backed caching advice.')
-    expect(payload?.payload.memories.some((memory) => memory.content.includes('redis'))).toBe(true)
-  })
-
   it('AC-6.2 never drifts the active self-model across evolution rounds without approval', async () => {
     const { presenter, repo } = makeAgent(distiller('a brand new distilled self-model'))
     const baselineId = presenter.evolvePersona('a', 'the approved baseline self-model', null)

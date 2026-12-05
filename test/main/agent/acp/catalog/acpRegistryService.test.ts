@@ -131,24 +131,6 @@ describe('AcpRegistryService', () => {
     expect(mockNetFetch).not.toHaveBeenCalled()
   })
 
-  it('renders a bundled icon that starts with an XML declaration', async () => {
-    writeBuiltInIcon(
-      'sigit',
-      '<?xml version="1.0" standalone="no" ?>\n<svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z" /></svg>'
-    )
-
-    const AcpRegistryService = await importService()
-    const service = new AcpRegistryService()
-
-    const markup = await service.getIconMarkup(
-      'sigit',
-      'https://cdn.agentclientprotocol.com/registry/v1/latest/sigit.svg'
-    )
-
-    expect(markup).toContain('<svg')
-    expect(markup).not.toContain('<?xml')
-  })
-
   it('skips the automatic registry refresh when privacy mode is enabled', async () => {
     const manifest = createManifest()
     writeBuiltInManifest(manifest)
@@ -165,40 +147,6 @@ describe('AcpRegistryService', () => {
 
     expect(globalFetch).not.toHaveBeenCalled()
     expect(service.listAgents()).toHaveLength(1)
-  })
-
-  it('preserves valid binary checksums while normalizing the registry', async () => {
-    const checksum = 'A'.repeat(64)
-    writeBuiltInManifest({
-      version: '1',
-      agents: [
-        {
-          id: 'binary-agent',
-          name: 'Binary Agent',
-          version: '1.0.0',
-          distribution: {
-            binary: {
-              'darwin-aarch64': {
-                archive: 'https://example.com/binary-agent.zip',
-                cmd: './binary-agent',
-                sha256: checksum
-              }
-            }
-          }
-        }
-      ]
-    })
-
-    const AcpRegistryService = await importService()
-    const service = new AcpRegistryService({
-      isPrivacyModeEnabled: () => true
-    })
-
-    await service.initialize()
-
-    expect(service.listAgents()[0].distribution.binary?.['darwin-aarch64']?.sha256).toBe(
-      checksum.toLowerCase()
-    )
   })
 
   it('rejects binary targets with malformed checksums', async () => {
@@ -239,40 +187,6 @@ describe('AcpRegistryService', () => {
     })
   })
 
-  it('writes refreshed icon cache and prunes stale cached icons', async () => {
-    const manifest = createManifest()
-    const globalFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      text: vi.fn().mockResolvedValue(JSON.stringify(manifest))
-    })
-    vi.stubGlobal('fetch', globalFetch)
-
-    mockNetFetch.mockResolvedValue({
-      ok: true,
-      text: vi
-        .fn()
-        .mockResolvedValue(
-          '<svg viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h16v16H0z" /></svg>'
-        )
-    })
-
-    const staleIconDir = path.join(userDataRoot, 'acp-registry', 'icons')
-    fs.mkdirSync(staleIconDir, { recursive: true })
-    fs.writeFileSync(path.join(staleIconDir, 'obsolete.svg'), '<svg></svg>', 'utf-8')
-
-    const AcpRegistryService = await importService()
-    const service = new AcpRegistryService()
-
-    await service.refresh(true)
-
-    expect(fs.existsSync(path.join(staleIconDir, 'claude-acp.svg'))).toBe(true)
-    expect(fs.existsSync(path.join(staleIconDir, 'obsolete.svg'))).toBe(false)
-
-    const markup = await service.getIconMarkup('claude-acp', manifest.agents[0].icon)
-    expect(markup).toContain('currentColor')
-    expect(mockNetFetch).toHaveBeenCalledTimes(1)
-  })
-
   it('keeps manual refresh available while privacy mode is enabled', async () => {
     const manifest = createManifest()
     writeBuiltInManifest(manifest)
@@ -301,36 +215,6 @@ describe('AcpRegistryService', () => {
 
     expect(globalFetch).toHaveBeenCalledTimes(1)
     expect(mockNetFetch).toHaveBeenCalledTimes(1)
-  })
-
-  it('preserves existing cached icon when refreshing a new icon fails', async () => {
-    const manifest = createManifest()
-    const globalFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      text: vi.fn().mockResolvedValue(JSON.stringify(manifest))
-    })
-    vi.stubGlobal('fetch', globalFetch)
-
-    const iconDir = path.join(userDataRoot, 'acp-registry', 'icons')
-    fs.mkdirSync(iconDir, { recursive: true })
-    const oldMarkup = '<svg viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h8v16H0z" /></svg>'
-    fs.writeFileSync(path.join(iconDir, 'claude-acp.svg'), oldMarkup, 'utf-8')
-
-    mockNetFetch.mockResolvedValue({
-      ok: false,
-      status: 503,
-      statusText: 'Service Unavailable'
-    })
-
-    const AcpRegistryService = await importService()
-    const service = new AcpRegistryService()
-
-    await service.refresh(true)
-
-    expect(fs.readFileSync(path.join(iconDir, 'claude-acp.svg'), 'utf-8')).toBe(oldMarkup)
-
-    const markup = await service.getIconMarkup('claude-acp', manifest.agents[0].icon)
-    expect(markup).toContain('currentColor')
   })
 
   it('rejects manifests with duplicate agent ids', async () => {

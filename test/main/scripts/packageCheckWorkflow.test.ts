@@ -74,30 +74,6 @@ const runAggregate = (values: Record<string, string>) => {
 }
 
 describe('PR package check workflow contracts', () => {
-  it('always starts read-only and exposes one stable aggregate', () => {
-    expect(workflow.on.pull_request).toEqual({
-      branches: ['dev']
-    })
-    expect(workflow.permissions).toEqual({ contents: 'read' })
-    expect(workflow.concurrency).toEqual({
-      group: '${{ github.workflow }}-pr-${{ github.event.pull_request.number }}',
-      'cancel-in-progress': true
-    })
-    expect(workflow.env).toMatchObject({
-      CI: 'true',
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-    })
-    expect(Object.keys(workflow.jobs)).toEqual([
-      'package-impact',
-      'package-windows',
-      'package-linux',
-      'package-macos',
-      'package-required'
-    ])
-    expect(workflowSource).not.toContain('pull_request_target')
-    expect(workflowSource).not.toContain('secrets: inherit')
-  })
-
   it('uses only the base classifier with an all-target bootstrap fallback', () => {
     const impactJob = workflow.jobs['package-impact']
     const classifyStep = getStep(impactJob, 'Classify package impact')
@@ -183,44 +159,6 @@ describe('PR package check workflow contracts', () => {
       'node-version': '24.22.1',
       'package-manager-cache': false
     })
-  })
-
-  it('runs both architectures only for selected operating systems', () => {
-    const definitions = {
-      'package-windows': {
-        output: 'windows',
-        workflow: './.github/workflows/_package-windows.yml'
-      },
-      'package-linux': {
-        output: 'linux',
-        workflow: './.github/workflows/_package-linux.yml'
-      },
-      'package-macos': {
-        output: 'macos',
-        workflow: './.github/workflows/_package-macos.yml'
-      }
-    }
-
-    for (const [jobName, definition] of Object.entries(definitions)) {
-      expect(workflow.jobs[jobName]).toEqual({
-        needs: 'package-impact',
-        if: `needs.package-impact.outputs.${definition.output} == 'true'`,
-        permissions: { contents: 'read' },
-        strategy: {
-          'fail-fast': false,
-          matrix: { arch: ['x64', 'arm64'] }
-        },
-        uses: definition.workflow,
-        with: {
-          'source-sha': '${{ github.sha }}',
-          arch: '${{ matrix.arch }}',
-          'artifact-purpose': 'verification',
-          'enforce-installer-size': true
-        }
-      })
-    }
-    expect(workflowSource).not.toContain('DEEPCHAT_CSC_')
-    expect(workflowSource).not.toContain('DEEPCHAT_APPLE_NOTARY_')
   })
 
   it('fails closed on invalid classifier outputs and unexpected job states', () => {

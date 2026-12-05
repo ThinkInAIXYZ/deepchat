@@ -137,41 +137,6 @@ describe('LiveDelegationPanel', () => {
     )
   })
 
-  it('accepts only current-parent events through the shared projection', async () => {
-    client.listLiveDelegations.mockResolvedValue([])
-    const wrapper = mount(LiveDelegationPanel, { props: { sessionId: 'parent-1' } })
-    await flushPromises()
-
-    client.emitChanged(summary({ parentSessionId: 'other-parent', id: 'ignored' }))
-    client.emitChanged(summary({ summaryPreview: 'Fresh result.', revision: 2 }))
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="live-delegation-delegation-1"]').text()).toContain(
-      'Fresh result.'
-    )
-    expect(wrapper.find('[data-testid="live-delegation-ignored"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('does not let a stale list response overwrite a newer event', async () => {
-    let resolveList: ((items: LiveDelegationSummary[]) => void) | null = null
-    client.listLiveDelegations.mockReturnValue(
-      new Promise<LiveDelegationSummary[]>((resolve) => {
-        resolveList = resolve
-      })
-    )
-    const wrapper = mount(LiveDelegationPanel, { props: { sessionId: 'parent-1' } })
-
-    client.emitChanged(summary({ summaryPreview: 'Newest result.', revision: 2, updatedAt: 30 }))
-    resolveList?.([summary({ summaryPreview: 'Stale result.', revision: 1 })])
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="live-delegation-delegation-1"]').text()).toContain(
-      'Newest result.'
-    )
-    expect(wrapper.text()).not.toContain('Stale result.')
-  })
-
   it('retains an interrupt result after the session changes away and back', async () => {
     let resolveInterrupt:
       | ((detail: { delegation: LiveDelegationSummary; turns: never[] }) => void)

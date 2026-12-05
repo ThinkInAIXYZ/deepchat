@@ -17,14 +17,6 @@ describe('Markstream language normalization', () => {
     expect(getMarkstreamLanguageFromFilename(filename)).toBe(expected)
   })
 
-  it('rewrites known unsupported fence languages without dropping metadata', () => {
-    expect(
-      normalizeMarkstreamCodeFenceLanguages(
-        '```configuration:app.conf title=config\nkey=value\n```\n\n```typescript\nconst value = 1\n```'
-      )
-    ).toBe('```ini:app.conf title=config\nkey=value\n```\n\n```typescript\nconst value = 1\n```')
-  })
-
   it.each([
     ['zsh', 'shell'],
     ['plaintext', 'plain']

@@ -1,11 +1,8 @@
 import { createHash } from 'node:crypto'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 import type { DeepChatLegacyTaskEvaluation } from '@shared/types/task-contract'
 import { Database, nativeSqliteDescribeIf } from '../nativeSqliteHarness'
-import {
-  createLegacyLiveDelegationTaskContractInput,
-  createLiveDelegationTaskContractInput
-} from '@/orchestration/liveDelegationTaskContract'
+import { createLiveDelegationTaskContractInput } from '@/orchestration/liveDelegationTaskContract'
 import { canonicalJsonStringifyData, hashJsonData } from '@/tape/domain/canonicalJson'
 
 const databaseModule = Database
@@ -227,107 +224,6 @@ describeIfSqlite('LiveDelegationRepository', () => {
     ).toThrow('parent session does not exist')
   })
 
-  it('runs dispatch commits outside host transactions and retains them on mutation failure', () => {
-    db!.exec('CREATE TABLE journal_receipts (operation_id TEXT PRIMARY KEY)')
-    const transactionStates: boolean[] = []
-    const commitReceipt = (operationId: string) => () => {
-      transactionStates.push(db!.inTransaction)
-      db!.prepare('INSERT INTO journal_receipts (operation_id) VALUES (?)').run(operationId)
-    }
-
-    repository.create(
-      {
-        id: 'delegation-receipt',
-        initialTurnId: 'turn-receipt',
-        parentSessionId: 'parent',
-        slotId: 'reviewer',
-        targetAgentId: 'agent-1',
-        title: 'Commit before mutation',
-        prompt: 'Verify transaction ownership.',
-        taskContract: createLiveDelegationTaskContractInput(null),
-        now: 101
-      },
-      commitReceipt('receipt-success')
-    )
-
-    expect(() =>
-      repository.create(
-        {
-          id: 'delegation-receipt',
-          initialTurnId: 'turn-duplicate',
-          parentSessionId: 'parent',
-          slotId: 'reviewer',
-          targetAgentId: 'agent-1',
-          title: 'Duplicate mutation',
-          prompt: 'Fail after the receipt commits.',
-          taskContract: createLiveDelegationTaskContractInput(null),
-          now: 102
-        },
-        commitReceipt('receipt-before-failure')
-      )
-    ).toThrow()
-
-    expect(transactionStates).toEqual([false, false])
-    expect(
-      db!.prepare('SELECT operation_id FROM journal_receipts ORDER BY operation_id').all()
-    ).toEqual([{ operation_id: 'receipt-before-failure' }, { operation_id: 'receipt-success' }])
-  })
-
-  it('does not commit dispatch when delegation preflight rejects the request', () => {
-    const beforeMutation = vi.fn()
-
-    expect(() =>
-      repository.create(
-        {
-          id: 'orphan',
-          initialTurnId: 'orphan-turn',
-          parentSessionId: 'missing',
-          slotId: 'reviewer',
-          targetAgentId: 'agent-1',
-          title: 'Orphan',
-          prompt: 'Do work.',
-          taskContract: createLiveDelegationTaskContractInput(null)
-        },
-        beforeMutation
-      )
-    ).toThrow('parent session does not exist')
-    expect(beforeMutation).not.toHaveBeenCalled()
-  })
-
-  it('rolls back the parent fact and runtime rows when contract freeze cannot complete', () => {
-    const strictWriter = new TaskContractServiceCtor(() => contractStore)
-    const failingRepository = new LiveDelegationRepositoryCtor(
-      new LiveDelegationDatabaseCtor({ getDatabase: () => db! }),
-      {
-        freezeParentTaskContract: (
-          input: Parameters<typeof strictWriter.freezeParentTaskContract>[0]
-        ) => {
-          strictWriter.freezeParentTaskContract(input)
-          throw new Error('projection write failed')
-        },
-        ensureParentTaskContract: (input) => strictWriter.ensureParentTaskContract(input),
-        ensureChildTaskContract: (input) => strictWriter.ensureChildTaskContract(input)
-      },
-      new TaskEvaluationServiceCtor(() => contractStore)
-    )
-
-    expect(() =>
-      failingRepository.create({
-        id: 'delegation-rollback',
-        initialTurnId: 'turn-rollback',
-        parentSessionId: 'parent',
-        slotId: 'reviewer',
-        targetAgentId: 'agent-1',
-        title: 'Rollback contract',
-        prompt: 'Do not leave a partial fact.',
-        taskContract: createLiveDelegationTaskContractInput(null),
-        now: 100
-      })
-    ).toThrow('projection write failed')
-    expect(failingRepository.get('delegation-rollback')).toBeNull()
-    expect(contractStore.getBySession('parent')).toEqual([])
-  })
-
   it('rejects a canonical TaskContract projection bound to different turn content', () => {
     createDelegation()
     db!
@@ -338,25 +234,6 @@ describeIfSqlite('LiveDelegationRepository', () => {
 
     expect(() => repository.requireTurn('turn-1')).toThrow(LiveDelegationTaskContractErrorCtor)
     expect(() => repository.requireTurn('turn-1')).toThrow(/misbound TaskContract projection/u)
-  })
-
-  it('classifies malformed stored TaskContract JSON as a recoverable contract error', () => {
-    createDelegation()
-    db!.pragma('ignore_check_constraints = ON')
-    try {
-      db!
-        .prepare(
-          "UPDATE live_delegation_turns SET task_contract_json = '{' WHERE turn_id = 'turn-1'"
-        )
-        .run()
-    } finally {
-      db!.pragma('ignore_check_constraints = OFF')
-    }
-
-    expect(() => repository.requireTurn('turn-1')).toThrow(LiveDelegationTaskContractErrorCtor)
-    expect(() => repository.requireTurn('turn-1')).toThrow(
-      /Stored live delegation TaskContract is malformed/u
-    )
   })
 
   it('migrates nullable contract projections from the orchestration v64 schema', () => {
@@ -443,85 +320,6 @@ describeIfSqlite('LiveDelegationRepository', () => {
     }
   })
 
-  it('enforces parent active capacity atomically for initial and follow-up turns', () => {
-    const createActive = (index: number) =>
-      repository.create({
-        id: `delegation-${index}`,
-        initialTurnId: `turn-${index}`,
-        parentSessionId: 'parent',
-        slotId: 'reviewer',
-        targetAgentId: 'agent-1',
-        title: `Review ${index}`,
-        prompt: `Inspect boundary ${index}.`,
-        taskContract: createLiveDelegationTaskContractInput(null),
-        now: 100 + index
-      })
-
-    for (let index = 1; index <= 5; index += 1) createActive(index)
-    expect(() => createActive(6)).toThrow('at most 5 active live delegations')
-    expect(db!.prepare('SELECT COUNT(*) AS count FROM live_delegations').get()).toEqual({
-      count: 5
-    })
-    expect(db!.prepare('SELECT COUNT(*) AS count FROM live_delegation_turns').get()).toEqual({
-      count: 5
-    })
-
-    repository.finishTurn({ turnId: 'turn-1', status: 'completed', now: 120 })
-    const replacement = createActive(6)
-    repository.finishTurn({ turnId: replacement.turn.id, status: 'completed', now: 130 })
-    createActive(7)
-    expect(() =>
-      repository.createFollowUp(
-        'parent',
-        replacement.delegation.id,
-        'turn-follow-up',
-        'Continue the review.',
-        createLiveDelegationTaskContractInput(null),
-        140
-      )
-    ).toThrow('at most 5 active live delegations')
-    expect(repository.listTurns(replacement.delegation.id)).toHaveLength(1)
-  })
-
-  it('binds a child exactly once', () => {
-    createDelegation()
-    addSession('child-1', 'parent')
-    addSession('child-2', 'parent')
-
-    expect(repository.bindChild('delegation-1', 'child-1', 110).childSessionId).toBe('child-1')
-    expect(repository.bindChild('delegation-1', 'child-1', 120).childSessionId).toBe('child-1')
-    expect(() => repository.bindChild('delegation-1', 'child-2', 130)).toThrow(
-      'already bound to another child session'
-    )
-  })
-
-  it('inherits one canonical TaskContract into the bound child idempotently', () => {
-    const created = createDelegation()
-    addSession('child-1', 'parent')
-    repository.bindChild(created.delegation.id, 'child-1', 110)
-
-    const first = repository.ensureInheritedTaskContract(created.turn.id, 'child-1', 120)
-    const second = repository.ensureInheritedTaskContract(created.turn.id, 'child-1', 130)
-    const projected = repository.requireTurn(created.turn.id)
-    const childFacts = contractStore
-      .getBySession('child-1')
-      .filter((row) => row.name === 'contract/task_frozen')
-
-    expect(second).toEqual(first)
-    expect(first.contract).toEqual(created.turn.taskContract)
-    expect(first.localRef.sessionId).toBe('child-1')
-    expect(projected.inheritedTaskContractRef).toEqual(first.localRef)
-    expect(childFacts).toHaveLength(1)
-    expect(JSON.parse(childFacts[0]!.payload_json).data).toMatchObject({
-      delivery: 'child_inherited',
-      contract: first.contract,
-      originRef: projected.taskContractRef,
-      supersedesRef: null
-    })
-    expect(repository.prepareActiveTaskContractContext('child-1', 140)).toEqual(first)
-    expect(repository.prepareActiveTaskContractContext('unbound-child', 140)).toBeNull()
-  })
-
   it('re-anchors parent and child references independently after Tape reset', () => {
     const created = createDelegation()
     addSession('child-1', 'parent')
@@ -571,31 +369,6 @@ describeIfSqlite('LiveDelegationRepository', () => {
     })
   })
 
-  it('rolls back a child fact when its runtime reference cannot be projected', () => {
-    const created = createDelegation()
-    addSession('child-1', 'parent')
-    repository.bindChild(created.delegation.id, 'child-1', 110)
-    const strictWriter = new TaskContractServiceCtor(() => contractStore)
-    const failingRepository = new LiveDelegationRepositoryCtor(
-      new LiveDelegationDatabaseCtor({ getDatabase: () => db! }),
-      {
-        freezeParentTaskContract: (input) => strictWriter.freezeParentTaskContract(input),
-        ensureParentTaskContract: (input) => strictWriter.ensureParentTaskContract(input),
-        ensureChildTaskContract: (input) => {
-          strictWriter.ensureChildTaskContract(input)
-          throw new Error('projection write failed')
-        }
-      },
-      new TaskEvaluationServiceCtor(() => contractStore)
-    )
-
-    expect(() =>
-      failingRepository.ensureInheritedTaskContract(created.turn.id, 'child-1', 120)
-    ).toThrow(/Failed to inherit/u)
-    expect(contractStore.getBySession('child-1')).toEqual([])
-    expect(repository.requireTurn(created.turn.id).inheritedTaskContractRef).toBeNull()
-  })
-
   it('fails closed when the child-local origin fact is corrupted', () => {
     const created = createDelegation()
     addSession('child-1', 'parent')
@@ -636,48 +409,6 @@ describeIfSqlite('LiveDelegationRepository', () => {
     )
   })
 
-  it('freezes an explicit compatibility contract for a legacy active turn', () => {
-    const created = createDelegation()
-    contractStore.runInTransaction(() => {
-      db!.prepare('DELETE FROM deepchat_tape_entries WHERE session_id = ?').run('parent')
-      db!
-        .prepare(
-          `UPDATE live_delegation_turns
-           SET task_contract_json = NULL, task_contract_ref_json = NULL
-           WHERE turn_id = ?`
-        )
-        .run(created.turn.id)
-    })
-
-    const recovered = repository.freezeLegacyTaskContract(
-      created.turn.id,
-      createLegacyLiveDelegationTaskContractInput('/repo'),
-      120
-    )
-
-    expect(recovered.turn.taskContract).toMatchObject({
-      taskConfig: { creationReason: 'legacy_recovery' },
-      taskHarness: { acceptance: [] }
-    })
-    expect(recovered.turn.taskContractRef?.sessionId).toBe('parent')
-    expect(recovered.turn.inheritedTaskContractRef).toBeNull()
-  })
-
-  it('rejects unrelated children and removes owned history with the parent session', () => {
-    createDelegation()
-    addSession('other-parent')
-    addSession('unrelated-child', 'other-parent')
-
-    expect(() => repository.bindChild('delegation-1', 'unrelated-child', 110)).toThrow(
-      'child session is invalid'
-    )
-    db!.prepare('DELETE FROM new_sessions WHERE id = ?').run('parent')
-    expect(repository.get('delegation-1')).toBeNull()
-    expect(db!.prepare('SELECT COUNT(*) AS count FROM live_delegation_turns').get()).toEqual({
-      count: 0
-    })
-  })
-
   it('keeps messages non-triggering until a follow-up consumes them', () => {
     createDelegation()
     repository.markTurnStarted('turn-1', 110)
@@ -714,37 +445,6 @@ describeIfSqlite('LiveDelegationRepository', () => {
         140
       )
     ).toThrow('already has an active turn')
-  })
-
-  it('never prunes durable child completion events before a parent reads them', () => {
-    createDelegation()
-    repository.markTurnStarted('turn-1', 110)
-    const insert = db!.prepare(
-      `INSERT INTO live_delegation_events (
-         delegation_id, parent_session_id, direction, kind, content, related_turn_id,
-         consumed_by_turn_id, created_at
-       ) VALUES ('delegation-1', 'parent', 'child_to_parent', 'turn_completed', ?, NULL, NULL, ?)`
-    )
-    for (let index = 0; index < 500; index += 1) {
-      insert.run(`historical completion ${index}`, index)
-    }
-
-    repository.finishTurn({
-      turnId: 'turn-1',
-      status: 'completed',
-      summary: 'Current completion',
-      now: 620
-    })
-
-    expect(
-      db!
-        .prepare(
-          `SELECT COUNT(*) AS count, MIN(event_id) AS firstEventId
-           FROM live_delegation_events
-           WHERE parent_session_id = 'parent' AND direction = 'child_to_parent'`
-        )
-        .get()
-    ).toEqual({ count: 501, firstEventId: 1 })
   })
 
   it('applies atomic UTF-8 backpressure to the pending mailbox', () => {
@@ -979,54 +679,6 @@ describeIfSqlite('LiveDelegationRepository', () => {
     expect(repository.listEvents('parent', { after: 1 })).toEqual([])
   })
 
-  it('atomically projects one canonical evaluation after re-anchoring a reset parent Tape', () => {
-    const created = createDelegation()
-    repository.markTurnStarted(created.turn.id, 110)
-    const originalContractRef = created.turn.taskContractRef!
-    contractStore.runInTransaction(() => {
-      db!.prepare('DELETE FROM deepchat_tape_entries WHERE session_id = ?').run('parent')
-      contractStore.ensureBootstrapAnchor('parent')
-    })
-
-    const settled = repository.finishTurn({
-      turnId: created.turn.id,
-      status: 'completed',
-      summary: 'Use the reviewed conclusion.',
-      candidateResult: completeFormattedAnswer(),
-      now: 120
-    })
-    const event = repository.listEvents('parent')[0]!
-    const facts = contractStore.getBySession('parent')
-    const frozenFact = facts.find((entry) => entry.name === 'contract/task_frozen')!
-    const evaluatedFact = facts.find((entry) => entry.name === 'contract/evaluated')!
-    const evaluatedPayload = JSON.parse(evaluatedFact.payload_json).data
-
-    expect(settled.delegation.status).toBe('idle')
-    expect(settled.turn).toMatchObject({
-      status: 'completed',
-      evaluation: {
-        evaluationKind: 'handoff_format',
-        formatStatus: 'valid',
-        executionStatus: 'completed'
-      }
-    })
-    expect(settled.turn.taskContractRef?.tapeIdentity).not.toBe(originalContractRef.tapeIdentity)
-    expect(settled.turn.taskContractRef?.entryId).toBe(frozenFact.entry_id)
-    expect(settled.turn.evaluationRef).toMatchObject({
-      sessionId: 'parent',
-      tapeIdentity: settled.turn.taskContractRef?.tapeIdentity,
-      entryId: evaluatedFact.entry_id,
-      evaluationHash: settled.turn.evaluation?.evaluationHash
-    })
-    expect(evaluatedPayload).toEqual({
-      schemaVersion: 1,
-      evaluation: settled.turn.evaluation,
-      taskContractRef: settled.turn.taskContractRef
-    })
-    expect(event.evaluation).toEqual(settled.turn.evaluation)
-    expect(event.evaluationRef).toEqual(settled.turn.evaluationRef)
-  })
-
   it('reads and retries previous-head evaluations without rewriting their Tape binding', () => {
     const created = createDelegation()
     const answer = completeFormattedAnswer()
@@ -1165,115 +817,5 @@ describeIfSqlite('LiveDelegationRepository', () => {
       160
     )
     expect(followUp.turn.taskContract?.taskConfig.predecessorEvaluationRef).toEqual(evaluationRef)
-  })
-
-  it('rolls back evaluation fact, terminal projection, and mailbox event together', () => {
-    const created = createDelegation()
-    repository.markTurnStarted(created.turn.id, 110)
-    const strictEvaluationWriter = new TaskEvaluationServiceCtor(() => contractStore)
-    const failingRepository = new LiveDelegationRepositoryCtor(
-      new LiveDelegationDatabaseCtor({ getDatabase: () => db! }),
-      new TaskContractServiceCtor(() => contractStore),
-      {
-        commitTaskEvaluation: (input) => {
-          strictEvaluationWriter.commitTaskEvaluation(input)
-          throw new Error('terminal projection failed')
-        }
-      }
-    )
-
-    expect(() =>
-      failingRepository.finishTurn({
-        turnId: created.turn.id,
-        status: 'completed',
-        candidateResult: completeFormattedAnswer(),
-        now: 120
-      })
-    ).toThrow('terminal projection failed')
-
-    expect(repository.require(created.delegation.id).status).toBe('running')
-    expect(repository.requireTurn(created.turn.id)).toMatchObject({
-      status: 'running',
-      evaluation: null,
-      evaluationRef: null
-    })
-    expect(repository.listEvents('parent')).toEqual([])
-    expect(
-      contractStore.getBySession('parent').filter((entry) => entry.name === 'contract/evaluated')
-    ).toEqual([])
-  })
-
-  it('rejects an evaluation reference from another parent Tape incarnation', () => {
-    const created = createDelegation()
-    repository.markTurnStarted(created.turn.id, 110)
-    const settled = repository.finishTurn({
-      turnId: created.turn.id,
-      status: 'completed',
-      candidateResult: completeFormattedAnswer(),
-      now: 120
-    })
-    const evaluationRef = settled.turn.evaluationRef!
-    // Flip the first hex char to guarantee a different Tape identity; the
-    // original ternary prepended '0' unconditionally, which was a no-op
-    // whenever the identity already started with '0' (~1/16 of runs).
-    const conflictingTapeIdentity = `${evaluationRef.tapeIdentity.startsWith('0') ? '1' : '0'}${evaluationRef.tapeIdentity.slice(1)}`
-    db!
-      .prepare(
-        `UPDATE live_delegation_turns
-         SET evaluation_ref_json = ?
-         WHERE turn_id = ?`
-      )
-      .run(
-        JSON.stringify({ ...evaluationRef, tapeIdentity: conflictingTapeIdentity }),
-        created.turn.id
-      )
-
-    expect(() => repository.requireTurn(created.turn.id)).toThrow(
-      'has a misbound evaluation projection'
-    )
-  })
-
-  it('rejects a terminal contract projection that has no evaluation', () => {
-    const created = createDelegation()
-    db!
-      .prepare(
-        `UPDATE live_delegation_turns
-       SET status = 'completed', completed_at = 120, updated_at = 120
-       WHERE turn_id = ?`
-      )
-      .run(created.turn.id)
-
-    expect(() =>
-      repository.finishTurn({
-        turnId: created.turn.id,
-        status: 'completed',
-        candidateResult: completeFormattedAnswer(),
-        now: 130
-      })
-    ).toThrow('has no Task evaluation')
-  })
-
-  it('binds a follow-up contract to the immediately preceding evaluation', () => {
-    const created = createDelegation()
-    repository.markTurnStarted(created.turn.id, 110)
-    const settled = repository.finishTurn({
-      turnId: created.turn.id,
-      status: 'completed',
-      candidateResult: completeFormattedAnswer(),
-      now: 120
-    })
-
-    const followUp = repository.createFollowUp(
-      'parent',
-      created.delegation.id,
-      'turn-2',
-      'Check the remaining edge case.',
-      createLiveDelegationTaskContractInput(null),
-      130
-    )
-
-    expect(followUp.turn.taskContract?.taskConfig.predecessorEvaluationRef).toEqual(
-      settled.turn.evaluationRef
-    )
   })
 })

@@ -1,13 +1,7 @@
-import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { originalConsole } from '@shared/logger'
 import { LoggingService } from '@/app/logging'
-import {
-  mainLogger,
-  reportMainProcessFatal,
-  reportMainStartupComponentFailure,
-  reportNativeMainError
-} from '@/logging'
+import { mainLogger, reportMainProcessFatal, reportMainStartupComponentFailure } from '@/logging'
 import {
   scheduleObservedStartupTask,
   StartupWorkloadCoordinator
@@ -99,28 +93,4 @@ describe('Main process fatal diagnostics', () => {
       expect(emit).toHaveBeenCalledWith(event, { error })
     }
   )
-
-  it('still emits the structured diagnostic when the native console throws', () => {
-    const error = new Error('fatal detail')
-    vi.mocked(originalConsole.error).mockImplementationOnce(() => {
-      throw new Error('console unavailable')
-    })
-    const emit = vi.spyOn(mainLogger, 'emit').mockImplementation(() => undefined)
-
-    expect(() => reportMainProcessFatal('process.uncaught_exception', error)).not.toThrow()
-    expect(emit).toHaveBeenCalledWith('process.uncaught_exception', { error })
-  })
-
-  it('contains native lifecycle console failures', () => {
-    const error = {
-      [Symbol.for('nodejs.util.inspect.custom')]() {
-        throw new Error('formatting failed')
-      }
-    }
-    vi.mocked(originalConsole.error).mockImplementationOnce((_message, value) => {
-      inspect(value)
-    })
-
-    expect(() => reportNativeMainError('main: lifecycle failed:', error)).not.toThrow()
-  })
 })

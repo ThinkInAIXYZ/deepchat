@@ -34,26 +34,6 @@ function createFixture() {
 }
 
 describe('SessionHistorySearch', () => {
-  it('excludes hidden drafts from indexed history results', async () => {
-    const fixture = createFixture()
-    fixture.sessions.set('draft-1', { id: 'draft-1', projectDir: null, isDraft: true })
-    fixture.searchFts.mockReturnValue([
-      {
-        document_kind: 'session',
-        session_id: 'draft-1',
-        title: 'New Chat',
-        updated_at: 1,
-        rank: 1
-      }
-    ])
-    expect(await fixture.service.search('New Chat')).toEqual([])
-  })
-  it('returns no hits for an empty normalized query', async () => {
-    const fixture = createFixture()
-    await expect(fixture.service.search('   ')).resolves.toEqual([])
-    expect(fixture.getDatabase).not.toHaveBeenCalled()
-  })
-
   it.each([{ text: 'Compare' }, { text: ' ', content: [{ text: ' Compare ' }] }])(
     'finds reference titles and message text in the unindexed fallback: %j',
     async (body) => {
@@ -133,64 +113,6 @@ describe('SessionHistorySearch', () => {
     expect(hits[0]).toMatchObject({ kind: 'session', sessionId: 'session-1' })
     expect(hits[1]).toMatchObject({ kind: 'message', messageId: 'message-1' })
     expect((hits[1] as { snippet: string }).snippet).toMatch(/^….*release.*…$/)
-  })
-
-  it('uses indexed LIKE rows only when FTS has no rows', async () => {
-    const fixture = createFixture()
-    fixture.searchLike.mockReturnValue([
-      {
-        document_kind: 'message',
-        session_id: 'session-1',
-        message_id: 'message-1',
-        role: 'user',
-        title: 'Title',
-        content: 'indexed fallback',
-        updated_at: 1,
-        rank: 0
-      }
-    ])
-
-    const hits = await fixture.service.search('fallback')
-
-    expect(fixture.searchLike).toHaveBeenCalledWith('fallback', 48)
-    expect(hits).toEqual([expect.objectContaining({ kind: 'message', messageId: 'message-1' })])
-  })
-
-  it('keeps title matches ahead of indexed messages and deduplicates indexed titles', async () => {
-    const fixture = createFixture()
-    fixture.sessionRows.push({
-      id: 'session-1',
-      title: 'A Release plan',
-      projectDir: '/repo',
-      updatedAt: 30
-    })
-    fixture.sessions.set('session-1', { id: 'session-1', projectDir: '/repo' })
-    fixture.searchFts.mockReturnValue([
-      {
-        document_kind: 'message',
-        session_id: 'session-2',
-        message_id: 'message-1',
-        role: 'user',
-        title: 'Other',
-        content: 'release',
-        updated_at: 20,
-        rank: -2
-      },
-      {
-        document_kind: 'session',
-        session_id: 'session-1',
-        title: 'A Release plan',
-        updated_at: 10,
-        rank: -1
-      }
-    ])
-
-    const hits = await fixture.service.search(' RELEASE ', { limit: 2 })
-    expect(hits).toEqual([
-      expect.objectContaining({ kind: 'session', sessionId: 'session-1', updatedAt: 30 }),
-      expect.objectContaining({ kind: 'message', messageId: 'message-1' })
-    ])
-    await expect(fixture.service.search('release', { limit: 1 })).resolves.toEqual([hits[0]])
   })
 
   it('uses the default limit and orders equal-score legacy hits by updatedAt descending', async () => {

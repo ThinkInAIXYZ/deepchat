@@ -40,7 +40,7 @@
             <Input
               v-model="searchQueryBase"
               :placeholder="t('settings.provider.search')"
-              class="h-9 pr-8 text-sm backdrop-blur-lg border-border"
+              class="h-9 pr-8 text-sm border-border"
               @keydown.esc="clearSearch"
             />
             <!-- 搜索图标：在无内容时显示 -->
@@ -203,7 +203,7 @@
           <DcButton
             data-testid="provider-add-button"
             variant="outline"
-            class="w-full flex flex-row items-center gap-2 rounded-lg p-2 backdrop-blur-lg hover:bg-accent"
+            class="w-full flex flex-row items-center gap-2 rounded-lg p-2 hover:bg-accent"
             @click="openAddProviderFlow"
           >
             <Icon icon="lucide:plus" class="w-4 h-4 text-muted-foreground" />
@@ -632,7 +632,14 @@ let guideTargetSyncPending = false
 let providerDetailMutationObserver: MutationObserver | null = null
 
 const scheduleGuideTargetSync = () => {
-  if (guideTargetSyncPending) {
+  if (
+    guideTargetSyncPending ||
+    !(
+      selectProviderGuide.showGuide.value ||
+      providerApiKeyGuide.showGuide.value ||
+      providerModelGuide.showGuide.value
+    )
+  ) {
     return
   }
 
@@ -916,13 +923,13 @@ watch(
   () =>
     [
       route.params.providerId,
-      guideCandidateProviders.value.map((provider) => provider.id).join('|'),
+      selectProviderGuide.showGuide.value && guideCandidateProviders.value[0]?.id,
       showCatalog.value,
       selectProviderGuide.showGuide.value,
       providerApiKeyGuide.showGuide.value,
       providerModelGuide.showGuide.value,
-      activeProvider.value?.apiKey ?? '',
-      currentProviderModelGuideSignature.value
+      providerApiKeyGuide.showGuide.value && activeProvider.value?.apiKey,
+      providerModelGuide.showGuide.value && currentProviderModelGuideSignature.value
     ] as const,
   () => {
     scheduleGuideTargetSync()

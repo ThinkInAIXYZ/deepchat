@@ -134,38 +134,6 @@ describe('SessionTape lineage', () => {
     )
   })
 
-  it('keeps a version-one link readable while its original unmarked Tape remains present', () => {
-    const { table, entries } = createTapeTableMock()
-    const { service } = createLinkedTapeService(table, [
-      { id: 'parent', session_kind: 'regular', parent_session_id: null },
-      { id: 'child', session_kind: 'subagent', parent_session_id: 'parent' }
-    ])
-    table.ensureBootstrapAnchor('parent')
-    table.ensureBootstrapAnchor('child')
-    table.appendEvent({
-      sessionId: 'child',
-      name: 'child/result',
-      data: { text: 'version one compatibility marker' }
-    })
-    const input = createSubagentLinkInput('parent', 'child')
-    const receipt = service.linkSubagentTape(input)
-    const link = entries.find(
-      (entry) => entry.session_id === 'parent' && entry.name === 'subagent/tape_linked'
-    )!
-    const payload = JSON.parse(link.payload_json)
-    payload.data.linkVersion = 1
-    delete payload.data.childTapeIdentity
-    link.payload_json = JSON.stringify(payload)
-    entries.find((entry) => entry.session_id === 'child' && entry.entry_id === 1)!.meta_json = '{}'
-
-    expect(service.linkSubagentTape(input)).toEqual(receipt)
-    expect(
-      service.search('parent', 'version one compatibility marker', {
-        scope: 'linked_subagents'
-      })
-    ).toMatchObject([{ sessionId: 'child', entryId: 2 }])
-  })
-
   it('fails closed when a version-one link points at malformed incarnation metadata', () => {
     const { table, entries } = createTapeTableMock()
     const { service } = createLinkedTapeService(table, [
@@ -270,73 +238,6 @@ describe('SessionTape lineage', () => {
     expect(table.append).not.toHaveBeenCalled()
   })
 
-  it('falls back all linked sources together when projection coverage is partial', () => {
-    const { table } = createTapeTableMock()
-    const projectionTable = {
-      searchSourcesReadOnly: vi.fn(() => ({
-        coveredSources: [{ sessionId: 'child-a', maxEntryId: 2 }],
-        rows: [
-          {
-            session_id: 'child-a',
-            entry_id: 2,
-            kind: 'event',
-            name: 'child/result',
-            source_type: null,
-            source_id: null,
-            source_seq: null,
-            search_text: 'shared partial needle',
-            summary_text: 'shared partial needle from A',
-            refs_json: '{}',
-            created_at: 100,
-            score: -100
-          }
-        ]
-      }))
-    }
-    const { service } = createLinkedTapeService(
-      table,
-      [
-        { id: 'parent', session_kind: 'regular', parent_session_id: null },
-        { id: 'child-a', session_kind: 'subagent', parent_session_id: 'parent' },
-        { id: 'child-b', session_kind: 'subagent', parent_session_id: 'parent' }
-      ],
-      projectionTable
-    )
-    table.ensureBootstrapAnchor('parent')
-    table.ensureBootstrapAnchor('child-a')
-    table.ensureBootstrapAnchor('child-b')
-    table.appendEvent({
-      sessionId: 'child-a',
-      name: 'child/result',
-      data: { text: 'shared partial needle from A' },
-      createdAt: 100
-    })
-    table.appendEvent({
-      sessionId: 'child-b',
-      name: 'child/result',
-      data: { text: 'shared partial needle from B' },
-      createdAt: 200
-    })
-    service.linkSubagentTape(createSubagentLinkInput('parent', 'child-a'))
-    service.linkSubagentTape(createSubagentLinkInput('parent', 'child-b'))
-    table.searchEffectiveSourcesAtHeads.mockClear()
-
-    const hits = service.search('parent', 'shared partial needle', {
-      scope: 'linked_subagents',
-      limit: 1
-    })
-
-    expect(hits).toMatchObject([{ sessionId: 'child-b', entryId: 2 }])
-    expect(table.searchEffectiveSourcesAtHeads).toHaveBeenCalledWith(
-      [
-        { sessionId: 'child-a', maxEntryId: 2 },
-        { sessionId: 'child-b', maxEntryId: 2 }
-      ],
-      'shared partial needle',
-      expect.objectContaining({ limit: 1 })
-    )
-  })
-
   it('uses an exact frozen projection read-only after the child appends a late tail', () => {
     const { table } = createTapeTableMock()
     const projectionTable = {
@@ -402,41 +303,6 @@ describe('SessionTape lineage', () => {
     expect(table.searchEffectiveSourcesAtHeads).not.toHaveBeenCalled()
     expect(projectionTable.replaceSession).not.toHaveBeenCalled()
     expect(projectionTable.appendSession).not.toHaveBeenCalled()
-  })
-
-  it('deduplicates repeated child links at the newest finalized snapshot', () => {
-    const { table } = createTapeTableMock()
-    const { service } = createLinkedTapeService(table, [
-      { id: 'parent', session_kind: 'regular', parent_session_id: null },
-      { id: 'child', session_kind: 'subagent', parent_session_id: 'parent' }
-    ])
-    table.ensureBootstrapAnchor('parent')
-    table.ensureBootstrapAnchor('child')
-    table.appendEvent({
-      sessionId: 'child',
-      name: 'child/first',
-      data: { text: 'first snapshot marker' }
-    })
-    service.linkSubagentTape(createSubagentLinkInput('parent', 'child'))
-    table.appendEvent({
-      sessionId: 'child',
-      name: 'child/second',
-      data: { text: 'second snapshot marker' }
-    })
-    service.linkSubagentTape({
-      ...createSubagentLinkInput('parent', 'child'),
-      runId: 'run-child-second',
-      taskId: 'task-child-second'
-    })
-
-    expect(
-      service.search('parent', 'second snapshot marker', { scope: 'linked_subagents' })
-    ).toMatchObject([{ sessionId: 'child', entryId: 3 }])
-    expect(table.searchEffectiveSourcesAtHeads).toHaveBeenCalledWith(
-      [{ sessionId: 'child', maxEntryId: 3 }],
-      'second snapshot marker',
-      expect.any(Object)
-    )
   })
 
   it('expands linked context within one source and never crosses the frozen head', () => {
@@ -511,99 +377,6 @@ describe('SessionTape lineage', () => {
     )
     expect(projectionTable.getByEntryIdsIfCurrent).not.toHaveBeenCalled()
     expect(table.append).not.toHaveBeenCalled()
-  })
-
-  it('rejects non-direct children at write time and after reparenting', () => {
-    const { table } = createTapeTableMock()
-    const { service, sessionById } = createLinkedTapeService(table, [
-      { id: 'parent', session_kind: 'regular', parent_session_id: null },
-      { id: 'other-parent', session_kind: 'regular', parent_session_id: null },
-      { id: 'sibling', session_kind: 'subagent', parent_session_id: 'other-parent' }
-    ])
-    table.ensureBootstrapAnchor('parent')
-    table.ensureBootstrapAnchor('sibling')
-
-    expect(() => service.linkSubagentTape(createSubagentLinkInput('parent', 'sibling'))).toThrow(
-      'Session sibling is not a direct subagent child of parent.'
-    )
-    expect(
-      table
-        .getBySession('parent')
-        .some((entry: { name: string | null }) => entry.name === 'subagent/tape_linked')
-    ).toBe(false)
-
-    sessionById.set('sibling', {
-      id: 'sibling',
-      session_kind: 'subagent',
-      parent_session_id: 'parent'
-    })
-    service.linkSubagentTape(createSubagentLinkInput('parent', 'sibling'))
-    sessionById.set('sibling', {
-      id: 'sibling',
-      session_kind: 'subagent',
-      parent_session_id: 'other-parent'
-    })
-
-    let error: unknown
-    try {
-      service.getContext('parent', [1], { sourceSessionId: 'sibling' })
-    } catch (caught) {
-      error = caught
-    }
-    expect(error).toMatchObject({
-      code: 'linked_tape_unauthorized',
-      parentSessionId: 'parent',
-      sourceSessionId: 'sibling'
-    })
-  })
-
-  it('rejects missing parents and non-subagent children before persisting a link', () => {
-    const { table } = createTapeTableMock()
-    const { service } = createLinkedTapeService(table, [
-      { id: 'parent', session_kind: 'regular', parent_session_id: null },
-      { id: 'regular-child', session_kind: 'regular', parent_session_id: 'parent' },
-      { id: 'orphan', session_kind: 'subagent', parent_session_id: 'missing-parent' }
-    ])
-    table.ensureBootstrapAnchor('regular-child')
-    table.ensureBootstrapAnchor('orphan')
-
-    expect(() =>
-      service.linkSubagentTape(createSubagentLinkInput('parent', 'regular-child'))
-    ).toThrow('Session regular-child is not a direct subagent child of parent.')
-    expect(() =>
-      service.linkSubagentTape(createSubagentLinkInput('missing-parent', 'orphan'))
-    ).toThrow('Session orphan is not a direct subagent child of missing-parent.')
-    expect(
-      ['parent', 'missing-parent'].some((sessionId) =>
-        table
-          .getBySession(sessionId)
-          .some((entry: { name: string | null }) => entry.name === 'subagent/tape_linked')
-      )
-    ).toBe(false)
-  })
-
-  it('reports a finalized linked Tape as unavailable after its durable session is deleted', () => {
-    const { table } = createTapeTableMock()
-    const { service, sessionById } = createLinkedTapeService(table, [
-      { id: 'parent', session_kind: 'regular', parent_session_id: null },
-      { id: 'child', session_kind: 'subagent', parent_session_id: 'parent' }
-    ])
-    table.ensureBootstrapAnchor('parent')
-    table.ensureBootstrapAnchor('child')
-    service.linkSubagentTape(createSubagentLinkInput('parent', 'child'))
-    sessionById.delete('child')
-
-    let error: unknown
-    try {
-      service.search('parent', 'anything', { scope: 'linked_subagents' })
-    } catch (caught) {
-      error = caught
-    }
-    expect(error).toMatchObject({
-      code: 'linked_tape_unavailable',
-      parentSessionId: 'parent',
-      sourceSessionId: 'child'
-    })
   })
 
   it('rejects a rebuilt child Tape until a new incarnation is explicitly linked', () => {

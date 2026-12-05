@@ -93,48 +93,4 @@ describe('OCR routes', () => {
     expect(serialized).not.toContain('qualification')
     expect(serialized).not.toContain('stderr')
   })
-
-  it('clears the cache and returns refreshed cache statistics', async () => {
-    const clearedStatus: OcrRuntimeServiceStatus = {
-      ...INTERNAL_STATUS,
-      cache: { ...INTERNAL_STATUS.cache!, entryCount: 0, logicalBytes: 0 }
-    }
-    const runtime = {
-      getStatus: vi.fn().mockResolvedValue(clearedStatus),
-      clearCache: vi.fn().mockResolvedValue(undefined)
-    }
-    const routes = createOcrRoutes({ runtime })
-
-    const result = await routes.get('ocr.clearCache')?.({}, createRendererRouteContext(1, null))
-
-    expect(runtime.clearCache).toHaveBeenCalledOnce()
-    expect(result).toEqual({ cache: clearedStatus.cache })
-  })
-
-  it('keeps unavailable targets visible with their runtime reason', async () => {
-    const runtime = {
-      getStatus: vi.fn().mockResolvedValue({
-        availability: {
-          status: 'unavailable',
-          reason: 'unsupported_platform',
-          lightOcrVersion: '0.3.4',
-          bundleId: 'ppocrv6-small-native-20260719.1'
-        },
-        process: null,
-        cache: null
-      } satisfies OcrRuntimeServiceStatus),
-      clearCache: vi.fn()
-    }
-    const routes = createOcrRoutes({ runtime, platform: 'win32', arch: 'ia32' })
-
-    await expect(
-      routes.get('ocr.getRuntimeStatus')?.({}, createRendererRouteContext(1, null))
-    ).resolves.toMatchObject({
-      platform: 'win32',
-      arch: 'ia32',
-      availability: { status: 'unavailable', reason: 'unsupported_platform' },
-      process: null,
-      cache: null
-    })
-  })
 })

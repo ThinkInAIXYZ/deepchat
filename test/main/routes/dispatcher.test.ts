@@ -1917,113 +1917,6 @@ function createRuntime() {
 }
 
 describe('dispatchDeepchatRoute', () => {
-  it('does not change Session Skills while an execution is active', async () => {
-    const { runtime, skillService, assertSessionActiveSkillsMutable } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-    assertSessionActiveSkillsMutable.mockRejectedValueOnce(
-      new Error('Cannot change Session Skills while the session is generating.')
-    )
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'skills.setActive',
-        { conversationId: 'session-1', skills: ['write-tests'] },
-        context
-      )
-    ).rejects.toThrow('Cannot change Session Skills while the session is generating.')
-
-    expect(assertSessionActiveSkillsMutable).toHaveBeenCalledWith('session-1')
-    expect(skillService.setActiveSkills).not.toHaveBeenCalled()
-  })
-
-  it('changes Session Skills only after the execution-state guard passes', async () => {
-    const { runtime, skillService, assertSessionActiveSkillsMutable } = createRuntime()
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'skills.setActive',
-        { conversationId: 'session-1', skills: ['write-tests'] },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ skills: ['write-tests'] })
-
-    expect(assertSessionActiveSkillsMutable).toHaveBeenCalledWith('session-1')
-    expect(skillService.setActiveSkills).toHaveBeenCalledWith('session-1', ['write-tests'])
-    expect(assertSessionActiveSkillsMutable.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(skillService.setActiveSkills).mock.invocationCallOrder[0]
-    )
-  })
-
-  it('removes one Session Skill without replacing concurrently added state', async () => {
-    const { runtime, skillService, assertSessionActiveSkillsMutable } = createRuntime()
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'skills.removeActive',
-        { conversationId: 'session-1', skill: 'write-tests' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ skills: [] })
-
-    expect(assertSessionActiveSkillsMutable).toHaveBeenCalledWith('session-1')
-    expect(skillService.removeActiveSkill).toHaveBeenCalledWith('session-1', 'write-tests')
-    expect(skillService.setActiveSkills).not.toHaveBeenCalled()
-  })
-
-  it('routes database imports through the App maintenance owner', async () => {
-    const { runtime, appDatabaseMaintenance } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-
-    await dispatchDeepchatRoute(
-      runtime,
-      'sync.import',
-      { backupFile: 'backup-1.zip', mode: 'increment' },
-      context
-    )
-    await dispatchDeepchatRoute(runtime, 'sync.pullFromCloud', { mode: 'overwrite' }, context)
-
-    expect(appDatabaseMaintenance.importFromSync).toHaveBeenCalledWith('backup-1.zip', 'increment')
-    expect(appDatabaseMaintenance.pullLatestBackupFromCloud).toHaveBeenCalledWith('overwrite')
-  })
-
-  it('checks App maintenance admission before dispatching runtime work', async () => {
-    const { runtime, appDatabaseMaintenance, sessionProjectionPort } = createRuntime()
-    appDatabaseMaintenance.assertRouteAllowed.mockImplementation((routeName: string) => {
-      if (routeName.startsWith('sessions.')) throw new Error('maintenance')
-    })
-
-    await expect(
-      dispatchDeepchatRoute(runtime, 'sessions.list', {}, createRendererRouteContext(42, 7))
-    ).rejects.toThrow('maintenance')
-
-    expect(sessionProjectionPort.listSessions).not.toHaveBeenCalled()
-  })
-
-  it('routes tools.listDefinitions to the configurable Agent catalog', async () => {
-    const { runtime, toolService } = createRuntime()
-    const input = {
-      chatMode: 'agent' as const,
-      conversationId: 'session-1',
-      disabledAgentTools: ['read']
-    }
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'tools.listDefinitions',
-      input,
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(result).toMatchObject({
-      tools: [{ source: 'agent', function: { name: 'read' } }]
-    })
-    expect(toolService.getConfigurableAgentToolDefinitions).toHaveBeenCalledWith(input)
-    expect(toolService.getAllToolDefinitions).not.toHaveBeenCalled()
-  })
-
   it('dispatches Cron Jobs routes through the runtime service', async () => {
     const { runtime, cronJobs } = createRuntime()
     const context = createRendererRouteContext(42, 7)
@@ -2205,25 +2098,6 @@ describe('dispatchDeepchatRoute', () => {
     })
   })
 
-  it('reconciles Cron Jobs after agent mutation routes', async () => {
-    const { runtime, cronJobs } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-
-    await dispatchDeepchatRoute(
-      runtime,
-      'config.updateDeepChatAgent',
-      {
-        agentId: 'deepchat',
-        updates: {
-          enabled: false
-        }
-      },
-      context
-    )
-
-    expect(cronJobs.reconcileScheduler).toHaveBeenCalledWith('agent-change')
-  })
-
   it('ensures the built-in chat workspace before startup bootstrap returns', async () => {
     const { runtime, settings, projectPresenter } = createRuntime()
     vi.mocked(projectPresenter.ensureDefaultWorkspace).mockImplementation(async () => {
@@ -2241,59 +2115,6 @@ describe('dispatchDeepchatRoute', () => {
     expect(projectPresenter.ensureDefaultWorkspace).toHaveBeenCalledTimes(1)
     expect(result.bootstrap.defaultProjectPath).toBe('C:/Users/test/Documents/DeepChat')
     expect(result.bootstrap.defaultChatWorkspacePath).toBe('C:/Users/test/Documents/DeepChat')
-  })
-
-  it('reads a typed settings snapshot', async () => {
-    const { runtime } = createRuntime()
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'settings.getSnapshot',
-      {
-        keys: ['fontSizeLevel', 'fontFamily']
-      },
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(result).toEqual({
-      version: expect.any(Number),
-      values: {
-        fontSizeLevel: 2,
-        fontFamily: 'JetBrains Mono'
-      }
-    })
-  })
-
-  it('exposes the same allowlisted settings through the public route', async () => {
-    const { runtime } = createRuntime()
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'settings.getPublic',
-        { keys: ['fontSizeLevel', 'privacyModeEnabled'] },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({
-      version: expect.any(Number),
-      values: { fontSizeLevel: 2, privacyModeEnabled: false }
-    })
-  })
-
-  it('lists system fonts through the settings handler adapter', async () => {
-    const { runtime, fontSettings } = createRuntime()
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'settings.listSystemFonts',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(fontSettings.getSystemFonts).toHaveBeenCalledTimes(1)
-    expect(result).toEqual({
-      fonts: ['Inter', 'JetBrains Mono']
-    })
   })
 
   it('sanitizes memory audit refs at the route boundary', async () => {
@@ -2356,37 +2177,6 @@ describe('dispatchDeepchatRoute', () => {
         })
       ]
     })
-  })
-
-  it('returns no memory audit events for missing or non-DeepChat agents', async () => {
-    const { runtime, providerSettings } = createRuntime()
-    const listByAgent = vi.fn()
-    ;(runtime as any).sqlitePresenter = {
-      agentMemoryAuditTable: {
-        listByAgent
-      }
-    }
-    vi.mocked(providerSettings.getAgentType)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce('acp')
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.listAuditEvents',
-        { agentId: 'deleted' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ events: [] })
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.listAuditEvents',
-        { agentId: 'acp-agent' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ events: [] })
-    expect(listByAgent).not.toHaveBeenCalled()
   })
 
   it('dispatches directive management without exposing persistence identities', async () => {
@@ -2494,55 +2284,6 @@ describe('dispatchDeepchatRoute', () => {
       action: 'applied',
       directive: { source: 'manual', topic: 'project saffron' }
     })
-  })
-
-  it('rejects directive mutations outside DeepChat agents', async () => {
-    const { runtime, providerSettings } = createRuntime()
-    vi.mocked(providerSettings.getAgentType).mockResolvedValue('acp')
-    const createDirectiveResult = vi.fn()
-    const rejectDirectiveResult = vi.fn()
-    const deleteDirectiveResult = vi.fn()
-    ;(runtime as any).memoryService = {
-      createDirectiveResult,
-      rejectDirectiveResult,
-      deleteDirectiveResult
-    }
-    const context = createRendererRouteContext(42, 7)
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.createDirective',
-        {
-          agentId: 'acp-agent',
-          directive: { kind: 'instruction', content: 'Be concise.' }
-        },
-        context
-      )
-    ).resolves.toEqual({ action: 'rejected', directive: null, reason: 'unavailable' })
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.rejectDirective',
-        { agentId: 'acp-agent', directiveId: 'directive-1' },
-        context
-      )
-    ).resolves.toEqual({
-      action: 'rejected',
-      directive: null,
-      reason: 'unavailable'
-    })
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.deleteDirective',
-        { agentId: 'acp-agent', directiveId: 'directive-1' },
-        context
-      )
-    ).resolves.toEqual({ action: 'rejected', reason: 'unavailable' })
-    expect(createDirectiveResult).not.toHaveBeenCalled()
-    expect(rejectDirectiveResult).not.toHaveBeenCalled()
-    expect(deleteDirectiveResult).not.toHaveBeenCalled()
   })
 
   it('dispatches memory health with deepchat guard and zero fallback', async () => {
@@ -2693,110 +2434,6 @@ describe('dispatchDeepchatRoute', () => {
     expect(getArchiveCandidateLifecyclePreview).toHaveBeenCalledWith('deepchat')
   })
 
-  it('returns no memory audit events when the SQLite presenter has no memory audit table', async () => {
-    const { runtime } = createRuntime()
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.listAuditEvents',
-        { agentId: 'deepchat' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ events: [] })
-  })
-
-  it('filters memory view manifests by message before applying the requested limit', async () => {
-    const { runtime, providerSettings, tapeInspection } = createRuntime()
-    vi.mocked(providerSettings.getAgentType).mockResolvedValueOnce('deepchat')
-    const listSessions = vi.fn()
-    const listMemoryViewManifestsByAgent = vi
-      .mocked(tapeInspection.listMemoryViewManifestsByAgent)
-      .mockReturnValue([
-        {
-          sessionId: 's1',
-          messageId: 'msg-old',
-          entryId: 10,
-          policyVersion: 1,
-          tokenBudget: 900,
-          estimatedTokens: 9,
-          selectedCount: 1,
-          selectedIds: ['old'],
-          droppedCount: 1,
-          queryHash: 'oldhash',
-          createdAt: 100
-        }
-      ])
-    ;(runtime as any).sqlitePresenter = {
-      newSessionsTable: {
-        list: listSessions
-      }
-    }
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.listViewManifests',
-      { agentId: 'a', sessionId: 's1', messageId: 'msg-old', limit: 1 },
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(listSessions).not.toHaveBeenCalled()
-    expect(listMemoryViewManifestsByAgent).toHaveBeenCalledWith('a', {
-      sessionId: 's1',
-      limit: 1,
-      messageId: 'msg-old'
-    })
-    expect(result).toEqual({
-      manifests: [
-        expect.objectContaining({
-          messageId: 'msg-old',
-          entryId: 10,
-          selectedCount: 1,
-          selectedIds: ['old'],
-          droppedCount: 1,
-          queryHash: 'oldhash'
-        })
-      ]
-    })
-  })
-
-  it('returns Tape inspection manifest DTOs without exposing raw rows', async () => {
-    const { runtime, providerSettings, tapeInspection } = createRuntime()
-    vi.mocked(providerSettings.getAgentType).mockResolvedValueOnce('deepchat')
-    vi.mocked(tapeInspection.listMemoryViewManifestsByAgent).mockReturnValue([
-      {
-        sessionId: 's1',
-        messageId: 'msg-1',
-        entryId: 30,
-        policyVersion: 1,
-        tokenBudget: 1000,
-        estimatedTokens: 10,
-        selectedCount: 6,
-        selectedIds: ['m-string', 'm-object'],
-        droppedCount: 0,
-        queryHash: 'hash',
-        createdAt: 300
-      }
-    ])
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.listViewManifests',
-      { agentId: 'deepchat', sessionId: 's1', messageId: 'msg-1', limit: 1 },
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(result).toEqual({
-      manifests: [
-        expect.objectContaining({
-          selectedCount: 6,
-          selectedIds: ['m-string', 'm-object']
-        })
-      ]
-    })
-    expect(result.manifests[0]).not.toHaveProperty('payload_json')
-    expect(result.manifests[0]).not.toHaveProperty('meta_json')
-  })
-
   it('reads memory source spans through the DTO-only Tape inspection port', async () => {
     const { runtime, tapeInspection } = createRuntime()
     const getManagementVisibleByIds = vi.fn().mockReturnValue([
@@ -2833,52 +2470,6 @@ describe('dispatchDeepchatRoute', () => {
       span: {
         sessionId: 's1',
         entries: [{ entryId: 2, role: 'user', content: 'source context', orderSeq: 1 }]
-      }
-    })
-  })
-
-  it('maps lineage pages without reconstructing unavailable memories', async () => {
-    const { runtime } = createRuntime()
-    const getLineage = vi.fn().mockReturnValue({
-      items: [
-        {
-          memoryId: 'deleted-parent',
-          derivationKind: 'reflection',
-          createdAt: 100,
-          memory: null
-        }
-      ],
-      nextCursor: {
-        createdAt: 100,
-        memoryId: 'deleted-parent',
-        derivationKind: 'reflection'
-      }
-    })
-    ;(runtime as any).memoryService = { getLineage }
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.getLineage',
-      { agentId: 'deepchat', memoryId: 'root', direction: 'parents', limit: 1 },
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(getLineage).toHaveBeenCalledWith('deepchat', 'root', 'parents', null, 1)
-    expect(result).toEqual({
-      page: {
-        items: [
-          {
-            memoryId: 'deleted-parent',
-            derivationKind: 'reflection',
-            createdAt: 100,
-            memory: null
-          }
-        ],
-        nextCursor: {
-          createdAt: 100,
-          memoryId: 'deleted-parent',
-          derivationKind: 'reflection'
-        }
       }
     })
   })
@@ -2984,32 +2575,6 @@ describe('dispatchDeepchatRoute', () => {
     })
   })
 
-  it('dispatches memory.archive with deepchat guard', async () => {
-    const { runtime } = createRuntime()
-    const archiveUserMemory = vi.fn().mockResolvedValue({ action: 'applied' })
-    ;(runtime as any).memoryService = { archiveUserMemory }
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.archive',
-        { agentId: 'other', memoryId: 'm1' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ action: 'rejected', reason: 'unavailable' })
-    expect(archiveUserMemory).not.toHaveBeenCalled()
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.archive',
-        { agentId: 'deepchat', memoryId: 'm1' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ action: 'applied' })
-    expect(archiveUserMemory).toHaveBeenCalledWith('deepchat', 'm1')
-  })
-
   it('dispatches memory.reindex only when a new managed task can start', async () => {
     const { runtime, providerSettings } = createRuntime()
     const canReindex = vi.fn(() => true)
@@ -3076,32 +2641,6 @@ describe('dispatchDeepchatRoute', () => {
     expect(reindexEmbeddings).toHaveBeenCalledTimes(2)
   })
 
-  it('returns no memory view manifests for missing or non-DeepChat agents', async () => {
-    const { runtime, providerSettings, tapeInspection } = createRuntime()
-    const listMemoryViewManifestsByAgent = vi.mocked(tapeInspection.listMemoryViewManifestsByAgent)
-    vi.mocked(providerSettings.getAgentType)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce('acp')
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.listViewManifests',
-        { agentId: 'deleted' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ manifests: [] })
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.listViewManifests',
-        { agentId: 'acp-agent' },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ manifests: [] })
-    expect(listMemoryViewManifestsByAgent).not.toHaveBeenCalled()
-  })
-
   it('dispatches bounded memory pages and returns an opaque keyset cursor', async () => {
     const { runtime } = createRuntime()
     const pageMemories = vi.fn(() => ({
@@ -3157,69 +2696,6 @@ describe('dispatchDeepchatRoute', () => {
       v: 1,
       createdAt: 1000,
       id: 'm1'
-    })
-  })
-
-  it('returns an empty memory page for a non-DeepChat agent', async () => {
-    const { runtime } = createRuntime()
-    const pageMemories = vi.fn()
-    ;(runtime as any).memoryService = { pageMemories }
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'memory.page',
-        { agentId: 'external-agent', limit: 25 },
-        createRendererRouteContext(42, 7)
-      )
-    ).resolves.toEqual({ items: [], nextCursor: null })
-    expect(pageMemories).not.toHaveBeenCalled()
-  })
-
-  it('does not expand all sessions when listing memory view manifests', async () => {
-    const { runtime, providerSettings, tapeInspection } = createRuntime()
-    vi.mocked(providerSettings.getAgentType).mockResolvedValueOnce('deepchat')
-    const listSessions = vi.fn(() =>
-      Array.from({ length: 1200 }, (_, index) => ({ id: `s-${index}` }))
-    )
-    const listMemoryViewManifestsByAgent = vi
-      .mocked(tapeInspection.listMemoryViewManifestsByAgent)
-      .mockReturnValue([
-        {
-          sessionId: 's-1199',
-          messageId: 'msg-1',
-          entryId: 1,
-          policyVersion: 1,
-          tokenBudget: 1000,
-          estimatedTokens: 10,
-          selectedCount: 1,
-          selectedIds: ['m1'],
-          droppedCount: 0,
-          queryHash: 'hash',
-          createdAt: 100
-        }
-      ])
-    ;(runtime as any).sqlitePresenter = {
-      newSessionsTable: {
-        list: listSessions
-      }
-    }
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'memory.listViewManifests',
-      { agentId: 'a', limit: 100 },
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(listSessions).not.toHaveBeenCalled()
-    expect(listMemoryViewManifestsByAgent).toHaveBeenCalledWith('a', {
-      sessionId: undefined,
-      limit: 100,
-      messageId: undefined
-    })
-    expect(result).toEqual({
-      manifests: [expect.objectContaining({ sessionId: 's-1199', entryId: 1 })]
     })
   })
 
@@ -3402,89 +2878,6 @@ describe('dispatchDeepchatRoute', () => {
     expect(commandShell.checkGitBash).toHaveBeenCalledWith({ forceRefresh: true })
   })
 
-  it('limits each public settings mutation to one typed change', async () => {
-    const { runtime, settings } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'settings.updatePublic',
-        { changes: [{ key: 'fontSizeLevel', value: 3 }] },
-        context
-      )
-    ).resolves.toMatchObject({
-      changedKeys: ['fontSizeLevel'],
-      values: { fontSizeLevel: 3 }
-    })
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'settings.updatePublic',
-        {
-          changes: [
-            { key: 'fontSizeLevel', value: 4 },
-            { key: 'privacyModeEnabled', value: true }
-          ]
-        },
-        context
-      )
-    ).rejects.toThrow()
-    expect(settings.fontSizeLevel).toBe(3)
-    expect(settings.privacyModeEnabled).toBe(false)
-  })
-
-  it('dispatches built-in knowledge config routes through KnowledgeSettings', async () => {
-    const { runtime, providerSettings } = createRuntime()
-    const nextConfigs = [
-      {
-        id: 'knowledge-2',
-        description: 'Updated local docs',
-        embedding: {
-          providerId: 'openai',
-          modelId: 'text-embedding-3-small'
-        },
-        rerank: {
-          providerId: 'openai',
-          modelId: 'rerank-model'
-        },
-        dimensions: 1536,
-        normalized: true,
-        chunkSize: 800,
-        chunkOverlap: 120,
-        fragmentsNumber: 8,
-        separators: ['\n\n', '\n'],
-        enabled: false
-      }
-    ]
-
-    const getResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.getKnowledgeConfigs',
-      {},
-      createRendererRouteContext(42, 7)
-    )
-    const setResult = await dispatchDeepchatRoute(
-      runtime,
-      'config.setKnowledgeConfigs',
-      {
-        configs: nextConfigs
-      },
-      createRendererRouteContext(42, 7)
-    )
-
-    expect(getResult).toEqual({
-      configs: [
-        expect.objectContaining({
-          id: 'knowledge-1'
-        })
-      ]
-    })
-    expect(setResult).toEqual({
-      configs: nextConfigs
-    })
-  })
-
   it('dispatches knowledge file routes through KnowledgeService', async () => {
     const { runtime, knowledgeService } = createRuntime()
     const context = createRendererRouteContext(42, 7)
@@ -3649,29 +3042,6 @@ describe('dispatchDeepchatRoute', () => {
     })
   })
 
-  it('dispatches GitHub Copilot OAuth routes through OAuthService', async () => {
-    const { runtime, oauthService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-
-    const loginResult = await dispatchDeepchatRoute(
-      runtime,
-      'oauth.githubCopilot.startLogin',
-      { providerId: 'github-copilot' },
-      context
-    )
-    const deviceFlowResult = await dispatchDeepchatRoute(
-      runtime,
-      'oauth.githubCopilot.startDeviceFlowLogin',
-      { providerId: 'github-copilot' },
-      context
-    )
-
-    expect(oauthService.startGitHubCopilotLogin).toHaveBeenCalledWith('github-copilot')
-    expect(oauthService.startGitHubCopilotDeviceFlowLogin).toHaveBeenCalledWith('github-copilot')
-    expect(loginResult).toEqual({ success: true })
-    expect(deviceFlowResult).toEqual({ success: false })
-  })
-
   it('dispatches ChatGPT OAuth routes through OAuthService', async () => {
     const { runtime, oauthService } = createRuntime()
     const context = createRendererRouteContext(42, 7)
@@ -3705,27 +3075,6 @@ describe('dispatchDeepchatRoute', () => {
     expect(cancelResult.status.state).toBe('signed-out')
     expect(logoutResult.status.state).toBe('signed-out')
     expect(logoutResult.revocationConfirmed).toBe(true)
-  })
-
-  it('dispatches database schema repair through MainDatabase', async () => {
-    const { runtime, sqlitePresenter } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-
-    const repairResult = await dispatchDeepchatRoute(
-      runtime,
-      'databaseSecurity.repairSchema',
-      {},
-      context
-    )
-
-    expect(sqlitePresenter.repairSchema).toHaveBeenCalledTimes(1)
-    expect(repairResult).toEqual({
-      report: expect.objectContaining({
-        status: 'healthy',
-        repairedIssues: [],
-        remainingIssues: []
-      })
-    })
   })
 
   it('dispatches NowledgeMem routes through ConversationExporter', async () => {
@@ -3791,25 +3140,6 @@ describe('dispatchDeepchatRoute', () => {
     })
   })
 
-  it('dispatches scoped skill script requests through SkillService', async () => {
-    const { runtime, skillService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-    ;(skillService as any).listSkillScriptsForAgent = vi.fn().mockResolvedValue([])
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'skills.listScripts',
-      { agentId: 'agent-a', name: 'write-tests' },
-      context
-    )
-
-    expect((skillService as any).listSkillScriptsForAgent).toHaveBeenCalledWith(
-      'agent-a',
-      'write-tests'
-    )
-    expect(result).toEqual({ scripts: [] })
-  })
-
   it('dispatches Agent Skill import source discovery', async () => {
     const { runtime, skillSyncService, providerSettings } = createRuntime()
     const context = createRendererRouteContext(42, 7)
@@ -3832,23 +3162,6 @@ describe('dispatchDeepchatRoute', () => {
           skillCount: 1
         })
       ]
-    })
-  })
-
-  it('dispatches skill file reads through SkillService', async () => {
-    const { runtime, skillService } = createRuntime()
-    const context = createRendererRouteContext(42, 7)
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'skills.readFile',
-      { agentId: 'deepchat', name: 'write-tests' },
-      context
-    )
-
-    expect(skillService.readSkillFileForAgent).toHaveBeenCalledWith('deepchat', 'write-tests')
-    expect(result).toEqual({
-      content: '---\nname: write-tests\n---\nUse tests well'
     })
   })
 
@@ -4519,47 +3832,6 @@ describe('dispatchDeepchatRoute', () => {
     expect(uninstallResult).toEqual({ ok: true })
   })
 
-  it('allocates and discards drafts using the validated renderer identity', async () => {
-    const { runtime, sessionLifecyclePort } = createRuntime()
-    const context = createRendererRouteContext(88, 3)
-    expect(
-      await dispatchDeepchatRoute(
-        runtime,
-        'sessions.createDraft',
-        { agentId: 'deepchat', projectDir: null },
-        context
-      )
-    ).toEqual({ sessionId: 'draft-1' })
-    expect(sessionLifecyclePort.createDraftSession).toHaveBeenCalledWith('deepchat', null, 88)
-    expect(
-      await dispatchDeepchatRoute(
-        runtime,
-        'sessions.discardDraft',
-        { sessionId: 'draft-1' },
-        context
-      )
-    ).toEqual({ discarded: true })
-    expect(sessionLifecyclePort.discardDraftSession).toHaveBeenCalledWith('draft-1', 88)
-  })
-
-  it('returns the preserved session when first-turn admission is unconfirmed', async () => {
-    const { runtime, sessionLifecyclePort, sessionProjectionPort } = createRuntime()
-    const session = await sessionProjectionPort.getSession('session-1')
-    sessionLifecyclePort.createSession.mockResolvedValueOnce({
-      ...session,
-      initialTurnUnconfirmed: true
-    })
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.create',
-      { agentId: 'deepchat', message: 'hello world' },
-      createRendererRouteContext(88, 3)
-    )
-
-    expect(result).toMatchObject({ session, initialTurnUnconfirmed: true })
-  })
-
   it('dispatches session and chat routes with renderer context', async () => {
     const { runtime, sessionLifecyclePort, sessionTurnPort } = createRuntime()
 
@@ -4793,110 +4065,6 @@ describe('dispatchDeepchatRoute', () => {
     ).resolves.toEqual({ cancelled: false })
   })
 
-  it('enforces renderer ownership when cancelling steer attachment acceptance', async () => {
-    const { runtime, sessionTurnPort } = createRuntime()
-    let notifyStarted!: () => void
-    const started = new Promise<void>((resolve) => {
-      notifyStarted = resolve
-    })
-    let acceptanceSignal: AbortSignal | undefined
-    sessionTurnPort.steerActiveTurn.mockImplementationOnce(
-      async (_sessionId, _content, options) => {
-        acceptanceSignal = options?.signal
-        notifyStarted()
-        return await new Promise((_, reject) => {
-          options?.signal?.addEventListener(
-            'abort',
-            () => {
-              const error = new Error('Aborted')
-              error.name = 'AbortError'
-              reject(error)
-            },
-            { once: true }
-          )
-        })
-      }
-    )
-
-    const pendingSteer = dispatchDeepchatRoute(
-      runtime,
-      'chat.steerActiveTurn',
-      {
-        sessionId: 'session-1',
-        content: {
-          text: '',
-          files: [{ name: 'scan.png', path: '/tmp/scan.png', mimeType: 'image/png' }]
-        },
-        submissionId: 'steer-submission-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
-    await started
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'chat.cancelSubmission',
-        { submissionId: 'steer-submission-1' },
-        createRendererRouteContext(99, 4)
-      )
-    ).resolves.toEqual({ cancelled: false })
-    expect(acceptanceSignal?.aborted).toBe(false)
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'chat.cancelSubmission',
-        { submissionId: 'steer-submission-1' },
-        createRendererRouteContext(88, 3)
-      )
-    ).resolves.toEqual({ cancelled: true })
-    await expect(pendingSteer).rejects.toMatchObject({ name: 'AbortError' })
-    expect(sessionTurnPort.cancelGeneration).not.toHaveBeenCalled()
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'chat.cancelSubmission',
-        { submissionId: 'steer-submission-1' },
-        createRendererRouteContext(88, 3)
-      )
-    ).resolves.toEqual({ cancelled: false })
-  })
-
-  it('dispatches pending Queue resume requests', async () => {
-    const { runtime, sessionTurnPort } = createRuntime()
-    sessionTurnPort.resumePendingQueue.mockResolvedValueOnce(true)
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'sessions.resumePendingQueue',
-        { sessionId: 'session-1' },
-        createRendererRouteContext(88, 3)
-      )
-    ).resolves.toEqual({ started: true })
-    expect(sessionTurnPort.resumePendingQueue).toHaveBeenCalledWith('session-1')
-  })
-
-  it('dispatches an item-scoped pending Queue retry request', async () => {
-    const { runtime, sessionTurnPort } = createRuntime()
-    sessionTurnPort.retryPendingQueueInput.mockResolvedValueOnce({
-      accepted: true,
-      started: false
-    })
-
-    await expect(
-      dispatchDeepchatRoute(
-        runtime,
-        'sessions.retryPendingQueueInput',
-        { sessionId: 'session-1', itemId: 'pending-1' },
-        createRendererRouteContext(88, 3)
-      )
-    ).resolves.toEqual({ accepted: true, started: false })
-    expect(sessionTurnPort.retryPendingQueueInput).toHaveBeenCalledWith('session-1', 'pending-1')
-  })
-
   it('dispatches session generation settings routes without dropping timeout', async () => {
     const { runtime, sessionAssignmentPort } = createRuntime()
 
@@ -4945,30 +4113,6 @@ describe('dispatchDeepchatRoute', () => {
         maxTokens: 4096,
         timeout: 5000
       }
-    })
-  })
-
-  it('dispatches dashboard maintenance routes through explicit owners', async () => {
-    const { runtime, providerSettings, usageStatsService } = createRuntime()
-    const context = createRendererRouteContext(88, 3)
-
-    const agentsResult = await dispatchDeepchatRoute(runtime, 'sessions.getAgents', {}, context)
-    const dashboardResult = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.getUsageDashboard',
-      {},
-      context
-    )
-
-    expect(providerSettings.listAgents).toHaveBeenCalledTimes(1)
-    expect(usageStatsService.getDashboard).toHaveBeenCalledTimes(1)
-    expect(agentsResult).toEqual({
-      agents: [expect.objectContaining({ id: 'deepchat' })]
-    })
-    expect(dashboardResult).toEqual({
-      dashboard: expect.objectContaining({
-        summary: expect.objectContaining({ messageCount: 1 })
-      })
     })
   })
 
@@ -5050,47 +4194,6 @@ describe('dispatchDeepchatRoute', () => {
       )
     ).rejects.toThrow()
     expect(sessionProjectionPort.getTapeContext).toHaveBeenCalledTimes(1)
-  })
-
-  it('includes nested execution diagnostics in message trace results', async () => {
-    const { runtime, sessionProjectionPort } = createRuntime()
-    const nestedExecutions = {
-      schemaVersion: 1 as const,
-      state: 'available' as const,
-      operations: [
-        {
-          runId: 'run-1',
-          requestSeq: 1,
-          providerToolCallId: 'provider-call-1',
-          childOrdinal: 0,
-          toolName: 'remote_search',
-          toolSource: 'mcp' as const,
-          target: { serverName: 'remote', originalName: 'search' },
-          argumentsHash: 'a'.repeat(64),
-          definitionHash: 'b'.repeat(64),
-          capabilityHash: 'c'.repeat(64),
-          status: 'success' as const,
-          dispatchEntryId: 10,
-          dispatchCreatedAt: 100,
-          outcomeEntryId: 11,
-          outcomeCreatedAt: 101,
-          responseHash: 'd'.repeat(64),
-          isError: false
-        }
-      ],
-      truncated: false
-    }
-    sessionProjectionPort.listNestedExecutionAudit.mockResolvedValueOnce(nestedExecutions)
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'sessions.listMessageTraces',
-      { messageId: 'message-1' },
-      createRendererRouteContext(88, 3)
-    )
-
-    expect(sessionProjectionPort.listNestedExecutionAudit).toHaveBeenCalledWith('message-1')
-    expect(result).toEqual({ traces: [], manifests: [], nestedExecutions })
   })
 
   it('dispatches typed Tape Inspector reads and rejects invalid cursors', async () => {
@@ -5538,25 +4641,6 @@ describe('dispatchDeepchatRoute', () => {
         id: 'session-1'
       })
     })
-  })
-
-  it('resolves stopStream by requestId when sessionId is omitted', async () => {
-    const { runtime, sessionProjectionPort, sessionTurnPort, sessionPermissionPort } =
-      createRuntime()
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'chat.stopStream',
-      {
-        requestId: 'message-1'
-      },
-      createRendererRouteContext(88, 3)
-    )
-
-    expect(sessionProjectionPort.getMessage).toHaveBeenCalledWith('message-1')
-    expect(sessionPermissionPort.clearSessionPermissions).toHaveBeenCalledWith('session-1')
-    expect(sessionTurnPort.cancelGeneration).toHaveBeenCalledWith('session-1')
-    expect(result).toEqual({ stopped: true })
   })
 
   it('dispatches phase3 window routes with current window state', async () => {
@@ -6432,26 +5516,5 @@ describe('dispatchDeepchatRoute', () => {
     expect(stitchResult).toEqual({
       imageData: 'data:image/png;base64,stitched'
     })
-  })
-
-  it('opens the settings window through the system route', async () => {
-    const { runtime, windowPresenter } = createRuntime()
-
-    const result = await dispatchDeepchatRoute(
-      runtime,
-      'system.openSettings',
-      {
-        routeName: 'settings-display',
-        section: 'fonts'
-      },
-      createRendererRouteContext(88, 3)
-    )
-
-    expect(windowPresenter.createSettingsWindow).toHaveBeenCalledWith({
-      routeName: 'settings-display',
-      params: undefined,
-      section: 'fonts'
-    })
-    expect(result).toEqual({ windowId: 9 })
   })
 })

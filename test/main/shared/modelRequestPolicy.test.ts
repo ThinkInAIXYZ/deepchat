@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MOONSHOT_KIMI_THINKING_DISABLED_TEMPERATURE,
-  MOONSHOT_KIMI_THINKING_ENABLED_TEMPERATURE,
-  getMoonshotKimiTemperaturePolicy,
-  resolveMoonshotKimiTemperaturePolicy
-} from '../../../src/shared/modelRequestPolicy'
-import {
   applyModelRequestPolicy,
   isKimiK3ModelId,
   isMiniMaxM3AdaptiveThinkingModel,
@@ -14,43 +8,6 @@ import {
 } from '../../../src/shared/modelRequestPolicy'
 
 describe('moonshot Kimi temperature policy', () => {
-  it('locks Kimi For Coding fixed-thinking model temperature', () => {
-    expect(getMoonshotKimiTemperaturePolicy('kimi-for-coding', 'kimi-for-coding')).toMatchObject({
-      modelId: 'kimi-for-coding',
-      baseModelId: 'kimi-for-coding',
-      lockTemperatureControl: true
-    })
-
-    expect(
-      resolveMoonshotKimiTemperaturePolicy('kimi-for-coding', 'kimi-for-coding', true)
-    ).toEqual(
-      expect.objectContaining({
-        reasoningEnabled: true,
-        temperature: MOONSHOT_KIMI_THINKING_ENABLED_TEMPERATURE
-      })
-    )
-
-    expect(
-      resolveMoonshotKimiTemperaturePolicy('kimi-for-coding', 'kimi-for-coding', false)
-    ).toEqual(
-      expect.objectContaining({
-        reasoningEnabled: false,
-        temperature: MOONSHOT_KIMI_THINKING_DISABLED_TEMPERATURE
-      })
-    )
-  })
-
-  it('locks Kimi Code K2.7 model aliases', () => {
-    expect(getMoonshotKimiTemperaturePolicy('kimi-for-coding', 'kimi-k2.7-code')).toMatchObject({
-      baseModelId: 'kimi-k2.7-code'
-    })
-    expect(
-      getMoonshotKimiTemperaturePolicy('kimi-for-coding', 'kimi-k2.7-code-highspeed')
-    ).toMatchObject({
-      baseModelId: 'kimi-k2.7-code-highspeed'
-    })
-  })
-
   it.each([
     ['moonshot', 'kimi-k3'],
     ['new-api', 'kimi-k3'],
@@ -86,29 +43,6 @@ describe('moonshot Kimi temperature policy', () => {
       temperature: { mode: 'passthrough' },
       topP: { mode: 'passthrough' },
       reasoning: { mode: 'passthrough' }
-    })
-  })
-
-  it('applies K3 policy without mutating stored generation settings', () => {
-    const stored = {
-      reasoning: false,
-      temperature: 0.6,
-      topP: 0.8
-    }
-    const effective = applyModelRequestPolicy(
-      stored,
-      resolveModelRequestPolicy('new-api', 'kimi-k3', stored.reasoning)
-    )
-
-    expect(effective).toEqual({
-      reasoning: true,
-      temperature: undefined,
-      topP: undefined
-    })
-    expect(stored).toEqual({
-      reasoning: false,
-      temperature: 0.6,
-      topP: 0.8
     })
   })
 

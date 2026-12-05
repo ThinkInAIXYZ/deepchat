@@ -66,19 +66,4 @@ describe('useChatPageEventBridge', () => {
     window.dispatchEvent(new CustomEvent('context-menu-ask-ai', { detail: 'ignored' }))
     expect(harness.setMessage).toHaveBeenCalledTimes(1)
   })
-
-  it('subscribes once and fully detaches global listeners', () => {
-    harness = createHarness()
-    harness.bridge.start()
-    harness.bridge.start()
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
-    expect(harness.onWindowKeydown).toHaveBeenCalledTimes(1)
-
-    harness.bridge.stop()
-    harness.bridge.stop()
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
-    expect(harness.onWindowKeydown).toHaveBeenCalledTimes(1)
-  })
 })

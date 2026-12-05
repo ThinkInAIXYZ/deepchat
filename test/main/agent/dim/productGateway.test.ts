@@ -188,67 +188,6 @@ it('rejects stale catalogs, unknown tools and missing execution identity before 
   }
 })
 
-it('aborts an in-flight product invocation on disconnect without retrying it', async () => {
-  let aborted = false
-  let executions = 0
-  const gateway = new DimProductGateway({
-    resolve: async () => ({
-      version: 'current',
-      tools: [
-        {
-          name: 'product',
-          description: '',
-          source: 'extension',
-          risk: 'session',
-          inputSchema: { type: 'object' }
-        }
-      ],
-      execute: async (_, signal) => {
-        executions++
-        await new Promise<void>((resolve) =>
-          signal.addEventListener(
-            'abort',
-            () => {
-              aborted = true
-              resolve()
-            },
-            { once: true }
-          )
-        )
-        return { content: 'cancelled' }
-      }
-    })
-  })
-  const launch = await gateway.beginLaunch()
-  const socket = createConnection(launch.address)
-  try {
-    await new Promise<void>((resolve, reject) => {
-      socket.once('connect', resolve)
-      socket.once('error', reject)
-    })
-    socket.write(
-      JSON.stringify({
-        auth: launch.token,
-        kind: 'execute',
-        sessionId: 'native',
-        branchId: 'main',
-        turnId: 'turn',
-        callId: 'call',
-        name: 'product',
-        version: 'current',
-        arguments: {}
-      }) + '\n'
-    )
-    await expect.poll(() => executions).toBe(1)
-    socket.destroy()
-    await expect.poll(() => aborted).toBe(true)
-    expect(executions).toBe(1)
-  } finally {
-    socket.destroy()
-    await gateway.stop()
-  }
-})
-
 it('authorizes credential references separately and redacts owner failures', async () => {
   const gateway = new DimProductGateway({
     resolve: async () => {

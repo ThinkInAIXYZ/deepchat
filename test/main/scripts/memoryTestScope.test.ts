@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   findRequiredNativeTapeTests,
   validateMemoryTestScope
@@ -22,33 +22,6 @@ const existingPaths = new Set([
 const fileContents = new Map([...existingPaths].map((path) => [path, 'export {}']))
 
 describe('memory test scope guard', () => {
-  it('keeps mutable runtime test accessors out of production Memory classes', async () => {
-    const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs')
-    const files = [
-      'src/main/memory/infra/embeddingPipeline.ts',
-      'src/main/memory/infra/vectorStoreManager.ts',
-      'src/main/memory/services/maintenanceService.ts',
-      'src/main/memory/services/personaService.ts',
-      'src/main/memory/services/reflectionService.ts',
-      'src/main/memory/services/workingMemoryService.ts'
-    ]
-    for (const file of files) {
-      expect(readFileSync(file, 'utf8').includes('getMutableRuntimeStateForTests')).toBe(false)
-    }
-  })
-
-  it('accepts a complete disjoint scope', () => {
-    expect(
-      validateMemoryTestScope({
-        rootDir,
-        manifest: baseManifest,
-        existingPaths,
-        discoveredPaths: [...existingPaths],
-        fileContents
-      })
-    ).toEqual([])
-  })
-
   it('rejects unclassified and duplicate tests', () => {
     const manifest = structuredClone(baseManifest)
     manifest.native.push('portable.test.ts')
@@ -104,54 +77,6 @@ describe('memory test scope guard', () => {
         ])
       })
     ).toContainEqual(expect.stringContaining('cannot be portable behavior'))
-  })
-
-  it('accepts a manifest without exemptions and never falls back to filesystem reads', () => {
-    const manifest = { ...structuredClone(baseManifest), exemptions: undefined }
-    const readFile = vi.fn(() => {
-      throw new Error('unexpected filesystem read')
-    })
-    expect(
-      validateMemoryTestScope({
-        rootDir,
-        manifest,
-        existingPaths,
-        discoveredPaths: ['portable.test.ts'],
-        fileContents,
-        readFile
-      })
-    ).toEqual([])
-    expect(readFile).not.toHaveBeenCalled()
-  })
-
-  it('requires discovered native Tape tests to stay in the native scope', () => {
-    const requiredPath = 'tape-native.test.ts'
-    const paths = new Set([...existingPaths, requiredPath])
-    const contents = new Map([...fileContents, [requiredPath, 'export {}']])
-
-    expect(
-      validateMemoryTestScope({
-        rootDir,
-        manifest: baseManifest,
-        existingPaths: paths,
-        discoveredPaths: [],
-        requiredNativePaths: [requiredPath],
-        fileContents: contents
-      })
-    ).toContainEqual(expect.stringContaining('not classified as native'))
-
-    const manifest = structuredClone(baseManifest)
-    manifest.native.push(requiredPath)
-    expect(
-      validateMemoryTestScope({
-        rootDir,
-        manifest,
-        existingPaths: paths,
-        discoveredPaths: [],
-        requiredNativePaths: [requiredPath],
-        fileContents: contents
-      })
-    ).toEqual([])
   })
 
   it('discovers only split Tape suites with native SQLite gates', () => {

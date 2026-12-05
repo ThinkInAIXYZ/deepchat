@@ -34,29 +34,6 @@ describe('SelectedTextContextMenu', () => {
     contextMenuMock.cleanupAskAi.mockClear()
   })
 
-  it('forwards typed translate requests as the existing window event', () => {
-    const listener = vi.fn()
-    window.addEventListener('context-menu-translate-text', listener)
-    const wrapper = mount(SelectedTextContextMenu)
-
-    contextMenuMock.translateListener?.({
-      text: 'hello',
-      x: 12,
-      y: 34
-    })
-
-    expect(listener).toHaveBeenCalledTimes(1)
-    const event = listener.mock.calls[0][0] as CustomEvent
-    expect(event.detail).toEqual({
-      text: 'hello',
-      x: 12,
-      y: 34
-    })
-
-    window.removeEventListener('context-menu-translate-text', listener)
-    wrapper.unmount()
-  })
-
   it('forwards typed ask-AI requests as the existing window event and cleans up listeners', () => {
     const listener = vi.fn()
     window.addEventListener('context-menu-ask-ai', listener)

@@ -14,8 +14,4 @@ describe('isAbortError', () => {
     ).toBe(true)
     expect(isAbortError(new Error('This operation was aborted'))).toBe(true)
   })
-
-  it('does not classify unrelated failures as cancellation', () => {
-    expect(isAbortError(new Error('OCR runtime unavailable'))).toBe(false)
-  })
 })

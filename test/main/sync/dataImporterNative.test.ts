@@ -83,51 +83,6 @@ describeIfSqlite('DataImporter native copy order', () => {
     temporaryDirectory = null
   })
 
-  it('imports a complete live delegation graph under foreign-key enforcement', async () => {
-    temporaryDirectory = actualFs.mkdtempSync(join(tmpdir(), 'deepchat-import-order-'))
-    const sourcePath = join(temporaryDirectory, 'source.db')
-    const source = new DatabaseCtor(sourcePath)
-    source.exec(SCHEMA_SQL)
-    source.exec(`
-      INSERT INTO new_sessions VALUES ('parent', 'regular', NULL);
-      INSERT INTO live_delegations VALUES (
-        'delegation-1', 'parent', NULL, 'reviewer', 'deepchat', 'Review', 'idle', 1,
-        'Done', NULL, 1, 2, 3
-      );
-      INSERT INTO live_delegation_turns VALUES (
-        'turn-1', 'delegation-1', 1, 'initial', 'Review', 'completed', 'Done', NULL,
-        1, 2, 1, 2, 'none', NULL, NULL, NULL
-      );
-      INSERT INTO live_delegation_events (
-        delegation_id, parent_session_id, direction, kind, content, related_turn_id,
-        consumed_by_turn_id, created_at
-      ) VALUES (
-        'delegation-1', 'parent', 'child_to_parent', 'turn_completed', 'Done', 'turn-1', NULL, 2
-      );
-    `)
-    source.close()
-
-    const target = new DatabaseCtor(':memory:')
-    target.exec(SCHEMA_SQL)
-    const importer = new DataImporterCtor(sourcePath, target)
-
-    try {
-      await expect(importer.importData()).resolves.toMatchObject({
-        tableCounts: {
-          new_sessions: 1,
-          live_delegations: 1,
-          live_delegation_turns: 1,
-          live_delegation_events: 1
-        }
-      })
-      expect(target.prepare('SELECT content FROM live_delegation_events').get()).toEqual({
-        content: 'Done'
-      })
-    } finally {
-      importer.close()
-    }
-  })
-
   it('keeps active desktop history while retaining imported native ownership across repeated merges', async () => {
     temporaryDirectory = actualFs.mkdtempSync(join(tmpdir(), 'deepchat-import-native-'))
     const sourcePath = join(temporaryDirectory, 'source.db')

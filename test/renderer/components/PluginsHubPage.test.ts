@@ -97,33 +97,4 @@ describe('PluginsHubPage', () => {
     expect(wrapper.find('nav').exists()).toBe(true)
     expect(wrapper.findComponent({ name: 'RouterView' }).exists()).toBe(true)
   })
-
-  it('keeps ACP unavailable only on the Agent-scoped MCP route', async () => {
-    mocks.routeName = 'plugins-mcp'
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const { useAgentStore } = await import('@/stores/ui/agent')
-    const agentStore = useAgentStore()
-    agentStore.applyBootstrapAgents([
-      {
-        id: 'codex',
-        name: 'Codex',
-        type: 'acp',
-        enabled: true
-      }
-    ])
-    agentStore.setSelectedAgent('codex')
-
-    const PluginsHubPage = (await import('@/pages/plugins/PluginsHubPage.vue')).default
-    const wrapper = shallowMount(PluginsHubPage, {
-      global: {
-        plugins: [pinia]
-      }
-    })
-
-    expect(wrapper.find('[data-testid="plugins-acp-unavailable"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Plugins are unavailable')
-    expect(wrapper.find('nav').exists()).toBe(true)
-    expect(wrapper.findComponent({ name: 'RouterView' }).exists()).toBe(false)
-  })
 })

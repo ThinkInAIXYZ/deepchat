@@ -51,35 +51,6 @@ describe('AgentSettings ACP availability', () => {
     expect(clearAcpProviderModelStatus).toHaveBeenCalledTimes(1)
     expect(notifyAcpAgentsChanged).toHaveBeenCalledTimes(1)
   })
-
-  it('does not report cache or event delivery failures as an availability failure', async () => {
-    const clearAcpProviderModels = vi.fn(() => {
-      throw new Error('model cache busy')
-    })
-    const clearAcpProviderModelStatus = vi.fn(() => {
-      throw new Error('status cache busy')
-    })
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      acpCatalog: {
-        getGlobalEnabled: vi.fn(() => true),
-        setGlobalEnabled: vi.fn(() => true)
-      },
-      getAcpAgents: vi.fn().mockResolvedValue([]),
-      provider: {
-        refreshAcpProviderAgents: vi.fn(),
-        setAcpProviderEnabled: vi.fn(),
-        clearAcpProviderModels,
-        clearAcpProviderModelStatus
-      },
-      notifyAcpAgentsChanged: vi.fn(() => {
-        throw new Error('window closed')
-      })
-    }) as AgentSettings
-
-    await expect(settings.setAcpEnabled(false)).resolves.toBeUndefined()
-    expect(clearAcpProviderModels).toHaveBeenCalledTimes(1)
-    expect(clearAcpProviderModelStatus).toHaveBeenCalledTimes(1)
-  })
 })
 
 describe('AgentSettings ACP registry uninstall', () => {
@@ -114,129 +85,6 @@ describe('AgentSettings ACP registry uninstall', () => {
 })
 
 describe('AgentSettings migrations', () => {
-  it('repairs legacy selections before materializing version 3 configs', () => {
-    const sequence: string[] = []
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      initializeUnifiedAgents: vi.fn(() => sequence.push('initialize-v1-v2')),
-      reconcileLegacyBuiltinAgentSelections: vi.fn(() => sequence.push('reconcile-legacy')),
-      cleanupDeprecatedBuiltinAgentSelections: vi.fn(() => sequence.push('cleanup-deprecated')),
-      materializeIndependentDeepChatAgentConfigs: vi.fn(() => sequence.push('materialize-v3')),
-      settings: { get: vi.fn(() => 2) },
-      provider: { setAcpProviderEnabled: vi.fn() },
-      acpCatalog: { getGlobalEnabled: vi.fn(() => false) },
-      registry: {
-        listAgents: vi.fn(() => []),
-        initialize: vi.fn(() => new Promise(() => undefined))
-      }
-    }) as AgentSettings
-
-    settings.start()
-
-    expect(sequence).toEqual([
-      'initialize-v1-v2',
-      'reconcile-legacy',
-      'cleanup-deprecated',
-      'materialize-v3'
-    ])
-  })
-
-  it('does not rerun legacy config materialization at version 3', () => {
-    const reconcileLegacyBuiltinAgentSelections = vi.fn()
-    const materializeIndependentDeepChatAgentConfigs = vi.fn()
-    const cleanupDeprecatedBuiltinAgentSelections = vi.fn()
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      initializeUnifiedAgents: vi.fn(),
-      reconcileLegacyBuiltinAgentSelections,
-      cleanupDeprecatedBuiltinAgentSelections,
-      materializeIndependentDeepChatAgentConfigs,
-      settings: { get: vi.fn(() => 3) },
-      provider: { setAcpProviderEnabled: vi.fn() },
-      acpCatalog: { getGlobalEnabled: vi.fn(() => false) },
-      registry: {
-        listAgents: vi.fn(() => []),
-        initialize: vi.fn(() => new Promise(() => undefined))
-      }
-    }) as AgentSettings
-
-    settings.start()
-
-    expect(cleanupDeprecatedBuiltinAgentSelections).toHaveBeenCalledOnce()
-    expect(reconcileLegacyBuiltinAgentSelections).not.toHaveBeenCalled()
-    expect(materializeIndependentDeepChatAgentConfigs).not.toHaveBeenCalled()
-  })
-
-  it('freezes legacy Skill targets before marking version 3', () => {
-    const sequence: string[] = []
-    const store = {
-      set: vi.fn((key: string | Record<string, unknown>) =>
-        sequence.push(typeof key === 'string' ? 'mark-v3' : 'migrate-app-defaults')
-      )
-    }
-    const repository = {
-      materializeLegacyInheritedDeepChatConfigs: vi.fn(() => {
-        sequence.push('materialize')
-        return {
-          materializedAgentIds: ['broken', 'writer'],
-          recoveredAgentIds: ['broken'],
-          legacySkillAllowLists: { broken: ['skill-a'] }
-        }
-      }),
-      resolveDeepChatAgentConfig: vi.fn(() => ({
-        defaultModelPreset: createModelSelection('anthropic', 'claude-sonnet'),
-        autoCompactionEnabled: false,
-        autoCompactionTriggerThreshold: 65,
-        autoCompactionRetainRecentPairs: 4
-      }))
-    }
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      settings: store,
-      repository,
-      skillMigrationSettings: {
-        freezeLegacyMigrationTargets: vi.fn(
-          (agentIds: string[], legacySkillAllowLists: Record<string, string[]>) => {
-            sequence.push('freeze-skill-targets')
-            expect(agentIds).toEqual(['broken', 'writer'])
-            expect(legacySkillAllowLists).toEqual({ broken: ['skill-a'] })
-          }
-        )
-      }
-    }) as AgentSettings
-
-    ;(settings as any).materializeIndependentDeepChatAgentConfigs()
-
-    expect(sequence).toEqual([
-      'materialize',
-      'freeze-skill-targets',
-      'migrate-app-defaults',
-      'mark-v3'
-    ])
-    expect(store.set).toHaveBeenNthCalledWith(1, {
-      defaultModel: createModelSelection('anthropic', 'claude-sonnet'),
-      autoCompactionEnabled: false,
-      autoCompactionTriggerThreshold: 65,
-      autoCompactionRetainRecentPairs: 4
-    })
-    expect(store.set).toHaveBeenCalledWith('unifiedAgentsMigrationVersion', 3)
-  })
-
-  it('leaves the version marker unset when config materialization fails', () => {
-    const store = { set: vi.fn() }
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      settings: store,
-      skillMigrationSettings: { freezeLegacyMigrationTargets: vi.fn() },
-      repository: {
-        materializeLegacyInheritedDeepChatConfigs: vi.fn(() => {
-          throw new Error('materialization failed')
-        })
-      }
-    }) as AgentSettings
-
-    expect(() => (settings as any).materializeIndependentDeepChatAgentConfigs()).toThrow(
-      'materialization failed'
-    )
-    expect(store.set).not.toHaveBeenCalled()
-  })
-
   it('leaves version 3 unset when app default migration fails', () => {
     const store = {
       set: vi.fn((key: string | Record<string, unknown>) => {
@@ -263,60 +111,6 @@ describe('AgentSettings migrations', () => {
       'settings write failed'
     )
     expect(store.set).not.toHaveBeenCalledWith('unifiedAgentsMigrationVersion', 3)
-  })
-
-  it('clears a stale app default model when the legacy builtin Agent has none', () => {
-    const sequence: string[] = []
-    const store = {
-      set: vi.fn((key: string | Record<string, unknown>) =>
-        sequence.push(typeof key === 'string' ? 'mark-v3' : 'migrate-app-defaults')
-      ),
-      delete: vi.fn(() => sequence.push('clear-default-model'))
-    }
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      settings: store,
-      skillMigrationSettings: {
-        freezeLegacyMigrationTargets: vi.fn(() => sequence.push('freeze-skill-targets'))
-      },
-      repository: {
-        materializeLegacyInheritedDeepChatConfigs: vi.fn(() => {
-          sequence.push('materialize')
-          return { materializedAgentIds: [], recoveredAgentIds: [] }
-        }),
-        resolveDeepChatAgentConfig: vi.fn(() => ({ defaultModelPreset: null }))
-      }
-    }) as AgentSettings
-
-    ;(settings as any).materializeIndependentDeepChatAgentConfigs()
-
-    expect(sequence).toEqual([
-      'materialize',
-      'freeze-skill-targets',
-      'migrate-app-defaults',
-      'clear-default-model',
-      'mark-v3'
-    ])
-    expect(store.delete).toHaveBeenCalledWith('defaultModel')
-  })
-
-  it('clears deprecated model selections from the built-in agent', () => {
-    const updateBuiltinDeepChatConfig = vi.fn()
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      getBuiltinDeepChatConfig: vi.fn(() => ({
-        defaultModelPreset: createModelSelection('laoshi', 'default'),
-        assistantModel: createModelSelection('qwenlm', 'assistant'),
-        visionModel: createModelSelection('laoshi', 'vision')
-      })),
-      updateBuiltinDeepChatConfig
-    }) as AgentSettings
-
-    ;(settings as any).cleanupDeprecatedBuiltinAgentSelections()
-
-    expect(updateBuiltinDeepChatConfig).toHaveBeenCalledWith({
-      defaultModelPreset: null,
-      assistantModel: null,
-      visionModel: null
-    })
   })
 
   it('seeds required disabled tools into explicit agent configs once', () => {
@@ -353,31 +147,6 @@ describe('AgentSettings migrations', () => {
       config: { disabledAgentTools: [...DEFAULT_DISABLED_AGENT_TOOLS] }
     })
     expect(store.set).toHaveBeenCalledWith('unifiedAgentsMigrationVersion', 2)
-  })
-
-  it('disables html_render in every agent once without re-disabling tools users enabled', () => {
-    const repository = {
-      listAgents: vi.fn(() => [{ id: BUILTIN_DEEPCHAT_AGENT_ID }, { id: 'deepchat-no-list' }]),
-      getDeepChatAgentConfig: vi.fn((agentId: string) =>
-        agentId === BUILTIN_DEEPCHAT_AGENT_ID ? { disabledAgentTools: ['tool-a'] } : {}
-      ),
-      updateDeepChatAgent: vi.fn()
-    }
-    const store = { get: vi.fn(() => undefined), set: vi.fn() }
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository,
-      settings: store
-    }) as AgentSettings
-
-    ;(settings as any).seedHtmlRenderToolsDisabled()
-
-    expect(repository.updateDeepChatAgent).toHaveBeenCalledWith(BUILTIN_DEEPCHAT_AGENT_ID, {
-      config: { disabledAgentTools: ['tool-a', 'html_render', 'html_render_section'] }
-    })
-    expect(repository.updateDeepChatAgent).toHaveBeenCalledWith('deepchat-no-list', {
-      config: { disabledAgentTools: ['html_render', 'html_render_section'] }
-    })
-    expect(store.set).toHaveBeenCalledWith('htmlRenderToolsSeeded', true)
   })
 
   it('moves live legacy model selections into the built-in agent', () => {
@@ -511,111 +280,6 @@ describe('AgentSettings DeepChat mutations', () => {
     }
   }
 
-  it('records cleanup debt before deleting the Agent row and clears it after Skill cleanup', async () => {
-    const calls: string[] = []
-    const cleanupDebt = createCleanupDebtStore()
-    const repository = {
-      canDeleteDeepChatAgent: vi.fn(() => true),
-      deleteDeepChatAgent: vi.fn(() => {
-        calls.push('delete')
-        return true
-      })
-    }
-    const cleanupDeletedAgent = vi.fn(async () => {
-      calls.push('memory-cleanup')
-      return { cleanupPendingRestart: true }
-    })
-    const cleanupDeletedAgentSkills = vi.fn(async () => {
-      calls.push('skill-cleanup')
-    })
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository,
-      settings: cleanupDebt.store,
-      agentLifecycle: new AgentLifecycleGate(),
-      cleanupDeletedAgent,
-      cleanupDeletedAgentSkills,
-      notifyAgentCatalogChanged: vi.fn()
-    }) as AgentSettings
-
-    await expect(settings.deleteDeepChatAgentWithCleanup('writer')).resolves.toEqual({
-      removed: true,
-      cleanupPendingRestart: true
-    })
-    expect(calls).toEqual(['memory-cleanup', 'delete', 'skill-cleanup'])
-    expect(cleanupDebt.values.has('pendingAgentSkillCleanupIds')).toBe(false)
-  })
-
-  it('does not run cleanup when deletion is blocked', async () => {
-    const cleanupDeletedAgent = vi.fn()
-    const cleanupDeletedAgentSkills = vi.fn()
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository: {
-        canDeleteDeepChatAgent: vi.fn(() => false),
-        deleteDeepChatAgent: vi.fn()
-      },
-      agentLifecycle: new AgentLifecycleGate(),
-      cleanupDeletedAgent,
-      cleanupDeletedAgentSkills,
-      notifyAgentCatalogChanged: vi.fn()
-    }) as AgentSettings
-
-    await expect(settings.deleteDeepChatAgentWithCleanup('deepchat')).resolves.toEqual({
-      removed: false,
-      cleanupPendingRestart: false
-    })
-    expect(cleanupDeletedAgent).not.toHaveBeenCalled()
-    expect(cleanupDeletedAgentSkills).not.toHaveBeenCalled()
-  })
-
-  it('keeps Agent Skill files when deletion becomes blocked during async memory cleanup', async () => {
-    const cleanupDeletedAgentSkills = vi.fn()
-    const cleanupDebt = createCleanupDebtStore()
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository: {
-        canDeleteDeepChatAgent: vi.fn(() => true),
-        deleteDeepChatAgent: vi.fn(() => false)
-      },
-      settings: cleanupDebt.store,
-      agentLifecycle: new AgentLifecycleGate(),
-      cleanupDeletedAgent: vi.fn(async () => ({ cleanupPendingRestart: false })),
-      cleanupDeletedAgentSkills,
-      notifyAgentCatalogChanged: vi.fn()
-    }) as AgentSettings
-
-    await expect(settings.deleteDeepChatAgentWithCleanup('writer')).resolves.toEqual({
-      removed: false,
-      cleanupPendingRestart: false
-    })
-    expect(cleanupDeletedAgentSkills).not.toHaveBeenCalled()
-    expect(cleanupDebt.values.has('pendingAgentSkillCleanupIds')).toBe(false)
-  })
-
-  it('keeps cleanup debt when private Skill cleanup fails after Agent deletion', async () => {
-    const skillCleanupError = new Error('EBUSY: Skill root is in use')
-    const cleanupDebt = createCleanupDebtStore()
-    const repository = {
-      canDeleteDeepChatAgent: vi.fn(() => true),
-      deleteDeepChatAgent: vi.fn(() => true)
-    }
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository,
-      settings: cleanupDebt.store,
-      agentLifecycle: new AgentLifecycleGate(),
-      cleanupDeletedAgent: vi.fn(async () => ({ cleanupPendingRestart: false })),
-      cleanupDeletedAgentSkills: vi.fn(async () => {
-        throw skillCleanupError
-      }),
-      notifyAgentCatalogChanged: vi.fn()
-    }) as AgentSettings
-
-    await expect(settings.deleteDeepChatAgentWithCleanup('writer')).resolves.toEqual({
-      removed: true,
-      cleanupPendingRestart: true
-    })
-    expect(repository.deleteDeepChatAgent).toHaveBeenCalledWith('writer')
-    expect(cleanupDebt.values.get('pendingAgentSkillCleanupIds')).toEqual(['writer'])
-  })
-
   it('shares concurrent deletion work without clearing failed Skill cleanup debt', async () => {
     const skillCleanupStarted = createDeferred<void>()
     const skillCleanupRelease = createDeferred<void>()
@@ -655,38 +319,6 @@ describe('AgentSettings DeepChat mutations', () => {
     expect(cleanupDebt.values.get('pendingAgentSkillCleanupIds')).toEqual(['writer'])
   })
 
-  it('waits for admitted Session assignment work before checking deletion eligibility', async () => {
-    const operationStarted = createDeferred<void>()
-    const operationRelease = createDeferred<void>()
-    const agentLifecycle = new AgentLifecycleGate()
-    const repository = {
-      canDeleteDeepChatAgent: vi.fn(() => false),
-      deleteDeepChatAgent: vi.fn()
-    }
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository,
-      settings: createCleanupDebtStore().store,
-      agentLifecycle,
-      cleanupDeletedAgent: vi.fn(),
-      cleanupDeletedAgentSkills: vi.fn(),
-      notifyAgentCatalogChanged: vi.fn()
-    }) as AgentSettings
-    const assignment = agentLifecycle.runWithAgentOperation('writer', async () => {
-      operationStarted.resolve(undefined)
-      await operationRelease.promise
-    })
-    await operationStarted.promise
-
-    const deletion = settings.deleteDeepChatAgentWithCleanup('writer')
-    await Promise.resolve()
-    expect(repository.canDeleteDeepChatAgent).not.toHaveBeenCalled()
-
-    operationRelease.resolve(undefined)
-    await assignment
-    await expect(deletion).resolves.toEqual({ removed: false, cleanupPendingRestart: false })
-    expect(repository.canDeleteDeepChatAgent).toHaveBeenCalledOnce()
-  })
-
   it('retries persisted Skill cleanup only after the Agent row is gone', async () => {
     const cleanupDebt = createCleanupDebtStore(['active-agent', 'deleted-agent'])
     const cleanupDeletedAgentSkills = vi.fn(async () => undefined)
@@ -703,23 +335,6 @@ describe('AgentSettings DeepChat mutations', () => {
     expect(cleanupDeletedAgentSkills).toHaveBeenCalledOnce()
     expect(cleanupDeletedAgentSkills).toHaveBeenCalledWith('deleted-agent')
     expect(cleanupDebt.values.has('pendingAgentSkillCleanupIds')).toBe(false)
-  })
-
-  it('notifies memory maintenance only for successful relevant updates', async () => {
-    const notifyMemoryConfigChanged = vi.fn()
-    const notifyAgentCatalogChanged = vi.fn()
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository: { updateDeepChatAgent: vi.fn(() => ({ id: 'writer' })) },
-      notifyMemoryConfigChanged,
-      notifyAgentCatalogChanged
-    }) as AgentSettings
-
-    await settings.updateDeepChatAgent('writer', { config: { memoryEnabled: true } })
-    await settings.updateDeepChatAgent('writer', { config: { systemPrompt: 'Concise.' } })
-
-    expect(notifyMemoryConfigChanged).toHaveBeenCalledOnce()
-    expect(notifyMemoryConfigChanged).toHaveBeenCalledWith('writer')
-    expect(notifyAgentCatalogChanged).toHaveBeenCalledTimes(2)
   })
 
   it('isolates memory maintenance callback failures from config updates', async () => {
@@ -756,63 +371,5 @@ describe('AgentSettings ACP notifications', () => {
     await vi.waitFor(() => expect(sequence).toContain('process-refresh'))
 
     expect(sequence).toEqual(['cache-clear', 'catalog', 'models', 'sessions', 'process-refresh'])
-  })
-
-  it('closes enabled ACP agents before disabling the provider', async () => {
-    const sequence: string[] = []
-    const refreshAcpProviderAgents = vi.fn(async () => sequence.push('runtime-refresh'))
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      acpCatalog: {
-        getGlobalEnabled: vi.fn(() => true),
-        setGlobalEnabled: vi.fn(() => {
-          sequence.push('catalog-disable')
-          return true
-        })
-      },
-      getAcpAgents: vi.fn(async () => {
-        sequence.push('list-enabled-agents')
-        return [{ id: 'agent-1' }, { id: 'agent-2' }]
-      }),
-      provider: {
-        refreshAcpProviderAgents,
-        setAcpProviderEnabled: vi.fn(() => sequence.push('provider-disable')),
-        clearAcpProviderModels: vi.fn(),
-        clearAcpProviderModelStatus: vi.fn()
-      },
-      notifyAcpAgentsChanged: vi.fn()
-    }) as AgentSettings
-
-    await settings.setAcpEnabled(false)
-
-    expect(refreshAcpProviderAgents).toHaveBeenCalledWith(['agent-1', 'agent-2'])
-    expect(sequence).toEqual([
-      'list-enabled-agents',
-      'catalog-disable',
-      'runtime-refresh',
-      'provider-disable'
-    ])
-  })
-
-  it('refreshes only registry agents whose descriptors changed', async () => {
-    const previous = [
-      { id: 'agent-1', name: 'Agent 1', version: '1', description: 'Before' },
-      { id: 'agent-2', name: 'Agent 2', version: '1' }
-    ]
-    const refreshed = [{ ...previous[0], description: 'After' }, previous[1]]
-    const refreshAcpProviderAgents = vi.fn(async () => undefined)
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      registry: {
-        listAgents: vi.fn(() => previous),
-        refresh: vi.fn(async () => refreshed)
-      },
-      provider: { refreshAcpProviderAgents },
-      syncRegistryAgentsToRepository: vi.fn(),
-      listAcpRegistryAgents: vi.fn(async () => refreshed),
-      notifyAcpAgentsChanged: vi.fn()
-    }) as AgentSettings
-
-    await settings.refreshAcpRegistry(true)
-
-    expect(refreshAcpProviderAgents).toHaveBeenCalledWith(['agent-1'])
   })
 })

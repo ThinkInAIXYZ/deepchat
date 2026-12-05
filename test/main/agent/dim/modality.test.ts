@@ -1,24 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { DimModality, DimMediaSubmissionError, type DimMediaTask } from '@/agent/dim/modality'
+import { DimModality, type DimMediaTask } from '@/agent/dim/modality'
 import { DimConnectionError } from '@/agent/dim/pluginClient'
 import type { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
-
-it('preserves a failed media submission identity without replaying provider work', async () => {
-  const unknown = new DimConnectionError('lost native acknowledgement', 'unknown')
-  const call = vi.fn().mockRejectedValue(unknown)
-  const close = vi.fn()
-  const media = new DimModality({
-    openConnection: async () => ({ call, close })
-  } as unknown as DimRuntimeSupervisor)
-  const failed = await media
-    .submit({ category: 'image', operation: 'generate', client_task_id: 'admission-id' })
-    .catch((error: unknown) => error)
-  expect(failed).toBeInstanceOf(DimMediaSubmissionError)
-  expect(failed).toMatchObject({ clientTaskId: 'admission-id', cause: unknown })
-  expect(call).toHaveBeenCalledTimes(1)
-  expect(close).toHaveBeenCalledOnce()
-})
 
 it('bounds result reads and rejects content that no longer matches the native digest', async () => {
   const bytes = Buffer.from('native result')

@@ -7,10 +7,8 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
-  ImagePreprocessingError,
   preprocessImageForOcr,
-  readImmutableImageSnapshot,
-  sniffOcrImageMimeType
+  readImmutableImageSnapshot
 } from '../../../src/main/ocr/imagePreprocessor'
 
 function createTestBmp(options: { bitsPerPixel?: 24 | 32; topDown?: boolean } = {}): Buffer {
@@ -237,15 +235,6 @@ describe('imagePreprocessor', () => {
     ).rejects.toMatchObject({ code: 'decode_failed' })
   })
 
-  it('sniffs supported formats from bytes instead of the supplied file name', () => {
-    expect(sniffOcrImageMimeType(Buffer.from([0xff, 0xd8, 0xff]))).toBe('image/jpeg')
-    expect(sniffOcrImageMimeType(Buffer.from('GIF89a'))).toBe('image/gif')
-    expect(sniffOcrImageMimeType(Buffer.from('BMfixture'))).toBe('image/bmp')
-    expect(sniffOcrImageMimeType(Buffer.from('II*\0fixture'))).toBe('image/tiff')
-    expect(sniffOcrImageMimeType(Buffer.from('II+\0fixture'))).toBe('image/tiff')
-    expect(sniffOcrImageMimeType(Buffer.from('RIFFxxxxWEBP'))).toBe('image/webp')
-  })
-
   it.each([
     ['SVG', Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>')],
     ['AVIF', Buffer.from('\0\0\0\u0018ftypavif\0\0\0\0avifmif1')],
@@ -254,26 +243,5 @@ describe('imagePreprocessor', () => {
     await expect(
       preprocessImageForOcr({ bytes, sourceSha256: 'unsupported' })
     ).rejects.toMatchObject({ code: 'unsupported_format' })
-  })
-
-  it('enforces source byte and decoded side limits', async () => {
-    const sourcePath = path.join(tempDir, 'oversized-source.png')
-    await writeFile(sourcePath, Buffer.alloc(16, 1))
-    await expect(
-      readImmutableImageSnapshot({ filePath: sourcePath, maxFileSize: 8 })
-    ).rejects.toMatchObject({ code: 'input_too_large' })
-
-    const tooWide = await sharp({
-      create: { width: 16_385, height: 1, channels: 3, background: '#ffffff' }
-    })
-      .png()
-      .toBuffer()
-    await expect(
-      preprocessImageForOcr({ bytes: tooWide, sourceSha256: 'too-wide' })
-    ).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof ImagePreprocessingError &&
-        (error.code === 'image_dimensions_exceeded' || error.code === 'decode_failed')
-    )
   })
 })

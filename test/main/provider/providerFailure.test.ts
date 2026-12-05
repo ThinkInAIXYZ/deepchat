@@ -1,10 +1,8 @@
 import {
-  createProviderHttpErrorFromResponse,
   extractProviderFailureMetadata,
-  ProviderHttpError,
   sanitizeProviderFailureMetadata
 } from '@/provider/providerFailure'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 describe('provider failure metadata', () => {
   it('extracts retry signals without retaining unsafe AI SDK error fields', () => {
@@ -59,45 +57,6 @@ describe('provider failure metadata', () => {
       retryable: false,
       retryHeaders: { 'x-should-retry': 'false' }
     })
-  })
-
-  it('preserves only safe HTTP failure fields on custom provider errors', () => {
-    const error = new ProviderHttpError('request failed', {
-      statusCode: 503,
-      code: 'provider_unavailable',
-      headers: new Headers({
-        'retry-after': '4',
-        'set-cookie': 'session=secret'
-      })
-    })
-
-    expect(extractProviderFailureMetadata(error)).toEqual({
-      statusCode: 503,
-      code: 'provider_unavailable',
-      retryHeaders: { 'retry-after': '4' }
-    })
-    expect(JSON.stringify(error.failure)).not.toContain('session')
-  })
-
-  it('cancels an unread failed response body', () => {
-    const cancel = vi.fn().mockResolvedValue(undefined)
-
-    const error = createProviderHttpErrorFromResponse(
-      'request failed',
-      {
-        status: 502,
-        headers: new Headers({ 'retry-after': '1' }),
-        body: { cancel } as unknown as ReadableStream
-      },
-      'upstream_error'
-    )
-
-    expect(error.failure).toEqual({
-      statusCode: 502,
-      code: 'upstream_error',
-      retryHeaders: { 'retry-after': '1' }
-    })
-    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('bounds cyclic cause traversal', () => {

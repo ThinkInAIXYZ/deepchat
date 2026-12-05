@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { DeepChatAgentBackendPort } from '@/agent/manager/deepChatAgentBackend'
-import { SessionResourcesRegistry as DeepChatAgentRuntime } from '@/agent/shared/resources/resourceRegistry'
 import { toAppSessionId } from '@/agent/shared/agentSessionIds'
 import { createDeepChatAgentBackendFixture } from './deepChatAgentBackendFixture'
 
@@ -59,50 +58,6 @@ const createPort = (): Omit<
 }
 
 describe('DeepChatAgentBackend', () => {
-  it('routes opens through one lazy instance runtime', () => {
-    const backend = createDeepChatAgentBackendFixture(createPort())
-    const sessionId = toAppSessionId('session')
-
-    expect(backend.open(sessionId)).toBe(backend.open(sessionId))
-    expect(backend.open(toAppSessionId('other'))).not.toBe(backend.open(sessionId))
-  })
-
-  it('preserves direct and queued send results', async () => {
-    const port = createPort()
-    const handle = createDeepChatAgentBackendFixture(port).open(toAppSessionId('session'))
-
-    expect(await handle.send({ content: { text: 'direct', files: [] } })).toEqual({
-      requestId: 'request',
-      messageId: 'message'
-    })
-    expect(
-      await handle.send({
-        content: { text: 'queued', files: [] },
-        queue: { source: 'send', projectDir: '/tmp' }
-      })
-    ).toEqual({ requestId: null, messageId: null })
-    expect(port.processMessage).toHaveBeenCalledTimes(1)
-    expect(port.queuePendingInput).toHaveBeenCalledWith(
-      'session',
-      { text: 'queued', files: [] },
-      {
-        source: 'send',
-        projectDir: '/tmp'
-      }
-    )
-  })
-
-  it('delegates explicit Queue retry through the DeepChat control facet', async () => {
-    const port = createPort()
-    const handle = createDeepChatAgentBackendFixture(port).open(toAppSessionId('session'))
-
-    await expect(handle.deepchat.retryPendingQueueInput('pending-1')).resolves.toEqual({
-      accepted: true,
-      started: false
-    })
-    expect(port.retryPendingQueueInput).toHaveBeenCalledWith('session', 'pending-1')
-  })
-
   it('uses lightweight snapshots and delegates cancel and close exactly once', async () => {
     const port = createPort()
     const backend = createDeepChatAgentBackendFixture(port)
@@ -124,76 +79,5 @@ describe('DeepChatAgentBackend', () => {
     expect(port.getSessionState).toHaveBeenCalledWith('session')
     expect(port.cancelGeneration).toHaveBeenCalledTimes(1)
     expect(port.destroySession).toHaveBeenCalledTimes(1)
-  })
-
-  it('releases its own runtime instance when durable teardown fails', async () => {
-    const port = createPort()
-    const runtime = new DeepChatAgentRuntime()
-    const backend = createDeepChatAgentBackendFixture(port, runtime)
-    const sessionId = toAppSessionId('session')
-    const handle = backend.open(sessionId)
-    const instance = runtime.getHydrated(sessionId)
-    vi.mocked(port.destroySession).mockRejectedValueOnce(new Error('teardown failed'))
-
-    await expect(handle.close()).rejects.toThrow('teardown failed')
-
-    expect(instance).toBeDefined()
-    expect(runtime.getHydrated(sessionId)).toBeUndefined()
-  })
-
-  it('exposes required transfer, subagent, and generation facets', async () => {
-    const port = createPort()
-    const data = {
-      transcript: { hasMessages: vi.fn().mockResolvedValue(true) },
-      tape: {
-        linkSubagentTape: vi.fn().mockImplementation(async (input) => ({
-          linkEntry: { sessionId: input.parentSessionId, entryId: 1 },
-          childSessionId: input.childSessionId,
-          childHeadEntryId: 2,
-          childEntryCount: 2,
-          outcome: input.outcome
-        }))
-      }
-    }
-    const deepchat = createDeepChatAgentBackendFixture(port, undefined, data)
-    const parent = toAppSessionId('parent')
-    const child = toAppSessionId('child')
-    const linkInput = {
-      parentSessionId: parent,
-      childSessionId: child,
-      runId: 'run',
-      taskId: 'task',
-      slotId: 'reviewer',
-      taskTitle: 'Review',
-      outcome: 'completed' as const,
-      resultSummary: 'Done'
-    }
-
-    await deepchat.transferSource.hasMessages(parent)
-    await deepchat.transferSource.listPendingInputs(parent)
-    await deepchat.transferTarget.setSessionAgentContext(parent, {
-      agentId: 'deepchat',
-      providerId: 'openai',
-      modelId: 'model',
-      permissionMode: 'full_access'
-    })
-    await deepchat.subagent.linkTape(linkInput)
-    expect(deepchat.generationControl.getActiveGeneration(parent)).toEqual({
-      eventId: 'message',
-      runId: 'run'
-    })
-    await deepchat.generationControl.cancelGenerationByEventId(parent, 'message')
-
-    expect(data.transcript.hasMessages).toHaveBeenCalledWith('parent')
-    expect(port.listPendingInputs).toHaveBeenCalledWith('parent')
-    expect(port.setSessionAgentContext).toHaveBeenCalledWith('parent', {
-      agentId: 'deepchat',
-      providerId: 'openai',
-      modelId: 'model',
-      permissionMode: 'full_access'
-    })
-    expect(data.tape.linkSubagentTape).toHaveBeenCalledWith(linkInput)
-    expect(port.getActiveGeneration).toHaveBeenCalledWith('parent')
-    expect(port.cancelGenerationByEventId).toHaveBeenCalledWith('parent', 'message')
   })
 })

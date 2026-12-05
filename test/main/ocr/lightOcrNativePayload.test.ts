@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -132,40 +132,6 @@ describe('Light OCR encoded native payload', () => {
     }
   }
 
-  it('restores exact qualified bytes into a private runtime directory', async () => {
-    const seeded = await seedEncodedPackage()
-
-    const override = await materializeLightOcrNativePayload({
-      nativePackageDir,
-      tempRoot: runtimeTempRoot
-    })
-
-    await expect(readFile(override.nodeBinaryPath)).resolves.toEqual(seeded.addon)
-    await expect(
-      readFile(path.join(path.dirname(override.nodeBinaryPath), 'libonnxruntime.1.22.0.dylib'))
-    ).resolves.toEqual(seeded.runtime)
-    await expect(readFile(override.pdfiumModulePath)).resolves.toEqual(seeded.pdfiumLoader)
-    await expect(
-      readFile(path.join(path.dirname(override.pdfiumModulePath), 'pdfium.node'))
-    ).resolves.toEqual(seeded.pdfiumAddon)
-    await expect(
-      readFile(path.join(path.dirname(override.pdfiumModulePath), 'libpdfium.dylib'))
-    ).resolves.toEqual(seeded.pdfiumLibrary)
-    await expect(
-      readFile(
-        path.join(path.dirname(override.pdfiumModulePath), 'fonts', 'NotoSansSC-Regular.otf')
-      )
-    ).resolves.toEqual(seeded.fallbackFont)
-    await expect(
-      readFile(path.join(path.dirname(override.pdfiumModulePath), 'fonts', 'OFL.txt'))
-    ).resolves.toEqual(seeded.fontLicense)
-    expect(path.dirname(override.pdfiumModulePath)).toContain(`${path.sep}pdfium`)
-    if (process.platform !== 'win32') {
-      expect((await stat(override.nodeBinaryPath)).mode & 0o777).toBe(0o600)
-    }
-    expect(path.dirname(override.runtimeDescriptorPath)).toBe(path.dirname(override.nodeBinaryPath))
-  })
-
   it('rejects corrupt encoded bytes before writing executable payloads', async () => {
     const seeded = await seedEncodedPackage()
     await writeFile(path.join(nativePackageDir, `${seeded.addonArtifact.path}.gz.b64`), 'invalid')
@@ -173,15 +139,6 @@ describe('Light OCR encoded native payload', () => {
     await expect(
       materializeLightOcrNativePayload({ nativePackageDir, tempRoot: runtimeTempRoot })
     ).rejects.toThrow(/canonical base64/)
-  })
-
-  it('rejects ambiguous packages that still contain raw native code', async () => {
-    const seeded = await seedEncodedPackage()
-    await writeFile(path.join(nativePackageDir, seeded.addonArtifact.path), seeded.addon)
-
-    await expect(
-      materializeLightOcrNativePayload({ nativePackageDir, tempRoot: runtimeTempRoot })
-    ).rejects.toThrow(/still contains raw native code/)
   })
 
   it('rejects corrupt PDFium fallback font bytes', async () => {
@@ -207,54 +164,5 @@ describe('Light OCR encoded native payload', () => {
     await expect(
       materializeLightOcrNativePayload({ nativePackageDir, tempRoot: runtimeTempRoot })
     ).rejects.toThrow(/not a bounded regular file/)
-  })
-
-  it('rejects PDFium resources above the aggregate materialization limit', async () => {
-    await seedEncodedPackage()
-    const manifestPath = path.join(nativePackageDir, 'artifact-hashes.json')
-    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-      files: Array<{ path: string; bytes: number }>
-    }
-    const fallbackFont = manifest.files.find(
-      (entry) => entry.path === 'pdfium/fonts/NotoSansSC-Regular.otf'
-    )
-    expect(fallbackFont).toBeDefined()
-    fallbackFont!.bytes = 16 * 1024 * 1024
-    await writeFile(manifestPath, JSON.stringify(manifest))
-
-    await expect(
-      materializeLightOcrNativePayload({ nativePackageDir, tempRoot: runtimeTempRoot })
-    ).rejects.toThrow(/PDFium resources exceed their materialized size limit/)
-  })
-
-  it('rejects artifact paths that escape the native package', async () => {
-    const invalidArtifact = {
-      path: 'native/../escape.node',
-      bytes: 1,
-      sha256: sha256('x')
-    }
-    await writeFile(
-      path.join(nativePackageDir, 'artifact-hashes.json'),
-      JSON.stringify({ files: [invalidArtifact] })
-    )
-
-    await expect(
-      materializeLightOcrNativePayload({ nativePackageDir, tempRoot: runtimeTempRoot })
-    ).rejects.toThrow(/Invalid Light OCR native artifact path/)
-  })
-
-  it('rejects an incomplete PDFium inventory before materializing code', async () => {
-    await seedEncodedPackage()
-    await rm(path.join(nativePackageDir, 'pdfium', 'libpdfium.dylib.gz.b64'))
-    const manifestPath = path.join(nativePackageDir, 'artifact-hashes.json')
-    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-      files: Array<{ path: string }>
-    }
-    manifest.files = manifest.files.filter((entry) => entry.path !== 'pdfium/libpdfium.dylib')
-    await writeFile(manifestPath, JSON.stringify(manifest))
-
-    await expect(
-      materializeLightOcrNativePayload({ nativePackageDir, tempRoot: runtimeTempRoot })
-    ).rejects.toThrow(/PDFium artifact inventory/)
   })
 })

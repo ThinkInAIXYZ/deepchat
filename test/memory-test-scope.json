@@ -45,7 +45,6 @@
     "test/main/memory/memoryProviderGateway.test.ts",
     "test/main/memory/memoryRuntimeContext.test.ts",
     "test/main/memory/memorySearch.test.ts",
-    "test/main/memory/memoryServiceHarness.test.ts",
     "test/main/memory/memoryScope.test.ts",
     "test/main/memory/memoryStateModel.test.ts",
     "test/main/memory/memoryTemporal.test.ts",

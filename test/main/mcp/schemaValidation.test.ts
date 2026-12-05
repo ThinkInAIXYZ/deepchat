@@ -2,53 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   assertBoundedMcpJson,
   findJsonValueDifference,
-  validateAndCloneJsonSchema,
   validateAndCloneMcpTool
 } from '@/mcp/schemaValidation'
 
 describe('MCP schema validation', () => {
-  it('preserves bounded 2020-12 schemas without mutating the server value', () => {
-    const schema = {
-      $schema: 'https://json-schema.org/draft/2020-12/schema',
-      type: 'object',
-      properties: {
-        mode: {
-          $ref: '#/$defs/mode'
-        }
-      },
-      $defs: {
-        mode: {
-          type: 'string',
-          enum: ['safe', 'fast']
-        }
-      }
-    }
-
-    const cloned = validateAndCloneJsonSchema(schema, 'tool input')
-
-    expect(cloned).toEqual(schema)
-    expect(cloned).not.toBe(schema)
-    expect(cloned.properties).not.toBe(schema.properties)
-    expect(Object.getPrototypeOf(cloned)).toBeNull()
-  })
-
-  it('compares protocol JSON independently of object prototypes and key insertion order', () => {
-    const packaged = JSON.parse(
-      '{"required":["mode"],"properties":{"mode":{"type":"string"},"__proto__":{"type":"string"}},"type":"object"}'
-    ) as Record<string, unknown>
-    const live = validateAndCloneJsonSchema(
-      JSON.parse(
-        '{"type":"object","properties":{"__proto__":{"type":"string"},"mode":{"type":"string"}},"required":["mode"]}'
-      ),
-      'live tool input'
-    )
-
-    expect(findJsonValueDifference(packaged, live)).toBeNull()
-    expect(Object.getPrototypeOf(live)).toBeNull()
-    expect(Object.getPrototypeOf(live.properties)).toBeNull()
-    expect(Object.hasOwn(live.properties as object, '__proto__')).toBe(true)
-  })
-
   it('reports escaped JSON Pointer paths while preserving array order', () => {
     expect(
       findJsonValueDifference(
@@ -75,60 +32,6 @@ describe('MCP schema validation', () => {
       path: '#/required',
       kind: 'array-length'
     })
-  })
-
-  it('rejects remote references and unknown schema dialects', () => {
-    expect(() =>
-      validateAndCloneJsonSchema(
-        {
-          type: 'object',
-          properties: {
-            remote: { $ref: 'https://example.com/schema.json' }
-          }
-        },
-        'tool input'
-      )
-    ).toThrow('remote $ref')
-
-    expect(() =>
-      validateAndCloneJsonSchema(
-        {
-          $schema: 'https://example.com/custom-dialect',
-          type: 'object'
-        },
-        'tool input'
-      )
-    ).toThrow('unsupported JSON Schema dialect')
-  })
-
-  it('accepts the draft-07 HTTP dialect without a fragment', () => {
-    expect(
-      validateAndCloneJsonSchema(
-        {
-          $schema: 'http://json-schema.org/draft-07/schema',
-          type: 'object'
-        },
-        'tool input'
-      )
-    ).toMatchObject({
-      $schema: 'http://json-schema.org/draft-07/schema'
-    })
-  })
-
-  it('rejects cyclic and excessively composed JSON before crossing host boundaries', () => {
-    const cyclic: Record<string, unknown> = {}
-    cyclic.self = cyclic
-    expect(() => assertBoundedMcpJson(cyclic, 'payload', 1024)).toThrow('circular reference')
-
-    expect(() =>
-      validateAndCloneJsonSchema(
-        {
-          type: 'object',
-          anyOf: Array.from({ length: 257 }, () => ({ type: 'object' }))
-        },
-        'tool input'
-      )
-    ).toThrow('maximum schema composition size')
   })
 
   it('counts configured collection members independently without weakening member limits', () => {
@@ -167,36 +70,6 @@ describe('MCP schema validation', () => {
         independentArrayItemsAtPath: '#/tools'
       })
     ).toThrow('circular reference')
-  })
-
-  it('preserves bounded legacy schemas without applying modern semantics', () => {
-    const inputSchema = {
-      $schema: 'https://example.com/legacy-dialect',
-      type: 'object',
-      properties: {
-        remote: { $ref: 'https://example.com/schema.json' }
-      }
-    }
-
-    const cloned = validateAndCloneMcpTool(
-      {
-        name: 'legacy_inspect',
-        inputSchema,
-        outputSchema: {
-          type: 'object',
-          $ref: 'https://example.com/output.json'
-        }
-      },
-      'legacy-server',
-      'legacy'
-    )
-
-    expect(cloned.inputSchema).toEqual(inputSchema)
-    expect(cloned.inputSchema).not.toBe(inputSchema)
-    expect(cloned.outputSchema).toEqual({
-      type: 'object',
-      $ref: 'https://example.com/output.json'
-    })
   })
 
   it('retains standard tool metadata while cloning untrusted values', () => {

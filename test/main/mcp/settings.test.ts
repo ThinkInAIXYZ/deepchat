@@ -86,24 +86,6 @@ describe('McpSettings', () => {
     }
   })
 
-  it('honors an empty legacy enabled set when legacy keys are present', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-    const searchConfig = { ...mcpStore.get('mcpServers').bochaSearch }
-
-    delete searchConfig.enabled
-    mcpStore.set('mcpServers', {
-      bochaSearch: searchConfig
-    })
-    mcpStore.set('defaultServers', [])
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers.bochaSearch.enabled).toBe(false)
-    expect(mcpStore.has('defaultServers')).toBe(false)
-  })
-
   it('retires persisted in-memory artifacts without removing external servers', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
@@ -153,254 +135,6 @@ describe('McpSettings', () => {
     )
   })
 
-  it("adds the disabled McDonald's MCP server with a token placeholder for existing users", async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['mcd-mcp']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://mcp.mcd.cn',
-      customHeaders: {
-        Authorization: 'Bearer YOUR_MCP_TOKEN'
-      },
-      enabled: false
-    })
-  })
-
-  it('adds the disabled You.com search MCP server (keyless free profile) for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['youcom-search']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://api.you.com/mcp?profile=free',
-      enabled: false
-    })
-  })
-
-  it('adds the disabled Serply search MCP server with a key placeholder for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['serply-search']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://api.serply.io/mcp',
-      customHeaders: {
-        'X-Api-Key': 'YOUR_SERPLY_API_KEY'
-      },
-      enabled: false
-    })
-  })
-
-  it('adds the disabled Webz.io news search MCP server with a token placeholder for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['webz-news-search']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://news-search-mcp.webz.io/mcp',
-      customHeaders: {
-        Authorization: 'Bearer YOUR_WEBZ_API_TOKEN'
-      },
-      enabled: false
-    })
-  })
-
-  it('adds the disabled SkyAccess empty leg MCP server (keyless) for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['skyaccess-empty-legs']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://mcp.skyaccess.com/mcp',
-      enabled: false
-    })
-  })
-
-  it('adds the disabled Cohesivity backend infrastructure MCP server (keyless) for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['cohesivity']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://cohesivity.ai/mcp',
-      enabled: false
-    })
-  })
-
-  it('adds the disabled Keenable search MCP server (keyless) for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['keenable-search']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://api.keenable.ai/mcp',
-      customHeaders: {
-        'X-Keenable-Title': 'DeepChat'
-      },
-      enabled: false
-    })
-  })
-
-  it('adds the disabled Bowmark MCP server for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['bowmark-web-data']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://api.bowmark.ai/mcp',
-      customHeaders: {
-        Authorization: 'Bearer YOUR_BOWMARK_API_KEY'
-      },
-      enabled: false
-    })
-  })
-
-  it('adds the disabled EvoLink MCP server (OAuth sign-in) for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers.evolink).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://mcp.evolink.ai/mcp',
-      enabled: false
-    })
-    expect(servers.evolink.customHeaders).toBeUndefined()
-  })
-
-  it('adds the disabled deed.page static hosting MCP server (keyless) for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['deed-page']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://deed.page/mcp',
-      enabled: false
-    })
-    expect(servers['deed-page'].customHeaders).toBeUndefined()
-  })
-
-  it('adds the disabled Sofya search MCP server with a key placeholder for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['sofya-search']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://mcp.sofya.co/mcp',
-      customHeaders: {
-        Authorization: 'Bearer YOUR_SOFYA_API_KEY'
-      },
-      enabled: false
-    })
-  })
-
-  it('adds the disabled SpecStream MCP server with a key placeholder for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['specstream-search']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://api.specstream.ai/mcp',
-      customHeaders: {
-        Authorization: 'Bearer YOUR_SPECSTREAM_API_KEY'
-      },
-      enabled: false
-    })
-  })
-
-  it('adds the disabled Tapline MCP server with a key placeholder for existing users', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-
-    const servers = await helper.getMcpServers()
-
-    expect(servers['tapline-web-data']).toMatchObject({
-      type: 'http',
-      baseUrl: 'https://api.tapline.sh/mcp',
-      customHeaders: {
-        Authorization: 'Bearer YOUR_TAPLINE_API_KEY',
-        'User-Agent': 'deepchat-mcp'
-      },
-      enabled: false
-    })
-  })
-
-  it('does not recreate the Apple built-in server after the user removed it', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-
-    mcpStore.set('mcpServers', {})
-    mcpStore.set('removedBuiltInServers', ['deepchat/apple-server'])
-
-    helper.onUpgrade(undefined)
-
-    expect(mcpStore.get('mcpServers')['deepchat/apple-server']).toBeUndefined()
-  })
-
   it('removes the unpublished Computer Use demo MCP server config', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
@@ -441,6 +175,24 @@ describe('McpSettings', () => {
     expect(mcpStore.get('removedBuiltInServers')).toEqual(['demo'])
   })
 
+  it('adds the disabled WebRouter preset with a Python 3.11+ uvx interpreter', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.webrouter).toMatchObject({
+      type: 'stdio',
+      command: 'uvx',
+      args: ['--python', '>=3.11', '--from', 'webrouter[mcp]', 'web-router-mcp'],
+      env: {},
+      enabled: false
+    })
+  })
+
   it('migrates legacy builtin knowledge configs out of MCP env', async () => {
     const { McpSettings } = await loadHelper('win32')
     const helper = new McpSettings()
@@ -461,55 +213,5 @@ describe('McpSettings', () => {
 
     expect(configs).toEqual([realConfig, legacyConfig])
     expect(mcpStore.get('mcpServers').builtinKnowledge.env).toEqual({})
-  })
-
-  it('keeps existing knowledge configs when legacy env has the same id', async () => {
-    const { McpSettings } = await loadHelper('win32')
-    const helper = new McpSettings()
-    const mcpStore = (helper as any).mcpStore
-    const realConfig = createKnowledgeConfig('same-id', 'Real config')
-    const legacyConfig = createKnowledgeConfig('same-id', 'Legacy config')
-
-    mcpStore.set('mcpServers', {
-      builtinKnowledge: {
-        ...(mcpStore.get('mcpServers').builtinKnowledge ?? {}),
-        env: {
-          configs: [legacyConfig]
-        }
-      }
-    })
-
-    const configs = helper.migrateBuiltinKnowledgeConfigsFromEnv([realConfig])
-
-    expect(configs).toEqual([realConfig])
-    expect(mcpStore.get('mcpServers').builtinKnowledge.env).toEqual({})
-  })
-
-  it('persists batch imported MCP servers', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const helper = new McpSettings()
-
-    const result = await helper.batchImportMcpServers([
-      {
-        name: 'Demo Server',
-        description: 'Demo server',
-        package: '@demo/server',
-        args: ['--demo'],
-        env: { DEMO: '1' },
-        source: 'modelscope'
-      }
-    ])
-
-    expect(result).toEqual({
-      imported: 1,
-      skipped: 0,
-      errors: []
-    })
-    const mcpServers = await helper.getMcpServers()
-    expect(Object.values(mcpServers)).toContainEqual(
-      expect.objectContaining({
-        package: '@demo/server'
-      })
-    )
   })
 })

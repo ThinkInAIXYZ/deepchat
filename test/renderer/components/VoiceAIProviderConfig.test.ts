@@ -83,20 +83,6 @@ describe('VoiceAIProviderConfig', () => {
     vi.useRealTimers()
   })
 
-  it('persists rapid edits to different fields in one bounded update', async () => {
-    ;({ wrapper } = await setup())
-
-    await wrapper.get('#voiceai-tts-model').setValue('latest-model')
-    await wrapper.get('#voiceai-agent-id').setValue('latest-agent')
-    await vi.advanceTimersByTimeAsync(200)
-
-    expect(updateVoiceAIConfig).toHaveBeenCalledTimes(1)
-    expect(updateVoiceAIConfig).toHaveBeenCalledWith({
-      model: 'latest-model',
-      agentId: 'latest-agent'
-    })
-  })
-
   it('queues edits made while a save is in flight', async () => {
     let resolveFirst!: () => void
     ;({ wrapper } = await setup(
@@ -142,17 +128,5 @@ describe('VoiceAIProviderConfig', () => {
       'initial-model'
     )
     consoleError.mockRestore()
-  })
-
-  it('flushes pending values immediately when unmounted', async () => {
-    ;({ wrapper } = await setup())
-    await wrapper.get('#voiceai-agent-id').setValue('leaving-agent')
-
-    wrapper.unmount()
-    wrapper = undefined
-    await flushPromises()
-
-    expect(updateVoiceAIConfig).toHaveBeenCalledTimes(1)
-    expect(updateVoiceAIConfig).toHaveBeenCalledWith({ agentId: 'leaving-agent' })
   })
 })

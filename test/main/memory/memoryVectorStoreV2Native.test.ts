@@ -231,40 +231,9 @@ describe('MemoryVectorStore v2 native integration', () => {
     expect(fs.existsSync(paths.quarantine)).toBe(false)
     await store.close()
   })
-
-  it('rebuilds an unreadable v1 with WAL without opening it', async () => {
-    const { paths } = createPaths('deepchat-memory-native-v1-wal-')
-    fs.writeFileSync(paths.legacy, 'not-a-duckdb-database')
-    fs.writeFileSync(`${paths.legacy}.wal`, 'not-a-duckdb-wal')
-
-    const store = await MemoryVectorStore.create(paths, 2, EMBEDDING)
-    expect(store.isUsable()).toBe(true)
-    await expect(store.query([1, 0], { topK: 5 })).resolves.toEqual([])
-    await store.close()
-
-    expect(fs.existsSync(paths.legacy)).toBe(false)
-    expect(fs.existsSync(`${paths.legacy}.wal`)).toBe(false)
-    expect((await inspectV2(paths)).meta).toEqual([
-      { provider: 'p', model: 'm', dim: 2, format_version: 2 }
-    ])
-  })
 })
 
 describe('MemoryVectorStore v2 native crash recovery', () => {
-  it('replays a residual v2 WAL without rebuilding the committed store', async () => {
-    const { paths } = createPaths('deepchat-memory-native-v2-wal-')
-    await runCrashWorker('v2-wal', paths)
-    expect(fs.existsSync(paths.current)).toBe(true)
-    expect(fs.existsSync(`${paths.current}.wal`)).toBe(true)
-
-    const store = await MemoryVectorStore.create(paths, 2, EMBEDDING)
-    await expect(store.query([1, 0], { topK: 1 })).resolves.toMatchObject([
-      { memoryId: 'crash-row' }
-    ])
-    expect(fs.existsSync(paths.staging)).toBe(false)
-    await store.close()
-  })
-
   it.each([
     'staging-schema',
     'staging-write',

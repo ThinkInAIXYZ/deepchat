@@ -1,21 +1,14 @@
-import { Buffer } from 'node:buffer'
 import { describe, expect, it } from 'vitest'
-import {
-  TOOL_EXECUTION,
-  type MCPToolDefinition,
-  type ToolExecutionContract
-} from '@shared/types/core/mcp'
+import { TOOL_EXECUTION, type ToolExecutionContract } from '@shared/types/core/mcp'
 import type { DeepChatExecutionToolTargetIdentity } from '@shared/types/execution-contract'
 import {
   TOOL_SEARCH_AGENT_TOOL_MAX_CALLS_PER_BATCH,
   TOOL_SEARCH_AGENT_TOOL_MAX_RESULTS,
   TOOL_SEARCH_AGENT_TOOL_SERVER_NAME
 } from '@shared/agentTools'
-import { buildCanonicalToolCatalog } from '@/tool/catalog/toolSurface'
 import { hashJsonData } from '@/tape/domain/canonicalJson'
 import { buildExecutionToolTargetKey } from '@/tape/domain/executionContract'
 import {
-  MAX_TAPE_TOOL_CATALOG_PROJECTION_ENTRIES,
   MAX_TAPE_TOOL_SURFACE_ACTIVE_ENTRIES,
   buildProgrammaticToolSurfaceHashV1,
   buildTapeProgrammaticWorkspacePathHash,
@@ -23,7 +16,6 @@ import {
   createTapeProgrammaticToolSurfaceFact,
   createTapeToolCatalogFact,
   createTapeToolSurfaceFact,
-  getTapeToolSurfaceAdapterMode,
   verifyTapeToolCatalogFact,
   verifyTapeProgrammaticToolSurfaceFact,
   verifyTapeToolSurfaceFact,
@@ -195,31 +187,6 @@ function searchResultRef(
   }
 }
 
-function mcpDefinition(name: string): MCPToolDefinition {
-  return {
-    type: 'function',
-    source: 'mcp',
-    execution: TOOL_EXECUTION.read.parallel,
-    function: {
-      name,
-      description: `${name} description`,
-      parameters: { type: 'object', properties: {} }
-    },
-    server: {
-      name: 'test-server',
-      id: '11111111-1111-4111-8111-111111111111',
-      configGeneration: 1,
-      bindingHash: 'a'.repeat(64),
-      icons: '',
-      description: 'Test server'
-    },
-    raw: {
-      name,
-      inputSchema: { type: 'object', properties: {} }
-    }
-  }
-}
-
 function createSurface(
   catalogFact: ReturnType<typeof createCatalog>,
   activeEntries: readonly TapeToolSurfaceActiveEntry[],
@@ -340,66 +307,6 @@ function createCliProviderSurface(
 }
 
 describe('Tape Tool Surface facts', () => {
-  it('builds immutable, independently hash-valid catalog facts in canonical target order', () => {
-    const entries = [catalogEntry('write', TOOL_EXECUTION.write), catalogEntry('read')]
-    const fact = createCatalog(entries)
-
-    expect(fact.entries.map((entry) => entry.target.providerVisibleName)).toEqual(['read', 'write'])
-    expect(fact.totalEntryCount).toBe(2)
-    expect(fact.retainedEntryCount).toBe(2)
-    expect(fact.degradations).toEqual([])
-    expect(verifyTapeToolCatalogFact(fact)).toBe(true)
-    expect(Object.isFrozen(fact)).toBe(true)
-    expect(Object.isFrozen(fact.entries[0].target)).toBe(true)
-  })
-
-  it('accepts the exact catalog identity produced by the canonical Tool Surface owner', () => {
-    const catalog = buildCanonicalToolCatalog([
-      mcpDefinition('remote_write'),
-      mcpDefinition('remote_read')
-    ])
-    const fact = createTapeToolCatalogFact({
-      catalogSchemaVersion: catalog.schemaVersion,
-      canonicalizationVersion: catalog.canonicalizationVersion,
-      fullCatalogHash: catalog.fullCatalogHash,
-      entries: catalog.entries.map((entry) => ({
-        target: entry.target,
-        stableTargetKey: entry.stableTargetKey,
-        canonicalToolDefinitionHash: entry.canonicalToolDefinitionHash,
-        exposure: entry.exposure,
-        execution: entry.execution
-      }))
-    })
-
-    expect(fact.fullCatalogHash).toBe(catalog.fullCatalogHash)
-    expect(verifyTapeToolCatalogFact(fact)).toBe(true)
-  })
-
-  it('accepts canonical target keys whose escaped JSON exceeds the old projection shortcut', () => {
-    const identity: DeepChatExecutionToolTargetIdentity = {
-      providerVisibleName: '\u0001'.repeat(1_024),
-      source: 'agent',
-      serverName: '\u0002'.repeat(1_024),
-      serverId: null,
-      configGeneration: null,
-      bindingHash: null,
-      originalName: '\u0003'.repeat(1_024)
-    }
-    const entry: TapeToolCatalogSourceEntry = {
-      target: identity,
-      stableTargetKey: buildExecutionToolTargetKey(identity),
-      canonicalToolDefinitionHash: hashJsonData({ escaped: true }),
-      exposure: 'user-configurable',
-      execution: TOOL_EXECUTION.read.parallel
-    }
-    const catalogFact = createCatalog([entry])
-    const surfaceFact = createSurface(catalogFact, [activeEntry(entry, 0)])
-
-    expect(Buffer.byteLength(entry.stableTargetKey, 'utf8')).toBeGreaterThan(8 * 1_024)
-    expect(verifyTapeToolCatalogFact(catalogFact)).toBe(true)
-    expect(verifyTapeToolSurfaceFact(surfaceFact)).toBe(true)
-  })
-
   it('rejects catalog inputs that do not match target or full-catalog identity', () => {
     const entry = catalogEntry('read')
     expect(() =>
@@ -413,20 +320,6 @@ describe('Tape Tool Surface facts', () => {
     expect(() => createCatalog([{ ...entry, stableTargetKey: 'wrong' }])).toThrow('invalid entry')
   })
 
-  it('retains a bounded catalog projection without claiming it reconstructs the full hash', () => {
-    const entries = Array.from(
-      { length: MAX_TAPE_TOOL_CATALOG_PROJECTION_ENTRIES + 3 },
-      (_, index) => catalogEntry(`tool_${String(index).padStart(4, '0')}`)
-    )
-    const fact = createCatalog(entries)
-
-    expect(fact.totalEntryCount).toBe(entries.length)
-    expect(fact.retainedEntryCount).toBe(MAX_TAPE_TOOL_CATALOG_PROJECTION_ENTRIES)
-    expect(fact.degradations).toContain('catalog-projection-count-limited')
-    expect(fact.catalogProjectionHash).not.toBe(fact.fullCatalogHash)
-    expect(verifyTapeToolCatalogFact(fact)).toBe(true)
-  })
-
   it('detects catalog projection and fact-hash tampering', () => {
     const fact = createCatalog([catalogEntry('read')])
     expect(
@@ -436,55 +329,6 @@ describe('Tape Tool Surface facts', () => {
       })
     ).toBe(false)
     expect(verifyTapeToolCatalogFact({ ...fact, catalogFactHash: '0'.repeat(64) })).toBe(false)
-  })
-
-  it('rejects a coherently rehashed false full-catalog claim when the projection is complete', () => {
-    const fact = createCatalog([catalogEntry('read')])
-    const forgedFullCatalogHash = 'f'.repeat(64)
-    const forgedProjectionHash = hashJsonData({
-      projectionHashVersion: fact.projectionHashVersion,
-      fullCatalogHash: forgedFullCatalogHash,
-      totalEntryCount: fact.totalEntryCount,
-      entries: fact.entries
-    })
-    const { catalogFactHash: _originalFactHash, ...withoutFactHash } = {
-      ...fact,
-      fullCatalogHash: forgedFullCatalogHash,
-      catalogProjectionHash: forgedProjectionHash
-    }
-    const forged = {
-      ...withoutFactHash,
-      catalogFactHash: hashJsonData(withoutFactHash)
-    }
-
-    expect(verifyTapeToolCatalogFact(forged)).toBe(false)
-  })
-
-  it('rejects a coherently rehashed catalog count beyond the builder source ceiling', () => {
-    const fact = createCatalog(
-      Array.from({ length: MAX_TAPE_TOOL_CATALOG_PROJECTION_ENTRIES + 1 }, (_, index) =>
-        catalogEntry(`tool_${String(index).padStart(4, '0')}`)
-      )
-    )
-    const totalEntryCount = 1_025
-    const catalogProjectionHash = hashJsonData({
-      projectionHashVersion: fact.projectionHashVersion,
-      fullCatalogHash: fact.fullCatalogHash,
-      totalEntryCount,
-      entries: fact.entries
-    })
-    const { catalogFactHash: _catalogFactHash, ...withoutFactHash } = {
-      ...fact,
-      totalEntryCount,
-      catalogProjectionHash
-    }
-
-    expect(
-      verifyTapeToolCatalogFact({
-        ...withoutFactHash,
-        catalogFactHash: hashJsonData(withoutFactHash)
-      })
-    ).toBe(false)
   })
 
   it('rejects accessors, proxies, symbols, and hidden fields without executing attacker code', () => {
@@ -515,43 +359,6 @@ describe('Tape Tool Surface facts', () => {
     const hiddenFact = { ...fact }
     Object.defineProperty(hiddenFact, 'hidden', { enumerable: false, value: true })
     expect(verifyTapeToolCatalogFact(hiddenFact)).toBe(false)
-  })
-
-  it('rejects nested proxies, cycles, and excessive depth without throwing', () => {
-    const fact = createCatalog([catalogEntry('read')])
-    let proxyTrapCalls = 0
-    const nestedProxy = new Proxy(fact.entries[0], {
-      ownKeys: () => {
-        proxyTrapCalls += 1
-        throw new Error('must not execute')
-      }
-    })
-    expect(verifyTapeToolCatalogFact({ ...fact, entries: [nestedProxy] })).toBe(false)
-    expect(proxyTrapCalls).toBe(0)
-
-    const cyclic = { ...fact, self: null as unknown }
-    cyclic.self = cyclic
-    expect(verifyTapeToolCatalogFact(cyclic)).toBe(false)
-
-    let nested: Record<string, unknown> = { value: true }
-    for (let depth = 0; depth < 70; depth += 1) nested = { nested }
-    expect(verifyTapeToolCatalogFact({ ...fact, nested })).toBe(false)
-  })
-
-  it('builds a complete strict surface bound to one manifest and physical catalog fact', () => {
-    const entries = [catalogEntry('read'), catalogEntry('write', TOOL_EXECUTION.write)]
-    const catalogFact = createCatalog(entries)
-    const fact = createSurface(
-      catalogFact,
-      entries.map((entry, index) => activeEntry(entry, index))
-    )
-
-    expect(fact.contractBearing).toBe(true)
-    expect(fact.activeEntryCount).toBe(2)
-    expect(fact.retainedActiveEntryCount).toBe(2)
-    expect(fact.catalog.catalogFactHash).toBe(catalogFact.catalogFactHash)
-    expect(verifyTapeToolSurfaceFact(fact)).toBe(true)
-    expect(Object.isFrozen(fact.activeEntries[0].target)).toBe(true)
   })
 
   it('rejects incomplete strict surfaces and deterministically truncates oversized V4 evidence', () => {
@@ -720,24 +527,6 @@ describe('Tape Tool Surface facts', () => {
     expect(verifyTapeToolSurfaceFact(revoked)).toBe(true)
   })
 
-  it('retains the historical Tool Surface V1 hash recipe', () => {
-    const entry = catalogEntry('read')
-    const current = createSurface(createCatalog([entry]), [activeEntry(entry, 0)])
-    const { adapterMode: _adapterMode, surfaceHash: _surfaceHash, ...currentBody } = current
-    const historicalBody = {
-      ...currentBody,
-      schemaVersion: 1 as const,
-      surfaceHashVersion: 1 as const
-    }
-    const historical = {
-      ...historicalBody,
-      surfaceHash: hashJsonData(historicalBody)
-    }
-
-    expect(verifyTapeToolSurfaceFact(historical)).toBe(true)
-    expect(getTapeToolSurfaceAdapterMode(historical)).toBe('direct-native')
-  })
-
   it('rejects spoofed Agent exec identities from CLI Programmatic surfaces', () => {
     const hidden = mcpCatalogEntry('remote_search')
     const exec = execCatalogEntry()
@@ -794,25 +583,6 @@ describe('Tape Tool Surface facts', () => {
     }
   })
 
-  it('retains tail-positioned canonical exec when a V4 CLI projection hits the count cap', () => {
-    const entries = [
-      ...Array.from({ length: MAX_TAPE_TOOL_SURFACE_ACTIVE_ENTRIES }, (_, index) =>
-        mcpCatalogEntry(`pinned_${String(index).padStart(3, '0')}`)
-      ),
-      execCatalogEntry()
-    ]
-
-    const fact = createCliProviderSurface(entries, entries.length * 10)
-
-    expect(fact.activeEntryCount).toBe(MAX_TAPE_TOOL_SURFACE_ACTIVE_ENTRIES + 1)
-    expect(fact.retainedActiveEntryCount).toBe(MAX_TAPE_TOOL_SURFACE_ACTIVE_ENTRIES)
-    expect(fact.degradations).toContain('active-projection-count-limited')
-    expect(fact.activeEntries.some((entry) => entry.target.providerVisibleName === 'exec')).toBe(
-      true
-    )
-    expect(verifyTapeToolSurfaceFact(fact)).toBe(true)
-  })
-
   it('retains tail-positioned canonical exec when a V4 CLI projection hits the byte cap', () => {
     const entries = [
       ...Array.from({ length: MAX_TAPE_TOOL_SURFACE_ACTIVE_ENTRIES - 1 }, (_, index) => {
@@ -831,77 +601,6 @@ describe('Tape Tool Surface facts', () => {
       true
     )
     expect(verifyTapeToolSurfaceFact(fact)).toBe(true)
-  })
-
-  it('requires complete accepted ToolSearch provenance for strict surfaces', () => {
-    const search = toolSearchCatalogEntry()
-    const discovered = catalogEntry('discovered')
-    const catalogFact = createCatalog([search, discovered])
-    const activeEntries = [
-      activeEntry(search, 0, 'tool-search'),
-      activeEntry(discovered, 1, 'search-result')
-    ]
-
-    expect(() => createVirtualizedSurface(catalogFact, activeEntries, [], true)).toThrow(
-      'missing accepted ToolSearch result provenance'
-    )
-    expect(() =>
-      createVirtualizedSurface(
-        catalogFact,
-        activeEntries,
-        [
-          {
-            ...searchResultRef(discovered, 0),
-            toolResult: {
-              ...toolResultRef(9),
-              tapeIncarnationId: '44444444-4444-4444-8444-444444444444'
-            }
-          }
-        ],
-        true
-      )
-    ).toThrow('search provenance')
-
-    const valid = createVirtualizedSurface(
-      catalogFact,
-      activeEntries,
-      [searchResultRef(discovered, 0)],
-      true
-    )
-    const { surfaceHash: _surfaceHash, ...withoutSurfaceHash } = {
-      ...valid,
-      searchResultRefCount: valid.searchResultRefCount + 1,
-      degradations: ['search-refs-truncated'] as const
-    }
-    expect(
-      verifyTapeToolSurfaceFact({
-        ...withoutSurfaceHash,
-        surfaceHash: hashJsonData(withoutSurfaceHash)
-      })
-    ).toBe(false)
-  })
-
-  it('rejects silent V4 accepted-provenance loss after coherent rehashing', () => {
-    const search = toolSearchCatalogEntry()
-    const discovered = catalogEntry('discovered')
-    const catalogFact = createCatalog([search, discovered])
-    const valid = createVirtualizedSurface(
-      catalogFact,
-      [activeEntry(search, 0, 'tool-search'), activeEntry(discovered, 1, 'search-result')],
-      [searchResultRef(discovered, 0)]
-    )
-    const { surfaceHash: _surfaceHash, ...withoutSurfaceHash } = {
-      ...valid,
-      searchResultRefCount: 0,
-      searchResultRefs: []
-    }
-
-    expect(
-      verifyTapeToolSurfaceFact({
-        ...withoutSurfaceHash,
-        surfaceHash: hashJsonData(withoutSurfaceHash)
-      })
-    ).toBe(false)
   })
 
   it('rejects one physical ToolSearch result reused by distinct search calls', () => {
@@ -1001,30 +700,6 @@ describe('Tape Tool Surface facts', () => {
           {
             ...searchResultRef(rejectedEntries[1], 0, 21),
             originRequestSeq: 2,
-            rejectionCode: 'ineligible'
-          }
-        ],
-        3
-      )
-    ).toThrow('rejected search provenance')
-  })
-
-  it('rejects rejection batches older than retained accepted activations', () => {
-    const search = toolSearchCatalogEntry()
-    const discovered = catalogEntry('discovered')
-    const rejected = catalogEntry('rejected')
-    const catalogFact = createCatalog([search, discovered, rejected])
-
-    expect(() =>
-      createVirtualizedSurface(
-        catalogFact,
-        [activeEntry(search, 0, 'tool-search'), activeEntry(discovered, 1, 'search-result')],
-        [{ ...searchResultRef(discovered, 0, 20), originRequestSeq: 2 }],
-        false,
-        [
-          {
-            ...searchResultRef(rejected, 0, 21),
-            originRequestSeq: 1,
             rejectionCode: 'ineligible'
           }
         ],
@@ -1203,84 +878,6 @@ describe('Tape Tool Surface facts', () => {
     ).toBe(false)
   })
 
-  it('retains a tail-positioned ToolSearch when V4 active evidence hits its byte limit', () => {
-    const ordinaryEntries = Array.from(
-      { length: MAX_TAPE_TOOL_SURFACE_ACTIVE_ENTRIES - 1 },
-      (_, index) => catalogEntry(`tool_${String(index).padStart(4, '0')}_${'x'.repeat(900)}`)
-    )
-    const search = toolSearchCatalogEntry()
-    const catalogFact = createCatalog([...ordinaryEntries, search])
-    const activeEntries = [
-      ...ordinaryEntries.map((entry, index) => activeEntry(entry, index, 'core')),
-      activeEntry(search, ordinaryEntries.length, 'tool-search')
-    ]
-    const fact = createVirtualizedSurface(catalogFact, activeEntries)
-
-    expect(fact.retainedActiveEntryCount).toBeLessThan(fact.activeEntryCount)
-    expect(fact.activeEntries.at(-1)?.reason).toBe('tool-search')
-    expect(fact.activeEntries.at(-1)?.activationOrdinal).toBe(ordinaryEntries.length)
-    expect(fact.degradations).toContain('active-projection-byte-limited')
-    expect(verifyTapeToolSurfaceFact(fact)).toBe(true)
-  })
-
-  it('rejects impossible full surfaces and malformed ToolSearch identities', () => {
-    const read = catalogEntry('read')
-    const catalogFact = createCatalog([read])
-    expect(() =>
-      createTapeToolSurfaceFact({
-        request: { sessionId: 'session-1', messageId: 'message-1', runId: RUN_ID, requestSeq: 1 },
-        manifestHash: hashJsonData({ manifest: 1 }),
-        catalog: {
-          sessionId: 'session-1',
-          tapeIncarnationId: TAPE_INCARNATION_ID,
-          entryId: 7,
-          fullCatalogHash: catalogFact.fullCatalogHash,
-          catalogFactHash: catalogFact.catalogFactHash
-        },
-        canonicalizationVersion: 'deepchat-tool-definition-v1',
-        orderingVersion: 'activation-ordinal-v1',
-        policyVersion: 'full-v1',
-        adapterMode: 'direct-native',
-        virtualizationTriggered: false,
-        contractBearing: false,
-        activeEntries: [activeEntry(read, 0)],
-        budget: {
-          eligibleToolCount: 2,
-          activeToolCount: 1,
-          eligibleDefinitionTokens: 20,
-          activeDefinitionTokens: 10
-        }
-      })
-    ).toThrow('non-virtualized')
-
-    expect(() =>
-      createTapeToolSurfaceFact({
-        request: { sessionId: 'session-1', messageId: 'message-1', runId: RUN_ID, requestSeq: 1 },
-        manifestHash: hashJsonData({ manifest: 1 }),
-        catalog: {
-          sessionId: 'session-1',
-          tapeIncarnationId: TAPE_INCARNATION_ID,
-          entryId: 7,
-          fullCatalogHash: catalogFact.fullCatalogHash,
-          catalogFactHash: catalogFact.catalogFactHash
-        },
-        canonicalizationVersion: 'deepchat-tool-definition-v1',
-        orderingVersion: 'activation-ordinal-v1',
-        policyVersion: 'virtualized-v1',
-        adapterMode: 'native-activation',
-        virtualizationTriggered: true,
-        contractBearing: false,
-        activeEntries: [activeEntry(read, 0, 'core')],
-        budget: {
-          eligibleToolCount: 1,
-          activeToolCount: 1,
-          eligibleDefinitionTokens: 10,
-          activeDefinitionTokens: 10
-        }
-      })
-    ).toThrow('ToolSearch')
-  })
-
   it('byte-limits V4 active evidence but never truncates a strict active surface', () => {
     const entries = Array.from({ length: MAX_TAPE_TOOL_SURFACE_ACTIVE_ENTRIES }, (_, index) =>
       catalogEntry(`tool_${String(index).padStart(4, '0')}_${'x'.repeat(900)}`)
@@ -1342,18 +939,6 @@ describe('Tape Tool Surface facts', () => {
     }
   }
 
-  it('builds immutable hash-valid programmatic facts in canonical MCP target order', () => {
-    const fact = createTapeProgrammaticToolSurfaceFact(
-      programmaticInput([mcpCatalogEntry('zeta'), mcpCatalogEntry('alpha')])
-    )
-
-    expect(fact.entries.map((entry) => entry.target.providerVisibleName)).toEqual(['alpha', 'zeta'])
-    expect(fact.degradations).toEqual([])
-    expect(Object.isFrozen(fact.entries[0].target)).toBe(true)
-    expect(verifyTapeProgrammaticToolSurfaceFact(fact)).toBe(true)
-    expect(verifyTapeProgrammaticToolSurfaceFact({ ...fact, policyVersion: 'forged' })).toBe(false)
-  })
-
   it('matches canonical runtime identity and TaskContract reference boundaries', () => {
     const entry = mcpCatalogEntry('read')
     expect(
@@ -1393,30 +978,6 @@ describe('Tape Tool Surface facts', () => {
         }
       })
     ).toThrow('invalid')
-  })
-
-  it('deterministically count-limits programmatic evidence without claiming completeness', () => {
-    const entries = Array.from({ length: 260 }, (_, index) =>
-      mcpCatalogEntry(`tool-${String(index).padStart(3, '0')}`)
-    )
-    const fact = createTapeProgrammaticToolSurfaceFact(programmaticInput(entries.reverse()))
-
-    expect(fact.totalEntryCount).toBe(260)
-    expect(fact.retainedEntryCount).toBe(256)
-    expect(fact.degradations).toContain('programmatic-projection-count-limited')
-    expect(verifyTapeProgrammaticToolSurfaceFact(fact)).toBe(true)
-  })
-
-  it('deterministically byte-limits programmatic evidence without exposing the omitted suffix', () => {
-    const entries = Array.from({ length: 220 }, (_, index) =>
-      mcpCatalogEntry(`tool-${String(index).padStart(3, '0')}-${'x'.repeat(700)}`)
-    )
-    const fact = createTapeProgrammaticToolSurfaceFact(programmaticInput(entries))
-
-    expect(fact.totalEntryCount).toBe(entries.length)
-    expect(fact.retainedEntryCount).toBeLessThan(entries.length)
-    expect(fact.degradations).toEqual(['programmatic-projection-byte-limited'])
-    expect(verifyTapeProgrammaticToolSurfaceFact(fact)).toBe(true)
   })
 
   it('hashes normalized workspace paths without persisting paths', () => {

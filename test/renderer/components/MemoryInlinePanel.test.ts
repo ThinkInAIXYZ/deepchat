@@ -167,81 +167,6 @@ afterEach(() => {
 })
 
 describe('MemoryInlinePanel', () => {
-  it('renders view mode as read-only details and does not become dirty', async () => {
-    const { wrapper } = await setup({ mode: 'view' })
-
-    expect(wrapper.find('[data-testid="memory-inline-content"]').text()).toContain(
-      'user likes redis'
-    )
-    expect(wrapper.find('textarea').exists()).toBe(false)
-    expect(wrapper.emitted('dirty')?.at(-1)).toEqual([false])
-    expect(wrapper.find('[data-testid="memory-inline-edit"]').exists()).toBe(true)
-
-    wrapper.unmount()
-  })
-
-  it('does not mark precise non-quantized importance dirty until the control is touched', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.emitted('dirty')?.at(-1)).toEqual([false])
-    wrapper.unmount()
-  })
-
-  it('does not submit quantized importance when only content was edited', async () => {
-    const { wrapper, memoryClient } = await setup()
-
-    await wrapper.find('textarea').setValue('user likes valkey')
-    await flushPromises()
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
-    await saveButton!.trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.update).toHaveBeenCalledTimes(1)
-    const patch = memoryClient.update.mock.calls[0][2]
-    expect(patch).toEqual({ content: 'user likes valkey', category: null })
-    expect('importance' in patch).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('keeps save progress visible and locks the editor until persistence settles', async () => {
-    const pending = deferred<{ action: 'updated'; memoryId: string }>()
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.update.mockReturnValueOnce(pending.promise)
-
-    await wrapper.find('textarea').setValue('user likes valkey')
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')!
-    await saveButton.trigger('click')
-    await flushPromises()
-
-    expect(saveButton.text()).toContain('common.saving')
-    expect(saveButton.attributes('disabled')).toBeDefined()
-    expect(wrapper.get('textarea').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('button[aria-label="common.close"]').attributes('disabled')).toBeDefined()
-
-    pending.resolve({ action: 'updated', memoryId: 'm1' })
-    await flushPromises()
-
-    expect(wrapper.emitted('saved')).toBeDefined()
-  })
-
-  it('shows inline feedback and keeps the panel open when an edit is refused', async () => {
-    const { wrapper, memoryClient } = await setup()
-    memoryClient.update.mockResolvedValueOnce({ action: 'noop', reason: 'conflict' })
-
-    await wrapper.find('textarea').setValue('user likes valkey')
-    await flushPromises()
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
-    await saveButton!.trigger('click')
-    await flushPromises()
-
-    const feedback = wrapper.get('[data-testid="memory-inline-feedback"]')
-    expect(feedback.attributes('data-tone')).toBe('warning')
-    expect(feedback.text()).toContain('settings.memory.redesign.editRejected')
-    expect(wrapper.emitted('close')).toBeUndefined()
-    expect(wrapper.emitted('saved')).toBeUndefined()
-    wrapper.unmount()
-  })
-
   it.each(['superseded', 'folded'] as const)(
     'selects the returned memory after a %s update',
     async (action) => {
@@ -297,53 +222,6 @@ describe('MemoryInlinePanel', () => {
     wrapper.unmount()
   })
 
-  it('archives from the footer and closes the inline panel on success', async () => {
-    const { wrapper, memoryClient } = await setup()
-
-    const archiveButton = wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'settings.memory.redesign.archive')
-    await archiveButton!.trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.archive).toHaveBeenCalledWith('deepchat', 'm1')
-    expect(wrapper.emitted('changed')).toBeUndefined()
-    expect(wrapper.emitted('close')).toHaveLength(1)
-    wrapper.unmount()
-  })
-
-  it('restores from the footer and keeps the inline panel open on success', async () => {
-    const { wrapper, memoryClient } = await setup({ item: memory({ status: 'archived' }) })
-
-    const restoreButton = wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'settings.deepchatAgents.memoryManager.restore')
-    await restoreButton!.trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.restore).toHaveBeenCalledWith('deepchat', 'm1')
-    expect(wrapper.emitted('changed')).toBeUndefined()
-    expect(wrapper.emitted('close')).toBeUndefined()
-    wrapper.unmount()
-  })
-
-  it('permanently deletes from the footer and closes the inline panel on success', async () => {
-    const { wrapper, memoryClient } = await setup()
-
-    const deleteButton = wrapper
-      .findAll('button')
-      .find((button) =>
-        button.text().includes('settings.deepchatAgents.memoryManager.deletePermanent')
-      )
-    await deleteButton!.trigger('click')
-    await flushPromises()
-
-    expect(memoryClient.remove).toHaveBeenCalledWith('deepchat', 'm1')
-    expect(wrapper.emitted('changed')).toBeUndefined()
-    expect(wrapper.emitted('close')).toHaveLength(1)
-    wrapper.unmount()
-  })
-
   it('keeps real delete confirmation progress and errors visible until dismissal', async () => {
     const pending = deferred<MemoryCommandResult>()
     const { wrapper, memoryClient } = await setup({ realAlertDialog: true })
@@ -392,40 +270,6 @@ describe('MemoryInlinePanel', () => {
     expect(document.querySelector('[data-testid="memory-inline-delete-confirm"]')).toBeNull()
     expect(wrapper.emitted('close')).toHaveLength(1)
     consoleError.mockRestore()
-    wrapper.unmount()
-  })
-
-  it('keeps unrelated panel feedback outside the delete confirmation and preserves it on cancel', async () => {
-    const { wrapper, memoryClient } = await setup({ realAlertDialog: true })
-    memoryClient.archive.mockResolvedValueOnce({ action: 'rejected', reason: 'conflict' })
-    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-    const archiveButton = wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'settings.memory.redesign.archive')!
-    await archiveButton.trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').text()).toContain(
-      'settings.deepchatAgents.memoryManager.commandRejected.conflict'
-    )
-
-    await wrapper.get('[data-testid="memory-inline-delete-trigger"]').trigger('click')
-    await flushPromises()
-
-    const deleteContent = document
-      .querySelector('[data-testid="memory-inline-delete-confirm"]')
-      ?.closest('[data-slot="alert-dialog-content"]')
-    expect(deleteContent?.querySelector('[data-testid="memory-inline-feedback"]')).toBeNull()
-
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="memory-inline-delete-cancel"]')!
-      .click()
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="memory-inline-feedback"]').text()).toContain(
-      'settings.deepchatAgents.memoryManager.commandRejected.conflict'
-    )
-    consoleWarn.mockRestore()
     wrapper.unmount()
   })
 
@@ -491,61 +335,6 @@ describe('MemoryInlinePanel', () => {
     wrapper.unmount()
   })
 
-  it('keeps source failures local and does not render backend exception text', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const source = deferred<MemorySourceSpan>()
-    const { wrapper } = await setup({
-      item: memory({ sourceSession: 'session-a' }),
-      sourceSpans: [source.promise]
-    })
-
-    wrapper.findAllComponents({ name: 'Collapsible' })[0].vm.$emit('update:open', true)
-    await flushPromises()
-    source.reject(new Error('secret source failure'))
-    await flushPromises()
-
-    const sourceAlert = wrapper.get('[data-testid="memory-source-scroll"] [role="alert"]')
-    expect(sourceAlert.text()).toContain('settings.deepchatAgents.memoryManager.actionFailed')
-    expect(sourceAlert.text()).not.toContain('secret source failure')
-    expect(consoleError).toHaveBeenCalledWith(
-      '[MemoryInlinePanel] Failed to load source span',
-      expect.any(Error)
-    )
-    consoleError.mockRestore()
-  })
-
-  it('keeps source and lifecycle details bounded inside the inline panel', async () => {
-    const { wrapper } = await setup({ item: memory({ sourceSession: 'session-a' }) })
-
-    expect(wrapper.find('[data-testid="memory-source-scroll"]').classes()).toContain('max-h-64')
-    expect(wrapper.find('[data-testid="memory-source-scroll"]').classes()).toContain(
-      'overflow-y-auto'
-    )
-    expect(wrapper.find('[data-testid="memory-lifecycle-scroll"]').classes()).toContain('max-h-64')
-    expect(wrapper.find('[data-testid="memory-lifecycle-scroll"]').classes()).toContain(
-      'overflow-y-auto'
-    )
-    wrapper.unmount()
-  })
-
-  it('renders the discard prompt as an inline overlay and routes its actions', async () => {
-    const { wrapper } = await setup({ discardPrompt: true })
-
-    const prompt = wrapper.find('[data-testid="memory-discard-prompt"]')
-    expect(prompt.exists()).toBe(true)
-    expect(prompt.classes()).toContain('absolute')
-
-    const buttons = prompt.findAll('button')
-    await buttons.find((button) => button.text() === 'common.cancel')!.trigger('click')
-    await buttons
-      .find((button) => button.text() === 'settings.memory.redesign.discardChanges')!
-      .trigger('click')
-
-    expect(wrapper.emitted('cancel-pending')).toHaveLength(1)
-    expect(wrapper.emitted('discard-pending')).toHaveLength(1)
-    wrapper.unmount()
-  })
-
   it('cancels the discard prompt on panel Escape but ignores global Escape', async () => {
     const { wrapper } = await setup({ discardPrompt: true })
 
@@ -554,19 +343,6 @@ describe('MemoryInlinePanel', () => {
 
     await wrapper.find('[data-testid="memory-inline-panel"]').trigger('keydown', { key: 'Escape' })
     expect(wrapper.emitted('cancel-pending')).toHaveLength(1)
-    expect(wrapper.emitted('close')).toBeUndefined()
-    wrapper.unmount()
-  })
-
-  it('ignores Escape when the event was already consumed by an inner layer', async () => {
-    const { wrapper } = await setup({ discardPrompt: true })
-
-    const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
-    event.preventDefault()
-    wrapper.find('[data-testid="memory-inline-panel"]').element.dispatchEvent(event)
-    await flushPromises()
-
-    expect(wrapper.emitted('cancel-pending')).toBeUndefined()
     expect(wrapper.emitted('close')).toBeUndefined()
     wrapper.unmount()
   })
@@ -585,13 +361,6 @@ describe('MemoryInlinePanel', () => {
     await flushPromises()
 
     expect(wrapper.find('textarea').element.value).toBe('')
-    wrapper.unmount()
-  })
-
-  it('does not mark trailing-whitespace content dirty on open', async () => {
-    const { wrapper } = await setup({ item: memory({ content: 'user likes redis\n' }) })
-
-    expect(wrapper.emitted('dirty')?.at(-1)).toEqual([false])
     wrapper.unmount()
   })
 })

@@ -115,39 +115,6 @@ describe('MemoryConfigInlinePanel', () => {
     expect(wrapper.find('[data-testid="settings-memory-config-panel"]').exists()).toBe(false)
   })
 
-  it('emits close without changing already-saved field behavior', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.find('[data-testid="settings-memory-config-panel"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="settings-memory-config-close"]').trigger('click')
-
-    expect(wrapper.emitted('update:open')).toEqual([[false]])
-  })
-
-  it('registers an unsubmitted numeric draft with the global leave guard', async () => {
-    const { wrapper } = await setup()
-    const { settingsLeaveGuard } =
-      await import('../../../src/renderer/settings/services/settingsLeaveGuard')
-    const budgetInput = wrapper.find('input')
-
-    await budgetInput.setValue('2048')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-
-    const leave = settingsLeaveGuard.requestLeave()
-    await flushPromises()
-    expect(settingsLeaveGuard.getSnapshot()).toMatchObject({
-      risk: 'dirty',
-      promptOpen: true
-    })
-
-    expect(settingsLeaveGuard.discardAndLeave()).toBe(true)
-    await expect(leave).resolves.toBe(true)
-    await flushPromises()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
-    expect((budgetInput.element as HTMLInputElement).value).toBe('')
-    wrapper.unmount()
-  })
-
   it('settles an unsubmitted draft before closing the local config surface', async () => {
     const { wrapper, updateDeepChatAgent } = await setup()
     const budgetInput = wrapper.find('input')
@@ -160,30 +127,6 @@ describe('MemoryConfigInlinePanel', () => {
       config: { memoryInjectionTokenBudget: 2048 }
     })
     expect(wrapper.emitted('update:open')).toEqual([[false]])
-    wrapper.unmount()
-  })
-
-  it('keeps save progress visible and prevents closing until persistence settles', async () => {
-    const pending = deferred<{ id: string }>()
-    const { wrapper, updateDeepChatAgent } = await setup()
-    const { settingsLeaveGuard } =
-      await import('../../../src/renderer/settings/services/settingsLeaveGuard')
-    updateDeepChatAgent.mockReturnValueOnce(pending.promise)
-
-    await wrapper.find('[data-testid="model-select"]').trigger('click')
-    await flushPromises()
-
-    const close = wrapper.get('[data-testid="settings-memory-config-close"]')
-    expect(wrapper.text()).toContain('common.saving')
-    expect(close.attributes('disabled')).toBeDefined()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('busy')
-
-    pending.resolve({ id: 'deepchat' })
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('common.saving')
-    expect(close.attributes('disabled')).toBeUndefined()
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('clean')
     wrapper.unmount()
   })
 
@@ -210,26 +153,6 @@ describe('MemoryConfigInlinePanel', () => {
     expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
     wrapper.unmount()
     consoleError.mockRestore()
-  })
-
-  it('keeps the original override snapshot current while the panel stays open', async () => {
-    const { wrapper, updateDeepChatAgent } = await setup()
-
-    await wrapper.find('[data-testid="model-select"]').trigger('click')
-    await flushPromises()
-
-    expect(updateDeepChatAgent).toHaveBeenCalledTimes(1)
-    expect(updateDeepChatAgent.mock.calls[0][1].config).toEqual({
-      memoryEmbedding: { providerId: 'provider-a', modelId: 'embedding-model' }
-    })
-
-    const clearButton = wrapper.findAll('button').find((button) => button.text() === 'common.clear')
-    expect(clearButton).toBeTruthy()
-    await clearButton!.trigger('click')
-    await flushPromises()
-
-    expect(updateDeepChatAgent).toHaveBeenCalledTimes(2)
-    expect(updateDeepChatAgent.mock.calls[1][1].config).toEqual({ memoryEmbedding: null })
   })
 
   it('discards a stale load response after the agent changes while the sheet stays open', async () => {

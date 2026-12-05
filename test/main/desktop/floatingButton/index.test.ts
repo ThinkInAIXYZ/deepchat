@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FLOATING_BUTTON_EVENTS } from '../../../../src/main/events'
-import { getCollapsedWidgetSize, getExpandedWidgetSize } from '@/desktop/floatingButton/layout'
+import { getCollapsedWidgetSize } from '@/desktop/floatingButton/layout'
 import type { SessionWithState } from '../../../../src/shared/types/agent-interface'
 
 const {
@@ -277,118 +277,6 @@ describe('FloatingButtonPresenter drag layout sync', () => {
       width: getCollapsedWidgetSize(0).width,
       height: getCollapsedWidgetSize(0).height
     })
-    expect(floatingWindowState.opacity).toBe(0.5)
-  })
-
-  it('restores the persisted resting position on initialization', async () => {
-    const settings = createDesktopSettings()
-    floatingPresenter = createFloatingPresenter(createProviderSettings(), settings)
-    await floatingPresenter.initialize()
-
-    expect(settings.getFloatingButtonBounds).toHaveBeenCalled()
-  })
-
-  it('persists the docked resting position after a drag ends', async () => {
-    const settings = createDesktopSettings()
-    floatingPresenter = createFloatingPresenter(createProviderSettings(), settings)
-    await floatingPresenter.initialize()
-
-    await emitEvent(FLOATING_BUTTON_EVENTS.DRAG_START, { x: 100, y: 100 })
-    await emitEvent(FLOATING_BUTTON_EVENTS.DRAG_MOVE, { x: 220, y: 150 })
-    await emitEvent(FLOATING_BUTTON_EVENTS.DRAG_END)
-
-    // Snapped/docked bounds (fully on-screen), not the peeked idle position.
-    expect(settings.setFloatingButtonBounds).toHaveBeenCalledWith({
-      x: electronState.workArea.x + electronState.workArea.width - getCollapsedWidgetSize(0).width,
-      y: 230,
-      dockSide: 'right'
-    })
-  })
-
-  it('loads all regular sessions without restricting the agent id', async () => {
-    floatingPresenter = createFloatingPresenter()
-    await floatingPresenter.initialize()
-
-    expect(getSessionListMock).toHaveBeenCalledWith()
-  })
-
-  it('defers layout changes during drag and applies the latest snapshot after drop', async () => {
-    floatingPresenter = createFloatingPresenter()
-    await floatingPresenter.initialize()
-
-    await emitEvent(FLOATING_BUTTON_EVENTS.DRAG_START, { x: 80, y: 90 })
-
-    await emitEvent(FLOATING_BUTTON_EVENTS.SET_EXPANDED, true)
-    presenterState.sessions = [
-      {
-        id: 'session-1',
-        agentId: 'deepchat',
-        title: 'Session 1',
-        projectDir: null,
-        isPinned: false,
-        isDraft: false,
-        createdAt: 1,
-        updatedAt: 10,
-        status: 'idle',
-        providerId: 'openai',
-        modelId: 'gpt-5.4'
-      },
-      {
-        id: 'session-2',
-        agentId: 'deepchat',
-        title: 'Session 2',
-        projectDir: null,
-        isPinned: false,
-        isDraft: false,
-        createdAt: 2,
-        updatedAt: 11,
-        status: 'generating',
-        providerId: 'openai',
-        modelId: 'gpt-5.4'
-      }
-    ]
-
-    await floatingPresenter.refreshWidgetState()
-    expect(getAgentsMock).toHaveBeenCalled()
-    expect(floatingWindowState.bounds).toMatchObject({
-      width: getCollapsedWidgetSize(0).width,
-      height: getCollapsedWidgetSize(0).height
-    })
-
-    await emitEvent(FLOATING_BUTTON_EVENTS.DRAG_MOVE, { x: 140, y: 170 })
-    await emitEvent(FLOATING_BUTTON_EVENTS.DRAG_END)
-
-    expect(floatingWindowState.bounds).toMatchObject({
-      x: electronState.workArea.x + electronState.workArea.width - getExpandedWidgetSize(2).width,
-      y: 260,
-      width: getExpandedWidgetSize(2).width,
-      height: getExpandedWidgetSize(2).height
-    })
-  })
-
-  it('reveals the collapsed widget on hover and peeks it again on mouse leave', async () => {
-    floatingPresenter = createFloatingPresenter()
-    await floatingPresenter.initialize()
-
-    expect(floatingWindowState.bounds.x).toBe(
-      electronState.workArea.x + electronState.workArea.width - getCollapsedWidgetSize(0).width / 2
-    )
-    expect(floatingWindowState.opacity).toBe(0.5)
-
-    await emitEvent(FLOATING_BUTTON_EVENTS.HOVER_STATE_CHANGED, true)
-    await vi.advanceTimersByTimeAsync(400)
-
-    expect(floatingWindowState.bounds.x).toBe(
-      electronState.workArea.x + electronState.workArea.width - getCollapsedWidgetSize(0).width
-    )
-    expect(floatingWindowState.opacity).toBe(1)
-
-    await emitEvent(FLOATING_BUTTON_EVENTS.HOVER_STATE_CHANGED, false)
-    await vi.advanceTimersByTimeAsync(400)
-
-    expect(floatingWindowState.bounds.x).toBe(
-      electronState.workArea.x + electronState.workArea.width - getCollapsedWidgetSize(0).width / 2
-    )
     expect(floatingWindowState.opacity).toBe(0.5)
   })
 

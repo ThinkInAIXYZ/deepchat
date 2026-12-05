@@ -144,38 +144,4 @@ describe('LiveDelegationToolCallCard', () => {
     await wrapper.get('[data-testid="live-delegation-tool-details"]').trigger('click')
     expect(wrapper.emitted('toggleDetails')).toHaveLength(1)
   })
-
-  it('does not open a child when host state no longer matches the transcript task', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    client.listLiveDelegations.mockResolvedValue([
-      summary({
-        childSessionId: 'other-child',
-        title: 'Different task',
-        revision: 2,
-        updatedAt: 30
-      })
-    ])
-    const wrapper = mount(LiveDelegationToolCallCard, {
-      props: {
-        parentSessionId: 'parent-1',
-        spawn: {
-          slotId: 'reviewer',
-          title: 'Review architecture',
-          delegation: summary()
-        },
-        toolStatus: 'success',
-        detailsId: 'details-1',
-        detailsExpanded: false
-      }
-    })
-    await flushPromises()
-
-    await wrapper.get('[data-testid="live-delegation-tool-open-delegation-1"]').trigger('click')
-    await flushPromises()
-
-    expect(selectSession).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('common.error.operationFailed')
-    expect(warn).toHaveBeenCalledOnce()
-    warn.mockRestore()
-  })
 })

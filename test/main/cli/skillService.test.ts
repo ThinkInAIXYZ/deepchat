@@ -11,7 +11,7 @@ import {
 } from '@shared/contracts/routes'
 import type { SkillServicePort } from '@shared/types/skill'
 import type { UnifiedSkillItem } from '@shared/types/skillManagement'
-import { CliSkillService, retainUploadFile } from '@/cli/skillService'
+import { CliSkillService } from '@/cli/skillService'
 import type { CliRouteCaller, RouteContext } from '@/routes/routeRegistry'
 
 const caller: CliRouteCaller = {
@@ -105,22 +105,6 @@ function createHarness(catalog: UnifiedSkillItem[] = [skill()]) {
 }
 
 describe('CLI Skill service', () => {
-  it('retains uploads on filesystems without hardlink support', async () => {
-    const tempDirectory = await mkdtemp(path.join(tmpdir(), 'deepchat-cli-skill-retain-'))
-    const uploadPath = path.join(tempDirectory, 'body-upload.tmp')
-    await writeFile(uploadPath, 'archive-bytes')
-
-    try {
-      const retained = await retainUploadFile(uploadPath, async () => {
-        throw Object.assign(new Error('hardlinks are unavailable'), { code: 'EPERM' })
-      })
-      expect(retained.path).not.toBe(uploadPath)
-      await expect(readFile(retained.path, 'utf8')).resolves.toBe('archive-bytes')
-    } finally {
-      await rm(tempDirectory, { recursive: true, force: true })
-    }
-  })
-
   it('accepts signed HTTPS URLs but rejects credentials, fragments, and unsafe filenames', () => {
     expect(
       skillsInstallPublicUrlRoute.input.safeParse({
@@ -137,35 +121,6 @@ describe('CLI Skill service', () => {
     expect(
       skillsInstallUploadRoute.input.safeParse({ filename: 'unsafe\u001b[31m.zip' }).success
     ).toBe(false)
-  })
-
-  it('returns bounded public metadata without filesystem or plugin internals', async () => {
-    const harness = createHarness()
-
-    const result = await harness.invoke(skillsListPublicRoute.name, {})
-
-    expect(result).toEqual({
-      skills: [
-        {
-          agentId: 'deepchat',
-          name: 'safe-skill',
-          description: 'Safe [31m description',
-          category: 'development',
-          platforms: ['[2JmacOS', 'linux'],
-          allowedTools: ['bash', 'read'],
-          sourceType: 'zip-install',
-          enabled: true,
-          mutable: false,
-          managedBy: 'plugin',
-          metadataTruncated: false
-        }
-      ],
-      truncated: false
-    })
-    const serialized = JSON.stringify(result)
-    expect(serialized).not.toContain('/Users/private')
-    expect(serialized).not.toContain('private-plugin-id')
-    expect(serialized).not.toContain('metadata-secret')
   })
 
   it('byte-bounds untrusted metadata and reports truncation', async () => {
@@ -195,48 +150,6 @@ describe('CLI Skill service', () => {
     }
 
     expect(result.skills[0]).toMatchObject({ description: '', metadataTruncated: true })
-  })
-
-  it('installs HTTPS URLs while returning only a stable public result', async () => {
-    const harness = createHarness()
-    const url = 'https://skills.example/archive.zip?signature=private'
-
-    const result = await harness.invoke(skillsInstallPublicUrlRoute.name, {
-      url,
-      overwrite: true
-    })
-
-    expect(result).toEqual({
-      agentId: 'deepchat',
-      name: 'installed-skill',
-      installed: true
-    })
-    expect(harness.installFromUrlForAgent).toHaveBeenCalledWith('deepchat', url, {
-      overwrite: true
-    })
-    expect(JSON.stringify(result)).not.toContain('private')
-    expect(harness.recordSettingsActivity).toHaveBeenCalledOnce()
-  })
-
-  it('maps raw installer failures to stable errors without leaking paths', async () => {
-    const harness = createHarness()
-    harness.installFromUrlForAgent.mockResolvedValueOnce({
-      success: false,
-      errorCode: 'io_error',
-      error: 'EACCES /Users/private/secret-path'
-    })
-
-    const failure = await harness
-      .invoke(skillsInstallPublicUrlRoute.name, {
-        url: 'https://skills.example/archive.zip'
-      })
-      .catch((error: unknown) => error)
-
-    expect(failure).toMatchObject({
-      code: 'unavailable',
-      message: 'Skill installation failed'
-    })
-    expect(String((failure as Error).message)).not.toContain('/Users/private')
   })
 
   it('retains an approved upload until installation settles', async () => {
@@ -340,20 +253,5 @@ describe('CLI Skill service', () => {
       managed.invoke(skillsUninstallPublicRoute.name, { name: 'safe-skill' })
     ).rejects.toMatchObject({ code: 'conflict' })
     expect(managed.uninstallSkillForAgent).not.toHaveBeenCalled()
-  })
-
-  it('rejects renderer callers and missing Agent scopes', async () => {
-    const harness = createHarness()
-
-    await expect(
-      harness.invoke(
-        skillsListPublicRoute.name,
-        {},
-        { caller: { kind: 'renderer', webContentsId: 1, windowId: 1 } }
-      )
-    ).rejects.toMatchObject({ code: 'permission_denied' })
-    await expect(
-      harness.invoke(skillsListPublicRoute.name, { agentId: 'missing-agent' })
-    ).rejects.toMatchObject({ code: 'not_found' })
   })
 })

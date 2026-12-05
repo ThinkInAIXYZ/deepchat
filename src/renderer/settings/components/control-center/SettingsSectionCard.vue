@@ -1,9 +1,9 @@
 <template>
-  <Card class="gap-4 rounded-xl bg-background shadow-none">
+  <Card class="gap-4 py-5">
     <CardHeader v-if="title || description || $slots.actions" class="gap-2">
       <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div class="min-w-0">
-          <CardTitle v-if="title" class="truncate text-base">
+          <CardTitle v-if="title" class="text-base leading-snug text-pretty">
             {{ title }}
           </CardTitle>
           <CardDescription v-if="description" class="mt-1">

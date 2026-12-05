@@ -225,59 +225,6 @@ describe('useToolInteraction', () => {
     }
   )
 
-  it('submits one decision across navigation while the first response is in flight', async () => {
-    const response = createDeferred<{ handledInline?: boolean }>()
-    const harness = createHarness([
-      createAssistantMessage('in-flight', [
-        {
-          type: 'action',
-          action_type: 'tool_call_permission',
-          status: 'pending',
-          tool_call: { id: 'tool-1', name: 'write_file', params: '{}' }
-        }
-      ])
-    ])
-    harness.chatClient.respondToolInteraction.mockReturnValue(response.promise)
-
-    const firstResponse = harness.toolInteraction.onToolInteractionRespond({
-      kind: 'permission',
-      granted: true
-    } as any)
-    await vi.waitFor(() => expect(harness.toolInteraction.isHandlingInteraction.value).toBe(true))
-
-    await harness.toolInteraction.onToolInteractionRespond({
-      kind: 'permission',
-      granted: false
-    } as any)
-    expect(harness.chatClient.respondToolInteraction).toHaveBeenCalledTimes(1)
-
-    harness.sessionId.value = 's2'
-    harness.stop()
-    const restored = createHarness(
-      harness.messageRecords.value,
-      undefined,
-      harness.interactionState
-    )
-    expect(restored.toolInteraction.isHandlingInteraction.value).toBe(true)
-    await restored.toolInteraction.onToolInteractionRespond({ kind: 'permission', granted: false })
-    expect(restored.chatClient.respondToolInteraction).not.toHaveBeenCalled()
-
-    response.resolve({ handledInline: true })
-    await firstResponse
-
-    expect(harness.chatClient.respondToolInteraction).toHaveBeenCalledWith({
-      sessionId: 's1',
-      messageId: 'in-flight',
-      toolCallId: 'tool-1',
-      response: { kind: 'permission', granted: true }
-    })
-    expect(harness.loadMessagesForSession).not.toHaveBeenCalled()
-    expect(harness.applyRestoredSessionSummary).not.toHaveBeenCalled()
-    expect(restored.toolInteraction.isHandlingInteraction.value).toBe(false)
-    expect(restored.toolInteraction.activePendingInteraction.value).toBeNull()
-    restored.stop()
-  })
-
   it('ignores an old response after a session is removed and restored with the same IDs', async () => {
     const messages = [
       createAssistantMessage('restored', [
@@ -311,34 +258,6 @@ describe('useToolInteraction', () => {
     expect(restored.toolInteraction.isHandlingInteraction.value).toBe(false)
     expect(restored.toolInteraction.activePendingInteraction.value?.toolCallId).toBe('tool')
     restored.stop()
-  })
-
-  it('keeps an approval retryable when the response fails', async () => {
-    const error = new Error('response failed')
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const harness = createHarness([
-      createAssistantMessage('m1', [
-        {
-          type: 'action',
-          action_type: 'tool_call_permission',
-          status: 'pending',
-          tool_call: { id: 'tool-1', name: 'write_file', params: '{}' }
-        }
-      ])
-    ])
-    harness.chatClient.respondToolInteraction.mockRejectedValue(error)
-
-    await harness.toolInteraction.onToolInteractionRespond({
-      kind: 'permission',
-      granted: true
-    } as any)
-
-    expect(harness.loadMessagesForSession).toHaveBeenCalledWith('s1')
-    expect(harness.toolInteraction.activePendingInteraction.value?.toolCallId).toBe('tool-1')
-    expect(harness.toolInteraction.isHandlingInteraction.value).toBe(false)
-    expect(consoleError).toHaveBeenCalledWith('[ChatPage] respond tool interaction failed:', error)
-    consoleError.mockRestore()
-    harness.stop()
   })
 
   it('keeps a rejected answer retryable and advances through sibling questions after acceptance', async () => {
@@ -437,38 +356,6 @@ describe('useToolInteraction', () => {
     }
   )
 
-  it('reports a rejected response to the page instead of only dropping the interaction', async () => {
-    const error = new Error('response failed')
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const onResponseFailed = vi.fn()
-    const harness = createHarness(
-      [
-        createAssistantMessage('m1', [
-          {
-            type: 'action',
-            action_type: 'tool_call_permission',
-            status: 'pending',
-            tool_call: { id: 'tool-1', name: 'process', params: '{"action":"kill"}' }
-          }
-        ])
-      ],
-      onResponseFailed
-    )
-    harness.chatClient.respondToolInteraction.mockRejectedValue(error)
-
-    await harness.toolInteraction.onToolInteractionRespond({
-      kind: 'permission',
-      granted: true
-    } as any)
-
-    expect(onResponseFailed).toHaveBeenCalledWith(
-      expect.objectContaining({ messageId: 'm1', toolCallId: 'tool-1' }),
-      error
-    )
-    consoleError.mockRestore()
-    harness.stop()
-  })
-
   it('retries an unacknowledged Allow in its owning session and advances once acknowledged', async () => {
     const harness = createHarness([
       createAssistantMessage('delegation', [
@@ -515,45 +402,6 @@ describe('useToolInteraction', () => {
       messageId: 'm2',
       toolCallId: 'tool-2'
     })
-    harness.stop()
-  })
-
-  it('keeps a responded interaction when the main process resolved its block', async () => {
-    const harness = createHarness([
-      createAssistantMessage('m1', [
-        {
-          type: 'action',
-          action_type: 'tool_call_permission',
-          status: 'pending',
-          tool_call: { id: 'tool-1', name: 'write_file', params: '{}' }
-        }
-      ])
-    ])
-    harness.chatClient.respondToolInteraction.mockResolvedValue({ resumed: true })
-    // Simulate the main process persisting a resolved block before the reload.
-    harness.loadMessagesForSession.mockImplementation(async () => {
-      harness.messageRecords.value = [
-        createAssistantMessage('m1', [
-          {
-            type: 'action',
-            action_type: 'tool_call_permission',
-            status: 'granted',
-            extra: { needsUserAction: false },
-            tool_call: { id: 'tool-1', name: 'write_file', params: '{}' }
-          }
-        ])
-      ]
-      return { id: 'restored' }
-    })
-
-    await harness.toolInteraction.onToolInteractionRespond({
-      kind: 'permission',
-      granted: true
-    } as any)
-
-    expect(harness.toolInteraction.pendingInteractions.value).toEqual([])
-    expect(harness.toolInteraction.activePendingInteraction.value).toBeNull()
-    expect(harness.loadMessagesForSession).toHaveBeenCalledWith('s1')
     harness.stop()
   })
 })

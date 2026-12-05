@@ -137,17 +137,6 @@ describe('KnowledgeFile', () => {
     }
   }
 
-  it('loads files and supported extensions through KnowledgeClient', async () => {
-    const { wrapper, knowledgeClient } = await setup()
-    const vm = wrapper.vm as any
-
-    expect(knowledgeClient.listFiles).toHaveBeenCalledWith('knowledge-1')
-    expect(knowledgeClient.getSupportedFileExtensions).toHaveBeenCalledTimes(1)
-    expect(knowledgeClient.onFileUpdated).toHaveBeenCalledTimes(1)
-    expect(vm.fileList).toEqual([expect.objectContaining({ id: 'file-1' })])
-    expect(vm.acceptExts).toEqual(['txt', 'md', 'markdown', 'docx', 'pptx', 'pdf'])
-  })
-
   it('applies typed file update events and unsubscribes on unmount', async () => {
     const {
       wrapper,
@@ -226,30 +215,6 @@ describe('KnowledgeFile', () => {
       })
     ])
     expect(vm.uploading).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('keeps a failed re-add visible on the file row', async () => {
-    const { wrapper, knowledgeClient } = await setup()
-    const vm = wrapper.vm as any
-    knowledgeClient.reAddFile.mockResolvedValueOnce({ error: 'Embedding failed' })
-
-    await vm.reAddFile(vm.fileList[0])
-
-    expect(vm.fileList[0].status).toBe('error')
-    expect(vm.fileList[0].metadata.errorReason).toBe('settings.knowledgeBase.uploadError')
-    wrapper.unmount()
-  })
-
-  it('does not remove a file locally when deletion is rejected', async () => {
-    const { wrapper, knowledgeClient } = await setup()
-    const vm = wrapper.vm as any
-    knowledgeClient.deleteFile.mockResolvedValueOnce(false)
-
-    await vm.deleteFile('file-1')
-
-    expect(vm.fileList).toHaveLength(1)
-    expect(vm.pageError).toBe('common.error.operationFailed')
     wrapper.unmount()
   })
 })

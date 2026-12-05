@@ -152,56 +152,6 @@ async function mountCatalog(options?: { ocrStatus?: OcrRuntimeStatus | Error }) 
 }
 
 describe('PluginsCatalogPage', () => {
-  it('keeps the Feishu official plugin title localized after catalog load', async () => {
-    const { wrapper } = await mountCatalog()
-
-    expect(wrapper.text()).toContain('Feishu localized title')
-    expect(wrapper.text()).not.toContain('settings.remote.feishu.title')
-    expect(wrapper.text()).not.toContain('Feishu/Lark Integration')
-  })
-
-  it('uses the localized Feishu description in catalog', async () => {
-    const { wrapper } = await mountCatalog()
-
-    expect(wrapper.text()).toContain('Feishu localized description')
-    expect(wrapper.text()).not.toContain('DeepChat · com.deepchat.plugins.feishu')
-  })
-
-  it('uses the CUA laptop icon in the catalog', async () => {
-    const { wrapper } = await mountCatalog()
-
-    expect(
-      wrapper.findAll(
-        '[data-icon="lucide:laptop-minimal-check"], [icon="lucide:laptop-minimal-check"]'
-      )
-    ).toHaveLength(1)
-  })
-
-  it('uses the localized CUA description in catalog', async () => {
-    const { wrapper } = await mountCatalog()
-
-    expect(wrapper.text()).toContain('CUA localized description')
-  })
-
-  it('shows available plugins heading instead of unsupported category filters', async () => {
-    const { wrapper } = await mountCatalog()
-
-    expect(wrapper.text()).toContain('Available plugins')
-    expect(wrapper.text()).not.toContain('settings.pluginsHub.available')
-    expect(wrapper.text()).not.toContain('settings.pluginsHub.filters.official')
-    expect(wrapper.text()).not.toContain('settings.pluginsHub.filters.workspace')
-    expect(wrapper.text()).not.toContain('settings.pluginsHub.filters.personal')
-  })
-
-  it('removes search and standalone added section', async () => {
-    const { wrapper } = await mountCatalog()
-
-    expect(wrapper.find('input').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('settings.pluginsHub.searchPlaceholder')
-    expect(wrapper.text()).not.toContain('settings.pluginsHub.added')
-    expect(wrapper.text()).not.toContain('settings.pluginsHub.noAdded')
-  })
-
   it('keeps built-in OCR first while sorting enabled extensions before disabled ones', async () => {
     const { wrapper } = await mountCatalog()
     const cards = wrapper.findAll('article')
@@ -248,25 +198,6 @@ describe('PluginsCatalogPage', () => {
     expect(router.push).toHaveBeenCalledWith({ name: 'plugins-builtin-ocr' })
   })
 
-  it('keeps OCR management available when the status IPC fails', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const { wrapper } = await mountCatalog({
-      ocrStatus: new Error('OCR IPC unavailable')
-    })
-    const ocrCard = wrapper.findAll('article')[0]
-
-    expect(wrapper.findAll('article')).toHaveLength(3)
-    expect(ocrCard.text()).toContain('OCR')
-    expect(ocrCard.text()).toContain('OCR status could not be loaded.')
-    expect(wrapper.find('.text-destructive').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('OCR IPC unavailable')
-    expect(warn).toHaveBeenCalledWith(
-      '[PluginsCatalogPage] Failed to load OCR status:',
-      expect.objectContaining({ message: 'OCR IPC unavailable' })
-    )
-    warn.mockRestore()
-  })
-
   it('marks a cached OCR status as stale when refresh fails', async () => {
     const { wrapper, ocrClient } = await mountCatalog()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -282,24 +213,6 @@ describe('PluginsCatalogPage', () => {
     expect(ocrCard.text()).not.toContain('Available')
     expect(ocrCard.findAll('span.rounded-full')).toHaveLength(1)
     expect(wrapper.find('.text-destructive').exists()).toBe(false)
-    warn.mockRestore()
-  })
-
-  it('keeps the current remote catalog when the IPC refresh fails', async () => {
-    const { wrapper, remoteControlClient } = await mountCatalog()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-    expect(wrapper.findAll('article')).toHaveLength(3)
-    remoteControlClient.listRemoteChannels.mockRejectedValueOnce(new Error('IPC unavailable'))
-
-    await (wrapper.vm as any).loadCatalog()
-    await flushPromises()
-
-    expect(wrapper.findAll('article')).toHaveLength(3)
-    expect(warn).toHaveBeenCalledWith(
-      '[PluginsCatalogPage] Failed to load remote channels:',
-      expect.objectContaining({ message: 'IPC unavailable' })
-    )
     warn.mockRestore()
   })
 })

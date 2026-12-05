@@ -29,7 +29,7 @@
     <div class="space-y-3">
       <div
         v-if="!loading && plugins.length === 0"
-        class="border border-dashed border-border rounded-lg p-6 flex flex-col gap-4 bg-background"
+        class="border border-dashed border-border rounded-[10px] p-6 flex flex-col gap-4 bg-card"
       >
         <div class="flex items-start gap-3">
           <Icon icon="lucide:puzzle" class="w-5 h-5 mt-0.5 text-muted-foreground" />
@@ -45,7 +45,7 @@
       <article
         v-for="plugin in plugins"
         :key="plugin.id"
-        class="border border-border rounded-lg p-4 flex flex-col gap-4 bg-background"
+        class="border border-border rounded-[10px] p-4 flex flex-col gap-4 bg-card shadow-(--dc-panel-shadow)"
       >
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
@@ -78,7 +78,7 @@
             class="shrink-0 border rounded px-2 py-1 text-xs"
             :class="
               plugin.enabled
-                ? 'border-emerald-500/40 text-emerald-600'
+                ? 'border-border bg-muted text-foreground'
                 : 'border-border text-muted-foreground'
             "
           >
@@ -90,7 +90,7 @@
           </span>
         </div>
 
-        <dl class="grid grid-cols-[120px_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+        <dl class="grid grid-cols-[minmax(4rem,30%)_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
           <dt class="text-muted-foreground">{{ t('settings.plugins.runtime') }}</dt>
           <dd>{{ formatRuntimeState(plugin.runtime?.state) }}</dd>
           <dt class="text-muted-foreground">{{ t('settings.plugins.version') }}</dt>

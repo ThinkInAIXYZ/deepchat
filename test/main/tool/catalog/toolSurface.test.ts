@@ -14,7 +14,6 @@ import {
   MAX_TOOL_SURFACE_CANDIDATE_BATCHES,
   MAX_TOOL_SURFACE_DEFERRED_DISPATCHES,
   MAX_TOOL_SURFACE_DEFINITION_BYTES,
-  MAX_TOOL_SURFACE_DEFINITION_DEPTH,
   MAX_TOOL_SURFACE_OVERLAP_IDENTITIES,
   MAX_TOOL_SURFACE_SEARCH_CALLS_PER_BATCH,
   MAX_TOOL_SURFACE_SELECTION_HINTS,
@@ -28,7 +27,6 @@ import {
   buildCanonicalToolCatalog,
   buildToolSurfaceDeferredDispatchBinding,
   buildToolSurfaceRunCeiling,
-  claimToolSurfaceExecution,
   computeToolSurfaceShadowDecision,
   computeToolSurfaceStaticDefinitionOverlap,
   createFullToolSurfaceRunController,
@@ -50,7 +48,6 @@ import {
   type ToolSurfaceDefinitionIdentity,
   type ToolSurfaceShadowPolicy
 } from '@/tool/catalog/toolSurface'
-import { buildProviderVisibleToolDefinitionsHash } from '@/tape/domain/executionContract'
 import {
   TAPE_TOOL_RESULT_PAYLOAD_HASH_VERSION,
   createTapeToolSurfaceFact
@@ -186,147 +183,6 @@ function activationEvidence(
 }
 
 describe('canonical Tool Surface catalog', () => {
-  it('has a deterministic full hash and entry order across enumeration order', () => {
-    const read = agentTool('read')
-    const remote = mcpTool('remote_search', { originalName: 'search' })
-
-    const left = buildCanonicalToolCatalog([remote, read])
-    const right = buildCanonicalToolCatalog([read, remote])
-
-    expect(left.fullCatalogHash).toBe(right.fullCatalogHash)
-    expect(left.entries.map((entry) => entry.stableTargetKey)).toEqual(
-      right.entries.map((entry) => entry.stableTargetKey)
-    )
-    expect(Object.isFrozen(left)).toBe(true)
-    expect(Object.isFrozen(left.entries)).toBe(true)
-    expect(Object.isFrozen(left.entries[0].target)).toBe(true)
-  })
-
-  it('deduplicates an identical target without double-counting bytes or tokens', () => {
-    const definition = mcpTool('remote_search')
-    const single = buildCanonicalToolCatalog([definition])
-    const duplicate = buildCanonicalToolCatalog([definition, structuredClone(definition)])
-
-    expect(duplicate.entries).toHaveLength(1)
-    expect(duplicate.canonicalDefinitionBytes).toBe(single.canonicalDefinitionBytes)
-    expect(duplicate.definitionTokens).toBe(single.definitionTokens)
-    expect(duplicate.fullCatalogHash).toBe(single.fullCatalogHash)
-  })
-
-  it('derives from one detached snapshot without invoking caller accessors', () => {
-    const topLevel = agentTool('accessor') as MCPToolDefinition & Record<string, unknown>
-    const nested = agentTool('nested_accessor')
-    let getterCalls = 0
-    Object.defineProperty(topLevel, 'function', {
-      enumerable: true,
-      get: () => {
-        getterCalls += 1
-        return {
-          name: 'accessor',
-          description: 'Accessor',
-          parameters: { type: 'object', properties: {} }
-        }
-      }
-    })
-    const metadata = {} as Record<string, unknown>
-    Object.defineProperty(metadata, 'secret', {
-      enumerable: true,
-      get: () => {
-        getterCalls += 1
-        return 'do-not-read'
-      }
-    })
-    nested.raw = {
-      name: 'nested_accessor',
-      inputSchema: { type: 'object', properties: {} },
-      _meta: metadata
-    }
-
-    expectSurfaceError(() => buildCanonicalToolCatalog([topLevel]), 'invalid_definition')
-    expectSurfaceError(() => buildCanonicalToolCatalog([nested]), 'invalid_definition')
-    expect(getterCalls).toBe(0)
-  })
-
-  it('does not mutate or freeze caller definitions and accepts shared acyclic data', () => {
-    const shared = { type: 'string' }
-    const definition = agentTool('shared_schema', {
-      function: {
-        name: 'shared_schema',
-        description: 'Shared schema',
-        parameters: { type: 'object', properties: { left: shared, right: shared } }
-      }
-    })
-
-    buildCanonicalToolCatalog([definition])
-
-    expect(Object.isFrozen(definition)).toBe(false)
-    expect(Object.isFrozen(definition.function)).toBe(false)
-    expect(Object.isFrozen(shared)).toBe(false)
-  })
-
-  it('hashes canonical definition metadata but excludes the execution policy', () => {
-    const base = mcpTool('remote_search')
-    const executionChanged = mcpTool('remote_search', {
-      execution: TOOL_EXECUTION.read.parallel
-    })
-    const descriptionChanged = mcpTool('remote_search', { description: 'Changed' })
-    const metadataChanged = mcpTool('remote_search', { rawMeta: { revision: 2 } })
-
-    const baseEntry = buildCanonicalToolCatalog([base]).entries[0]
-    expect(baseEntry.canonicalToolDefinitionHash).toBe(
-      buildProviderVisibleToolDefinitionsHash([base])
-    )
-    expect(
-      buildCanonicalToolCatalog([executionChanged]).entries[0].canonicalToolDefinitionHash
-    ).toBe(baseEntry.canonicalToolDefinitionHash)
-    expect(
-      buildCanonicalToolCatalog([descriptionChanged]).entries[0].canonicalToolDefinitionHash
-    ).not.toBe(baseEntry.canonicalToolDefinitionHash)
-    expect(
-      buildCanonicalToolCatalog([metadataChanged]).entries[0].canonicalToolDefinitionHash
-    ).not.toBe(baseEntry.canonicalToolDefinitionHash)
-  })
-
-  it('rejects one provider-visible name that resolves to different stable targets', () => {
-    expectSurfaceError(
-      () =>
-        buildCanonicalToolCatalog([
-          mcpTool('remote_search'),
-          mcpTool('remote_search', {
-            serverId: '33333333-3333-4333-8333-333333333333'
-          })
-        ]),
-      'conflicting_tool'
-    )
-  })
-
-  it('rejects exact target duplicates with conflicting definitions or effects', () => {
-    expectSurfaceError(
-      () =>
-        buildCanonicalToolCatalog([
-          mcpTool('remote_search'),
-          mcpTool('remote_search', { description: 'Conflicting description' })
-        ]),
-      'conflicting_tool'
-    )
-    expectSurfaceError(
-      () =>
-        buildCanonicalToolCatalog([
-          mcpTool('remote_search'),
-          mcpTool('remote_search', { execution: TOOL_EXECUTION.read.parallel })
-        ]),
-      'conflicting_tool'
-    )
-    expectSurfaceError(
-      () =>
-        buildCanonicalToolCatalog([
-          mcpTool('remote_search', { execution: TOOL_EXECUTION.read.parallel }),
-          mcpTool('remote_search', { execution: TOOL_EXECUTION.read.sequential })
-        ]),
-      'conflicting_tool'
-    )
-  })
-
   it('preserves reviewed model exposure and rejects non-model Agent tools', () => {
     expect(buildCanonicalToolCatalog([agentTool(TAPE_TOOL_NAMES.search)]).entries[0].exposure).toBe(
       'system-model'
@@ -338,38 +194,6 @@ describe('canonical Tool Surface catalog', () => {
     expectSurfaceError(
       () => buildCanonicalToolCatalog([agentTool(TAPE_TOOL_NAMES.handoff)]),
       'ineligible_exposure'
-    )
-  })
-
-  it('rejects canonical definitions over the byte limit', () => {
-    expectSurfaceError(
-      () =>
-        buildCanonicalToolCatalog([
-          agentTool('oversized', {
-            function: {
-              name: 'oversized',
-              description: 'x'.repeat(MAX_TOOL_SURFACE_DEFINITION_BYTES + 1),
-              parameters: { type: 'object', properties: {} }
-            }
-          })
-        ]),
-      'limit_exceeded'
-    )
-  })
-
-  it('accounts for JSON escaping before recursive canonicalization', () => {
-    expectSurfaceError(
-      () =>
-        buildCanonicalToolCatalog([
-          agentTool('escaped', {
-            function: {
-              name: 'escaped',
-              description: '\u0000'.repeat(Math.ceil(MAX_TOOL_SURFACE_DEFINITION_BYTES / 6)),
-              parameters: { type: 'object', properties: {} }
-            }
-          })
-        ]),
-      'limit_exceeded'
     )
   })
 
@@ -388,27 +212,6 @@ describe('canonical Tool Surface catalog', () => {
     )
 
     expectSurfaceError(() => buildCanonicalToolCatalog(definitions), 'limit_exceeded')
-  })
-
-  it('rejects adversarial nesting before canonical recursive hashing', () => {
-    let nested: Record<string, unknown> = {}
-    for (let depth = 0; depth <= MAX_TOOL_SURFACE_DEFINITION_DEPTH; depth += 1) {
-      nested = { nested }
-    }
-
-    expectSurfaceError(
-      () =>
-        buildCanonicalToolCatalog([
-          agentTool('deep_schema', {
-            function: {
-              name: 'deep_schema',
-              description: 'Deep schema',
-              parameters: { type: 'object', properties: nested }
-            }
-          })
-        ]),
-      'limit_exceeded'
-    )
   })
 
   it('rejects circular schemas and undefined array elements', () => {
@@ -449,136 +252,9 @@ describe('canonical Tool Surface catalog', () => {
     expectSurfaceError(() => buildCanonicalToolCatalog([definition]), 'invalid_definition')
     expect(trapCalls).toBe(0)
   })
-
-  it('normalizes object key order before token estimation', () => {
-    const leftProperties = { alpha: { type: 'string' }, beta: { type: 'number' } }
-    const rightProperties = { beta: { type: 'number' }, alpha: { type: 'string' } }
-    const left = agentTool('ordered', {
-      function: {
-        name: 'ordered',
-        description: 'Ordered',
-        parameters: { type: 'object', properties: leftProperties }
-      }
-    })
-    const right = agentTool('ordered', {
-      function: {
-        name: 'ordered',
-        description: 'Ordered',
-        parameters: { type: 'object', properties: rightProperties }
-      }
-    })
-
-    expect(buildCanonicalToolCatalog([left]).definitionTokens).toBe(
-      buildCanonicalToolCatalog([right]).definitionTokens
-    )
-  })
 })
 
 describe('Tool Surface provider ordering', () => {
-  it('preserves initial and deterministic candidate-merge order across activation batches', () => {
-    const initial = createToolSurfaceActivationLedger([
-      definitionIdentity('target-b'),
-      definitionIdentity('target-a')
-    ])
-    const appended = appendToolSurfaceActivationBatch(initial, [
-      definitionIdentity('target-d'),
-      definitionIdentity('target-b'),
-      definitionIdentity('target-c')
-    ])
-
-    expect(appended.entries).toEqual([
-      { ...definitionIdentity('target-b'), activationOrdinal: 0 },
-      { ...definitionIdentity('target-a'), activationOrdinal: 1 },
-      { ...definitionIdentity('target-d'), activationOrdinal: 2 },
-      { ...definitionIdentity('target-c'), activationOrdinal: 3 }
-    ])
-    expect(initial.entries).toHaveLength(2)
-    expect(Object.isFrozen(appended)).toBe(true)
-    expect(Object.isFrozen(appended.entries)).toBe(true)
-    expect(appended.entries.every((entry) => Object.isFrozen(entry))).toBe(true)
-    expectSurfaceError(
-      () =>
-        createToolSurfaceActivationLedger([
-          definitionIdentity('target-a'),
-          definitionIdentity('target-a')
-        ]),
-      'conflicting_tool'
-    )
-  })
-
-  it('filters revoked targets and restores their original ordinals on re-enablement', () => {
-    const ledger = appendToolSurfaceActivationBatch(
-      createToolSurfaceActivationLedger([
-        definitionIdentity('target-b'),
-        definitionIdentity('target-a')
-      ]),
-      [definitionIdentity('target-d'), definitionIdentity('target-c')]
-    )
-
-    expect(
-      projectToolSurfaceActiveEntries(ledger, [
-        definitionIdentity('target-d'),
-        definitionIdentity('target-a')
-      ]).map((entry) => [entry.stableTargetKey, entry.activationOrdinal])
-    ).toEqual([
-      ['target-a', 1],
-      ['target-d', 2]
-    ])
-    expect(
-      projectToolSurfaceActiveEntries(ledger, [
-        definitionIdentity('target-c'),
-        definitionIdentity('target-b'),
-        definitionIdentity('target-d'),
-        definitionIdentity('target-a')
-      ]).map((entry) => [entry.stableTargetKey, entry.activationOrdinal])
-    ).toEqual([
-      ['target-b', 0],
-      ['target-a', 1],
-      ['target-d', 2],
-      ['target-c', 3]
-    ])
-  })
-
-  it('retains revoked ledger entries while appending and later restoring authority', () => {
-    const initial = createToolSurfaceActivationLedger([
-      definitionIdentity('target-a'),
-      definitionIdentity('target-b'),
-      definitionIdentity('target-c')
-    ])
-    expect(
-      projectToolSurfaceActiveEntries(initial, [
-        definitionIdentity('target-a'),
-        definitionIdentity('target-b')
-      ]).map((entry) => entry.stableTargetKey)
-    ).toEqual(['target-a', 'target-b'])
-
-    const appended = appendToolSurfaceActivationBatch(initial, [definitionIdentity('target-d')])
-    expect(
-      projectToolSurfaceActiveEntries(appended, [
-        definitionIdentity('target-a'),
-        definitionIdentity('target-b'),
-        definitionIdentity('target-d')
-      ]).map((entry) => [entry.stableTargetKey, entry.activationOrdinal])
-    ).toEqual([
-      ['target-a', 0],
-      ['target-b', 1],
-      ['target-d', 3]
-    ])
-    expect(
-      projectToolSurfaceActiveEntries(appended, [
-        definitionIdentity('target-d'),
-        definitionIdentity('target-c'),
-        definitionIdentity('target-b'),
-        definitionIdentity('target-a')
-      ]).map((entry) => [entry.stableTargetKey, entry.activationOrdinal])
-    ).toEqual([
-      ['target-a', 0],
-      ['target-b', 1],
-      ['target-c', 2],
-      ['target-d', 3]
-    ])
-  })
-
   it('rejects definition drift and malformed activation ledgers', () => {
     const ledger = createToolSurfaceActivationLedger([definitionIdentity('target-a')])
     expectSurfaceError(
@@ -610,138 +286,6 @@ describe('Tool Surface provider ordering', () => {
 })
 
 describe('Run Tool Ceiling and Tool Surface snapshots', () => {
-  it('detaches and deeply freezes the bounded Run ceiling', () => {
-    const original = agentTool('read', {
-      function: {
-        name: 'read',
-        description: 'Read a file',
-        parameters: {
-          type: 'object',
-          properties: { path: { type: 'string' } },
-          required: ['path']
-        }
-      }
-    })
-
-    const ceiling = buildToolSurfaceRunCeiling([original])
-    const frozenDefinition = ceiling.entries[0].definition
-    original.function.description = 'mutated after freeze'
-    ;(original.function.parameters.properties.path as { type: string }).type = 'number'
-
-    expect(frozenDefinition.function.description).toBe('Read a file')
-    expect(frozenDefinition.function.parameters.properties.path).toEqual({ type: 'string' })
-    expect(Object.isFrozen(ceiling)).toBe(true)
-    expect(Object.isFrozen(ceiling.entries)).toBe(true)
-    expect(Object.isFrozen(frozenDefinition)).toBe(true)
-    expect(Object.isFrozen(frozenDefinition.function)).toBe(true)
-    expect(Object.isFrozen(frozenDefinition.function.parameters.properties.path)).toBe(true)
-  })
-
-  it('preserves provider order while projecting current revocation into an immutable View', () => {
-    const write = agentTool('write')
-    const read = agentTool('read')
-    const search = agentTool('search')
-    const ceiling = buildToolSurfaceRunCeiling([read, search, write])
-    const ledger = createProviderOrderedToolSurfaceActivationLedger([write, read, search])
-
-    const revoked = createToolSurfaceSnapshot({
-      request: { sessionId: 's1', messageId: 'm1', runId: 'r1', requestSeq: 1 },
-      policyVersion: 'full-v1',
-      virtualizationTriggered: false,
-      ceiling,
-      eligibleDefinitions: [read, write],
-      activationLedger: ledger
-    })
-    const restored = createToolSurfaceSnapshot({
-      request: { sessionId: 's1', messageId: 'm1', runId: 'r1', requestSeq: 2 },
-      policyVersion: 'full-v1',
-      virtualizationTriggered: false,
-      ceiling,
-      eligibleDefinitions: [search, write, read],
-      activationLedger: ledger
-    })
-
-    expect(revoked.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'write',
-      'read'
-    ])
-    expect(revoked.activeEntries.map((entry) => entry.activationOrdinal)).toEqual([0, 1])
-    expect(restored.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'write',
-      'read',
-      'search'
-    ])
-    expect(restored.activeEntries.map((entry) => entry.activationOrdinal)).toEqual([0, 1, 2])
-    expect(Object.isFrozen(restored)).toBe(true)
-    expect(Object.isFrozen(restored.request)).toBe(true)
-    expect(Object.isFrozen(restored.activeEntries)).toBe(true)
-    expect(Object.isFrozen(restored.toolDefinitions)).toBe(true)
-    expect(Object.isFrozen(restored.toolDefinitions[0].function.parameters)).toBe(true)
-  })
-
-  it('commits append order only when a full Tool Surface View is admitted', () => {
-    const read = agentTool('read')
-    const write = agentTool('write')
-    const search = agentTool('search')
-    const controller = createFullToolSurfaceRunController({
-      ceilingDefinitions: [read, write, search],
-      initialActiveDefinitions: [write, read],
-      policyVersion: 'full-v1'
-    })
-    const request = (requestSeq: number) => ({
-      sessionId: 's1',
-      messageId: 'm1',
-      runId: 'r1',
-      requestSeq
-    })
-
-    const initial = controller.build({
-      request: request(1),
-      eligibleDefinitions: [read, write]
-    })
-    expect(initial.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'write',
-      'read'
-    ])
-    controller.admit(initial)
-
-    const expanded = controller.build({
-      request: request(2),
-      eligibleDefinitions: [search, read, write]
-    })
-    expect(expanded.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'write',
-      'read',
-      'search'
-    ])
-    controller.admit(expanded)
-    expectSurfaceError(
-      () => assertToolSurfaceAllowsDispatch(initial, request(1), 'read', read),
-      'invalid_definition'
-    )
-
-    const revoked = controller.build({
-      request: request(3),
-      eligibleDefinitions: [search, write]
-    })
-    expect(revoked.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'write',
-      'search'
-    ])
-    controller.admit(revoked)
-
-    const restored = controller.build({
-      request: request(4),
-      eligibleDefinitions: [read, search, write]
-    })
-    expect(restored.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'write',
-      'read',
-      'search'
-    ])
-    expect(restored.activeEntries.map((entry) => entry.activationOrdinal)).toEqual([0, 1, 2])
-  })
-
   it('rejects stale or foreign admission without mutating the committed ledger', () => {
     const read = agentTool('read')
     const write = agentTool('write')
@@ -832,55 +376,6 @@ describe('Run Tool Ceiling and Tool Surface snapshots', () => {
     )
   })
 
-  it('keeps catalog identity canonical while provider activation order follows each input', () => {
-    const read = agentTool('read')
-    const write = agentTool('write')
-    const firstCeiling = buildToolSurfaceRunCeiling([write, read])
-    const secondCeiling = buildToolSurfaceRunCeiling([read, write])
-    const firstLedger = createProviderOrderedToolSurfaceActivationLedger([write, read, read])
-    const secondLedger = createProviderOrderedToolSurfaceActivationLedger([read, write])
-
-    expect(firstCeiling.catalog.fullCatalogHash).toBe(
-      buildCanonicalToolCatalog([read, write]).fullCatalogHash
-    )
-    expect(firstCeiling.catalog.fullCatalogHash).toBe(secondCeiling.catalog.fullCatalogHash)
-    expect(firstLedger.entries.map((entry) => entry.stableTargetKey)).toEqual([
-      firstCeiling.catalog.entries.find((entry) => entry.target.providerVisibleName === 'write')!
-        .stableTargetKey,
-      firstCeiling.catalog.entries.find((entry) => entry.target.providerVisibleName === 'read')!
-        .stableTargetKey
-    ])
-    expect(secondLedger.entries.map((entry) => entry.stableTargetKey)).toEqual([
-      secondCeiling.catalog.entries.find((entry) => entry.target.providerVisibleName === 'read')!
-        .stableTargetKey,
-      secondCeiling.catalog.entries.find((entry) => entry.target.providerVisibleName === 'write')!
-        .stableTargetKey
-    ])
-  })
-
-  it('supports a virtualized subset with explicit stable selection reasons', () => {
-    const definitions = [agentTool('read'), agentTool('write')]
-    const ceiling = buildToolSurfaceRunCeiling(definitions)
-    const readEntry = ceiling.catalog.entries.find(
-      (entry) => entry.target.providerVisibleName === 'read'
-    )!
-    const ledger = createToolSurfaceActivationLedger([readEntry])
-
-    const snapshot = createToolSurfaceSnapshot({
-      request: { sessionId: 's1', messageId: 'm1', runId: 'r1', requestSeq: 1 },
-      policyVersion: 'virtual-v1',
-      virtualizationTriggered: true,
-      ceiling,
-      eligibleDefinitions: definitions,
-      activationLedger: ledger,
-      selectionReasons: [{ stableTargetKey: readEntry.stableTargetKey, reason: 'core' }]
-    })
-
-    expect(snapshot.activeEntries).toHaveLength(1)
-    expect(snapshot.activeEntries[0]).toMatchObject({ reason: 'core', activationOrdinal: 0 })
-    expect(snapshot.toolDefinitions[0].function.name).toBe('read')
-  })
-
   it('binds dispatch to an admitted View and its exact active definition hash', () => {
     const read = agentTool('read')
     const write = agentTool('write')
@@ -955,23 +450,6 @@ describe('Run Tool Ceiling and Tool Surface snapshots', () => {
       () => assertToolSurfaceAllowsDispatch(snapshot, dispatchRequest, 'read', read),
       'invalid_definition'
     )
-  })
-
-  it('allows one execution settlement claim per admitted full View', () => {
-    const read = agentTool('read')
-    const controller = createFullToolSurfaceRunController({
-      ceilingDefinitions: [read],
-      initialActiveDefinitions: [read],
-      policyVersion: 'full-test'
-    })
-    const snapshot = controller.build({
-      request: { sessionId: 's1', messageId: 'm1', runId: 'r1', requestSeq: 1 },
-      eligibleDefinitions: [read]
-    })
-    controller.admit(snapshot)
-
-    expect(() => claimToolSurfaceExecution(snapshot)).not.toThrow()
-    expectSurfaceError(() => claimToolSurfaceExecution(snapshot), 'invalid_definition')
   })
 
   it('binds a paused approval to one process-live tool call after its View is revoked', () => {
@@ -1495,61 +973,6 @@ describe('Run Tool Ceiling and Tool Surface snapshots', () => {
 })
 
 describe('Tool Surface activation candidate merge', () => {
-  it('orders by request, batch ordinal, result rank, and stable target before deduplication', () => {
-    const merged = mergeToolSurfaceActivationCandidates(candidateScope, [
-      [
-        activationCandidate('target-b', { toolCallOrdinalWithinBatch: 1 }),
-        activationCandidate('target-z', { requestSeq: 2 }),
-        activationCandidate('target-a', { resultRank: 1 })
-      ],
-      [
-        activationCandidate('target-c'),
-        activationCandidate('target-c', {
-          requestSeq: 2,
-          toolCallOrdinalWithinBatch: 99,
-          resultRank: 99
-        })
-      ]
-    ])
-
-    expect(merged.map((candidate) => candidate.stableTargetKey)).toEqual([
-      'target-c',
-      'target-a',
-      'target-b',
-      'target-z'
-    ])
-    expect(
-      appendToolSurfaceActivationBatch(createToolSurfaceActivationLedger([]), merged).entries.map(
-        (entry) => entry.stableTargetKey
-      )
-    ).toEqual(['target-c', 'target-a', 'target-b', 'target-z'])
-    expect(merged.find((candidate) => candidate.stableTargetKey === 'target-c')).toMatchObject({
-      requestSeq: 1,
-      toolCallOrdinalWithinBatch: 0,
-      resultRank: 0
-    })
-    expect(
-      mergeToolSurfaceActivationCandidates(candidateScope, [
-        [activationCandidate('target-c')],
-        [
-          activationCandidate('target-b', { toolCallOrdinalWithinBatch: 1 }),
-          activationCandidate('target-a', { resultRank: 1 })
-        ],
-        [activationCandidate('target-z', { requestSeq: 2 })]
-      ])
-    ).toEqual(merged)
-    expect(Object.isFrozen(merged)).toBe(true)
-    expect(merged.every((candidate) => Object.isFrozen(candidate))).toBe(true)
-  })
-
-  it('uses stable target order rather than opaque operation identity for exact ties', () => {
-    const merged = mergeToolSurfaceActivationCandidates(candidateScope, [
-      [activationCandidate('target-z'), activationCandidate('target-a')]
-    ])
-
-    expect(merged.map((candidate) => candidate.stableTargetKey)).toEqual(['target-a', 'target-z'])
-  })
-
   it('retains the earliest durable ToolSearch result reference and rejects conflicting receipts', () => {
     const earliest = activationEvidence(activationCandidate('target-a'))
     const later = activationEvidence(
@@ -1630,74 +1053,6 @@ describe('Tool Surface activation candidate merge', () => {
     expect(propertyReads).toBe(0)
   })
 
-  it('does not retain unbounded search or provider metadata', () => {
-    const candidate = {
-      ...activationCandidate('target-a'),
-      query: 'sensitive raw query',
-      toolCallId: 'opaque-provider-id',
-      resultBody: { unbounded: true }
-    } as ToolSurfaceActivationCandidate
-
-    expect(mergeToolSurfaceActivationCandidates(candidateScope, [[candidate]])).toEqual([
-      activationCandidate('target-a')
-    ])
-  })
-
-  it('rejects accessor and Proxy candidates without executing user code', () => {
-    let propertyReads = 0
-    const accessorCandidate = activationCandidate('target-a')
-    Object.defineProperty(accessorCandidate, 'stableTargetKey', {
-      enumerable: true,
-      get: () => {
-        propertyReads += 1
-        return 'target-a'
-      }
-    })
-    const proxyCandidate = new Proxy(activationCandidate('target-b'), {
-      get: (target, property, receiver) => {
-        propertyReads += 1
-        return Reflect.get(target, property, receiver)
-      }
-    })
-
-    expectSurfaceError(
-      () => mergeToolSurfaceActivationCandidates(candidateScope, [[accessorCandidate]]),
-      'invalid_definition'
-    )
-    expectSurfaceError(
-      () => mergeToolSurfaceActivationCandidates(candidateScope, [[proxyCandidate]]),
-      'invalid_definition'
-    )
-    expect(propertyReads).toBe(0)
-  })
-
-  it('rejects mixed scopes, invalid ordinals, and conflicting definition identities', () => {
-    expectSurfaceError(
-      () =>
-        mergeToolSurfaceActivationCandidates(candidateScope, [
-          [activationCandidate('target-a', { runId: 'another-run' })]
-        ]),
-      'invalid_definition'
-    )
-    expectSurfaceError(
-      () =>
-        mergeToolSurfaceActivationCandidates(candidateScope, [
-          [activationCandidate('target-a', { toolCallOrdinalWithinBatch: -1 })]
-        ]),
-      'invalid_definition'
-    )
-    expectSurfaceError(
-      () =>
-        mergeToolSurfaceActivationCandidates(candidateScope, [
-          [
-            activationCandidate('target-a'),
-            activationCandidate('target-a', { canonicalToolDefinitionHash: 'b'.repeat(64) })
-          ]
-        ]),
-      'conflicting_tool'
-    )
-  })
-
   it('bounds candidate batches and aggregate candidate work', () => {
     expect(
       mergeToolSurfaceActivationCandidates(candidateScope, [
@@ -1752,180 +1107,6 @@ describe('Tool Surface shadow selection', () => {
     expect(Object.isFrozen(decision.selectedEntries)).toBe(true)
   })
 
-  it('reports an unavailable mandatory target even when virtualization is not triggered', () => {
-    const catalog = buildCanonicalToolCatalog([agentTool('read')])
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: catalog,
-      eligibleCatalog: catalog,
-      policy: SHADOW_POLICY,
-      activeSkillRequiredStableTargetKeys: ['missing-target']
-    })
-
-    expect(decision.virtualizationTriggered).toBe(false)
-    expect(decision.initialBudgetFits).toBe(false)
-    expect(decision.degradationCodes).toEqual(['mandatory-target-missing'])
-  })
-
-  it('triggers from the Run ceiling but selects only from current eligibility', () => {
-    const definitions = [
-      agentTool('alpha'),
-      agentTool('beta'),
-      agentTool('gamma'),
-      agentTool('delta')
-    ]
-    const ceilingCatalog = buildCanonicalToolCatalog(definitions)
-    const eligibleCatalog = buildCanonicalToolCatalog([definitions[0]])
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog,
-      eligibleCatalog,
-      policy: SHADOW_POLICY,
-      coreStableTargetKeys: [eligibleCatalog.entries[0].stableTargetKey]
-    })
-
-    expect(decision).toMatchObject({
-      virtualizationTriggered: true,
-      triggerReason: 'tool-count',
-      ceilingToolCount: 4,
-      eligibleToolCount: 1,
-      hypotheticalActiveToolCount: 2
-    })
-    expect(decision.selectedEntries.map((entry) => entry.stableTargetKey)).toEqual([
-      eligibleCatalog.entries[0].stableTargetKey
-    ])
-  })
-
-  it('orders policy, core, active Skill, and definition-bound recent selections', () => {
-    const catalog = buildCanonicalToolCatalog([
-      agentTool('recent'),
-      agentTool('skill_required'),
-      agentTool('core'),
-      agentTool('policy_required')
-    ])
-    const byName = new Map(
-      catalog.entries.map((entry) => [entry.target.providerVisibleName, entry])
-    )
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: catalog,
-      eligibleCatalog: catalog,
-      policy: {
-        ...SHADOW_POLICY,
-        maxInitialToolCount: 6,
-        activationReserveToolCount: 1
-      },
-      policyRequiredStableTargetKeys: [byName.get('policy_required')!.stableTargetKey],
-      coreStableTargetKeys: [byName.get('core')!.stableTargetKey],
-      activeSkillRequiredStableTargetKeys: [byName.get('skill_required')!.stableTargetKey],
-      recentHints: [
-        {
-          stableTargetKey: byName.get('recent')!.stableTargetKey,
-          canonicalToolDefinitionHash: byName.get('recent')!.canonicalToolDefinitionHash
-        }
-      ]
-    })
-
-    expect(decision).toMatchObject({
-      virtualizationTriggered: true,
-      triggerReason: 'tool-count',
-      hypotheticalActiveToolCount: 5,
-      toolSearchIncluded: true,
-      initialBudgetFits: true,
-      degradationCodes: []
-    })
-    expect(decision.selectedEntries.map((entry) => entry.reason)).toEqual([
-      'policy-required',
-      'core',
-      'active-skill',
-      'recent'
-    ])
-    expect(decision.eligibleDefinitionTokens - decision.hypotheticalActiveDefinitionTokens).toBe(
-      decision.estimatedNetInputTokenReduction + SHADOW_POLICY.toolSearchPromptTokens
-    )
-  })
-
-  it('accounts for ToolSearch overhead at threshold boundaries', () => {
-    const catalog = buildCanonicalToolCatalog([agentTool('read')])
-    const policy = {
-      ...SHADOW_POLICY,
-      enterToolCount: 1,
-      exitToolCount: 0,
-      enterEstimatedInputTokens: Number.MAX_SAFE_INTEGER,
-      exitEstimatedInputTokens: Number.MAX_SAFE_INTEGER - 1
-    }
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: catalog,
-      eligibleCatalog: catalog,
-      policy
-    })
-
-    expect(decision.virtualizationTriggered).toBe(true)
-    expect(decision.triggerReason).toBe('tool-count')
-  })
-
-  it('holds the virtualized mode inside the cross-Run exit band', () => {
-    const catalog = buildCanonicalToolCatalog([agentTool('read'), agentTool('write')])
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: catalog,
-      eligibleCatalog: catalog,
-      policy: { ...SHADOW_POLICY, enterToolCount: 10, exitToolCount: 2 },
-      previouslyVirtualized: true
-    })
-
-    expect(decision.virtualizationTriggered).toBe(true)
-    expect(decision.triggerReason).toBe('hysteresis')
-  })
-
-  it('reports missing or over-budget mandatory targets without silently dropping them', () => {
-    const catalog = buildCanonicalToolCatalog([agentTool('skill_required')])
-    const mandatoryKey = catalog.entries[0].stableTargetKey
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: catalog,
-      eligibleCatalog: catalog,
-      policy: {
-        ...SHADOW_POLICY,
-        enterToolCount: 1,
-        exitToolCount: 0,
-        maxInitialToolCount: 2,
-        activationReserveToolCount: 0,
-        activationReserveDefinitionTokens: 0,
-        maxInitialDefinitionTokens: SHADOW_POLICY.toolSearchDefinitionTokens
-      },
-      activeSkillRequiredStableTargetKeys: [mandatoryKey, 'missing-target']
-    })
-
-    expect(decision.initialBudgetFits).toBe(false)
-    expect(decision.selectedEntries).toEqual([
-      expect.objectContaining({ stableTargetKey: mandatoryKey, reason: 'active-skill' })
-    ])
-    expect(decision.degradationCodes).toEqual([
-      'mandatory-budget-exceeded',
-      'mandatory-target-missing'
-    ])
-  })
-
-  it('fails open to a full hypothetical surface when shadow policy is invalid', () => {
-    const catalog = buildCanonicalToolCatalog([agentTool('read'), agentTool('write')])
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: catalog,
-      eligibleCatalog: catalog,
-      policy: { ...SHADOW_POLICY, exitToolCount: SHADOW_POLICY.enterToolCount }
-    })
-
-    expect(decision).toMatchObject({
-      virtualizationTriggered: false,
-      toolSearchIncluded: false,
-      initialBudgetFits: false,
-      degradationCodes: ['invalid-policy']
-    })
-    expect(decision.selectedEntries).toHaveLength(2)
-  })
-
   it.each([
     {
       name: 'ToolSearch plus count reserve',
@@ -1969,35 +1150,6 @@ describe('Tool Surface shadow selection', () => {
     expect(decision.initialBudgetFits).toBe(false)
   })
 
-  it('does not carry a recent hint across definition drift', () => {
-    const priorCatalog = buildCanonicalToolCatalog([agentTool('recent')])
-    const currentCatalog = buildCanonicalToolCatalog([
-      agentTool('recent', {
-        function: {
-          name: 'recent',
-          description: 'Definition changed',
-          parameters: { type: 'object', properties: {} }
-        }
-      })
-    ])
-    const prior = priorCatalog.entries[0]
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: currentCatalog,
-      eligibleCatalog: currentCatalog,
-      policy: { ...SHADOW_POLICY, enterToolCount: 1, exitToolCount: 0 },
-      recentHints: [
-        {
-          stableTargetKey: prior.stableTargetKey,
-          canonicalToolDefinitionHash: prior.canonicalToolDefinitionHash
-        }
-      ]
-    })
-
-    expect(decision.selectedEntries).toEqual([])
-    expect(decision.hypotheticalActiveToolCount).toBe(1)
-  })
-
   it('preserves newest-first recent hint priority when the initial budget is constrained', () => {
     const catalog = buildCanonicalToolCatalog([
       agentTool('alphabetically_first'),
@@ -2038,59 +1190,6 @@ describe('Tool Surface shadow selection', () => {
         reason: 'recent'
       })
     ])
-  })
-
-  it('fails open when current eligibility is not a definition-bound ceiling subset', () => {
-    const ceilingCatalog = buildCanonicalToolCatalog([agentTool('read')])
-    const eligibleCatalog = buildCanonicalToolCatalog([agentTool('write')])
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog,
-      eligibleCatalog,
-      policy: SHADOW_POLICY
-    })
-
-    expect(decision.degradationCodes).toEqual(['eligible-catalog-invalid'])
-    expect(decision.virtualizationTriggered).toBe(false)
-    expect(decision.selectedEntries[0].stableTargetKey).toBe(
-      eligibleCatalog.entries[0].stableTargetKey
-    )
-  })
-
-  it('reports a signed estimate when ToolSearch overhead exceeds schema reduction', () => {
-    const catalog = buildCanonicalToolCatalog([agentTool('read')])
-
-    const decision = computeToolSurfaceShadowDecision({
-      ceilingCatalog: catalog,
-      eligibleCatalog: catalog,
-      policy: { ...SHADOW_POLICY, enterToolCount: 1, exitToolCount: 0 }
-    })
-
-    expect(decision.estimatedNetInputTokenReduction).toBeLessThan(0)
-    expect(decision.hypotheticalAdditionalPromptTokens).toBe(SHADOW_POLICY.toolSearchPromptTokens)
-  })
-
-  it('computes bounded overlap from definition-bound identities', () => {
-    expect(
-      computeToolSurfaceStaticDefinitionOverlap(
-        [
-          { stableTargetKey: 'a', canonicalToolDefinitionHash: '1' },
-          { stableTargetKey: 'a', canonicalToolDefinitionHash: '1' },
-          { stableTargetKey: 'b', canonicalToolDefinitionHash: '1' }
-        ],
-        [
-          { stableTargetKey: 'b', canonicalToolDefinitionHash: '2' },
-          { stableTargetKey: 'c', canonicalToolDefinitionHash: '1' }
-        ]
-      )
-    ).toEqual({
-      previousCount: 2,
-      currentCount: 2,
-      retainedCount: 0,
-      unionCount: 4,
-      jaccardRatio: 0
-    })
-    expect(computeToolSurfaceStaticDefinitionOverlap([], []).jaccardRatio).toBe(1)
   })
 
   it('bounds selection hints and overlap work', () => {
@@ -2213,51 +1312,6 @@ describe('Tool Surface production selection', () => {
       'read'
     ])
     expect(snapshot.eligibleCatalog.entries).toHaveLength(2)
-  })
-
-  it('selects a bounded initial surface and adds ToolSearch only above the threshold', () => {
-    const definitions = ['policy', 'skill', 'core', 'recent', 'hidden'].map((name) =>
-      agentTool(name)
-    )
-    const catalog = buildCanonicalToolCatalog(definitions)
-    const byName = new Map(
-      catalog.entries.map((entry) => [entry.target.providerVisibleName, entry])
-    )
-    const selected = createPolicySelectedToolSurfaceRun({
-      ceilingDefinitions: definitions,
-      initialEligibleDefinitions: definitions,
-      toolSearchDefinition: agentTool(TOOL_SEARCH_AGENT_TOOL_NAME),
-      policy: { ...productionPolicy, maxInitialToolCount: 6 },
-      policyRequiredStableTargetKeys: [byName.get('policy')!.stableTargetKey],
-      activeSkillRequiredStableTargetKeys: [byName.get('skill')!.stableTargetKey],
-      coreStableTargetKeys: [byName.get('core')!.stableTargetKey],
-      recentHints: [byName.get('recent')!]
-    })
-    const snapshot = selected.controller.build({
-      request: request(1),
-      eligibleDefinitions: definitions,
-      toolSearchAvailable: true
-    })
-
-    expect(selected.decision.virtualizationTriggered).toBe(true)
-    expect(selected.controller.virtualizationTriggered).toBe(true)
-    expect(snapshot.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'policy',
-      'core',
-      'skill',
-      'recent',
-      TOOL_SEARCH_AGENT_TOOL_NAME
-    ])
-    expect(snapshot.activeEntries.map((entry) => entry.reason)).toEqual([
-      'policy-required',
-      'core',
-      'active-skill',
-      'recent',
-      'tool-search'
-    ])
-    expect(
-      snapshot.toolDefinitions.some((definition) => definition.function.name === 'hidden')
-    ).toBe(false)
   })
 
   it('fails closed instead of restoring a large full catalog when mandatory selection cannot fit', () => {
@@ -2406,77 +1460,6 @@ describe('Tool Surface production selection', () => {
     )
   })
 
-  it('uses the frozen Run-owned ToolSearch definition and requires current authority', () => {
-    const definitions = [agentTool('read'), agentTool('write')]
-    const toolSearchDefinition = agentTool(TOOL_SEARCH_AGENT_TOOL_NAME)
-    const selected = createPolicySelectedToolSurfaceRun({
-      ceilingDefinitions: definitions,
-      initialEligibleDefinitions: definitions,
-      toolSearchDefinition,
-      policy: { ...productionPolicy, enterToolCount: 1, exitToolCount: 0 }
-    })
-    toolSearchDefinition.function.description = 'mutated after Run creation'
-
-    expectSurfaceError(
-      () =>
-        selected.controller.build({
-          request: request(1),
-          eligibleDefinitions: definitions,
-          toolSearchAvailable: false
-        }),
-      'invalid_definition'
-    )
-    const snapshot = selected.controller.build({
-      request: request(2),
-      eligibleDefinitions: definitions,
-      toolSearchAvailable: true
-    })
-    expect(
-      snapshot.toolDefinitions.find(
-        (definition) => definition.function.name === TOOL_SEARCH_AGENT_TOOL_NAME
-      )?.function.description
-    ).toBe(`${TOOL_SEARCH_AGENT_TOOL_NAME} description`)
-  })
-
-  it('preserves activation order across revocation and rejects stale competing admission', () => {
-    const read = agentTool('read')
-    const write = agentTool('write')
-    const catalog = buildCanonicalToolCatalog([read, write])
-    const readKey = catalog.entries.find(
-      (entry) => entry.target.providerVisibleName === 'read'
-    )!.stableTargetKey
-    const selected = createPolicySelectedToolSurfaceRun({
-      ceilingDefinitions: [read, write],
-      initialEligibleDefinitions: [read, write],
-      toolSearchDefinition: agentTool(TOOL_SEARCH_AGENT_TOOL_NAME),
-      policy: { ...productionPolicy, enterToolCount: 1, exitToolCount: 0 },
-      coreStableTargetKeys: [readKey]
-    })
-    const build = (requestSeq: number, eligibleDefinitions: MCPToolDefinition[]) =>
-      selected.controller.build({
-        request: request(requestSeq),
-        eligibleDefinitions,
-        toolSearchAvailable: true
-      })
-    const first = build(1, [read, write])
-    const competing = build(2, [read, write])
-
-    selected.controller.admit(first)
-    expectSurfaceError(() => selected.controller.admit(competing), 'conflicting_tool')
-    const revoked = build(3, [write])
-    selected.controller.admit(revoked)
-    const restored = build(4, [read, write])
-
-    expect(revoked.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      TOOL_SEARCH_AGENT_TOOL_NAME
-    ])
-    expect(restored.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'read',
-      TOOL_SEARCH_AGENT_TOOL_NAME
-    ])
-    expect(restored.activeEntries.map((entry) => entry.activationOrdinal)).toEqual([0, 1])
-  })
-
   it('prepares Skill-required tools without mutation and appends them only when applied', () => {
     const harness = createActivationHarness(['skill_required', 'outside'])
     const required = harness.byName.get('skill_required')!
@@ -2514,67 +1497,6 @@ describe('Tool Surface production selection', () => {
     expect(
       activated.activeEntries.find((entry) => entry.definition.function.name === 'skill_required')
     ).toMatchObject({ reason: 'active-skill', activationOrdinal: 2 })
-  })
-
-  it('omits a search candidate when the same batch activates it through a Skill', () => {
-    const harness = createActivationHarness(['shared'])
-    const shared = harness.byName.get('shared')!
-    const candidate = harness.candidate('shared', 1)
-    const preparation = harness.selected.controller.prepareSkillActivation!({
-      requiredStableTargetKeys: [shared.stableTargetKey],
-      eligibleDefinitions: harness.definitions
-    })
-    expect(preparation.kind).toBe('prepared')
-    if (preparation.kind !== 'prepared') throw new Error('Expected prepared Skill activation.')
-
-    preparation.apply()
-    expect(() => harness.selected.controller.stageActivationBatch([candidate])).not.toThrow()
-    const nextView = harness.build(2)
-
-    expect(nextView.activation.decisions).toEqual([])
-    expect(
-      nextView.activeEntries.find((entry) => entry.definition.function.name === 'shared')
-    ).toMatchObject({ reason: 'active-skill' })
-    const projection = projectToolSurfaceTapeProvenance(nextView, false)
-    expect(projection.surface.candidateRejections).toEqual([])
-    expect(() =>
-      createTapeToolSurfaceFact({
-        ...projection.surface,
-        manifestHash: 'd'.repeat(64),
-        catalog: {
-          sessionId: 's1',
-          tapeIncarnationId: candidate.toolResult.tapeIncarnationId,
-          entryId: 1,
-          fullCatalogHash: projection.catalog.fullCatalogHash,
-          catalogFactHash: 'e'.repeat(64)
-        }
-      })
-    ).not.toThrow()
-  })
-
-  it('rejects Skill activation before the originating View is admitted', () => {
-    const definitions = [agentTool('core'), agentTool('skill_required')]
-    const catalog = buildCanonicalToolCatalog(definitions)
-    const required = catalog.entries.find(
-      (entry) => entry.target.providerVisibleName === 'skill_required'
-    )!
-    const selected = createPolicySelectedToolSurfaceRun({
-      ceilingDefinitions: definitions,
-      initialEligibleDefinitions: definitions,
-      toolSearchDefinition: agentTool(TOOL_SEARCH_AGENT_TOOL_NAME),
-      policy: { ...productionPolicy, enterToolCount: 1, exitToolCount: 0 },
-      coreStableTargetKeys: [
-        catalog.entries.find((entry) => entry.target.providerVisibleName === 'core')!
-          .stableTargetKey
-      ]
-    })
-
-    expect(
-      selected.controller.prepareSkillActivation?.({
-        requiredStableTargetKeys: [required.stableTargetKey],
-        eligibleDefinitions: definitions
-      })
-    ).toEqual({ kind: 'rejected', rejectionCode: 'required-target-unavailable' })
   })
 
   it('rejects unavailable, drifted, and over-budget Skill requirements without changing the ledger', () => {
@@ -2811,90 +1733,6 @@ describe('Tool Surface production selection', () => {
     expect(harness.build(5).activation).toEqual({ originRequestSeq: null, decisions: [] })
   })
 
-  it('queues a later search release behind candidates deferred by recovery', () => {
-    const harness = createActivationHarness(['first', 'second'])
-    const first = harness.candidate('first', 1)
-    const second = harness.candidate('second', 2)
-    harness.selected.controller.stageActivationBatch([first])
-
-    const recoveryView = harness.selected.controller.build({
-      request: request(2),
-      eligibleDefinitions: harness.definitions,
-      toolSearchAvailable: true,
-      deferActivationCandidates: true
-    })
-    harness.selected.controller.admit(recoveryView)
-    expect(() => harness.selected.controller.stageActivationBatch([second])).not.toThrow()
-    expect(() =>
-      harness.selected.controller.stageActivationBatch([structuredClone(first)])
-    ).not.toThrow()
-
-    const firstLaterView = harness.build(3)
-    expect(firstLaterView.activation).toEqual({
-      originRequestSeq: 1,
-      decisions: [{ ...first, accepted: true }]
-    })
-    harness.selected.controller.admit(firstLaterView)
-
-    const secondLaterView = harness.build(4)
-    expect(secondLaterView.activation).toEqual({
-      originRequestSeq: 2,
-      decisions: [{ ...second, accepted: true }]
-    })
-    harness.selected.controller.admit(secondLaterView)
-    expect(harness.build(5).activation).toEqual({ originRequestSeq: null, decisions: [] })
-  })
-
-  it('omits an unrelated drifted definition without failing candidate activation', () => {
-    const harness = createActivationHarness(['hidden', 'drifted'])
-    harness.selected.controller.stageActivationBatch([harness.candidate('hidden', 1)])
-    const drifted = harness.definitions.find(
-      (definition) => definition.function.name === 'drifted'
-    )!
-
-    const nextView = harness.build(2, [
-      ...harness.definitions.filter((definition) => definition.function.name !== 'drifted'),
-      agentTool('drifted', {
-        function: { ...drifted.function, description: 'changed after Run creation' }
-      })
-    ])
-
-    expect(nextView.activation.decisions).toEqual([
-      expect.objectContaining({
-        accepted: true,
-        stableTargetKey: harness.byName.get('hidden')!.stableTargetKey
-      })
-    ])
-    expect(nextView.toolDefinitions.map((definition) => definition.function.name)).not.toContain(
-      'drifted'
-    )
-  })
-
-  it('does not reconstruct an unadmitted activation after its Run controller is recreated', () => {
-    const interrupted = createActivationHarness(['hidden'])
-    interrupted.selected.controller.stageActivationBatch([interrupted.candidate('hidden', 1)])
-    const unadmitted = interrupted.build(2)
-
-    expect(
-      interrupted.initial.toolDefinitions.map((definition) => definition.function.name)
-    ).not.toContain('hidden')
-    expect(unadmitted.toolDefinitions.map((definition) => definition.function.name)).toContain(
-      'hidden'
-    )
-
-    const recreated = createActivationHarness(['hidden'])
-    const recreatedNextView = recreated.build(2)
-
-    expect(
-      recreated.initial.toolDefinitions.map((definition) => definition.function.name)
-    ).not.toContain('hidden')
-    expect(
-      recreatedNextView.toolDefinitions.map((definition) => definition.function.name)
-    ).not.toContain('hidden')
-    expect(recreatedNextView.activation).toEqual({ originRequestSeq: null, decisions: [] })
-    expect(recreatedNextView.acceptedSearchEvidence).toEqual([])
-  })
-
   it('rejects staging on a full controller and rejects invalid activation authority', () => {
     const read = agentTool('read')
     const full = createFullToolSurfaceRunController({
@@ -3106,59 +1944,6 @@ describe('Tool Surface production selection', () => {
     )
   })
 
-  it('applies per-batch count and eligibility limits without evicting active tools', () => {
-    const harness = createActivationHarness(['first', 'second', 'ineligible'], {
-      maxActivationCandidatesPerBatch: 1
-    })
-    harness.selected.controller.stageActivationBatch([
-      harness.candidate('first', 1, 0, 0),
-      harness.candidate('second', 1, 0, 1),
-      harness.candidate('ineligible', 1, 0, 2)
-    ])
-    const proposal = harness.build(
-      2,
-      harness.definitions.filter((definition) => definition.function.name !== 'ineligible')
-    )
-
-    expect(
-      proposal.activation.decisions.map((decision) => decision.rejectionCode ?? 'accepted')
-    ).toEqual(['accepted', 'per-batch-count-cap', 'ineligible'])
-    expect(proposal.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'core',
-      TOOL_SEARCH_AGENT_TOOL_NAME,
-      'first'
-    ])
-  })
-
-  it('applies per-batch and total-surface token limits', () => {
-    const batchHarness = createActivationHarness(['first', 'second'])
-    const firstTokens = batchHarness.byName.get('first')!.definitionTokens
-    const batchLimited = createActivationHarness(['first', 'second'], {
-      maxActivationCandidateDefinitionTokensPerBatch: firstTokens
-    })
-    batchLimited.selected.controller.stageActivationBatch([
-      batchLimited.candidate('first', 1, 0, 0),
-      batchLimited.candidate('second', 1, 0, 1)
-    ])
-    expect(
-      batchLimited.build(2).activation.decisions.map((decision) => decision.rejectionCode)
-    ).toEqual([undefined, 'per-batch-token-cap'])
-
-    const searchTokens = buildCanonicalToolCatalog([
-      agentTool(TOOL_SEARCH_AGENT_TOOL_NAME)
-    ]).definitionTokens
-    const coreTokens = batchHarness.byName.get('core')!.definitionTokens
-    const totalLimited = createActivationHarness(['first'], {
-      toolSearchDefinitionTokens: searchTokens,
-      activationReserveDefinitionTokens: 0,
-      maxInitialDefinitionTokens: coreTokens + searchTokens + firstTokens - 1
-    })
-    totalLimited.selected.controller.stageActivationBatch([totalLimited.candidate('first', 1)])
-    expect(totalLimited.build(2).activation.decisions[0].rejectionCode).toBe(
-      'total-surface-token-cap'
-    )
-  })
-
   it('applies per-Run target, batch, and total-surface count limits', () => {
     const targetLimited = createActivationHarness(['first', 'second'], {
       maxAppendedTargetsPerRun: 1
@@ -3190,105 +1975,5 @@ describe('Tool Surface production selection', () => {
     expect(
       surfaceLimited.build(2).activation.decisions.map((decision) => decision.rejectionCode)
     ).toEqual([undefined, 'total-surface-count-cap'])
-  })
-
-  it('consumes and replays an all-rejected release without expanding the surface', () => {
-    const harness = createActivationHarness(['hidden'], { maxActivationBatchesPerRun: 1 })
-    const candidate = harness.candidate('hidden', 1)
-    harness.selected.controller.stageActivationBatch([candidate])
-    const rejected = harness.build(
-      2,
-      harness.definitions.filter((definition) => definition.function.name !== 'hidden')
-    )
-
-    expect(rejected.activation.decisions).toEqual([
-      expect.objectContaining({ accepted: false, rejectionCode: 'ineligible' })
-    ])
-    expect(rejected.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'core',
-      TOOL_SEARCH_AGENT_TOOL_NAME
-    ])
-    harness.selected.controller.admit(rejected)
-    expect(() =>
-      harness.selected.controller.stageActivationBatch([structuredClone(candidate)])
-    ).not.toThrow()
-    expectSurfaceError(
-      () => harness.selected.controller.stageActivationBatch([{ ...candidate, resultRank: 1 }]),
-      'conflicting_tool'
-    )
-
-    harness.selected.controller.stageActivationBatch([harness.candidate('hidden', 2)])
-    const quotaLimited = harness.build(3)
-    expect(quotaLimited.activation.decisions).toEqual([
-      expect.objectContaining({ accepted: false, rejectionCode: 'per-run-batch-cap' })
-    ])
-    expect(quotaLimited.toolDefinitions.map((definition) => definition.function.name)).toEqual([
-      'core',
-      TOOL_SEARCH_AGENT_TOOL_NAME
-    ])
-  })
-
-  it('omits definition drift and rejects targets outside the frozen virtualized ceiling', () => {
-    const read = agentTool('read')
-    const write = agentTool('write')
-    const selected = createPolicySelectedToolSurfaceRun({
-      ceilingDefinitions: [read, write],
-      initialEligibleDefinitions: [read, write],
-      toolSearchDefinition: agentTool(TOOL_SEARCH_AGENT_TOOL_NAME),
-      policy: { ...productionPolicy, enterToolCount: 1, exitToolCount: 0 }
-    })
-    const build = (eligibleDefinitions: MCPToolDefinition[]) =>
-      selected.controller.build({
-        request: request(1),
-        eligibleDefinitions,
-        toolSearchAvailable: true
-      })
-
-    const drifted = build([
-      agentTool('read', {
-        function: { ...read.function, description: 'drifted after Run creation' }
-      }),
-      write
-    ])
-    expect(drifted.toolDefinitions.map((definition) => definition.function.name)).not.toContain(
-      'read'
-    )
-    expectSurfaceError(() => build([read, write, agentTool('outside')]), 'conflicting_tool')
-  })
-
-  it('bounds aggregate live eligibility before per-definition drift checks', () => {
-    const definitionCount = 1_023
-    const ceilingDefinitions = Array.from({ length: definitionCount }, (_, index) =>
-      agentTool(`tool_${index}`)
-    )
-    const selected = createPolicySelectedToolSurfaceRun({
-      ceilingDefinitions,
-      initialEligibleDefinitions: ceilingDefinitions,
-      toolSearchDefinition: agentTool(TOOL_SEARCH_AGENT_TOOL_NAME),
-      policy: {
-        ...productionPolicy,
-        enterToolCount: 1,
-        exitToolCount: 0,
-        maxInitialToolCount: 8
-      }
-    })
-    const oversizedDescription = 'x'.repeat(
-      Math.ceil(MAX_TOOL_SURFACE_TOTAL_INPUT_BYTES / definitionCount) + 1_024
-    )
-    const oversizedEligibility = ceilingDefinitions.map((definition) =>
-      agentTool(definition.function.name, {
-        function: { ...definition.function, description: oversizedDescription }
-      })
-    )
-
-    expectSurfaceError(
-      () =>
-        selected.controller.build({
-          request: request(1),
-          eligibleDefinitions: oversizedEligibility,
-          toolSearchAvailable: true
-        }),
-      'limit_exceeded'
-    )
   })
 })

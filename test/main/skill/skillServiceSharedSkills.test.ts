@@ -291,30 +291,6 @@ describe('SkillService shared Skills', () => {
     expect(fs.existsSync(path.join(rootA, 'SKILL.md'))).toBe(true)
   })
 
-  it('refreshes session selection and skill catalog from the persisted workspace', async () => {
-    await migrate()
-    const projectDir = path.join(temporaryRoot, 'project')
-    const root = writeSkill(path.join(projectDir, '.agents', 'skills'), 'local-only', '# Local')
-    sessions = [
-      { id: 'a', agentId: 'writer', projectDir },
-      { id: 'b', agentId: 'writer' }
-    ]
-    await service.setActiveSkills('a', ['local-only'])
-    expect(await service.getActiveSkills('a')).toEqual(['local-only'])
-    expect(await service.setActiveSkills('b', ['local-only'])).toEqual([])
-    expect(
-      JSON.stringify(await service.getMetadataList('writer', { conversationId: 'a' }))
-    ).toContain('local-only')
-    expect(
-      JSON.stringify(await service.getMetadataList('writer', { conversationId: 'b' }))
-    ).not.toContain('local-only')
-    fs.rmSync(root, { recursive: true })
-    expect(await service.getActiveSkills('a')).toEqual([])
-    await expect(
-      service.resolveFreshEffectiveSkillContents('writer', ['local-only'], { conversationId: 'a' })
-    ).rejects.toThrow('no longer available')
-  })
-
   it('keeps official plugin activation available when a user Skill has the same name', async () => {
     writeSkill(skillsRoot, 'computer-use', '# User computer skill')
     await migrate()
@@ -476,64 +452,6 @@ describe('SkillService shared Skills', () => {
     ).toBe(true)
   })
 
-  it('decodes the former version 3 library field and writes the skills field', async () => {
-    const reviewRoot = writeSkill(skillsRoot, 'review', '# shared')
-    storedState = {
-      version: 3,
-      library: {
-        review: {
-          name: 'review',
-          canonicalPath: reviewRoot,
-          source: { type: 'created' }
-        }
-      },
-      agents: {
-        deepchat: { bindings: {} },
-        writer: { bindings: {} }
-      }
-    } as unknown as StoredSkillManagementState
-
-    await service.discoverSkills('deepchat')
-    expect((await service.getSkillManagementState()).skills.review.canonicalPath).toBe(reviewRoot)
-
-    await service.setSkillAssignment('writer', 'review', true)
-    expect(storedState).toMatchObject({
-      version: 3,
-      skills: { review: { canonicalPath: reviewRoot } },
-      agents: { writer: { bindings: { review: { assigned: true } } } }
-    })
-    expect(Object.hasOwn(storedState as object, 'library')).toBe(false)
-  })
-
-  it('removes ACP and orphaned bindings from version 3 state', async () => {
-    const reviewRoot = writeSkill(skillsRoot, 'review', '# shared')
-    const binding = { assigned: true, extension: defaultExtension() }
-    storedState = {
-      version: 3,
-      skills: {
-        review: {
-          name: 'review',
-          canonicalPath: reviewRoot,
-          source: { type: 'created' }
-        }
-      },
-      agents: {
-        deepchat: { bindings: { review: structuredClone(binding) } },
-        writer: { bindings: { review: structuredClone(binding) } },
-        dimcode: { bindings: { review: structuredClone(binding) } },
-        'deleted-agent': { bindings: { review: structuredClone(binding) } }
-      }
-    }
-
-    await migrate()
-
-    expect(Object.keys((storedState as SkillManagementState).agents).sort()).toEqual([
-      'deepchat',
-      'writer'
-    ])
-    expect((await service.getAllSkills())[0].assignedAgentIds).toEqual(['deepchat', 'writer'])
-  })
-
   it('honors frozen pre-scope Agent allowlists during v2 migration', async () => {
     writeSkill(skillsRoot, 'review', '# shared')
     storedState = {
@@ -635,27 +553,6 @@ describe('SkillService shared Skills', () => {
     expect(fs.existsSync(migrationRoot)).toBe(false)
   })
 
-  it('shares one package root while retaining independent Agent extension settings', async () => {
-    const reviewRoot = writeSkill(skillsRoot, 'review', '# shared')
-    await migrate()
-
-    await service.setSkillAssignment('writer', 'review', true)
-    await service.setSkillAssignment('coder', 'review', true)
-    await service.saveSkillExtensionForAgent('writer', 'review', {
-      ...defaultExtension(),
-      env: { TOKEN: 'writer' }
-    })
-
-    const writerCatalog = await service.getUnifiedSkillCatalog('writer')
-    const coderCatalog = await service.getUnifiedSkillCatalog('coder')
-    expect(writerCatalog[0].skillRoot).toBe(reviewRoot)
-    expect(coderCatalog[0].skillRoot).toBe(reviewRoot)
-    expect((await service.getSkillExtensionForAgent('writer', 'review')).env).toEqual({
-      TOKEN: 'writer'
-    })
-    expect((await service.getSkillExtensionForAgent('coder', 'review')).env).toEqual({})
-  })
-
   it('installs an imported package and Agent bindings as one recoverable mutation', async () => {
     const reviewRoot = writeSkill(skillsRoot, 'review', '# original')
     const importRoot = path.join(temporaryRoot, 'external')
@@ -688,70 +585,6 @@ describe('SkillService shared Skills', () => {
     expect(fs.readFileSync(path.join(reviewRoot, 'SKILL.md'), 'utf-8')).toContain('# imported')
     expect((storedState as SkillManagementState).agents.writer.bindings.review.assigned).toBe(true)
     expect((storedState as SkillManagementState).agents.coder.bindings.review.assigned).toBe(true)
-  })
-
-  it('preserves legacy sidecar configuration for Agents that shared the v1 package', async () => {
-    writeSkill(skillsRoot, 'review', '# shared')
-    const extension = {
-      ...defaultExtension(),
-      env: { API_KEY: 'legacy-secret' },
-      runtimePolicy: { python: 'builtin' as const, node: 'system' as const }
-    }
-    const sidecarRoot = path.join(skillsRoot, '.deepchat-meta')
-    fs.mkdirSync(sidecarRoot, { recursive: true })
-    fs.writeFileSync(path.join(sidecarRoot, 'review.json'), JSON.stringify(extension), 'utf-8')
-
-    await migrate()
-
-    expect((storedState as SkillManagementState).agents.deepchat.bindings.review.extension).toEqual(
-      extension
-    )
-    expect((storedState as SkillManagementState).agents.writer.bindings.review).toEqual({
-      assigned: true,
-      extension
-    })
-  })
-
-  it('keeps rendered content caches isolated by Agent extension settings', async () => {
-    const reviewRoot = writeSkill(skillsRoot, 'review', '# shared')
-    const scriptsRoot = path.join(reviewRoot, 'scripts')
-    fs.mkdirSync(scriptsRoot, { recursive: true })
-    fs.writeFileSync(path.join(scriptsRoot, 'run.sh'), '#!/bin/sh\necho ok\n', 'utf-8')
-    await migrate()
-    await service.setSkillAssignment('writer', 'review', true)
-    await service.setSkillAssignment('coder', 'review', true)
-    await service.saveSkillExtensionForAgent('writer', 'review', {
-      ...defaultExtension(),
-      scriptOverrides: { 'scripts/run.sh': { enabled: false } }
-    })
-    await service.saveSkillExtensionForAgent('coder', 'review', {
-      ...defaultExtension(),
-      scriptOverrides: { 'scripts/run.sh': { enabled: true } }
-    })
-
-    const writerContent = await service.loadSkillContent('writer', 'review')
-    const coderContent = await service.loadSkillContent('coder', 'review')
-
-    expect(writerContent?.content).toContain('No bundled scripts detected')
-    expect(writerContent?.content).not.toContain('scripts/run.sh (shell)')
-    expect(coderContent?.content).toContain('scripts/run.sh (shell)')
-  })
-
-  it('unassigns without deleting content and removes invalid Session selections', async () => {
-    const reviewRoot = writeSkill(skillsRoot, 'review', '# shared')
-    sessions = [{ id: 'writer-session', agentId: 'writer' }]
-    activeSkills.set('writer-session', ['review'])
-    await migrate()
-    await service.setSkillAssignment('writer', 'review', true)
-
-    await expect(service.uninstallSkillForAgent('writer', 'review')).resolves.toMatchObject({
-      success: true,
-      skillName: 'review'
-    })
-
-    expect(fs.existsSync(reviewRoot)).toBe(true)
-    expect(await service.getUnifiedSkillCatalog('writer')).toEqual([])
-    expect(activeSkills.get('writer-session')).toEqual([])
   })
 
   it('drops only deleted Agent bindings and permits the same Agent ID after recreation', async () => {

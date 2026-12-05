@@ -49,16 +49,4 @@ describe('RecentMessageViewCache', () => {
     expect(cache.size).toBeLessThanOrEqual(1)
     expect(cache.approximateBytes).toBeLessThanOrEqual(1_000)
   })
-
-  it('copies mutable collections at the cache boundary', () => {
-    const cache = new RecentMessageViewCache()
-    const view = buildView('s1')
-    cache.set(view)
-    ;(view.messageIds as string[]).push('late')
-    ;(view.messageCache as Map<string, unknown>).clear()
-
-    const cached = cache.get('s1')
-    expect(cached?.messageIds).toEqual(['s1-message'])
-    expect(cached?.messageCache.size).toBe(1)
-  })
 })

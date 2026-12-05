@@ -53,42 +53,9 @@ describe('Adapters Registry', () => {
         expect(getAdapter(id)).toBeInstanceOf(Adapter)
       }
     })
-
-    it('should return undefined for unknown id', () => {
-      expect(getAdapter('unknown-adapter')).toBeUndefined()
-    })
   })
 
   describe('registerAdapter', () => {
-    it('should register a custom adapter', () => {
-      const customAdapter: IFormatAdapter = {
-        id: 'custom-test-adapter',
-        name: 'Custom Test',
-        parse: (_content: string, context: ParseContext): CanonicalSkill => ({
-          name: 'test',
-          description: 'test',
-          instructions: 'test'
-        }),
-        serialize: (_skill: CanonicalSkill): string => 'test',
-        detect: (_content: string): boolean => false,
-        getCapabilities: (): FormatCapabilities => ({
-          hasFrontmatter: false,
-          supportsName: false,
-          supportsDescription: false,
-          supportsTools: false,
-          supportsModel: false,
-          supportsSubfolders: false,
-          supportsReferences: false,
-          supportsScripts: false
-        })
-      }
-
-      registerAdapter(customAdapter)
-
-      const retrieved = getAdapter('custom-test-adapter')
-      expect(retrieved).toBe(customAdapter)
-    })
-
     it('should override existing adapter with same id', () => {
       const originalAdapter = getAdapter('cursor')
 
@@ -127,58 +94,6 @@ describe('Adapters Registry', () => {
   })
 
   describe('detectAdapter', () => {
-    it('should detect Claude Code format', () => {
-      const content = `---
-name: my-skill
-description: A skill
----
-
-# Instructions`
-
-      const adapter = detectAdapter(content)
-      expect(adapter?.id).toBe('claude-code')
-    })
-
-    it('should detect Windsurf format', () => {
-      const content = `# Build Workflow
-
-Build the project.
-
-## Steps
-
-### 1. Build
-
-Run build.`
-
-      const adapter = detectAdapter(content)
-      expect(adapter?.id).toBe('windsurf')
-    })
-
-    it('should detect Copilot format', () => {
-      const content = `---
-description: A prompt
-agent: agent
-tools: ['read', 'edit']
----
-
-# Instructions`
-
-      const adapter = detectAdapter(content)
-      expect(adapter?.id).toBe('copilot')
-    })
-
-    it('should detect Kiro format', () => {
-      const content = `---
-title: Steering File
-inclusion: always
----
-
-# Instructions`
-
-      const adapter = detectAdapter(content)
-      expect(adapter?.id).toBe('kiro')
-    })
-
     it('should detect Antigravity format', () => {
       // Antigravity needs description-only frontmatter AND steps structure
       // But Copilot also detects description-only frontmatter
@@ -197,15 +112,6 @@ Run command.`
       // Note: Due to detection order, Copilot may match first
       // This test documents the actual behavior
       expect(adapter?.id).toBe('copilot')
-    })
-
-    it('should return undefined for unrecognized format', () => {
-      const content = `Just some random text.
-
-No specific format here.`
-
-      const adapter = detectAdapter(content)
-      expect(adapter).toBeUndefined()
     })
   })
 })

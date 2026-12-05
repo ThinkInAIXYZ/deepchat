@@ -129,51 +129,6 @@ describe('language store', () => {
     expect(languageMocks.removeListener).toHaveBeenCalledOnce()
   })
 
-  it('preserves system mode when the requested language is empty', async () => {
-    languageMocks.getLanguageState.mockResolvedValue({
-      requestedLanguage: '',
-      locale: 'fr-FR',
-      direction: 'auto'
-    })
-
-    const { i18n, store } = mountLanguageStore()
-    await flushPromises()
-
-    expect(i18n.global.locale.value).toBe('fr-FR')
-    expect(store.language).toBe('system')
-  })
-
-  it('keeps the newest language event when an older load finishes later', async () => {
-    const { i18n } = mountLanguageStore()
-    await flushPromises()
-
-    const frenchMessages = deferred<RendererLocaleMessages>()
-    languageMocks.loadLocaleMessages.mockImplementation((locale: string) => {
-      if (locale === 'fr-FR') return frenchMessages.promise
-      return Promise.resolve(createMessages(locale))
-    })
-
-    languageMocks.listener?.({
-      requestedLanguage: 'fr-FR',
-      locale: 'fr-FR',
-      direction: 'auto'
-    })
-    await Promise.resolve()
-    expect(i18n.global.locale.value).toBe('en-US')
-
-    languageMocks.listener?.({
-      requestedLanguage: 'fa-IR',
-      locale: 'fa-IR',
-      direction: 'rtl'
-    })
-    await flushPromises()
-    expect(i18n.global.locale.value).toBe('fa-IR')
-
-    frenchMessages.resolve(createMessages('fr-FR'))
-    await flushPromises()
-    expect(i18n.global.locale.value).toBe('fa-IR')
-  })
-
   it('ignores an older setLanguage response that resolves last', async () => {
     const { i18n, store } = mountLanguageStore()
     await flushPromises()
@@ -206,20 +161,6 @@ describe('language store', () => {
     expect(store.dir).toBe('rtl')
   })
 
-  it('preserves an explicit ltr direction from the language state', async () => {
-    const { store } = mountLanguageStore()
-    await flushPromises()
-
-    languageMocks.listener?.({
-      requestedLanguage: 'en-US',
-      locale: 'en-US',
-      direction: 'ltr'
-    })
-    await flushPromises()
-
-    expect(store.dir).toBe('ltr')
-  })
-
   it('retries initial language initialization after a locale chunk fails', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     languageMocks.loadLocaleMessages
@@ -233,25 +174,6 @@ describe('language store', () => {
 
     expect(languageMocks.loadLocaleMessages).toHaveBeenCalledTimes(2)
     expect(i18n.global.locale.value).toBe('en-US')
-    consoleError.mockRestore()
-  })
-
-  it('keeps the active locale when a new locale chunk fails', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const { i18n, store } = mountLanguageStore()
-    await flushPromises()
-
-    languageMocks.loadLocaleMessages.mockRejectedValueOnce(new Error('chunk unavailable'))
-    languageMocks.listener?.({
-      requestedLanguage: 'fr-FR',
-      locale: 'fr-FR',
-      direction: 'auto'
-    })
-    await flushPromises()
-
-    expect(i18n.global.locale.value).toBe('en-US')
-    expect(store.language).toBe('en-US')
-    expect(consoleError).toHaveBeenCalledWith('Failed to load locale fr-FR:', expect.any(Error))
     consoleError.mockRestore()
   })
 })

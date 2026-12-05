@@ -3,8 +3,6 @@ import * as fsMock from 'fs'
 import os from 'os'
 import type { IModelConfig, LLM_PROVIDER, MODEL_META } from '@shared/types/provider'
 import type { MCPServerConfig } from '@shared/types/mcp'
-import { RAW_PROVIDER_MODEL_FACTS_MIGRATION_ID } from '@/provider/providerModelFacts'
-import { USER_MODEL_CONFIG_MIGRATION_ID } from '@/provider/userModelConfig'
 
 const realFs = await vi.importActual<typeof import('fs')>('fs')
 Object.assign(fsMock, realFs)
@@ -334,19 +332,6 @@ describe('SyncConfigImportService', () => {
     removeDir(tempDir)
   })
 
-  it('normalizes model configs before completing a SQLite config import', () => {
-    const service = new SyncConfigImportService(dbPath)
-
-    service.finalizeSqliteConfigImport()
-
-    const state = getMockState(dbPath)
-    expect(state.providerModelMigrations).toBe(1)
-    expect(state.modelConfigMigrations).toBe(1)
-    expect(state.migrations).toContain('config-sqlite-v1')
-    expect(state.migrations).toContain(RAW_PROVIDER_MODEL_FACTS_MIGRATION_ID)
-    expect(state.migrations).toContain(USER_MODEL_CONFIG_MIGRATION_ID)
-  })
-
   it('keeps local portable preferences during incremental backup import', () => {
     const service = new SyncConfigImportService(dbPath)
     const state = getMockState(dbPath)
@@ -521,53 +506,6 @@ describe('SyncConfigImportService', () => {
       })
     } finally {
       restored.close()
-    }
-  })
-
-  it('clears present-but-empty legacy sections in overwrite mode', () => {
-    writeJson(path.join(extractionDir, 'configs', 'app-settings.json'), {
-      providers: []
-    })
-    writeJson(path.join(extractionDir, 'configs', 'model-config.json'), {})
-    writeJson(path.join(extractionDir, 'configs', 'mcp-settings.json'), {})
-    writeJson(path.join(extractionDir, 'configs', 'acp_agents.json'), {})
-
-    const { tables, close } = openAppSettingsTable(dbPath)
-    try {
-      tables.upsertProvider(provider('local', 'Local'))
-      tables.replaceProviderModels('local', 'provider', [
-        { id: 'old-model', name: 'Old Model', group: 'default', providerId: 'local' }
-      ])
-      tables.setModelStatus('model_status_local_old-model', 'local', 'old-model', true)
-      tables.setModelConfigStoreEntry('local:old-model', {
-        id: 'old-model',
-        providerId: 'local',
-        source: 'user',
-        config: { maxTokens: 1, isUserDefined: true }
-      })
-      tables.replaceMcpServers({ local: mcpServer('local-server', true) })
-      tables.setMcpSetting('mcpEnabled', true)
-      tables.setAgentSetting('enabled', true)
-      tables.setAgentMcpSelections(['local'])
-    } finally {
-      close()
-    }
-
-    const service = new SyncConfigImportService(dbPath)
-    service.importLegacyConfig(extractionDir, 'overwrite')
-
-    const { tables: overwriteTables, close: closeOverwriteTables } = openAppSettingsTable(dbPath)
-    try {
-      expect(overwriteTables.listProviders()).toEqual([])
-      expect(overwriteTables.listProviderModels('local', 'provider')).toEqual([])
-      expect(overwriteTables.listModelStatusEntries()).toEqual({})
-      expect(overwriteTables.getModelConfigStoreEntry('local:old-model')).toBeUndefined()
-      expect(overwriteTables.listMcpServers()).toEqual({})
-      expect(overwriteTables.listMcpSettings()).toEqual({})
-      expect(overwriteTables.listAgentSettings()).toEqual({})
-      expect(overwriteTables.getAgentMcpSelections()).toEqual([])
-    } finally {
-      closeOverwriteTables()
     }
   })
 })

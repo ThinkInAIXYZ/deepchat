@@ -3170,7 +3170,7 @@ export async function createMainProcessControl(dependencies: {
     remoteDeliveryPort: remoteService
   })
 
-  desktopSettings.initializeTheme()
+  desktopSettings.listenForSystemThemeChanges()
 
   function setupTray() {
     console.info('setupTray', !!trayPresenter)

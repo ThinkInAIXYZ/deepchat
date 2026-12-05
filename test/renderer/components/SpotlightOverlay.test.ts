@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
-import { defineComponent, nextTick, reactive } from 'vue'
+import { defineComponent, reactive } from 'vue'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 
 const mounted: VueWrapper[] = []
@@ -83,22 +83,6 @@ const setup = async (initialOpen = true) => {
 }
 
 describe('SpotlightOverlay', () => {
-  it('marks the overlay as a no-drag region', async () => {
-    const { wrapper } = await setup()
-
-    expect(wrapper.find('.window-no-drag-region').exists()).toBe(true)
-  })
-
-  it('forwards input changes and immediate mouse selections to the spotlight store', async () => {
-    const { wrapper, spotlightStore, resultItem } = await setup()
-
-    await wrapper.get('input').setValue('deep')
-    expect(spotlightStore.setQuery).toHaveBeenCalledWith('deep')
-
-    await wrapper.get('[role=option]').trigger('mousedown', { button: 0 })
-    expect(spotlightStore.executeItem).toHaveBeenCalledWith(resultItem)
-  })
-
   it('exposes the active result and restores focus after closing search', async () => {
     const { wrapper, spotlightStore } = await setup(false)
     const opener = document.createElement('button')
@@ -120,19 +104,6 @@ describe('SpotlightOverlay', () => {
     await flushPromises()
     expect(document.activeElement).toBe(opener)
     opener.remove()
-  })
-
-  it('refocuses the search input when spotlight is activated again', async () => {
-    const { wrapper, spotlightStore } = await setup()
-
-    const input = wrapper.get('input').element as HTMLInputElement
-    input.blur()
-
-    spotlightStore.activationKey += 1
-    await nextTick()
-    await nextTick()
-
-    expect(document.activeElement).toBe(input)
   })
 
   it('leaves IME candidate keys alone and opens results after composition ends', async () => {

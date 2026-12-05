@@ -110,7 +110,10 @@ function getBridgeEventRuntime(ipcRenderer: IpcRendererLike): BridgeEventRuntime
   return runtime
 }
 
-export function createBridge(ipcRenderer: IpcRendererLike): DeepchatBridge {
+export function createBridge(
+  ipcRenderer: IpcRendererLike,
+  routeParseOptions?: { jitless: boolean }
+): DeepchatBridge {
   return {
     async invoke<T extends DeepchatRouteName>(
       routeName: T,
@@ -121,13 +124,13 @@ export function createBridge(ipcRenderer: IpcRendererLike): DeepchatBridge {
       }
 
       const contract = getDeepchatRouteContract(routeName)
-      const normalizedInput = contract.input.parse(input)
+      const normalizedInput = contract.input.parse(input, routeParseOptions)
       const output = await ipcRenderer.invoke(
         DEEPCHAT_ROUTE_INVOKE_CHANNEL,
         routeName,
         normalizedInput
       )
-      return contract.output.parse(output) as DeepchatRouteOutput<T>
+      return contract.output.parse(output, routeParseOptions) as DeepchatRouteOutput<T>
     },
 
     on<T extends DeepchatEventName>(

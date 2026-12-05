@@ -22,12 +22,14 @@
       <!-- Main content area (centered) -->
       <div class="flex-1 flex flex-col items-center justify-center px-4 pb-12 sm:px-6">
         <!-- Logo -->
-        <div class="mb-5">
-          <img src="@/assets/logo-dark.png" class="size-9" loading="lazy" />
+        <div class="mb-4">
+          <img src="@/assets/logo-dark.png" class="size-9" alt="" loading="lazy" />
         </div>
 
         <!-- Heading -->
-        <h1 class="text-2xl font-semibold text-foreground mb-7">
+        <h1
+          class="mb-6 text-center text-2xl font-semibold tracking-tight text-balance text-foreground"
+        >
           {{ t('chat.newThread.title') }}
         </h1>
 
@@ -39,7 +41,7 @@
           <ChatInputBox
             ref="chatInputRef"
             max-width-class="max-w-none"
-            :class="activeChatGuide?.key === 'first-chat' ? 'relative z-30 rounded-2xl' : ''"
+            :class="activeChatGuide?.key === 'first-chat' ? 'relative z-30' : ''"
             :model-value="message"
             :files="attachedFiles"
             :session-id="acpDraftSessionId"

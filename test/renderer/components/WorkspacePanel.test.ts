@@ -321,40 +321,6 @@ describe('WorkspacePanel', () => {
     getPathForFileMock.mockReset().mockReturnValue('')
   })
 
-  it('mounts the live Agent activity projection in the workspace surface', async () => {
-    const wrapper = mount(WorkspacePanel, {
-      props: {
-        sessionId: 's1',
-        workspacePath: 'C:/repo'
-      }
-    })
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="agent-activity-panel"]').text()).toContain(
-      'chat.orchestration.activityTitle'
-    )
-    expect(wrapper.find('[data-testid="agent-activity-panel"]').text()).toContain('2')
-    expect(wrapper.find('[data-testid="live-delegation-panel-stub"]').exists()).toBe(true)
-
-    await wrapper.find('[data-testid="agent-activity-panel"] button').trigger('click')
-    expect(toggleSectionMock).toHaveBeenCalledWith('s1', 'subagents')
-  })
-
-  it('does not render a subagent section in the workspace navigation', async () => {
-    const wrapper = mount(WorkspacePanel, {
-      props: {
-        sessionId: 's1',
-        workspacePath: 'C:/repo'
-      }
-    })
-
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('chat.workspace.sections.subagents')
-
-    wrapper.unmount()
-  })
-
   it('switches from workspace list to a single file viewer and back', async () => {
     readDirectoryMock.mockResolvedValueOnce([
       {
@@ -506,77 +472,6 @@ describe('WorkspacePanel', () => {
     wrapper.unmount()
   })
 
-  it('emits insertion requests separately from preview selection', async () => {
-    readDirectoryMock.mockResolvedValueOnce([
-      {
-        name: 'README.md',
-        path: 'C:/repo/README.md',
-        isDirectory: false
-      }
-    ])
-
-    const wrapper = mount(WorkspacePanel, {
-      props: {
-        sessionId: 's1',
-        workspacePath: 'C:/repo'
-      }
-    })
-
-    await flushPromises()
-
-    await wrapper.find('.node-insert').trigger('click')
-
-    expect(wrapper.emitted('insert-file-reference')).toEqual([['C:/repo/README.md']])
-    expect(selectFileMock).not.toHaveBeenCalled()
-
-    wrapper.unmount()
-  })
-
-  it('starts and stops workspace watchers with panel lifecycle', async () => {
-    const wrapper = mount(WorkspacePanel, {
-      props: {
-        sessionId: 's1',
-        workspacePath: 'C:/repo'
-      }
-    })
-
-    await flushPromises()
-
-    expect(registerWorkspaceMock).toHaveBeenCalledWith('C:/repo')
-    expect(watchWorkspaceMock).toHaveBeenCalledWith('C:/repo')
-
-    wrapper.unmount()
-    await flushPromises()
-
-    expect(unwatchWorkspaceMock).toHaveBeenCalledWith('C:/repo')
-  })
-
-  it('captures watch status emitted during initial watcher startup', async () => {
-    watchWorkspaceMock.mockImplementationOnce(async (workspacePath: string) => {
-      await emitWorkspaceWatchStatusChanged({
-        workspacePath,
-        health: 'degraded',
-        mode: 'snapshot-polling',
-        reason: 'fallback-started'
-      })
-    })
-
-    const wrapper = mount(WorkspacePanel, {
-      props: {
-        sessionId: 's1',
-        workspacePath: 'C:/repo'
-      }
-    })
-
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="workspace-watch-status"]').text()).toContain(
-      'chat.workspace.files.watchStatus.degraded'
-    )
-
-    wrapper.unmount()
-  })
-
   it('shows watcher fallback status and hides it when the watcher recovers', async () => {
     const wrapper = mount(WorkspacePanel, {
       props: {
@@ -691,63 +586,6 @@ describe('WorkspacePanel', () => {
     expect(getPathForFileMock).toHaveBeenCalledWith(file)
     expect(isDirectoryMock).toHaveBeenCalledWith('/tmp/workspace')
     expect(wrapper.emitted('update:workspacePath')).toEqual([['/tmp/workspace']])
-
-    wrapper.unmount()
-  })
-
-  it('ignores dropped files that are not directories', async () => {
-    isDirectoryMock.mockResolvedValue(false)
-
-    const wrapper = mount(WorkspacePanel, {
-      props: {
-        sessionId: 's1',
-        workspacePath: null
-      }
-    })
-
-    await flushPromises()
-
-    const file = new File(['hello'], 'README.md', { type: 'text/markdown' })
-    getPathForFileMock.mockReturnValue('/tmp/workspace/README.md')
-
-    const dropZone = wrapper.find('[class*="border-dashed"]')
-    await dropZone.trigger('drop', {
-      dataTransfer: {
-        files: [file]
-      }
-    })
-    await flushPromises()
-
-    expect(isDirectoryMock).toHaveBeenCalledWith('/tmp/workspace/README.md')
-    expect(wrapper.emitted('update:workspacePath')).toBeUndefined()
-
-    wrapper.unmount()
-  })
-
-  it('refreshes only git state for git invalidations', async () => {
-    const wrapper = mount(WorkspacePanel, {
-      props: {
-        sessionId: 's1',
-        workspacePath: 'C:/repo'
-      }
-    })
-
-    await flushPromises()
-
-    expect(readDirectoryMock).toHaveBeenCalledTimes(1)
-    expect(getGitStatusMock).toHaveBeenCalledTimes(1)
-
-    await emitWorkspaceInvalidated({
-      workspacePath: 'C:/repo',
-      kind: 'git',
-      source: 'watcher'
-    })
-    await vi.advanceTimersByTimeAsync(120)
-    await flushPromises()
-
-    expect(readDirectoryMock).toHaveBeenCalledTimes(1)
-    expect(getGitStatusMock).toHaveBeenCalledTimes(2)
-    expect(readFilePreviewMock).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })

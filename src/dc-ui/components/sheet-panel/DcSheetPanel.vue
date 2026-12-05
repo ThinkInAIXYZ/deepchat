@@ -69,7 +69,7 @@ const shouldScrollBody = computed(() => props.scrollBody ?? !isPlain.value)
         )
       "
     >
-      <SheetHeader class="shrink-0 border-b border-border bg-background/80 px-5 py-4 backdrop-blur">
+      <SheetHeader class="shrink-0 border-b border-border bg-card px-5 py-4 pe-14">
         <SheetTitle class="flex items-center gap-2">
           <Icon v-if="icon" :icon="icon" class="size-4 text-muted-foreground" />
           <span>{{ title }}</span>
@@ -82,10 +82,7 @@ const shouldScrollBody = computed(() => props.scrollBody ?? !isPlain.value)
       </ScrollArea>
       <slot v-else />
 
-      <SheetFooter
-        v-if="$slots.footer"
-        class="shrink-0 border-t border-border bg-background/80 px-5 py-4 backdrop-blur"
-      >
+      <SheetFooter v-if="$slots.footer" class="shrink-0 border-t border-border bg-card px-5 py-4">
         <slot name="footer" />
       </SheetFooter>
     </SheetContent>

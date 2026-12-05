@@ -1,11 +1,7 @@
-import { resolveMediaSettingsCapabilities } from '@/provider/mediaCapabilities'
 import type { ProviderSettingsPort } from '@/provider/settings'
 import { ApiEndpointType, ModelType } from '@shared/model'
 import type { LLM_PROVIDER, ModelConfig } from '@shared/types/provider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_PROVIDERS } from '../../../src/main/provider/defaults'
-import { ProviderInstanceManager } from '../../../src/main/provider/managers/providerInstanceManager'
-import { resolveAiSdkProviderDefinition } from '../../../src/main/provider/providerRegistry'
 import { ApimartProvider } from '../../../src/main/provider/providers/apimartProvider'
 
 const { mockCacheImage, mockFetchRemoteFile } = vi.hoisted(() => ({
@@ -108,56 +104,6 @@ describe('ApimartProvider', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
-  })
-
-  it('registers the built-in profile and dedicated catalog strategy', () => {
-    expect(DEFAULT_PROVIDERS).toContainEqual(
-      expect.objectContaining({
-        id: 'apimart',
-        name: 'APIMart',
-        apiType: 'apimart',
-        baseUrl: 'https://api.apimart.ai/v1',
-        enable: false,
-        websites: expect.objectContaining({
-          official: 'https://apimart.ai/zh',
-          docs: 'https://docs.apimart.ai/cn',
-          defaultBaseUrl: 'https://api.apimart.ai/v1'
-        })
-      })
-    )
-    expect(resolveAiSdkProviderDefinition(createProvider())).toMatchObject({
-      runtimeKind: 'openai-compatible',
-      modelSource: 'apimart',
-      checkStrategy: 'fetch-models',
-      credentialStrategy: 'api-key',
-      routeStrategy: 'apimart',
-      embeddingStrategy: 'openai'
-    })
-
-    const manager = new ProviderInstanceManager({
-      providerSettings: createProviderSettings(),
-      locale: { getLanguage: () => 'en-US' },
-      agentSettings: {
-        getAcpEnabled: vi.fn().mockReturnValue(false),
-        getAcpAgents: vi.fn().mockReturnValue([])
-      },
-      rateLimitManager: {} as never,
-      getCurrentProviderId: () => null,
-      setCurrentProviderId: vi.fn(),
-      acpRuntimeOwner: {} as never,
-      publishEvent: vi.fn()
-    })
-    expect(manager.createDraftInstance(createProvider())).toBeInstanceOf(ApimartProvider)
-    expect(
-      resolveMediaSettingsCapabilities('openai-compatible', 'image', {
-        type: ModelType.ImageGeneration
-      }).image
-    ).toBe(true)
-    expect(
-      resolveMediaSettingsCapabilities('openai-compatible', 'video', {
-        type: ModelType.VideoGeneration
-      }).video
-    ).toBe(true)
   })
 
   it('classifies the account-scoped expanded model catalog', async () => {

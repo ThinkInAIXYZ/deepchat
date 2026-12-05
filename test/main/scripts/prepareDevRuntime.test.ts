@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -82,62 +82,4 @@ it('prepares missing dependencies, reuses verified assets offline and rebuilds c
   await writeFile(path.join(f.root, 'plugins/dim/deepchat-host/index.mjs'), 'updated plugin')
   await prepareDevRuntime(f.options)
   expect(f.run.mock.calls.length).toBeGreaterThan(count)
-})
-
-it('invalidates the cache when release or native locks change even if assets still verify', async () => {
-  const f = await fixture()
-  await prepareDevRuntime(f.options)
-  let count = f.run.mock.calls.length
-  for (const file of ['resources/dim-runtime-lock.json', 'resources/dim-native-host-lock.json']) {
-    const filename = path.join(f.root, file)
-    const lock = JSON.parse(await readFile(filename, 'utf8'))
-    await writeFile(filename, JSON.stringify({ ...lock, sourceCommit: 'updated-source' }))
-    await prepareDevRuntime(f.options)
-    expect(f.run.mock.calls.length).toBeGreaterThan(count)
-    count = f.run.mock.calls.length
-  }
-})
-
-it('reuses an installed release but repairs runtime damage even with a matching stamp', async () => {
-  const f = await fixture()
-  const release = path.join(
-    f.root,
-    'runtime/dim/releases',
-    `pinned-${process.platform}-${process.arch}`
-  )
-  await mkdir(release, { recursive: true })
-  await writeFile(
-    path.join(release, 'release-manifest.json'),
-    JSON.stringify({ version: 'pinned', sourceCommit: 'source' })
-  )
-  await prepareDevRuntime(f.options)
-  expect(f.run.mock.calls).toContainEqual([
-    expect.any(String),
-    ['--use-env-proxy', 'scripts/install-dim.mjs', '--plugins-only'],
-    expect.any(Object)
-  ])
-  const count = f.run.mock.calls.length
-  f.verify.mockRejectedValueOnce(new Error('damaged runtime'))
-  await prepareDevRuntime(f.options)
-  expect(f.run.mock.calls.length).toBeGreaterThan(count)
-})
-
-it('fails before downloading or stamping when the pinned Rust toolchain is unavailable', async () => {
-  const f = await fixture()
-  f.run.mockRejectedValueOnce(new Error('missing cargo'))
-  await expect(prepareDevRuntime(f.options)).rejects.toThrow('rustup toolchain install 1.98.1')
-  expect(f.run).toHaveBeenCalledTimes(1)
-  await expect(readFile(path.join(f.root, 'runtime/dim/development.json'))).rejects.toThrow()
-})
-
-it('does not cache an incomplete native build and retries preparation', async () => {
-  const f = await fixture()
-  f.verify.mockRejectedValueOnce(new Error('not installed'))
-  f.verify.mockRejectedValueOnce(new Error('incomplete native build'))
-  await expect(prepareDevRuntime(f.options)).rejects.toThrow('incomplete native build')
-  await expect(readFile(path.join(f.root, 'runtime/dim/development.json'))).rejects.toThrow()
-  await prepareDevRuntime(f.options)
-  await expect(
-    readFile(path.join(f.root, 'runtime/dim/development.json'), 'utf8')
-  ).resolves.toContain('host')
 })

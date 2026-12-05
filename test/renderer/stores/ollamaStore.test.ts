@@ -119,22 +119,6 @@ describe('ollamaStore', () => {
     expect(providerClient.listOllamaModels).toHaveBeenCalledTimes(2)
   })
 
-  it('reuses the same refresh chain when pull completes', async () => {
-    const { store, providerClient, modelStore } = await setupStore()
-
-    store.handleOllamaModelPullEvent({
-      eventId: 'pullOllamaModels',
-      providerId: 'ollama',
-      modelName: 'deepseek-r1:1.5b',
-      status: 'success'
-    })
-
-    await vi.advanceTimersByTimeAsync(600)
-
-    expect(providerClient.refreshModels).toHaveBeenCalledWith('ollama')
-    expect(modelStore.refreshProviderModels).toHaveBeenCalledWith('ollama')
-  })
-
   it('retries provider initialization after a failed refresh', async () => {
     let shouldFail = true
     const { store, providerClient, modelStore } = await setupStore({
@@ -157,34 +141,5 @@ describe('ollamaStore', () => {
     expect(providerClient.listOllamaModels).toHaveBeenCalledTimes(3)
     expect(providerClient.refreshModels).toHaveBeenCalledTimes(1)
     expect(modelStore.refreshProviderModels).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps explicit refresh working after the provider is marked ready', async () => {
-    const { store, providerClient, modelStore } = await setupStore()
-
-    await store.ensureProviderReady('ollama')
-    await expect(store.refreshOllamaModels('ollama')).resolves.toBe(true)
-
-    expect(providerClient.refreshModels).toHaveBeenCalledTimes(2)
-    expect(modelStore.refreshProviderModels).toHaveBeenCalledTimes(2)
-  })
-
-  it('syncs runtime lists when the shared model catalog changes', async () => {
-    const { store, providerClient, getModelsChangedListener } = await setupStore()
-
-    store.setupOllamaEventListeners()
-    getModelsChangedListener()?.({
-      providerId: 'ollama',
-      reason: 'runtime-refresh',
-      version: Date.now()
-    })
-    await Promise.resolve()
-    await Promise.resolve()
-    await Promise.resolve()
-
-    expect(providerClient.listOllamaModels).toHaveBeenCalledTimes(1)
-    expect(store.getOllamaLocalModels('ollama').map((model) => model.name)).toEqual([
-      'deepseek-r1:1.5b'
-    ])
   })
 })

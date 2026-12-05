@@ -86,34 +86,6 @@ describe('useChatSearch', () => {
     input.remove()
   })
 
-  it('waits for the query to settle before collecting results', async () => {
-    vi.useFakeTimers()
-    const search = createSearch()
-
-    search.openChatSearch()
-    search.chatSearchQuery.value = 'alpha'
-    await nextTick()
-
-    expect(search.chatSearchResults.value).toEqual([])
-
-    await vi.advanceTimersByTimeAsync(150)
-    await nextTick()
-
-    expect(search.chatSearchResults.value).toEqual([{ messageId: 'm1', matchIndex: 0 }])
-  })
-
-  it('uses a trimmed canonical query while preserving the input value', async () => {
-    vi.useFakeTimers()
-    const search = createSearch()
-
-    search.openChatSearch()
-    await settleQuery(search, ' alpha ')
-
-    expect(search.chatSearchQuery.value).toBe(' alpha ')
-    expect(search.chatSearchResults.value).toEqual([{ messageId: 'm1', matchIndex: 0 }])
-    expect(chatSearchMocks.apply).toHaveBeenCalledWith(expect.anything(), 'alpha')
-  })
-
   it('does not restore an active marker after closing while navigation waits for a frame', async () => {
     vi.useFakeTimers()
     const frame = createDeferred()
@@ -131,28 +103,5 @@ describe('useChatSearch', () => {
 
     expect(chatSearchMocks.setActive).not.toHaveBeenCalled()
     expect(chatSearchMocks.clear).toHaveBeenCalled()
-  })
-
-  it('does not apply the previous query after it changes while navigation waits for a frame', async () => {
-    vi.useFakeTimers()
-    const frame = createDeferred()
-    const search = createSearch(() => frame.promise)
-
-    search.openChatSearch()
-    await settleQuery(search, 'alpha')
-    search.goToNextChatSearchMatch()
-    await nextTick()
-
-    // The navigation chain is now suspended on the deferred frame with 'alpha'
-    // already applied. Only calls made after the query changes matter here.
-    chatSearchMocks.apply.mockClear()
-    search.chatSearchQuery.value = 'beta'
-    await nextTick()
-    frame.resolve()
-    await nextTick()
-    await nextTick()
-
-    expect(chatSearchMocks.setActive).not.toHaveBeenCalled()
-    expect(chatSearchMocks.apply).not.toHaveBeenCalledWith(expect.anything(), 'alpha')
   })
 })

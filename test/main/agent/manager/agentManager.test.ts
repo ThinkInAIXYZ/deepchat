@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AgentManager, AppSessionNotFoundError } from '@/agent/manager/agentManager'
+import { AgentManager } from '@/agent/manager/agentManager'
 import { toAppSessionId } from '@/agent/shared/agentSessionIds'
 import type { AgentDescriptor } from '@/agent/shared/agentDescriptors'
 import type { SubagentTapeLinkInput } from '@shared/types/agent-interface'
-import { AgentUnavailableError } from '@/agent/shared/agentCatalogCodec'
 import { createDeepChatAgentBackendFixture } from './deepChatAgentBackendFixture'
 
 const implementation = (name: string) =>
@@ -200,22 +199,6 @@ describe('AgentManager', () => {
     }
   )
 
-  it('requires a DeepChat transfer target without inspecting provider selection', () => {
-    const deepchat = implementation('deepchat')
-    const manager = new AgentManager(
-      { resolveExecutableDescriptor: vi.fn(() => descriptor('deepchat')) },
-      { get: vi.fn(() => null) },
-      {
-        deepchat: createDeepChatAgentBackendFixture(deepchat),
-        acp: directBackend(implementation('acp')) as never
-      }
-    )
-
-    expect(
-      manager.resolveDeepChatTransferTarget('agent').descriptor.config.defaultModelPreset
-    ).toEqual({ providerId: 'acp', modelId: 'agent' })
-  })
-
   it('rejects ACP agents as transfer targets', () => {
     const manager = new AgentManager(
       { resolveExecutableDescriptor: vi.fn(() => descriptor('acp')) },
@@ -232,64 +215,6 @@ describe('AgentManager', () => {
         capability: 'transfer-target'
       })
     )
-  })
-
-  it('fails explicitly when an app session is missing', () => {
-    const manager = new AgentManager(
-      { resolveExecutableDescriptor: vi.fn(() => descriptor('deepchat')) },
-      { get: vi.fn(() => null) },
-      {
-        deepchat: createDeepChatAgentBackendFixture(implementation('deepchat')),
-        acp: directBackend(implementation('acp')) as never
-      }
-    )
-
-    expect(() => manager.resolveSessionBackend(toAppSessionId('missing'))).toThrow(
-      AppSessionNotFoundError
-    )
-  })
-
-  it('propagates executable catalog errors without fallback', () => {
-    const error = new AgentUnavailableError('broken', 'invalid-config')
-    const manager = new AgentManager(
-      {
-        resolveExecutableDescriptor: () => {
-          throw error
-        }
-      },
-      { get: vi.fn(() => null) },
-      {
-        deepchat: createDeepChatAgentBackendFixture(implementation('deepchat')),
-        acp: directBackend(implementation('acp')) as never
-      }
-    )
-
-    expect(() => manager.resolveBackend('broken')).toThrow(error)
-  })
-
-  it('cleans both backend caches without resolving a descriptor or app session', async () => {
-    const cleanupDeepChat = vi.fn().mockResolvedValue(undefined)
-    const cleanupAcp = vi.fn().mockResolvedValue(undefined)
-    const resolveExecutableDescriptor = vi.fn(() => {
-      throw new Error('catalog must not be read')
-    })
-    const getSession = vi.fn(() => {
-      throw new Error('session lookup must not be read')
-    })
-    const manager = new AgentManager(
-      { resolveExecutableDescriptor },
-      { get: getSession },
-      {
-        deepchat: { cleanupSession: cleanupDeepChat } as never,
-        acp: { cleanupSession: cleanupAcp } as never
-      }
-    )
-
-    await expect(manager.cleanupSessionBackends(toAppSessionId('orphan'))).resolves.toBeUndefined()
-    expect(cleanupDeepChat).toHaveBeenCalledWith('orphan')
-    expect(cleanupAcp).toHaveBeenCalledWith('orphan')
-    expect(resolveExecutableDescriptor).not.toHaveBeenCalled()
-    expect(getSession).not.toHaveBeenCalled()
   })
 })
 

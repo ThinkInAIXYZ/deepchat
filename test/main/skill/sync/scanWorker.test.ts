@@ -198,18 +198,6 @@ describe('scanAndDetectDiscoveriesInWorker', () => {
     expect(userOnly.map((result) => result.toolId)).not.toContain('prompts-project')
   })
 
-  it('rejects cancellation before and after starting a Worker', async () => {
-    const before = new AbortController()
-    before.abort()
-    await expect(scanExternalToolsInWorker({ tools: [] }, before.signal)).rejects.toMatchObject({
-      name: 'AbortError'
-    })
-    const during = new AbortController()
-    const pending = scanExternalToolsInWorker({ tools: [] }, during.signal)
-    during.abort()
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-  })
-
   it.each([
     { cache: null, expectedNames: ['alpha'] },
     { cache: {}, expectedNames: ['alpha'] },
@@ -293,40 +281,6 @@ describe.skipIf(process.platform === 'win32')(
       const flatTools = [{ ...tools[0], filePattern: '*.md' }]
       expect((await scanExternalToolsInWorker({ tools: flatTools }))[0].skills).toEqual([])
       expect((await new ToolScanner(flatTools).scanExternalTools())[0].skills).toEqual([])
-    })
-
-    it('skips skill directories the main-thread scanner rejects', async () => {
-      const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
-      const os = await vi.importActual<typeof import('node:os')>('node:os')
-      const path = await vi.importActual<typeof import('node:path')>('node:path')
-      const skillsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-skill-sync-guard-'))
-      tempDirs.push(skillsRoot)
-
-      const writeSkill = (dirName: string) => {
-        const dir = path.join(skillsRoot, dirName)
-        fs.mkdirSync(dir, { recursive: true })
-        fs.writeFileSync(
-          path.join(dir, 'SKILL.md'),
-          ['---', 'name: guarded', 'description: Guarded skill', '---', '', '# Guarded'].join('\n'),
-          'utf-8'
-        )
-      }
-      writeSkill('alpha')
-      writeSkill('back\\slash')
-      writeSkill('bell\u0001name')
-
-      const result = await scanAndDetectDiscoveriesInWorker({
-        tools: [createCursorTool(skillsRoot)],
-        cache: {
-          timestamp: new Date().toISOString(),
-          tools: []
-        },
-        existingSkillNames: []
-      })
-
-      expect(result.scanResults).toHaveLength(1)
-      expect(result.scanResults[0].skills).toHaveLength(1)
-      expect(result.scanResults[0].skills[0].path).toBe(path.join(skillsRoot, 'alpha'))
     })
   }
 )

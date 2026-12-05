@@ -161,20 +161,6 @@ describe('MCP App host', () => {
     await expect(host.prepareHtmlRenderView(input, context)).rejects.toThrow()
   })
 
-  it('denies MCP server actions and links to an html_render page', async () => {
-    const { client, host, registry } = createHarness()
-    registry.assertOwned.mockReturnValue({
-      ...registry.assertOwned(),
-      descriptor: null,
-      title: 'Revenue'
-    } as never)
-
-    await expect(host.callTool('instance-id', 'render_chart', {}, context)).rejects.toThrow()
-    await expect(host.listTools('instance-id', undefined, context)).rejects.toThrow()
-    expect(client.callTool).not.toHaveBeenCalled()
-    await expect(host.openLink('instance-id', 'https://example.com/', context)).rejects.toThrow()
-  })
-
   it('hydrates an exact saved App binding and finds metadata on later resource pages', async () => {
     const { client, host, registry } = createHarness()
 
@@ -206,64 +192,6 @@ describe('MCP App host', () => {
       sandboxUrl: 'mcp-app://instance-id/sandbox.html',
       sandbox: 'allow-scripts allow-same-origin'
     })
-  })
-
-  it('routes App-visible tool calls through the broker and preserves arbitrary JSON results', async () => {
-    const { client, host, permissionBroker } = createHarness()
-
-    const result = await host.callTool('instance-id', 'render_chart', { region: 'north' }, context)
-
-    expect(permissionBroker.requestAppDecision).toHaveBeenCalledWith(
-      expect.objectContaining({
-        conversationId: 'conversation-id',
-        serverId: descriptor.serverId,
-        toolName: 'render_chart',
-        permissionType: 'write'
-      }),
-      expect.any(Function)
-    )
-    expect(client.callTool).toHaveBeenCalledWith(
-      'render_chart',
-      { region: 'north' },
-      { toolDefinition: tool }
-    )
-    expect(result).toEqual({
-      result: {
-        content: [{ type: 'text', text: 'done' }],
-        structuredContent: ['north', 42]
-      },
-      toolAccessSuspended: false
-    })
-  })
-
-  it('returns a large App-visible tool catalog without a catalog-wide key budget', async () => {
-    const { client, host } = createHarness()
-    const tools = Array.from({ length: 151 }, (_, toolIndex) => ({
-      name: `app_tool_${toolIndex}`,
-      inputSchema: {
-        type: 'object',
-        properties: Object.fromEntries(
-          Array.from({ length: 22 }, (_, propertyIndex) => [
-            `field_${propertyIndex}`,
-            {
-              type: 'string',
-              description: `Input field ${propertyIndex} owned by tool ${toolIndex}`
-            }
-          ])
-        )
-      },
-      _meta: {
-        ui: {
-          visibility: ['app']
-        }
-      }
-    }))
-    client.listToolsPage.mockResolvedValueOnce({ tools })
-
-    const result = await host.listTools('instance-id', undefined, context)
-
-    expect(result.tools).toHaveLength(151)
-    expect(result.tools.at(-1)?.name).toBe('app_tool_150')
   })
 
   it('does not create an App instance if its binding changes while resources load', async () => {

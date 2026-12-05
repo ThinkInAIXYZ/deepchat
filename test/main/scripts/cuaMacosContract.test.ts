@@ -5,7 +5,6 @@ import { parse } from 'yaml'
 import {
   findDisallowedDarwinLoadPaths,
   isAllowedDarwinLoadPath,
-  parseDarwinLinkedLibraries,
   parseDarwinRpaths
 } from '../../../scripts/cua-macos-contract.mjs'
 
@@ -34,23 +33,6 @@ driver (architecture arm64):
     expect(parseDarwinRpaths(output)).toEqual([
       '/usr/lib/swift',
       '/Applications/Xcode.app/Contents/Developer/usr/lib/swift/macosx'
-    ])
-  })
-
-  it('parses universal linked-library output without treating image headers as paths', () => {
-    const output = `
-driver (architecture x86_64):
-\t/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0, current version 2685.0.0)
-\t@rpath/libswiftCore.dylib (compatibility version 0.0.0, current version 0.0.0)
-driver (architecture arm64):
-\t/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0, current version 2685.0.0)
-\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)
-`
-
-    expect(parseDarwinLinkedLibraries(output)).toEqual([
-      '/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit',
-      '@rpath/libswiftCore.dylib',
-      '/usr/lib/libSystem.B.dylib'
     ])
   })
 

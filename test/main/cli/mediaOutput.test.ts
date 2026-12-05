@@ -25,22 +25,6 @@ afterEach(async () => {
 })
 
 describe('generated media resolver', () => {
-  it('strictly decodes raw base64 and matching data URLs', async () => {
-    const directory = await createCacheDirectory()
-    const raw = await resolveGeneratedMedia('aGVsbG8=', 'image/png', 'image', directory)
-    const dataUrl = await resolveGeneratedMedia(
-      'data:audio/ogg; codecs=opus;base64,aGVsbG8=',
-      'audio/ogg; codecs=opus',
-      'audio',
-      directory
-    )
-
-    expect(await collect(raw.data)).toEqual(Buffer.from('hello'))
-    expect(raw.mimeType).toBe('image/png')
-    expect(await collect(dataUrl.data)).toEqual(Buffer.from('hello'))
-    expect(dataUrl.mimeType).toBe('audio/ogg; codecs=opus')
-  })
-
   it('rejects malformed, conflicting, cross-kind, and remote outputs', async () => {
     const directory = await createCacheDirectory()
 

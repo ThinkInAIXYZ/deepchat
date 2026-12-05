@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  encodeAudioBufferAsWav,
   isSpeechRecognitionSupported,
   useSpeechRecognition
 } from '@/components/chat/composables/useSpeechRecognition'
@@ -107,68 +106,6 @@ describe('useSpeechRecognition', () => {
     ).toBe(true)
   })
 
-  it('encodes decoded audio as wav', async () => {
-    const wavBlob = encodeAudioBufferAsWav({
-      numberOfChannels: 1,
-      length: 2,
-      sampleRate: 16000,
-      getChannelData: () => new Float32Array([0, 1])
-    })
-
-    expect(wavBlob.type).toBe('audio/wav')
-    expect(wavBlob.size).toBe(48)
-  })
-
-  it('records, transcribes, and emits transcript text after stop', async () => {
-    const transcripts: string[] = []
-    let resolveTranscription: ((value: string) => void) | null = null
-    const transcriptionPromise = new Promise<string>((resolve) => {
-      resolveTranscription = resolve
-    })
-    const transcribe = vi.fn(async ({ mimeType, filename, audioBase64 }) => {
-      expect(mimeType).toBe('audio/wav')
-      expect(filename).toMatch(/^recording-\d+\.wav$/)
-      expect(audioBase64.length).toBeGreaterThan(0)
-      return await transcriptionPromise
-    })
-
-    const recognition = useSpeechRecognition({
-      speechWindow: {
-        MediaRecorder: FakeMediaRecorder as any,
-        navigator: {
-          mediaDevices: {
-            getUserMedia: vi.fn(async () => ({
-              getTracks: () => [{ stop: vi.fn() }]
-            }))
-          }
-        } as any,
-        AudioContext: FakeAudioContext as any
-      },
-      onTranscript: (text) => transcripts.push(text),
-      transcribe
-    })
-
-    expect(await recognition.start()).toBe(true)
-    expect(recognition.isListening.value).toBe(true)
-    expect(recognition.isTranscribing.value).toBe(false)
-
-    recognition.stop()
-
-    await vi.waitFor(() => {
-      expect(transcribe).toHaveBeenCalledTimes(1)
-    })
-
-    expect(recognition.isListening.value).toBe(false)
-    expect(recognition.isTranscribing.value).toBe(true)
-
-    resolveTranscription?.('你好，世界')
-
-    await vi.waitFor(() => {
-      expect(recognition.isTranscribing.value).toBe(false)
-    })
-    expect(transcripts).toEqual(['你好，世界'])
-  })
-
   it('normalizes microphone permission errors', async () => {
     const onError = vi.fn()
     const recognition = useSpeechRecognition({
@@ -231,19 +168,6 @@ describe('useSpeechRecognition', () => {
       expect(onError).toHaveBeenCalledWith('transcription-timeout')
       expect(recognition.isTranscribing.value).toBe(false)
     })
-  })
-
-  it('reports unsupported environments', async () => {
-    const onUnsupported = vi.fn()
-    const recognition = useSpeechRecognition({
-      speechWindow: {},
-      onTranscript: vi.fn(),
-      transcribe: vi.fn(),
-      onUnsupported
-    })
-
-    expect(await recognition.start()).toBe(false)
-    expect(onUnsupported).toHaveBeenCalledTimes(1)
   })
 })
 

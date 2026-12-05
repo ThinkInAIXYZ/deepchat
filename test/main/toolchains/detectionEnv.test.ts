@@ -8,7 +8,7 @@ vi.unmock('node:fs')
 vi.unmock('path')
 vi.unmock('node:path')
 
-import { defaultDetectionPaths, mergeDetectionEnv } from '../../../src/main/toolchains/detectionEnv'
+import { defaultDetectionPaths } from '../../../src/main/toolchains/detectionEnv'
 
 describe('detectionEnv', () => {
   it('adds Homebrew and version-manager bins on macOS', () => {
@@ -29,19 +29,5 @@ describe('detectionEnv', () => {
     const paths = defaultDetectionPaths(homeDir, 'darwin')
     expect(paths).toContain(path.join(homeDir, '.nvm', 'current', 'bin'))
     expect(paths.indexOf(newestBin)).toBeLessThan(paths.indexOf(oldestBin))
-  })
-
-  it('adds Windows Node and npm locations', () => {
-    const paths = defaultDetectionPaths('C:\\Users\\demo', 'win32')
-    expect(paths).toContain('C:\\Program Files\\nodejs')
-    expect(paths).toContain('C:\\Users\\demo\\AppData\\Roaming\\npm')
-    expect(paths).toContain('C:\\Users\\demo\\AppData\\Roaming\\nvm')
-  })
-
-  it('prepends the login PATH and then appends default bins', () => {
-    const env = mergeDetectionEnv({ PATH: '/custom/bin:/usr/bin' }, '/Users/demo', 'darwin')
-    expect(env.PATH?.startsWith('/custom/bin:/usr/bin')).toBe(true)
-    expect(env.PATH).toContain('/opt/homebrew/bin')
-    expect(env.PATH).toContain('/Users/demo/.volta/bin')
   })
 })

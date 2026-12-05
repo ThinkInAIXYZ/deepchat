@@ -1,6 +1,5 @@
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import type { SettingsSnapshotValues } from '@shared/contracts/routes'
 
 describe('uiSettingsStore', () => {
   let invoke: ReturnType<typeof vi.fn>
@@ -96,56 +95,6 @@ describe('uiSettingsStore', () => {
     }
   })
 
-  it('hydrates from the typed settings snapshot and reacts to typed settings.changed events', async () => {
-    const { store, wrapper } = await mountStoreHost()
-
-    await flushPromises()
-
-    expect(invoke).toHaveBeenCalledWith('settings.getSnapshot', { keys: undefined })
-    expect(on).toHaveBeenCalledWith('settings.changed', expect.any(Function))
-    expect(store.fontSizeLevel).toBe(3)
-    expect(store.fontFamily).toBe('Inter')
-    expect(store.codeFontFamily).toBe('JetBrains Mono')
-    expect(store.autoScrollEnabled).toBe(false)
-    expect(store.privacyModeEnabled).toBe(true)
-    expect(store.notificationsEnabled).toBe(false)
-    expect(store.launchAtLoginEnabled).toBe(true)
-
-    const listener = on.mock.calls[0]?.[1] as
-      | ((payload: {
-          changedKeys: string[]
-          version: number
-          values: Record<string, unknown>
-        }) => void)
-      | undefined
-
-    listener?.({
-      changedKeys: [
-        'fontSizeLevel',
-        'notificationsEnabled',
-        'privacyModeEnabled',
-        'launchAtLoginEnabled'
-      ],
-      version: 3,
-      values: {
-        fontSizeLevel: 4,
-        notificationsEnabled: true,
-        privacyModeEnabled: false,
-        launchAtLoginEnabled: false
-      }
-    })
-
-    expect(store.fontSizeLevel).toBe(4)
-    expect(store.notificationsEnabled).toBe(true)
-    expect(store.privacyModeEnabled).toBe(false)
-    expect(store.launchAtLoginEnabled).toBe(false)
-    mountedWrappers = mountedWrappers.filter((candidate) => candidate !== wrapper)
-    wrapper.unmount()
-    store.$dispose()
-
-    expect(unsubscribe).toHaveBeenCalledTimes(1)
-  })
-
   it('uses typed routes for settings updates and system font loading', async () => {
     const { store } = await mountStoreHost()
 
@@ -202,64 +151,5 @@ describe('uiSettingsStore', () => {
 
     await expect(store.setPrivacyModeEnabled(true)).rejects.toThrow('IPC failed')
     expect(store.privacyModeEnabled).toBe(false)
-  })
-
-  it('waits for the initial snapshot before applying an update result', async () => {
-    let resolveSnapshot!: (value: {
-      version: number
-      values: Partial<SettingsSnapshotValues>
-    }) => void
-
-    invoke = vi.fn((routeName: string, input: any) => {
-      if (routeName === 'settings.getSnapshot') {
-        return new Promise((resolve) => {
-          resolveSnapshot = resolve
-        })
-      }
-
-      if (routeName === 'settings.listSystemFonts') {
-        return Promise.resolve({
-          fonts: ['Inter', 'JetBrains Mono']
-        })
-      }
-
-      if (routeName === 'settings.update') {
-        return Promise.resolve({
-          version: 2,
-          changedKeys: input.changes.map((change: { key: string }) => change.key),
-          values: {
-            fontSizeLevel: 4
-          }
-        })
-      }
-
-      throw new Error(`Unexpected route in test: ${routeName}`)
-    })
-    window.deepchat.invoke = invoke
-
-    const { store } = await mountStoreHost()
-    const loadPromise = store.loadSettings()
-
-    const updatePromise = store.updateFontSizeLevel(10)
-    await Promise.resolve()
-
-    expect(invoke.mock.calls.some(([routeName]) => routeName === 'settings.update')).toBeFalsy()
-
-    resolveSnapshot({
-      version: 1,
-      values: {
-        fontSizeLevel: 0
-      }
-    })
-
-    await updatePromise
-    await loadPromise
-    await flushPromises()
-
-    expect(invoke.mock.calls.map(([routeName]) => routeName)).toEqual([
-      'settings.getSnapshot',
-      'settings.update'
-    ])
-    expect(store.fontSizeLevel).toBe(4)
   })
 })

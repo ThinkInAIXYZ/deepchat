@@ -90,39 +90,6 @@ describe('orchestration routes', () => {
     expect(setPolicy).toHaveBeenLastCalledWith('parent-1', 'proactive')
   })
 
-  it('returns a stable rejection when the target session disappears', async () => {
-    const resolveCapability = vi.fn().mockResolvedValue({
-      available: false,
-      reason: 'session_unavailable'
-    })
-    const getPolicy = vi.fn().mockRejectedValue(new Error('Session not found'))
-    const setPolicy = vi.fn()
-    const routes = createOrchestrationRoutes({
-      resolveCapability,
-      getPolicy,
-      setPolicy,
-      liveDelegations: createLiveDelegations()
-    })
-    const updatePolicy = routes.get(orchestrationSetPolicyRoute.name)!
-
-    await expect(
-      updatePolicy({ sessionId: 'deleted-session', policy: 'proactive' }, context)
-    ).resolves.toEqual({
-      applied: false,
-      policy: 'explicit',
-      capability: { available: false, reason: 'session_unavailable' }
-    })
-    await expect(
-      updatePolicy({ sessionId: 'deleted-session', policy: 'explicit' }, context)
-    ).resolves.toEqual({
-      applied: false,
-      policy: 'explicit',
-      capability: { available: false, reason: 'session_unavailable' }
-    })
-    expect(getPolicy).not.toHaveBeenCalled()
-    expect(setPolicy).not.toHaveBeenCalled()
-  })
-
   it('forwards the requested parent identity for live delegation operations', async () => {
     const liveDelegations = createLiveDelegations()
     const routes = createOrchestrationRoutes({

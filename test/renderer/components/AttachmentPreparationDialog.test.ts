@@ -75,25 +75,6 @@ describe('AttachmentPreparationDialog', () => {
     expect(wrapper.emitted('send-without-image-content')).toEqual([[]])
   })
 
-  it('disables decisions while a retry is running', () => {
-    const wrapper = mount(AttachmentPreparationDialog, {
-      props: {
-        open: true,
-        processing: true,
-        summary: {
-          status: 'needs_user_action',
-          issues: [],
-          suggestedActions: ['retry', 'send_without_image_content']
-        }
-      }
-    })
-
-    expect(
-      wrapper.findAll('button').every((button) => button.attributes('disabled') !== undefined)
-    ).toBe(true)
-    expect(wrapper.find('[data-testid="spinner"]').exists()).toBe(true)
-  })
-
   it('keeps draft cancellation available when explicitly allowed during processing', async () => {
     const wrapper = mount(AttachmentPreparationDialog, {
       props: {

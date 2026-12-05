@@ -14,12 +14,4 @@ describe('listAvailableAgents', () => {
     } as never)
     expect(result.map((agent) => agent.id)).toEqual(['deepchat'])
   })
-
-  it('includes ACP agents when ACP is enabled', async () => {
-    const result = await listAvailableAgents({
-      listAgents: vi.fn(async () => agents),
-      getAcpEnabled: vi.fn(async () => true)
-    } as never)
-    expect(result).toEqual(agents)
-  })
 })

@@ -1,55 +1,42 @@
 <template>
-  <Card class="w-full border-border bg-card shadow-sm" :dir="langStore.dir">
+  <Card class="w-full" :dir="langStore.dir">
     <CardContent class="flex flex-col gap-4 p-4">
       <Input
         v-model="keyword"
         :placeholder="t('model.search.placeholder')"
+        :aria-label="t('model.search.placeholder')"
         class="h-9 w-full text-sm"
       />
-      <ScrollArea class="h-72 pr-2">
-        <div class="flex flex-col gap-5">
+      <ScrollArea class="h-[min(18rem,45vh)] pe-2">
+        <div class="flex flex-col gap-4">
+          <p v-if="!filteredProviders.length" role="status" class="text-sm text-muted-foreground">
+            {{ t('chat.modelPicker.empty') }}
+          </p>
           <div v-for="provider in filteredProviders" :key="provider.id" class="flex flex-col gap-2">
-            <DcBadge
-              variant="neutral"
-              class="w-fit uppercase tracking-[0.18em] text-[10px] font-semibold"
-            >
-              {{ provider.name }}
-            </DcBadge>
-            <div class="flex flex-col gap-1.5" role="listbox" aria-orientation="vertical">
+            <span class="px-2 text-xs font-medium text-muted-foreground">{{ provider.name }}</span>
+            <div class="flex flex-col gap-1" role="group" :aria-label="provider.name">
               <DcButton
                 v-for="model in provider.models"
                 :key="`${provider.id}-${model.id}`"
                 type="button"
-                variant="outline"
-                class="group w-full justify-start gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition data-[selected=true]:border-primary data-[selected=true]:bg-primary/10 data-[selected=true]:text-foreground/90 dark:data-[selected=true]:bg-primary/15"
-                role="option"
-                :aria-selected="isSelected(provider.id, model.id)"
-                :data-selected="isSelected(provider.id, model.id)"
+                variant="ghost"
+                class="w-full justify-start gap-2 text-start aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+                :aria-pressed="isSelected(provider.id, model.id)"
+                :title="model.name"
                 @click="handleModelSelect(provider.id, model)"
               >
-                <div
-                  class="flex h-7 w-7 items-center justify-center rounded-md border border-border bg-muted/40 text-[11px] font-semibold uppercase text-muted-foreground transition group-data-[selected=true]:border-primary group-data-[selected=true]:bg-primary/20 group-data-[selected=true]:text-primary"
-                >
-                  <ModelIcon
-                    v-if="provider.id === 'acp'"
-                    class="h-4 w-4 shrink-0 opacity-80 transition group-hover:opacity-100 group-data-[selected=true]:opacity-100"
-                    :model-id="model.id"
-                    :is-dark="themeStore.isDark"
-                  />
-                  <ModelIcon
-                    v-else
-                    class="h-4 w-4 shrink-0 opacity-80 transition group-hover:opacity-100 group-data-[selected=true]:opacity-100"
-                    :model-id="provider.id"
-                    :is-dark="themeStore.isDark"
-                  />
-                </div>
+                <ModelIcon
+                  class="size-4 shrink-0"
+                  :model-id="provider.id === 'acp' ? model.id : provider.id"
+                  :is-dark="themeStore.isDark"
+                />
                 <span class="flex-1 truncate">
                   {{ model.name }}
                 </span>
                 <Icon
                   v-if="isSelected(provider.id, model.id)"
                   icon="lucide:check"
-                  class="h-4 w-4 shrink-0 text-primary dark:text-primary/80"
+                  class="size-4 shrink-0"
                   aria-hidden="true"
                 />
               </DcButton>
@@ -64,7 +51,6 @@
 <script setup lang="ts">
 import { computed, ref, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { DcBadge } from '@dc-ui/components/badge'
 import { DcButton } from '@dc-ui/components/button'
 import { Card, CardContent } from '@shadcn/components/ui/card'
 import { Input } from '@shadcn/components/ui/input'

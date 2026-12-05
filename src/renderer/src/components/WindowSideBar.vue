@@ -89,13 +89,13 @@
         <div class="mt-2 flex flex-col gap-1">
           <DcButton
             data-testid="app-new-chat-button"
-            variant="ghost"
+            variant="outline"
             icon="lucide:square-pen"
             :label="t('common.newChat')"
             :tooltip="t('common.newChat')"
             :tooltip-delay-duration="200"
             tooltip-side="right"
-            class="h-8 justify-start px-2 has-[>svg]:px-2 text-sm font-normal"
+            class="h-8 justify-start bg-card px-2 text-sm font-medium has-[>svg]:px-2"
             @click="handleNewChat"
           >
             <span v-if="!collapsed">{{ t('common.newChat') }}</span>

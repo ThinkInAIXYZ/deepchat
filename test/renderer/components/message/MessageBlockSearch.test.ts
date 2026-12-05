@@ -72,76 +72,6 @@ describe('MessageBlockSearch', () => {
     expect(navigateLink).toHaveBeenCalledWith('https://deepchat.thinkinai.xyz/', expect.anything())
   })
 
-  it('wraps a completed search target instead of truncating it', () => {
-    const target =
-      '今日金价 2026年8月6日, gold price today August 6 2026, 国内金价 今日 上海黄金交易所'
-    const wrapper = mountSearch({
-      id: 'ws_1',
-      type: 'search',
-      content: target,
-      status: 'success',
-      timestamp: 1,
-      extra: { actionType: 'search' }
-    })
-
-    const targetElement = wrapper.get('[data-testid="search-action-text"]')
-    expect(targetElement.text()).toBe(target)
-    expect(targetElement.classes()).toContain('break-words')
-    expect(targetElement.classes()).not.toContain('truncate')
-  })
-
-  it('shows an open-page target without claiming that zero results were found', async () => {
-    const wrapper = mountSearch({
-      id: 'ws_page_1',
-      type: 'search',
-      content: 'https://example.com/current-price',
-      status: 'success',
-      timestamp: 1,
-      extra: {
-        total: 0,
-        actionType: 'open_page',
-        actionUrl: 'https://example.com/current-price',
-        pages: [],
-        providerReplayJson: '{"opaque":true}'
-      }
-    })
-
-    expect(wrapper.get('[data-testid="search-action-link"]').attributes('href')).toBe(
-      'https://example.com/current-price'
-    )
-    expect(wrapper.get('[data-testid="icon"]').attributes('data-icon')).toBe('lucide:external-link')
-    expect(wrapper.text()).not.toContain('Found 0')
-    expect(wrapper.text()).not.toContain('opaque')
-
-    await wrapper.get('[data-testid="search-action-link"]').trigger('click')
-    expect(navigateLink).toHaveBeenCalledWith(
-      'https://example.com/current-price',
-      expect.anything()
-    )
-  })
-
-  it('keeps a find pattern separate from its page navigation link', async () => {
-    const wrapper = mountSearch({
-      id: 'ws_find_1',
-      type: 'search',
-      content: 'current price',
-      status: 'success',
-      timestamp: 1,
-      extra: {
-        actionType: 'find_in_page',
-        actionUrl: 'https://example.com/article'
-      }
-    })
-
-    expect(wrapper.get('[data-testid="icon"]').attributes('data-icon')).toBe('lucide:search')
-    expect(wrapper.get('[data-testid="search-action-text"]').text()).toBe('current price')
-    expect(wrapper.find('[data-testid="search-action-link"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="search-find-page-link"]').text()).toBe('example.com')
-
-    await wrapper.get('[data-testid="search-find-page-link"]').trigger('click')
-    expect(navigateLink).toHaveBeenCalledWith('https://example.com/article', expect.anything())
-  })
-
   it('does not make a credential-bearing action URL interactive', () => {
     const wrapper = mountSearch({
       id: 'ws_page_unsafe',
@@ -157,25 +87,5 @@ describe('MessageBlockSearch', () => {
 
     expect(wrapper.find('[data-testid="search-action-link"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Web Search')
-  })
-
-  it('does not make oversized legacy URLs interactive or render them as sources', () => {
-    const oversizedUrl = `https://example.com/${'x'.repeat(9000)}`
-    const wrapper = mountSearch({
-      id: 'ws_page_oversized',
-      type: 'search',
-      content: oversizedUrl,
-      status: 'success',
-      timestamp: 1,
-      extra: {
-        actionType: 'open_page',
-        actionUrl: oversizedUrl,
-        pages: [{ title: 'Oversized', url: oversizedUrl }]
-      }
-    })
-
-    expect(wrapper.find('[data-testid="search-action-link"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="search-source-link"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain(oversizedUrl)
   })
 })

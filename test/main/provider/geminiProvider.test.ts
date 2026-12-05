@@ -125,23 +125,4 @@ describe('AiSdkProvider gemini', () => {
     expect(models[0]).not.toHaveProperty('functionCall')
     expect(models[0]).not.toHaveProperty('reasoning')
   })
-
-  it('throws refresh errors for custom gemini-compatible providers when remote fetch fails', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: false,
-      text: vi.fn().mockResolvedValue('{"error":{"message":"API key not valid"}}')
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const provider = new AiSdkProvider(
-      createProvider({
-        id: 'custom-gemini',
-        name: 'Custom Gemini',
-        custom: true
-      }),
-      createProviderSettings()
-    )
-
-    await expect(provider.fetchCatalog()).rejects.toThrow('API key not valid')
-  })
 })

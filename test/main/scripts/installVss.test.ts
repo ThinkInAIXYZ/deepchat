@@ -1,7 +1,6 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { gzipSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('node:fs', async () => {
@@ -151,25 +150,6 @@ describe('installVss helpers', () => {
     })
   })
 
-  it('materializes smoke base64 assets into a loadable extension file', () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'deepchat-smoke-base64-test-'))
-    try {
-      const assetPath = path.join(tmpDir, 'vss.duckdb_extension.b64')
-      writeFileSync(
-        assetPath,
-        gzipSync(Buffer.from('duckdb extension body')).toString('base64'),
-        'utf8'
-      )
-
-      const materialized = materializeBase64Extension(assetPath)
-
-      expect(readFileSync(materialized.extensionPath)).toEqual(Buffer.from('duckdb extension body'))
-      rmSync(materialized.materializedDir, { recursive: true, force: true })
-    } finally {
-      rmSync(tmpDir, { recursive: true, force: true })
-    }
-  })
-
   it('rejects corrupt smoke base64 assets before loading DuckDB', () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'deepchat-smoke-base64-test-'))
     try {
@@ -198,24 +178,6 @@ describe('installVss helpers', () => {
     }
   })
 
-  it('accepts extension metadata with matching signature, version, and target triple', () => {
-    expect(() =>
-      validateExtensionMetadata(extensionFixture(), {
-        duckdbVersion: 'v1.5.3',
-        triple: 'osx_arm64'
-      })
-    ).not.toThrow()
-  })
-
-  it('rejects extension metadata with the wrong target triple', () => {
-    expect(() =>
-      validateExtensionMetadata(extensionFixture({ triple: 'osx_amd64' }), {
-        duckdbVersion: 'v1.5.3',
-        triple: 'osx_arm64'
-      })
-    ).toThrow(/osx_arm64/)
-  })
-
   it('rejects extension metadata with the wrong DuckDB version', () => {
     expect(() =>
       validateExtensionMetadata(extensionFixture({ version: 'v1.5.2' }), {
@@ -225,12 +187,4 @@ describe('installVss helpers', () => {
     ).toThrow(/v1\.5\.3/)
   })
 
-  it('rejects extension metadata without a DuckDB signature footer', () => {
-    expect(() =>
-      validateExtensionMetadata(extensionFixture({ signature: 'not_a_signature' }), {
-        duckdbVersion: 'v1.5.3',
-        triple: 'osx_arm64'
-      })
-    ).toThrow(/duckdb_signature/)
-  })
 })

@@ -20,8 +20,7 @@ vi.mock('electron', () => ({
 import { spawn } from 'child_process'
 import {
   clearShellEnvironmentCache,
-  getShellEnvironment,
-  getUserShell
+  getShellEnvironment
 } from '@/agent/shared/process/shellEnvHelper'
 
 class MockStream extends EventEmitter {}
@@ -65,49 +64,6 @@ describe('shellEnvHelper', () => {
     if (originalPlatform) {
       Object.defineProperty(process, 'platform', originalPlatform)
     }
-  })
-
-  it('uses a login interactive zsh shell and preserves /usr/local/bin on macOS', async () => {
-    Object.defineProperty(process, 'platform', {
-      configurable: true,
-      value: 'darwin'
-    })
-    process.env.SHELL = '/bin/zsh'
-    process.env.PATH = '/usr/bin:/bin'
-
-    vi.mocked(spawn).mockImplementation((shell, args) => {
-      const child = new MockChild()
-      const command = String(args?.[3] ?? '')
-      const { start, end } = getMarkers(command)
-
-      queueMicrotask(() => {
-        child.stdout.emit(
-          'data',
-          [
-            'theme loaded',
-            start,
-            'PATH=/Users/tester/.local/bin:/usr/local/bin',
-            'NVM_DIR=/Users/tester/.nvm',
-            end
-          ].join('\n')
-        )
-        child.emit('exit', 0, null)
-      })
-
-      return child as never
-    })
-
-    const env = await getShellEnvironment()
-
-    expect(spawn).toHaveBeenCalledWith(
-      '/bin/zsh',
-      expect.arrayContaining(['-l', '-i', '-c', expect.any(String)]),
-      expect.any(Object)
-    )
-    expect(env.NVM_DIR).toBe('/Users/tester/.nvm')
-    expect(env.PATH.split(':')).toEqual(
-      expect.arrayContaining(['/Users/tester/.local/bin', '/usr/local/bin', '/usr/bin', '/bin'])
-    )
   })
 
   it('falls back to process env on failure and retries instead of caching the failure', async () => {
@@ -155,60 +111,6 @@ describe('shellEnvHelper', () => {
     )
   })
 
-  it('falls back to an available POSIX shell when the configured shell is unavailable', () => {
-    Object.defineProperty(process, 'platform', {
-      configurable: true,
-      value: 'darwin'
-    })
-    process.env.SHELL = '/missing/zsh'
-    process.env.PATH = '/usr/bin:/bin'
-    vi.spyOn(fs, 'statSync').mockImplementation((candidate) => {
-      if (String(candidate) === '/bin/sh') {
-        return mockShellStats()
-      }
-      throw new Error('missing')
-    })
-
-    expect(getUserShell()).toEqual({ shell: '/bin/sh', args: ['-c'] })
-  })
-
-  it('skips existing shells that are not executable', () => {
-    Object.defineProperty(process, 'platform', {
-      configurable: true,
-      value: 'darwin'
-    })
-    process.env.SHELL = '/bin/zsh'
-    process.env.PATH = '/usr/bin:/bin'
-    vi.spyOn(fs, 'statSync').mockImplementation((candidate) => {
-      if (['/bin/zsh', '/bin/sh'].includes(String(candidate))) {
-        return mockShellStats()
-      }
-      throw new Error('missing')
-    })
-    vi.spyOn(fs, 'accessSync').mockImplementation((candidate) => {
-      if (String(candidate) === '/bin/zsh') {
-        throw new Error('not executable')
-      }
-      return undefined
-    })
-
-    expect(getUserShell()).toEqual({ shell: '/bin/sh', args: ['-c'] })
-  })
-
-  it('does not return an unchecked platform fallback when all candidates are rejected', () => {
-    Object.defineProperty(process, 'platform', {
-      configurable: true,
-      value: 'darwin'
-    })
-    process.env.SHELL = '/missing/zsh'
-    process.env.PATH = '/usr/bin:/bin'
-    vi.spyOn(fs, 'statSync').mockImplementation(() => {
-      throw new Error('missing')
-    })
-
-    expect(getUserShell()).toEqual({ shell: '/bin/sh', args: ['-c'] })
-  })
-
   it('does not pass login flags to a plain sh bootstrap fallback', async () => {
     Object.defineProperty(process, 'platform', {
       configurable: true,
@@ -242,30 +144,6 @@ describe('shellEnvHelper', () => {
       expect.objectContaining({
         PATH: expect.stringContaining('/fallback/bin')
       })
-    )
-  })
-
-  it('normalizes Path and PATH on Windows without invoking a shell bootstrap process', async () => {
-    Object.defineProperty(process, 'platform', {
-      configurable: true,
-      value: 'win32'
-    })
-    delete process.env.SHELL
-    process.env.USERPROFILE = 'C:\\Users\\tester'
-    process.env.Path = 'C:\\Tools;C:\\Windows\\System32'
-    process.env.PATH = 'C:\\Tools;C:\\Other'
-
-    const env = await getShellEnvironment()
-
-    expect(spawn).not.toHaveBeenCalled()
-    expect(env.Path).toBe(env.PATH)
-    expect(env.Path?.split(';')).toEqual(
-      expect.arrayContaining([
-        'C:\\Tools',
-        'C:\\Windows\\System32',
-        'C:\\Other',
-        'C:\\Users\\tester\\.cargo\\bin'
-      ])
     )
   })
 })

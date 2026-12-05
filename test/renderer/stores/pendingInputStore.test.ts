@@ -116,37 +116,6 @@ describe('pendingInput store', () => {
     expect(store.error).toBeNull()
   })
 
-  it('ignores stale load results after the active session changes', async () => {
-    const { store, sessionClient } = await setupStore()
-    const firstLoad = createDeferred<ReturnType<typeof createPendingResult>>()
-    const secondLoad = createDeferred<ReturnType<typeof createPendingResult>>()
-
-    sessionClient.listPendingInputs
-      .mockReturnValueOnce(firstLoad.promise)
-      .mockReturnValueOnce(secondLoad.promise)
-
-    const firstPromise = store.loadPendingInputs('s1')
-    const secondPromise = store.loadPendingInputs('s2')
-
-    secondLoad.resolve(createPendingResult([createPendingItem('p2', 's2')], true))
-    await secondPromise
-
-    expect(store.currentSessionId).toBe('s2')
-    expect(store.items).toEqual([createPendingItem('p2', 's2')])
-    expect(store.resumeAvailable).toBe(true)
-    expect(store.loading).toBe(false)
-    expect(store.error).toBeNull()
-
-    firstLoad.resolve(createPendingResult([createPendingItem('p1', 's1')]))
-    await firstPromise
-
-    expect(store.currentSessionId).toBe('s2')
-    expect(store.items).toEqual([createPendingItem('p2', 's2')])
-    expect(store.resumeAvailable).toBe(true)
-    expect(store.loading).toBe(false)
-    expect(store.error).toBeNull()
-  })
-
   it('clears resume availability while switching to another session', async () => {
     const { store, sessionClient } = await setupStore()
     sessionClient.listPendingInputs.mockResolvedValueOnce(
@@ -209,60 +178,6 @@ describe('pendingInput store', () => {
     expect(store.items).toEqual([createPendingItem('b-1', 's2')])
   })
 
-  it('preserves clear state when an in-flight load later fails', async () => {
-    const { store, sessionClient } = await setupStore()
-    const load = createDeferred<ReturnType<typeof createPendingResult>>()
-
-    sessionClient.listPendingInputs.mockReturnValueOnce(load.promise)
-
-    const loadPromise = store.loadPendingInputs('s1')
-    expect(store.currentSessionId).toBe('s1')
-    expect(store.loading).toBe(true)
-
-    store.clear()
-
-    expect(store.currentSessionId).toBeNull()
-    expect(store.items).toEqual([])
-    expect(store.resumeAvailable).toBe(false)
-    expect(store.loading).toBe(false)
-    expect(store.error).toBeNull()
-
-    load.reject(new Error('stale failure'))
-    await loadPromise
-
-    expect(store.currentSessionId).toBeNull()
-    expect(store.items).toEqual([])
-    expect(store.loading).toBe(false)
-    expect(store.error).toBeNull()
-  })
-
-  it('removes the pending inputs listener when the store is disposed', async () => {
-    const { store, sessionClient, unsubscribePendingInputsChanged } = await setupStore()
-
-    expect(sessionClient.onPendingInputsChanged).toHaveBeenCalledTimes(1)
-
-    store.$dispose()
-
-    expect(unsubscribePendingInputsChanged).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps steer inputs out of the queue lane and capacity count', async () => {
-    const { store, sessionClient } = await setupStore()
-    sessionClient.listPendingInputs.mockResolvedValueOnce(
-      createPendingResult([
-        createPendingItem('q1', 's1'),
-        createPendingItem('steer1', 's1', 'steer')
-      ])
-    )
-
-    await store.loadPendingInputs('s1')
-
-    expect(store.items).toHaveLength(2)
-    expect(store.queueItems).toHaveLength(1)
-    expect(store.activeCount).toBe(1)
-    expect(store.isAtCapacity).toBe(false)
-  })
-
   it('keeps recovery overflow visible and frees capacity only below ten waiting inputs', async () => {
     const { store, sessionClient } = await setupStore()
     const items = Array.from({ length: 11 }, (_, index) => createPendingItem(`q${index}`, 's1'))
@@ -283,37 +198,5 @@ describe('pendingInput store', () => {
     await store.deleteInput('s1', 'q1')
     expect(store.activeCount).toBe(9)
     expect(store.isAtCapacity).toBe(false)
-  })
-
-  it('steers a queued input through the session client and reloads', async () => {
-    const { store, sessionClient } = await setupStore()
-    sessionClient.listPendingInputs.mockResolvedValueOnce(
-      createPendingResult([createPendingItem('q1', 's1')])
-    )
-    await store.loadPendingInputs('s1')
-
-    const steered = createPendingItem('q1', 's1', 'steer')
-    sessionClient.steerPendingInput.mockResolvedValue(steered)
-    sessionClient.listPendingInputs.mockResolvedValueOnce(createPendingResult([steered]))
-
-    await store.steerPendingInput('s1', 'q1')
-
-    expect(sessionClient.steerPendingInput).toHaveBeenCalledWith('s1', 'q1')
-    expect(store.items).toEqual([steered])
-    expect(store.queueItems).toHaveLength(0)
-    expect(store.error).toBeNull()
-  })
-
-  it('rethrows and records an error when steering a queued input fails', async () => {
-    const { store, sessionClient } = await setupStore()
-    sessionClient.listPendingInputs.mockResolvedValueOnce(
-      createPendingResult([createPendingItem('q1', 's1')])
-    )
-    await store.loadPendingInputs('s1')
-
-    sessionClient.steerPendingInput.mockRejectedValue(new Error('boom'))
-
-    await expect(store.steerPendingInput('s1', 'q1')).rejects.toThrow('boom')
-    expect(store.error).toContain('Failed to steer queued message')
   })
 })

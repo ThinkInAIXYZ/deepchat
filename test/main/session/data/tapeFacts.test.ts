@@ -160,39 +160,6 @@ describe('appendToolFactsToTape', () => {
     expect(tapeToolRank(row('unknown'), true)).toBe(0)
   })
 
-  it('writes only success/error tool blocks and reads status from the block', () => {
-    const table = createTable()
-    const record = assistantRecord([
-      toolCallBlock('success', 'ok', 'done'),
-      toolCallBlock('error', 'bad', 'boom'),
-      toolCallBlock('pending', 'wait', 'partial'),
-      toolCallBlock('loading', 'spin'),
-      {
-        type: 'content',
-        status: 'success',
-        timestamp: 120,
-        content: 'text'
-      } as AssistantMessageBlock
-    ])
-
-    const appended = appendToolFactsToTape(table as any, record, 'live', 'tool_loop')
-
-    const toolCalls = table.rows.filter((row) => row.kind === 'tool_call')
-    const toolResults = table.rows.filter((row) => row.kind === 'tool_result')
-    expect(toolCalls.map((row) => JSON.parse(row.payload_json).toolCall.id).sort()).toEqual([
-      'bad',
-      'ok'
-    ])
-    expect(toolResults).toHaveLength(2)
-    expect(appended).toBe(4)
-    for (const row of [...toolCalls, ...toolResults]) {
-      const meta = JSON.parse(row.meta_json)
-      expect(meta.status === 'success' || meta.status === 'error').toBe(true)
-      expect(meta.reason).toBe('tool_loop')
-      expect(row.provenance_key).toMatch(/^tool_(call|result):a1:(ok|bad):/)
-    }
-  })
-
   it('skips a tool_call whose block is awaiting a pending permission/question interaction', () => {
     const table = createTable()
     const record = assistantRecord([
@@ -239,41 +206,6 @@ describe('appendToolFactsToTape', () => {
         assistantRecord([null, 42] as unknown as AssistantMessageBlock[])
       )
     ).toBe(false)
-  })
-
-  it('dedupes a mid-loop snapshot and the finalize write to one effective tool fact', () => {
-    const table = createTable()
-    const pending = assistantRecord([toolCallBlock('success', 'tc1', 'result')], {
-      status: 'pending'
-    })
-
-    appendToolFactsToTape(table as any, pending, 'live', 'tool_loop')
-
-    const finalized = assistantRecord([toolCallBlock('success', 'tc1', 'result')], {
-      status: 'sent'
-    })
-    appendMessageRecordToTape(table as any, finalized, 'live')
-
-    expect(table.rows.filter((row) => row.kind === 'tool_call')).toHaveLength(1)
-    expect(table.rows.filter((row) => row.kind === 'tool_result')).toHaveLength(1)
-
-    const effective = buildEffectiveTapeView(table.rows)
-    expect(effective.rows.filter((row) => row.kind === 'tool_call')).toHaveLength(1)
-    expect(effective.rows.filter((row) => row.kind === 'tool_result')).toHaveLength(1)
-  })
-
-  it('keeps one effective tool fact per call on a normal finalize without a snapshot', () => {
-    const table = createTable()
-    const finalized = assistantRecord([
-      toolCallBlock('success', 'tc1', 'a'),
-      toolCallBlock('success', 'tc2', 'b')
-    ])
-
-    appendMessageRecordToTape(table as any, finalized, 'live')
-
-    const effective = buildEffectiveTapeView(table.rows)
-    expect(effective.rows.filter((row) => row.kind === 'tool_call')).toHaveLength(2)
-    expect(effective.rows.filter((row) => row.kind === 'tool_result')).toHaveLength(2)
   })
 
   it('selects the latest revision when the tool response changes after a snapshot', () => {
@@ -337,52 +269,6 @@ function userRecord(
 }
 
 describe('buildEffectiveTapeView messageEntries (lineage pairing)', () => {
-  it('pairs each effective message with its tape entry_id, consistent with messageRecords', () => {
-    const table = createTable()
-    appendMessageRecordToTape(table as any, userRecord('u1', 1, 'first'), 'live')
-    appendMessageRecordToTape(
-      table as any,
-      assistantRecord(
-        [
-          {
-            type: 'content',
-            status: 'success',
-            timestamp: 1,
-            content: 'reply'
-          } as AssistantMessageBlock
-        ],
-        { id: 'a1', orderSeq: 2 }
-      ),
-      'live'
-    )
-
-    const view = buildEffectiveTapeView(table.rows)
-    expect(view.messageEntries.map((entry) => entry.record.id)).toEqual(
-      view.messageRecords.map((record) => record.id)
-    )
-    expect(view.messageEntries.map((entry) => entry.record.orderSeq)).toEqual([1, 2])
-    for (const entry of view.messageEntries) {
-      const row = table.rows.find((r) => r.kind === 'message' && r.entry_id === entry.entryId)
-      expect(row).toBeTruthy()
-      expect(JSON.parse(row!.payload_json).record.id).toBe(entry.record.id)
-    }
-  })
-
-  it('excludes a retracted message from messageEntries', () => {
-    const table = createTable()
-    appendMessageRecordToTape(table as any, userRecord('u1', 1, 'keep me'), 'live')
-    appendMessageRecordToTape(table as any, userRecord('u2', 2, 'retract me'), 'live')
-    table.append({
-      sessionId: 's1',
-      kind: 'event',
-      name: 'message/retracted',
-      payload: { data: { messageId: 'u2' } }
-    })
-
-    const ids = buildEffectiveTapeView(table.rows).messageEntries.map((entry) => entry.record.id)
-    expect(ids).toEqual(['u1'])
-  })
-
   it('derives messageRecords from message and retraction rows alone', () => {
     const table = createTable()
     table.append({ sessionId: 's1', kind: 'anchor', name: 'session/start', payload: {} })

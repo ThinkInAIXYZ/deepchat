@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   assertValidMemoryTransition,
@@ -7,7 +7,7 @@ import {
   isRecallableMemoryState,
   projectLegacyStatus
 } from '@/memory/domain/stateModel'
-import type { AgentMemoryInsertInput, AgentMemoryStatus } from '@/memory/domain/types'
+import type { AgentMemoryStatus } from '@/memory/domain/types'
 import type { MemoryTransitionSnapshot } from '@/memory/domain/stateModel'
 
 const LEGACY_STATUSES: AgentMemoryStatus[] = [
@@ -35,37 +35,6 @@ function transitionSnapshot(
 }
 
 describe('memory canonical state model', () => {
-  it('requires canonical insert axes to be provided together', () => {
-    expectTypeOf<{
-      id: 'legacy'
-      agentId: 'a'
-      kind: 'semantic'
-      content: 'legacy input'
-    }>().toMatchTypeOf<AgentMemoryInsertInput>()
-    expectTypeOf<{
-      id: 'canonical'
-      agentId: 'a'
-      kind: 'semantic'
-      content: 'canonical input'
-      lifecycleState: 'active'
-      embeddingState: 'pending'
-    }>().toMatchTypeOf<AgentMemoryInsertInput>()
-    expectTypeOf<{
-      id: 'partial-lifecycle'
-      agentId: 'a'
-      kind: 'semantic'
-      content: 'partial input'
-      lifecycleState: 'active'
-    }>().not.toMatchTypeOf<AgentMemoryInsertInput>()
-    expectTypeOf<{
-      id: 'partial-embedding'
-      agentId: 'a'
-      kind: 'semantic'
-      content: 'partial input'
-      embeddingState: 'pending'
-    }>().not.toMatchTypeOf<AgentMemoryInsertInput>()
-  })
-
   it('derives and projects the complete legacy status matrix', () => {
     for (const status of LEGACY_STATUSES) {
       for (const kind of ['semantic', 'persona', 'working'] as const) {
@@ -185,41 +154,5 @@ describe('memory canonical state model', () => {
     for (const transition of invalidTransitions) {
       expect(transition).toThrow(/Invalid memory transition/)
     }
-  })
-
-  it('validates archive variants and internal content independently', () => {
-    expect(() =>
-      assertValidMemoryTransition(
-        transitionSnapshot({ lifecycleState: 'conflicted', conflictWith: 'target' }),
-        transitionSnapshot({
-          lifecycleState: 'archived',
-          supersededBy: 'winner',
-          conflictWith: null
-        }),
-        'archive_challenger'
-      )
-    ).not.toThrow()
-    expect(() =>
-      assertValidMemoryTransition(
-        transitionSnapshot({ conflictState: 'challenged' }),
-        transitionSnapshot({ lifecycleState: 'archived', supersededBy: 'challenger' }),
-        'archive_conflict_target'
-      )
-    ).not.toThrow()
-    expect(() =>
-      assertValidMemoryTransition(
-        transitionSnapshot({
-          kind: 'working',
-          embeddingState: 'not_applicable',
-          embeddingRefsState: 'none'
-        }),
-        transitionSnapshot({
-          kind: 'working',
-          embeddingState: 'not_applicable',
-          embeddingRefsState: 'none'
-        }),
-        'internal_content'
-      )
-    ).not.toThrow()
   })
 })

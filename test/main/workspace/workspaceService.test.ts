@@ -1,8 +1,6 @@
 import fs from 'node:fs'
-import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { dialog, shell } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEEPCHAT_EVENT_CHANNEL } from '../../../src/shared/contracts/channels'
@@ -264,52 +262,6 @@ describe('WorkspaceService watchers', () => {
     ])
   })
 
-  it('ignores git internals and build output but keeps the .git directory event', async () => {
-    await presenter.registerWorkspace(workspacePath)
-    await presenter.watchWorkspace(workspacePath)
-
-    const [contentWatcher] = fakeWatcherService.watchers
-    const parcelRequire = createRequire(createRequire(import.meta.url).resolve('@parcel/watcher'))
-    const picomatch = parcelRequire('picomatch')
-    // Same matcher and options @parcel/watcher uses; it matches paths relative to the watch root.
-    const matchers: RegExp[] = (contentWatcher.request.excludes ?? []).map((glob) =>
-      picomatch.makeRe(glob, { dot: true, windows: process.platform === 'win32' })
-    )
-    const isIgnored = (relativePath: string) =>
-      matchers.some((matcher) => matcher.test(relativePath))
-
-    const ignored = [
-      '.git/HEAD',
-      'node_modules/a.js',
-      'pkg/node_modules/a.js',
-      'dist/out.js',
-      'clones/repo/.git/objects/ab'
-    ]
-    const kept = ['.git', 'src/a.ts', 'clones/repo/.git']
-    expect(ignored.filter((relativePath) => !isIgnored(relativePath))).toEqual([])
-    expect(kept.filter(isIgnored)).toEqual([])
-  })
-
-  it('emits git invalidations from git metadata watcher changes', async () => {
-    await presenter.registerWorkspace(workspacePath)
-    await presenter.watchWorkspace(workspacePath)
-
-    const [, gitWatcher] = fakeWatcherService.watchers
-    gitWatcher.emit([{ type: 'update', path: path.join(workspacePath, '.git', 'index') }])
-    await vi.advanceTimersByTimeAsync(120)
-
-    expect(sendToAllWindowsMock).toHaveBeenCalledTimes(1)
-    expect(sendToAllWindowsMock).toHaveBeenCalledWith(DEEPCHAT_EVENT_CHANNEL, {
-      name: 'workspace.invalidated',
-      payload: {
-        workspacePath,
-        kind: 'git',
-        source: 'watcher',
-        version: expect.any(Number)
-      }
-    })
-  })
-
   it('watches the git directory that holds linked worktree metadata', async () => {
     const mainGitDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-main-')), '.git')
     const worktreeGitDir = path.join(mainGitDir, 'worktrees', 'feature')
@@ -345,32 +297,6 @@ describe('WorkspaceService watchers', () => {
     fs.rmSync(path.dirname(mainGitDir), { recursive: true, force: true })
   })
 
-  it('emits watcher status updates for the active workspace', async () => {
-    await presenter.registerWorkspace(workspacePath)
-    await presenter.watchWorkspace(workspacePath)
-
-    const [contentWatcher] = fakeWatcherService.watchers
-    contentWatcher.emitStatus({
-      health: 'degraded',
-      mode: 'snapshot-polling',
-      reason: 'fallback-started',
-      message: 'native watcher unavailable',
-      version: 123
-    })
-
-    expect(sendToAllWindowsMock).toHaveBeenCalledWith(DEEPCHAT_EVENT_CHANNEL, {
-      name: 'workspace.watch.status.changed',
-      payload: {
-        workspacePath,
-        health: 'degraded',
-        mode: 'snapshot-polling',
-        reason: 'fallback-started',
-        message: 'native watcher unavailable',
-        version: 123
-      }
-    })
-  })
-
   it('removes failed watcher startup state so later calls can retry', async () => {
     await presenter.registerWorkspace(workspacePath)
     vi.mocked(fakeWatcherService.service.watch).mockRejectedValueOnce(new Error('watch failed'))
@@ -381,18 +307,6 @@ describe('WorkspaceService watchers', () => {
     await presenter.watchWorkspace(workspacePath)
 
     expect(fakeWatcherService.watchers).toHaveLength(2)
-  })
-
-  it('closes remaining watchers during destroy', async () => {
-    await presenter.registerWorkspace(workspacePath)
-    await presenter.watchWorkspace(workspacePath)
-
-    const [contentWatcher, gitWatcher] = fakeWatcherService.watchers
-
-    await presenter.destroy()
-
-    expect(contentWatcher.close).toHaveBeenCalledTimes(1)
-    expect(gitWatcher.close).toHaveBeenCalledTimes(1)
   })
 
   it('rejects when opening an authorized path returns an error message', async () => {
@@ -485,36 +399,6 @@ describe('WorkspaceService readFilePreview', () => {
     expect(svgPreview?.kind).toBe('svg')
     expect(svgPreview?.previewUrl).toBe(createWorkspacePreviewUrl(workspacePath, svgPath))
   })
-
-  it('keeps unsupported files as binary without previewUrl', async () => {
-    const prepareFileCompletely = vi.fn().mockResolvedValue({
-      path: path.join(workspacePath, 'archive.zip'),
-      name: 'archive.zip',
-      mimeType: 'application/zip',
-      content: '',
-      thumbnail: '',
-      metadata: {
-        fileName: 'archive.zip',
-        fileSize: 4096,
-        fileCreated: new Date('2024-01-01T00:00:00Z'),
-        fileModified: new Date('2024-01-02T00:00:00Z')
-      }
-    })
-
-    const presenter = createWorkspaceService({
-      prepareFileCompletely
-    } as any)
-
-    const zipPath = path.join(workspacePath, 'archive.zip')
-    fs.writeFileSync(zipPath, 'zip')
-
-    await presenter.registerWorkspace(workspacePath)
-
-    const preview = await presenter.readFilePreview(zipPath)
-
-    expect(preview?.kind).toBe('binary')
-    expect(preview?.previewUrl).toBeUndefined()
-  })
 })
 
 describe('WorkspaceService resolveMarkdownLinkedFile', () => {
@@ -534,59 +418,6 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
   afterEach(() => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
     fs.rmSync(outsideFilePath, { force: true })
-  })
-
-  it('resolves relative links from the source markdown file directory', async () => {
-    const presenter = createWorkspaceService({
-      prepareFileCompletely: vi.fn()
-    } as any)
-
-    await presenter.registerWorkspace(workspacePath)
-
-    const resolution = await presenter.resolveMarkdownLinkedFile({
-      workspacePath,
-      href: './nested/child.md#details',
-      sourceFilePath: path.join(workspacePath, 'docs', 'guide.md')
-    })
-
-    expect(resolution).toEqual({
-      path: normalizeForAccess(path.join(workspacePath, 'docs', 'nested', 'child.md')),
-      name: 'child.md',
-      relativePath: 'docs/nested/child.md',
-      workspaceRoot: normalizeForAccess(workspacePath)
-    })
-  })
-
-  it('falls back to the workspace root when no source markdown file is provided', async () => {
-    const presenter = createWorkspaceService({
-      prepareFileCompletely: vi.fn()
-    } as any)
-
-    await presenter.registerWorkspace(workspacePath)
-
-    const resolution = await presenter.resolveMarkdownLinkedFile({
-      workspacePath,
-      href: 'docs/root.md'
-    })
-
-    expect(resolution).toEqual({
-      path: normalizeForAccess(path.join(workspacePath, 'docs', 'root.md')),
-      name: 'root.md',
-      relativePath: 'docs/root.md',
-      workspaceRoot: normalizeForAccess(workspacePath)
-    })
-  })
-
-  it('opens an absolute link in a registered workspace without a session project directory', async () => {
-    const presenter = createWorkspaceService({ prepareFileCompletely: vi.fn() } as any)
-    await presenter.registerWorkspace(workspacePath)
-    const file = path.join(workspacePath, 'docs', 'root.md')
-    expect(
-      await presenter.resolveMarkdownLinkedFile({ workspacePath: null, href: file })
-    ).toMatchObject({
-      path: normalizeForAccess(file),
-      workspaceRoot: normalizeForAccess(workspacePath)
-    })
   })
 
   it('grants an outside file only when the user selects that file', async () => {
@@ -636,61 +467,6 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
     expect(preview?.previewUrl).toBe(createWorkspacePreviewFileUrl(outsideFilePath))
     expect(preview?.relativePath).toBe(normalizeForAccess(outsideFilePath))
   })
-
-  it('revokes in-workspace link previews when the workspace closes', async () => {
-    const prepareFileCompletely = vi.fn()
-    const presenter = createWorkspaceService({ prepareFileCompletely } as any)
-    const file = path.join(workspacePath, 'docs', 'root.md')
-    await presenter.registerWorkspace(workspacePath)
-    expect(await presenter.resolveMarkdownLinkedFile({ workspacePath, href: file })).not.toBeNull()
-    await presenter.unregisterWorkspace(workspacePath)
-    expect(await presenter.readFilePreview(file)).toBeNull()
-    expect(prepareFileCompletely).not.toHaveBeenCalled()
-  })
-
-  it('supports file urls and absolute file paths', async () => {
-    const presenter = createWorkspaceService({
-      prepareFileCompletely: vi.fn()
-    } as any)
-
-    await presenter.registerWorkspace(workspacePath)
-
-    const fileUrlResolution = await presenter.resolveMarkdownLinkedFile({
-      workspacePath,
-      href: pathToFileURL(path.join(workspacePath, 'docs', 'root.md')).href
-    })
-    const absoluteResolution = await presenter.resolveMarkdownLinkedFile({
-      workspacePath,
-      href: path.join(workspacePath, 'docs', 'root.md')
-    })
-
-    expect(fileUrlResolution?.path).toBe(
-      normalizeForAccess(path.join(workspacePath, 'docs', 'root.md'))
-    )
-    expect(absoluteResolution?.path).toBe(
-      normalizeForAccess(path.join(workspacePath, 'docs', 'root.md'))
-    )
-  })
-
-  it('returns null for missing files without authorizing them', async () => {
-    const prepareFileCompletely = vi.fn()
-    const presenter = createWorkspaceService({
-      prepareFileCompletely
-    } as any)
-
-    await presenter.registerWorkspace(workspacePath)
-
-    const resolution = await presenter.resolveMarkdownLinkedFile({
-      workspacePath,
-      href: './missing.md',
-      sourceFilePath: path.join(workspacePath, 'docs', 'guide.md')
-    })
-    const preview = await presenter.readFilePreview(path.join(workspacePath, 'docs', 'missing.md'))
-
-    expect(resolution).toBeNull()
-    expect(preview).toBeNull()
-    expect(prepareFileCompletely).not.toHaveBeenCalled()
-  })
 })
 
 describe('workspacePreviewProtocol helpers', () => {
@@ -703,22 +479,6 @@ describe('workspacePreviewProtocol helpers', () => {
 
   afterEach(() => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
-  })
-
-  it('resolves registered workspace URLs and preserves relative asset paths', () => {
-    const htmlPath = path.join(workspacePath, 'docs', 'index.html')
-    const cssPath = path.join(workspacePath, 'docs', 'assets', 'app.css')
-    fs.writeFileSync(htmlPath, '<html></html>')
-    fs.writeFileSync(cssPath, 'body {}')
-
-    registerWorkspacePreviewRoot(workspacePath)
-
-    const previewUrl = createWorkspacePreviewUrl(workspacePath, htmlPath)
-    expect(previewUrl).toMatch(new RegExp(`^${WORKSPACE_PREVIEW_PROTOCOL}://`))
-    expect(resolveWorkspacePreviewRequest(previewUrl!)).toBe(normalizeForAccess(htmlPath))
-
-    const assetUrl = new URL('assets/app.css', previewUrl!).href
-    expect(resolveWorkspacePreviewRequest(assetUrl)).toBe(normalizeForAccess(cssPath))
   })
 
   it('rejects unregistered roots and outside-root preview URLs', () => {

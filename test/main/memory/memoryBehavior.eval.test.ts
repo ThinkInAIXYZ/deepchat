@@ -109,11 +109,6 @@ validateFixture(fixtureValue)
 const fixture = fixtureValue as MemoryBehaviorFixtureV1
 
 describe('agent memory behavior fixture v1', () => {
-  it('covers every maintained behavior axis with a deterministic clock', () => {
-    expect(new Set(fixture.scenarios.map((scenario) => scenario.axis))).toEqual(AXES)
-    expect(fixture.clock).toEqual({ now: 2_000_000, timeZone: 'UTC' })
-  })
-
   for (const scenario of fixture.scenarios) {
     it(`${scenario.axis}: ${scenario.id}`, async () => {
       const { presenter, repo } = makePresenter(

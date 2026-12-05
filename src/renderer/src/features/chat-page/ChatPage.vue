@@ -76,7 +76,7 @@
             >
               <span
                 data-testid="history-loading-label"
-                class="inline-flex rounded-full bg-background/80 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                class="inline-flex rounded-md border bg-card px-3 py-1 text-xs text-muted-foreground shadow-[var(--dc-panel-shadow)]"
               >
                 {{ t('common.loading') }}
               </span>
@@ -88,7 +88,7 @@
               role="alert"
             >
               <div
-                class="inline-flex items-center gap-2 rounded-full bg-background/80 px-2 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                class="inline-flex items-center gap-2 rounded-md border bg-card px-2 py-1 text-xs text-card-foreground shadow-[var(--dc-panel-shadow)]"
               >
                 <span>{{ t('common.error.requestFailed') }}</span>
                 <DcButton

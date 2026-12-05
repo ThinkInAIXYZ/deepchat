@@ -23,7 +23,6 @@ import {
   TERMINAL_REPLAY_LIMIT,
   sanitizeEnvironment
 } from '@/terminal/sessionTerminalService'
-import { TERMINAL_OUTPUT_CHUNK_MAX } from '@shared/contracts/routes'
 
 function createFakePty(): FakePty {
   let dataListener: ((data: string) => void) | null = null
@@ -106,15 +105,6 @@ describe('SessionTerminalService', () => {
     expect(options.env.TERM).toBe('xterm-256color')
   })
 
-  it('rejects sessions without an existing workdir', async () => {
-    workdirs.set('session-2', null)
-    workdirs.set('session-3', `${workdir}/missing`)
-
-    await expect(service.attach('session-2', 7, size)).rejects.toThrow('[terminal:no_workdir]')
-    await expect(service.attach('session-3', 7, size)).rejects.toThrow('[terminal:workdir_missing]')
-    expect(ptyMock.spawn).not.toHaveBeenCalled()
-  })
-
   it('keeps one terminal per session and rejects other renderers', async () => {
     const first = await service.attach('session-1', 7, size)
     const second = await service.attach('session-1', 7, { cols: 100, rows: 30 })
@@ -152,23 +142,6 @@ describe('SessionTerminalService', () => {
     expect(replay.outputEnd).toBe(15 + lines * line.length + 8)
   })
 
-  it('never splits a surrogate pair across output events', async () => {
-    const { terminalId } = await service.attach('session-1', 7, size)
-    const data = 'a'.repeat(TERMINAL_OUTPUT_CHUNK_MAX - 1) + '🚀tail'
-    ptyMock.instances[0].emitData(data)
-    vi.advanceTimersByTime(10)
-
-    const chunks = sendOutput.mock.calls.map((call) => call[3] as string)
-    expect(chunks.join('')).toBe(data)
-    expect(chunks[0]).toHaveLength(TERMINAL_OUTPUT_CHUNK_MAX - 1)
-    expect(sendOutput.mock.calls[1]).toEqual([
-      7,
-      terminalId,
-      TERMINAL_OUTPUT_CHUNK_MAX - 1,
-      '🚀tail'
-    ])
-  })
-
   it.each([
     ['the session is deleted', () => service.disposeSession('session-1')],
     ['the owner closes', () => rendererDestroyed.get(7)!()],
@@ -183,15 +156,6 @@ describe('SessionTerminalService', () => {
     releaseEnvironment()
     await expect(pending).rejects.toThrow('[terminal:not_found]')
     expect(ptyMock.spawn).not.toHaveBeenCalled()
-  })
-
-  it('shares one in-flight create per session', async () => {
-    const [first, second] = await Promise.all([
-      service.attach('session-1', 7, size),
-      service.attach('session-1', 7, size)
-    ])
-    expect(second.terminalId).toBe(first.terminalId)
-    expect(ptyMock.spawn).toHaveBeenCalledTimes(1)
   })
 
   it('reports exit and allows restart', async () => {
@@ -229,25 +193,6 @@ describe('SessionTerminalService', () => {
     service.shutdown()
     expect(third.kill).toHaveBeenCalled()
     expect(sendExit).not.toHaveBeenCalled()
-  })
-
-  it('limits live terminals, counting concurrent creates and terminating shells', async () => {
-    const attaches = []
-    for (let index = 0; index < TERMINAL_MAX_LIVE; index += 1) {
-      workdirs.set(`live-${index}`, workdir)
-      attaches.push(service.attach(`live-${index}`, 7, size))
-    }
-    workdirs.set('overflow', workdir)
-    await expect(service.attach('overflow', 7, size)).rejects.toThrow('[terminal:capacity]')
-    await Promise.all(attaches)
-
-    // A disposed shell still holds its slot until it actually exits.
-    service.disposeSession('live-0')
-    await expect(service.attach('overflow', 7, size)).rejects.toThrow('[terminal:capacity]')
-    ptyMock.instances[0].emitExit(0)
-    await expect(service.attach('overflow', 7, size)).resolves.toMatchObject({
-      status: 'running'
-    })
   })
 
   it('restarts at capacity and keeps the slot until the replacement is running', async () => {

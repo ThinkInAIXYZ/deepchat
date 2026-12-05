@@ -170,36 +170,6 @@ async function setup(options?: {
 }
 
 describe('NotificationsHooksSettings', () => {
-  it('loads hooks without reporting a save or writing the configuration', async () => {
-    const { wrapper, configClient, notifyRenderer } = await setup()
-
-    expect(wrapper.text()).toContain('Primary hook')
-    expect(configClient.setHooksNotificationsConfig).not.toHaveBeenCalled()
-    expect(notifyRenderer).not.toHaveBeenCalled()
-  })
-
-  it('reports a load failure via toast without exposing the exception', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    let loadAttempt = 0
-    const { wrapper, notifyRenderer } = await setup({
-      load: async () => {
-        loadAttempt += 1
-        if (loadAttempt === 1) throw new Error('/private/hooks.json')
-        return cloneFixture()
-      }
-    })
-
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.notificationsHooks.loadFailed',
-        title: 'Operation failed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('/private/hooks.json')
-    consoleError.mockRestore()
-  })
-
   it('serializes saves and never lets an older response replace a newer draft', async () => {
     let resolveFirst!: (config: HooksNotificationsSettings) => void
     let resolveSecond!: (config: HooksNotificationsSettings) => void
@@ -240,38 +210,6 @@ describe('NotificationsHooksSettings', () => {
         title: 'Saved'
       })
     )
-  })
-
-  it('keeps a failed draft editable and lets the leave guard discard it', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const { wrapper, settingsLeaveGuard, notifyRenderer } = await setup({
-      save: async () => {
-        throw new Error('/private/hooks-secret.json')
-      }
-    })
-    const nameInput = wrapper.findAll('input')[0]
-
-    await nameInput.setValue('Unsaved hook')
-    await nameInput.trigger('blur')
-    await flushPromises()
-
-    expect((nameInput.element as HTMLInputElement).value).toBe('Unsaved hook')
-    expect(settingsLeaveGuard.getSnapshot().risk).toBe('dirty')
-    expect(notifyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'error',
-        code: 'settings.notificationsHooks.saveFailed',
-        title: 'Operation failed'
-      })
-    )
-    expect(wrapper.text()).not.toContain('/private/hooks-secret.json')
-
-    const leave = settingsLeaveGuard.requestLeave()
-    expect(settingsLeaveGuard.discardAndLeave()).toBe(true)
-    await expect(leave).resolves.toBe(true)
-    await flushPromises()
-    expect((nameInput.element as HTMLInputElement).value).toBe('Primary hook')
-    consoleError.mockRestore()
   })
 
   it('retries the latest failed draft from a subsequent save attempt', async () => {

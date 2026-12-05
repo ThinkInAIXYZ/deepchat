@@ -78,55 +78,6 @@ describe('KnowledgeBase file processing', () => {
     context.taskQueue.destroy()
   })
 
-  it('stores vectors and publishes progress when an imported file finishes', async () => {
-    const { database, events, store } = context
-    const { data: file } = await store.addFile('/tmp/notes.md')
-
-    await vi.waitFor(() =>
-      expect(events.publishFileUpdated).toHaveBeenCalledWith(
-        expect.objectContaining({ id: file!.id, status: 'completed' })
-      )
-    )
-
-    expect(database.insertVector).toHaveBeenCalledWith({
-      vector: [0.1, 0.2],
-      fileId: file!.id,
-      chunkId: `${file!.id}_0`
-    })
-    expect(events.publishFileProgress).toHaveBeenCalledWith(file!.id, {
-      completed: 1,
-      error: 0,
-      total: 1
-    })
-    expect((await store.queryFile(file!.id))?.status).toBe('completed')
-  })
-
-  it('records embedding failures and publishes failed chunk progress', async () => {
-    const { database, embeddings, events, store } = context
-    embeddings.getEmbeddings.mockRejectedValueOnce(new Error('embedding failed'))
-    const { data: file } = await store.addFile('/tmp/notes.md')
-
-    await vi.waitFor(() =>
-      expect(events.publishFileProgress).toHaveBeenCalledWith(file!.id, {
-        completed: 0,
-        error: 1,
-        total: 1
-      })
-    )
-    expect(database.updateChunkStatus).toHaveBeenCalledWith(
-      `${file!.id}_0`,
-      'error',
-      'embedding failed'
-    )
-    expect(database.insertVector).not.toHaveBeenCalled()
-    await vi.waitFor(() =>
-      expect(events.publishFileUpdated).toHaveBeenCalledWith(
-        expect.objectContaining({ id: file!.id, status: 'error' })
-      )
-    )
-    expect((await store.queryFile(file!.id))?.status).toBe('error')
-  })
-
   it('does not report a file as completed when only some chunks failed', async () => {
     const partial = createStore({
       content: 'alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot',

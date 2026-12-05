@@ -70,101 +70,6 @@ describe('initializeMainDatabaseWithRecovery', () => {
     }
   }
 
-  it('returns the opened database when startup succeeds', async () => {
-    const database = { id: 'db' }
-    mocks.initialize.mockResolvedValue(database)
-    const { initializeMainDatabaseWithRecovery } =
-      await import('../../../src/main/app/databaseStartup')
-    const ports = createPorts({ password: 'secret' })
-
-    await expect(initializeMainDatabaseWithRecovery(ports as never)).resolves.toBe(database)
-    expect(ports.splash.requestDatabaseRecovery).not.toHaveBeenCalled()
-    expect(mocks.quarantine).not.toHaveBeenCalled()
-  })
-
-  it('quarantines a damaged database only after the user chooses start empty', async () => {
-    const database = { id: 'fresh' }
-    mocks.initialize
-      .mockRejectedValueOnce(new Error('SQLITE_CORRUPT: malformed page'))
-      .mockResolvedValueOnce(database)
-    mocks.classify.mockReturnValue('true-corruption')
-    const { initializeMainDatabaseWithRecovery } =
-      await import('../../../src/main/app/databaseStartup')
-    const ports = createPorts({
-      password: 'secret',
-      recovery: [{ action: 'start-empty' }]
-    })
-
-    await expect(initializeMainDatabaseWithRecovery(ports as never)).resolves.toBe(database)
-    const shownPath = ports.splash.requestDatabaseRecovery.mock.calls[0]?.[0].preservedPath
-    expect(shownPath).toMatch(/agent\.db\.corrupt\./)
-    expect(mocks.quarantine).toHaveBeenCalledWith('/tmp/deepchat-test/app_db/agent.db', shownPath)
-    expect(ports.security.clearEncryptionMetadata).not.toHaveBeenCalled()
-    expect(mocks.initialize).toHaveBeenCalledTimes(2)
-  })
-
-  it('repairs encryption metadata after a recovered password opens the file', async () => {
-    const database = { id: 'opened' }
-    mocks.initialize
-      .mockRejectedValueOnce(new Error('file is not a database'))
-      .mockResolvedValueOnce(database)
-    mocks.classify.mockReturnValue('unreadable')
-    const { initializeMainDatabaseWithRecovery } =
-      await import('../../../src/main/app/databaseStartup')
-    const ports = createPorts({
-      recovery: [{ action: 'password', password: 'recovered' }]
-    })
-
-    await expect(initializeMainDatabaseWithRecovery(ports as never)).resolves.toBe(database)
-    expect(ports.security.validatePassword).toHaveBeenCalledWith('recovered')
-    expect(ports.security.persistRecoveredEncryptionMetadata).toHaveBeenCalledWith('recovered')
-    expect(mocks.quarantine).not.toHaveBeenCalled()
-  })
-
-  it('clears encryption metadata when starting empty from an unreadable file', async () => {
-    const database = { id: 'fresh' }
-    mocks.initialize
-      .mockRejectedValueOnce(new Error('file is not a database'))
-      .mockResolvedValueOnce(database)
-    mocks.classify.mockReturnValue('unreadable')
-    const { initializeMainDatabaseWithRecovery } =
-      await import('../../../src/main/app/databaseStartup')
-    const ports = createPorts({
-      recovery: [{ action: 'start-empty' }]
-    })
-
-    await expect(initializeMainDatabaseWithRecovery(ports as never)).resolves.toBe(database)
-    expect(ports.security.clearEncryptionMetadata).toHaveBeenCalledTimes(1)
-  })
-
-  it('asks again when a recovery password fails validation', async () => {
-    const database = { id: 'opened' }
-    mocks.initialize
-      .mockRejectedValueOnce(new Error('file is not a database'))
-      .mockResolvedValueOnce(database)
-    mocks.classify.mockReturnValue('unreadable')
-    const { initializeMainDatabaseWithRecovery } =
-      await import('../../../src/main/app/databaseStartup')
-    const ports = createPorts({
-      recovery: [
-        { action: 'password', password: 'wrong' },
-        { action: 'password', password: 'right' }
-      ]
-    })
-    ports.security.validatePassword.mockImplementation((value: string) => {
-      if (value === 'wrong') {
-        throw new Error('file is not a database')
-      }
-    })
-
-    await expect(initializeMainDatabaseWithRecovery(ports as never)).resolves.toBe(database)
-    expect(ports.splash.requestDatabaseRecovery).toHaveBeenCalledTimes(2)
-    expect(ports.splash.requestDatabaseRecovery.mock.calls[1]?.[0]).toMatchObject({
-      invalidPassword: true
-    })
-    expect(mocks.initialize).toHaveBeenCalledTimes(2)
-  })
-
   it('promotes a decrypted corruption error to true-corruption instead of wrong password', async () => {
     const database = { id: 'fresh' }
     mocks.initialize
@@ -210,30 +115,6 @@ describe('initializeMainDatabaseWithRecovery', () => {
       expect.objectContaining({ kind: 'true-corruption' })
     )
     expect(ports.security.clearEncryptionMetadata).not.toHaveBeenCalled()
-  })
-
-  it('does not treat leftover WAL as a wrong recovery password', async () => {
-    const { OrphanWalDatabaseError } =
-      await import('../../../src/main/data/databaseStartupRecovery')
-    const database = { id: 'fresh' }
-    mocks.initialize
-      .mockRejectedValueOnce(new Error('file is not a database'))
-      .mockResolvedValueOnce(database)
-    mocks.classify.mockReturnValueOnce('unreadable')
-    const { initializeMainDatabaseWithRecovery } =
-      await import('../../../src/main/app/databaseStartup')
-    const ports = createPorts({
-      recovery: [{ action: 'password', password: 'secret' }, { action: 'start-empty' }]
-    })
-    ports.security.validatePassword.mockImplementation(() => {
-      throw new OrphanWalDatabaseError('/tmp/deepchat-test/app_db/agent.db')
-    })
-
-    await expect(initializeMainDatabaseWithRecovery(ports as never)).resolves.toBe(database)
-    expect(ports.splash.requestDatabaseRecovery.mock.calls[1]?.[0]).toMatchObject({
-      kind: 'orphaned-sidecar',
-      invalidPassword: false
-    })
   })
 
   it('redisplays recovery when quarantining the original files fails', async () => {

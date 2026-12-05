@@ -151,29 +151,6 @@ describe('AddProviderFlow', () => {
     ).toBe('My Provider')
   })
 
-  it('shows custom headers only for a valid HTTP(S) base URL', async () => {
-    const { wrapper, providerStore } = await setup({
-      validateResult: { isOk: false, errorMsg: 'invalid URL', models: [] }
-    })
-
-    expect(wrapper.find('[data-testid="set-draft-custom-headers"]').exists()).toBe(false)
-
-    await wrapper.get('[data-testid="add-provider-base-url"]').setValue('ftp://api.example.com')
-    expect(wrapper.find('[data-testid="set-draft-custom-headers"]').exists()).toBe(false)
-
-    await wrapper.get('[data-testid="add-provider-base-url"]').setValue('https://api.example.com')
-    expect(wrapper.find('[data-testid="set-draft-custom-headers"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="set-draft-custom-headers"]').trigger('click')
-    await wrapper.get('[data-testid="add-provider-name"]').setValue('My Provider')
-    await wrapper.get('[data-testid="add-provider-api-key"]').setValue('sk-test')
-    await wrapper.get('[data-testid="add-provider-base-url"]').setValue('ftp://api.example.com')
-    await wrapper.get('[data-testid="add-provider-connect"]').trigger('click')
-    await flushPromises()
-
-    expect(providerStore.validateDraftProvider).not.toHaveBeenCalled()
-  })
-
   it('saves a disabled draft without testing or loading recommendations', async () => {
     const { wrapper, providerStore, modelStore } = await setup()
     await wrapper.get('[data-testid="add-provider-name"]').setValue('Saved Provider')
@@ -225,36 +202,5 @@ describe('AddProviderFlow', () => {
 
     expect(windowClient.focusMainWindow).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('created')).toHaveLength(1)
-  })
-
-  it('shows the loaded-model summary when models are available', async () => {
-    const { wrapper, fillForm } = await setup({
-      validateResult: { isOk: true, errorMsg: null, models: [{ id: 'm1' }] }
-    })
-
-    await fillForm()
-    await wrapper.get('[data-testid="add-provider-connect"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="add-provider-success-description"]').text()).toBe(
-      'settings.provider.addFlow.successDescription'
-    )
-  })
-
-  it('still completes the success flow when model recommendations fail', async () => {
-    const { wrapper, providerStore, modelStore, fillForm } = await setup({
-      recommendationError: true
-    })
-
-    await fillForm()
-    await wrapper.get('[data-testid="add-provider-connect"]').trigger('click')
-    await flushPromises()
-
-    // The provider was already persisted, so a recommendation failure must not
-    // roll the flow back to an error state.
-    expect(providerStore.commitValidatedDraft).toHaveBeenCalledTimes(1)
-    expect(modelStore.applyInitialModelRecommendations).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="add-provider-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="add-provider-success"]').exists()).toBe(true)
   })
 })

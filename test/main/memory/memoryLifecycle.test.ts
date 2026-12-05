@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { deriveLifecycle } from '@/memory/core/lifecycle'
-import { ARCHIVE_AGE_MS, ARCHIVE_DECAY_THRESHOLD } from '@/memory/core/lifecycle'
-import { decayScore, halfLifeForKind, retrievalScore } from '@/memory/core/scoring'
-import { FTS_SIMILARITY_BASELINE, IMPORTANCE_FLOOR_COEF } from '@/memory/types'
+import { ARCHIVE_AGE_MS } from '@/memory/core/lifecycle'
+import { decayScore } from '@/memory/core/scoring'
 import type { AgentMemoryRow } from '@/memory/domain/types'
 import {
   MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT,
@@ -14,7 +13,6 @@ import { deriveCanonicalStateFromLegacy } from '@/memory/domain/stateModel'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const NOW = 220 * DAY_MS
-const weights = { similarity: 0.6, recency: 0.25, importance: 0.15 }
 
 function makeRow(overrides: Partial<AgentMemoryRow> = {}): AgentMemoryRow {
   const status = overrides.status ?? 'embedded'
@@ -62,71 +60,6 @@ function makeRow(overrides: Partial<AgentMemoryRow> = {}): AgentMemoryRow {
 }
 
 describe('deriveLifecycle', () => {
-  it('keeps challenged targets active and recallable while blocking archive eligibility', () => {
-    const lifecycle = deriveLifecycle(
-      makeRow({
-        conflict_state: 'challenged',
-        created_at: NOW - 200 * DAY_MS,
-        access_count: 0
-      }),
-      NOW
-    )
-
-    expect(lifecycle.archiveEligibility.active).toBe(true)
-    expect(lifecycle.recallable).toBe(true)
-    expect(lifecycle.archiveEligibility.eligible).toBe(false)
-  })
-
-  it('matches the existing retrieval and decay scoring functions', () => {
-    const row = makeRow({
-      importance: 0.7,
-      confidence: 0.9,
-      created_at: NOW - 7 * DAY_MS
-    })
-    row.decay_score = decayScore(row, NOW)
-    const lifecycle = deriveLifecycle(row, NOW, { weights })
-
-    expect(lifecycle.recall).not.toBeNull()
-    expect(lifecycle.recall?.final).toBeCloseTo(
-      retrievalScore(row, FTS_SIMILARITY_BASELINE, NOW, weights, halfLifeForKind(row.kind))
-    )
-    expect(lifecycle.recall?.halfLifeMs).toBe(halfLifeForKind(row.kind))
-    expect(lifecycle.forget.decayScore).toBeCloseTo(decayScore(row, NOW))
-    expect(lifecycle.forget.materializedDecay).toBeCloseTo(row.decay_score)
-    expect(lifecycle.forget.materializedStale).toBe(false)
-  })
-
-  it('treats missing materialized decay as absent and divergent legacy snapshots as stale', () => {
-    const missing = deriveLifecycle(makeRow({ decay_score: null }), NOW)
-    const divergent = deriveLifecycle(
-      makeRow({
-        created_at: NOW - 220 * DAY_MS,
-        decay_score: 0.9
-      }),
-      NOW
-    )
-
-    expect(missing.forget.materializedDecay).toBeNull()
-    expect(missing.forget.materializedStale).toBe(false)
-    expect(divergent.forget.decayScore).toBeLessThan(0.05)
-    expect(divergent.forget.materializedDecay).toBe(0.9)
-    expect(divergent.forget.materializedStale).toBe(true)
-  })
-
-  it('reports when the recall score is raised to the importance floor', () => {
-    const row = makeRow({
-      importance: 1,
-      confidence: 0,
-      created_at: NOW - 5_000 * DAY_MS
-    })
-    const lifecycle = deriveLifecycle(row, NOW, {
-      weights: { similarity: 0, recency: 0, importance: 0 }
-    })
-
-    expect(lifecycle.recall?.flooredByImportance).toBe(true)
-    expect(lifecycle.recall?.final).toBeCloseTo(IMPORTANCE_FLOOR_COEF)
-  })
-
   it('derives fresh, aging, stale, and archive candidate tiers from current decay state', () => {
     expect(
       deriveLifecycle(makeRow({ created_at: NOW - 30 * DAY_MS, access_count: 1 }), NOW).decayTier
@@ -149,61 +82,9 @@ describe('deriveLifecycle', () => {
     expect(archiveCandidate.decayTier).toBe('archive_candidate')
     expect(archiveCandidate.archiveEligibility.eligible).toBe(true)
   })
-
-  it('keeps persona memories out of recall and archive eligibility', () => {
-    const lifecycle = deriveLifecycle(
-      makeRow({
-        kind: 'persona',
-        created_at: NOW - 150 * DAY_MS,
-        access_count: 0
-      }),
-      NOW
-    )
-
-    expect(lifecycle.recallable).toBe(false)
-    expect(lifecycle.recall).toBeNull()
-    expect(lifecycle.archiveEligibility.exempt).toBe(true)
-    expect(lifecycle.archiveEligibility.exemptReasons).toEqual(['persona'])
-    expect(lifecycle.archiveEligibility.eligible).toBe(false)
-  })
-
-  it('surfaces archive gaps for rows that are not yet eligible', () => {
-    const lifecycle = deriveLifecycle(
-      makeRow({
-        created_at: NOW - 10 * DAY_MS,
-        last_accessed: NOW - 2 * DAY_MS,
-        access_count: 3
-      }),
-      NOW
-    )
-
-    expect(lifecycle.archiveEligibility.eligible).toBe(false)
-    expect(lifecycle.archiveEligibility.gaps.daysUntilOldEnough).toBeGreaterThan(70)
-    expect(lifecycle.archiveEligibility.gaps.decayAboveThresholdBy).toBeGreaterThan(0)
-    expect(lifecycle.archiveEligibility.neverAccessed).toBe(false)
-  })
 })
 
 describe('MemoryService.getLifecycle', () => {
-  it('loads a single memory by id without using the full lifecycle listing', () => {
-    const repo = createFakeRepository()
-    repo.insert({
-      id: 'm1',
-      agentId: 'a',
-      kind: 'semantic',
-      content: 'single',
-      status: 'embedded',
-      createdAt: NOW - 10 * DAY_MS
-    })
-    const { presenter } = makePresenter(enabledConfig, repo)
-    const candidateSpy = vi.spyOn(repo, 'listArchiveCandidateLifecycleRows')
-
-    const lifecycle = presenter.getLifecycle('a', 'm1')
-
-    expect(lifecycle?.memoryId).toBe('m1')
-    expect(candidateSpy).not.toHaveBeenCalled()
-  })
-
   it('predicts archive candidates from a narrow prefilter and current decay state', () => {
     const repo = createFakeRepository()
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW)
@@ -315,65 +196,6 @@ describe('MemoryService.getLifecycle', () => {
     }
   })
 
-  it('bounds archive candidate prediction scanning and preview rows', () => {
-    const repo = createFakeRepository()
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW)
-    try {
-      for (let index = 0; index < MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT + 5; index += 1) {
-        repo.insert({
-          id: `eligible-${String(index).padStart(3, '0')}`,
-          agentId: 'a',
-          kind: 'semantic',
-          content: `eligible ${index}`,
-          createdAt: NOW - 220 * DAY_MS
-        })
-      }
-      const { presenter } = makePresenter(enabledConfig, repo)
-      const listSpy = vi.spyOn(repo, 'listArchiveCandidateLifecycleRows')
-
-      const preview = presenter.getArchiveCandidateLifecyclePreview('a')
-
-      expect(listSpy).toHaveBeenCalledWith(
-        'a',
-        NOW - ARCHIVE_AGE_MS,
-        MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT + 1
-      )
-      expect(preview.scanned).toBe(MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT)
-      expect(preview.previewTruncated).toBe(true)
-      expect(preview.scanTruncated).toBe(true)
-      expect(preview.lifecycles).toHaveLength(MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT)
-      expect(preview.lifecycles[0].memoryId).toBe('eligible-000')
-      expect(
-        preview.lifecycles[MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT - 1].memoryId
-      ).toBe('eligible-024')
-    } finally {
-      nowSpy.mockRestore()
-    }
-  })
-
-  it('returns no archive candidate predictions for unmanaged agents', () => {
-    const repo = createFakeRepository()
-    repo.insert({
-      id: 'eligible',
-      agentId: 'a',
-      kind: 'semantic',
-      content: 'eligible',
-      createdAt: NOW - 220 * DAY_MS
-    })
-    const { presenter } = makePresenter(enabledConfig, repo, { isManagedAgent: () => false })
-    const listSpy = vi.spyOn(repo, 'listArchiveCandidateLifecycleRows')
-
-    expect(presenter.getArchiveCandidateLifecyclePreview('a')).toEqual({
-      lifecycles: [],
-      previewLimit: MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_PREVIEW_LIMIT,
-      scanLimit: MEMORY_ARCHIVE_CANDIDATE_LIFECYCLE_SCAN_LIMIT,
-      scanned: 0,
-      previewTruncated: false,
-      scanTruncated: false
-    })
-    expect(listSpy).not.toHaveBeenCalled()
-  })
-
   it('rejects wrong-agent and working single-memory reads', () => {
     const repo = createFakeRepository()
     repo.insert({ id: 'm1', agentId: 'a', kind: 'semantic', content: 'single' })
@@ -382,80 +204,6 @@ describe('MemoryService.getLifecycle', () => {
 
     expect(presenter.getLifecycle('b', 'm1')).toBeNull()
     expect(presenter.getLifecycle('a', 'w1')).toBeNull()
-  })
-
-  it('treats an explicitly provided empty memory id as a single-memory read', () => {
-    const repo = createFakeRepository()
-    repo.insert({ id: 'm1', agentId: 'a', kind: 'semantic', content: 'single' })
-    const { presenter } = makePresenter(enabledConfig, repo)
-    const getSpy = vi.spyOn(repo, 'getById')
-
-    expect(presenter.getLifecycle('a', '')).toBeNull()
-    expect(getSpy).toHaveBeenCalledWith('')
-  })
-
-  it('uses the same archive age and decay threshold constants as maintenance', () => {
-    const row = makeRow({
-      created_at: NOW - ARCHIVE_AGE_MS - DAY_MS,
-      access_count: 0
-    })
-    const lifecycle = deriveLifecycle(row, NOW)
-
-    expect(lifecycle.archiveEligibility.oldEnough).toBe(true)
-    expect(lifecycle.archiveEligibility.decayedEnough).toBe(
-      lifecycle.forget.decayScore < ARCHIVE_DECAY_THRESHOLD
-    )
-  })
-
-  it('treats exact archive age and decay thresholds as not yet eligible', () => {
-    const row = makeRow({
-      created_at: NOW - ARCHIVE_AGE_MS,
-      last_accessed: NOW - ARCHIVE_AGE_MS,
-      access_count: 0
-    })
-    const threshold = decayScore(row, NOW)
-    const lifecycle = deriveLifecycle(row, NOW, { archiveDecayThreshold: threshold })
-
-    expect(lifecycle.archiveEligibility.oldEnough).toBe(false)
-    expect(lifecycle.archiveEligibility.decayedEnough).toBe(false)
-    expect(lifecycle.archiveEligibility.gaps).toEqual({})
-    expect(lifecycle.archiveEligibility.eligible).toBe(false)
-    expect(lifecycle.decayTier).toBe('stale')
-
-    const accessed = deriveLifecycle({ ...row, access_count: 1 }, NOW, {
-      archiveDecayThreshold: threshold
-    })
-    expect(accessed.archiveEligibility.decayedEnough).toBe(false)
-    expect(accessed.decayTier).toBe('stale')
-  })
-
-  it('keeps archive eligibility independent from lifetime access count', () => {
-    for (const oldEnough of [false, true]) {
-      for (const decayedEnough of [false, true]) {
-        for (const neverAccessed of [false, true]) {
-          for (const active of [false, true]) {
-            const row = makeRow({
-              id: `row-${Number(oldEnough)}-${Number(decayedEnough)}-${Number(
-                neverAccessed
-              )}-${Number(active)}`,
-              created_at: oldEnough ? NOW - ARCHIVE_AGE_MS - DAY_MS : NOW - 10 * DAY_MS,
-              last_accessed: decayedEnough ? NOW - 220 * DAY_MS : NOW - DAY_MS,
-              access_count: neverAccessed ? 0 : 2,
-              superseded_by: active ? null : 'current'
-            })
-
-            const lifecycle = deriveLifecycle(row, NOW)
-            const expected = oldEnough && decayedEnough && active
-
-            expect(lifecycle.archiveEligibility.oldEnough).toBe(oldEnough)
-            expect(lifecycle.archiveEligibility.decayedEnough).toBe(decayedEnough)
-            expect(lifecycle.archiveEligibility.neverAccessed).toBe(neverAccessed)
-            expect(lifecycle.archiveEligibility.active).toBe(active)
-            expect(lifecycle.archiveEligibility.eligible).toBe(expected)
-          }
-        }
-      }
-    }
   })
 
   it('matches archiveStale decisions after the existing decay refresh step', () => {

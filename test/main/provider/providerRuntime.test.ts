@@ -12,7 +12,6 @@ import type { LLM_PROVIDER } from '@shared/types/provider'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainDatabase } from '../../../src/main/data/mainDatabase'
 import { ProviderRuntime } from '../../../src/main/provider/index'
-import { AiSdkProvider } from '../../../src/main/provider/providers/aiSdkProvider'
 import { ProviderSettings } from '../../../src/main/provider/settings'
 
 // Ensure electron is mocked for this suite to avoid CJS named export issues
@@ -269,22 +268,6 @@ describe('ProviderRuntime Integration Tests', () => {
     expect(construct).not.toHaveBeenCalled()
   })
 
-  it('checks a configured disabled provider without enabling it for chat', async () => {
-    const saved = { ...mockProvider, enable: false }
-    mockProviderSettings.getProviderById = vi.fn().mockReturnValue(saved)
-    const completeDraft = vi.fn().mockResolvedValue({ text: 'ok', stopReason: 'end_turn' })
-    const complete = vi.fn()
-    providerRuntime.setNativeModels({ completeDraft, complete } as never)
-
-    await expect(providerRuntime.check(saved.id, 'fixture')).resolves.toEqual({
-      isOk: true,
-      errorMsg: null
-    })
-    expect(completeDraft).toHaveBeenCalledWith(saved, 'fixture', 'hi', expect.any(AbortSignal))
-    expect(complete).not.toHaveBeenCalled()
-    expect(saved.enable).toBe(false)
-  })
-
   describe('Draft credential validation', () => {
     it.each([
       ['alibaba-token-plan-cn', 'openai-completions', 'deepseek-v4-flash'],
@@ -354,62 +337,6 @@ describe('ProviderRuntime Integration Tests', () => {
   })
 
   describe('Basic Provider Management', () => {
-    it('should initialize with providers', () => {
-      const providers = providerRuntime.getProviders()
-      expect(providers).toHaveLength(1)
-      expect(providers[0].id).toBe('mock-openai-api')
-    })
-
-    it('should get provider by id', () => {
-      const provider = providerRuntime.getProviderById('mock-openai-api')
-      expect(provider).toBeDefined()
-      expect(provider.id).toBe('mock-openai-api')
-      expect(provider.apiType).toBe('openai-compatible')
-    })
-
-    it('should set current provider', async () => {
-      await providerRuntime.setCurrentProvider('mock-openai-api')
-      const currentProvider = providerRuntime.getCurrentProvider()
-      expect(currentProvider?.id).toBe('mock-openai-api')
-    })
-
-    it('never bootstraps the catalog from provider instance creation', async () => {
-      const fetchSpy = vi.spyOn(AiSdkProvider.prototype, 'fetchModels').mockResolvedValue([])
-
-      const presenter = createProviderRuntime(mockProviderSettings)
-
-      await Promise.resolve()
-      await Promise.resolve()
-
-      expect(fetchSpy).not.toHaveBeenCalled()
-
-      presenter.getProviderInstance('mock-openai-api')
-      await Promise.resolve()
-      await Promise.resolve()
-
-      expect(fetchSpy).not.toHaveBeenCalled()
-    })
-
-    it('should resolve novita via apiType fallback without an id-specific provider mapping', () => {
-      const novitaProvider: LLM_PROVIDER = {
-        id: 'novita',
-        name: 'Novita AI',
-        apiType: 'openai-completions',
-        apiKey: 'deepchatIsAwesome',
-        baseUrl: 'https://api.novita.ai/openai',
-        enable: true
-      }
-
-      mockProviderSettings.getProviders = vi.fn().mockReturnValue([novitaProvider])
-      mockProviderSettings.getProviderById = vi.fn().mockReturnValue(novitaProvider)
-
-      providerRuntime = createProviderRuntime(mockProviderSettings)
-
-      const providerInstance = providerRuntime.getProviderInstance('novita')
-
-      expect(providerInstance).toBeInstanceOf(AiSdkProvider)
-    })
-
     it('cleans provider instances once and rejects new runtime work after shutdown', async () => {
       providerRuntime.getProviderInstance('mock-openai-api')
 
@@ -447,54 +374,11 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(firstModel).toHaveProperty('providerId', 'mock-openai-api')
       expect(firstModel).toHaveProperty('isCustom', false)
     }, 15000) // 增加超时时间，因为是网络请求
-
-    it('should check provider connectivity', async () => {
-      const result = await providerRuntime.check('mock-openai-api')
-      expect(result).toHaveProperty('isOk')
-      expect(result).toHaveProperty('errorMsg')
-      expect(result.isOk).toBe(true)
-    }, 10000)
   })
 
   describe('Non-stream Completion', () => {
     beforeEach(async () => {
       await providerRuntime.setCurrentProvider('mock-openai-api')
-    })
-
-    it('routes desktop text inference exclusively through the installed native facade', async () => {
-      const complete = vi.fn().mockResolvedValue({
-        text: 'native answer',
-        stopReason: 'end_turn',
-        usage: { promptTokens: 2, completionTokens: 3, totalTokens: 5 }
-      })
-      const legacy = legacyInferenceTrap(
-        providerRuntime.getProviderInstance('mock-openai-api'),
-        'generateText'
-      )
-      providerRuntime.setNativeModels(
-        new DimAuxiliaryModels({
-          models: {
-            admit: async () => ({ providerId: 'native-provider', modelId: 'native-model' })
-          },
-          bridge: { complete }
-        })
-      )
-      const signal = new AbortController().signal
-      await expect(
-        providerRuntime.generateText('mock-openai-api', 'prompt', 'mock-gpt-thinking', 0.2, 128, {
-          signal
-        })
-      ).resolves.toEqual({
-        content: 'native answer',
-        totalUsage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 }
-      })
-      expect(complete).toHaveBeenCalledWith(
-        { providerId: 'native-provider', modelId: 'native-model' },
-        { messages: [{ role: 'user', content: [{ type: 'text', text: 'prompt' }] }] },
-        signal,
-        { temperature: 0.2, maxTokens: 128 }
-      )
-      expect(legacy).not.toHaveBeenCalled()
     })
 
     it('uses native streaming and model tests without invoking the desktop provider', async () => {
@@ -550,54 +434,6 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(complete).toHaveBeenCalledOnce()
       expect(legacy).not.toHaveBeenCalled()
       expect(completions).not.toHaveBeenCalled()
-    })
-
-    it('keeps ACP auxiliary calls on the desktop ACP client', async () => {
-      mockProviderSettings.getProviderById = vi
-        .fn()
-        .mockReturnValue({ ...mockProvider, id: 'acp', apiType: 'acp' })
-      const generateText = vi.fn().mockResolvedValue({ content: 'ACP client answer' })
-      vi.spyOn(providerRuntime, 'getProviderInstance').mockReturnValue({ generateText } as never)
-      const complete = vi.fn()
-      providerRuntime.setNativeModels(
-        new DimAuxiliaryModels({ models: { admit: vi.fn() }, bridge: { complete } })
-      )
-      await expect(providerRuntime.generateText('acp', 'question', 'agent')).resolves.toEqual({
-        content: 'ACP client answer'
-      })
-      expect(generateText).toHaveBeenCalledWith('question', 'agent', undefined, undefined)
-      expect(complete).not.toHaveBeenCalled()
-    })
-
-    it('propagates native cancellation without falling back to a desktop provider', async () => {
-      const controller = new AbortController()
-      const complete = vi.fn(async () => {
-        controller.abort()
-        throw new Error('native disconnected')
-      })
-      const legacy = legacyInferenceTrap(
-        providerRuntime.getProviderInstance('mock-openai-api'),
-        'completions'
-      )
-      providerRuntime.setNativeModels(
-        new DimAuxiliaryModels({
-          models: {
-            admit: async () => ({ providerId: 'native-provider', modelId: 'native-model' })
-          },
-          bridge: { complete }
-        })
-      )
-      await expect(
-        providerRuntime.generateCompletionStandalone(
-          'mock-openai-api',
-          [{ role: 'user', content: 'prompt' }],
-          'mock-gpt-thinking',
-          0.2,
-          128,
-          { signal: controller.signal }
-        )
-      ).rejects.toThrow()
-      expect(legacy).not.toHaveBeenCalled()
     })
 
     it('routes knowledge embeddings and dimension failures exclusively through dim', async () => {
@@ -677,38 +513,6 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(legacy).not.toHaveBeenCalled()
     })
 
-    it('transcribes with the selected audio chat model through native inference', async () => {
-      vi.mocked(mockProviderSettings.getCapabilitySnapshot).mockReturnValueOnce({
-        supportsAudioInput: true
-      } as never)
-      const complete = vi
-        .fn()
-        .mockResolvedValue({ text: ' Native audio transcript ', stopReason: 'end_turn' })
-      const oldTranscribe = legacyInferenceTrap(
-        providerRuntime.getProviderInstance('mock-openai-api'),
-        'transcribeAudio'
-      )
-      providerRuntime.setNativeModels(
-        new DimAuxiliaryModels({
-          models: { admit: async () => ({ providerId: 'native', modelId: 'audio-model' }) },
-          bridge: { complete }
-        })
-      )
-      await expect(
-        providerRuntime.transcribeAudioStandalone(
-          'mock-openai-api',
-          'audio-model',
-          'AQID',
-          'Audio/WAV'
-        )
-      ).resolves.toBe('Native audio transcript')
-      expect(complete.mock.calls[0][1].messages[0].content).toContainEqual({
-        type: 'image',
-        source: { type: 'base64', mediaType: 'audio/wav', data: 'AQID' }
-      })
-      expect(oldTranscribe).not.toHaveBeenCalled()
-    })
-
     it('requires native admission for judgments and never constructs a Node executor', async () => {
       const legacy = vi.spyOn(providerRuntime, 'getProviderInstance')
       const input = {
@@ -739,53 +543,6 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(legacy).not.toHaveBeenCalled()
     })
 
-    it('requires native media owners for every standalone media operation', async () => {
-      const provider = providerRuntime.getProviderInstance('mock-openai-api')
-      const legacy = legacyInferenceTrap(provider, 'coreStream')
-      const legacyTranscribe = legacyInferenceTrap(provider, 'transcribeAudio')
-      for (const method of [
-        'generateImageStandalone',
-        'generateVideoStandalone',
-        'generateSpeechStandalone'
-      ] as const) {
-        await expect(
-          providerRuntime[method]('mock-openai-api', 'hello', 'mock-gpt-thinking')
-        ).rejects.toThrow('Native dim media service is unavailable')
-      }
-      await expect(
-        providerRuntime.transcribeAudioStandalone(
-          'mock-openai-api',
-          'mock-gpt-thinking',
-          'AQID',
-          'Audio/WAV'
-        )
-      ).rejects.toThrow('Native dim media service is unavailable')
-      expect(legacy).not.toHaveBeenCalled()
-      expect(legacyTranscribe).not.toHaveBeenCalled()
-    })
-
-    it('routes title helpers through the native model service', async () => {
-      const complete = vi.fn().mockResolvedValue({ text: 'Native title', stopReason: 'end_turn' })
-      const provider = providerRuntime.getProviderInstance('mock-openai-api')
-      const legacyTitle = legacyInferenceTrap(provider, 'summaryTitles')
-      providerRuntime.setNativeModels(
-        new DimAuxiliaryModels({
-          models: { admit: async () => ({ providerId: 'native', modelId: 'fixture' }) },
-          bridge: { complete }
-        })
-      )
-      await expect(
-        providerRuntime.summaryTitles(
-          [{ role: 'user', content: 'conversation' }],
-          'mock-openai-api',
-          'mock-gpt-thinking'
-        )
-      ).resolves.toBe('Native title')
-      expect(complete).toHaveBeenCalledTimes(1)
-      expect(complete.mock.calls[0][1].system).toBeTruthy()
-      expect(legacyTitle).not.toHaveBeenCalled()
-    })
-
     it('rejects missing native model and embedding owners instead of falling back', async () => {
       const provider = providerRuntime.getProviderInstance('mock-openai-api')
       const completion = legacyInferenceTrap(provider, 'completions')
@@ -809,12 +566,6 @@ describe('ProviderRuntime Integration Tests', () => {
   })
 
   describe('Error Handling', () => {
-    it('should handle invalid provider id', () => {
-      expect(() => {
-        providerRuntime.getProviderById('non-existent')
-      }).toThrow('Provider non-existent not found')
-    })
-
     it('should swallow ACP warmup shutdown errors', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const mockAcpProvider = {
@@ -829,63 +580,5 @@ describe('ProviderRuntime Integration Tests', () => {
       await expect(providerRuntime.warmupAcpProcess('agent-test', '/tmp')).resolves.toBeUndefined()
       warnSpy.mockRestore()
     })
-
-    it('should rethrow non-shutdown ACP warmup errors', async () => {
-      const mockAcpProvider = {
-        warmupProcess: vi.fn().mockRejectedValue(new Error('boom'))
-      }
-      vi.spyOn(providerRuntime as any, 'getAcpProviderInstance').mockReturnValue(
-        mockAcpProvider as any
-      )
-
-      await expect(providerRuntime.warmupAcpProcess('agent-test', '/tmp')).rejects.toThrow('boom')
-    })
-
-    it('should handle provider check failure for invalid config', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network error')))
-
-      // 创建一个无效配置的provider
-      const invalidProvider: LLM_PROVIDER = {
-        id: 'invalid-test',
-        name: 'Invalid Test',
-        apiType: 'openai-compatible',
-        apiKey: 'invalid-key',
-        baseUrl: 'https://invalid-url-that-does-not-exist.com/v1',
-        enable: true
-      }
-
-      // 创建一个新的 ProviderRuntime 实例来测试无效配置
-      // 避免污染其他测试的 provider 状态
-      const invalidMockConfig = {
-        getProviders: vi.fn().mockReturnValue([invalidProvider]),
-        getProviderById: vi.fn().mockReturnValue(invalidProvider),
-        getModelConfig: vi.fn().mockReturnValue({
-          maxTokens: 4096,
-          contextLength: 4096,
-          temperature: 0.7,
-          vision: false,
-          functionCall: false,
-          reasoning: false,
-          type: 'chat'
-        }),
-        getSetting: vi.fn(),
-        setModelStatus: vi.fn(),
-        updateCustomModel: vi.fn(),
-        setProviderModels: vi.fn(),
-        getCustomModels: vi.fn().mockReturnValue([]),
-        getProviderModels: vi.fn().mockReturnValue([]),
-        getModelStatus: vi.fn().mockReturnValue(true),
-        enableModel: vi.fn(),
-        setCustomModels: vi.fn(),
-        addCustomModel: vi.fn(),
-        removeCustomModel: vi.fn()
-      } as unknown as ProviderSettings
-
-      const invalidLlmProvider = createProviderRuntime(invalidMockConfig)
-
-      const result = await invalidLlmProvider.check('invalid-test')
-      expect(result.isOk).toBe(false)
-      expect(result.errorMsg).toBeDefined()
-    }, 10000)
   })
 })

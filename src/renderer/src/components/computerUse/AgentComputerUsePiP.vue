@@ -4,7 +4,7 @@
       v-if="rendererSurfaceMounted"
       v-show="showRendererPip"
       ref="pipRef"
-      class="pointer-events-auto absolute touch-none select-none overflow-hidden rounded-xl border bg-background shadow-2xl"
+      class="pointer-events-auto absolute touch-none select-none overflow-hidden rounded-[10px] border border-border bg-card shadow-md"
       :style="placementStyle"
       data-testid="agent-computer-use-pip"
       @pointerdown="onPointerDown"
