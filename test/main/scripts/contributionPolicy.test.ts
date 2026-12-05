@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } =
@@ -24,6 +24,21 @@ const git = (args: string[], input?: string) =>
     input,
     encoding: 'utf8'
   }).trim()
+
+const checkRange = (base: string, head: string) =>
+  spawnSync(
+    process.execPath,
+    [resolve('scripts/check-commit-metadata.mjs'), '--range', base, head],
+    {
+      cwd: directory,
+      env: gitEnv,
+      encoding: 'utf8'
+    }
+  )
+
+beforeAll(() => {
+  git(['init', '--bare', '--quiet'])
+})
 
 const aiTrailer = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
 
@@ -50,6 +65,23 @@ describe('contribution policy', () => {
     expect(rejected.stderr).toContain('Autosquash subject')
   })
 
+  it('checks the replacement subject of amend commits locally and in a PR range', () => {
+    const short = `fix(scope): ${'a'.repeat(50)}`
+    const long = `fix(scope): ${'a'.repeat(51)}`
+    const tree = git(['mktree'], '')
+    const base = git(['commit-tree', tree], `${long}\n`)
+    for (const [message, status] of [
+      [`amend! ${long}\n\n${short}\n\nRetained original body.\n`, 0],
+      [`amend! ${short}\n\nfix: ${'b'.repeat(51)}\n`, 1]
+    ] as const) {
+      const head = git(['commit-tree', tree, '-p', base], message)
+      for (const result of [hook(message), checkRange(base, head)]) {
+        expect(result.status, result.stdout + result.stderr).toBe(status)
+        if (status) expect(result.stderr).toContain('Autosquash subject')
+      }
+    }
+  })
+
   it('rejects an explicit agent name with an unrecognized email', () => {
     const result = hook('fix: add tests\n\nCo-authored-by: Claude Code <helper@example.org>\n')
     expect(result.status).toBe(1)
@@ -66,7 +98,6 @@ describe('contribution policy', () => {
   })
 
   it('checks only incoming commits and permits release promotion from dev', () => {
-    git(['init', '--bare', '--quiet'])
     const tree = git(['mktree'], '')
     const base = git(['commit-tree', tree], `fix: historical commit\n\n${aiTrailer}\n`)
     const head = git(
@@ -82,15 +113,9 @@ describe('contribution policy', () => {
     const longFixup = git(['commit-tree', tree, '-p', head], `fixup! fix: ${'a'.repeat(51)}\n`)
     git(['update-ref', 'refs/remotes/origin/dev', head])
 
-    const checkRange = (to: string) =>
-      spawnSync(
-        process.execPath,
-        [resolve('scripts/check-commit-metadata.mjs'), '--range', base, to],
-        { cwd: directory, env: gitEnv, encoding: 'utf8' }
-      )
-    expect(checkRange(head).status).toBe(0)
-    expect(checkRange(bad).stderr).toContain('AI co-author')
-    expect(checkRange(longFixup).stderr).toContain('Autosquash subject')
+    expect(checkRange(base, head).status).toBe(0)
+    expect(checkRange(base, bad).stderr).toContain('AI co-author')
+    expect(checkRange(base, longFixup).stderr).toContain('Autosquash subject')
 
     const workflow = parse(readFileSync('.github/workflows/pr-target.yml', 'utf8'))
     expect(workflow.on.pull_request.branches).toBeUndefined()

@@ -16,14 +16,21 @@ const agentEmails = [
   /^(?:\d+\+)?(?:copilot(?:-swe-agent)?|claude|cursoragent|gemini-code-assist|devin-ai-integration)\[bot\]@users\.noreply\.github\.com$/i
 ]
 
-function checkSubject(header) {
-  const target = header.replace(/^(?:(?:amend|fixup|squash)!\s*)+/, '')
-  if (target !== header) {
-    const subject = target.replace(/^\w+(?:\(.*\))?!?: /, '')
-    if (subject.length > subjectLimit) {
-      console.error(`Autosquash subject must be at most ${subjectLimit} characters`)
-      process.exitCode = 1
-    }
+function checkSubject(lines) {
+  const header = lines[0]
+  let target = header.replace(/^(?:(?:amend|fixup|squash)!\s*)+/, '')
+  if (target === header) return
+
+  if (header.startsWith('amend!')) {
+    // Git puts the replacement message after the autosquash target paragraph.
+    const separator = lines.findIndex((line) => !line.trim())
+    if (separator >= 0) target = lines.slice(separator + 1).find((line) => line.trim()) ?? target
+  }
+
+  const subject = target.replace(/^\w+(?:\(.*\))?!?: /, '')
+  if (subject.length > subjectLimit) {
+    console.error(`Autosquash subject must be at most ${subjectLimit} characters`)
+    process.exitCode = 1
   }
 }
 
@@ -47,11 +54,13 @@ if (mode === '--edit' && first && !last) {
     input: message,
     encoding: 'utf8'
   })
-  checkSubject(message.split(/\r?\n/, 1)[0])
+  const subjectMessage = message.startsWith('amend!')
+    ? execFileSync('git', ['stripspace', '--strip-comments'], { input: message, encoding: 'utf8' })
+    : message
+  checkSubject(subjectMessage.split(/\r?\n/))
   trailers.split('\n').forEach(checkTrailer)
 } else if (mode === '--range' && first && last) {
-  // Mark only the first physical line and Git-parsed trailers. %s would fold body lines
-  // into the subject when the author omitted the blank line after the header.
+  // %B preserves the first physical line and the replacement message of amend! commits.
   const git = spawn(
     'git',
     [
@@ -63,9 +72,17 @@ if (mode === '--edit' && first && !last) {
     ],
     { stdio: ['ignore', 'pipe', 'inherit'] }
   )
+  let message = []
   createInterface({ input: git.stdout, crlfDelay: Infinity }).on('line', (line) => {
-    if (line.startsWith('\0S')) checkSubject(line.slice(2))
-    if (line.startsWith('\0T')) checkTrailer(line.slice(2))
+    if (line.startsWith('\0S')) {
+      message = [line.slice(2)]
+    } else if (line.startsWith('\0T')) {
+      if (message.length) checkSubject(message)
+      message = []
+      checkTrailer(line.slice(2))
+    } else if (message[0]?.startsWith('amend!')) {
+      message.push(line)
+    }
   })
   const [code] = await once(git, 'close')
   if (code !== 0) process.exitCode = code ?? 1
