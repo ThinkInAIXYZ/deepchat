@@ -1,2 +1,4 @@
 #!/bin/sh
+set -e
+node scripts/check-co-authors.mjs --edit "$1"
 pnpm exec commitlint --edit "$1"

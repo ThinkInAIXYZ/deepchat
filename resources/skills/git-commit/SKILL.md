@@ -26,13 +26,19 @@ Follow the Conventional Commits specification:
 - **feat**: A new feature
 - **fix**: A bug fix
 - **docs**: Documentation only changes
+- **dx**: Developer experience or tooling improvements
 - **style**: Changes that do not affect the meaning of the code
 - **refactor**: A code change that neither fixes a bug nor adds a feature
 - **perf**: A code change that improves performance
 - **test**: Adding missing tests or correcting existing tests
+- **workflow**: Changes to repository workflows or automation
 - **build**: Changes that affect the build system or external dependencies
 - **ci**: Changes to CI configuration files and scripts
 - **chore**: Other changes that don't modify src or test files
+- **types**: Type-only changes with no runtime behavior
+- **wip**: Work in progress
+- **release**: Release preparation
+- **revert**: Revert a previous commit
 
 ## Guidelines
 
@@ -40,7 +46,8 @@ Follow the Conventional Commits specification:
    - Use imperative mood ("add" not "added")
    - Don't capitalize first letter
    - No period at the end
-   - Limit to 50 characters
+   - Limit the subject description (after `type(scope): `) to 50 characters
+   - Keep the complete header within 100 characters
 
 2. **Body**
    - Explain what and why, not how
@@ -50,6 +57,7 @@ Follow the Conventional Commits specification:
 3. **Footer**
    - Reference issues: `Fixes #123`
    - Breaking changes: `BREAKING CHANGE: description`
+   - Human co-authors are allowed; never add AI co-authors.
 
 ## Workflow
 

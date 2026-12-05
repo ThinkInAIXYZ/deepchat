@@ -3,6 +3,10 @@ import type { IpcRendererEvent } from 'electron'
 import { FLOATING_BUTTON_EVENTS } from '@shared/floatingButtonChannels'
 import type { FloatingWidgetSnapshot } from '@shared/types/floating-widget'
 
+if (!process.contextIsolated) {
+  throw new Error('Floating button preload requires contextIsolation')
+}
+
 const EMPTY_SNAPSHOT: FloatingWidgetSnapshot = {
   expanded: false,
   activeCount: 0,
@@ -213,17 +217,4 @@ const floatingButtonAPI = {
   }
 }
 
-// Try different ways to expose API
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('floatingButtonAPI', floatingButtonAPI)
-  } catch (error) {
-    console.error('=== FloatingPreload: Error exposing API via contextBridge ===:', error)
-  }
-} else {
-  try {
-    ;(window as any).floatingButtonAPI = floatingButtonAPI
-  } catch (error) {
-    console.error('=== FloatingPreload: Error attaching API to window ===:', error)
-  }
-}
+contextBridge.exposeInMainWorld('floatingButtonAPI', floatingButtonAPI)

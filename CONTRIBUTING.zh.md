@@ -183,6 +183,7 @@ pnpm run dev
 - OxLint 用于代码检查（`pnpm run lint`）；类型检查 `pnpm run typecheck`（node + web 双目标）。
 - 测试使用 Vitest（`test/main`、`test/renderer`），命名 `*.test.ts` / `*.spec.ts`。
 - 命名约定：组件/类型 PascalCase，变量/函数 camelCase，常量 SCREAMING_SNAKE_CASE。
+- 使用 Conventional Commits（`type(scope): subject`），subject 不超过 50 个字符。不要添加 AI 共同作者；允许人类的 `Co-authored-by` trailer。
 
 ## Pull Request 流程
 
@@ -191,7 +192,7 @@ pnpm run dev
 3. 本地确认 format + lint + typecheck + 相关测试，如未执行请在 PR 备注。
 4. 目标分支为 `dev`；外部贡献者请先 Fork，再向 `dev` 提 PR。
 5. 至少需一位维护者批准后合并。
-6. 指向 `main` 的 PR 仅保留给 `release/<version>` 分支做评审与 CI，实际发布请按 [docs/release-flow.md](./docs/release-flow.md) 中的 `ff-only` 流程执行。
+6. 指向 `main` 的 PR 仅保留给 head 提交已在 `dev` 上的 `release/<version>` 分支做评审与 CI，实际发布请按 [docs/release-flow.md](./docs/release-flow.md) 中的 `ff-only` 流程执行。
 
 ## 有问题？
 

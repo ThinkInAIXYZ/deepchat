@@ -15,7 +15,7 @@ workflow rather than a local command that rebuilds a developer's native dependen
 
 | Job | Required behavior |
 | --- | --- |
-| `static` | Lint, formatting, i18n parity, renderer architecture baseline, icon generation, and type checking |
+| `static` | Incoming-commit policy, lint, formatting, i18n parity, renderer architecture baseline, icon generation, and type checking |
 | `test-main` | Complete main suite, then `test:harness:node` against the actual pinned dim Rust host and injected plugins |
 | `test-renderer` | Complete renderer suite with the committed worker and heap settings |
 | `test-native-memory` | DuckDB/VSS preparation, portable Memory, encrypted SQLite smoke, Native Tape/OCR/Memory, retrieval evaluation, performance bounds, and report upload |
@@ -52,6 +52,8 @@ validation is tracked in [plan.md](./plan.md).
 - `pr-required` uses `if: always()` and explicitly inspects every dependency result. Failure,
   cancellation, or unexpected skip must produce failure.
 - No path-based skipping or test sharding weakens the always-on suite boundary.
+- Incoming commits must satisfy the Conventional Commits subject limit and must not include AI
+  co-author trailers. Historical commits outside the PR range are not rechecked.
 - Parsed workflow and entrypoint contract tests protect topology, Native ordering, aggregate
   semantics, critical commands, and prohibited legacy steps.
 

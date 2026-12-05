@@ -33,8 +33,8 @@ artifacts, Agent runs, and approvals.
 
 - Agent callers may consume a DeepChat-owned artifact with `--artifact <id>` and inspect metadata
   with `artifact describe`.
-- Do not use `--file`, `--out`, `--overwrite`, `artifact get`, or `artifact delete`. Agent callers
-  cannot upload arbitrary local bytes, download artifact bytes, or choose output paths.
+- Do not use `--file`, `--out`, `artifact get`, or `artifact delete`. `--overwrite` is valid only
+  for `skill install --url` and still requires renderer approval.
 - Do not call `agent run` or `run watch`. An Agent cannot recursively create a detached Agent run,
   and waiting on its own currently executing run would deadlock it. Use `run get` for a nonblocking
   snapshot or `run cancel` to request cancellation.
@@ -81,23 +81,26 @@ deepchat skill list --json
 deepchat mcp list --json
 ```
 
-Agent callers may request renderer approval for preference-only settings, query-free HTTPS Skill
-installation, and adding a new disabled HTTPS remote MCP configuration. Only perform one when it
-directly satisfies the user's request:
+Agent callers may request renderer approval for preference-only settings and query-free HTTPS Skill
+installation. Only perform one when it directly satisfies the user's request:
 
 ```text
 deepchat settings set --key <public-key> --value <json-scalar> --json
 deepchat skill install --url <https-url> --json
-deepchat mcp add --name <server-name> --stdin --json
 ```
 
-The Agent setting allowlist is limited to presentation preferences such as font size/family,
-artifact effects, auto-scroll, notifications, and copy-with-reasoning. Agent Skill URLs cannot carry
+`deepchat mcp add --stdin` requires controlled standard input. Use it only when the current `exec`
+interface explicitly exposes an owned-stdin field; the tool name alone does not provide one.
+Otherwise use the DeepChat UI or a human terminal. Never use pipes or redirection to work around
+that limitation.
+
+The Agent setting allowlist is limited to `fontSizeLevel`, `fontFamily`, `codeFontFamily`,
+`autoScrollEnabled`, `notificationsEnabled`, and `copyWithCotEnabled`. Agent Skill URLs cannot carry
 credentials, query parameters, or fragments. The main process classifies MCP input before approval
 and rejects stdio commands, non-HTTPS endpoints, headers, authorization bindings, or configurations
 too large to review safely. Provider/model configuration, credential writes, local Skill archives,
-Skill enable/disable/removal, MCP update/runtime control/removal, and every destructive operation
-require the DeepChat UI or a human terminal.
+Skill enable/disable/removal, and MCP update/runtime control/removal require the DeepChat UI or a
+human terminal. Every destructive operation requires the DeepChat UI or a human terminal.
 
 ## Benchmark discipline
 

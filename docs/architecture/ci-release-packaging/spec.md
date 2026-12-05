@@ -125,10 +125,11 @@ assembly fails closed against an explicit six-target contract.
 
 ### AC-7 — Pull-Request Package Gate
 
-- `prcheck.yml` owns only static analysis, complete main and renderer suites, Native Memory
-  validation, the source build, and the stable `pr-required` aggregate.
-- Both PR workflows target the repository's `dev` collaboration branch only. Release-to-`main`
-  policy remains owned by the release workflow and release process, not routine PR checks.
+- `.github/workflows/prcheck.yml` owns static analysis, incoming-commit policy, complete main and
+  renderer suites, Native Memory validation, the source build, and the stable `pr-required` aggregate.
+- `.github/workflows/pr-target.yml` runs for every PR target edit or update. Routine PRs must target
+  `dev`; a `release/<version>` branch may target `main` only when its head commit is already on
+  `dev`. This gate is independent of the quality workflows, which continue to target `dev` only.
 - A separate `package-check.yml` starts for every PR targeting `dev`. It does not use workflow-level
   path filters, so its stable `package-required` result can safely be configured as a required check.
 - The classifier is loaded only from the PR base revision, so a classifier-only change cannot use

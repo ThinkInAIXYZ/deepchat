@@ -115,6 +115,25 @@ describe('PR Check workflow contracts', () => {
     }
   })
 
+  it('checks every incoming PR commit before static analysis', () => {
+    expect(workflow.jobs.static.steps?.[0].with?.['fetch-depth']).toBe(0)
+    expect(getStep(workflow.jobs.static, 'Check PR commits').env).toEqual({
+      BASE_SHA: '${{ github.event.pull_request.base.sha }}',
+      HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+    })
+    expect(getRunCommands(workflow.jobs.static)).toEqual([
+      'pnpm install --frozen-lockfile',
+      'node scripts/check-co-authors.mjs --range "$BASE_SHA" "$HEAD_SHA"\n' +
+        'pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA"\n',
+      'pnpm run lint',
+      'pnpm run format:check',
+      'pnpm run i18n',
+      'pnpm run architecture:renderer-baseline:check',
+      'pnpm run icons:check',
+      'pnpm run typecheck'
+    ])
+  })
+
   it('keeps Native Memory validation ordered and workflow-owned', () => {
     const nativeJob = workflow.jobs['test-native-memory']
     const orderedStepNames = [

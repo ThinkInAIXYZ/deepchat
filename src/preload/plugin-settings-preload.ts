@@ -9,6 +9,10 @@ import {
 } from '@shared/contracts/routes'
 import type { PluginSettingsApiStatus } from '@shared/types/plugin'
 
+if (!process.contextIsolated) {
+  throw new Error('Plugin settings preload requires contextIsolation')
+}
+
 const PLUGIN_ID_ARG_PREFIX = '--deepchat-plugin-id='
 
 function readPluginId(): string {
@@ -64,10 +68,4 @@ const deepchatPluginApi = Object.freeze({
   }
 })
 
-if (process.contextIsolated) {
-  contextBridge.exposeInMainWorld('deepchatPlugin', deepchatPluginApi)
-} else {
-  ;(
-    window as Window & typeof globalThis & { deepchatPlugin: typeof deepchatPluginApi }
-  ).deepchatPlugin = deepchatPluginApi
-}
+contextBridge.exposeInMainWorld('deepchatPlugin', deepchatPluginApi)

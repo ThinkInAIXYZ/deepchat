@@ -1,0 +1,95 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+import { parse } from 'yaml'
+
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } =
+  await vi.importActual<typeof import('node:fs')>('node:fs')
+const { join, resolve } = await vi.importActual<typeof import('node:path')>('node:path')
+
+const directory = mkdtempSync(join(tmpdir(), 'deepchat-contribution-'))
+const gitEnv = { ...process.env, GIT_DIR: join(directory, 'fixture.git') }
+afterAll(() => rmSync(directory, { recursive: true, force: true }))
+
+const hook = (message: string) => {
+  const file = join(directory, 'message with spaces')
+  writeFileSync(file, message)
+  return spawnSync('sh', ['.githooks/commit-msg', file], { encoding: 'utf8' })
+}
+
+const git = (args: string[], input?: string) =>
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], {
+    cwd: directory,
+    env: gitEnv,
+    input,
+    encoding: 'utf8'
+  }).trim()
+
+const aiTrailer = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+
+describe('contribution policy', () => {
+  it('limits the parsed subject and preserves human co-authors and quoted examples', () => {
+    const body = [
+      aiTrailer,
+      'The above is an example.',
+      'Co-authored-by: Claude Martin <claude@example.org>'
+    ].join('\n\n')
+    const accepted = hook(`fix(provider): ${'a'.repeat(50)}\n\n${body}\n`)
+    expect(accepted.status, accepted.stderr + accepted.stdout).toBe(0)
+
+    const rejected = hook(`fix: ${'a'.repeat(51)}\n`)
+    expect(rejected.status).toBe(1)
+    expect(rejected.stdout + rejected.stderr).toContain('subject-max-length')
+  })
+
+  it('checks real trailers even on messages ignored by commitlint', () => {
+    const result = hook(
+      'fixup! fix: add tests\n\ncO-AuThOrEd-By: Build Helper\n <cursoragent@cursor.com>\n' +
+        'Co-authored-by: Claude Martin <claude@example.org>\n'
+    )
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('AI co-author')
+  })
+
+  it('checks only incoming commits and permits release promotion from dev', () => {
+    git(['init', '--bare', '--quiet'])
+    const tree = git(['mktree'], '')
+    const base = git(['commit-tree', tree], `fix: historical commit\n\n${aiTrailer}\n`)
+    const head = git(['commit-tree', tree, '-p', base], 'feat: contribution\n')
+    const bad = git(
+      ['commit-tree', tree, '-p', head],
+      'fix: another change\n\nCo-Authored-By: Build Helper\n <cursoragent@cursor.com>\n' +
+        'Co-authored-by: Claude Martin <claude@example.org>\n'
+    )
+    git(['update-ref', 'refs/remotes/origin/dev', head])
+
+    const checkRange = (to: string) =>
+      spawnSync(process.execPath, [resolve('scripts/check-co-authors.mjs'), '--range', base, to], {
+        cwd: directory,
+        env: gitEnv,
+        encoding: 'utf8'
+      })
+    expect(checkRange(head).status).toBe(0)
+    expect(checkRange(bad).stderr).toContain('AI co-author')
+
+    const workflow = parse(readFileSync('.github/workflows/pr-target.yml', 'utf8'))
+    expect(workflow.on.pull_request.branches).toBeUndefined()
+    expect(workflow.on.pull_request.types).toContain('edited')
+    const step = workflow.jobs['pr-target'].steps.find(
+      (item: { name?: string }) => item.name === 'Check PR target'
+    )
+    const target = (baseBranch: string, headBranch: string, sha: string) =>
+      spawnSync('bash', ['-ec', step.run], {
+        cwd: directory,
+        env: { ...gitEnv, BASE_BRANCH: baseBranch, HEAD_BRANCH: headBranch, HEAD_SHA: sha }
+      }).status
+
+    expect(target('dev', 'fix/bug', bad)).toBe(0)
+    expect(target('main', 'fix/bug', head)).toBe(1)
+    expect(target('main', 'release/fix-typo', head)).toBe(1)
+    expect(target('main', 'release/v1.2.3', head)).toBe(0)
+    expect(target('main', 'release/v1.2.3-beta.1', head)).toBe(0)
+    expect(target('main', 'release/v1.2.3', bad)).toBe(1)
+    expect(target('feature/other', 'fix/bug', head)).toBe(1)
+  })
+})

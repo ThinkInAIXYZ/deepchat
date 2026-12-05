@@ -17,6 +17,10 @@ import {
 import { SPLASH_DEBUG_MODE_CHANNEL, type SplashDebugMode } from '@shared/contracts/splash'
 import { configGetLanguageRoute } from '@shared/contracts/routes/config.routes'
 
+if (!process.contextIsolated) {
+  throw new Error('Splash preload requires contextIsolation')
+}
+
 interface SplashActivityItem {
   key: string
   name: string
@@ -122,12 +126,7 @@ const splashApi = Object.freeze({
   }
 })
 
-if (process.contextIsolated) {
-  contextBridge.exposeInMainWorld('deepchatSplash', splashApi)
-} else {
-  // @ts-ignore (defined for the splash renderer)
-  window.deepchatSplash = splashApi
-}
+contextBridge.exposeInMainWorld('deepchatSplash', splashApi)
 
 window.addEventListener('DOMContentLoaded', () => {
   webFrame.setVisualZoomLevelLimits(1, 1)
