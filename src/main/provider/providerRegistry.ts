@@ -771,6 +771,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'brocoding',
+    // GET /v1/models needs a valid key, so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'cysuo',
     // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
     createDefinition({

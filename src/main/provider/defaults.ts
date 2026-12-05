@@ -931,6 +931,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'brocoding',
+    name: 'Brocoding',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://brocod.ing/v1',
+    enable: false,
+    websites: {
+      official: 'https://brocod.ing',
+      apiKey: 'https://brocod.ing/keys',
+      docs: 'https://brocod.ing/docs',
+      models: 'https://brocod.ing/models'
+    }
+  },
+  {
     id: 'cysuo',
     name: 'Cysuo',
     apiType: 'openai-completions',

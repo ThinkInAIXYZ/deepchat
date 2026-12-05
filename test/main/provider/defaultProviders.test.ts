@@ -160,4 +160,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Brocoding as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'brocoding',
+        name: 'Brocoding',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://brocod.ing/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://brocod.ing',
+          apiKey: 'https://brocod.ing/keys',
+          docs: 'https://brocod.ing/docs',
+          models: 'https://brocod.ing/models',
+          defaultBaseUrl: 'https://brocod.ing/v1'
+        })
+      })
+    )
+  })
 })
