@@ -658,4 +658,238 @@ describe('BrowserTab', () => {
     expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
     expect(attached).toBe(true)
   })
+
+  it('allows dialog dismissal after setup timeout and waits for original setup before retrying screenshot', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    let resolveDomEnable!: (value: Record<string, unknown>) => void
+    const dispatchedMethods: string[] = []
+
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.detach.mockImplementation(() => {
+      attached = false
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      dispatchedMethods.push(method)
+      if (method === 'Page.enable') {
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+          type: 'alert',
+          message: 'Please confirm'
+        })
+        return Promise.resolve({})
+      }
+      if (method === 'DOM.enable') {
+        return new Promise((resolve) => {
+          resolveDomEnable = resolve
+        })
+      }
+      if (method === 'Page.handleJavaScriptDialog') {
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {
+          result: true
+        })
+        return Promise.resolve({})
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    const initialScreenshot = tab.sendCdpCommand('Page.captureScreenshot')
+    const initialExpectation = expect(initialScreenshot).rejects.toThrow(
+      'Timed out waiting for CDP command CDP.setup after 30000ms because a JavaScript alert dialog is open ("Please confirm"). Handle it first with Page.handleJavaScriptDialog.'
+    )
+
+    await vi.advanceTimersByTimeAsync(30000)
+    await initialExpectation
+    expect(attached).toBe(true)
+    expect(webContents.debugger.detach).not.toHaveBeenCalled()
+
+    await expect(tab.takeScreenshot()).rejects.toThrow(
+      'Cannot run CDP command Page.captureScreenshot while a JavaScript alert dialog is open ("Please confirm"). Handle it first with Page.handleJavaScriptDialog.'
+    )
+    expect(screenshotManager.captureScreenshot).not.toHaveBeenCalled()
+
+    await expect(
+      tab.sendCdpCommand('Page.handleJavaScriptDialog', { accept: true })
+    ).resolves.toEqual({})
+    expect(dispatchedMethods).toEqual(['Page.enable', 'DOM.enable', 'Page.handleJavaScriptDialog'])
+
+    const retryCommand = tab.sendCdpCommand('Page.captureScreenshot')
+    const retryTakeScreenshot = tab.takeScreenshot()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(dispatchedMethods).toEqual(['Page.enable', 'DOM.enable', 'Page.handleJavaScriptDialog'])
+    expect(screenshotManager.captureScreenshot).not.toHaveBeenCalled()
+
+    resolveDomEnable({})
+    await expect(retryCommand).resolves.toEqual({})
+    await expect(retryTakeScreenshot).resolves.toBe('image-data')
+    expect(webContents.debugger.attach).toHaveBeenCalledTimes(1)
+    expect(webContents.debugger.detach).not.toHaveBeenCalled()
+    expect(dispatchedMethods).toEqual([
+      'Page.enable',
+      'DOM.enable',
+      'Page.handleJavaScriptDialog',
+      'Runtime.enable',
+      'Page.captureScreenshot'
+    ])
+  })
+
+  it('recovers with a fresh setup when a retained dialog-blocked setup fails after dismissal', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    let domEnableAttempts = 0
+    let rejectInitialDomEnable!: (error: Error) => void
+    const dispatchedMethods: string[] = []
+
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.detach.mockImplementation(() => {
+      attached = false
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      dispatchedMethods.push(method)
+      if (method === 'Page.enable' && domEnableAttempts === 0) {
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+          type: 'confirm',
+          message: 'Continue?'
+        })
+        return Promise.resolve({})
+      }
+      if (method === 'DOM.enable') {
+        domEnableAttempts += 1
+        if (domEnableAttempts === 1) {
+          return new Promise((_resolve, reject) => {
+            rejectInitialDomEnable = reject
+          })
+        }
+      }
+      if (method === 'Page.handleJavaScriptDialog') {
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {
+          result: true
+        })
+        return Promise.resolve({})
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    const initialScreenshot = tab.sendCdpCommand('Page.captureScreenshot')
+    const initialExpectation = expect(initialScreenshot).rejects.toThrow(
+      'Handle it first with Page.handleJavaScriptDialog.'
+    )
+    await vi.advanceTimersByTimeAsync(30000)
+    await initialExpectation
+
+    await expect(
+      tab.sendCdpCommand('Page.handleJavaScriptDialog', { accept: true })
+    ).resolves.toEqual({})
+
+    const retryScreenshot = tab.sendCdpCommand('Page.captureScreenshot')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(dispatchedMethods).toEqual(['Page.enable', 'DOM.enable', 'Page.handleJavaScriptDialog'])
+
+    rejectInitialDomEnable(new Error('DOM.enable aborted after dialog'))
+    await expect(retryScreenshot).resolves.toEqual({})
+    await expect(tab.takeScreenshot()).resolves.toBe('image-data')
+    expect(webContents.debugger.attach).toHaveBeenCalledTimes(2)
+    expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
+    expect(attached).toBe(true)
+    expect(dispatchedMethods).toEqual([
+      'Page.enable',
+      'DOM.enable',
+      'Page.handleJavaScriptDialog',
+      'Page.enable',
+      'DOM.enable',
+      'Runtime.enable',
+      'Page.captureScreenshot'
+    ])
+  })
+
+  it('detaches a still-hung retained setup after dialog dismissal without letting late rejections detach the recovered session', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    let domEnableAttempts = 0
+    let rejectStaleDomEnable!: (error: Error) => void
+
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.detach.mockImplementation(() => {
+      attached = false
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      if (method === 'Page.enable' && domEnableAttempts === 0) {
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+          type: 'alert',
+          message: 'Still blocked'
+        })
+        return Promise.resolve({})
+      }
+      if (method === 'DOM.enable') {
+        domEnableAttempts += 1
+        if (domEnableAttempts === 1) {
+          return new Promise((_resolve, reject) => {
+            rejectStaleDomEnable = reject
+          })
+        }
+      }
+      if (method === 'Page.handleJavaScriptDialog') {
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {
+          result: true
+        })
+        return Promise.resolve({})
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    const initialAttempt = tab.sendCdpCommand('Page.captureScreenshot')
+    const initialExpectation = expect(initialAttempt).rejects.toThrow(
+      'Handle it first with Page.handleJavaScriptDialog.'
+    )
+    await vi.advanceTimersByTimeAsync(30000)
+    await initialExpectation
+
+    await expect(
+      tab.sendCdpCommand('Page.handleJavaScriptDialog', { accept: true })
+    ).resolves.toEqual({})
+
+    const stalledRetry = tab.takeScreenshot()
+    const stalledRetryExpectation = expect(stalledRetry).rejects.toThrow(
+      'Timed out setting up CDP session after 30000ms.'
+    )
+    await vi.advanceTimersByTimeAsync(30000)
+    await stalledRetryExpectation
+    expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
+    expect(attached).toBe(false)
+
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).resolves.toEqual({})
+    expect(webContents.debugger.attach).toHaveBeenCalledTimes(2)
+    expect(attached).toBe(true)
+
+    rejectStaleDomEnable(new Error('late stale DOM.enable failure'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(webContents.debugger.detach).toHaveBeenCalledTimes(1)
+    expect(attached).toBe(true)
+  })
 })

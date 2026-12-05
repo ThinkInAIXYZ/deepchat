@@ -41,6 +41,10 @@ export class BrowserTab {
   private isAttached = false
   private pendingSessionPromise: Promise<void> | null = null
   private cancelPendingSessionSetup: ((error: Error) => void) | null = null
+  private inFlightSessionSetup: {
+    generation: number
+    promise: Promise<unknown>
+  } | null = null
   private awaitingMainFrameInteractive = false
   private interactiveReady = false
   private lastInteractiveAt: number | null = null
@@ -72,6 +76,7 @@ export class BrowserTab {
   private readonly onDebuggerDetach = (): void => {
     this.sessionGeneration += 1
     this.isAttached = false
+    this.inFlightSessionSetup = null
     this.abortPendingSessionSetup(new Error('CDP session detached before setup completed'))
     this.activeJavaScriptDialog = null
   }
@@ -669,6 +674,13 @@ export class BrowserTab {
     signal?.throwIfAborted()
     this.ensureAvailable()
 
+    if (this.activeJavaScriptDialog) {
+      throw this.buildDialogBlockedError(
+        cdpMethod ?? 'Runtime.evaluate',
+        this.activeJavaScriptDialog
+      )
+    }
+
     if (this.interactiveReady) {
       return
     }
@@ -858,6 +870,7 @@ export class BrowserTab {
     } finally {
       this.sessionGeneration += 1
       this.isAttached = false
+      this.inFlightSessionSetup = null
       this.abortPendingSessionSetup(new Error('CDP session detached before setup completed'))
       this.activeJavaScriptDialog = null
     }
@@ -890,6 +903,33 @@ export class BrowserTab {
     }
   }
 
+  private launchInFlightSessionSetup(generation: number): {
+    generation: number
+    promise: Promise<unknown>
+  } {
+    const promise = Promise.resolve(this.cdpManager.createSession(this.webContents))
+    const inFlight = { generation, promise }
+    this.inFlightSessionSetup = inFlight
+
+    void promise.then(
+      () => {
+        if (this.inFlightSessionSetup === inFlight) {
+          this.inFlightSessionSetup = null
+        }
+        if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
+          this.isAttached = true
+        }
+      },
+      () => {
+        if (this.inFlightSessionSetup === inFlight) {
+          this.inFlightSessionSetup = null
+        }
+      }
+    )
+
+    return inFlight
+  }
+
   private startSessionSetup(): Promise<void> {
     const generation = this.sessionGeneration
     let setupPromise: Promise<void> | null = null
@@ -917,6 +957,69 @@ export class BrowserTab {
         handler()
       }
 
+      const watchInFlight = (
+        inFlight: { generation: number; promise: Promise<unknown> },
+        allowFreshRetryOnFailure: boolean
+      ) => {
+        inFlight.promise.then(
+          () => {
+            finish(() => {
+              if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
+                this.isAttached = true
+              }
+              resolve()
+            })
+          },
+          (error) => {
+            if (settled) {
+              return
+            }
+
+            if (allowFreshRetryOnFailure) {
+              if (generation !== this.sessionGeneration) {
+                finish(() => reject(new Error('CDP session detached before setup completed')))
+                return
+              }
+              if (this.webContents.isDestroyed()) {
+                finish(() => reject(new Error('WebContents destroyed')))
+                return
+              }
+              if (this.activeJavaScriptDialog) {
+                const activeDialog = this.activeJavaScriptDialog
+                finish(() => reject(this.buildDialogBlockedError('CDP.setup', activeDialog)))
+                return
+              }
+
+              console.warn(
+                `[YoBrowser][${this.pageId}] retained CDP session setup failed; retrying fresh setup`,
+                error
+              )
+              startFreshSetup()
+              return
+            }
+
+            finish(() => {
+              console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
+              reject(error)
+            })
+          }
+        )
+      }
+
+      const startFreshSetup = () => {
+        let freshInFlight: { generation: number; promise: Promise<unknown> }
+        try {
+          freshInFlight = this.launchInFlightSessionSetup(generation)
+        } catch (error) {
+          finish(() => {
+            console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
+            reject(error)
+          })
+          return
+        }
+        watchInFlight(freshInFlight, false)
+      }
+
       this.cancelPendingSessionSetup = (error: Error) => {
         finish(() => reject(error))
       }
@@ -924,18 +1027,21 @@ export class BrowserTab {
       timeoutId = setTimeout(() => {
         const activeDialog = this.activeJavaScriptDialog
         finish(() => {
-          if (generation === this.sessionGeneration) {
-            this.sessionGeneration += 1
-            this.isAttached = false
-            if (!activeDialog) {
-              this.detachIncompleteSession()
-            }
-          }
           if (activeDialog) {
+            this.isAttached = false
             reject(
               this.buildDialogBlockedError('CDP.setup', activeDialog, CDP_SESSION_SETUP_TIMEOUT_MS)
             )
             return
+          }
+
+          if (generation === this.sessionGeneration) {
+            this.sessionGeneration += 1
+            this.isAttached = false
+            if (this.inFlightSessionSetup?.generation === generation) {
+              this.inFlightSessionSetup = null
+            }
+            this.detachIncompleteSession()
           }
           const timeoutError = new Error(
             `Timed out setting up CDP session after ${CDP_SESSION_SETUP_TIMEOUT_MS}ms.`
@@ -946,32 +1052,14 @@ export class BrowserTab {
       }, CDP_SESSION_SETUP_TIMEOUT_MS)
       timeoutId.unref?.()
 
-      let createPromise: Promise<unknown>
-      try {
-        createPromise = Promise.resolve(this.cdpManager.createSession(this.webContents))
-      } catch (error) {
-        finish(() => {
-          console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
-          reject(error)
-        })
+      const retainedInFlight =
+        this.inFlightSessionSetup?.generation === generation ? this.inFlightSessionSetup : null
+      if (retainedInFlight) {
+        watchInFlight(retainedInFlight, true)
         return
       }
 
-      createPromise
-        .then(() => {
-          finish(() => {
-            if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
-              this.isAttached = true
-            }
-            resolve()
-          })
-        })
-        .catch((error) => {
-          finish(() => {
-            console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
-            reject(error)
-          })
-        })
+      startFreshSetup()
     })
 
     void setupPromise.catch(() => undefined)
@@ -996,11 +1084,7 @@ export class BrowserTab {
 
     this.bindDebuggerEvents()
     if (!this.isAttached) {
-      if (
-        options?.allowPendingAttached &&
-        this.pendingSessionPromise &&
-        this.webContents.debugger?.isAttached?.()
-      ) {
+      if (options?.allowPendingAttached && this.webContents.debugger?.isAttached?.()) {
         return this.webContents.debugger
       }
 

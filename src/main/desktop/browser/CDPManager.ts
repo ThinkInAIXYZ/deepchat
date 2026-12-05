@@ -3,28 +3,46 @@ import { ScreenshotOptions } from '@shared/types/browser'
 
 export class CDPManager {
   private readonly attachTokens = new WeakMap<WebContents, number>()
+  private readonly initializedTokens = new WeakMap<WebContents, number>()
 
   async createSession(webContents: WebContents): Promise<Debugger> {
     const session = webContents.debugger
-    if (!session.isAttached()) {
-      const token = (this.attachTokens.get(webContents) ?? 0) + 1
-      this.attachTokens.set(webContents, token)
-      session.attach('1.3')
-      try {
-        await session.sendCommand('Page.enable')
-        await session.sendCommand('DOM.enable')
-        await session.sendCommand('Runtime.enable')
-      } catch (error) {
-        if (this.attachTokens.get(webContents) === token && session.isAttached()) {
-          try {
-            session.detach()
-          } catch {
-            // Ignore cleanup errors when detaching an incomplete session.
-          }
-        }
-        throw error
-      }
+    const currentToken = this.attachTokens.get(webContents)
+    if (
+      session.isAttached() &&
+      currentToken !== undefined &&
+      this.initializedTokens.get(webContents) === currentToken
+    ) {
+      return session
     }
+
+    const token = (currentToken ?? 0) + 1
+    this.attachTokens.set(webContents, token)
+    this.initializedTokens.delete(webContents)
+
+    if (!session.isAttached()) {
+      session.attach('1.3')
+    }
+
+    try {
+      await session.sendCommand('Page.enable')
+      await session.sendCommand('DOM.enable')
+      await session.sendCommand('Runtime.enable')
+    } catch (error) {
+      if (this.attachTokens.get(webContents) === token && session.isAttached()) {
+        try {
+          session.detach()
+        } catch {
+          // Ignore cleanup errors when detaching an incomplete session.
+        }
+      }
+      throw error
+    }
+
+    if (this.attachTokens.get(webContents) === token && session.isAttached()) {
+      this.initializedTokens.set(webContents, token)
+    }
+
     return session
   }
 
