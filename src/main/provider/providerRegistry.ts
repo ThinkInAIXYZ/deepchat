@@ -1055,7 +1055,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'google',
-      checkModelId: 'gemini-1.5-flash-001',
+      checkModelId: 'gemini-3.8-flash',
       checkPrompt: 'Hello from Vertex AI',
       checkTemperature: 0.2,
       checkMaxTokens: 16

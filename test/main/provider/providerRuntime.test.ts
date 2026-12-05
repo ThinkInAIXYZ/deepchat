@@ -272,7 +272,8 @@ describe('ProviderRuntime Integration Tests', () => {
     it.each([
       ['alibaba-token-plan-cn', 'openai-completions', 'deepseek-v4-flash'],
       ['anthropic', 'anthropic', 'claude-sonnet-5-5'],
-      ['gemini', 'gemini', 'gemini-3.8-flash']
+      ['gemini', 'gemini', 'gemini-3.8-flash'],
+      ['vertex', 'vertex', 'gemini-3.8-flash']
     ])(
       'validates %s without background catalog writes or replacing the live instance',
       async (id, apiType, modelId) => {
