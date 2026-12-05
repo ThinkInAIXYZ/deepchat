@@ -72,7 +72,9 @@ describe('contribution policy', () => {
     const base = git(['commit-tree', tree], `${long}\n`)
     for (const [message, status] of [
       [`amend! ${long}\n\n${short}\n\nRetained original body.\n`, 0],
-      [`amend! ${short}\n\nfix: ${'b'.repeat(51)}\n`, 1]
+      [`amend! ${short}\n\nfix: ${'b'.repeat(51)}\n`, 1],
+      [`amend! fixup! ${short}\n\nfixup! ${short}\n`, 0],
+      [`amend! fixup! ${short}\n\nsquash! fixup! ${long}\n`, 1]
     ] as const) {
       const head = git(['commit-tree', tree, '-p', base], message)
       for (const result of [hook(message), checkRange(base, head)]) {

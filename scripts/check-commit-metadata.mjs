@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline'
 import commitlintConfig from '../commitlint.config.js'
 
 const subjectLimit = commitlintConfig.rules['subject-max-length'][2]
+const autosquashPrefix = /^(?:(?:amend|fixup|squash)!\s*)+/
 
 const agentNames = [
   /^claude (?:code|(?:opus|sonnet|haiku)(?: [\d.]+)?)$/i,
@@ -18,16 +19,16 @@ const agentEmails = [
 
 function checkSubject(lines) {
   const header = lines[0]
-  let target = header.replace(/^(?:(?:amend|fixup|squash)!\s*)+/, '')
-  if (target === header) return
+  if (!autosquashPrefix.test(header)) return
 
+  let target = header
   if (header.startsWith('amend!')) {
     // Git puts the replacement message after the autosquash target paragraph.
     const separator = lines.findIndex((line) => !line.trim())
     if (separator >= 0) target = lines.slice(separator + 1).find((line) => line.trim()) ?? target
   }
 
-  const subject = target.replace(/^\w+(?:\(.*\))?!?: /, '')
+  const subject = target.replace(autosquashPrefix, '').replace(/^\w+(?:\(.*\))?!?: /, '')
   if (subject.length > subjectLimit) {
     console.error(`Autosquash subject must be at most ${subjectLimit} characters`)
     process.exitCode = 1
