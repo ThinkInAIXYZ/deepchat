@@ -436,6 +436,16 @@ const DEFAULT_MCP_SERVERS = {
         Authorization: 'Bearer YOUR_TAPLINE_API_KEY',
         'User-Agent': 'deepchat-mcp'
       }
+    },
+    webrouter: {
+      command: 'uvx',
+      args: ['--python', '>=3.11', '--from', 'webrouter[mcp]', 'web-router-mcp'],
+      env: {},
+      descriptions:
+        'WebRouter MCP: web search and page extraction (search, extract) routed across many search and scraping backends, falling back to another backend when one fails. No API key required. Runs locally with uvx. To add backends, set their keys as environment variables of this server, such as TAVILY_API_KEY, EXA_API_KEY or FIRECRAWL_API_KEY; calls to a keyed backend are billed by that provider. Docs: https://docs.webrouter.net.',
+      icons: '🔀',
+      disable: false,
+      type: 'stdio' as MCPServerType
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false // MCP functionality is disabled by default
