@@ -1,0 +1,29 @@
+{
+  "title": "DeepChat",
+  "description": "DeepChat عميل ذكاء اصطناعي متعدد المنصات، يهدف إلى إتاحة الذكاء الاصطناعي لعدد أكبر من الناس.",
+  "website": "زيارة موقعنا الإلكتروني",
+  "deviceInfo": {
+    "title": "معلومات الجهاز",
+    "platform": "المنصة",
+    "arch": "البنية",
+    "cpuModel": "طراز المعالج",
+    "totalMemory": "إجمالي الذاكرة",
+    "osVersion": "إصدار النظام"
+  },
+  "disclaimerButton": "إخلاء المسؤولية",
+  "feedbackButton": "الملاحظات",
+  "disclaimerTitle": "بيان شروط الاستخدام",
+  "checkUpdateButton": "التحقق من وجود تحديثات",
+  "mockUpdateButton": "محاكاة تنزيل التحديث",
+  "clearMockUpdateButton": "مسح تحديث المحاكاة",
+  "mockOnboardingButton": "محاكاة دليل التشغيل الأول",
+  "mockChatButton": "إنشاء محادثة طويلة للمحاكاة",
+  "mockChatCreating": "جارٍ الإنشاء...",
+  "mockChatCreated": "تم إنشاء محادثة المحاكاة",
+  "mockChatCreatedDesc": "تم إنشاء «{title}» وعدد رسائله: {count}.",
+  "mockChatCreateFailed": "تعذّر إنشاء محادثة المحاكاة.",
+  "mockChatCreateUnavailable": "بيانات محادثة المحاكاة متاحة في إصدارات التطوير فقط.",
+  "updateChannel": "قناة التحديثات",
+  "stableChannel": "مستقر",
+  "betaChannel": "تجريبي"
+}

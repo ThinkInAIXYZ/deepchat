@@ -29,6 +29,7 @@ export function resolveTranslationLanguage(locale?: string): string {
     ['da', 'Danish'],
     ['fa', 'Persian'],
     ['he', 'Hebrew'],
+    ['ar', 'Arabic'],
     ['en', 'English']
   ]
   return languages.find(([prefix]) => normalized.startsWith(prefix))?.[1] ?? 'English'

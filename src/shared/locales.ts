@@ -13,6 +13,7 @@ export const SUPPORTED_LOCALES = [
   'pt-BR',
   'da-DK',
   'he-IL',
+  'ar-SA',
   'es-ES',
   'de-DE',
   'tr-TR',
@@ -45,6 +46,7 @@ export const LOCALE_DISPLAY_NAMES = {
   'pt-BR': 'Português (Brasil)',
   'da-DK': 'Dansk',
   'he-IL': 'עברית (ישראל)',
+  'ar-SA': 'العربية',
   'es-ES': 'Español (España)',
   'de-DE': 'Deutsch (Deutschland)',
   'tr-TR': 'Türkçe',
@@ -73,6 +75,7 @@ const languageFallbacks: Readonly<Record<string, SupportedLocale>> = {
   pt: 'pt-BR',
   da: 'da-DK',
   he: 'he-IL',
+  ar: 'ar-SA',
   es: 'es-ES',
   de: 'de-DE',
   tr: 'tr-TR',
@@ -86,7 +89,7 @@ const languageFallbacks: Readonly<Record<string, SupportedLocale>> = {
   mn: 'mn-Mong-CN'
 }
 
-const rtlLocales = new Set<SupportedLocale>(['fa-IR', 'he-IL', 'ug-CN'])
+const rtlLocales = new Set<SupportedLocale>(['fa-IR', 'he-IL', 'ar-SA', 'ug-CN'])
 
 const resolveChineseLocale = (subtags: readonly string[]): SupportedLocale => {
   const subtagSet = new Set(subtags)

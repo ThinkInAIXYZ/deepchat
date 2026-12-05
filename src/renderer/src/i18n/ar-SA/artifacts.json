@@ -1,0 +1,9 @@
+{
+  "markdownDocument": "مستند Markdown",
+  "htmlDocument": "مستند HTML",
+  "preview": "معاينة",
+  "code": "الكود",
+  "sanitizingSvg": "جارٍ تنقية محتوى SVG...",
+  "svgSanitizationFailed": "تعذّر التحقق من أمان محتوى SVG.",
+  "noSvgContent": "لا يتوفر محتوى SVG."
+}

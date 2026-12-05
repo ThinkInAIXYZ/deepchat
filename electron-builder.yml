@@ -87,6 +87,8 @@ electronLanguages:
   - da
   - he-IL
   - he
+  - ar-SA
+  - ar
 win:
   executableName: DeepChat
 nsis:
