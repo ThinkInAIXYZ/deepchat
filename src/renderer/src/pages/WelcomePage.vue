@@ -29,13 +29,13 @@
         :aria-label="coachmarkStepTitle"
         :aria-describedby="guideDescriptionId"
         @keydown.esc.stop="dismissGuideCoachmark"
-        class="welcome-guide-coachmark pointer-events-auto absolute rounded-2xl border border-border/80 bg-background/95 p-4 shadow-2xl backdrop-blur"
+        class="welcome-guide-coachmark pointer-events-auto absolute rounded-[10px] border border-border bg-popover p-4 text-popover-foreground shadow-md"
         :style="coachmarkPanelStyle"
       >
         <Transition name="spotlight-panel" mode="out-in">
           <div :key="coachmarkStepId">
             <div class="flex items-center justify-between gap-3">
-              <p class="text-[11px] uppercase tracking-[0.18em] text-primary/80">
+              <p class="text-xs font-medium text-muted-foreground">
                 {{ t('welcome.page.guide.title') }}
               </p>
               <span
@@ -56,7 +56,7 @@
                 <button
                   data-testid="welcome-guide-import-action"
                   type="button"
-                  class="inline-flex min-w-0 max-w-[220px] items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary shadow-sm transition-all duration-150 hover:border-primary/60 hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 active:scale-[0.99]"
+                  class="inline-flex min-h-7 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                   @click.stop="onImportProviders"
                 >
                   <Icon icon="lucide:download" class="h-3.5 w-3.5 shrink-0" />
@@ -144,11 +144,11 @@
         ref="guideCardRef"
         v-if="onboardingState"
         data-testid="welcome-guide-card"
-        class="w-full max-w-sm mb-6 rounded-2xl border border-border/70 bg-card/50 px-4 py-4 shadow-sm"
+        class="w-full max-w-sm mb-6 rounded-[10px] border border-border bg-card p-4 shadow-(--dc-panel-shadow)"
       >
         <div class="flex items-start justify-between gap-4">
           <div class="min-w-0">
-            <p class="text-[11px] uppercase tracking-[0.18em] text-muted-foreground/70">
+            <p class="text-xs font-medium text-muted-foreground">
               {{ t('welcome.page.guide.title') }}
             </p>
             <p class="mt-2 text-sm text-foreground/85">
@@ -157,7 +157,7 @@
           </div>
           <button
             data-testid="welcome-guide-primary-action"
-            class="shrink-0 whitespace-nowrap rounded-lg border border-border/80 px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent/50"
+            class="min-h-8 shrink-0 whitespace-nowrap rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-(--dc-button-shadow) hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-ring"
             @click="handlePrimaryGuideAction"
           >
             {{ primaryGuideActionLabel }}

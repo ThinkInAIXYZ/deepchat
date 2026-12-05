@@ -175,6 +175,24 @@ describe('McpSettings', () => {
     expect(mcpStore.get('removedBuiltInServers')).toEqual(['demo'])
   })
 
+  it('adds the disabled WebRouter preset with a Python 3.11+ uvx interpreter', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.webrouter).toMatchObject({
+      type: 'stdio',
+      command: 'uvx',
+      args: ['--python', '>=3.11', '--from', 'webrouter[mcp]', 'web-router-mcp'],
+      env: {},
+      enabled: false
+    })
+  })
+
   it('migrates legacy builtin knowledge configs out of MCP env', async () => {
     const { McpSettings } = await loadHelper('win32')
     const helper = new McpSettings()

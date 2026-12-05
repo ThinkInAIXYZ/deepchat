@@ -1,5 +1,9 @@
 <template>
-  <div class="flex min-w-0 flex-col w-full" data-testid="activity-group">
+  <div
+    class="flex min-w-0 flex-col w-full"
+    data-testid="activity-group"
+    :data-collapsed-activity="!isExpanded || undefined"
+  >
     <button
       type="button"
       data-testid="activity-group-toggle"

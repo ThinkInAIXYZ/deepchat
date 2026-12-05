@@ -1,9 +1,9 @@
 <template>
   <Card
     :class="[
-      'min-w-0 border-none bg-card shadow-none',
+      'min-w-0 bg-card',
       interactive
-        ? 'transition-colors hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2'
+        ? 'cursor-pointer transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
         : ''
     ]"
     :role="interactive ? 'button' : undefined"

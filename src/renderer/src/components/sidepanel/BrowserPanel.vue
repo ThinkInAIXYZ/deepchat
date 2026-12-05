@@ -1,6 +1,6 @@
 <template>
   <div class="flex h-full min-w-0 flex-1 flex-col bg-background">
-    <div class="flex h-11 items-center gap-2 border-b px-3">
+    <div class="flex h-11 shrink-0 items-center gap-1.5 border-b bg-card px-2">
       <DcButton
         variant="outline"
         size="icon"
@@ -62,7 +62,7 @@
     <button
       v-if="!showPlaceholder"
       type="button"
-      class="shrink-0 border-b px-3 py-1 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      class="shrink-0 border-b bg-muted px-3 py-1 text-start text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       :aria-label="t('common.browser.enterContent')"
       :aria-describedby="browserFocusHintId"
       @click="focusBrowserContent"

@@ -420,6 +420,315 @@ describe('MessageBlockToolCall', () => {
     }
   )
 
+  it('keeps normal details for MCP tools named update_plan', async () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          extra: { toolSource: 'mcp' },
+          tool_call: {
+            name: 'update_plan',
+            params: '{"plan":[]}',
+            response: 'Remote plan response'
+          }
+        })
+      }
+    })
+    expect(wrapper.find('[data-testid="tool-call-summary"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="tool-call-trigger"]').trigger('click')
+    expect(wrapper.find('[data-testid="tool-call-plan"]').exists()).toBe(false)
+    expect(wrapper.get('pre').text()).toBe('Remote plan response')
+    wrapper.unmount()
+  })
+
+  it('shows the first string parameter value as summary text', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'read',
+            params: '{"path":"C:/repo/src/main.ts","line":1}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('C:/repo/src/main.ts')
+  })
+
+  it('prefers path over offset in read summaries', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'read',
+            params: '{"offset":5000,"path":"/tmp/a.ts"}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('/tmp/a.ts')
+  })
+
+  it('prefers path over limit in read summaries', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'read',
+            params: '{"limit":200,"path":"/tmp/a.ts"}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('/tmp/a.ts')
+  })
+
+  it('prefers path over content in write summaries', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'write',
+            params: '{"content":"hello world","path":"/tmp/a.ts"}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('/tmp/a.ts')
+  })
+
+  it('uses the first query value as summary text', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'search',
+            params: '{"query":"today bilibili hot videos","limit":10}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe(
+      'today bilibili hot videos'
+    )
+    expect(wrapper.get('[data-testid="tool-call-name"]').attributes('title')).toBe('search')
+  })
+
+  it('shows the pinned MCP identity on the executed tool card', async () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: { name: 'deepchat_mcp_abc', response: 'Done' },
+          extra: { toolName: 'Computer Use / click' }
+        })
+      }
+    })
+    expect(wrapper.get('[data-testid="tool-call-name"]').text()).toBe('Computer Use / click')
+    await wrapper.get('[aria-expanded="false"]').trigger('click')
+    expect(wrapper.text()).not.toContain('deepchat_mcp_abc')
+  })
+
+  it('stringifies nested first parameter values into a single-line summary', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'custom_tool',
+            params: '{"payload":{"foo":"bar","nested":{"ok":true}},"other":1}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe(
+      '{"foo":"bar","nested":{"ok":true}}'
+    )
+  })
+
+  it('falls back to raw params when the summary source is not JSON', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'exec',
+            params: 'raw-shell-command --flag value'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe(
+      'raw-shell-command --flag value'
+    )
+  })
+
+  it('always exposes the full summary in the title attribute', () => {
+    const summaryValue = 'C:/workspace/' + 'nested/'.repeat(8) + 'MessageBlockToolCall.vue'
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'exec',
+            params: JSON.stringify({
+              cwd: summaryValue
+            })
+          }
+        })
+      }
+    })
+
+    const summary = wrapper.get('[data-testid="tool-call-summary"]')
+
+    expect(summary.attributes('title')).toBe(summaryValue)
+  })
+
+  it('keeps the collapsed label to tool name only even when a server name exists', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'exec',
+            server_name: 'agent-filesystem',
+            params: '{"command":"pnpm run dev"}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-name"]').text()).toBe('exec')
+    expect(wrapper.find('[data-testid="tool-call-expanded-title"]').exists()).toBe(false)
+  })
+
+  it('shows the server-qualified title only inside the expanded panel', async () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'exec',
+            server_name: 'agent/agent-filesystem',
+            params: '{"command":"pnpm run dev"}',
+            response: 'ok'
+          }
+        })
+      }
+    })
+
+    await wrapper.get('[data-testid="tool-call-trigger"]').trigger('click')
+
+    expect(wrapper.get('[data-testid="tool-call-expanded-title"]').text()).toContain(
+      'agent-filesystem.exec'
+    )
+  })
+
+  it('shows command summary text', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'exec',
+            params: '{"command":"pnpm run dev","background":true}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('pnpm run dev')
+  })
+
+  it('prefers command over earlier boolean fields in exec summaries', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'exec',
+            params: '{"background":true,"command":"pnpm run dev"}'
+          }
+        })
+      }
+    })
+
+    expect(wrapper.get('[data-testid="tool-call-summary"]').text()).toBe('pnpm run dev')
+  })
+
+  it('renders raw params in the expanded panel', async () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          tool_call: {
+            name: 'exec',
+            params: '{"command":"pnpm run dev","background":true}',
+            response: 'ok'
+          }
+        })
+      }
+    })
+
+    await wrapper.get('[data-testid="tool-call-trigger"]').trigger('click')
+
+    const paramsPanel = wrapper.get('[data-testid="tool-call-params"]').text()
+
+    expect(paramsPanel).toBe('{"command":"pnpm run dev","background":true}')
+    expect(paramsPanel).toContain('pnpm run dev')
+    expect(paramsPanel).toContain('"background":true')
+    expect(paramsPanel).toContain('"command":"pnpm run dev"')
+  })
+
+  it('shows the running exec status in its trigger', () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          status: 'loading',
+          tool_call: {
+            name: 'exec',
+            params: '{"command":"pnpm run dev"}'
+          }
+        })
+      }
+    })
+
+    const trigger = wrapper.get('[data-testid="tool-call-trigger"]')
+    expect(trigger.get('[data-testid="tool-call-status"]').text()).toBe('toolCall.response')
+    expect(trigger.text()).toContain('pnpm run dev')
+  })
+
+  it('auto expands process tool calls while loading and collapses them when finished', async () => {
+    const wrapper = mount(MessageBlockToolCall, {
+      props: {
+        block: createBlock({
+          status: 'loading',
+          tool_call: {
+            id: 'process-1',
+            name: 'process',
+            params: '{"action":"poll","sessionId":"session-1"}',
+            response: 'still running'
+          }
+        })
+      }
+    })
+
+    await nextTick()
+    expect(wrapper.find('[data-testid="tool-call-details"]').exists()).toBe(true)
+
+    await wrapper.setProps({
+      block: createBlock({
+        status: 'success',
+        tool_call: {
+          id: 'process-1',
+          name: 'process',
+          params: '{"action":"poll","sessionId":"session-1"}',
+          response: 'done'
+        }
+      })
+    })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="tool-call-details"]').exists()).toBe(false)
+  })
+
   it.each([
     { status: 'error' as const },
     { status: 'cancel' as const },

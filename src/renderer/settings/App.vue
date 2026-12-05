@@ -51,7 +51,7 @@
                 type="search"
                 :aria-label="t('settings.common.navigationSearch')"
                 :placeholder="t('settings.common.navigationSearch')"
-                class="h-9 bg-background pl-9 shadow-none"
+                class="h-9 bg-card pl-9"
                 @keydown.esc.prevent="navigationQuery = ''"
               />
             </div>
@@ -72,8 +72,10 @@
                   type="button"
                   :data-testid="getSettingsTabTestId(setting.name)"
                   :class="[
-                    'flex w-full min-w-0 flex-row items-center gap-2 rounded-md px-2 py-2 text-start transition-colors hover:bg-accent',
-                    route.name === setting.name ? 'bg-accent text-accent-foreground' : '',
+                    'flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-start transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring',
+                    route.name === setting.name
+                      ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                      : 'font-normal text-sidebar-foreground',
                     pendingRouteName === setting.name ? 'cursor-wait' : ''
                   ]"
                   :aria-busy="pendingRouteName === setting.name"
@@ -87,7 +89,9 @@
                     class="size-4 shrink-0 text-muted-foreground"
                   />
                   <Icon v-else :icon="setting.icon" class="size-4 shrink-0 text-muted-foreground" />
-                  <span class="min-w-0 truncate text-sm font-normal">{{ t(setting.title) }}</span>
+                  <span class="min-w-0 truncate text-sm" :title="t(setting.title)">{{
+                    t(setting.title)
+                  }}</span>
                 </button>
               </div>
             </div>
@@ -104,7 +108,7 @@
           ref="settingsContent"
           tabindex="-1"
           :aria-label="title || t('routes.settings')"
-          class="min-w-0 min-h-0 flex-1 overflow-hidden rounded-ss-xl border-s border-t border-border bg-background"
+          class="min-w-0 min-h-0 flex-1 overflow-hidden rounded-ss-[10px] border-s border-t border-border bg-background"
         >
           <RouterView />
         </main>
@@ -669,7 +673,15 @@ const handleClick = async (setting: SettingsNavigationItem) => {
 
   pendingRouteName.value = setting.name
   try {
-    const failure = await router.push(setting.path)
+    const defaultProvider =
+      setting.name === 'settings-provider' && isProviderStoreInitialized()
+        ? providerStore.configuredProviders.find((provider) => provider.id !== 'acp')
+        : undefined
+    const failure = await router.push(
+      defaultProvider
+        ? { name: setting.name, params: { providerId: defaultProvider.id } }
+        : setting.path
+    )
     if (!failure) {
       await nextTick()
       settingsContent.value?.focus()

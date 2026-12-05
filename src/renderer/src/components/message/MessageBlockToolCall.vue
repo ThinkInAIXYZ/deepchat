@@ -15,7 +15,7 @@
       v-else-if="renderMode !== 'app-only'"
       type="button"
       data-testid="tool-call-trigger"
-      class="inline-flex w-fit max-w-full min-w-0 min-h-7 items-center gap-2 rounded-sm py-1 text-left text-sm leading-5 text-foreground/60 transition-colors duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)] select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 motion-reduce:transition-none"
+      class="inline-flex w-fit max-w-full min-w-0 min-h-7 items-center gap-2 rounded-md border border-border bg-card px-2 py-1 text-start text-[0.8125rem] leading-5 text-card-foreground transition-colors duration-[var(--dc-motion-fast)] ease-[var(--dc-ease-out-soft)] select-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 motion-reduce:transition-none"
       :aria-expanded="isExpanded"
       :aria-controls="detailsId"
       @click="toggleExpanded"
@@ -25,9 +25,6 @@
         :class="['w-4 h-4 shrink-0', statusIconClass]"
         aria-hidden="true"
       />
-      <span v-if="statusVariant === 'running' || statusVariant === 'reviewing'" class="sr-only">
-        {{ t(statusVariant === 'running' ? 'toolCall.response' : 'toolCall.permission') }}
-      </span>
       <span class="tool-call-labels flex min-w-0 items-baseline gap-1.5">
         <span
           data-testid="tool-call-name"
@@ -46,7 +43,23 @@
         </span>
       </span>
       <span
-        v-if="statusVariant === 'error' && permissionStatus !== 'denied'"
+        v-if="statusVariant === 'running' || statusVariant === 'reviewing'"
+        data-testid="tool-call-status"
+        class="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground"
+        :class="{
+          'text-[color:var(--dc-notification-warning-text)]': statusVariant === 'reviewing'
+        }"
+      >
+        {{ t(statusVariant === 'running' ? 'toolCall.response' : 'toolCall.permission') }}
+      </span>
+      <span
+        v-else-if="statusVariant === 'success' && !permissionStatus"
+        class="shrink-0 text-xs text-muted-foreground"
+      >
+        {{ t('toolCall.end') }}
+      </span>
+      <span
+        v-else-if="statusVariant === 'error' && permissionStatus !== 'denied'"
         class="shrink-0 text-xs text-destructive"
       >
         {{ t('toolCall.failed') }}
@@ -57,7 +70,9 @@
         :data-permission-status="permissionStatus"
         :class="[
           'shrink-0 text-xs',
-          permissionStatus === 'granted' ? 'text-muted-foreground' : 'text-destructive'
+          permissionStatus === 'granted'
+            ? 'text-[color:var(--dc-notification-success-text)]'
+            : 'text-destructive'
         ]"
       >
         {{
@@ -97,7 +112,7 @@
           v-if="shouldRenderDetails"
           :id="detailsId"
           :data-testid="isExpanded ? 'tool-call-details' : undefined"
-          class="w-full min-w-0 pl-6 py-1 text-card-foreground"
+          class="w-full min-w-0 rounded-md border border-border bg-card p-2.5 text-card-foreground"
         >
           <div v-if="isSubagentOrchestrator" class="flex flex-col gap-1.5">
             <button

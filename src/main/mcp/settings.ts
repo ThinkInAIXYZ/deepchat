@@ -437,12 +437,22 @@ const DEFAULT_MCP_SERVERS = {
         'User-Agent': 'deepchat-mcp'
       }
     },
+    webrouter: {
+      command: 'uvx',
+      args: ['--python', '>=3.11', '--from', 'webrouter[mcp]', 'web-router-mcp'],
+      env: {},
+      descriptions:
+        'WebRouter MCP: web search and page extraction (search, extract) routed across many search and scraping backends, falling back to another backend when one fails. No API key required. Runs locally with uvx. To add backends, set their keys as environment variables of this server, such as TAVILY_API_KEY, EXA_API_KEY or FIRECRAWL_API_KEY; calls to a keyed backend are billed by that provider. Docs: https://docs.webrouter.net.',
+      icons: '🔀',
+      disable: false,
+      type: 'stdio' as MCPServerType
+    },
     logbrew: {
       command: '',
       args: [],
       env: {},
       descriptions:
-        'LogBrew MCP: read production errors with their stack traces, logs, traces and releases, and triage issues. Sign in with your LogBrew account in the browser (OAuth); no API key needed. The free plan includes 100,000 errors and 50 GB of logs a month. Docs: https://docs.logbrew.co/guides/mcp.',
+        'Read production errors in LogBrew with their stack traces, logs, traces and releases. Sign in with your LogBrew account in the browser for read-only access by default. Docs: https://docs.logbrew.co/guides/mcp.',
       icons: '🍺',
       disable: false,
       type: 'http' as MCPServerType,

@@ -12,7 +12,7 @@
         v-if="showUpdateButton"
         variant="default"
         size="sm"
-        class="window-no-drag-region shrink-0 h-5 rounded-full px-2 text-[10px] font-medium shadow-none"
+        class="window-no-drag-region shrink-0 h-5 rounded-md px-2 text-[10px] font-medium shadow-none"
         :class="isMacOS ? 'ml-2' : 'ml-3'"
         :disabled="upgrade.isRestarting"
         @click="handleInstallUpdate"
@@ -23,7 +23,7 @@
 
       <DcButton
         v-if="!isMacOS"
-        class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-card/80 text-xs font-medium text-foreground flex items-center justify-center transition-all duration-200 group"
+        class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-sidebar-accent text-xs font-medium text-foreground flex items-center justify-center transition-colors motion-reduce:transition-none"
         :tooltip="t('common.minimize')"
         @click="minimizeWindow"
       >
@@ -31,7 +31,7 @@
       </DcButton>
       <DcButton
         v-if="!isMacOS"
-        class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-card/80 text-xs font-medium text-foreground flex items-center justify-center transition-all duration-200 group"
+        class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-sidebar-accent text-xs font-medium text-foreground flex items-center justify-center transition-colors motion-reduce:transition-none"
         :tooltip="isMaximized ? t('common.restore') : t('common.maximize')"
         @click="toggleMaximize"
       >
@@ -40,7 +40,7 @@
       </DcButton>
       <DcButton
         v-if="!isMacOS"
-        class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-red-700/80 hover:text-white text-xs font-medium text-foreground flex items-center justify-center transition-all duration-200 group"
+        class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-destructive hover:text-destructive-foreground text-xs font-medium text-foreground flex items-center justify-center transition-colors motion-reduce:transition-none"
         :tooltip="t('common.close')"
         @click="closeWindow"
       >

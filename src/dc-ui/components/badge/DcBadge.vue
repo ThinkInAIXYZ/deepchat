@@ -23,11 +23,11 @@ const props = withDefaults(defineProps<Props>(), {
 const semanticClass = (variant: DcBadgeVariant): string => {
   switch (variant) {
     case 'success':
-      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+      return 'border-(--dc-notification-success-border) bg-(--dc-notification-success-bg) text-(--dc-notification-success-text)'
     case 'warning':
-      return 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+      return 'border-(--dc-notification-warning-border) bg-(--dc-notification-warning-bg) text-(--dc-notification-warning-text)'
     case 'danger':
-      return 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'
+      return 'border-(--dc-notification-error-border) bg-(--dc-notification-error-bg) text-destructive'
     case 'active':
       return 'border-primary/30 bg-primary/10 text-primary'
     case 'neutral':

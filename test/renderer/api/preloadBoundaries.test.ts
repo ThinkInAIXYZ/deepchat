@@ -227,7 +227,7 @@ describe('preload IPC boundaries', () => {
     expect(ipcRenderer.removeAllListeners).not.toHaveBeenCalled()
   })
 
-  it('backs plugin settings preload APIs with typed route bridge calls', async () => {
+  it('validates plugin settings route calls under the document CSP', async () => {
     const { ipcRenderer } = installElectronPreloadMock()
     const originalArgv = process.argv
     process.argv = [...originalArgv, '--deepchat-plugin-id=plugin-1']
@@ -246,13 +246,22 @@ describe('preload IPC boundaries', () => {
         }
       ).deepchatPlugin
 
-      await expect(deepchatPlugin.getStatus()).resolves.toMatchObject({
-        pluginId: 'plugin-1',
-        enabled: true
+      // Electron installs the document CSP after preload has initialized its route schemas.
+      const csp = vi.spyOn(globalThis, 'Function').mockImplementation(() => {
+        throw new EvalError('Code generation from strings disallowed for this context')
       })
-
-      await deepchatPlugin.enable()
-      await deepchatPlugin.invokeAction('refresh', { force: true })
+      try {
+        await expect(deepchatPlugin.getStatus()).resolves.toMatchObject({
+          pluginId: 'plugin-1',
+          enabled: true
+        })
+        await deepchatPlugin.enable()
+        await deepchatPlugin.invokeAction('refresh', { force: true })
+        await expect(deepchatPlugin.invokeAction('')).rejects.toThrow()
+        expect(ipcRenderer.invoke).toHaveBeenCalledTimes(3)
+      } finally {
+        csp.mockRestore()
+      }
 
       expect(deepchatPlugin.getPluginId()).toBe('plugin-1')
       expect(ipcRenderer.invoke).toHaveBeenCalledWith(
@@ -282,6 +291,56 @@ describe('preload IPC boundaries', () => {
       process.argv = originalArgv
     }
   })
+
+  it('replays a debug mode received before the splash renderer subscribes', async () => {
+    const { listeners } = installElectronPreloadMock()
+    await import('../../../src/preload/splash-preload')
+
+    const preloadDebugListener = (listeners.get(SPLASH_DEBUG_MODE_CHANNEL) ?? [])[0]
+    preloadDebugListener?.({}, 'system-unlock')
+
+    const deepchatSplash = (
+      window as Window & {
+        deepchatSplash: {
+          onDebugMode: (
+            callback: (mode: 'loading' | 'system-unlock' | 'unlock') => void
+          ) => () => void
+        }
+      }
+    ).deepchatSplash
+    const callback = vi.fn()
+    const unsubscribe = deepchatSplash.onDebugMode(callback)
+
+    expect(callback).toHaveBeenCalledExactlyOnceWith('system-unlock')
+    unsubscribe()
+  })
+
+  it.each([
+    [DATABASE_UNLOCK_PROGRESS_CHANNEL, validUnlockProgress],
+    [DATABASE_UNLOCK_REQUEST_CHANNEL, validUnlockRequest],
+    [
+      DATABASE_RECOVERY_REQUEST_CHANNEL,
+      { requestId: 'recovery-1', kind: 'unreadable', preservedPath: '/tmp/db' }
+    ]
+  ] as const)(
+    'replays only the current %s panel when Vue mounts late',
+    async (channel, payload) => {
+      const { listeners } = installElectronPreloadMock()
+      await import('../../../src/preload/splash-preload')
+
+      // SplashWindow sends progress first, then the pending manual unlock or recovery request.
+      listeners.get(DATABASE_UNLOCK_PROGRESS_CHANNEL)![0]({}, validUnlockProgress)
+      listeners.get(channel)![0]({}, payload)
+
+      const showPanel = vi.fn()
+      const splash = window.deepchatSplash
+      splash.onUnlockRequest((event) => showPanel(DATABASE_UNLOCK_REQUEST_CHANNEL, event))
+      splash.onUnlockProgress((event) => showPanel(DATABASE_UNLOCK_PROGRESS_CHANNEL, event))
+      splash.onRecoveryRequest((event) => showPanel(DATABASE_RECOVERY_REQUEST_CHANNEL, event))
+
+      expect(showPanel).toHaveBeenCalledExactlyOnceWith(channel, payload)
+    }
+  )
 
   it('exposes splash unlock APIs through scoped database-security channels', async () => {
     const { ipcRenderer, listeners } = installElectronPreloadMock()

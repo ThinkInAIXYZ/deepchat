@@ -34,9 +34,9 @@ const request = computed(() =>
         <DialogTitle>{{
           t('chat.acpExtensions.inputTitle', { agent: request.agentName })
         }}</DialogTitle>
-        <DialogDescription>{{ request.message }}</DialogDescription>
+        <DialogDescription class="whitespace-pre-wrap">{{ request.message }}</DialogDescription>
       </DialogHeader>
-      <AcpElicitationForm :key="request.requestId" :request="request" />
+      <AcpElicitationForm :key="request.requestId" :request="request" hide-message />
     </DialogContent>
   </Dialog>
 </template>
