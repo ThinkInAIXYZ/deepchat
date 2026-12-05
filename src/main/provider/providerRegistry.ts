@@ -57,7 +57,11 @@ export type AiSdkKeyStatusStrategy =
   | 'genmagic'
   | 'uberllm'
 
-export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
+export type AiSdkCheckStrategy =
+  | 'fetch-models'
+  | 'key-status'
+  | 'generate-text'
+  | 'vertex-credentials'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -1075,7 +1079,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       runtimeKind: 'vertex',
       behaviorPreset: 'google',
       modelSource: 'config-db',
-      checkStrategy: 'generate-text',
+      checkStrategy: 'vertex-credentials',
       credentialStrategy: 'vertex',
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
