@@ -1,25 +1,36 @@
 import { GoogleAuth, type GoogleAuthOptions } from 'google-auth-library'
 import type { VERTEX_PROVIDER } from '@shared/types/provider'
+import { fetchWithProviderHeaders } from './providerHeaders'
 import { resolveVertexSettings } from './vertexSettings'
 
 const PUBLISHER_SUFFIX = /\/publishers\/google$/i
-const LOCATION_ROOT = /\/projects\/[^/]+\/locations\/([^/]+)$/
-// Endpoints are regional resources; global and multi-region (us/eu) locations keep the probe.
-const NON_REGIONAL_LOCATIONS = new Set(['global', 'us', 'eu'])
+const LOCATION_ROOT = /\/projects\/[^/]+\/locations\/[^/]+$/
+// Deliberately nonexistent: IAM rejects the call (401/403) before the model lookup (404), so a
+// 404 proves the credential may run inference in the configured location without naming a model.
+const PROBE_MODEL_ID = 'deepchat-connection-check'
 
 /**
- * Model-independent URL for checking service-account credentials against the configured
- * project and regional location. Returns undefined when the provider uses an express-mode API
- * key, a global or multi-region (us/eu) location, or a custom base URL that is not
- * location-scoped; those keep the model probe.
+ * Inference URL for checking service-account credentials against the configured project and
+ * location without depending on a specific model. Returns undefined when the provider uses an
+ * express-mode API key or a custom base URL that is not location-scoped; those keep the model
+ * probe.
  */
 export function vertexCredentialCheckUrl(provider: VERTEX_PROVIDER): string | undefined {
   const settings = resolveVertexSettings(provider)
   if (settings.apiKey) return undefined
   const root = settings.baseUrl.replace(PUBLISHER_SUFFIX, '')
-  const location = LOCATION_ROOT.exec(root)?.[1]
-  if (!location || NON_REGIONAL_LOCATIONS.has(location.toLowerCase())) return undefined
-  return `${root}/endpoints?pageSize=1`
+  if (!LOCATION_ROOT.test(root)) return undefined
+  return `${root}/publishers/google/models/${PROBE_MODEL_ID}:generateContent`
+}
+
+const abortable = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+  if (!signal) return promise
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
 }
 
 export async function checkVertexCredentials(
@@ -38,15 +49,18 @@ export async function checkVertexCredentials(
       ? { credentials: { client_email: email, private_key: privateKey } }
       : {})
   }
-  const token = await new GoogleAuth(options).getAccessToken()
-  signal?.throwIfAborted()
+  const token = await abortable(new GoogleAuth(options).getAccessToken(), signal)
   if (!token) throw new Error('Vertex credential is unavailable')
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
+  const response = await fetchWithProviderHeaders(provider, url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }),
     signal
   })
-  if (!response.ok) {
-    const detail = (await response.text().catch(() => '')).slice(0, 300)
-    throw new Error(`Vertex AI check failed (${response.status})${detail ? `: ${detail}` : ''}`)
+  if (response.ok || response.status === 404) {
+    await response.body?.cancel().catch(() => undefined)
+    return
   }
+  const detail = (await response.text().catch(() => '')).slice(0, 300)
+  throw new Error(`Vertex AI check failed (${response.status})${detail ? `: ${detail}` : ''}`)
 }

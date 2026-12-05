@@ -313,12 +313,8 @@ describe('ProviderRuntime Integration Tests', () => {
       }
     )
 
-    it('validates a regional Vertex service account without probing a model', async () => {
-      googleAuthMock.options.length = 0
-      googleAuthMock.getAccessToken.mockResolvedValue('sa-token')
-      const completeDraft = vi.fn()
-      providerRuntime.setNativeModels({ completeDraft } as never)
-      const draft = {
+    describe('Vertex service account check', () => {
+      const vertexDraft = (overrides: Record<string, unknown> = {}) => ({
         ...mockProvider,
         id: 'vertex',
         apiType: 'vertex',
@@ -327,98 +323,123 @@ describe('ProviderRuntime Integration Tests', () => {
         projectId: 'demo-project',
         location: 'us-central1',
         accountClientEmail: 'checker@demo-project.iam.gserviceaccount.com',
-        accountPrivateKey: 'private-key'
-      }
+        accountPrivateKey: 'private-key',
+        ...overrides
+      })
+      const probeResponse = (status: number, body = '') =>
+        ({
+          ok: status >= 200 && status < 300,
+          status,
+          body: null,
+          text: vi.fn().mockResolvedValue(body)
+        }) as never
 
-      await expect(providerRuntime.validateDraft(draft, { loadModels: false })).resolves.toEqual({
-        isOk: true,
-        errorMsg: null,
-        models: []
+      beforeEach(() => {
+        vi.stubEnv('GOOGLE_VERTEX_API_KEY', '')
+        googleAuthMock.options.length = 0
+        googleAuthMock.getAccessToken.mockResolvedValue('sa-token')
       })
 
-      expect(completeDraft).not.toHaveBeenCalled()
-      expect(googleAuthMock.options).toEqual([
-        expect.objectContaining({
-          projectId: 'demo-project',
-          credentials: {
-            client_email: 'checker@demo-project.iam.gserviceaccount.com',
-            private_key: 'private-key'
-          }
-        })
-      ])
-      expect(global.fetch).toHaveBeenCalledOnce()
-      expect(global.fetch).toHaveBeenCalledWith(
-        'https://us-central1-aiplatform.googleapis.com/v1/projects/demo-project/locations/us-central1/endpoints?pageSize=1',
-        expect.objectContaining({
-          headers: { Authorization: 'Bearer sa-token' }
-        })
-      )
-      expect(mockProviderSettings.setProviderModels).not.toHaveBeenCalled()
-    })
+      afterEach(() => {
+        vi.unstubAllEnvs()
+      })
 
-    it.each(['global', 'us', 'eu'])(
-      'keeps the model probe for a %s Vertex service account',
-      async (location) => {
-        googleAuthMock.options.length = 0
-        const completeDraft = vi.fn().mockResolvedValue({ text: 'checked', stopReason: 'end_turn' })
-        providerRuntime.setNativeModels({ completeDraft } as never)
-        const draft = {
-          ...mockProvider,
-          id: 'vertex',
-          apiType: 'vertex',
-          apiKey: '',
-          baseUrl: '',
-          projectId: 'demo-project',
-          location,
-          accountClientEmail: 'checker@demo-project.iam.gserviceaccount.com',
-          accountPrivateKey: 'private-key'
+      it.each([
+        ['us-central1', 'https://us-central1-aiplatform.googleapis.com'],
+        ['global', 'https://aiplatform.googleapis.com'],
+        ['eu', 'https://aiplatform.eu.rep.googleapis.com']
+      ])(
+        'accepts a %s service account allowed to predict but not to list endpoints',
+        async (location, host) => {
+          vi.mocked(global.fetch).mockImplementation(async (input) =>
+            String(input).includes('/endpoints')
+              ? probeResponse(403, 'Permission aiplatform.endpoints.list denied')
+              : probeResponse(404, 'Publisher Model was not found')
+          )
+          const completeDraft = vi.fn()
+          providerRuntime.setNativeModels({ completeDraft } as never)
+
+          await expect(
+            providerRuntime.validateDraft(vertexDraft({ location }), { loadModels: false })
+          ).resolves.toEqual({ isOk: true, errorMsg: null, models: [] })
+
+          expect(completeDraft).not.toHaveBeenCalled()
+          expect(googleAuthMock.options).toEqual([
+            expect.objectContaining({
+              projectId: 'demo-project',
+              credentials: {
+                client_email: 'checker@demo-project.iam.gserviceaccount.com',
+                private_key: 'private-key'
+              }
+            })
+          ])
+          expect(global.fetch).toHaveBeenCalledOnce()
+          expect(global.fetch).toHaveBeenCalledWith(
+            `${host}/v1/projects/demo-project/locations/${location}/publishers/google/models/deepchat-connection-check:generateContent`,
+            expect.objectContaining({
+              method: 'POST',
+              headers: expect.objectContaining({ Authorization: 'Bearer sa-token' })
+            })
+          )
+          expect(mockProviderSettings.setProviderModels).not.toHaveBeenCalled()
         }
+      )
 
-        await expect(providerRuntime.validateDraft(draft, { loadModels: false })).resolves.toEqual({
-          isOk: true,
-          errorMsg: null,
-          models: []
-        })
+      it('sends the provider custom headers with the inference probe', async () => {
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(404))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+        const baseUrl =
+          'https://europe-west4-aiplatform.googleapis.com/v1/projects/demo-project/locations/europe-west4/publishers/google'
 
-        expect(completeDraft).toHaveBeenCalledWith(
-          draft,
-          'gemini-3.8-flash',
-          expect.any(String),
-          expect.any(AbortSignal)
+        await expect(
+          providerRuntime.validateDraft(
+            vertexDraft({
+              location: 'europe-west4',
+              baseUrl,
+              customHeaders: { 'X-Goog-User-Project': 'billing-project' }
+            }),
+            { loadModels: false }
+          )
+        ).resolves.toEqual({ isOk: true, errorMsg: null, models: [] })
+
+        const [url, init] = vi.mocked(global.fetch).mock.calls[0]
+        expect(url).toBe(`${baseUrl}/models/deepchat-connection-check:generateContent`)
+        const headers = new Headers(init?.headers)
+        expect(headers.get('authorization')).toBe('Bearer sa-token')
+        expect(headers.get('x-goog-user-project')).toBe('billing-project')
+      })
+
+      it.each([401, 403])(
+        'returns the Vertex error when inference is rejected with %s',
+        async (status) => {
+          vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(status, 'Permission denied'))
+          providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+          await expect(
+            providerRuntime.validateDraft(vertexDraft({ location: 'europe-west4' }), {
+              loadModels: false
+            })
+          ).resolves.toEqual({
+            isOk: false,
+            errorMsg: `Vertex AI check failed (${status}): Permission denied`,
+            models: []
+          })
+        }
+      )
+
+      it('stops waiting for the access token when the check is aborted', async () => {
+        googleAuthMock.getAccessToken.mockReturnValue(new Promise(() => undefined))
+        const controller = new AbortController()
+        const { checkVertexCredentials } = await import('@/provider/vertexCheck')
+        const pending = checkVertexCredentials(
+          vertexDraft() as never,
+          'https://x',
+          controller.signal
         )
-        expect(googleAuthMock.options).toEqual([])
+        controller.abort(new Error('check timed out'))
+
+        await expect(pending).rejects.toThrow('check timed out')
         expect(global.fetch).not.toHaveBeenCalled()
-      }
-    )
-
-    it('returns the Vertex endpoint error for a rejected service account', async () => {
-      googleAuthMock.getAccessToken.mockResolvedValue('sa-token')
-      vi.mocked(global.fetch).mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        text: vi.fn().mockResolvedValue('Permission denied')
-      } as never)
-      providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
-
-      await expect(
-        providerRuntime.validateDraft(
-          {
-            ...mockProvider,
-            id: 'vertex',
-            apiType: 'vertex',
-            apiKey: '',
-            baseUrl: '',
-            projectId: 'demo-project',
-            location: 'europe-west4',
-            accountClientEmail: 'checker@demo-project.iam.gserviceaccount.com',
-            accountPrivateKey: 'private-key'
-          },
-          { loadModels: false }
-        )
-      ).resolves.toEqual({
-        isOk: false,
-        errorMsg: 'Vertex AI check failed (403): Permission denied',
-        models: []
       })
     })
 
