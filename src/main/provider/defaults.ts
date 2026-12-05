@@ -701,10 +701,7 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
   {
     id: 'apistore',
     name: 'API Store',
-    apiType: 'openai-completions',
-    apiKey: '',
     baseUrl: 'https://api.apistore.cloud/v1',
-    enable: false,
     websites: {
       official: 'https://apistore.cloud/',
       apiKey: 'https://apistore.cloud/keys',
@@ -759,16 +756,12 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
   {
     id: 'cysuo',
     name: 'Cysuo',
-    apiType: 'openai-completions',
-    apiKey: '',
     baseUrl: 'https://api.cysuo.com/v1',
-    enable: false,
     websites: {
       official: 'https://cysuo.com',
       apiKey: 'https://cysuo.com/docs/userguide/apikey',
       docs: 'https://cysuo.com/docs/api-reference/guide',
-      models: 'https://cysuo.com/model-market',
-      defaultBaseUrl: 'https://api.cysuo.com/v1'
+      models: 'https://cysuo.com/model-market'
     }
   },
   {
@@ -785,10 +778,7 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
   {
     id: 'genmagic',
     name: 'GenMagic',
-    apiType: 'openai-completions',
-    apiKey: '',
     baseUrl: 'https://www.genmagic.co/api/v1',
-    enable: false,
     websites: {
       official: 'https://genmagic.co',
       apiKey: 'https://genmagic.co/get-api-key',

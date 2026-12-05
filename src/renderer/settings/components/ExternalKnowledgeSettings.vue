@@ -185,9 +185,9 @@
 </template>
 
 <script lang="ts">
-import difyLogo from '@/assets/images/dify.png'
-import fastGptLogo from '@/assets/images/fastgpt.png'
-import ragflowLogo from '@/assets/images/ragflow.png'
+import difyLogo from '../assets/dify.png'
+import fastGptLogo from '../assets/fastgpt.png'
+import ragflowLogo from '../assets/ragflow.png'
 
 const profiles = {
   dify: {

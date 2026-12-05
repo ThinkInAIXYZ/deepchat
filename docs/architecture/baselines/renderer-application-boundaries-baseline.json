@@ -248,10 +248,6 @@
       "specifier": "@/stores/language"
     },
     {
-      "file": "src/renderer/settings/components/common/SettingToggleRow.vue",
-      "specifier": "@/stores/language"
-    },
-    {
       "file": "src/renderer/settings/components/CommonSettings.vue",
       "specifier": "@/stores/uiSettingsStore"
     },
@@ -564,5 +560,5 @@
       "specifier": "@/i18n/bootstrap"
     }
   ],
-  "settingsToChatAppImportCount": 128
+  "settingsToChatAppImportCount": 127
 }
