@@ -166,7 +166,6 @@ describe('PR package check workflow contracts', () => {
     const aggregateStep = getStep(aggregate, 'Verify required package checks')
 
     expect(aggregate).toMatchObject({
-      if: 'always()',
       needs: ['package-impact', 'package-windows', 'package-linux', 'package-macos'],
       'runs-on': 'ubuntu-24.04',
       'timeout-minutes': 2

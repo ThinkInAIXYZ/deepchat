@@ -2,9 +2,10 @@
 
 ## Workflow Ownership
 
-`.github/workflows/prcheck.yml` runs for every pull request targeting `dev`. Independent jobs
-produce static, main, renderer, Native Memory, and source-build evidence. The lightweight
-`pr-required` job is the stable fail-closed aggregate. Native packaging is owned separately by
+`.github/workflows/prcheck.yml` runs when a PR is opened, reopened, updated with new commits, or
+retargeted to `dev`. Title and description edits skip all jobs and preserve the current required
+check. Independent jobs produce static, main, renderer, Native Memory, and source-build evidence.
+The `pr-required` job is the stable fail-closed aggregate. Native packaging is owned separately by
 [CI and release packaging](../ci-release-packaging/spec.md).
 
 Local `test`, `test:main`, `test:renderer`, and `test:coverage` commands use `vitest run`.
@@ -49,8 +50,8 @@ validation is tracked in [plan.md](./plan.md).
 - Actions use full commit SHAs. Checkout does not persist credentials; repository contents
   permission is read-only.
 - PR concurrency cancels obsolete runs for the same pull request.
-- `pr-required` uses `if: always()` and explicitly inspects every dependency result. Failure,
-  cancellation, or unexpected skip must produce failure.
+- On events that require checks, `pr-required` inspects every dependency result with `always()`.
+  Failure, cancellation, or unexpected skip must produce failure.
 - No path-based skipping or test sharding weakens the always-on suite boundary.
 - Incoming commits must satisfy the Conventional Commits subject limit and must not include AI
   co-author trailers. Historical commits outside the PR range are not rechecked.

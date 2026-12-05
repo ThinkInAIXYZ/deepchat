@@ -130,8 +130,9 @@ assembly fails closed against an explicit six-target contract.
 - `.github/workflows/pr-target.yml` runs for every PR target edit or update. Routine PRs must target
   `dev`; a `release/<version>` branch may target `main` only when its head commit is already on
   `dev`. This gate is independent of the quality workflows, which continue to target `dev` only.
-- A separate `package-check.yml` starts for every PR targeting `dev`. It does not use workflow-level
-  path filters, so its stable `package-required` result can safely be configured as a required check.
+- `package-check.yml` runs for PRs opened, reopened, updated with new commits, or retargeted to
+  `dev`. Title and description edits skip all jobs and preserve the current `package-required` check.
+  Every qualifying event runs the classifier regardless of changed paths.
 - The classifier is loaded only from the PR base revision, so a classifier-only change cannot use
   its candidate rules to skip its own package validation. If the base revision has no classifier
   during contract bootstrap, the gate validates both `package.json` snapshots and conservatively

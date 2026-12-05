@@ -15,6 +15,7 @@ interface WorkflowStep {
 }
 
 interface WorkflowJob {
+  name?: string
   if?: string
   needs?: string | string[]
   'runs-on'?: string
@@ -115,23 +116,45 @@ describe('PR Check workflow contracts', () => {
     }
   })
 
+  it.each([
+    ['prcheck', 'pr-required'],
+    ['package-check', 'package-required']
+  ])('%s runs on retargets to dev and isolates metadata edits', (filename, requiredJob) => {
+    const source = fs.readFileSync(`.github/workflows/${filename}.yml`, 'utf8')
+    const check = parse(source) as PrCheckWorkflow
+    const checkEvent = "github.event.action != 'edited' || github.event.changes.base"
+    const metadataSuffix =
+      "${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}"
+    expect(check.on.pull_request).toMatchObject({
+      branches: ['dev'],
+      types: expect.arrayContaining(['opened', 'synchronize', 'reopened', 'edited'])
+    })
+    expect(check.concurrency.group).toContain(metadataSuffix)
+    for (const job of Object.values(check.jobs).filter((job) => !job.needs)) {
+      expect(job.if).toBe(checkEvent)
+    }
+    expect(check.jobs[requiredJob]).toMatchObject({
+      name: `${requiredJob}${metadataSuffix}`,
+      if: `always() && (${checkEvent})`
+    })
+  })
+
   it('checks every incoming PR commit before static analysis', () => {
-    expect(workflow.jobs.static.steps?.[0].with?.['fetch-depth']).toBe(0)
-    expect(getStep(workflow.jobs.static, 'Check PR commits').env).toEqual({
+    const job = workflow.jobs.static
+    const policy = getStep(job, 'Check PR commits')
+    const checkout = job.steps?.find((step) => step.uses?.startsWith('actions/checkout@'))
+    expect(checkout?.with?.['fetch-depth']).toBe(0)
+    expect(policy.env).toMatchObject({
       BASE_SHA: '${{ github.event.pull_request.base.sha }}',
       HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
     })
-    expect(getRunCommands(workflow.jobs.static)).toEqual([
-      'pnpm install --frozen-lockfile',
-      'node scripts/check-co-authors.mjs --range "$BASE_SHA" "$HEAD_SHA"\n' +
-        'pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA"\n',
-      'pnpm run lint',
-      'pnpm run format:check',
-      'pnpm run i18n',
-      'pnpm run architecture:renderer-baseline:check',
-      'pnpm run icons:check',
-      'pnpm run typecheck'
-    ])
+    expect(policy.run?.split('\n')).toEqual(
+      expect.arrayContaining([
+        'node scripts/check-commit-metadata.mjs --range "$BASE_SHA" "$HEAD_SHA"',
+        'pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA"'
+      ])
+    )
+    expect(job.steps!.indexOf(policy)).toBeLessThan(job.steps!.indexOf(getStep(job, 'Lint')))
   })
 
   it('keeps Native Memory validation ordered and workflow-owned', () => {
@@ -214,7 +237,6 @@ describe('PR Check workflow contracts', () => {
     const aggregateJob = workflow.jobs['pr-required']
     const aggregateStep = getStep(aggregateJob, 'Verify required PR checks')
 
-    expect(aggregateJob.if).toBe('always()')
     expect(aggregateJob.needs).toEqual([
       'static',
       'test-main',

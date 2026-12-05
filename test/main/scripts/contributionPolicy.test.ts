@@ -32,7 +32,7 @@ describe('contribution policy', () => {
     const body = [
       aiTrailer,
       'The above is an example.',
-      'Co-authored-by: Claude Martin <claude@example.org>'
+      'Co-authored-by: Claude <claude@example.org>\nCo-authored-by: Devin <devin@example.org>'
     ].join('\n\n')
     const accepted = hook(`fix(provider): ${'a'.repeat(50)}\n\n${body}\n`)
     expect(accepted.status, accepted.stderr + accepted.stdout).toBe(0)
@@ -40,6 +40,20 @@ describe('contribution policy', () => {
     const rejected = hook(`fix: ${'a'.repeat(51)}\n`)
     expect(rejected.status).toBe(1)
     expect(rejected.stdout + rejected.stderr).toContain('subject-max-length')
+  })
+
+  it.each(['fixup!', 'squash!'])('checks the parsed subject length for %s', (prefix) => {
+    const accepted = hook(`${prefix} fix(provider)!: ${'a'.repeat(50)}\n`)
+    expect(accepted.status, accepted.stdout + accepted.stderr).toBe(0)
+    const rejected = hook(`${prefix} fix(provider)!: ${'a'.repeat(51)}\n`)
+    expect(rejected.status).toBe(1)
+    expect(rejected.stderr).toContain('Autosquash subject')
+  })
+
+  it('rejects an explicit agent name with an unrecognized email', () => {
+    const result = hook('fix: add tests\n\nCo-authored-by: Claude Code <helper@example.org>\n')
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('AI co-author')
   })
 
   it('checks real trailers even on messages ignored by commitlint', () => {
@@ -55,22 +69,28 @@ describe('contribution policy', () => {
     git(['init', '--bare', '--quiet'])
     const tree = git(['mktree'], '')
     const base = git(['commit-tree', tree], `fix: historical commit\n\n${aiTrailer}\n`)
-    const head = git(['commit-tree', tree, '-p', base], 'feat: contribution\n')
+    const head = git(
+      ['commit-tree', tree, '-p', base],
+      `fixup! feat: ${'a'.repeat(50)}\nbody without a blank line\n\n` +
+        'Co-authored-by: Claude <claude@example.org>\n'
+    )
     const bad = git(
       ['commit-tree', tree, '-p', head],
-      'fix: another change\n\nCo-Authored-By: Build Helper\n <cursoragent@cursor.com>\n' +
-        'Co-authored-by: Claude Martin <claude@example.org>\n'
+      'fix: another change\n\nCo-authored-by: Claude Martin <claude@example.org>\n' +
+        'Co-Authored-By: Build Helper\n <cursoragent@cursor.com>\n'
     )
+    const longFixup = git(['commit-tree', tree, '-p', head], `fixup! fix: ${'a'.repeat(51)}\n`)
     git(['update-ref', 'refs/remotes/origin/dev', head])
 
     const checkRange = (to: string) =>
-      spawnSync(process.execPath, [resolve('scripts/check-co-authors.mjs'), '--range', base, to], {
-        cwd: directory,
-        env: gitEnv,
-        encoding: 'utf8'
-      })
+      spawnSync(
+        process.execPath,
+        [resolve('scripts/check-commit-metadata.mjs'), '--range', base, to],
+        { cwd: directory, env: gitEnv, encoding: 'utf8' }
+      )
     expect(checkRange(head).status).toBe(0)
     expect(checkRange(bad).stderr).toContain('AI co-author')
+    expect(checkRange(longFixup).stderr).toContain('Autosquash subject')
 
     const workflow = parse(readFileSync('.github/workflows/pr-target.yml', 'utf8'))
     expect(workflow.on.pull_request.branches).toBeUndefined()
