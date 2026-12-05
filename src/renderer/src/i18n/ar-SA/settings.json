@@ -678,7 +678,7 @@
       "clearedTitle": "تم مسح بيانات YoBrowser",
       "clearing": "جارٍ المسح...",
       "confirmAction": "مسح الآن",
-      "confirmDescription": "...ستُحذف ملفات تعريف الارتباط وذاكرة التخزين المؤقت و LocalStorage و IndexedDB وغيرها من بيانات جلسة YoBrowser...",
+      "confirmDescription": "ستُحذف ملفات تعريف الارتباط وذاكرة التخزين المؤقت وبيانات LocalStorage وIndexedDB وغيرها من بيانات جلسة YoBrowser، وقد تحتاج إلى تسجيل الدخول إلى الموقع مرة أخرى.",
       "confirmTitle": "هل تريد مسح بيانات YoBrowser؟",
       "description": "بيئة متصفح مستقلة لا تشارك ملفات تعريف الارتباط والتخزين المحلي مع التطبيق الرئيسي. \nيمكن مسح بياناتها بنقرة واحدة من هنا.",
       "import": {
@@ -1342,7 +1342,7 @@
     "loggingIn": "جارٍ تسجيل الدخول...",
     "githubCopilotClientId": "معرّف العميل المخصص",
     "githubCopilotClientIdHint": "اختياري. اتركه فارغًا لاستخدام معرّف العميل الافتراضي المضمّن. يؤثر هذا في مصادقة GitHub Copilot فقط.",
-    "githubCopilotLoginTip": "الإذنان 'read:user' و 'read:org' مطلوبان...",
+    "githubCopilotLoginTip": "امنح DeepChat إذن الوصول إلى اشتراكك في GitHub Copilot. يتطلب الوصول إلى واجهة Copilot البرمجية الإذنين 'read:user' و'read:org'.",
     "loginSuccess": "تم تسجيل الدخول بنجاح",
     "loginFailed": "تعذّر تسجيل الدخول",
     "tokenValid": "الرمز صالح",
@@ -2083,7 +2083,7 @@
       },
       "knowledgeTidy": {
         "name": "تنظيم قاعدة المعرفة",
-        "prompt": "... وأشِر إلى ما يزال ناقصًا."
+        "prompt": "راجع الملاحظات والمواد التي أُضيفت هذا الأسبوع، وصنّفها حسب الموضوع، وأضف إليها وسومًا، وبيّن ما لا يزال ناقصًا."
       }
     },
     "runs": {
