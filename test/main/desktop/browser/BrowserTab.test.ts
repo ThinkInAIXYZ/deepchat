@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserTab } from '@/desktop/browser/BrowserTab'
+import { CDPManager } from '@/desktop/browser/CDPManager'
 import { BrowserPageStatus } from '@shared/types/browser'
 
 class MockWebContents extends EventEmitter {
@@ -347,5 +348,121 @@ describe('BrowserTab', () => {
     tab.destroy()
     expect(webContents.debugger.listenerCount('message')).toBe(0)
     expect(webContents.debugger.listenerCount('detach')).toBe(0)
+  })
+
+  it('times out when CDP session setup stalls during command dispatch', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      if (method === 'Page.enable') {
+        return new Promise(() => undefined)
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    await makePageInteractive(tab, webContents)
+
+    const beforeDispatch = vi.fn()
+    const onDispatched = vi.fn()
+    const commandPromise = tab.sendCdpCommand(
+      'Page.captureScreenshot',
+      undefined,
+      beforeDispatch,
+      onDispatched,
+      undefined,
+      20
+    )
+
+    const expectation = expect(commandPromise).rejects.toThrow(
+      'Timed out waiting for CDP command Page.captureScreenshot after 20ms. The page compositor may be paused by a hidden view or an unhandled modal dialog.'
+    )
+
+    await vi.advanceTimersByTimeAsync(20)
+    await expectation
+    expect(beforeDispatch).not.toHaveBeenCalled()
+    expect(onDispatched).not.toHaveBeenCalled()
+    expect(webContents.debugger.sendCommand).toHaveBeenCalledWith('Page.enable')
+    expect(webContents.debugger.sendCommand).not.toHaveBeenCalledWith(
+      'Page.captureScreenshot',
+      expect.anything()
+    )
+  })
+
+  it('times out when CDP session setup stalls during the readiness probe', async () => {
+    const webContents = new MockWebContents()
+    let attached = false
+    webContents.debugger.isAttached.mockImplementation(() => attached)
+    webContents.debugger.attach.mockImplementation(() => {
+      attached = true
+    })
+    webContents.debugger.sendCommand.mockImplementation((method: string) => {
+      if (method === 'Page.enable') {
+        return new Promise(() => undefined)
+      }
+      return Promise.resolve({})
+    })
+
+    const screenshotManager = {
+      captureScreenshot: vi.fn(async () => 'image-data')
+    }
+    const tab = new BrowserTab(webContents as any, new CDPManager(), screenshotManager as any)
+    webContents.emitStartNavigation('https://example.com/slow-setup')
+
+    const commandPromise = tab.sendCdpCommand('Page.captureScreenshot')
+    const expectation = expect(commandPromise).rejects.toMatchObject({
+      name: 'YoBrowserNotReadyError'
+    })
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await vi.advanceTimersByTimeAsync(2000)
+    await expectation
+    expect(webContents.debugger.sendCommand).toHaveBeenCalledWith('Page.enable')
+  })
+
+  it('preserves JavaScript dialog errors when a dialog opens during the readiness probe', async () => {
+    const { tab, webContents, cdpManager } = createTab()
+
+    webContents.debugger.sendCommand.mockImplementation(async (method: string, params?: any) => {
+      if (method === 'Page.navigate') {
+        if (typeof params?.url === 'string') {
+          webContents.url = params.url
+        }
+        return { frameId: 'frame-1', loaderId: 'loader-1' }
+      }
+      return {}
+    })
+
+    await expect(
+      tab.sendCdpCommand('Page.navigate', { url: 'https://example.com/dialog-probe' })
+    ).resolves.toEqual({ frameId: 'frame-1', loaderId: 'loader-1' })
+
+    cdpManager.evaluateScript.mockImplementationOnce(() => {
+      webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+        type: 'alert',
+        message: '인증서를 선택하세요.'
+      })
+      return new Promise(() => undefined)
+    })
+
+    const commandPromise = tab.sendCdpCommand('Page.captureScreenshot')
+    const expectation = expect(commandPromise).rejects.toThrow(
+      'Timed out waiting for CDP command Page.captureScreenshot after 2000ms because a JavaScript alert dialog is open ("인증서를 선택하세요."). Handle it first with Page.handleJavaScriptDialog.'
+    )
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await vi.advanceTimersByTimeAsync(2000)
+    await expectation
+
+    await expect(
+      tab.sendCdpCommand('Page.handleJavaScriptDialog', { accept: true })
+    ).resolves.toEqual({})
   })
 })

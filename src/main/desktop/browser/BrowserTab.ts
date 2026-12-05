@@ -1,6 +1,5 @@
 import { WebContents } from 'electron'
 import { nanoid } from 'nanoid'
-import { awaitWithAbort } from '@/lib/awaitWithAbort'
 import {
   BrowserPageStatus,
   type BrowserPageInfo,
@@ -46,6 +45,8 @@ export class BrowserTab {
   private fullReady = false
   private activeJavaScriptDialog: ActiveJavaScriptDialog | null = null
   private debuggerListenersBound = false
+  private sessionGeneration = 0
+  private readonly dialogBlockedErrors = new WeakSet<Error>()
   private readonly onDebuggerMessage = (
     _event: unknown,
     method: string,
@@ -65,6 +66,7 @@ export class BrowserTab {
     }
   }
   private readonly onDebuggerDetach = (): void => {
+    this.sessionGeneration += 1
     this.isAttached = false
     this.activeJavaScriptDialog = null
   }
@@ -147,13 +149,18 @@ export class BrowserTab {
   }
 
   async extractDOM(selector?: string): Promise<string> {
-    await this.ensureInteractiveReadyOrWait('extract DOM')
+    await this.ensureInteractiveReadyOrWait('extract DOM', undefined, undefined, 'Runtime.evaluate')
     const session = await this.ensureSession()
     return await this.cdpManager.getDOM(session, selector)
   }
 
   async evaluateScript(script: string): Promise<unknown> {
-    await this.ensureInteractiveReadyOrWait('evaluate script')
+    await this.ensureInteractiveReadyOrWait(
+      'evaluate script',
+      undefined,
+      undefined,
+      'Runtime.evaluate'
+    )
     const session = await this.ensureSession()
     return await this.cdpManager.evaluateScript(session, script)
   }
@@ -173,19 +180,43 @@ export class BrowserTab {
     if (NAVIGATION_CDP_METHODS.has(method) || DIALOG_ALLOWED_CDP_METHODS.has(method)) {
       this.ensureAvailable()
     } else {
-      await this.ensureInteractiveReadyOrWait(`send CDP command ${method}`, undefined, signal)
+      await this.ensureInteractiveReadyOrWait(
+        `send CDP command ${method}`,
+        undefined,
+        signal,
+        method
+      )
     }
 
-    const session = await awaitWithAbort(this.ensureSession(), signal)
+    const hasTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+    const deadline = hasTimeout ? Date.now() + timeoutMs : null
+
+    const session = await this.awaitCdpCommandResponse(
+      this.ensureSession(),
+      method,
+      timeoutMs,
+      signal,
+      this.getRemainingTimeoutMs(deadline, timeoutMs)
+    )
     signal?.throwIfAborted()
     if (this.activeJavaScriptDialog && !DIALOG_ALLOWED_CDP_METHODS.has(method)) {
       throw this.buildDialogBlockedError(method, this.activeJavaScriptDialog)
+    }
+    const remainingTimeoutMs = this.getRemainingTimeoutMs(deadline, timeoutMs)
+    if (hasTimeout && remainingTimeoutMs <= 0) {
+      throw this.buildCdpTimeoutError(method, timeoutMs)
     }
     beforeDispatch?.()
     signal?.throwIfAborted()
     const responsePromise = session.sendCommand(method, params ?? {})
     onDispatched?.()
-    const response = await this.awaitCdpCommandResponse(responsePromise, method, timeoutMs, signal)
+    const response = await this.awaitCdpCommandResponse(
+      responsePromise,
+      method,
+      timeoutMs,
+      signal,
+      remainingTimeoutMs
+    )
     signal?.throwIfAborted()
 
     if (method === 'Page.handleJavaScriptDialog') {
@@ -213,7 +244,12 @@ export class BrowserTab {
   }
 
   async takeScreenshot(options?: ScreenshotOptions): Promise<string> {
-    await this.ensureInteractiveReadyOrWait('capture screenshot')
+    await this.ensureInteractiveReadyOrWait(
+      'capture screenshot',
+      undefined,
+      undefined,
+      'Page.captureScreenshot'
+    )
     await this.ensureSession()
     this.ensureAvailable()
 
@@ -598,7 +634,12 @@ export class BrowserTab {
 
   private async evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T> {
     this.ensureAvailable()
-    await this.ensureInteractiveReadyOrWait('evaluate script')
+    await this.ensureInteractiveReadyOrWait(
+      'evaluate script',
+      undefined,
+      undefined,
+      'Runtime.evaluate'
+    )
     const session = await this.ensureSession()
     const serializedArgs = JSON.stringify(args, (_key, value) =>
       value === undefined ? null : value
@@ -617,7 +658,8 @@ export class BrowserTab {
   private async ensureInteractiveReadyOrWait(
     action: string,
     timeoutMs: number = INTERACTIVE_READY_WAIT_TIMEOUT_MS,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    cdpMethod?: string
   ): Promise<void> {
     signal?.throwIfAborted()
     this.ensureAvailable()
@@ -639,9 +681,23 @@ export class BrowserTab {
         return
       }
 
-      if (await this.probeInteractiveReadiness(signal)) {
+      if (this.activeJavaScriptDialog) {
+        throw this.buildDialogBlockedError(
+          cdpMethod ?? 'Runtime.evaluate',
+          this.activeJavaScriptDialog
+        )
+      }
+
+      if (await this.probeInteractiveReadiness(signal, cdpMethod)) {
         return
       }
+    }
+
+    if (this.activeJavaScriptDialog) {
+      throw this.buildDialogBlockedError(
+        cdpMethod ?? 'Runtime.evaluate',
+        this.activeJavaScriptDialog
+      )
     }
 
     throw this.buildNotReadyError(action)
@@ -795,6 +851,7 @@ export class BrowserTab {
         console.warn(`[YoBrowser][${this.pageId}] failed to detach debugger:`, error)
       }
     } finally {
+      this.sessionGeneration += 1
       this.isAttached = false
       this.activeJavaScriptDialog = null
     }
@@ -817,9 +874,12 @@ export class BrowserTab {
 
     this.bindDebuggerEvents()
     if (!this.isAttached) {
+      const generation = this.sessionGeneration
       try {
         await this.cdpManager.createSession(this.webContents)
-        this.isAttached = true
+        if (generation === this.sessionGeneration && !this.webContents.isDestroyed()) {
+          this.isAttached = true
+        }
       } catch (error) {
         console.error(`[YoBrowser][${this.pageId}] failed to create CDP session`, error)
         throw error
@@ -853,14 +913,31 @@ export class BrowserTab {
     this.debuggerListenersBound = false
   }
 
+  private getRemainingTimeoutMs(deadline: number | null, fallbackTimeoutMs: number): number {
+    if (deadline === null) {
+      return fallbackTimeoutMs
+    }
+    return Math.max(0, deadline - Date.now())
+  }
+
+  private isDialogBlockedError(error: unknown): error is Error {
+    return error instanceof Error && this.dialogBlockedErrors.has(error)
+  }
+
   private async awaitCdpCommandResponse<T>(
     promise: Promise<T>,
     method: string,
     timeoutMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    waitTimeoutMs: number = timeoutMs
   ): Promise<T> {
     void promise.catch(() => undefined)
     signal?.throwIfAborted()
+
+    const hasTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+    if (hasTimeout && waitTimeoutMs <= 0) {
+      throw this.buildCdpTimeoutError(method, timeoutMs)
+    }
 
     return await new Promise<T>((resolve, reject) => {
       let settled = false
@@ -893,10 +970,10 @@ export class BrowserTab {
         })
       }
 
-      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      if (hasTimeout) {
         timeoutId = setTimeout(() => {
           settle(() => reject(this.buildCdpTimeoutError(method, timeoutMs)))
-        }, timeoutMs)
+        }, waitTimeoutMs)
         timeoutId.unref?.()
       }
 
@@ -924,13 +1001,15 @@ export class BrowserTab {
       timeoutMs != null
         ? `Timed out waiting for CDP command ${method} after ${timeoutMs}ms because a JavaScript ${dialog.type} dialog is open`
         : `Cannot run CDP command ${method} while a JavaScript ${dialog.type} dialog is open`
-    return new Error(
+    const error = new Error(
       `${prefix} (${JSON.stringify(preview)}). Handle it first with Page.handleJavaScriptDialog.`
     )
+    this.dialogBlockedErrors.add(error)
+    return error
   }
 
   private buildCdpTimeoutError(method: string, timeoutMs: number): Error {
-    if (this.activeJavaScriptDialog) {
+    if (this.activeJavaScriptDialog && !DIALOG_ALLOWED_CDP_METHODS.has(method)) {
       return this.buildDialogBlockedError(method, this.activeJavaScriptDialog, timeoutMs)
     }
     const hint =
@@ -1036,11 +1115,37 @@ export class BrowserTab {
     )
   }
 
-  private async probeInteractiveReadiness(signal?: AbortSignal): Promise<boolean> {
+  private async probeInteractiveReadiness(
+    signal?: AbortSignal,
+    cdpMethod?: string
+  ): Promise<boolean> {
+    const commandLabel = cdpMethod ?? 'Runtime.evaluate'
+    const probeTimeoutMs = INTERACTIVE_READY_WAIT_TIMEOUT_MS
+    const deadline = Date.now() + probeTimeoutMs
+
     try {
       signal?.throwIfAborted()
-      const session = await awaitWithAbort(this.ensureSession(), signal)
+      if (this.activeJavaScriptDialog) {
+        throw this.buildDialogBlockedError(commandLabel, this.activeJavaScriptDialog)
+      }
+
+      const session = await this.awaitCdpCommandResponse(
+        this.ensureSession(),
+        commandLabel,
+        probeTimeoutMs,
+        signal,
+        this.getRemainingTimeoutMs(deadline, probeTimeoutMs)
+      )
       signal?.throwIfAborted()
+      if (this.activeJavaScriptDialog) {
+        throw this.buildDialogBlockedError(commandLabel, this.activeJavaScriptDialog)
+      }
+
+      const remainingTimeoutMs = this.getRemainingTimeoutMs(deadline, probeTimeoutMs)
+      if (remainingTimeoutMs <= 0) {
+        throw this.buildCdpTimeoutError(commandLabel, probeTimeoutMs)
+      }
+
       const probe = (await this.awaitCdpCommandResponse(
         this.cdpManager.evaluateScript(
           session,
@@ -1056,9 +1161,10 @@ export class BrowserTab {
           }
         })()`
         ),
-        'Runtime.evaluate',
-        INTERACTIVE_READY_WAIT_TIMEOUT_MS,
-        signal
+        commandLabel,
+        probeTimeoutMs,
+        signal,
+        remainingTimeoutMs
       )) as { readyState?: unknown; hasBody?: unknown; href?: unknown } | null
       signal?.throwIfAborted()
 
@@ -1080,8 +1186,14 @@ export class BrowserTab {
         this.url = probe.href
       }
       return true
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted()
+      if (this.isDialogBlockedError(error)) {
+        throw error
+      }
+      if (this.activeJavaScriptDialog) {
+        throw this.buildDialogBlockedError(commandLabel, this.activeJavaScriptDialog)
+      }
       return false
     }
   }
