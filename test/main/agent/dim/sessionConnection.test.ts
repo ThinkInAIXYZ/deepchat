@@ -51,3 +51,77 @@ it('replays committed history when notifications arrive out of order or miss a f
   expect(errors).toEqual([])
   await reader.close()
 })
+
+it('catches up across byte-bounded partial history pages triggered by compact host notices', async () => {
+  const history: DimEvent[] = [1, 2, 3, 4, 5].map((sequence) => ({
+    id: `event-${sequence}`,
+    sequence,
+    create_at: sequence,
+    type: 'step',
+    name: 'text',
+    data: { delta: `chunk-${sequence}` }
+  }))
+  const calls: Array<{ after: string; through?: string; limit: number }> = []
+  class Client extends EventEmitter {
+    async call<T>(method: string, params: JsonValue = {}): Promise<T> {
+      if (method === 'deepchat.host.subscribe') return { watchId: 'watch' } as T
+      if (method === 'deepchat.storage.history') {
+        const request = params as { after: string; through?: string; limit: number }
+        calls.push(request)
+        // Simulate native byte-budget paging returning fewer events than requested `limit`.
+        const head = history.at(-1)?.sequence ?? 0
+        const cutoff = request.through ?? head
+        const remaining = history.filter(
+          (event) =>
+            BigInt(event.sequence) > BigInt(request.after) &&
+            BigInt(event.sequence) <= BigInt(cutoff)
+        )
+        return {
+          through: cutoff,
+          events: remaining.slice(0, 2)
+        } as T
+      }
+      return {} as T
+    }
+  }
+  const client = new Client()
+  const consumed: string[] = []
+  const errors: unknown[] = []
+  const reader = new DimSessionConnection(
+    client,
+    { sessionId: 'session', branchId: 'main' },
+    (event) => {
+      consumed.push(event.id)
+    },
+    (error) => errors.push(error)
+  )
+  await reader.start()
+  expect(consumed).toEqual(['event-1', 'event-2', 'event-3', 'event-4', 'event-5'])
+  expect(reader.cursor).toBe('5')
+  expect(calls.map((call) => [call.after, call.through])).toEqual([
+    ['0', undefined],
+    ['2', '5'],
+    ['4', '5']
+  ])
+
+  history.push({
+    id: 'event-6',
+    sequence: 6,
+    create_at: 6,
+    type: 'turn',
+    name: 'end',
+    data: { status: 'completed' }
+  })
+  client.emit('notification', {
+    method: 'deepchat.host.event',
+    params: {
+      watchId: 'watch',
+      event: { id: 'event-6', sequence: 6, create_at: 6, type: 'turn', name: 'end', data: {} }
+    }
+  })
+  await reader.waitIdle()
+  expect(consumed).toEqual(['event-1', 'event-2', 'event-3', 'event-4', 'event-5', 'event-6'])
+  expect(reader.cursor).toBe('6')
+  expect(errors).toEqual([])
+  await reader.close()
+})

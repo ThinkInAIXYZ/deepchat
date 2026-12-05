@@ -203,3 +203,32 @@ it('backfills history before accepting live index updates and counts tool comple
     []
   )
 })
+
+it('synchronizes across byte-bounded partial history pages without failing before through', async () => {
+  const source = [1, 2, 3, 4, 5].map((sequence) =>
+    event(sequence, 'step', 'text', {
+      turn_id: 'turn',
+      request_id: 'request',
+      delta: `chunk-${sequence}`
+    })
+  )
+  const { inspector, call } = fixture(source)
+  call.mockImplementation(
+    async (_method: string, input: { after: string; through?: string; limit: number }) => ({
+      through: input.through ?? '5',
+      events: source
+        .filter(
+          (item) =>
+            BigInt(item.sequence) > BigInt(input.after) &&
+            BigInt(item.sequence) <= BigInt(input.through ?? 5)
+        )
+        .slice(0, 2)
+    })
+  )
+
+  const page = await inspector.listPage({ sessionId: 'app', mode: 'tail', limit: 10 })
+  expect(page.status).toBe('ok')
+  if (page.status !== 'ok') throw new Error('missing page')
+  expect(page.records.map((row) => row.dim?.sequence)).toEqual(['1', '2', '3', '4', '5'])
+  expect(call).toHaveBeenCalledTimes(3)
+})
