@@ -138,4 +138,23 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes GenMagic as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'genmagic',
+        name: 'GenMagic',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://www.genmagic.co/api/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://genmagic.co',
+          apiKey: 'https://genmagic.co/get-api-key',
+          docs: 'https://genmagic.co/developers',
+          models: 'https://genmagic.co/models'
+        })
+      })
+    )
+  })
 })

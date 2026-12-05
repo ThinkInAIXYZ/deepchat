@@ -15,9 +15,11 @@ export type AiSdkModelSourceStrategy =
   | 'runcrate'
   | 'cloudgpu'
   | 'obscurify'
+  | 'genmagic'
   | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
+  | 'apistore'
   | 'apimart'
   | 'chatgpt'
   | 'opencode-go'
@@ -52,6 +54,7 @@ export type AiSdkKeyStatusStrategy =
   | '302ai'
   | 'cherryin'
   | 'modelscope'
+  | 'genmagic'
   | 'uberllm'
 
 export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
@@ -351,6 +354,21 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none',
       checkModelId: 'qwen3-coder-30b',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
+    })
+  ],
+  [
+    'apistore',
+    // The public /v1/models catalog answers without a key, so check with a chat request.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'apistore',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'claude-haiku-5-5',
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
@@ -737,10 +755,31 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'cysuo',
+    // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'atlara',
     createDefinition({
       ...OPENAI_BASE,
       credentialStrategy: 'api-key'
+    })
+  ],
+  [
+    'genmagic',
+    // /api/v1/models is public; verify credentials against authenticated GET /api/v1/usage.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'genmagic',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'genmagic',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [

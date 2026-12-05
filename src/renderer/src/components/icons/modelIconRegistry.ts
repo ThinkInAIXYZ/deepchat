@@ -67,12 +67,15 @@ import cheapaimodelIcon from '@/assets/llm-icons/cheapaimodel.svg?url'
 import onomeoIcon from '@/assets/llm-icons/onomeo.svg?url'
 import jembatanaiIcon from '@/assets/llm-icons/jembatanai.svg?url'
 import synapIcon from '@/assets/llm-icons/synap.svg?url'
+import apistoreIcon from '@/assets/llm-icons/apistore.svg?url'
 import llmtrIcon from '@/assets/llm-icons/llmtr.svg?url'
 import teamorouterIcon from '@/assets/llm-icons/teamorouter.svg?url'
 import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
+import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
+import cysuoIcon from '@/assets/llm-icons/cysuo.svg?url'
 import uncensoredlabsIcon from '@/assets/llm-icons/uncensoredlabs.svg?url'
 import inferIcon from '@/assets/llm-icons/infer.svg?url'
 import obscurifyIcon from '@/assets/llm-icons/obscurify.svg?url'
@@ -243,12 +246,15 @@ export const modelIcons = {
   onomeo: onomeoIcon,
   jembatanai: jembatanaiIcon,
   synap: synapIcon,
+  apistore: apistoreIcon,
   llmtr: llmtrIcon,
   teamorouter: teamorouterIcon,
   straitly: straitlyIcon,
   morse: morseIcon,
   atlara: atlaraIcon,
+  genmagic: genmagicIcon,
   lazu: lazuIcon,
+  cysuo: cysuoIcon,
   uncensoredlabs: uncensoredlabsIcon,
   obscurify: obscurifyIcon,
   demonroute: demonrouteColorIcon,

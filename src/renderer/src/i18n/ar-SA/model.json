@@ -1,0 +1,57 @@
+{
+  "search": {
+    "placeholder": "بحث في النماذج..."
+  },
+  "error": {
+    "loadFailed": "تعذّر تحميل النماذج"
+  },
+  "type": {
+    "custom": "نموذج مخصّص",
+    "official": "نموذج رسمي"
+  },
+  "add": {
+    "namePlaceholder": "اسم النموذج",
+    "idPlaceholder": "معرّف النموذج",
+    "contextLengthPlaceholder": "طول السياق",
+    "maxTokensPlaceholder": "الحد الأقصى للرموز"
+  },
+  "actions": {
+    "add": "إضافة نموذج",
+    "enableAll": "تفعيل الكل",
+    "disableAll": "تعطيل الكل",
+    "enableFiltered": "تفعيل النتائج ({count})",
+    "disableFiltered": "تعطيل النتائج ({count})"
+  },
+  "sort": {
+    "status": "حسب الحالة",
+    "name": "حسب الاسم"
+  },
+  "filter": {
+    "label": "تصفية",
+    "clearAll": "مسح المرشّحات",
+    "visibleCount": "المعروض: {visible} من {total}",
+    "capabilities": "القدرات",
+    "types": "الأنواع",
+    "capabilityOptions": {
+      "vision": "الرؤية البصرية",
+      "functionCall": "استدعاء الدوال",
+      "reasoning": "الاستدلال",
+      "search": "البحث على الويب"
+    },
+    "typeOptions": {
+      "chat": "محادثة",
+      "embedding": "التضمين",
+      "rerank": "إعادة الترتيب",
+      "imageGeneration": "توليد الصور",
+      "judgment": "التقييم",
+      "videoGeneration": "توليد الفيديو"
+    }
+  },
+  "tags": {
+    "reasoning": "الاستدلال",
+    "chat": "محادثة",
+    "code": "الكود",
+    "writing": "الكتابة",
+    "analysis": "التحليل"
+  }
+}

@@ -963,6 +963,63 @@ describe('basic API-key provider registrations', () => {
     })
   })
 
+  it('lists only API Store chat models and keeps the catalog limits', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'apistore')!
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'seedream-5.5', kind: 'image', owned_by: 'apigw', name: 'Seedream 5.5' },
+          { id: 'seedance-2-0', kind: 'video', owned_by: 'apigw' },
+          {
+            id: 'deepseek-v4-1-flash',
+            kind: 'chat',
+            owned_by: 'apigw',
+            context_length: 1048576,
+            max_output_tokens: 393216
+          },
+          // A value the catalog leaves out stays unset instead of becoming a guess.
+          { id: 'claude-haiku-5-5', kind: 'chat', context_length: null },
+          // A record with no kind is not known to be a chat model.
+          { id: 'unlabelled' },
+          { id: '  ', kind: 'chat' },
+          { id: 7, kind: 'chat' }
+        ]
+      })
+    )
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(
+      { ...defaults, apiKey: 'test-key' },
+      createProviderSettings()
+    )
+
+    expect(await provider.fetchModels({ suppressErrors: false })).toEqual([
+      {
+        id: 'deepseek-v4-1-flash',
+        name: 'deepseek-v4-1-flash',
+        group: 'default',
+        providerId: 'apistore',
+        isCustom: false,
+        type: 'chat',
+        contextLength: 1048576,
+        maxTokens: 393216,
+        ownedBy: 'apigw'
+      },
+      {
+        id: 'claude-haiku-5-5',
+        name: 'claude-haiku-5-5',
+        group: 'default',
+        providerId: 'apistore',
+        isCustom: false,
+        type: 'chat'
+      }
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.apistore.cloud/v1/models',
+      expect.objectContaining({ method: 'GET' })
+    )
+  })
+
   it('resolves Straitly with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'straitly')!
     expect(defaults).toBeDefined()
@@ -1202,6 +1259,45 @@ describe('basic API-key provider registrations', () => {
     ])
     expect(fetchMock).toHaveBeenCalledWith(
       'https://api.atlara.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
+  it('resolves Cysuo with key-gated OpenAI-compatible discovery', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'cysuo')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'deepseek-v4.1-flash', object: 'model', owned_by: '深度求索' },
+          { id: 'glm-5.3', object: 'model', owned_by: '智谱' },
+          { id: 'ernie-5.1', object: 'model', owned_by: '百度智能云' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: 'cysuo' }),
+      expect.objectContaining({ id: 'glm-5.3', providerId: 'cysuo' }),
+      expect.objectContaining({ id: 'ernie-5.1', providerId: 'cysuo' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.cysuo.com/v1/models',
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
@@ -2359,5 +2455,105 @@ describe('basic API-key provider registrations', () => {
       'https://api.runcrate.ai/v1/models',
       expect.objectContaining({ method: 'GET' })
     )
+  })
+
+  it('checks GenMagic keys against /usage and lists text chat models from /models', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'genmagic')!
+    const config = { ...defaults, apiKey: 'gm_test_key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'genmagic',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'genmagic'
+    })
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === 'https://www.genmagic.co/api/v1/usage') {
+        return Response.json({
+          object: 'usage',
+          currency: 'usd',
+          balance_usd: 18.5,
+          spent_usd: 1.5
+        })
+      }
+      if (url === 'https://www.genmagic.co/api/v1/models?category=text') {
+        return Response.json({
+          object: 'list',
+          data: [
+            {
+              id: 'qwen/qwen4-35b-a3b',
+              name: 'Qwen: Qwen4 35B A3B',
+              owned_by: 'Qwen',
+              category: 'text',
+              context_length: 1048576,
+              max_output_tokens: 65536,
+              capabilities: { vision: true, tools: true, reasoning: true }
+            },
+            {
+              id: 'inference-net/schematron-v2-turbo',
+              category: 'text',
+              capabilities: { vision: false, tools: false, reasoning: false }
+            },
+            {
+              id: 'google/veo-3',
+              name: 'Veo 3',
+              owned_by: 'Google',
+              category: 'video'
+            }
+          ]
+        })
+      }
+      return new Response('Not Found', { status: 404 })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const provider = new AiSdkProvider(config, createProviderSettings())
+    await expect(provider.getKeyStatus()).resolves.toEqual({
+      limit_remaining: '$18.50',
+      usage: '$1.50'
+    })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      {
+        id: 'qwen/qwen4-35b-a3b',
+        name: 'Qwen: Qwen4 35B A3B',
+        group: 'default',
+        providerId: 'genmagic',
+        isCustom: false,
+        ownedBy: 'Qwen',
+        type: 'chat',
+        contextLength: 1048576,
+        maxTokens: 65536,
+        vision: true,
+        functionCall: true,
+        reasoning: true
+      },
+      {
+        id: 'inference-net/schematron-v2-turbo',
+        name: 'inference-net/schematron-v2-turbo',
+        group: 'default',
+        providerId: 'genmagic',
+        isCustom: false,
+        type: 'chat',
+        vision: false,
+        functionCall: false,
+        reasoning: false
+      }
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://www.genmagic.co/api/v1/usage',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer gm_test_key' })
+      })
+    )
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://www.genmagic.co/api/v1/models?category=text',
+      expect.objectContaining({ method: 'GET' })
+    )
+
+    fetchMock.mockResolvedValueOnce(Response.json({ balance_usd: 0 }))
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    fetchMock.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
   })
 })

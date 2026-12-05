@@ -29,6 +29,13 @@ export const databaseMigrationTranslations: TranslationCollection = {
       '繼續後，資料庫將移轉為未加密儲存。資料庫中的聊天記錄和服務商 API 金鑰將可以從本機檔案及新建的同步備份讀取。確認聊天記錄完整後，可開啟下列資料夾，僅刪除檔名以「{prefix}」開頭的 .bak 檔案，即可移除加密復原副本。\n{folder}\n退出可保留加密資料庫。',
     continue: '繼續',
     quit: '退出'
+  },
+  'ar-SA': {
+    title: 'سيتم إيقاف تشفير قاعدة البيانات المحلية',
+    detail:
+      'عند المتابعة، سيتم نقل قاعدة البيانات المحلية إلى تخزين غير مشفّر. وستصبح سجلات المحادثات ومفاتيح API الخاصة بالمزوّدين المخزّنة في قاعدة البيانات قابلة للقراءة على القرص وفي النسخ الاحتياطية الجديدة للمزامنة. بعد التحقق من محادثاتك، افتح المجلد أدناه. لإزالة نسخ الاسترداد المشفّرة فقط، احذف ملفات .bak التي تبدأ أسماؤها بـ «{prefix}».\n{folder}\nأنهِ التطبيق للإبقاء على قاعدة البيانات مشفّرة.',
+    continue: 'متابعة',
+    quit: 'إنهاء'
   }
 }
 
@@ -609,6 +616,40 @@ Object.assign(contextMenuTranslations, {
     zoomOut: 'Thu nhỏ',
     resetZoom: 'Kích thước thực',
     showHide: 'Hiện/ẩn DeepChat'
+  },
+  'ar-SA': {
+    copy: 'نسخ',
+    paste: 'لصق',
+    cut: 'قص',
+    selectAll: 'تحديد الكل',
+    undo: 'تراجع',
+    redo: 'إعادة',
+    saveImage: 'حفظ الصورة...',
+    copyImage: 'نسخ الصورة',
+    open: 'فتح/إخفاء',
+    checkForUpdates: 'التحقق من التحديثات',
+    quit: 'إنهاء',
+    translate: 'ترجمة',
+    askAI: 'اسأل الذكاء الاصطناعي',
+    newThreadFromSelection: 'محادثة جديدة من التحديد',
+    file: 'ملف',
+    edit: 'تحرير',
+    view: 'عرض',
+    window: 'نافذة',
+    settings: 'الإعدادات...',
+    newConversation: 'محادثة جديدة',
+    newWindow: 'نافذة جديدة',
+    closeWindow: 'إغلاق النافذة',
+    quickSearch: 'بحث سريع',
+    toggleSidebar: 'إظهار الشريط الجانبي أو إخفاؤه',
+    toggleWorkspace: 'إظهار مساحة العمل أو إخفاؤها',
+    toggleTerminal: 'إظهار الطرفية أو إخفاؤها',
+    cleanChatHistory: 'مسح سجل المحادثات',
+    deleteConversation: 'حذف المحادثة',
+    zoomIn: 'تكبير',
+    zoomOut: 'تصغير',
+    resetZoom: 'الحجم الفعلي',
+    showHide: 'إظهار DeepChat أو إخفاؤه'
   }
 })
 

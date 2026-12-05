@@ -822,12 +822,16 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchCloudgpuModels()
       case 'obscurify':
         return this.fetchObscurifyModels()
+      case 'genmagic':
+        return this.fetchGenMagicModels()
       case 'lazu':
         return this.fetchLazuModels()
       case 'uncensoredlabs':
         return this.fetchUncensoredLabsModels()
       case 'wiro':
         return this.fetchWiroModels()
+      case 'apistore':
+        return this.fetchApiStoreModels()
       case 'bedrock':
         return this.fetchBedrockModels()
       case 'new-api':
@@ -1411,6 +1415,39 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
+  /**
+   * API Store's `/v1/models` catalog mixes chat, image and video models and marks each record
+   * with `kind`. Only `kind: 'chat'` records are served on Chat Completions, so only those are
+   * listed. Chat records publish the context length and the output limit, which are kept; a value
+   * the catalog leaves out is not guessed.
+   */
+  private async fetchApiStoreModels(): Promise<MODEL_META[]> {
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const models: MODEL_META[] = []
+    for (const model of records) {
+      const modelId = typeof model.id === 'string' ? model.id.trim() : ''
+      if (!modelId || model.kind !== 'chat') {
+        continue
+      }
+      const contextLength = toPositiveFiniteNumber(model.context_length)
+      const maxTokens = toPositiveFiniteNumber(model.max_output_tokens)
+      models.push({
+        id: modelId,
+        name: modelId,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        type: ModelType.Chat,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(typeof model.owned_by === 'string' && model.owned_by.trim()
+          ? { ownedBy: model.owned_by.trim() }
+          : {})
+      })
+    }
+    return models
+  }
+
   private async fetchBedrockModels(): Promise<MODEL_META[]> {
     const provider = this.provider as AWS_BEDROCK_PROVIDER
     const credential = provider.credential
@@ -1504,6 +1541,50 @@ export class AiSdkProvider extends BaseLLMProvider {
           type: ModelType.Chat
         } satisfies MODEL_META
       })
+  }
+
+  private async fetchGenMagicModels(): Promise<MODEL_META[]> {
+    const baseUrl = (this.provider.baseUrl || 'https://www.genmagic.co/api/v1').replace(/\/+$/, '')
+    const catalog = await this.requestProviderJson<{
+      data?: Array<{
+        id?: string
+        name?: string
+        owned_by?: string
+        category?: string
+        context_length?: number
+        max_output_tokens?: number
+        capabilities?: { vision?: boolean; tools?: boolean; reasoning?: boolean }
+      }>
+    }>(`${baseUrl}/models?category=text`, { method: 'GET' }, this.getModelFetchTimeout())
+    if (!Array.isArray(catalog?.data)) throw new Error('Invalid GenMagic model catalog')
+    const models: MODEL_META[] = []
+    for (const model of catalog.data) {
+      if (!model?.id || typeof model.id !== 'string') continue
+      if (model.category && model.category !== 'text') continue
+      models.push({
+        id: model.id,
+        name: model.name || model.id,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        ...(typeof model.owned_by === 'string' && model.owned_by.trim().length > 0
+          ? { ownedBy: model.owned_by.trim() }
+          : {}),
+        type: ModelType.Chat,
+        ...(Number.isFinite(model.context_length) ? { contextLength: model.context_length } : {}),
+        ...(Number.isFinite(model.max_output_tokens) ? { maxTokens: model.max_output_tokens } : {}),
+        ...(typeof model.capabilities?.vision === 'boolean'
+          ? { vision: model.capabilities.vision }
+          : {}),
+        ...(typeof model.capabilities?.tools === 'boolean'
+          ? { functionCall: model.capabilities.tools }
+          : {}),
+        ...(typeof model.capabilities?.reasoning === 'boolean'
+          ? { reasoning: model.capabilities.reasoning }
+          : {})
+      })
+    }
+    return models
   }
 
   private async fetchLazuModels(): Promise<MODEL_META[]> {
@@ -1840,6 +1921,29 @@ export class AiSdkProvider extends BaseLLMProvider {
           : 0
         return {
           usage: `$${usageUsd.toFixed(2)}`
+        }
+      }
+      case 'genmagic': {
+        const credentialError = this.validateCredentials('api-key')
+        if (credentialError) throw new Error(credentialError)
+
+        const baseUrl = (this.provider.baseUrl || 'https://www.genmagic.co/api/v1').replace(
+          /\/+$/,
+          ''
+        )
+        const usage = await this.requestProviderJson<{
+          balance_usd?: number
+          spent_usd?: number
+        } | null>(`${baseUrl}/usage`, { method: 'GET' }, this.getModelFetchTimeout())
+        if (!usage || !Number.isFinite(usage.balance_usd)) {
+          throw new Error('Invalid GenMagic usage response')
+        }
+        // GenMagic can top up the balance before a request, including from zero.
+        return {
+          limit_remaining: `$${Number(usage.balance_usd).toFixed(2)}`,
+          ...(Number.isFinite(usage.spent_usd)
+            ? { usage: `$${Number(usage.spent_usd).toFixed(2)}` }
+            : {})
         }
       }
       case 'uberllm': {

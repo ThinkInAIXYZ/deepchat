@@ -1,0 +1,71 @@
+{
+  "emojiPicker": {
+    "search": "بحث في الرموز التعبيرية...",
+    "smileys": "الوجوه والمشاعر",
+    "people": "الأشخاص والجسم",
+    "animals": "الحيوانات والطبيعة",
+    "food": "الطعام والشراب",
+    "travel": "السفر والأماكن",
+    "activities": "الأنشطة",
+    "objects": "الأشياء",
+    "symbols": "الرموز",
+    "flags": "الأعلام"
+  },
+  "messageBlockAction": {
+    "continue": "متابعة",
+    "continued": "تمت المتابعة"
+  },
+  "messageBlockPermissionRequest": {
+    "title": "الصلاحية مطلوبة",
+    "allow": "السماح",
+    "allowOnce": "السماح مرة واحدة",
+    "allowForSession": "السماح للجلسة",
+    "allowOnceTooltip": "تنفيذ هذا الأمر مرة واحدة دون حفظ القرار.",
+    "allowForSessionTooltip": "تذكّر هذا الأمر لهذه المحادثة فقط.",
+    "deny": "رفض",
+    "rememberChoice": "تذكّر هذا الاختيار",
+    "granted": "تم منح الصلاحية",
+    "denied": "تم رفض الصلاحية",
+    "riskLabel": "مستوى الخطر",
+    "type": {
+      "read": "الوصول للقراءة",
+      "write": "الوصول للكتابة",
+      "all": "الوصول الكامل",
+      "command": "تنفيذ أمر"
+    },
+    "description": {
+      "read": "هل تريد السماح لـ '{toolName}' من '{serverName}' بتنفيذ عمليات القراءة؟",
+      "write": "هل تريد السماح لـ '{toolName}' من '{serverName}' بتنفيذ عمليات الكتابة؟",
+      "all": "هل تريد السماح لـ '{toolName}' من '{serverName}' بتنفيذ عمليات القراءة والكتابة؟",
+      "subagentStart": "هل تريد بدء مهمة هذا الوكيل الفرعي؟ قد يستهلك ذلك رموزًا ووقتًا وموارد إضافية للنظام.",
+      "command": "تنفيذ الأمر: {command}",
+      "commandWithRisk": "تنفيذ الأمر: {command}\n\nمستوى الخطر: {riskLevel}\n\nالاقتراح: {suggestion}"
+    },
+    "riskLevel": {
+      "low": "منخفض",
+      "medium": "متوسط",
+      "high": "مرتفع",
+      "critical": "حرج"
+    },
+    "suggestion": {
+      "low": "هذا أمر للقراءة فقط، وتأثيره ضئيل.",
+      "medium": "قد يغيّر هذا الأمر حالة النظام أو يثبّت التبعيات. راجعه قبل تشغيله.",
+      "high": "يعدّل هذا الأمر الملفات أو حالة النظام. تابع بحذر.",
+      "critical": "قد يكون هذا الأمر مدمّرًا أو يصل إلى شبكات خارجية. تحقّق من القصد."
+    }
+  },
+  "promptParamsDialog": {
+    "title": "إعدادات معاملات {name}",
+    "description": "يرجى تعبئة المعاملات أدناه. الحقول المعلَّمة بـ * مطلوبة.",
+    "required": "هذا الحقل مطلوب."
+  },
+  "messageBlockQuestionRequest": {
+    "title": "سؤال",
+    "send": "إرسال",
+    "reject": "رفض",
+    "selected": "محدد",
+    "rejected": "مرفوض",
+    "customPlaceholder": "اكتب إجابتك...",
+    "answerLabel": "الإجابة"
+  }
+}

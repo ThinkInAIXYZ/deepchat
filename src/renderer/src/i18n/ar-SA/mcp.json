@@ -1,0 +1,352 @@
+{
+  "tools": {
+    "searchPlaceholder": "بحث في الأدوات...",
+    "noToolsAvailable": "لا توجد أدوات متاحة",
+    "selectToolToDebug": "حدّد أداة لتصحيحها",
+    "dialogDescription": "تصحيح الأدوات التي توفرها خوادم MCP واختبارها",
+    "toolsCount": "عدد الأدوات: {count}",
+    "availableTools": "الأدوات المتاحة",
+    "toolList": "قائمة الأدوات",
+    "functionDescription": "وصف الدالة",
+    "invalidJson": "تنسيق JSON غير صالح",
+    "inputHint": "يرجى إدخال المعلمات بتنسيق JSON",
+    "required": "مطلوب",
+    "noDescription": "لا يوجد وصف",
+    "input": "المعاملات",
+    "path": "المسار",
+    "pathPlaceholder": "أدخل مسار الملف",
+    "searchPattern": "نمط البحث",
+    "searchPatternPlaceholder": "أدخل تعبيرًا نمطيًا",
+    "filePattern": "نمط الملفات",
+    "filePatternPlaceholder": "أدخل نمط الملفات، مثلًا: *.md",
+    "executeButton": "تنفيذ الأداة",
+    "resultTitle": "النتيجة",
+    "runningTool": "جارٍ تنفيذ الأداة...",
+    "loading": "جارٍ التحميل...",
+    "error": "تعذّر التحميل",
+    "available": "المتاح: {count}",
+    "none": "لا توجد أدوات متاحة",
+    "title": "أدوات MCP",
+    "description": "الأدوات التي يوفرها خادم MCP",
+    "loadError": "تعذّر تحميل الأدوات",
+    "parameters": "المعلمات",
+    "refresh": "تحديث",
+    "disabled": "MCP معطّل",
+    "enableToUse": "يرجى تفعيل MCP لاستخدام الأدوات",
+    "enabled": "تفعيل MCP",
+    "enabledDescription": "فعّل ميزة MCP لاستخدام استدعاءات الأدوات",
+    "acpManagedHint": "وضع ACP: يُدار وصول MCP من إعدادات وكيل ACP (للقراءة فقط هنا).",
+    "acpServersSelected": "عدد خوادم MCP المحددة: {count}",
+    "acpServersNone": "لم تُهيَّأ أي خوادم MCP",
+    "empty": "فارغ",
+    "jsonInputPlaceholder": "أدخل المعلمات بتنسيق JSON",
+    "type": "النوع",
+    "annotations": "التعليقات التوضيحية",
+    "invalidJsonFormat": "تنسيق JSON غير صحيح",
+    "allowedValues": "القيم المسموح بها",
+    "arrayItemValues": "قيم عناصر المصفوفة"
+  },
+  "addServer": "إضافة خادم",
+  "addServerDialog": {
+    "description": "هيّئ خادم MCP جديدًا",
+    "title": "إضافة خادم"
+  },
+  "confirmDelete": {
+    "cancel": "إلغاء",
+    "confirm": "حذف",
+    "description": "هل تريد حذف الخادم {name}؟\nلا يمكن التراجع عن هذا الإجراء.",
+    "title": "تأكيد الحذف"
+  },
+  "confirmRemoveServer": "هل تريد حذف الخادم {name}؟\nلا يمكن التراجع عن هذا الإجراء.",
+  "default": "افتراضي",
+  "deleteServer": "حذف الخادم",
+  "description": "إدارة خوادم MCP (بروتوكول سياق النموذج) وتهيئتها وأدواتها",
+  "editServer": "تعديل الخادم",
+  "editServerDialog": {
+    "description": "عدّل إعدادات خادم MCP",
+    "title": "تعديل الخادم"
+  },
+  "enableToAccess": "يرجى تفعيل MCP للوصول إلى خيارات الإعداد.",
+  "enabledDescription": "عند التفعيل، تبدأ جميع الخدمات المفعّلة تلقائيًا.",
+  "enabledTitle": "تفعيل MCP",
+  "isDefault": "الخادم الافتراضي",
+  "noServersFound": "لم يُعثر على الخادم",
+  "removeDefault": "إزالة الخادم من الخوادم الافتراضية",
+  "removeServer": "إزالة الخادم",
+  "removeServerDialog": {
+    "title": "حذف الخادم"
+  },
+  "resetConfirm": "استعادة",
+  "resetConfirmDescription": "يستعيد هذا الإجراء جميع الخوادم الافتراضية مع الاحتفاظ بالخوادم المخصّصة لك.\nستفقد أي تعديلات على الخادم الافتراضي.",
+  "resetConfirmTitle": "استعادة الخدمة الافتراضية",
+  "resetToDefault": "استعادة الخدمة الافتراضية",
+  "running": "قيد التشغيل",
+  "serverForm": {
+    "add": "إضافة",
+    "args": "المعاملات",
+    "argsPlaceholder": "أدخل معاملًا واحدًا في كل سطر",
+    "addArg": "إضافة معامل",
+    "argPlaceholder": "أدخل قيمة المعامل",
+    "argsRequired": "لا يمكن ترك المعلمات فارغة.",
+    "baseUrl": "عنوان URL الأساسي",
+    "baseUrlPlaceholder": "أدخل عنوان URL الأساسي للخادم (مثلًا: http://localhost:3000)",
+    "cancel": "إلغاء",
+    "command": "الأمر",
+    "commandPlaceholder": "أدخل أمرًا",
+    "commandRequired": "لا يمكن ترك الأمر فارغًا.",
+    "configImported": "تم استيراد التهيئة بنجاح",
+    "description": "الوصف",
+    "descriptionPlaceholder": "أدخل وصف الخادم",
+    "descriptions": "الوصف",
+    "descriptionsPlaceholder": "أدخل وصف الخادم",
+    "env": "متغيرات البيئة",
+    "envInvalid": "يجب أن تكون متغيرات البيئة بتنسيق JSON صالح.",
+    "envPlaceholder": "أدخل متغيرات البيئة بتنسيق JSON",
+    "icon": "الأيقونة",
+    "iconPlaceholder": "أدخل الأيقونة",
+    "icons": "الأيقونات",
+    "iconsPlaceholder": "أدخل الأيقونات",
+    "jsonConfig": "تهيئة JSON",
+    "jsonConfigExample": "مثال على تهيئة JSON",
+    "jsonConfigIntro": "يمكنك لصق تهيئة JSON مباشرةً، أو اختيار تهيئة الخادم يدويًا.",
+    "jsonConfigPlaceholder": "يرجى لصق تهيئة خادم MCP بتنسيق JSON",
+    "name": "اسم الخادم",
+    "namePlaceholder": "أدخل اسم الخادم",
+    "nameRequired": "لا يمكن ترك اسم الخادم فارغًا.",
+    "parseAndContinue": "تحليل ومتابعة",
+    "parseError": "خطأ في التحليل",
+    "parseSuccess": "تم تحليل التهيئة بنجاح",
+    "skipToManual": "تخطَّ إلى التهيئة اليدوية",
+    "submit": "إرسال",
+    "folders": "قائمة المجلدات",
+    "addFolder": "إضافة مجلد",
+    "selectFolder": "تحديد مجلد",
+    "selectFolderError": "تعذّر تحديد المجلد",
+    "noFoldersSelected": "لم يُحدَّد أي مجلد",
+    "type": "نوع الخادم",
+    "typeInMemory": "داخل الذاكرة (In-Memory)",
+    "typePlaceholder": "حدّد نوع الخادم",
+    "typeSse": "الأحداث المرسلة من الخادم (SSE)",
+    "typeStdio": "الإدخال والإخراج القياسي",
+    "update": "تحديث"
+  },
+  "serverList": "قائمة الخوادم",
+  "setAsDefault": "تعيين كخادم افتراضي",
+  "setDefault": "تعيين كافتراضي",
+  "startServer": "تشغيل الخادم",
+  "stopServer": "إيقاف الخادم",
+  "stopped": "متوقف",
+  "sampling": {
+    "title": "طلب أخذ عينات من {server}",
+    "unknownServer": "خادم غير معروف",
+    "description": "راجع السياق الذي شاركه خادم MCP، واختر ما إذا كنت تريد توليد ردّ.",
+    "systemPrompt": "موجّه النظام",
+    "messagesTitle": "سياق المحادثة",
+    "preferencesTitle": "تفضيلات النموذج",
+    "approve": "موافقة",
+    "reject": "رفض",
+    "confirm": "إرسال الرد",
+    "confirming": "جارٍ التأكيد…",
+    "sendResponse": "إرسال الرد",
+    "selectModel": "تحديد النموذج",
+    "respondWith": "الرد باستخدام:",
+    "maxTokensInfo": "الحد الأقصى لطول الرد (بالرموز): {maxTokens}",
+    "visionWarning": "لا يدعم النموذج المحدد إدخال الصور. يرجى اختيار نموذج يدعم الرؤية قبل المتابعة.",
+    "selectedModelLabel": "الرد باستخدام {model} ({provider})",
+    "unsupportedMessage": "نوع المحتوى هذا غير مدعوم.",
+    "noVisionModels": "لا توجد نماذج تدعم الرؤية مفعّلة. فعّل نموذج رؤية من الإعدادات للمتابعة.",
+    "noModels": "لا توجد نماذج مؤهلة مفعّلة. فعّل نموذجًا مناسبًا من الإعدادات للمتابعة.",
+    "imageAlt": "صورة {index}",
+    "unknownMime": "نوع MIME غير معروف",
+    "unknownHint": "تلميح بلا اسم",
+    "autoApproving": "طلب أخذ عينات MCP من {server}",
+    "autoApproveIn": "موافقة تلقائية بعد {seconds} ث باستخدام {model}",
+    "reviewRequest": "مراجعة",
+    "sessionActive": "الجلسة نشطة، وستتم الموافقة على الطلبات تلقائيًا",
+    "contentType": {
+      "text": "نص",
+      "image": "صورة",
+      "audio": "صوت"
+    },
+    "preference": {
+      "cost": "أولوية التكلفة",
+      "speed": "أولوية السرعة",
+      "intelligence": "أولوية الذكاء",
+      "hints": "تلميحات النموذج"
+    }
+  },
+  "tabs": {
+    "servers": "الخوادم",
+    "tools": "الأدوات"
+  },
+  "title": "إعدادات MCP",
+  "inmemory": {
+    "bochaSearch": {
+      "desc": "واجهة Bocha Search API https://open.bochaai.com/",
+      "name": "Bocha Search"
+    },
+    "buildInFileSystem": {
+      "desc": "تتيح لـ DeepChat التفاعل مع نظام الملفات المحلي.",
+      "name": "نظام الملفات"
+    },
+    "braveSearch": {
+      "desc": "واجهة Brave Search API https://brave.com/search/api/",
+      "name": "Brave Search"
+    },
+    "contextSearch": {
+      "name": "Context.dev Search",
+      "desc": "واجهة Context.dev Search API https://docs.context.dev/api-reference/web-scraping/search"
+    },
+    "difyKnowledge": {
+      "desc": "خدمة البحث في قاعدة معرفة Dify، ويمكنها استرجاع المحتوى من قاعدة معرفة Dify.",
+      "name": "البحث في قاعدة معرفة Dify"
+    },
+    "ragflowKnowledge": {
+      "name": "البحث في قاعدة معرفة RAGFlow",
+      "desc": "خدمة بحث في قاعدة معرفة RAGFlow، تتيح البحث في محتواها."
+    },
+    "fastGptKnowledge": {
+      "name": "البحث في قاعدة معرفة FastGPT",
+      "desc": "خدمة بحث في قاعدة معرفة FastGPT، تتيح البحث في محتواها."
+    },
+    "deepchat-inmemory/custom-prompts-server": {
+      "desc": "خدمة الموجّهات المخصّصة المدمجة في DeepChat",
+      "name": "الموجّهات المخصّصة"
+    },
+    "deepchat-inmemory/deep-research-server": {
+      "desc": "ميزة البحث المعمّق المدمجة في DeepChat، وتعمل بواسطة Bocha Search. يُنصح باستخدام النماذج ذات السياق الطويل.",
+      "name": "البحث المعمّق"
+    },
+    "deepchat-inmemory/auto-prompting-server": {
+      "name": "الموجّه التلقائي بالقوالب",
+      "desc": "يختار أفضل موجّه مخصّص تلقائيًا بناءً على الإدخال، ويملأ القالب بذكاء."
+    },
+    "deepchat-inmemory/conversation-search-server": {
+      "name": "البحث في سجل المحادثات",
+      "desc": "ميزة البحث في سجل المحادثات المدمجة في DeepChat، للبحث في المحادثات والرسائل السابقة."
+    },
+    "builtinKnowledge": {
+      "desc": "البحث في قاعدة المعرفة المدمجة في DeepChat، لمستندات DeepChat وأدلتها.",
+      "name": "البحث في قاعدة المعرفة المدمجة"
+    },
+    "deepchat/apple-server": {
+      "desc": "تتيح للنماذج تشغيل تطبيقات macOS مثل التقويم وجهات الاتصال والبريد والخرائط والملاحظات والتذكيرات.",
+      "name": "مساعد نظام macOS"
+    }
+  },
+  "prompts": {
+    "noPromptsAvailable": "لا توجد موجّهات متاحة",
+    "noDescription": "لا يوجد وصف بعد",
+    "selectPrompt": "ستظهر تفاصيل الموجّه المحدد هنا.",
+    "parameters": "المعلمات",
+    "required": "مطلوب",
+    "input": "المعلمات",
+    "runningPrompt": "جارٍ جلب الموجّه...",
+    "executeButton": "جلب الموجّه",
+    "resultTitle": "تفاصيل الموجّه",
+    "invalidJson": "تنسيق JSON غير صالح",
+    "parametersHint": "يرجى إدخال المعلمات بتنسيق JSON، مع دعم التنسيق التلقائي.",
+    "resetToDefault": "إعادة تعيين المعلمات إلى القيم الافتراضية",
+    "dialogDescription": "تصحيح الموجّهات التي توفرها خوادم MCP واختبارها"
+  },
+  "resources": {
+    "noResourcesAvailable": "لا توجد موارد متاحة",
+    "selectResource": "حدّد موردًا لعرض محتواه.",
+    "loading": "جارٍ التحميل...",
+    "loadContent": "تحميل المحتوى",
+    "pleaseSelect": "انقر لعرض تفاصيل المورد.",
+    "dialogDescription": "استعراض الموارد التي توفرها خوادم MCP وعرضها"
+  },
+  "errors": {
+    "loadConfigFailed": "تعذّر تحميل تهيئة MCP",
+    "setEnabledFailed": "تعذّر تغيير حالة تفعيل MCP",
+    "getServerStatusFailed": "تعذّر الحصول على حالة الخادم {serverName}",
+    "addServerFailed": "تعذّر إضافة الخادم",
+    "updateServerFailed": "تعذّر تحديث الخادم",
+    "removeServerFailed": "تعذّر إزالة الخادم",
+    "maxDefaultServersReached": "تم بلوغ الحد الأقصى لعدد الخوادم الافتراضية (30)",
+    "toggleDefaultServerFailed": "تعذّر تغيير حالة الخادم الافتراضي",
+    "resetToDefaultFailed": "تعذّر إعادة الخوادم إلى الإعدادات الافتراضية",
+    "toggleServerFailed": "تعذّر تغيير حالة الخادم {serverName}",
+    "loadToolsFailed": "تعذّر تحميل الأدوات",
+    "loadClientsFailed": "تعذّر تحميل عملاء MCP",
+    "loadPromptsFailed": "تعذّر تحميل الموجّهات",
+    "loadResourcesFailed": "تعذّر تحميل الموارد",
+    "callToolFailed": "تعذّر استدعاء الأداة {toolName}",
+    "toolCallError": "خطأ في استدعاء الأداة: {error}",
+    "mcpDisabled": "MCP معطّل",
+    "getPromptFailed": "تعذّر جلب الموجّه",
+    "readResourceFailed": "تعذّر قراءة المورد",
+    "promptNotFound": "لم يُعثر على الموجّه '{name}'",
+    "emptyPromptContent": "الموجّه '{name}' لا يحتوي على محتوى",
+    "missingParameters": "المعلمات المطلوبة المفقودة: {params}",
+    "invalidParameters": "معلمات غير صالحة في: {params}"
+  },
+  "market": {
+    "browseBuiltin": "استعراض سوق MCP المدمج",
+    "builtinTitle": "سوق MCP",
+    "poweredBy": "مدعوم بواسطة MCPRouter",
+    "keyGuide": "الحصول على مفتاح API",
+    "keyHelpText": "يرجى الانتقال إلى",
+    "keyHelpEnd": "لتقديم طلب مفتاح API وإدخاله في حقل الإدخال أعلاه.",
+    "apiKeyPlaceholder": "أدخل مفتاح MCPRouter API",
+    "apiKeyRequiredTitle": "مفتاح API مطلوب",
+    "apiKeyRequiredDesc": "يرجى إدخال مفتاح MCPRouter API قبل التثبيت.",
+    "install": "تثبيت",
+    "installed": "مثبّت",
+    "installSuccess": "تم التثبيت بنجاح",
+    "installFailed": "تعذّر التثبيت",
+    "noMore": "لا مزيد",
+    "empty": "لا توجد خدمات",
+    "loadMore": "تحميل المزيد",
+    "pullDownToLoad": "استمر في السحب لأسفل لتحميل المزيد"
+  },
+  "elicitation": {
+    "title": "طلب إدخال MCP",
+    "accept": "إرسال",
+    "decline": "رفض",
+    "noFields": "لا توجد حقول نموذج في هذا الطلب.",
+    "openLink": "فتح الرابط الآمن",
+    "selectValue": "حدّد قيمة",
+    "error": {
+      "required": "هذا الحقل مطلوب.",
+      "number": "أدخل رقمًا صالحًا.",
+      "integer": "أدخل عددًا صحيحًا.",
+      "boolean": "اختر قيمة منطقية صالحة (صحيح أو خطأ).",
+      "range": "القيمة خارج النطاق المسموح به.",
+      "selection": "اختر خيارًا صالحًا.",
+      "length": "طول النص خارج النطاق المسموح به.",
+      "format": "أدخل قيمة بالتنسيق المطلوب."
+    }
+  },
+  "apps": {
+    "title": "تطبيق MCP",
+    "interactiveContent": "محتوى تفاعلي من خادم MCP",
+    "loadError": "تعذّر تحميل تطبيق MCP هذا.",
+    "pageLoadError": "تعذّر عرض هذه الصفحة.",
+    "pageScriptError": "تعذّر تشغيل جزء من هذه الصفحة.",
+    "retry": "إعادة المحاولة",
+    "fullscreen": "فتح في ملء الشاشة",
+    "pictureInPicture": "فتح صورة داخل صورة",
+    "returnInline": "العودة إلى المحتوى المضمّن",
+    "securityDetails": "تفاصيل الأمان",
+    "allowedOrigins": "مصادر الشبكة المعلنة",
+    "requestedPermissions": "صلاحيات الجهاز المطلوبة",
+    "noneDeclared": "لم يُعلن عن أي منها",
+    "advisoryDomain": "النطاق الاسترشادي",
+    "toolAccessSuspended": "تم تعليق الوصول إلى الأدوات بعد رفض طلب.",
+    "retryAccess": "إعادة محاولة الوصول",
+    "permissions": {
+      "camera": "الكاميرا",
+      "microphone": "الميكروفون",
+      "geolocation": "الموقع",
+      "clipboardWrite": "الكتابة في الحافظة"
+    },
+    "consent": {
+      "title": "طلب تطبيق MCP",
+      "description": "راجع هذا الإجراء الذي يطلبه محتوى MCP التفاعلي.",
+      "allowOnce": "السماح مرة واحدة",
+      "deny": "رفض"
+    }
+  }
+}

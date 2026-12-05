@@ -1,0 +1,749 @@
+{
+  "sessionReference": {
+    "copy": "نسخ مرجع الجلسة",
+    "groups": {
+      "session": "الجلسات",
+      "file": "الملفات"
+    },
+    "open": "فتح {title}",
+    "unavailableTitle": "مرجع الجلسة غير متاح",
+    "unavailableDescription": "تم حذف هذه الجلسة أو إعادة ضبطها، أو لم تعد متاحة.",
+    "unsupportedTitle": "مراجع الجلسات غير مدعومة",
+    "unsupportedDescription": "لا يمكن استخدام مراجع الجلسات في جلسات ACP.",
+    "targetChangedDescription": "تغيّرت المسودة قبل أن يصبح المرجع جاهزًا. أضفه مرة أخرى إلى المسودة الحالية."
+  },
+  "input": {
+    "suggestions": "الاقتراحات",
+    "placeholder": "اسأل DeepChat عن أي شيء، أو اكتب {'@'} للإشارة إلى الملفات، أو / للأوامر.",
+    "fileArea": "منطقة الملفات",
+    "inputArea": "منطقة الإدخال",
+    "functionSwitch": "مبدّل الدوال",
+    "attach": "إرفاق",
+    "voiceInput": "التسجيل المحلي",
+    "voiceInputStop": "إيقاف التسجيل المحلي",
+    "voiceRecognitionUnsupportedTitle": "التسجيل المحلي غير متاح هنا.",
+    "voiceRecognitionUnsupportedDescription": "استخدم هذه الميزة في متصفح أو بيئة سطح مكتب تدعم تسجيل الصوت عبر الميكروفون.",
+    "voiceRecognitionPermissionDeniedTitle": "الوصول إلى الميكروفون غير متاح.",
+    "voiceRecognitionPermissionDeniedDescription": "اسمح لـ DeepChat باستخدام الميكروفون، ثم أعد المحاولة.",
+    "voiceRecognitionErrorTitle": "تعذّر تفريغ الصوت إلى نص.",
+    "voiceRecognitionErrorDescription": "تعذّر إكمال تفريغ الصوت إلى نص. يرجى المحاولة مرة أخرى لاحقًا.",
+    "send": "إرسال",
+    "steer": "توجيه",
+    "queue": "إضافة إلى الانتظار",
+    "stop": "إيقاف",
+    "fileSelect": "تحديد ملف",
+    "pasteFiles": "لصق الملفات من الحافظة",
+    "dropFiles": "أفلت الملفات هنا",
+    "promptFilesAdded": "تمت إضافة ملفات الموجّه",
+    "promptFilesAddedDesc": "تم إضافة الملفات بنجاح. عدد الملفات: {count}",
+    "promptFilesError": "خطأ في معالجة الملفات",
+    "promptFilesErrorDesc": "تعذّر معالجة الملفات. عدد الملفات المتأثرة: {count}",
+    "historyPlaceholder": "(اضغط Tab للإكمال التلقائي)",
+    "rateLimitQueue": "في الانتظار: {count}",
+    "rateLimitWait": "انتظار {seconds} ث",
+    "rateLimitQueueTooltip": "عدد الطلبات في الانتظار: {count}، الفاصل الزمني: {interval} ث",
+    "rateLimitReadyTooltip": "جاهز للإرسال، الفاصل الزمني: {interval} ث",
+    "rateLimitWaitingTooltip": "انتظر {seconds} ث إضافية، الفاصل الزمني: {interval} ث",
+    "acpWorkdir": "مجلد عمل ACP",
+    "acpWorkdirTooltip": "تعيين مجلد عمل ACP",
+    "acpWorkdirSelect": "حدّد مجلدًا ليُستخدم كمجلد عمل ACP.",
+    "acpWorkdirCurrent": "مجلد العمل الحالي: {path}",
+    "acpMode": "الوضع",
+    "acpModeTooltip": "الوضع الحالي: {mode}",
+    "agentWorkspaceTooltip": "تعيين مجلد مساحة عمل الوكيل",
+    "agentWorkspaceSelect": "حدّد مجلدًا ليُستخدم كمساحة عمل.",
+    "agentWorkspaceCurrent": "مساحة العمل الحالية: {path}",
+    "workspaceUnavailableTooltip": "المجلد غير موجود أو يتعذّر الوصول إليه: {path}",
+    "mcp": {
+      "badge": "MCP {count}",
+      "title": "خدمات MCP المفعّلة",
+      "empty": "لا توجد خدمات مفعّلة",
+      "openSettings": "فتح إعدادات MCP"
+    },
+    "tools": {
+      "badge": "الأدوات",
+      "title": "الأدوات",
+      "mcpSection": "MCP",
+      "pluginSection": "الإضافات",
+      "builtinSection": "الأدوات المضمّنة",
+      "loading": "جارٍ تحميل الأدوات...",
+      "builtinEmpty": "لا تتوفر أدوات مضمّنة.",
+      "groups": {
+        "agentFilesystem": "نظام ملفات الوكيل",
+        "agentCore": "الوظائف الأساسية للوكيل",
+        "agentImageGeneration": "إنشاء الصور",
+        "agentSkills": "مهارات الوكيل",
+        "deepchatSettings": "إعدادات DeepChat",
+        "yobrowser": "YoBrowser"
+      }
+    },
+    "toolMode": {
+      "title": "الوضع",
+      "modelDefault": "افتراضي النموذج",
+      "options": {
+        "agent": "الوكيل",
+        "code": "الكود",
+        "minimal": "مبسّط"
+      },
+      "descriptions": {
+        "agent": "استخدم مجموعة أدوات الوكيل القياسية.",
+        "code": "اجمع الأدوات المفعّلة عبر JavaScript. تحتفظ كل أداة بفحوصات الصلاحيات الخاصة بها.",
+        "minimal": "بسّط عمليات الملفات مع الإبقاء على الأدوات المفعّلة الأخرى."
+      },
+      "useModelDefault": "استخدام افتراضي النموذج",
+      "saving": "جارٍ حفظ الوضع...",
+      "locked": "يمكنك تبديل الوضع بعد انتهاء هذه الاستجابة.",
+      "updateFailed": "تعذّر تحديث وضع الأدوات."
+    },
+    "sendFailed": "تعذّر إرسال الرسالة",
+    "sendUnconfirmed": "حالة الرسالة غير مؤكدة",
+    "fileUploadFailed": "تعذّر إرفاق الملف",
+    "fileUploadFailedDesc": "تعذّرت معالجة الملفات (العدد: {count}): {names}",
+    "fileUploadFailedMore": " وملفات إضافية، العدد: {count}",
+    "unnamedFile": "ملف بدون اسم",
+    "audioInputUnsupportedTitle": "النموذج الحالي لا يدعم مرفقات الصوت.",
+    "audioInputUnsupportedDescription": "لا يدعم النموذج {model} إدخال الصوت. تم تجاهل مرفقات الصوت، العدد: {count}."
+  },
+  "messageReceipt": {
+    "unread": "غير مقروءة",
+    "read": "مقروءة"
+  },
+  "attachments": {
+    "chooseRepresentation": "اختر طريقة إرسال {name}",
+    "representation": "طريقة إرسال المرفق",
+    "auto": "تلقائي",
+    "sendImage": "إرسال الصورة",
+    "useOcrText": "استخدام نص OCR",
+    "useEmbeddedText": "استخدام النص المضمّن",
+    "preparing": "جارٍ تجهيز المرفقات...",
+    "actionRequiredTitle": "المرفق يحتاج إلى مراجعة",
+    "actionRequiredDescription": "لا يمكن استخدام مرفق واحد أو أكثر. اختر طريقة المتابعة.",
+    "attachmentNumber": "المرفق {number}",
+    "moreIssues": "عدد المشكلات الإضافية في المرفقات: {count}",
+    "genericUnavailable": "لا يتوفر محتوى قابل للاستخدام في المرفقات.",
+    "keepDraft": "الاحتفاظ بالمسودة",
+    "switchVisionModel": "تبديل نموذج الرؤية",
+    "retry": "إعادة المحاولة",
+    "sendWithoutImageContent": "تخطّي محتوى المرفق",
+    "inspectOcrText": "فحص نص OCR",
+    "ocrBadge": "OCR",
+    "embeddedTextBadge": "نص",
+    "ocrPartialBadge": "OCR · جزئي",
+    "ocrLimitedBadge": "OCR · محدود",
+    "imageBadge": "صورة",
+    "unavailableBadge": "غير متاح",
+    "ocrPreviewTitle": "نص OCR — {name}",
+    "ocrPreviewDescription": "أُرسل نحو {tokens} رمزًا بوصفه محتوى مرفقًا غير موثوق.",
+    "ocrPageCoverage": "يتضمن النص حتى الصفحة {page}.",
+    "ocrPageCoveragePartial": "يتضمن جزءًا من الصفحة {page}.",
+    "ocrTextTruncated": "تم اقتطاع نص OCR هذا قبل إرساله.",
+    "reasons": {
+      "automatic_ocr_disabled": "تم إيقاف OCR التلقائي.",
+      "document_limit_exceeded": "يمكن لملف PDF واحد فقط استخدام OCR في كل طلب.",
+      "document_too_large": "يتجاوز ملف PDF حدّ حجم الملف.",
+      "image_dimensions_exceeded": "تتجاوز أبعاد الصورة بعد فك ترميزها حدّ الأمان.",
+      "image_limit_exceeded": "تحتوي هذه الجولة على صور أكثر مما يستطيع OCR معالجته.",
+      "image_payload_unavailable": "لم تعد بيانات الصورة الأصلية متاحة.",
+      "image_too_large": "تتجاوز الصورة حدّ الحجم لكل ملف.",
+      "ocr_cancelled": "تم إلغاء OCR.",
+      "ocr_empty": "لم يُعثر على نص قابل للاستخدام عبر OCR.",
+      "ocr_failed": "تعذّر على OCR معالجة هذا المرفق.",
+      "ocr_queue_full": "OCR مشغول. أعد المحاولة بعد انتهاء المرفق الحالي.",
+      "ocr_resource_limited": "توقف OCR عند حدّ معالجة ملف PDF.",
+      "ocr_runtime_unavailable": "OCR غير متاح على هذه المنصة أو في هذا التثبيت.",
+      "invalid_attachment_snapshot": "بيانات OCR المحفوظة غير صالحة.",
+      "turn_ocr_budget_exhausted": "يتجاوز نص OCR حدّ نص المرفقات في هذه الرسالة.",
+      "pdf_text_unavailable": "لا يتوفر نص مضمّن في ملف PDF هذا.",
+      "requested_image_requires_vision": "يتطلب إرسال الصورة نموذجًا يدعم الرؤية.",
+      "turn_image_bytes_exceeded": "تتجاوز الصور في هذه الجولة حدّ الحجم الإجمالي.",
+      "user_skipped_attachment_content": "تم استبعاد محتوى المرفق بناءً على طلبك.",
+      "user_skipped_image_content": "تم استبعاد محتوى الصورة بناءً على طلبك.",
+      "unsupported_image_format": "تنسيق الصورة هذا غير مدعوم في OCR."
+    },
+    "pending": {
+      "blockedCount": "المحظورة: {count}",
+      "blocked": "محظور",
+      "retry": "إعادة محاولة OCR",
+      "sendWithoutImageContent": "تخطّي محتوى المرفق",
+      "blockedDescription": "هذا العنصر بانتظار قرار بشأن المرفق.",
+      "blockedReasonMore": "{reason} وعدد المشكلات الإضافية: {count}.",
+      "resolveFailed": "تعذّر معالجة الرسالة المحظورة."
+    }
+  },
+  "skillDraft": {
+    "confirmationTitle": "مسودة المهارة",
+    "confirmationQuestion": "مسودة المهارة المُنشأة: {name}",
+    "previewTitle": "معاينة محتوى المسودة",
+    "actions": {
+      "view": "عرض المحتوى",
+      "viewDescription": "معاينة محتوى ملف SKILL.md للمسودة",
+      "install": "تثبيت كمهارة",
+      "installDescription": "استيرادها إلى مجلد المهارات لإدارتها.",
+      "discard": "حذف",
+      "discardDescription": "حذف هذه المسودة المؤقتة"
+    },
+    "result": {
+      "viewed": "معاينة محتوى المسودة مفتوحة. اختر التثبيت أو الحذف.",
+      "installed": "تم تثبيت مسودة المهارة: {name}",
+      "discarded": "تم حذف مسودة المهارة.",
+      "failed": "تعذّر التعامل مع مسودة المهارة: {error}"
+    }
+  },
+  "pendingInput": {
+    "steer": "توجيه",
+    "queueCount": "في قائمة الانتظار: {count}/{max}",
+    "toSteer": "المقاطعة والإرسال",
+    "locked": "مقفل",
+    "reorder": "إعادة الترتيب",
+    "files": "عدد الملفات: {count}",
+    "attachmentsOnly": "عدد المرفقات: {count}",
+    "empty": "رسالة فارغة",
+    "limitReached": "قائمة الانتظار ممتلئة (الحد الأقصى: {max}).",
+    "remove": "إزالة",
+    "steerUnavailable": "لا يمكن المقاطعة الآن",
+    "steerFailed": "تعذّر مقاطعة هذه الجولة.",
+    "resume": "استئناف قائمة الانتظار",
+    "resumeFailed": "تعذّر استئناف قائمة الانتظار.",
+    "retry": "إعادة المحاولة",
+    "retryRequired": "يلزم إعادة المحاولة",
+    "retryRequiredDescription": "لم تُرسل هذه الرسالة. أعد المحاولة لإرسالها لمتابعة قائمة الانتظار.",
+    "retryFailed": "تعذّر إعادة إرسال الرسالة الموجودة في قائمة الانتظار."
+  },
+  "features": {
+    "webSearch": "البحث على الويب",
+    "thoughtForLessThanOneSecond": "استغرق التفكير أقل من ثانية",
+    "thoughtForSeconds": "استغرق التفكير {seconds} ث",
+    "thoughtForSecondsLoading": "جارٍ التفكير منذ {seconds} ث...",
+    "artifactThinking": "تفكير المُخرَج",
+    "modeChanged": "تم تغيير الوضع إلى: {mode}"
+  },
+  "search": {
+    "results": "عدد صفحات الويب التي عُثر عليها: {0}",
+    "searching": "جارٍ البحث...",
+    "title": "نتائج البحث",
+    "description": "عدد النتائج ذات الصلة: {0}",
+    "optimizing": "جارٍ تحسين استعلام البحث...",
+    "reading": "جارٍ البحث في صفحات الويب وقراءتها...",
+    "error": "تعذّر البحث."
+  },
+  "messages": {
+    "loadEarlier": "تحميل الرسائل السابقة",
+    "scrollToLatest": "التمرير إلى الأحدث",
+    "minimap": "خريطة الرسائل",
+    "thinking": "جارٍ التفكير...",
+    "rateLimitWaiting": "تم بلوغ حدّ المعدل، جارٍ الانتظار...",
+    "rateLimitCompactLoading": "تم تقييد المعدل لمدة {seconds} ث...",
+    "rateLimitTitle": "حدّ المعدل نشط",
+    "rateLimitQueue": "موضع الانتظار",
+    "rateLimitEstimated": "مدة الانتظار المقدّرة",
+    "rateLimitQuickSettings": "تعديل الحدّ",
+    "rateLimitSwitchProvider": "تبديل المزوّد",
+    "rateLimitImmediately": "الآن",
+    "rateLimitSeconds": "ث",
+    "rateLimitMinutes": "د"
+  },
+  "compaction": {
+    "compacting": "جارٍ ضغط السياق...",
+    "compacted": "تم ضغط السياق",
+    "compactedWithoutSummary": "تم ضغط السياق دون ملخّص",
+    "compactedWithoutLargerSummary": "تم ضغط السياق دون استخدام ملخّص أكبر",
+    "commandDescription": "ضغط سياق المحادثة",
+    "noopTitle": "لا يوجد سياق لضغطه",
+    "noopDescription": "لا يوجد سجل محادثة جديد لضغطه حتى الآن.",
+    "failedTitle": "تعذّر ضغط السياق"
+  },
+  "contextOccupancy": {
+    "label": "استخدام السياق",
+    "details": "الرموز: {used} من {capacity}",
+    "provider": "قياس المزوّد",
+    "estimated": "مقدّر من عرض الطلب",
+    "stale": "غير محدَّث بعد تغيير النموذج أو النافذة أو ضغط السياق."
+  },
+  "rateLimit": {
+    "queueTooltip": "عدد الطلبات في قائمة الانتظار: {count}، الفاصل الزمني: {interval} ث",
+    "readyTooltip": "جاهز للإرسال، الفاصل الزمني: {interval} ث",
+    "waitingTooltip": "انتظر {seconds} ث إضافية، الفاصل الزمني: {interval} ث"
+  },
+  "notify": {
+    "generationComplete": "تم إكمال التوليد",
+    "generationError": "تعذّر التوليد."
+  },
+  "toolCall": {
+    "title": "استدعاء أداة",
+    "calling": "استدعاء الأداة قيد التنفيذ",
+    "response": "استجابة الأداة",
+    "end": "انتهى استدعاء الأداة",
+    "error": "خطأ في استدعاء الأداة",
+    "clickToView": "انقر لعرض التفاصيل",
+    "functionName": "الدالة",
+    "params": "المعاملات",
+    "responseData": "بيانات الاستجابة",
+    "subagents": {
+      "summary": "{mode} · عدد الوكلاء الفرعيين: {count}",
+      "unnamedTask": "مهمة بلا اسم",
+      "mode": {
+        "parallel": "متوازٍ",
+        "chain": "تسلسلي"
+      },
+      "status": {
+        "queued": "في الانتظار",
+        "running": "قيد التشغيل",
+        "completed": "مكتمل",
+        "error": "خطأ",
+        "cancelled": "ملغى",
+        "waiting_permission": "بانتظار الصلاحية",
+        "waiting_question": "بانتظار الإدخال"
+      }
+    }
+  },
+  "mode": {
+    "current": "الوضع الحالي: {mode}",
+    "agent": "الوكيل",
+    "acpAgent": "وكيل ACP",
+    "saveFailed": "تعذّر حفظ اختيار الوضع."
+  },
+  "topbar": {
+    "backToParent": "العودة إلى الأصل",
+    "share": "مشاركة",
+    "more": "المزيد"
+  },
+  "subagents": {
+    "label": "الوكلاء الفرعيون"
+  },
+  "advancedSettings": {
+    "button": "متقدم",
+    "title": "الإعدادات المتقدمة",
+    "closeHint": "Esc للإغلاق",
+    "systemPrompt": "موجّه النظام",
+    "systemPromptPlaceholder": "اختر إعدادًا مسبقًا",
+    "temperature": "درجة الحرارة",
+    "topP": "Top P",
+    "topPDescription": "أخذ العينات بالنواة (Nucleus sampling)؛ اتركه فارغًا لاستخدام القيمة الافتراضية للمزوّد.",
+    "contextLength": "طول السياق",
+    "maxTokens": "الحد الأقصى للرموز",
+    "thinkingBudget": "ميزانية التفكير",
+    "verbosity": "مستوى الإسهاب",
+    "verbosityPlaceholder": "اختر مستوى الإسهاب",
+    "currentCustomPrompt": "المخصّص الحالي",
+    "useDefault": "استخدام الافتراضي",
+    "decreaseValue": "تقليل {label}",
+    "increaseValue": "زيادة {label}",
+    "toggleValue": "إظهار {label} أو إخفاؤه",
+    "validation": {
+      "finiteNumber": "يجب أن يكون رقمًا محدودًا.",
+      "nonNegativeInteger": "يجب أن يكون عددًا صحيحًا غير سالب.",
+      "contextLengthAtLeastMaxTokens": "يجب أن تكون أكبر من أو تساوي الحد الأقصى للرموز.",
+      "maxTokensWithinContextLength": "يجب أن تكون أقل من أو تساوي طول السياق.",
+      "topPRange": "يجب أن تكون أكبر من 0 وأقل من أو تساوي 1."
+    }
+  },
+  "modelPicker": {
+    "empty": "لم يُعثر على نماذج.",
+    "audioInputSupported": "إدخال الصوت مدعوم"
+  },
+  "audio": {
+    "play": "تشغيل",
+    "pause": "إيقاف مؤقت"
+  },
+  "call": {
+    "title": "مكالمة Voice.ai",
+    "description": "انقر للاتصال بوكيل Voice.ai الصوتي، ثم تحدّث بعد إنشاء الاتصال.",
+    "start": "بدء مكالمة صوتية",
+    "stop": "إنهاء المكالمة",
+    "end": "قطع الاتصال"
+  },
+  "skills": {
+    "indicator": {
+      "active": "عدد المهارات المثبّتة: {count}",
+      "none": "لا توجد مهارات مثبّتة"
+    },
+    "panel": {
+      "title": "المهارات المثبّتة",
+      "manage": "إدارة",
+      "empty": "لم يتم تثبيت أي مهارات"
+    }
+  },
+  "workspace": {
+    "title": "مساحة العمل",
+    "collapse": "طيّ",
+    "expand": "توسيع",
+    "sections": {
+      "files": "الملفات",
+      "git": "Git",
+      "subagents": "الوكلاء الفرعيون"
+    },
+    "plan": {
+      "section": "الخطة",
+      "empty": "لا توجد مهام بعد",
+      "itemAriaLabel": "{status}: {step}",
+      "status": {
+        "pending": "قيد الانتظار",
+        "in_progress": "قيد التنفيذ",
+        "completed": "مكتمل"
+      },
+      "completedCount": "المكتمل: {completed}/{total}"
+    },
+    "files": {
+      "section": "الملفات",
+      "empty": "لا توجد ملفات",
+      "loading": "جارٍ تحميل الملفات...",
+      "noWorkspace": {
+        "title": "لا توجد مساحة عمل",
+        "description": "حدّد مجلدًا أو اسحبه لتعيين مساحة العمل.",
+        "button": "تحديد مجلد"
+      },
+      "contextMenu": {
+        "openFile": "فتح الملف",
+        "openWith": "فتح باستخدام",
+        "openInApp": "فتح في {app}",
+        "openInTerminalApp": "فتح المجلد في {app}",
+        "openFailed": "تعذّر فتح الملف بهذا التطبيق.",
+        "preferredAppUnavailable": "التطبيق المفضّل غير متاح حاليًا. سيُفتح الملف بالتطبيق الافتراضي للنظام.",
+        "revealInFolder": "إظهار في مدير الملفات",
+        "insertPath": "إدراج في الإدخال",
+        "openWithSystemDefault": "فتح بالتطبيق الافتراضي للنظام"
+      },
+      "watchStatus": {
+        "degraded": "المراقبة في الوضع البديل. قد تُحدَّث التغييرات ببطء أكبر.",
+        "failed": "مراقبة الملفات غير متاحة. حدّث مساحة العمل أو أعد تحديدها."
+      }
+    },
+    "git": {
+      "empty": "لا توجد فروقات متاحة.",
+      "clean": "مجلد العمل نظيف",
+      "staged": "مُجهّزة للإيداع",
+      "unstaged": "غير مُجهّزة للإيداع"
+    },
+    "subagents": {
+      "empty": "لا توجد جلسات فرعية بعد",
+      "self": "الجلسة الحالية",
+      "status": {
+        "working": "قيد التشغيل",
+        "error": "خطأ",
+        "idle": "خامل"
+      }
+    },
+    "browser": {
+      "section": "المتصفح",
+      "empty": "لا توجد علامات تبويب بعد"
+    },
+    "terminal": {
+      "section": "الطرفية",
+      "empty": "لا توجد مخرجات بعد",
+      "contextMenu": {
+        "terminate": "إنهاء",
+        "delete": "حذف السجل",
+        "expand": "توسيع",
+        "collapse": "طيّ"
+      },
+      "output": {
+        "truncated": "[مُقتطع]"
+      },
+      "noOutput": "لا توجد مخرجات",
+      "status": {
+        "running": "قيد التشغيل",
+        "completed": "تم بنجاح",
+        "failed": "فشل",
+        "timed_out": "انتهت المهلة",
+        "aborted": "أُلغي"
+      }
+    }
+  },
+  "newThread": {
+    "title": "البناء والاستكشاف"
+  },
+  "floatingWidget": {
+    "title": "نظرة عامة على المهام",
+    "collapse": "طيّ الجلسات العائمة",
+    "empty": "لا توجد جلسات وكيل بعد",
+    "executing": "نشطة",
+    "sessionCount": "عدد الجلسات: {count}",
+    "untitled": "محادثة جديدة",
+    "status": {
+      "inProgress": "قيد التنفيذ",
+      "done": "تم",
+      "error": "خطأ"
+    }
+  },
+  "permissionMode": {
+    "default": "الصلاحيات الافتراضية",
+    "autoApprove": "الموافقة التلقائية",
+    "fullAccess": "وصول كامل"
+  },
+  "sidebar": {
+    "showMore": "عرض المزيد",
+    "loadMoreFailed": "تعذّر تحميل المزيد. أعد المحاولة.",
+    "allAgents": "جميع الوكلاء",
+    "expandSidebar": "توسيع الشريط الجانبي",
+    "collapseSidebar": "طيّ الشريط الجانبي",
+    "themeToggle": "تبديل السمة بين الفاتح والداكن",
+    "themeLight": "فاتح",
+    "themeDark": "داكن",
+    "themeSystem": "النظام",
+    "searchCommand": "بحث",
+    "chatSection": "المحادثات",
+    "workspace": "مساحة العمل",
+    "addWorkspace": "إضافة مساحة عمل",
+    "manageWorkspaces": "إدارة مساحات العمل",
+    "openWorkspaceFolder": "فتح المجلد",
+    "emptyWorkspace": "فارغ",
+    "addWorkspaceFailed": "تعذّر إضافة مساحة العمل.",
+    "remoteControlDisabled": "معطّل",
+    "remoteControlStatus": {
+      "disabled": "التحكم عن بُعد معطّل",
+      "stopped": "التحكم عن بُعد متوقف",
+      "starting": "جارٍ بدء التحكم عن بُعد",
+      "running": "التحكم عن بُعد قيد التشغيل",
+      "backoff": "جارٍ إعادة محاولة التحكم عن بُعد",
+      "error": "خطأ في التحكم عن بُعد"
+    },
+    "groupByDate": "التجميع حسب التاريخ",
+    "groupByProject": "التجميع حسب المشروع",
+    "projectGroupActions": "إجراءات مجموعة المشروع",
+    "moveProjectGroupTop": "نقل إلى القمة",
+    "moveProjectGroupUp": "نقل إلى الأعلى",
+    "moveProjectGroupDown": "نقل إلى الأسفل",
+    "moveProjectGroupBottom": "نقل إلى القاع",
+    "pinned": "المثبّتة",
+    "chats": "المحادثات",
+    "emptyTitle": "لا توجد محادثات بعد",
+    "emptyDescription": "ابدأ محادثة جديدة الآن."
+  },
+  "spotlight": {
+    "placeholder": "بحث في المحادثات والوكلاء والإعدادات والإجراءات…",
+    "searching": "جارٍ البحث…",
+    "emptyTitle": "لا توجد نتائج مطابقة",
+    "emptyDescription": "جرّب كلمة مفتاحية أخرى، أو افتح جلسة حديثة.",
+    "hints": "↑↓ للتنقل · Enter للفتح · Esc للإغلاق · Home/End للقفز",
+    "kind": {
+      "session": "جلسة",
+      "message": "رسالة",
+      "agent": "وكيل",
+      "setting": "إعداد",
+      "action": "إجراء"
+    }
+  },
+  "inlineSearch": {
+    "placeholder": "بحث في المحادثة...",
+    "ariaLabel": "البحث في المحادثة الحالية",
+    "previous": "النتيجة السابقة",
+    "next": "النتيجة التالية",
+    "close": "إغلاق البحث"
+  },
+  "onboarding": {
+    "agentSwitch": {
+      "title": "التبديل إلى وكيل DeepChat",
+      "description": "قبل بدء المحادثة، غادر وضع ACP وعُد إلى مسار DeepChat المدمج."
+    },
+    "switchModel": {
+      "description": "اختر النموذج الذي تريد استخدامه في أول محادثة لك على DeepChat.",
+      "caption": "استخدم مبدّل النموذج المميَّز واختر أي نموذج متاح."
+    },
+    "firstChat": {
+      "description": "كل شيء جاهز. اكتب رسالتك الأولى هنا لإكمال خطوات الإعداد.",
+      "caption": "يبقى تسليط الضوء على حقل الإدخال حتى ترسل رسالتك الأولى."
+    }
+  },
+  "activityCollapse": {
+    "workedFor": "عمل لمدة {duration}",
+    "reasoningCount": "التفكير: {count}",
+    "toolCallCount": "استدعاءات الأدوات: {count}",
+    "expandLabel": "توسيع {title}",
+    "collapseLabel": "طي {title}",
+    "duration": {
+      "day": "ي ",
+      "hour": "س ",
+      "minute": "د ",
+      "second": "ث"
+    }
+  },
+  "memory": {
+    "toolbar": "الذكريات المستخدمة",
+    "status": {
+      "archived": "منسيّة"
+    },
+    "actions": {
+      "undo": "تراجع",
+      "forget": "نسيان",
+      "edit": "تعديل"
+    },
+    "chip": {
+      "title": "تم تحديث الذاكرة: {count}",
+      "heading": "تم تحديث الذاكرة",
+      "description": "أضافت هذه الدورة الذكريات التالية."
+    },
+    "selection": {
+      "remember": "حفظ في الذاكرة"
+    },
+    "turn": {
+      "title": "الذكريات المستخدمة في هذه الدورة",
+      "empty": "لم تُدرج أي ذكريات في هذه الدورة",
+      "selected": "محدد",
+      "dropped": "مستبعدة",
+      "tokens": "الرموز",
+      "budget": "الميزانية",
+      "allocation": "توزيع ميزانية المساهمة",
+      "directive": "التوجيه",
+      "persona": "الشخصية",
+      "working": "الذاكرة العاملة",
+      "queryRecall": "استرجاع الاستعلام",
+      "overhead": "الحمل الإضافي",
+      "unused": "غير مستخدم",
+      "overheadSummary": "الحمل الإضافي {overhead} · غير مستخدم {unused}",
+      "countOnly": "لا يحتوي هذا السجل إلا على ملخص للعدد.",
+      "unavailable": "لم تعد هذه الذاكرة متاحة.",
+      "noSelectedDetails": "لا توجد تفاصيل ذكريات لعرضها لهذه الدورة.",
+      "refreshFailed": "تعذّر التحديث. عُرضت آخر الذكريات المحمّلة.",
+      "error": "تعذّر تحميل الذكريات لهذه الدورة."
+    },
+    "toast": {
+      "undoSuccess": "تم التراجع عن الذاكرة",
+      "undoFailed": "تعذّر التراجع عن الذاكرة",
+      "forgetSuccess": "تم نسيان الذاكرة",
+      "forgetFailed": "تعذّر نسيان الذاكرة",
+      "amendFailed": "تعذّر تحديث الذاكرة",
+      "rememberFailed": "تعذّر حفظ الذاكرة",
+      "add": {
+        "created": "تم الحفظ كذاكرة جديدة",
+        "updated": "تم تحديث ذاكرة موجودة",
+        "superseded": "تم الدمج في ذاكرة محدّثة",
+        "challenged": "تم تسجيلها كذاكرة للمراجعة",
+        "noop": "لم تُضَف أي ذاكرة جديدة"
+      }
+    },
+    "errors": {
+      "actionFailed": "تعذّر تنفيذ الإجراء. يرجى المحاولة مرة أخرى.",
+      "amendRetryable": "تعذّر التعديل. استُعيدت الذاكرة الأصلية، ويمكنك إعادة المحاولة.",
+      "amendRestoreFailed": "تعذّر التعديل، كما تعذّرت استعادة الذاكرة الأصلية."
+    }
+  },
+  "orchestration": {
+    "actions": {
+      "openChild": "فتح الجلسة الفرعية"
+    },
+    "activityTitle": "نشاط الوكيل",
+    "proactive": {
+      "title": "التعاون الاستباقي",
+      "description": "يسمح للوكيل الأصل بتفويض المهام عندما يكون العمل المستقل أو المتوازي مفيدًا بوضوح. قد يستغرق ذلك وقتًا ورموزًا وموارد أكثر.",
+      "reasons": {
+        "session_unavailable": "لم تعد هذه الجلسة متاحة.",
+        "agent_unavailable": "الوكيل المحدد غير متاح.",
+        "deepchat_agent_required": "يتطلب التعاون الاستباقي وكيل DeepChat.",
+        "regular_parent_required": "التعاون الاستباقي غير متاح داخل الجلسة الفرعية.",
+        "agent_policy_unavailable": "تعذّر تحميل سياسة التعاون.",
+        "subagents_disabled": "فعّل الوكلاء الفرعيين لهذا الوكيل لاستخدام التعاون الاستباقي."
+      }
+    }
+  },
+  "guardStop": {
+    "maxToolCalls": "تم بلوغ حدّ استدعاءات الأدوات قبل إتمام المهمة.",
+    "noProgress": "لم تُسفر النتائج المتكررة للأدوات المتطابقة عن أي تقدّم، فتوقّف الوكيل.",
+    "maxTurns": "تم بلوغ حدّ جولات المزوّد قبل إتمام المهمة.",
+    "continueMessage": "تابع من حيث توقفت."
+  },
+  "acpExtensions": {
+    "inputTitle": "إدخال مطلوب من {agent}",
+    "expires": "تاريخ انتهاء الصلاحية: {time}",
+    "answerFailed": "تعذّر إرسال الإجابة. تحقّق من النموذج وأعد المحاولة.",
+    "waitingExternal": "بانتظار تأكيد الوكيل للإتمام في المتصفح.",
+    "externalComplete": "أكّد الوكيل الإتمام.",
+    "sessionStatus": "حالة الوكيل",
+    "staleSnapshot": "يُعرض آخر لقطة. تتطلّب إجراءات المهام تحديثًا جديدًا.",
+    "operationFailed": "تعذّر إتمام العملية. يرجى المحاولة مرة أخرى.",
+    "context_compaction": "ضغط السياق",
+    "retry": "جارٍ إعادة المحاولة",
+    "usage": "الاستخدام التراكمي",
+    "incompleteUsage": "الاستخدام غير مكتمل، وتعذّر التحقق من الاستمرارية.",
+    "model": "النموذج",
+    "input": "الإدخال",
+    "output": "الإخراج",
+    "cache": "قراءة من ذاكرة التخزين المؤقت",
+    "cost": "التكلفة",
+    "total": "الإجمالي",
+    "unknownCost": "غير معروفة",
+    "rateLimits": "حدود المعدل",
+    "refresh": "تحديث",
+    "noData": "لم يتم الإبلاغ عن بيانات",
+    "resetsAt": "موعد إعادة التعيين",
+    "balance": "الرصيد",
+    "monthlyUsed": "الاستخدام الشهري",
+    "goal": "الهدف",
+    "goalObjective": "صِف الهدف",
+    "setGoal": "بدء الهدف",
+    "pause": "إيقاف مؤقت",
+    "resume": "استئناف",
+    "clear": "مسح",
+    "tokens": "الرموز",
+    "iterations": "التكرارات",
+    "tasks": "المهام",
+    "toolCalls": "استدعاءات الأدوات",
+    "readOutput": "قراءة المخرجات",
+    "cancelTask": "إلغاء المهمة",
+    "subagentOutput": "مخرجات الوكيل الفرعي",
+    "incompleteOutput": "المخرجات غير مكتملة.",
+    "reasoning": "الاستدلال",
+    "pending": "قيد الانتظار",
+    "in_progress": "قيد التنفيذ",
+    "running": "قيد التشغيل",
+    "completed": "مكتمل",
+    "complete": "مكتمل",
+    "active": "نشط",
+    "paused": "متوقف مؤقتًا",
+    "blocked": "محظور",
+    "limited": "تم بلوغ الحد",
+    "failed": "فشل",
+    "cancelled": "ملغى",
+    "unknown": "غير معروف",
+    "timed_out": "انتهت المهلة",
+    "killed": "ملغى",
+    "lost": "مفقود",
+    "subagent": "وكيل فرعي",
+    "background": "في الخلفية",
+    "scheduled": "مجدول",
+    "steer_accepted": "تم القبول، بانتظار التطبيق",
+    "steer_applied": "تم تطبيقها على الدورة الحالية",
+    "steer_failed": "لم يتم التطبيق",
+    "steer_unknown": "حالة التسليم غير معروفة؛ لم تُرسل مرة أخرى.",
+    "history": "السجل عن بُعد",
+    "readHistory": "قراءة السجل",
+    "historyPreviewOnly": "معاينة فقط: لا يملك هذا المحوّل حدًّا موثوقًا لإعادة التشغيل.",
+    "importHistory": "استيراد إلى محادثة فارغة",
+    "historyPreview": "عرض السجل",
+    "user": "أنت",
+    "assistant": "المساعد",
+    "forkBaseline": "الاستخدام الموروث عند التفرع",
+    "forkUsage": "الاستخدام منذ التفرع",
+    "unknownBaseline": "خط الأساس للاستخدام الموروث غير معروف.",
+    "final_answer": "الإجابة النهائية",
+    "commentary": "التقدم",
+    "usageDetails": "تفاصيل الاستخدام",
+    "cacheWrite": "كتابة في ذاكرة التخزين المؤقت",
+    "webSearch": "عمليات البحث على الويب",
+    "latestUsage": "آخر عملية",
+    "parentTask": "المهمة الأصل",
+    "parentRun": "التشغيل الأصل",
+    "contextWindow": "نافذة السياق"
+  },
+  "terminal": {
+    "title": "الطرفية",
+    "label": "طرفية الجلسة",
+    "restart": "إعادة التشغيل",
+    "kill": "إنهاء",
+    "workdirChanged": "تغيّر المجلد · أعد التشغيل لتطبيق التغيير",
+    "status": {
+      "starting": "جارٍ بدء الصدفة…",
+      "exited": "انتهت العملية (الرمز: {code})",
+      "error": "الطرفية غير متاحة",
+      "capacity": "توجد طرفيات كثيرة قيد التشغيل. أغلق إحداها وأعد المحاولة.",
+      "otherWindow": "هذه الطرفية مفتوحة في نافذة أخرى."
+    },
+    "noWorkdir": {
+      "title": "لا يوجد مجلد عمل",
+      "description": "اختر مجلدًا لفتح طرفية فيه."
+    },
+    "workdirMissing": {
+      "title": "مجلد العمل غير موجود",
+      "description": "ربما نُقل المجلد أو حُذف. اختر مجلدًا آخر."
+    }
+  }
+}

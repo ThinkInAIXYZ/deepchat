@@ -699,6 +699,20 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'apistore',
+    name: 'API Store',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.apistore.cloud/v1',
+    enable: false,
+    websites: {
+      official: 'https://apistore.cloud/',
+      apiKey: 'https://apistore.cloud/keys',
+      docs: 'https://apistore.cloud/docs',
+      models: 'https://apistore.cloud/models'
+    }
+  },
+  {
     id: 'llmtr',
     name: 'LLMTR',
     baseUrl: 'https://llmtr.com/v1',
@@ -743,6 +757,21 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'cysuo',
+    name: 'Cysuo',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.cysuo.com/v1',
+    enable: false,
+    websites: {
+      official: 'https://cysuo.com',
+      apiKey: 'https://cysuo.com/docs/userguide/apikey',
+      docs: 'https://cysuo.com/docs/api-reference/guide',
+      models: 'https://cysuo.com/model-market',
+      defaultBaseUrl: 'https://api.cysuo.com/v1'
+    }
+  },
+  {
     id: 'atlara',
     name: 'Atlara',
     baseUrl: 'https://api.atlara.ai/v1',
@@ -751,6 +780,20 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://cloud.atlara.ai',
       docs: 'https://cloud.atlara.ai/docs',
       models: 'https://api.atlara.ai/v1/model-catalogue'
+    }
+  },
+  {
+    id: 'genmagic',
+    name: 'GenMagic',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://www.genmagic.co/api/v1',
+    enable: false,
+    websites: {
+      official: 'https://genmagic.co',
+      apiKey: 'https://genmagic.co/get-api-key',
+      docs: 'https://genmagic.co/developers',
+      models: 'https://genmagic.co/models'
     }
   },
   {

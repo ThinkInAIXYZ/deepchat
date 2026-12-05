@@ -1,0 +1,48 @@
+{
+  "actions": {
+    "rename": "إعادة تسمية",
+    "delete": "حذف",
+    "switchWithShortcut": "التبديل إلى هذه المحادثة بالاختصار {shortcut}",
+    "cleanMessages": "مسح الرسائل",
+    "pin": "تثبيت",
+    "unpin": "إلغاء التثبيت",
+    "moveConversation": "نقل المحادثة",
+    "export": "تصدير",
+    "exportText": "نص عادي",
+    "exportNowledgeMem": "Nowledge-mem"
+  },
+  "toolbar": {
+    "save": "حفظ",
+    "cancel": "إلغاء",
+    "previousVariant": "البديل السابق",
+    "nextVariant": "البديل التالي",
+    "copy": "نسخ بتنسيق Markdown",
+    "copyImage": "نسخ كصورة",
+    "copyImageWithLongPress": "نسخ كصورة (اضغط مطولًا للالتقاط من الأعلى)",
+    "copyFromTopSuccess": "تم نسخ صورة المحادثة الكاملة",
+    "capturing": "جارٍ الالتقاط...",
+    "retry": "إعادة التوليد",
+    "fork": "التفرّع إلى محادثة جديدة",
+    "edit": "تعديل الرسالة",
+    "delete": "حذف الرسالة",
+    "trace": "تتبّع الطلب"
+  },
+  "message": {
+    "toolbar": {
+      "save": "حفظ"
+    }
+  },
+  "export": {
+    "failed": "تعذّر التصدير",
+    "failedDesc": "حدث خطأ أثناء عملية التصدير. يرجى المحاولة مرة أخرى.",
+    "success": "تم التصدير",
+    "successDesc": "تم تصدير المحادثة بنجاح.",
+    "nowledgeMemSuccess": "تم التصدير إلى Nowledge-mem",
+    "nowledgeMemSuccessDesc": "تم تصدير المحادثة بنجاح بتنسيق nowledge-mem.",
+    "nowledgeMemSubmitPrompt": "هل تريد إرسال هذه المحادثة إلى nowledge-mem؟",
+    "nowledgeMemSubmitSuccess": "تم الإرسال إلى Nowledge-mem",
+    "nowledgeMemSubmitSuccessDesc": "تم إرسال المحادثة إلى nowledge-mem بنجاح.",
+    "nowledgeMemSubmitFailed": "تعذّر الإرسال إلى Nowledge-mem",
+    "nowledgeMemSubmitFailedDesc": "تعذّر إرسال المحادثة إلى nowledge-mem."
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "continue": "المتابعة باستخدام ChatGPT",
+  "opening": "جارٍ فتح ChatGPT…",
+  "connected": "تم الاتصال بـ ChatGPT",
+  "connectedAs": "متصل بالحساب {email}",
+  "planEnabled": "استخدام خطة ChatGPT مفعّل",
+  "manageUsage": "إدارة الاستخدام",
+  "signOut": "تسجيل الخروج",
+  "offerTitle": "استخدم خطة ChatGPT الخاصة بك",
+  "offerDescription": "نفّذ طلبات الذكاء الاصطناعي المؤهلة في DeepChat باستخدام ما تتضمنه خطة ChatGPT من استخدام أو رصيد. هذا منفصل عن فوترة مفتاح API.",
+  "planDisabled": "تم تسجيل الدخول، لكن استخدام خطة ChatGPT غير مفعّل. تابع باستخدام ChatGPT للسماح لـ DeepChat باستخدام خطتك.",
+  "reauthRequired": "انتهت صلاحية تسجيل دخولك إلى ChatGPT. تابع باستخدام ChatGPT لإعادة الاتصال.",
+  "waiting": "بانتظار التفويض في متصفحك…",
+  "reopenBrowser": "إعادة فتح المتصفح",
+  "revocationUnconfirmed": "تم تسجيل الخروج محليًا. لم يتم تأكيد إبطال الجلسة عن بُعد؛ افصل DeepChat من إعدادات ChatGPT.",
+  "startChatting": "بدء المحادثة",
+  "signInFailed": "تعذّر تسجيل الدخول باستخدام ChatGPT. أعد المحاولة.",
+  "welcomeHint": "استخدم خطة ChatGPT الخاصة بك. لا حاجة إلى مفتاح API.",
+  "orAddProvider": "أو إضافة مزوّد",
+  "codexRetiredTitle": "تم إيقاف تسجيل الدخول إلى OpenAI Codex",
+  "codexRetiredDescription": "يدعم DeepChat الآن تسجيل الدخول باستخدام ChatGPT الرسمي. أعد الاتصال لمواصلة استخدام خطة ChatGPT. محادثاتك محفوظة.",
+  "later": "لاحقًا",
+  "reconnect": "إعادة الاتصال بـ ChatGPT",
+  "recovery": {
+    "usageLimit": {
+      "title": "تم بلوغ حدّ الاستخدام",
+      "description": "راجع خطتك أو حدّ DeepChat في إعدادات ChatGPT."
+    },
+    "notEligible": {
+      "title": "استخدام خطة ChatGPT غير متاح",
+      "description": "استخدام خطة ChatGPT غير متاح لهذا الحساب أو مساحة العمل."
+    },
+    "reconnect": {
+      "title": "سجّل الدخول مرة أخرى",
+      "description": "أعد الاتصال بـ ChatGPT لمتابعة هذه المحادثة."
+    }
+  }
+}
