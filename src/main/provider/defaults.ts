@@ -861,6 +861,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
+    id: 'apistore',
+    name: 'API Store',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.apistore.cloud/v1',
+    enable: false,
+    websites: {
+      official: 'https://apistore.cloud/',
+      apiKey: 'https://apistore.cloud/keys',
+      docs: 'https://apistore.cloud/docs',
+      models: 'https://apistore.cloud/models'
+    }
+  },
+  {
     id: 'llmtr',
     name: 'LLMTR',
     apiType: 'openai-completions',

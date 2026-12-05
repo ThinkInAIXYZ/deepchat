@@ -528,6 +528,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://atlara.ai">Atlara</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/cysuo.svg" width="50" height="50" alt="Cysuo Icon"><br/>
+      <a href="https://cysuo.com">Cysuo</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/lazu.svg" width="50" height="50" alt="Lazu Icon"><br/>
       <a href="https://lazu.ai">Lazu</a>
     </td>
@@ -540,8 +544,8 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://infer.flow7.org">Infer</a>
     </td>
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/cysuo.svg" width="50" height="50" alt="Cysuo Icon"><br/>
-      <a href="https://cysuo.com">Cysuo</a>
+      <img src="./src/renderer/src/assets/llm-icons/apistore.svg" width="50" height="50" alt="API Store Icon"><br/>
+      <a href="https://apistore.cloud/">API Store</a>
     </td>
   </tr>
 

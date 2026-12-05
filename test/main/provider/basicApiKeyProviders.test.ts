@@ -965,6 +965,63 @@ describe('basic API-key provider registrations', () => {
     })
   })
 
+  it('lists only API Store chat models and keeps the catalog limits', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'apistore')!
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'seedream-5.5', kind: 'image', owned_by: 'apigw', name: 'Seedream 5.5' },
+          { id: 'seedance-2-0', kind: 'video', owned_by: 'apigw' },
+          {
+            id: 'deepseek-v4-1-flash',
+            kind: 'chat',
+            owned_by: 'apigw',
+            context_length: 1048576,
+            max_output_tokens: 393216
+          },
+          // A value the catalog leaves out stays unset instead of becoming a guess.
+          { id: 'claude-haiku-5-5', kind: 'chat', context_length: null },
+          // A record with no kind is not known to be a chat model.
+          { id: 'unlabelled' },
+          { id: '  ', kind: 'chat' },
+          { id: 7, kind: 'chat' }
+        ]
+      })
+    )
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(
+      { ...defaults, apiKey: 'test-key' },
+      createProviderSettings()
+    )
+
+    expect(await provider.fetchModels({ suppressErrors: false })).toEqual([
+      {
+        id: 'deepseek-v4-1-flash',
+        name: 'deepseek-v4-1-flash',
+        group: 'default',
+        providerId: 'apistore',
+        isCustom: false,
+        type: 'chat',
+        contextLength: 1048576,
+        maxTokens: 393216,
+        ownedBy: 'apigw'
+      },
+      {
+        id: 'claude-haiku-5-5',
+        name: 'claude-haiku-5-5',
+        group: 'default',
+        providerId: 'apistore',
+        isCustom: false,
+        type: 'chat'
+      }
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.apistore.cloud/v1/models',
+      expect.objectContaining({ method: 'GET' })
+    )
+  })
+
   it('resolves Straitly with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'straitly')!
     expect(defaults).toBeDefined()
