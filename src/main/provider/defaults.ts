@@ -931,20 +931,6 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     }
   },
   {
-    id: 'atlara',
-    name: 'Atlara',
-    apiType: 'openai-completions',
-    apiKey: '',
-    baseUrl: 'https://api.atlara.ai/v1',
-    enable: false,
-    websites: {
-      official: 'https://atlara.ai',
-      apiKey: 'https://cloud.atlara.ai',
-      docs: 'https://cloud.atlara.ai/docs',
-      models: 'https://api.atlara.ai/v1/model-catalogue'
-    }
-  },
-  {
     id: 'cysuo',
     name: 'Cysuo',
     apiType: 'openai-completions',
@@ -957,6 +943,20 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
       docs: 'https://cysuo.com/docs/api-reference/guide',
       models: 'https://cysuo.com/model-market',
       defaultBaseUrl: 'https://api.cysuo.com/v1'
+    }
+  },
+  {
+    id: 'atlara',
+    name: 'Atlara',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.atlara.ai/v1',
+    enable: false,
+    websites: {
+      official: 'https://atlara.ai',
+      apiKey: 'https://cloud.atlara.ai',
+      docs: 'https://cloud.atlara.ai/docs',
+      models: 'https://api.atlara.ai/v1/model-catalogue'
     }
   },
   {
