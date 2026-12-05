@@ -1606,9 +1606,15 @@ export class AiSdkProvider extends BaseLLMProvider {
         type: ModelType.Chat,
         ...(Number.isFinite(model.context_length) ? { contextLength: model.context_length } : {}),
         ...(Number.isFinite(model.max_output_tokens) ? { maxTokens: model.max_output_tokens } : {}),
-        ...(model.capabilities?.vision ? { vision: true } : {}),
-        ...(model.capabilities?.tools ? { functionCall: true } : {}),
-        ...(model.capabilities?.reasoning ? { reasoning: true } : {})
+        ...(typeof model.capabilities?.vision === 'boolean'
+          ? { vision: model.capabilities.vision }
+          : {}),
+        ...(typeof model.capabilities?.tools === 'boolean'
+          ? { functionCall: model.capabilities.tools }
+          : {}),
+        ...(typeof model.capabilities?.reasoning === 'boolean'
+          ? { reasoning: model.capabilities.reasoning }
+          : {})
       })
     }
     return models
@@ -1965,10 +1971,9 @@ export class AiSdkProvider extends BaseLLMProvider {
         if (!usage || !Number.isFinite(usage.balance_usd)) {
           throw new Error('Invalid GenMagic usage response')
         }
-        const remaining = Number(usage.balance_usd)
+        // GenMagic can top up the balance before a request, including from zero.
         return {
-          limit_remaining: `$${remaining.toFixed(2)}`,
-          remainNum: remaining,
+          limit_remaining: `$${Number(usage.balance_usd).toFixed(2)}`,
           ...(Number.isFinite(usage.spent_usd)
             ? { usage: `$${Number(usage.spent_usd).toFixed(2)}` }
             : {})

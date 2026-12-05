@@ -2399,6 +2399,11 @@ describe('basic API-key provider registrations', () => {
               capabilities: { vision: true, tools: true, reasoning: true }
             },
             {
+              id: 'inference-net/schematron-v2-turbo',
+              category: 'text',
+              capabilities: { vision: false, tools: false, reasoning: false }
+            },
+            {
               id: 'google/veo-3',
               name: 'Veo 3',
               owned_by: 'Google',
@@ -2414,7 +2419,6 @@ describe('basic API-key provider registrations', () => {
     const provider = new AiSdkProvider(config, createProviderSettings())
     await expect(provider.getKeyStatus()).resolves.toEqual({
       limit_remaining: '$18.50',
-      remainNum: 18.5,
       usage: '$1.50'
     })
     await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
@@ -2431,6 +2435,17 @@ describe('basic API-key provider registrations', () => {
         vision: true,
         functionCall: true,
         reasoning: true
+      },
+      {
+        id: 'inference-net/schematron-v2-turbo',
+        name: 'inference-net/schematron-v2-turbo',
+        group: 'default',
+        providerId: 'genmagic',
+        isCustom: false,
+        type: 'chat',
+        vision: false,
+        functionCall: false,
+        reasoning: false
       }
     ])
     expect(fetchMock).toHaveBeenCalledWith(
@@ -2444,5 +2459,10 @@ describe('basic API-key provider registrations', () => {
       'https://genmagic.co/api/v1/models?category=text',
       expect.objectContaining({ method: 'GET' })
     )
+
+    fetchMock.mockResolvedValueOnce(Response.json({ balance_usd: 0 }))
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    fetchMock.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
   })
 })
