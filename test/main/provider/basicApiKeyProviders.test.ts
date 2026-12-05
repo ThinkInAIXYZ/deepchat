@@ -1305,6 +1305,47 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Brocoding with key-gated OpenAI-compatible discovery', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'brocoding')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'claude-haiku-5-5', object: 'model', owned_by: 'Anthropic' },
+          { id: 'gpt-5.2', object: 'model', owned_by: 'OpenAI' },
+          { id: 'deepseek-v4.1-flash', object: 'model', owned_by: 'DeepSeek' },
+          { id: 'grok-5', object: 'model', owned_by: 'xAI' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'claude-haiku-5-5', providerId: 'brocoding' }),
+      expect.objectContaining({ id: 'gpt-5.2', providerId: 'brocoding' }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: 'brocoding' }),
+      expect.objectContaining({ id: 'grok-5', providerId: 'brocoding' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://brocod.ing/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
     const config = { ...defaults, apiKey: 'scoped-key' }
