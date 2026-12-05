@@ -528,6 +528,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://lazu.ai">Lazu</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/genmagic.svg" width="50" height="50" alt="GenMagic Icon"><br/>
+      <a href="https://genmagic.co">GenMagic</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/uncensoredlabs.svg" width="50" height="50" alt="UncensoredLabs Icon"><br/>
       <a href="https://uncensoredlabs.dev">UncensoredLabs</a>
     </td>

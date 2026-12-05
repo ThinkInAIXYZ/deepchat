@@ -838,6 +838,8 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchCloudgpuModels()
       case 'obscurify':
         return this.fetchObscurifyModels()
+      case 'genmagic':
+        return this.fetchGenMagicModels()
       case 'lazu':
         return this.fetchLazuModels()
       case 'uncensoredlabs':
@@ -1574,6 +1576,44 @@ export class AiSdkProvider extends BaseLLMProvider {
       })
   }
 
+  private async fetchGenMagicModels(): Promise<MODEL_META[]> {
+    const baseUrl = (this.provider.baseUrl || 'https://genmagic.co/api/v1').replace(/\/+$/, '')
+    const catalog = await this.requestProviderJson<{
+      data?: Array<{
+        id?: string
+        name?: string
+        owned_by?: string
+        category?: string
+        context_length?: number
+        max_output_tokens?: number
+        capabilities?: { vision?: boolean; tools?: boolean; reasoning?: boolean }
+      }>
+    }>(`${baseUrl}/models?category=text`, { method: 'GET' }, this.getModelFetchTimeout())
+    if (!Array.isArray(catalog?.data)) throw new Error('Invalid GenMagic model catalog')
+    const models: MODEL_META[] = []
+    for (const model of catalog.data) {
+      if (!model?.id || typeof model.id !== 'string') continue
+      if (model.category && model.category !== 'text') continue
+      models.push({
+        id: model.id,
+        name: model.name || model.id,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        ...(typeof model.owned_by === 'string' && model.owned_by.trim().length > 0
+          ? { ownedBy: model.owned_by.trim() }
+          : {}),
+        type: ModelType.Chat,
+        ...(Number.isFinite(model.context_length) ? { contextLength: model.context_length } : {}),
+        ...(Number.isFinite(model.max_output_tokens) ? { maxTokens: model.max_output_tokens } : {}),
+        ...(model.capabilities?.vision ? { vision: true } : {}),
+        ...(model.capabilities?.tools ? { functionCall: true } : {}),
+        ...(model.capabilities?.reasoning ? { reasoning: true } : {})
+      })
+    }
+    return models
+  }
+
   private async fetchLazuModels(): Promise<MODEL_META[]> {
     // Unlike /v1/models, the scoped catalog requires a key even for an empty model list.
     const baseUrl = (this.provider.baseUrl || 'https://api.lazu.ai/v1').replace(/\/+$/, '')
@@ -1911,6 +1951,27 @@ export class AiSdkProvider extends BaseLLMProvider {
           : 0
         return {
           usage: `$${usageUsd.toFixed(2)}`
+        }
+      }
+      case 'genmagic': {
+        const credentialError = this.validateCredentials('api-key')
+        if (credentialError) throw new Error(credentialError)
+
+        const baseUrl = (this.provider.baseUrl || 'https://genmagic.co/api/v1').replace(/\/+$/, '')
+        const usage = await this.requestProviderJson<{
+          balance_usd?: number
+          spent_usd?: number
+        } | null>(`${baseUrl}/usage`, { method: 'GET' }, this.getModelFetchTimeout())
+        if (!usage || !Number.isFinite(usage.balance_usd)) {
+          throw new Error('Invalid GenMagic usage response')
+        }
+        const remaining = Number(usage.balance_usd)
+        return {
+          limit_remaining: `$${remaining.toFixed(2)}`,
+          remainNum: remaining,
+          ...(Number.isFinite(usage.spent_usd)
+            ? { usage: `$${Number(usage.spent_usd).toFixed(2)}` }
+            : {})
         }
       }
       case 'uberllm': {

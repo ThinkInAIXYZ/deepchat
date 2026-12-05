@@ -2365,4 +2365,84 @@ describe('basic API-key provider registrations', () => {
       expect.objectContaining({ method: 'GET' })
     )
   })
+
+  it('checks GenMagic keys against /usage and lists text chat models from /models', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'genmagic')!
+    const config = { ...defaults, apiKey: 'gm_test_key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'genmagic',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'genmagic'
+    })
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === 'https://genmagic.co/api/v1/usage') {
+        return Response.json({
+          object: 'usage',
+          currency: 'usd',
+          balance_usd: 18.5,
+          spent_usd: 1.5
+        })
+      }
+      if (url === 'https://genmagic.co/api/v1/models?category=text') {
+        return Response.json({
+          object: 'list',
+          data: [
+            {
+              id: 'qwen/qwen4-35b-a3b',
+              name: 'Qwen: Qwen4 35B A3B',
+              owned_by: 'Qwen',
+              category: 'text',
+              context_length: 1048576,
+              max_output_tokens: 65536,
+              capabilities: { vision: true, tools: true, reasoning: true }
+            },
+            {
+              id: 'google/veo-3',
+              name: 'Veo 3',
+              owned_by: 'Google',
+              category: 'video'
+            }
+          ]
+        })
+      }
+      return new Response('Not Found', { status: 404 })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const provider = new AiSdkProvider(config, createProviderSettings())
+    await expect(provider.getKeyStatus()).resolves.toEqual({
+      limit_remaining: '$18.50',
+      remainNum: 18.5,
+      usage: '$1.50'
+    })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      {
+        id: 'qwen/qwen4-35b-a3b',
+        name: 'Qwen: Qwen4 35B A3B',
+        group: 'default',
+        providerId: 'genmagic',
+        isCustom: false,
+        ownedBy: 'Qwen',
+        type: 'chat',
+        contextLength: 1048576,
+        maxTokens: 65536,
+        vision: true,
+        functionCall: true,
+        reasoning: true
+      }
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://genmagic.co/api/v1/usage',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer gm_test_key' })
+      })
+    )
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://genmagic.co/api/v1/models?category=text',
+      expect.objectContaining({ method: 'GET' })
+    )
+  })
 })

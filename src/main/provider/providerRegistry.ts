@@ -15,6 +15,7 @@ export type AiSdkModelSourceStrategy =
   | 'runcrate'
   | 'cloudgpu'
   | 'obscurify'
+  | 'genmagic'
   | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
@@ -52,6 +53,7 @@ export type AiSdkKeyStatusStrategy =
   | '302ai'
   | 'cherryin'
   | 'modelscope'
+  | 'genmagic'
   | 'uberllm'
 
 export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
@@ -758,6 +760,18 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       credentialStrategy: 'api-key'
+    })
+  ],
+  [
+    'genmagic',
+    // /api/v1/models is public; verify credentials against authenticated GET /api/v1/usage.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'genmagic',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'genmagic',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [
