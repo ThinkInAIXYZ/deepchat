@@ -7,12 +7,20 @@ use dim_agent_runtime::{
     QueryPage, QuerySelect, QuerySpec, TimelineKey, TimelineQuery, TimelineQueryScope,
     TimelineReadScope, TimelineReadSegment,
 };
+use dim_agent_types::{AgentEvent, EventKind, ModelRequest};
 use dim_app_server::{methods::ManagementMethods, storage::SessionStore};
 use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{num::NonZeroU64, sync::Arc};
+use std::{io::Write, num::NonZeroU64, sync::Arc};
+
+/// Soft byte target per history page (matches dim-app-server's HISTORY_TURN_BYTES).
+const HISTORY_PAGE_TARGET_BYTES: usize = 4 * 1024 * 1024;
+/// Hard ceiling below the 16 MiB transport frame limit across native and plugin hops.
+const HISTORY_REPLY_MAX_BYTES: usize = 16 * 1024 * 1024 - 256 * 1024;
+/// Reserved headroom for the JSON-RPC and `{through,events}` envelope.
+const HISTORY_ENVELOPE_BYTES: usize = 128;
 
 pub fn install(builder: &mut AgentBuilder) {
     builder.plugin(|names| {
@@ -107,7 +115,9 @@ impl DynPlugin for StoredReads {
                 if lookup {
                     if events.len()>1{return Err(RpcError::service("ambiguous_submission","Several inputs use this submission identity"));}
                     reply(events.first().map(|entry|json!({"status":"accepted","inputId":entry.event.id,"sequence":entry.event.sequence})).unwrap_or_else(||json!({"status":"unknown"})))
-                } else {reply(json!({"through":through,"events":events.into_iter().map(|entry|entry.event).collect::<Vec<_>>()}))}
+                } else {
+                    build_history_page(through, events.into_iter().map(|entry| entry.event).collect())
+                }
             })
         }))?;
             Ok(Effect::Done)
@@ -160,10 +170,263 @@ impl DynPlugin for Storage {
                     };
                     let found = branch.query(query).await?;
                     let QueryOutput::Events { events } = found.result else { return Err(RpcError::service("storage_failed", "Native history did not return events")); };
-                    reply(json!({"through":through, "events":events.into_iter().map(|entry| entry.event).collect::<Vec<_>>()}))
+                    build_history_page(through, events.into_iter().map(|entry| entry.event).collect())
                 })
             }))?;
             Ok(Effect::Done)
         })
+    }
+}
+
+struct ByteCounter(usize);
+
+impl Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_len<T: Serialize>(value: &T) -> Result<usize, RpcError> {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value)
+        .map_err(|_| RpcError::service("storage_failed", "History event could not be serialized"))?;
+    Ok(counter.0)
+}
+
+fn compact_model_request(request: &ModelRequest) -> Arc<ModelRequest> {
+    Arc::new(ModelRequest {
+        provider_id: request.provider_id.clone(),
+        model_id: request.model_id.clone(),
+        capability_snapshot: request.capability_snapshot.clone(),
+        messages: Vec::new(),
+        tools: None,
+        system: None,
+        config: request.config.clone(),
+        metadata: request.metadata.clone(),
+    })
+}
+
+fn project_history_event(event: Arc<AgentEvent>) -> AgentEvent {
+    let mut projected = (*event).clone();
+    match &mut projected.kind {
+        EventKind::ContextPrepare(data) => {
+            data.request = compact_model_request(&data.request);
+        }
+        EventKind::ModelCall(data) => {
+            data.request = compact_model_request(&data.request);
+        }
+        _ => {}
+    }
+    projected
+}
+
+fn build_history_page(
+    through: u64,
+    events: Vec<Arc<AgentEvent>>,
+) -> Result<serde_json::Value, RpcError> {
+    build_history_page_with_limits(
+        through,
+        events,
+        HISTORY_PAGE_TARGET_BYTES,
+        HISTORY_REPLY_MAX_BYTES,
+    )
+}
+
+fn build_history_page_with_limits(
+    through: u64,
+    events: Vec<Arc<AgentEvent>>,
+    target_bytes: usize,
+    max_bytes: usize,
+) -> Result<serde_json::Value, RpcError> {
+    let mut packed = Vec::with_capacity(events.len());
+    let mut used_bytes = HISTORY_ENVELOPE_BYTES;
+    for event in events {
+        let projected = project_history_event(event);
+        let event_bytes = serialized_len(&projected)?;
+        let next_bytes = used_bytes
+            .saturating_add(event_bytes)
+            .saturating_add(usize::from(!packed.is_empty()));
+        if packed.is_empty() {
+            if next_bytes > max_bytes {
+                return Err(RpcError::service(
+                    "history_too_large",
+                    format!(
+                        "A history event is {event_bytes} bytes; a reply frame allows {max_bytes}"
+                    ),
+                ));
+            }
+        } else if next_bytes > target_bytes || next_bytes > max_bytes {
+            break;
+        }
+        used_bytes = next_bytes;
+        packed.push(projected);
+    }
+    reply(json!({ "through": through, "events": packed }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dim_agent_types::{
+        ContextPrepareData, ExtensionEvent, Message, ModelCallData, RequestMetadata, Role,
+        SystemPrompt, ToolDefinition, ToolSource,
+    };
+
+    fn heavy_request(payload_bytes: usize) -> Arc<ModelRequest> {
+        let mut request = ModelRequest::new(
+            "provider-1",
+            "model-1",
+            vec![Message::text(Role::User, "x".repeat(payload_bytes))],
+        );
+        request.system = Some(Arc::new(SystemPrompt::Text("s".repeat(1024))));
+        request.tools = Some(Arc::new(vec![ToolDefinition {
+            name: "read".into(),
+            description: "Read a file".into(),
+            input_schema: serde_json::from_value(json!({ "type": "object" })).unwrap(),
+            source: ToolSource::Builtin,
+            risk: None,
+            metadata: None,
+            file_changes: None,
+        }]));
+        request.metadata = Some(RequestMetadata {
+            extensions: serde_json::from_value(json!({
+                "deepchatContextReceipts": [{ "source": "deepchat/skills", "version": 2 }]
+            }))
+            .unwrap(),
+            ..Default::default()
+        });
+        Arc::new(request)
+    }
+
+    fn extension_event(sequence: u64, payload_bytes: usize) -> Arc<AgentEvent> {
+        Arc::new(AgentEvent {
+            id: format!("ext-{sequence}"),
+            sequence,
+            create_at: 1000 + sequence,
+            tags: None,
+            parent_call_id: None,
+            kind: EventKind::Extension(
+                ExtensionEvent::new(
+                    "deepchat",
+                    "test-chunk",
+                    json!({ "body": "a".repeat(payload_bytes) }),
+                )
+                .unwrap(),
+            ),
+        })
+    }
+
+    #[test]
+    fn compacts_model_request_payloads_while_preserving_metadata() {
+        let request = heavy_request(8192);
+        let prepare = Arc::new(AgentEvent {
+            id: "prepare-1".into(),
+            sequence: 1,
+            create_at: 1001,
+            tags: None,
+            parent_call_id: None,
+            kind: EventKind::ContextPrepare(ContextPrepareData {
+                turn_id: "turn-1".into(),
+                request_id: "req-1".into(),
+                through: 1,
+                request: Arc::clone(&request),
+                configuration: None,
+                prompt: None,
+                recovery: None,
+                failure_chain: None,
+            }),
+        });
+        let call = Arc::new(AgentEvent {
+            id: "call-2".into(),
+            sequence: 2,
+            create_at: 1002,
+            tags: None,
+            parent_call_id: None,
+            kind: EventKind::ModelCall(ModelCallData {
+                turn_id: "turn-1".into(),
+                request_id: "req-1".into(),
+                request,
+                configuration: None,
+                prompt: None,
+                failure_chain: None,
+            }),
+        });
+
+        let page = build_history_page_with_limits(2, vec![prepare, call], 4096, 8192).unwrap();
+        let events = page["events"].as_array().unwrap();
+        assert_eq!(page["through"], 2);
+        assert_eq!(events.len(), 2);
+        for event in events {
+            let wire_request = &event["data"]["request"];
+            assert_eq!(wire_request["providerId"], "provider-1");
+            assert_eq!(wire_request["modelId"], "model-1");
+            assert_eq!(wire_request["messages"], json!([]));
+            assert!(wire_request.get("tools").is_none());
+            assert!(wire_request.get("system").is_none());
+            assert_eq!(
+                wire_request["metadata"]["deepchatContextReceipts"][0]["source"],
+                "deepchat/skills"
+            );
+        }
+    }
+
+    #[test]
+    fn caps_history_pages_at_target_byte_budget() {
+        let events = vec![
+            extension_event(1, 300),
+            extension_event(2, 300),
+            extension_event(3, 300),
+        ];
+        let page = build_history_page_with_limits(3, events, 1100, 4096).unwrap();
+        let returned = page["events"].as_array().unwrap();
+        assert_eq!(page["through"], 3);
+        assert_eq!(returned.len(), 2);
+        assert_eq!(returned[0]["sequence"], 1);
+        assert_eq!(returned[1]["sequence"], 2);
+    }
+
+    #[test]
+    fn allows_single_event_above_target_but_below_frame_limit() {
+        let first_page = build_history_page_with_limits(
+            3,
+            vec![
+                extension_event(1, 200),
+                extension_event(2, 1200),
+                extension_event(3, 200),
+            ],
+            800,
+            2048,
+        )
+        .unwrap();
+        let first_events = first_page["events"].as_array().unwrap();
+        assert_eq!(first_events.len(), 1);
+        assert_eq!(first_events[0]["sequence"], 1);
+
+        let second_page = build_history_page_with_limits(
+            3,
+            vec![extension_event(2, 1200), extension_event(3, 200)],
+            800,
+            2048,
+        )
+        .unwrap();
+        let second_events = second_page["events"].as_array().unwrap();
+        assert_eq!(second_events.len(), 1);
+        assert_eq!(second_events[0]["sequence"], 2);
+    }
+
+    #[test]
+    fn rejects_single_event_exceeding_frame_limit_with_history_too_large() {
+        let error =
+            build_history_page_with_limits(1, vec![extension_event(1, 2048)], 800, 1024)
+                .unwrap_err();
+        assert_eq!(
+            error.data.as_ref().map(|data| data.app_error.as_str()),
+            Some("history_too_large")
+        );
     }
 }
