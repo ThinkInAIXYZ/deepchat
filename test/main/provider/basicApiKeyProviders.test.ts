@@ -2434,7 +2434,7 @@ describe('basic API-key provider registrations', () => {
     })
 
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      if (url === 'https://genmagic.co/api/v1/usage') {
+      if (url === 'https://www.genmagic.co/api/v1/usage') {
         return Response.json({
           object: 'usage',
           currency: 'usd',
@@ -2442,7 +2442,7 @@ describe('basic API-key provider registrations', () => {
           spent_usd: 1.5
         })
       }
-      if (url === 'https://genmagic.co/api/v1/models?category=text') {
+      if (url === 'https://www.genmagic.co/api/v1/models?category=text') {
         return Response.json({
           object: 'list',
           data: [
@@ -2506,14 +2506,14 @@ describe('basic API-key provider registrations', () => {
       }
     ])
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://genmagic.co/api/v1/usage',
+      'https://www.genmagic.co/api/v1/usage',
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'Bearer gm_test_key' })
       })
     )
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://genmagic.co/api/v1/models?category=text',
+      'https://www.genmagic.co/api/v1/models?category=text',
       expect.objectContaining({ method: 'GET' })
     )
 

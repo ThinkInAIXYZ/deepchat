@@ -949,7 +949,7 @@ const PROVIDER_DEFAULTS: LLM_PROVIDER_BASE[] = [
     name: 'GenMagic',
     apiType: 'openai-completions',
     apiKey: '',
-    baseUrl: 'https://genmagic.co/api/v1',
+    baseUrl: 'https://www.genmagic.co/api/v1',
     enable: false,
     websites: {
       official: 'https://genmagic.co',

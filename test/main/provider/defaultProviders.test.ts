@@ -149,7 +149,7 @@ describe('DEFAULT_PROVIDERS', () => {
         name: 'GenMagic',
         apiType: 'openai-completions',
         apiKey: '',
-        baseUrl: 'https://genmagic.co/api/v1',
+        baseUrl: 'https://www.genmagic.co/api/v1',
         enable: false,
         websites: expect.objectContaining({
           official: 'https://genmagic.co',

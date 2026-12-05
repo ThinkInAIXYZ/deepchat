@@ -1612,7 +1612,7 @@ export class AiSdkProvider extends BaseLLMProvider {
   }
 
   private async fetchGenMagicModels(): Promise<MODEL_META[]> {
-    const baseUrl = (this.provider.baseUrl || 'https://genmagic.co/api/v1').replace(/\/+$/, '')
+    const baseUrl = (this.provider.baseUrl || 'https://www.genmagic.co/api/v1').replace(/\/+$/, '')
     const catalog = await this.requestProviderJson<{
       data?: Array<{
         id?: string
@@ -1998,7 +1998,10 @@ export class AiSdkProvider extends BaseLLMProvider {
         const credentialError = this.validateCredentials('api-key')
         if (credentialError) throw new Error(credentialError)
 
-        const baseUrl = (this.provider.baseUrl || 'https://genmagic.co/api/v1').replace(/\/+$/, '')
+        const baseUrl = (this.provider.baseUrl || 'https://www.genmagic.co/api/v1').replace(
+          /\/+$/,
+          ''
+        )
         const usage = await this.requestProviderJson<{
           balance_usd?: number
           spent_usd?: number
