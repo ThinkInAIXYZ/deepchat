@@ -12,12 +12,12 @@ class MockWebContents extends EventEmitter {
     resolve: () => void
     reject: (error: Error) => void
   } | null = null
-  debugger = {
+  debugger = Object.assign(new EventEmitter(), {
     isAttached: vi.fn(() => false),
     detach: vi.fn(),
     attach: vi.fn(),
     sendCommand: vi.fn(async () => ({}))
-  }
+  })
   session = {}
   navigationHistory = {
     canGoBack: vi.fn(() => false),
@@ -248,5 +248,104 @@ describe('BrowserTab', () => {
 
     await rejection
     expect(webContents.debugger.sendCommand).toHaveBeenCalledTimes(1)
+  })
+
+  it('times out hung CDP commands instead of stalling indefinitely', async () => {
+    const { tab, webContents } = createTab()
+    await makePageInteractive(tab, webContents)
+
+    let rejectLate!: (error: Error) => void
+    webContents.debugger.sendCommand.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLate = reject
+        })
+    )
+
+    const commandPromise = tab.sendCdpCommand('Page.captureScreenshot')
+    const expectation = expect(commandPromise).rejects.toThrow(
+      'Timed out waiting for CDP command Page.captureScreenshot after 30000ms. The page compositor may be paused by a hidden view or an unhandled modal dialog.'
+    )
+
+    await vi.advanceTimersByTimeAsync(30000)
+    await expectation
+
+    rejectLate(new Error('late rejection after timeout'))
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  it('blocks CDP commands while a JavaScript dialog is open and recovers via Page.handleJavaScriptDialog', async () => {
+    const { tab, webContents } = createTab()
+    await makePageInteractive(tab, webContents)
+
+    await tab.sendCdpCommand('Runtime.evaluate', { expression: '1' })
+    webContents.debugger.sendCommand.mockClear()
+
+    webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: '로그인 결과를 확인하세요.'
+    })
+
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).rejects.toThrow(
+      'Cannot run CDP command Page.captureScreenshot while a JavaScript alert dialog is open ("로그인 결과를 확인하세요."). Handle it first with Page.handleJavaScriptDialog.'
+    )
+    expect(webContents.debugger.sendCommand).not.toHaveBeenCalled()
+
+    await expect(
+      tab.sendCdpCommand('Page.handleJavaScriptDialog', { accept: true })
+    ).resolves.toEqual({})
+    expect(webContents.debugger.sendCommand).toHaveBeenCalledWith('Page.handleJavaScriptDialog', {
+      accept: true
+    })
+
+    await expect(tab.sendCdpCommand('Page.captureScreenshot')).resolves.toEqual({})
+  })
+
+  it('surfaces open JavaScript dialogs when an in-flight CDP command times out', async () => {
+    const { tab, webContents } = createTab()
+    await makePageInteractive(tab, webContents)
+
+    webContents.debugger.sendCommand.mockImplementationOnce(() => new Promise(() => undefined))
+
+    let dispatched = false
+    const commandPromise = tab.sendCdpCommand(
+      'Runtime.evaluate',
+      {
+        expression: 'confirm("저장하시겠습니까?")'
+      },
+      undefined,
+      () => {
+        dispatched = true
+        webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+          type: 'confirm',
+          message: '저장하시겠습니까?'
+        })
+      }
+    )
+
+    const expectation = expect(commandPromise).rejects.toThrow(
+      'Timed out waiting for CDP command Runtime.evaluate after 30000ms because a JavaScript confirm dialog is open ("저장하시겠습니까?"). Handle it first with Page.handleJavaScriptDialog.'
+    )
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(dispatched).toBe(true)
+    await expectation
+  })
+
+  it('re-attaches debugger session after external detach and cleans up listeners on destroy', async () => {
+    const { tab, webContents, cdpManager } = createTab()
+    await makePageInteractive(tab, webContents)
+
+    await tab.sendCdpCommand('Runtime.evaluate')
+    expect(cdpManager.createSession).toHaveBeenCalledTimes(1)
+    expect(webContents.debugger.listenerCount('message')).toBe(1)
+    expect(webContents.debugger.listenerCount('detach')).toBe(1)
+
+    webContents.debugger.emit('detach', {}, 'target_closed')
+    await tab.sendCdpCommand('Runtime.evaluate')
+    expect(cdpManager.createSession).toHaveBeenCalledTimes(2)
+
+    tab.destroy()
+    expect(webContents.debugger.listenerCount('message')).toBe(0)
+    expect(webContents.debugger.listenerCount('detach')).toBe(0)
   })
 })

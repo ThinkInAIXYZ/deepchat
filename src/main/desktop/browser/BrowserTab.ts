@@ -10,8 +10,22 @@ import { CDPManager } from './CDPManager'
 import { ScreenshotManager } from './ScreenshotManager'
 
 const INTERACTIVE_READY_WAIT_TIMEOUT_MS = 2000
+const DEFAULT_CDP_COMMAND_TIMEOUT_MS = 30000
 const INTERACTIVE_READY_TIMEOUT_MESSAGE_PREFIX = 'Timed out waiting for dom-ready:'
 const NAVIGATION_CDP_METHODS = new Set(['Page.navigate', 'Page.reload'])
+const DIALOG_ALLOWED_CDP_METHODS = new Set(['Page.handleJavaScriptDialog'])
+
+type ActiveJavaScriptDialog = {
+  type: string
+  message: string
+  url?: string
+  defaultPrompt?: string
+}
+
+type DebuggerEventEmitter = {
+  on?: (event: string, listener: (...args: any[]) => void) => void
+  removeListener?: (event: string, listener: (...args: any[]) => void) => void
+}
 
 export class BrowserTab {
   readonly pageId: string
@@ -30,6 +44,30 @@ export class BrowserTab {
   private lastInteractiveAt: number | null = null
   private loadingStartedAt: number | null = null
   private fullReady = false
+  private activeJavaScriptDialog: ActiveJavaScriptDialog | null = null
+  private debuggerListenersBound = false
+  private readonly onDebuggerMessage = (
+    _event: unknown,
+    method: string,
+    params?: Record<string, unknown>
+  ): void => {
+    if (method === 'Page.javascriptDialogOpening') {
+      this.activeJavaScriptDialog = {
+        type: typeof params?.type === 'string' && params.type ? params.type : 'alert',
+        message: typeof params?.message === 'string' ? params.message : '',
+        url: typeof params?.url === 'string' ? params.url : undefined,
+        defaultPrompt: typeof params?.defaultPrompt === 'string' ? params.defaultPrompt : undefined
+      }
+      return
+    }
+    if (method === 'Page.javascriptDialogClosed') {
+      this.activeJavaScriptDialog = null
+    }
+  }
+  private readonly onDebuggerDetach = (): void => {
+    this.isAttached = false
+    this.activeJavaScriptDialog = null
+  }
 
   constructor(
     webContents: WebContents,
@@ -125,10 +163,14 @@ export class BrowserTab {
     params?: Record<string, unknown>,
     beforeDispatch?: () => void,
     onDispatched?: () => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    timeoutMs: number = DEFAULT_CDP_COMMAND_TIMEOUT_MS
   ): Promise<unknown> {
     signal?.throwIfAborted()
-    if (NAVIGATION_CDP_METHODS.has(method)) {
+    if (this.activeJavaScriptDialog && !DIALOG_ALLOWED_CDP_METHODS.has(method)) {
+      throw this.buildDialogBlockedError(method, this.activeJavaScriptDialog)
+    }
+    if (NAVIGATION_CDP_METHODS.has(method) || DIALOG_ALLOWED_CDP_METHODS.has(method)) {
       this.ensureAvailable()
     } else {
       await this.ensureInteractiveReadyOrWait(`send CDP command ${method}`, undefined, signal)
@@ -136,14 +178,19 @@ export class BrowserTab {
 
     const session = await awaitWithAbort(this.ensureSession(), signal)
     signal?.throwIfAborted()
+    if (this.activeJavaScriptDialog && !DIALOG_ALLOWED_CDP_METHODS.has(method)) {
+      throw this.buildDialogBlockedError(method, this.activeJavaScriptDialog)
+    }
     beforeDispatch?.()
     signal?.throwIfAborted()
     const responsePromise = session.sendCommand(method, params ?? {})
     onDispatched?.()
-    const response = await awaitWithAbort(responsePromise, signal)
+    const response = await this.awaitCdpCommandResponse(responsePromise, method, timeoutMs, signal)
     signal?.throwIfAborted()
 
-    if (method === 'Page.navigate') {
+    if (method === 'Page.handleJavaScriptDialog') {
+      this.activeJavaScriptDialog = null
+    } else if (method === 'Page.navigate') {
       const navigationResponse = response as {
         loaderId?: string
         errorText?: string
@@ -739,6 +786,7 @@ export class BrowserTab {
       }
 
       const debuggerSession = this.webContents.debugger
+      this.unbindDebuggerEvents()
       if (debuggerSession && debuggerSession.isAttached()) {
         debuggerSession.detach()
       }
@@ -748,6 +796,7 @@ export class BrowserTab {
       }
     } finally {
       this.isAttached = false
+      this.activeJavaScriptDialog = null
     }
   }
 
@@ -766,6 +815,7 @@ export class BrowserTab {
       throw new Error('CDP is not allowed for local:// URLs')
     }
 
+    this.bindDebuggerEvents()
     if (!this.isAttached) {
       try {
         await this.cdpManager.createSession(this.webContents)
@@ -778,9 +828,122 @@ export class BrowserTab {
     return this.webContents.debugger
   }
 
+  private bindDebuggerEvents(): void {
+    if (this.debuggerListenersBound) {
+      return
+    }
+    const debuggerSession = this.webContents.debugger as unknown as DebuggerEventEmitter | undefined
+    if (typeof debuggerSession?.on !== 'function') {
+      return
+    }
+    debuggerSession.on('message', this.onDebuggerMessage)
+    debuggerSession.on('detach', this.onDebuggerDetach)
+    this.debuggerListenersBound = true
+  }
+
+  private unbindDebuggerEvents(): void {
+    if (!this.debuggerListenersBound) {
+      return
+    }
+    const debuggerSession = this.webContents.debugger as unknown as DebuggerEventEmitter | undefined
+    if (typeof debuggerSession?.removeListener === 'function') {
+      debuggerSession.removeListener('message', this.onDebuggerMessage)
+      debuggerSession.removeListener('detach', this.onDebuggerDetach)
+    }
+    this.debuggerListenersBound = false
+  }
+
+  private async awaitCdpCommandResponse<T>(
+    promise: Promise<T>,
+    method: string,
+    timeoutMs: number,
+    signal?: AbortSignal
+  ): Promise<T> {
+    void promise.catch(() => undefined)
+    signal?.throwIfAborted()
+
+    return await new Promise<T>((resolve, reject) => {
+      let settled = false
+      let timeoutId: ReturnType<typeof setTimeout> | null = null
+
+      const cleanup = () => {
+        if (timeoutId) {
+          clearTimeout(timeoutId)
+          timeoutId = null
+        }
+        signal?.removeEventListener('abort', onAbort)
+      }
+
+      const settle = (handler: () => void) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        handler()
+      }
+
+      const onAbort = () => {
+        settle(() => {
+          try {
+            signal?.throwIfAborted()
+          } catch (error) {
+            reject(error)
+            return
+          }
+          reject(new DOMException('Aborted', 'AbortError'))
+        })
+      }
+
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        timeoutId = setTimeout(() => {
+          settle(() => reject(this.buildCdpTimeoutError(method, timeoutMs)))
+        }, timeoutMs)
+        timeoutId.unref?.()
+      }
+
+      signal?.addEventListener('abort', onAbort, { once: true })
+      if (signal?.aborted) {
+        onAbort()
+        return
+      }
+
+      promise.then(
+        (value) => settle(() => resolve(value)),
+        (error) => settle(() => reject(error))
+      )
+    })
+  }
+
+  private buildDialogBlockedError(
+    method: string,
+    dialog: ActiveJavaScriptDialog,
+    timeoutMs?: number
+  ): Error {
+    const preview =
+      dialog.message.length > 200 ? `${dialog.message.slice(0, 200)}...` : dialog.message
+    const prefix =
+      timeoutMs != null
+        ? `Timed out waiting for CDP command ${method} after ${timeoutMs}ms because a JavaScript ${dialog.type} dialog is open`
+        : `Cannot run CDP command ${method} while a JavaScript ${dialog.type} dialog is open`
+    return new Error(
+      `${prefix} (${JSON.stringify(preview)}). Handle it first with Page.handleJavaScriptDialog.`
+    )
+  }
+
+  private buildCdpTimeoutError(method: string, timeoutMs: number): Error {
+    if (this.activeJavaScriptDialog) {
+      return this.buildDialogBlockedError(method, this.activeJavaScriptDialog, timeoutMs)
+    }
+    const hint =
+      method === 'Page.captureScreenshot'
+        ? ' The page compositor may be paused by a hidden view or an unhandled modal dialog.'
+        : ''
+    return new Error(`Timed out waiting for CDP command ${method} after ${timeoutMs}ms.${hint}`)
+  }
+
   private beginMainFrameNavigation(url: string): void {
     const now = Date.now()
     this.url = url
+    this.activeJavaScriptDialog = null
     this.awaitingMainFrameInteractive = true
     this.interactiveReady = false
     this.fullReady = false
@@ -878,7 +1041,7 @@ export class BrowserTab {
       signal?.throwIfAborted()
       const session = await awaitWithAbort(this.ensureSession(), signal)
       signal?.throwIfAborted()
-      const probe = (await awaitWithAbort(
+      const probe = (await this.awaitCdpCommandResponse(
         this.cdpManager.evaluateScript(
           session,
           `(() => {
@@ -893,6 +1056,8 @@ export class BrowserTab {
           }
         })()`
         ),
+        'Runtime.evaluate',
+        INTERACTIVE_READY_WAIT_TIMEOUT_MS,
         signal
       )) as { readyState?: unknown; hasBody?: unknown; href?: unknown } | null
       signal?.throwIfAborted()
