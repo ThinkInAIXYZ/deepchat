@@ -1,0 +1,47 @@
+/* Clean visual reference and MIT attribution are documented in NOTICE.md. */
+:root {
+  color-scheme: light;
+  --font: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --meta-font: var(--font);
+  --bg: #f7f7f8;
+  --surface: #fff;
+  --subtle: #f4f4f5;
+  --hover: #eaeaec;
+  --line: #dedee1;
+  --text: #18181a;
+  --muted: #65656c;
+  --primary: #252526;
+  --on-primary: #fcfcfc;
+  --accent: #26262a;
+  --accent-soft: #ebebed;
+  --ring: #737580;
+  --success: #287653;
+  --warning: #93601c;
+  --danger: #b13c42;
+  --radius: 10px;
+  --control-radius: 6px;
+  --panel-shadow: 0 0 0 .5px #1414190e, 0 2px 5px #1414190c;
+  --field-shadow: 0 0 0 .5px #14141909, 0 1px 2px #14141912;
+  --button-shadow: 0 0 0 .5px #1414190c, 0 1px 2px #14141913;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #151516;
+  --surface: #1e1e20;
+  --subtle: #252527;
+  --hover: #333337;
+  --line: #3d3d40;
+  --text: #fafafa;
+  --muted: #aaaab1;
+  --accent: #e9e9ec;
+  --accent-soft: #343438;
+  --primary: #f6f6f7;
+  --on-primary: #18181a;
+  --ring: #b5b5bd;
+  --success: #85caa6;
+  --warning: #e3b36b;
+  --danger: #fa9295;
+  --panel-shadow: 0 0 0 .5px #ffffff18, 0 2px 4px #0005;
+}

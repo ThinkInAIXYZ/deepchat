@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount, flushPromises } from '@vue/test-utils'
+import { DOMWrapper, mount, flushPromises } from '@vue/test-utils'
+import AcpElicitationDialog from '@/components/acp/AcpElicitationDialog.vue'
 import AcpElicitationForm from '@/components/acp/AcpElicitationForm.vue'
 import { useAcpExtensionsStore } from '@/stores/acpExtensions'
 import type { AcpElicitationView } from '@shared/types/acp-elicitation'
@@ -18,6 +19,32 @@ vi.mock('@api/BrowserClient', () => ({ createBrowserClient: () => ({ openExterna
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
 describe('ACP structured question form', () => {
+  it('renders the standalone prompt once as the accessible dialog description', async () => {
+    setActivePinia(createPinia())
+    const request: AcpElicitationView = {
+      requestId: 'dialog-1',
+      agentId: 'fixture',
+      agentName: 'Fixture',
+      mode: 'form',
+      status: 'pending',
+      message: 'Pick a section',
+      fields: []
+    }
+    api.listElicitations.mockResolvedValue({ requests: [request], version: 1 })
+    const store = useAcpExtensionsStore()
+    const wrapper = mount(AcpElicitationDialog, { attachTo: document.body })
+    try {
+      await flushPromises()
+      const dialog = new DOMWrapper(document.body).get('[role="dialog"]')
+      const description = document.getElementById(dialog.attributes('aria-describedby'))
+      expect(description?.textContent).toBe(request.message)
+      expect(dialog.text().split(request.message)).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+      store.$dispose()
+    }
+  })
+
   it('submits enum values, arrays, and a masked note together and preserves input on failure', async () => {
     setActivePinia(createPinia())
     const request: AcpElicitationView = {
@@ -66,6 +93,7 @@ describe('ACP structured question form', () => {
       props: { request },
       global: { stubs: { DcButton: { template: '<button><slot /></button>' } } }
     })
+    expect(wrapper.text()).toContain(request.message)
     await wrapper.get('input[value="eu"]').setValue(true)
     await wrapper.get('input[value="a,b"]').setValue(true)
     await wrapper.get('input[value="c"]').setValue(true)

@@ -543,6 +543,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/infer.svg" width="50" height="50" alt="Infer Icon"><br/>
       <a href="https://infer.flow7.org">Infer</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/apistore.svg" width="50" height="50" alt="API Store Icon"><br/>
+      <a href="https://apistore.cloud/">API Store</a>
+    </td>
   </tr>
 
 </table>

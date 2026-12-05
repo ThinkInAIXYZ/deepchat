@@ -547,7 +547,7 @@ onBeforeUnmount(() => {
         {{ t('common.skipToContent') }}
       </button>
       <AppBar />
-      <div class="flex flex-row h-0 grow relative overflow-hidden px-px py-px" :dir="langStore.dir">
+      <div class="relative flex h-0 grow overflow-hidden pb-1.5 pe-1.5" :dir="langStore.dir">
         <div class="flex flex-row w-full h-full">
           <WindowSideBar></WindowSideBar>
 
@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
             tabindex="-1"
             :aria-label="t(String(route.meta.titleKey || 'routes.chat'))"
             data-testid="app-main"
-            class="flex h-full min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-ss-xl border-s border-t border-border bg-background"
+            class="flex h-full min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-background shadow-[var(--dc-panel-shadow)]"
           >
             <ToolchainMissingBanner />
             <div class="min-h-0 flex-1">

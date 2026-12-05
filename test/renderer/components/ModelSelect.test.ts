@@ -104,11 +104,45 @@ describe('ModelSelect', () => {
     expect(wrapper.text()).toContain('deepseek-r1:1.5b')
     expect(wrapper.text()).not.toContain('nomic-embed-text:latest')
 
-    const firstOption = wrapper.findAll('.cursor-pointer')[0]
+    const firstOption = wrapper.get('button[type="button"]')
     await firstOption.trigger('click')
 
     expect(wrapper.emitted('update:model')).toEqual([
       [{ id: 'deepseek-r1:1.5b', name: 'deepseek-r1:1.5b', type: 'chat' }, 'ollama']
     ])
+  })
+
+  it('exposes the selected model and announces when a search yields no choices', async () => {
+    const wrapper = await setup({
+      props: { selectedProviderId: 'ollama', selectedModelId: 'deepseek-r1:1.5b' }
+    })
+    expect(wrapper.get('button[aria-pressed="true"]').text()).toContain('deepseek-r1:1.5b')
+    await wrapper.get('input').setValue('no-such-model')
+    expect(wrapper.find('button').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toBe('chat.modelPicker.empty')
+    await wrapper.get('input').setValue('')
+    expect(wrapper.get('button[aria-pressed="true"]').text()).toContain('deepseek-r1:1.5b')
+  })
+
+  it('can ignore chat mode filtering for settings pickers', async () => {
+    const wrapper = await setup({
+      currentMode: 'acp agent',
+      props: {
+        excludeProviders: ['acp'],
+        respectChatMode: false
+      }
+    })
+
+    expect(wrapper.text()).toContain('deepseek-r1:1.5b')
+    expect(wrapper.text()).not.toContain('ACP Agent')
+  })
+
+  it('hides judgment models from a type-less picker and shows them when the type is requested', async () => {
+    const withoutType = await setup({ props: { type: undefined } })
+    expect(withoutType.text()).not.toContain('jev-1.13.0')
+
+    const judgmentPicker = await setup({ props: { type: [ModelType.Judgment] } })
+    expect(judgmentPicker.text()).toContain('jev-1.13.0')
+    expect(judgmentPicker.text()).not.toContain('deepseek-r1:1.5b')
   })
 })

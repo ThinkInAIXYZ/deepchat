@@ -52,7 +52,7 @@ const onRowClick = (option: DcChoiceOption, event: MouseEvent) => {
       data-testid="dc-choice-option"
       :class="
         cn(
-          'flex w-full cursor-pointer select-none items-start gap-1.5 rounded-lg px-1 py-1.5 transition-colors hover:bg-foreground/[0.04]',
+          'flex w-full cursor-pointer select-none items-start gap-1.5 rounded-lg px-1 py-1.5 transition-colors hover:bg-accent has-[[data-state=checked]]:bg-sidebar-accent',
           (props.disabled || option.disabled) && 'pointer-events-none opacity-60'
         )
       "

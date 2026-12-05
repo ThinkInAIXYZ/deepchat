@@ -1,0 +1,75 @@
+.review-markdown {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.review-markdown .markstream-vue {
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.72;
+  --ms-text-body: 14px;
+  --ms-leading-body: 1.72;
+  --ms-text-h1: 23px;
+  --ms-text-h2: 20px;
+  --ms-text-h3: 16px;
+  --ms-weight-h2: 640;
+  --ms-leading-h2: 1.45;
+  --ms-flow-paragraph-y: 0.45em;
+  --ms-flow-list-y: 0.5em;
+  --ms-flow-table-y: 0.7em;
+  --ms-flow-heading-2-mt: 0.6em;
+  --ms-flow-heading-2-mb: 0.35em;
+  --ms-flow-table-cell: 0.48em 0.75em;
+  --ms-radius: var(--control-radius);
+  --ms-flow-list-indent: 1.3em;
+  --inline-code-bg: var(--subtle);
+  --inline-code-fg: var(--text);
+  --inline-code-border: var(--line);
+  --table-border: var(--line);
+  --table-header-bg: var(--subtle);
+  --code-bg: var(--subtle);
+  --code-fg: var(--text);
+  --code-header-bg: var(--surface);
+  --code-border: var(--line);
+  --list-marker: var(--muted);
+  --link-color: var(--accent);
+}
+.review-markdown .markdown-renderer {
+  content-visibility: visible;
+  contain-intrinsic-size: auto;
+}
+.review-markdown :is(h1, h2, h3, h4, p, li, th, td, strong) {
+  color: inherit;
+}
+.review-markdown .heading-node {
+  letter-spacing: -0.025em;
+}
+.review-markdown .paragraph-node {
+  margin: 0.35em 0;
+}
+.review-markdown .inline-code {
+  font-family: var(--mono);
+  font-size: 0.85em;
+}
+.review-markdown pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.review-markdown .table-node-wrapper {
+  scrollbar-gutter: auto;
+}
+.review-markdown .markstream-vue table {
+  margin-inline: 0;
+  color: var(--text);
+  background: var(--surface);
+}
+.review-markdown .markstream-vue th {
+  text-align: start;
+  color: var(--muted);
+  font-weight: 540;
+}
+.review-markdown .markstream-vue blockquote {
+  border-inline-start-color: var(--line);
+  color: var(--muted);
+}

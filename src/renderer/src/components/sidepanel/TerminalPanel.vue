@@ -43,11 +43,15 @@
 
     <template v-else>
       <div
-        ref="terminalHost"
-        class="terminal-host min-h-0 flex-1 overflow-hidden px-2 pt-2"
+        class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2 pt-2"
         :style="{ backgroundColor: terminalTheme.background }"
-        data-testid="terminal-host"
-      />
+      >
+        <div
+          ref="terminalHost"
+          class="terminal-host min-h-0 min-w-0 flex-1 overflow-hidden"
+          data-testid="terminal-host"
+        />
+      </div>
       <div
         class="flex h-8 shrink-0 items-center gap-2 border-t px-3 text-[11px] text-muted-foreground"
       >

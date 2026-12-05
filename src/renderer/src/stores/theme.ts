@@ -1,4 +1,4 @@
-import { useDark, useToggle } from '@vueuse/core'
+import { useToggle } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { onScopeDispose, ref } from 'vue'
 import { createConfigClient } from '../../api/ConfigClient'
@@ -6,7 +6,8 @@ import { createConfigClient } from '../../api/ConfigClient'
 export type ThemeMode = 'dark' | 'light' | 'system'
 
 export const useThemeStore = defineStore('theme', () => {
-  const isDark = useDark()
+  // Each window starts with its media preference. Electron owns subsequent theme changes.
+  const isDark = ref(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false)
   const toggleDark = useToggle(isDark)
   const configClient = createConfigClient()
   const themeMode = ref<ThemeMode>('system')

@@ -130,6 +130,10 @@ export class SyncImportRecovery {
     }
   }
 
+  static hasPending(root: string): Promise<boolean> {
+    return exists(path.join(root, journalName))
+  }
+
   static async recover(root: string): Promise<boolean> {
     const file = path.join(root, journalName)
     if (!(await exists(file))) return false
