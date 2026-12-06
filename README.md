@@ -529,7 +529,7 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
     </td>
     <td>
       <img src="./src/renderer/src/assets/llm-icons/assetfeed.svg" width="50" height="50" alt="AssetFeed Icon"><br/>
-      <a href="https://assetfeed.com">AssetFeed</a>
+      <a href="https://assetfeed.com?utm_source=thinkinaixyz-deepchat&utm_medium=integration">AssetFeed</a>
     </td>
     <td>
       <img src="./src/renderer/src/assets/llm-icons/cysuo.svg" width="50" height="50" alt="Cysuo Icon"><br/>
