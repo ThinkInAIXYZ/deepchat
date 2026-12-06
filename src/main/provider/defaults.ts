@@ -759,7 +759,6 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     apiType: 'openai-completions',
     apiKey: '',
     baseUrl: 'https://brocod.ing/v1',
-    enable: false,
     websites: {
       official: 'https://brocod.ing',
       apiKey: 'https://brocod.ing/keys',

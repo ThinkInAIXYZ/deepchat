@@ -184,6 +184,7 @@ We use GitHub to host code, to track issues and feature requests, as well as acc
 - OxLint is used for linting (`pnpm run lint`). Type checking via `pnpm run typecheck` (node + web targets).
 - Tests use Vitest (`test/main`, `test/renderer`). Name tests `*.test.ts`/`*.spec.ts`.
 - Follow naming conventions: PascalCase components/types, camelCase variables/functions, SCREAMING_SNAKE_CASE constants.
+- Use Conventional Commits (`type(scope): subject`) with a subject of at most 50 characters. Do not add AI co-authors; human `Co-authored-by` trailers are allowed.
 
 ## Pull Request Process
 
@@ -192,7 +193,7 @@ We use GitHub to host code, to track issues and feature requests, as well as acc
 3. Verify format + lint + typecheck + relevant tests locally; note anything not run.
 4. Target the `dev` branch; external contributors should fork-first and open PRs against `dev`.
 5. At least one maintainer approval is required before merge.
-6. PRs targeting `main` are reserved for `release/<version>` branches and are review-only; maintainers land them with the documented `ff-only` flow in [docs/release-flow.md](./docs/release-flow.md).
+6. PRs targeting `main` are reserved for `release/<version>` branches whose head commit is already on `dev`; they are review-only, and maintainers land them with the documented `ff-only` flow in [docs/release-flow.md](./docs/release-flow.md).
 
 ## Any Questions?
 

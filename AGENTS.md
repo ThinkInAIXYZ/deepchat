@@ -23,7 +23,7 @@
 - Before editing, inspect ownership, callers, tests, and nearby patterns; fix the root cause.
 - Before handoff run format, i18n, lint, typecheck, and relevant test suites.
 - Keep provider and ACP registry refreshes produced by normal builds.
-- Use Conventional Commits (`type(scope): subject`, <=50 chars); never add AI co-authors.
+- Use Conventional Commits (`type(scope): subject`, subject description <=50 chars); never add AI co-authors.
 - Target routine PRs to `dev`; only release branches target `main`.
 - Assess scope first; use SDD only for large features or complex changes, never small local work.
 - For UI changes, include concise BEFORE/AFTER ASCII layouts in the PR.

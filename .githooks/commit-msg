@@ -1,2 +1,4 @@
 #!/bin/sh
+set -e
+node scripts/check-commit-metadata.mjs --edit "$1"
 pnpm exec commitlint --edit "$1"
