@@ -76,6 +76,7 @@ import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
+import assetfeedIcon from '@/assets/llm-icons/assetfeed.svg?url'
 import cysuoIcon from '@/assets/llm-icons/cysuo.svg?url'
 import uncensoredlabsIcon from '@/assets/llm-icons/uncensoredlabs.svg?url'
 import inferIcon from '@/assets/llm-icons/infer.svg?url'
@@ -256,6 +257,7 @@ export const modelIcons = {
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
+  assetfeed: assetfeedIcon,
   cysuo: cysuoIcon,
   uncensoredlabs: uncensoredlabsIcon,
   obscurify: obscurifyIcon,

@@ -1346,6 +1346,50 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('lists only embedding and rerank models for AssetFeed', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'assetfeed',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'assetfeed/assetfeed-rerank-v1', object: 'model', owned_by: 'assetfeed' },
+          { id: 'assetfeed/assetfeed-ocr-v1', object: 'model', owned_by: 'assetfeed' },
+          { id: 'assetfeed/assetfeed-embed-v1.3', object: 'model', owned_by: 'assetfeed' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({
+        id: 'assetfeed/assetfeed-rerank-v1',
+        providerId: 'assetfeed',
+        type: 'rerank'
+      }),
+      expect.objectContaining({
+        id: 'assetfeed/assetfeed-embed-v1.3',
+        providerId: 'assetfeed',
+        type: 'embedding'
+      })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.assetfeed.com/api/v1/models/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
     const config = { ...defaults, apiKey: 'scoped-key' }

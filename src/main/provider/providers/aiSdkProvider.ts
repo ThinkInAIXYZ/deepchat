@@ -699,6 +699,24 @@ export class AiSdkProvider extends BaseLLMProvider {
             description: typeof model.description === 'string' ? model.description : undefined
           }))
       }
+      case 'assetfeed': {
+        // The catalog also lists an OCR model served only through non-streaming
+        // chat completions; it cannot back a chat session, so it is not listed.
+        const response = await this.fetchOpenAIModelRecords({
+          timeout: this.getModelFetchTimeout()
+        })
+        return response.flatMap((model): MODEL_META[] => {
+          const id = typeof model.id === 'string' ? model.id : ''
+          const type = id.includes('embed')
+            ? ModelType.Embedding
+            : id.includes('rerank')
+              ? ModelType.Rerank
+              : undefined
+          return type
+            ? [{ id, name: id, group: type, providerId: this.provider.id, isCustom: false, type }]
+            : []
+        })
+      }
       case 'greenpt': {
         const response = await this.fetchOpenAIModelRecords({
           timeout: this.getModelFetchTimeout()

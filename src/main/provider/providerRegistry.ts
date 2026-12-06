@@ -16,6 +16,7 @@ export type AiSdkModelSourceStrategy =
   | 'cloudgpu'
   | 'obscurify'
   | 'genmagic'
+  | 'assetfeed'
   | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
@@ -770,6 +771,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       ...OPENAI_BASE,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'assetfeed',
+    // GET /models is public, so the connection check does not validate the key.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'assetfeed',
+      credentialStrategy: 'api-key'
     })
   ],
   [

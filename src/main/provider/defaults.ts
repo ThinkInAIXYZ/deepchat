@@ -779,6 +779,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'assetfeed',
+    name: 'AssetFeed',
+    baseUrl: 'https://api.assetfeed.com/api/v1/models',
+    websites: {
+      official: 'https://assetfeed.com',
+      apiKey: 'https://assetfeed.com/api-keys',
+      docs: 'https://assetfeed.com/models/embeddings/api',
+      models: 'https://assetfeed.com/models'
+    }
+  },
+  {
     id: 'atlara',
     name: 'Atlara',
     baseUrl: 'https://api.atlara.ai/v1',
