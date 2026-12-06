@@ -422,16 +422,31 @@ describe('ProviderRuntime Integration Tests', () => {
       })
 
       it.each([
-        ['a gateway route', '404 Gateway: no matching route'],
-        ['an HTML page', '<html><body>Not Found</body></html>'],
+        ['a gateway route', 404, '404 Gateway: no matching route'],
+        ['an HTML page', 404, '<html><body>Not Found</body></html>'],
         [
           'another Vertex resource',
+          404,
           JSON.stringify({
             error: { code: 404, message: 'Project `other` was not found.', status: 'NOT_FOUND' }
           })
-        ]
-      ])('rejects a 404 from %s instead of treating it as the probe model', async (_, body) => {
-        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(404, body))
+        ],
+        [
+          'a gateway echoing the probe URL',
+          404,
+          JSON.stringify({
+            error: {
+              code: 404,
+              message:
+                'No route for POST /vertex/v1/projects/demo-project/locations/europe-west4/publishers/google/models/deepchat-connection-check:generateContent',
+              status: 'NOT_FOUND'
+            }
+          })
+        ],
+        ['a gateway landing page', 200, '<html><body>Welcome</body></html>'],
+        ['a non-inference JSON body', 200, JSON.stringify({ status: 'ok' })]
+      ])('rejects a %s response instead of treating it as Vertex', async (_, status, body) => {
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(status, body))
         providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
 
         await expect(
@@ -446,7 +461,7 @@ describe('ProviderRuntime Integration Tests', () => {
           )
         ).resolves.toEqual({
           isOk: false,
-          errorMsg: `Vertex AI check failed (404): ${body}`,
+          errorMsg: `Vertex AI check failed (${status}): ${body}`,
           models: []
         })
       })
