@@ -6,6 +6,7 @@ import type { ProviderSettingsPort } from '@/provider/settings'
 import type { AgentManager } from '@/agent/manager/agentManager'
 import type { SessionTranscriptReadPort } from '@/session/data/contracts'
 import { toAppSessionId } from '@/agent/shared/agentSessionIds'
+import { isCompactionMessageMetadata } from '@/agent/dim/messageProjection'
 import type { AppSessionService } from '@/agent/shared/appSessionService'
 import type { Message } from '@shared/chat'
 import type {
@@ -69,7 +70,7 @@ export class AgentSessionExportService {
     const conversation = this.buildConversation(session, providerId, modelId, generationSettings)
     const records = await this.dependencies.transcript.getMessages(sessionId)
     const messages = records
-      .filter((record) => record.status === 'sent')
+      .filter((record) => record.status === 'sent' && !isCompactionMessageMetadata(record.metadata))
       .sort((left, right) => left.orderSeq - right.orderSeq)
       .map((record) => this.mapMessage(record, providerId, modelId))
     return {
