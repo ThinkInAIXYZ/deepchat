@@ -140,6 +140,7 @@ impl PrepareContext for DesktopContext {
                 return Err(HostError::Cancelled("Product context cancelled".into()));
             }
             let mut prepared = (*request).clone();
+            let appended_context_count = reply.messages.len();
             prepared
                 .messages
                 .extend(reply.messages.into_iter().map(|message| {
@@ -154,12 +155,20 @@ impl PrepareContext for DesktopContext {
                         ),
                     ))
                 }));
+            let extensions = &mut prepared
+                .metadata
+                .get_or_insert_with(Default::default)
+                .extensions;
+            if appended_context_count > 0 {
+                extensions.insert(
+                    crate::media_history::DEEPCHAT_CONTEXT_COUNT_EXT.into(),
+                    json!(appended_context_count),
+                );
+            } else {
+                extensions.remove(crate::media_history::DEEPCHAT_CONTEXT_COUNT_EXT);
+            }
             if !reply.receipts.is_empty() {
-                prepared
-                    .metadata
-                    .get_or_insert_with(Default::default)
-                    .extensions
-                    .insert("deepchatContextReceipts".into(), json!(reply.receipts));
+                extensions.insert("deepchatContextReceipts".into(), json!(reply.receipts));
             }
             Ok(Arc::new(prepared))
         })

@@ -1,7 +1,7 @@
 use dim_agent_capabilities::host::{ContextContribution, ContextCounter, ContextModel};
 use dim_agent_types::{
-    ImageSource, ImageSourceType, Message, MessageContent, MessagePart, ModelRequest, Role,
-    SystemPrompt, ToolDefinition,
+    ContentBlock, ImageSource, ImageSourceType, Message, MessageContent, MessagePart,
+    ModelRequest, Role, SystemPrompt, ToolContent, ToolDefinition,
 };
 use std::sync::Arc;
 
@@ -103,41 +103,781 @@ fn rewrite_message(message: &Message) -> Option<[Message; 2]> {
     ])
 }
 
+pub(crate) const DEEPCHAT_CONTEXT_COUNT_EXT: &str = "deepchatContextMessageCount";
+pub(crate) const SYNTHETIC_USER_INDICES_EXT: &str = "deepchatSyntheticUserIndices";
+
+pub(crate) fn trailing_context_message_count(request: &ModelRequest) -> usize {
+    request
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.extensions.get(DEEPCHAT_CONTEXT_COUNT_EXT))
+        .and_then(serde_json::Value::as_u64)
+        .map(|count| (count as usize).min(request.messages.len()))
+        .unwrap_or(0)
+}
+
+pub(crate) fn synthetic_user_indices(request: &ModelRequest) -> Vec<usize> {
+    request
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.extensions.get(SYNTHETIC_USER_INDICES_EXT))
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_u64().map(|idx| idx as usize))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn active_user_message_index(request: &ModelRequest) -> Option<usize> {
+    let conversation_end = request
+        .messages
+        .len()
+        .saturating_sub(trailing_context_message_count(request));
+    let synthetic = synthetic_user_indices(request);
+    (0..conversation_end).rev().find(|&idx| {
+        request.messages[idx].role == Role::User && !synthetic.contains(&idx)
+    })
+}
+
 pub(crate) fn prepare(request: &ModelRequest) -> Option<ModelRequest> {
+    let trailing_context = trailing_context_message_count(request);
+    let rewritable_end = request.messages.len().saturating_sub(trailing_context);
+    let existing_synthetic: std::collections::HashSet<usize> =
+        synthetic_user_indices(request).into_iter().collect();
     let mut messages = Vec::new();
+    let mut synthetic_indices = Vec::new();
     let mut changed = false;
-    for message in &request.messages {
-        if let Some(projected) = rewrite_message(message) {
+    for (src_idx, message) in request.messages[..rewritable_end].iter().enumerate() {
+        if existing_synthetic.contains(&src_idx) {
+            synthetic_indices.push(messages.len());
+            messages.push(message.clone());
+        } else if let Some(projected) = rewrite_message(message) {
+            synthetic_indices.push(messages.len() + 1);
             messages.extend(projected.map(Arc::new));
             changed = true;
         } else {
             messages.push(message.clone());
         }
     }
+    messages.extend(request.messages[rewritable_end..].iter().cloned());
     changed.then(|| {
         let mut prepared = request.clone();
         prepared.messages = messages;
         prepared
+            .metadata
+            .get_or_insert_with(Default::default)
+            .extensions
+            .insert(
+                SYNTHETIC_USER_INDICES_EXT.into(),
+                serde_json::json!(synthetic_indices),
+            );
+        prepared
     })
+}
+
+pub(crate) fn count_message_images(message: &Message) -> usize {
+    let MessageContent::Parts(parts) = &message.content else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for part in parts {
+        match part {
+            MessagePart::Image { .. } => count += 1,
+            MessagePart::ToolResult {
+                content: ToolContent::Blocks(blocks),
+                ..
+            } => {
+                count += blocks
+                    .iter()
+                    .filter(|block| matches!(block, ContentBlock::Image { .. }))
+                    .count();
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+pub(crate) fn count_request_images(request: &ModelRequest) -> usize {
+    request.messages.iter().map(|m| count_message_images(m)).sum()
+}
+
+fn prune_message_images(message: &mut Arc<Message>, to_drop: &mut usize, placeholder: &str) {
+    if *to_drop == 0 {
+        return;
+    }
+    let MessageContent::Parts(parts) = &message.content else {
+        return;
+    };
+    let mut parts = parts.clone();
+    let mut local = false;
+    for part in &mut parts {
+        if *to_drop == 0 {
+            break;
+        }
+        match part {
+            MessagePart::Image { .. } => {
+                *part = MessagePart::Text {
+                    provider_metadata: None,
+                    text: placeholder.to_owned(),
+                    start_time: None,
+                    end_time: None,
+                };
+                *to_drop -= 1;
+                local = true;
+            }
+            MessagePart::ToolResult {
+                content: ToolContent::Blocks(blocks),
+                ..
+            } => {
+                for block in blocks.iter_mut() {
+                    if *to_drop == 0 {
+                        break;
+                    }
+                    if matches!(block, ContentBlock::Image { .. }) {
+                        *block = ContentBlock::Text {
+                            text: placeholder.to_owned(),
+                        };
+                        *to_drop -= 1;
+                        local = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if local {
+        let mut next = (**message).clone();
+        next.content = MessageContent::Parts(parts);
+        *message = Arc::new(next);
+    }
+}
+
+pub(crate) fn prune_excess_images(request: &ModelRequest, max_images: usize) -> Option<ModelRequest> {
+    let total = count_request_images(request);
+    if total <= max_images {
+        return None;
+    }
+    let mut to_drop = total - max_images;
+    let placeholder = format!(
+        "[Image omitted to stay within provider limit of {max_images} images per prompt]"
+    );
+    let mut rewritten = request.clone();
+    if let Some(active_user_index) = active_user_message_index(&rewritten) {
+        // 1. Drop images from prior turns first (oldest first).
+        for message in &mut rewritten.messages[..active_user_index] {
+            prune_message_images(message, &mut to_drop, &placeholder);
+        }
+        // 2. Drop active-turn tool-result / post-user images next (oldest first) so the
+        //    active user's own attachments stay intact whenever another image can be dropped.
+        for message in &mut rewritten.messages[active_user_index + 1..] {
+            prune_message_images(message, &mut to_drop, &placeholder);
+        }
+        // 3. Trim the active user message itself only when it alone exceeds `max_images`.
+        prune_message_images(
+            &mut rewritten.messages[active_user_index],
+            &mut to_drop,
+            &placeholder,
+        );
+    } else {
+        for message in &mut rewritten.messages {
+            prune_message_images(message, &mut to_drop, &placeholder);
+        }
+    }
+    Some(rewritten)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetectedImageLimit {
+    /// Explicit numeric per-prompt image cap parsed from an image-count clause.
+    Explicit(usize),
+    /// Numberless image-count overflow error; we only know the cap is below `request_images`.
+    AtMost(usize),
+}
+
+impl DetectedImageLimit {
+    pub(crate) fn limit(self) -> usize {
+        match self {
+            Self::Explicit(limit) | Self::AtMost(limit) => limit,
+        }
+    }
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+fn find_standalone_numbers(text: &str) -> Vec<(usize, usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if !bytes[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        let end = index;
+        let preceded = start > 0 && is_ident_byte(bytes[start - 1]);
+        let followed = end < bytes.len() && is_ident_byte(bytes[end]);
+        if !preceded
+            && !followed
+            && let Ok(value) = text[start..end].parse::<usize>()
+        {
+            out.push((start, end, value));
+        }
+    }
+    out
+}
+
+fn next_word(text: &str) -> &str {
+    let trimmed = text.trim_start_matches(|c: char| {
+        c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '-' | ',')
+    });
+    let end = trimmed
+        .bytes()
+        .position(|b| !b.is_ascii_alphabetic() && b != b'_')
+        .unwrap_or(trimmed.len());
+    &trimmed[..end]
+}
+
+fn is_non_image_unit_word(word: &str) -> bool {
+    matches!(
+        word,
+        "retry"
+            | "retries"
+            | "attempt"
+            | "attempts"
+            | "second"
+            | "seconds"
+            | "sec"
+            | "secs"
+            | "ms"
+            | "minute"
+            | "minutes"
+            | "hour"
+            | "hours"
+            | "token"
+            | "tokens"
+            | "byte"
+            | "bytes"
+            | "kb"
+            | "mb"
+            | "gb"
+            | "kib"
+            | "mib"
+            | "gib"
+            | "px"
+            | "pixel"
+            | "pixels"
+            | "character"
+            | "characters"
+            | "char"
+            | "chars"
+            | "request"
+            | "requests"
+            | "file"
+            | "files"
+            | "placeholder"
+            | "placeholders"
+            | "tag"
+            | "tags"
+            | "slot"
+            | "slots"
+            | "marker"
+            | "markers"
+    )
+}
+
+fn is_limit_connector_word(word: &str) -> bool {
+    matches!(
+        word,
+        "s" | "is"
+            | "are"
+            | "be"
+            | "of"
+            | "to"
+            | "at"
+            | "the"
+            | "a"
+            | "an"
+            | "in"
+            | "one"
+            | "single"
+            | "per"
+            | "prompt"
+            | "request"
+            | "message"
+            | "turn"
+            | "call"
+            | "input"
+            | "context"
+            | "set"
+            | "equal"
+            | "equals"
+            | "allowed"
+            | "permitted"
+            | "supported"
+            | "limit"
+            | "cap"
+            | "max"
+            | "maximum"
+            | "image"
+            | "images"
+    )
+}
+
+fn has_non_image_following_unit(after_num: &str) -> bool {
+    if is_non_image_unit_word(next_word(after_num)) {
+        return true;
+    }
+    let trimmed = after_num.trim_start_matches(|c: char| {
+        c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '-' | ',')
+    });
+    trimmed.starts_with("image placeholder")
+        || trimmed.starts_with("images placeholder")
+        || trimmed.starts_with("image(s) placeholder")
+        || trimmed.starts_with("image tag")
+        || trimmed.starts_with("images tag")
+        || trimmed.starts_with("image slot")
+        || trimmed.starts_with("images slot")
+        || trimmed.starts_with("per minute")
+        || trimmed.starts_with("per second")
+        || trimmed.starts_with("per hour")
+        || trimmed.starts_with("per day")
+}
+
+fn direct_number_after_marker(tail: &str) -> Option<usize> {
+    let (num_start, num_end, value) = find_standalone_numbers(tail).into_iter().next()?;
+    if value < 1 || has_non_image_following_unit(&tail[num_end..]) {
+        return None;
+    }
+    let gap = &tail[..num_start];
+    if gap.contains(',') {
+        return None;
+    }
+    let all_connectors = gap
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .all(is_limit_connector_word);
+    all_connectors.then_some(value)
+}
+
+fn contains_size_or_non_count_unit(clause: &str) -> bool {
+    const NON_COUNT_MARKERS: &[&str] = &[
+        "dimension",
+        "pixel",
+        "resolution",
+        "width",
+        "height",
+        "aspect ratio",
+        "megabyte",
+        "kilobyte",
+        "gigabyte",
+        "mebibyte",
+        "kibibyte",
+        "gibibyte",
+        "bytes",
+        "byte",
+        " mb",
+        " kb",
+        " gb",
+        " mib",
+        " kib",
+        " gib",
+        "file size",
+        "image size",
+        "payload size",
+        "max size",
+        "maximum size",
+        "too large",
+        "too big",
+        "unsupported format",
+        "image format",
+        "invalid base64",
+        "corrupt",
+        "token",
+        "placeholder",
+    ];
+    if NON_COUNT_MARKERS.iter().any(|marker| clause.contains(marker)) {
+        return true;
+    }
+    // Reject attached byte/pixel units such as "10mb", "10mib", "512kb", "4096px".
+    let bytes = clause.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if !bytes[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        let unit_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
+            index += 1;
+        }
+        if matches!(
+            &clause[unit_start..index],
+            "b" | "kb" | "mb" | "gb" | "kib" | "mib" | "gib" | "px"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extracts an explicit positive per-prompt image cap from a single clause when the number is
+/// grammatically bound to an image-count expression. Returns `Some(cap)` even if
+/// `cap >= request_images` so callers can distinguish an admitting cap from a numberless overflow.
+fn extract_clause_image_cap(clause: &str) -> Option<usize> {
+    // Pattern 1: `<cap_prefix> <N> image...` (e.g. "at most 64 image(s)", "up to 4 images",
+    // "more than 10 image_url", "max 4 images"). The number must immediately precede `image`,
+    // preventing unrelated counts such as "Image #1 failed validation: at most 4 retries".
+    const BEFORE_IMAGE_PREFIXES: &[&str] = &[
+        "at most",
+        "up to",
+        "maximum of",
+        "maximum",
+        "max of",
+        "max",
+        "more than",
+        "over",
+        "exceeds",
+        "exceeded",
+        "cannot exceed",
+        "limit of",
+        "limit is",
+        "limit:",
+        "limit",
+        "only",
+        "allows",
+        "allow",
+        "supports",
+        "support",
+        "accepts",
+        "accept",
+    ];
+    for (num_start, num_end, value) in find_standalone_numbers(clause) {
+        if value < 1 {
+            continue;
+        }
+        let after = clause[num_end..].trim_start_matches(|c: char| {
+            c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '-')
+        });
+        if after.starts_with("image")
+            && !after.starts_with("image placeholder")
+            && !after.starts_with("images placeholder")
+            && !after.starts_with("image(s) placeholder")
+            && !after.starts_with("image tag")
+            && !after.starts_with("image slot")
+        {
+            let before = clause[..num_start].trim_end_matches(|c: char| {
+                c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '=' | '-')
+            });
+            if BEFORE_IMAGE_PREFIXES
+                .iter()
+                .any(|prefix| before.ends_with(prefix))
+                || after.starts_with("image(s) may be provided")
+                || after.starts_with("image(s) per ")
+                || after.starts_with("images per ")
+                || after.starts_with("image per ")
+                || after.starts_with("image(s) allowed")
+                || after.starts_with("images allowed")
+                || after.starts_with("image limit")
+                || after.starts_with("images limit")
+            {
+                return Some(value);
+            }
+        }
+    }
+
+    // Pattern 2: `<explicit_limit_phrase> <connectors> <N>` within the same clause
+    // (e.g. "maximum number of images (100)", "image limit: 64", "images per prompt is 4").
+    // Excludes bare count subjects ("image count", "number of images") and requires only
+    // limit-binding connectors between the phrase and `<N>` so submitted or placeholder counts
+    // (e.g. "Image count 12 exceeds ...", "Image count must match the 2 placeholders ...")
+    // cannot be misread as a provider cap.
+    const EXPLICIT_LIMIT_PHRASES: &[&str] = &[
+        "maximum number of image",
+        "max number of image",
+        "image limit",
+        "images limit",
+        "image_limit",
+        "max_image",
+        "max image",
+        "images per prompt",
+        "images per request",
+        "images per message",
+        "image(s) per prompt",
+        "image(s) per request",
+        "image(s) per message",
+    ];
+    for phrase in EXPLICIT_LIMIT_PHRASES {
+        for (pos, _) in clause.match_indices(phrase) {
+            if let Some(value) = direct_number_after_marker(&clause[pos + phrase.len()..]) {
+                return Some(value);
+            }
+        }
+    }
+
+    // Pattern 3: Image-count comparison in the same clause
+    // (e.g. "Prompt contains 65 images, maximum allowed is 64",
+    // "Image count 12 exceeds the maximum allowed 4", "Image count 12 exceeds limit of 4").
+    const COUNT_SUBJECTS: &[&str] = &["number of image", "image count", "images count"];
+    let has_explicit_count_subject = COUNT_SUBJECTS
+        .iter()
+        .any(|subject| clause.contains(subject));
+    let has_plural_or_limit_subject = has_explicit_count_subject
+        || clause.contains("images")
+        || clause.contains("image(s)")
+        || EXPLICIT_LIMIT_PHRASES
+            .iter()
+            .any(|phrase| clause.contains(phrase));
+    if has_plural_or_limit_subject {
+        const CLAUSE_LIMIT_MARKERS: &[&str] = &[
+            "maximum allowed",
+            "max allowed",
+            "maximum of",
+            "max of",
+            "maximum is",
+            "max is",
+            "maximum:",
+            "max:",
+            "limit of",
+            "limit is",
+            "limit:",
+            "limit (",
+            "capped at",
+            "limited to",
+            "at most",
+            "up to",
+        ];
+        for marker in CLAUSE_LIMIT_MARKERS {
+            for (pos, _) in clause.match_indices(marker) {
+                if marker.starts_with("limit")
+                    && clause[..pos]
+                        .trim_end_matches(|c: char| c.is_ascii_whitespace() || c == '-')
+                        .ends_with("rate")
+                {
+                    continue;
+                }
+                if let Some(value) = direct_number_after_marker(&clause[pos + marker.len()..]) {
+                    return Some(value);
+                }
+            }
+        }
+        if has_explicit_count_subject {
+            const COUNT_EXCEED_MARKERS: &[&str] = &[
+                "cannot exceed",
+                "must not exceed",
+                "exceeds",
+                "exceeded",
+            ];
+            for marker in COUNT_EXCEED_MARKERS {
+                for (pos, _) in clause.match_indices(marker) {
+                    if let Some(value) = direct_number_after_marker(&clause[pos + marker.len()..]) {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_negated_limit_clause(clause: &str) -> bool {
+    const NEGATIONS: &[&str] = &[
+        "was not exceeded",
+        "were not exceeded",
+        "is not exceeded",
+        "are not exceeded",
+        "has not been exceeded",
+        "have not been exceeded",
+        "has not exceeded",
+        "have not exceeded",
+        "did not exceed",
+        "didn't exceed",
+        "wasn't exceeded",
+        "weren't exceeded",
+        "not exceeded",
+        "not limited to",
+        "not capped at",
+        "no image limit",
+        "no limit on image",
+        "does not limit",
+        "doesn't limit",
+        "not over",
+        "not above",
+        "within limit",
+        "within the limit",
+        "below limit",
+        "below the limit",
+        "under limit",
+        "under the limit",
+        "not too many",
+    ];
+    NEGATIONS.iter().any(|phrase| clause.contains(phrase))
+}
+
+fn matches_image_count_overflow_phrase(clause: &str) -> bool {
+    if is_negated_limit_clause(clause) {
+        return false;
+    }
+    const DIRECT_OVERFLOW_PHRASES: &[&str] = &["too many image", "too_many_image"];
+    if DIRECT_OVERFLOW_PHRASES
+        .iter()
+        .any(|phrase| clause.contains(phrase))
+    {
+        return true;
+    }
+    const IMAGE_LIMIT_SUBJECTS: &[&str] = &[
+        "maximum number of image",
+        "max number of image",
+        "number of image",
+        "image count",
+        "images count",
+        "image limit",
+        "images limit",
+        "image_limit",
+        "max_image",
+        "max image",
+        "images per prompt",
+        "images per request",
+        "images per message",
+        "image(s) per prompt",
+        "image(s) per request",
+        "image(s) per message",
+        "image(s) may be provided",
+    ];
+    const OVERFLOW_PREDICATES: &[&str] = &[
+        "exceed",
+        "too many",
+        "more than",
+        "over the",
+        "over limit",
+        "above the",
+        "above limit",
+        "reached",
+        "hit the limit",
+        "hit limit",
+        "violat",
+        "surpass",
+        "overflow",
+        "greater than",
+        "larger than",
+        "higher than",
+    ];
+    IMAGE_LIMIT_SUBJECTS
+        .iter()
+        .any(|subject| clause.contains(subject))
+        && OVERFLOW_PREDICATES
+            .iter()
+            .any(|predicate| clause.contains(predicate))
+}
+
+/// Detects provider invalid-request rejections caused by sending more images than the provider
+/// allows per prompt (e.g. "At most 64 image(s) may be provided in one prompt.").
+/// Evaluates clauses independently so ancillary size requirements (e.g. "; each image must be
+/// under 20 MB") do not hide an explicit image-count cap, while unrelated per-image errors
+/// (e.g. "Image #1 failed validation: at most 4 retries are allowed") are ignored.
+pub(crate) fn parse_image_limit_error(
+    message: &str,
+    request_images: usize,
+) -> Option<DetectedImageLimit> {
+    if request_images <= 1 {
+        return None;
+    }
+    let lower = message.to_ascii_lowercase();
+    if !lower.contains("image") {
+        return None;
+    }
+    let mut explicit_cap: Option<usize> = None;
+    let mut saw_admitting_cap = false;
+    let mut saw_numberless_overflow = false;
+
+    for clause in lower.split(['.', ';', '\n']) {
+        if !clause.contains("image")
+            || contains_size_or_non_count_unit(clause)
+            || is_negated_limit_clause(clause)
+        {
+            continue;
+        }
+        if let Some(cap) = extract_clause_image_cap(clause) {
+            if cap < request_images {
+                explicit_cap = Some(explicit_cap.map_or(cap, |prev| prev.min(cap)));
+            } else {
+                saw_admitting_cap = true;
+            }
+        } else if matches_image_count_overflow_phrase(clause) {
+            saw_numberless_overflow = true;
+        }
+    }
+
+    if let Some(cap) = explicit_cap {
+        return Some(DetectedImageLimit::Explicit(cap));
+    }
+    if saw_numberless_overflow && !saw_admitting_cap {
+        return Some(DetectedImageLimit::AtMost(
+            request_images.saturating_sub(1).max(1),
+        ));
+    }
+    None
 }
 
 pub(crate) struct VisionContext {
     base: Arc<dyn ContextModel>,
     algorithm: Option<String>,
+    max_images: Option<usize>,
 }
 
 impl VisionContext {
     pub(crate) fn new(base: Arc<dyn ContextModel>) -> Self {
-        let algorithm = base
-            .contribution_counter()
-            .map(|counter| format!("deepchat/vision-context/v1:{}", counter.algorithm()));
-        Self { base, algorithm }
+        Self::with_image_limit(base, None)
+    }
+
+    pub(crate) fn with_image_limit(base: Arc<dyn ContextModel>, max_images: Option<usize>) -> Self {
+        let max_images = max_images.filter(|limit| *limit >= 1);
+        let algorithm = base.contribution_counter().map(|counter| match max_images {
+            Some(limit) => format!(
+                "deepchat/vision-context/v1:max-images={limit}:{}",
+                counter.algorithm()
+            ),
+            None => format!("deepchat/vision-context/v1:{}", counter.algorithm()),
+        });
+        Self {
+            base,
+            algorithm,
+            max_images,
+        }
     }
 
     fn base_counter(&self) -> &dyn ContextCounter {
         self.base
             .contribution_counter()
             .expect("vision context counter has a base counter")
+    }
+
+    fn apply_image_pressure(&self, base_tokens: f64, images: u64) -> f64 {
+        let Some(limit) = self.max_images else {
+            return base_tokens;
+        };
+        if images == 0 {
+            return base_tokens;
+        }
+        let budget = (self.base.context_window() - self.base.output_tokens()).max(0.0);
+        // Scale image usage linearly up to the input budget so approaching `limit` crosses
+        // `threshold_tokens()` (triggering proactive compaction) and compaction retains at most
+        // ~25% of `limit` images, while capping at `budget` so un-cuttable single-message prompts
+        // are not rejected by `validate()` before `prune_excess_images()` can trim them.
+        let pressure = ((images as f64) * (budget / (limit as f64))).min(budget);
+        base_tokens.max(pressure)
     }
 }
 
@@ -153,8 +893,14 @@ impl ContextModel for VisionContext {
     }
     fn count_tokens(&self, request: &ModelRequest) -> f64 {
         match prepare(request) {
-            Some(prepared) => self.base.count_tokens(&prepared),
-            None => self.base.count_tokens(request),
+            Some(prepared) => {
+                let base = self.base.count_tokens(&prepared);
+                self.apply_image_pressure(base, count_request_images(&prepared) as u64)
+            }
+            None => {
+                let base = self.base.count_tokens(request);
+                self.apply_image_pressure(base, count_request_images(request) as u64)
+            }
         }
     }
     fn contribution_counter(&self) -> Option<&dyn ContextCounter> {
@@ -191,7 +937,8 @@ impl ContextCounter for VisionContext {
     }
 
     fn estimate(&self, contribution: ContextContribution) -> f64 {
-        self.base_counter().estimate(contribution)
+        let base = self.base_counter().estimate(contribution);
+        self.apply_image_pressure(base, contribution.images)
     }
 }
 
@@ -235,5 +982,398 @@ mod tests {
             counter.estimate(contribution),
             vision.count_tokens(&request)
         );
+    }
+
+    #[test]
+    fn parses_provider_image_count_limit_errors_without_matching_size_or_format_errors() {
+        assert_eq!(
+            parse_image_limit_error(
+                "The provider rejected the request: At most 64 image(s) may be provided in one prompt.",
+                65
+            ),
+            Some(DetectedImageLimit::Explicit(64))
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "qwen4 (v1) error 2: At most 64 image(s) may be provided in one prompt.",
+                65
+            ),
+            Some(DetectedImageLimit::Explicit(64))
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "At most 4 images per prompt. Request 17 was rejected.",
+                20
+            ),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Prompt contains 65 images, maximum allowed is 64. Request 17 failed.",
+                65
+            ),
+            Some(DetectedImageLimit::Explicit(64))
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "At most 4 images are allowed; each image must be under 20 MB",
+                5
+            ),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Too many images in prompt. At most 4 images per prompt. Each image may be up to 10 MiB.",
+                5
+            ),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error("request exceeds the maximum number of images (100)", 101),
+            Some(DetectedImageLimit::Explicit(100))
+        );
+        assert_eq!(
+            parse_image_limit_error("Image count 12 exceeds the maximum allowed 4.", 12),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error("Image count 12 exceeds limit of 4", 12),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error("Image count 12 exceeds 4", 12),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error("Image limit exceeded: received 12, maximum is 4", 12),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Number of images in this request (12) exceeds the maximum allowed (4).",
+                12
+            ),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error("Maximum allowed images is 4", 12),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "At most 4 images per prompt (rate limit: 30 requests per minute)",
+                5
+            ),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error("gpt-4o: Too many images in prompt", 12),
+            Some(DetectedImageLimit::AtMost(11))
+        );
+        assert_eq!(
+            parse_image_limit_error("Image limit exceeded", 5),
+            Some(DetectedImageLimit::AtMost(4))
+        );
+        // Non-count, prompt-specific placeholder, negated, rate-limit-only, and admitting-cap
+        // diagnostics must never learn a bogus cap.
+        assert_eq!(
+            parse_image_limit_error(
+                "Image count must match the 2 placeholders in this prompt, received 3.",
+                3
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Image count must match the 2 image placeholders in this prompt, received 3.",
+                3
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Image count 5 exceeds the 2 image placeholders in this prompt",
+                5
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "This model is not limited to 4 images; an image URL is inaccessible.",
+                5
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Images rejected: rate limit of 10 per minute was exceeded",
+                5
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Image limit was not exceeded; an image URL is inaccessible.",
+                5
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("See the image limit documentation for details.", 5),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("Image count 3 exceeds limit of 4", 3),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "Image #1 failed validation: at most 4 retries are allowed",
+                8
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error(
+                "At most 4 images per prompt. One image URL is inaccessible.",
+                4
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("Each image may be up to 10 MiB", 6),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("Each image may be up to 10MB", 6),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("Image size exceeds 20 MB limit", 5),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("Image dimensions exceed 8000 pixels", 5),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("At most 64 image(s) may be provided in one prompt.", 1),
+            None
+        );
+    }
+
+    #[test]
+    fn prunes_oldest_images_across_user_and_tool_result_messages() {
+        let img = |label: &str| ImageSource {
+            source_type: ImageSourceType::Base64,
+            media_type: "image/png".into(),
+            data: Some(label.into()),
+            url: None,
+        };
+        let tool_use = |id: &str, name: &str| Message {
+            role: Role::Assistant,
+            content: MessageContent::Parts(vec![MessagePart::ToolUse {
+                id: id.into(),
+                name: name.into(),
+                input: serde_json::Map::new(),
+                provider_metadata: None,
+                start_time: None,
+            }]),
+        };
+        let tool_img = |id: &str, labels: &[&str]| {
+            let mut blocks = vec![ContentBlock::Text {
+                text: "shot".into(),
+            }];
+            blocks.extend(
+                labels
+                    .iter()
+                    .map(|label| ContentBlock::Image { source: img(label) }),
+            );
+            Message {
+                role: Role::ToolResult,
+                content: MessageContent::Parts(vec![MessagePart::ToolResult {
+                    tool_use_id: id.into(),
+                    content: ToolContent::Blocks(blocks),
+                    structured_content: None,
+                    is_error: None,
+                }]),
+            }
+        };
+        let tool_text = |id: &str, text: &str| Message {
+            role: Role::ToolResult,
+            content: MessageContent::Parts(vec![MessagePart::ToolResult {
+                tool_use_id: id.into(),
+                content: ToolContent::Text(text.into()),
+                structured_content: None,
+                is_error: None,
+            }]),
+        };
+
+        // Active user attachments take priority over active-turn tool-result screenshots.
+        let single_turn = ModelRequest::new(
+            "fixture",
+            "vision",
+            vec![
+                Message {
+                    role: Role::User,
+                    content: MessageContent::Parts(vec![
+                        MessagePart::Image { source: img("i1") },
+                        MessagePart::Image { source: img("i2") },
+                    ]),
+                },
+                tool_img("c1", &["i3", "i4"]),
+            ],
+        );
+        assert_eq!(count_request_images(&single_turn), 4);
+        assert!(prune_excess_images(&single_turn, 4).is_none());
+
+        let pruned = prune_excess_images(&single_turn, 2).expect("excess images pruned");
+        assert_eq!(count_request_images(&pruned), 2);
+        let serialized = serde_json::to_string(&pruned.messages).unwrap();
+        assert!(serialized.contains("\"i1\""));
+        assert!(serialized.contains("\"i2\""));
+        assert!(!serialized.contains("\"i3\""));
+        assert!(!serialized.contains("\"i4\""));
+        assert!(serialized.contains("provider limit of 2 images per prompt"));
+
+        // Active turn: user sends A, B, C, D -> tool 1 returns screenshot T -> tool 2 returns text.
+        // Pruning to cap=4 must drop T and preserve all four active user attachments A, B, C, D.
+        let continuation = ModelRequest::new(
+            "fixture",
+            "vision",
+            vec![
+                Message {
+                    role: Role::User,
+                    content: MessageContent::Parts(vec![
+                        MessagePart::Image { source: img("A") },
+                        MessagePart::Image { source: img("B") },
+                        MessagePart::Image { source: img("C") },
+                        MessagePart::Image { source: img("D") },
+                    ]),
+                },
+                tool_use("c1", "capture"),
+                tool_img("c1", &["T"]),
+                tool_use("c2", "status"),
+                tool_text("c2", "ok"),
+            ],
+        );
+        let pruned_cont = prune_excess_images(&continuation, 4).expect("tool screenshot pruned");
+        assert_eq!(count_request_images(&pruned_cont), 4);
+        let cont_json = serde_json::to_string(&pruned_cont.messages).unwrap();
+        for label in ["\"A\"", "\"B\"", "\"C\"", "\"D\""] {
+            assert!(cont_json.contains(label), "missing active user image {label}");
+        }
+        assert!(!cont_json.contains("\"T\""));
+
+        // Prior-turn images are dropped before active-turn tool screenshots, which are dropped
+        // before active-turn user attachments.
+        let multi_turn = ModelRequest::new(
+            "fixture",
+            "vision",
+            vec![
+                Message {
+                    role: Role::User,
+                    content: MessageContent::Parts(vec![
+                        MessagePart::Image { source: img("old1") },
+                        MessagePart::Image { source: img("old2") },
+                    ]),
+                },
+                Message::text(Role::Assistant, "Earlier"),
+                Message {
+                    role: Role::User,
+                    content: MessageContent::Parts(vec![
+                        MessagePart::Image { source: img("u1") },
+                        MessagePart::Image { source: img("u2") },
+                    ]),
+                },
+                tool_use("c1", "shot1"),
+                tool_img("c1", &["t1"]),
+                tool_use("c2", "shot2"),
+                tool_img("c2", &["t2"]),
+            ],
+        );
+        let kept_four = serde_json::to_string(&prune_excess_images(&multi_turn, 4).unwrap().messages)
+            .unwrap();
+        assert!(!kept_four.contains("\"old1\""));
+        assert!(!kept_four.contains("\"old2\""));
+        assert!(kept_four.contains("\"u1\""));
+        assert!(kept_four.contains("\"u2\""));
+        assert!(kept_four.contains("\"t1\""));
+        assert!(kept_four.contains("\"t2\""));
+
+        let kept_three =
+            serde_json::to_string(&prune_excess_images(&multi_turn, 3).unwrap().messages).unwrap();
+        assert!(!kept_three.contains("\"old1\""));
+        assert!(!kept_three.contains("\"old2\""));
+        assert!(!kept_three.contains("\"t1\""));
+        assert!(kept_three.contains("\"u1\""));
+        assert!(kept_three.contains("\"u2\""));
+        assert!(kept_three.contains("\"t2\""));
+
+        // Single user message exceeding cap still trims its oldest images as a last resort.
+        let single_overflow = ModelRequest::new(
+            "fixture",
+            "vision",
+            vec![Message {
+                role: Role::User,
+                content: MessageContent::Parts(vec![
+                    MessagePart::Image { source: img("s1") },
+                    MessagePart::Image { source: img("s2") },
+                    MessagePart::Image { source: img("s3") },
+                    MessagePart::Image { source: img("s4") },
+                    MessagePart::Image { source: img("s5") },
+                ]),
+            }],
+        );
+        let pruned_overflow =
+            serde_json::to_string(&prune_excess_images(&single_overflow, 4).unwrap().messages)
+                .unwrap();
+        assert!(!pruned_overflow.contains("\"s1\""));
+        for label in ["\"s2\"", "\"s3\"", "\"s4\"", "\"s5\""] {
+            assert!(pruned_overflow.contains(label));
+        }
+    }
+
+    #[test]
+    fn vision_context_with_learned_image_limit_triggers_threshold_before_overflow() {
+        let request = ModelRequest::new("fixture", "vision", vec![]);
+        let base = dim_agent_capabilities::context_model::window_facts(345_984, 32_000., &request);
+        let vision = VisionContext::with_image_limit(base.clone(), Some(64));
+        let counter = vision.contribution_counter().unwrap();
+        assert!(counter.algorithm().contains("max-images=64"));
+
+        let at_zero = counter.estimate(ContextContribution {
+            serialized_bytes: 1000,
+            images: 0,
+        });
+        assert_eq!(
+            at_zero,
+            base.contribution_counter()
+                .unwrap()
+                .estimate(ContextContribution {
+                    serialized_bytes: 1000,
+                    images: 0,
+                })
+        );
+
+        let at_16 = counter.estimate(ContextContribution {
+            serialized_bytes: 4000,
+            images: 16,
+        });
+        assert!(at_16 < vision.threshold_tokens());
+
+        // Approaching 64 images (58/64 = 90.6%) crosses the 90% auto-compaction threshold.
+        let at_58 = counter.estimate(ContextContribution {
+            serialized_bytes: 4000,
+            images: 58,
+        });
+        assert!(at_58 >= vision.threshold_tokens());
+
+        // Exceeding 64 images saturates at the input budget without overflowing `validate()`.
+        let at_65 = counter.estimate(ContextContribution {
+            serialized_bytes: 4000,
+            images: 65,
+        });
+        assert_eq!(at_65, vision.context_window() - vision.output_tokens());
     }
 }
