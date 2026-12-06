@@ -45,7 +45,7 @@ await writeFile(
       id: 'deepchat-host',
       name: path.join(runtime.plugins, 'modules/deepchat-host/index.mjs'),
       provides: {},
-      config: { hostAddress: address, profile: 'product' }
+      config: { hostAddress: address, profile: 'product', nativeEvents: true }
     },
     {
       id: 'deepchat-storage',
