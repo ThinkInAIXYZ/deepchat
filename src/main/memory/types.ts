@@ -134,7 +134,8 @@ export interface MemoryServiceDeps {
     providerId: string,
     modelId: string,
     texts: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    purpose?: 'query' | 'document'
   ) => Promise<number[][]>
   getDimensions: (
     providerId: string,

@@ -148,7 +148,8 @@ describe('KnowledgeBase file processing', () => {
       'embedding-1',
       ['find me'],
       undefined,
-      'query'
+      'query',
+      expect.any(Number)
     )
   })
 })

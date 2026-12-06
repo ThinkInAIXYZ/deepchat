@@ -1398,7 +1398,7 @@ describe('basic API-key provider registrations', () => {
 
     it('checks the key with an authenticated embeddings request', async () => {
       const fetchMock = vi.fn(async () =>
-        Response.json({ data: [{ index: 0, embedding: [0.1, 0.2] }] })
+        Response.json({ data: [{ index: 0, embedding: Array(256).fill(0.1) }] })
       )
       global.fetch = fetchMock as unknown as typeof fetch
 
@@ -1412,6 +1412,27 @@ describe('basic API-key provider registrations', () => {
         input: ['ping'],
         dimensions: 256
       })
+    })
+
+    it('rejects vectors of the wrong length, empty or non-finite', async () => {
+      const provider = makeProvider()
+      for (const embedding of [[1], [], [1, null]]) {
+        global.fetch = vi.fn(async () =>
+          Response.json({ data: [{ index: 0, embedding }] })
+        ) as unknown as typeof fetch
+        await expect(
+          provider.embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['x'], { dimensions: 2 })
+        ).rejects.toThrow('Invalid AssetFeed embedding dimensions')
+      }
+      const fetchMock = vi.fn(async () =>
+        Response.json({ data: [{ index: 0, embedding: [1, 2] }] })
+      )
+      global.fetch = fetchMock as unknown as typeof fetch
+      await provider.embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['x'], { dimensions: 2 })
+      const body = JSON.parse(
+        (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string
+      )
+      expect(body.dimensions).toBe(2)
     })
 
     it('reports an authentication error for an invalid key', async () => {

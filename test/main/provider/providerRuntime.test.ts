@@ -8,6 +8,7 @@ import { DimMediaSubmissionError } from '@/agent/dim/modality'
 import { DEFAULT_PROVIDERS } from '@/provider/defaults'
 import { ProviderInstanceManager } from '@/provider/managers/providerInstanceManager'
 import { resolveAiSdkProviderDefinition } from '@/provider/providerRegistry'
+import { AiSdkProvider } from '@/provider/providers/aiSdkProvider'
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainDatabase } from '../../../src/main/data/mainDatabase'
@@ -424,6 +425,25 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(complete).toHaveBeenCalledOnce()
       expect(legacy).not.toHaveBeenCalled()
       expect(completions).not.toHaveBeenCalled()
+    })
+
+    it('does not send text to a disabled AssetFeed provider or model', async () => {
+      const send = vi.spyOn(AiSdkProvider.prototype, 'embedAssetFeed').mockResolvedValue([[1]])
+      mockProviderSettings.getProviderById = vi
+        .fn()
+        .mockReturnValue({ ...mockProvider, id: 'assetfeed', enable: false })
+      await expect(providerRuntime.getEmbeddings('assetfeed', 'm', ['secret'])).rejects.toThrow(
+        'Provider is unavailable'
+      )
+      mockProviderSettings.getProviderById = vi
+        .fn()
+        .mockReturnValue({ ...mockProvider, id: 'assetfeed', enable: true })
+      mockProviderSettings.getModelStatus = vi.fn().mockReturnValue(false)
+      await expect(providerRuntime.getEmbeddings('assetfeed', 'm', ['secret'])).rejects.toThrow(
+        'Model is disabled'
+      )
+      expect(send).not.toHaveBeenCalled()
+      send.mockRestore()
     })
 
     it('routes knowledge embeddings and dimension failures exclusively through dim', async () => {

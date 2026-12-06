@@ -2059,7 +2059,18 @@ export class AiSdkProvider extends BaseLLMProvider {
     if (rows.length !== texts.length || rows.some((row) => !Array.isArray(row.embedding))) {
       throw new Error('Invalid AssetFeed embeddings response')
     }
-    return rows.map((row) => row.embedding as number[])
+    const vectors = rows.map((row) => row.embedding as number[])
+    const expected = options.dimensions ?? vectors[0]?.length
+    if (
+      vectors.some(
+        (vector) =>
+          !vector.length ||
+          vector.length !== expected ||
+          vector.some((value) => !Number.isFinite(value))
+      )
+    )
+      throw new Error('Invalid AssetFeed embedding dimensions')
+    return vectors
   }
 
   public async check(): Promise<{ isOk: boolean; errorMsg: string | null }> {

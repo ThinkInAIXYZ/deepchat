@@ -123,7 +123,14 @@ export class MemoryProviderGateway implements MemoryProviderGatewayPort {
       providerId,
       modelId,
       purpose,
-      (signal) => this.deps.getEmbeddings(providerId, modelId, texts, signal),
+      (signal) =>
+        this.deps.getEmbeddings(
+          providerId,
+          modelId,
+          texts,
+          signal,
+          purpose === 'query-embedding' ? 'query' : 'document'
+        ),
       latencyProfile
     )
   }
