@@ -1353,7 +1353,7 @@ describe('basic API-key provider registrations', () => {
     expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
       runtimeKind: 'openai-compatible',
       modelSource: 'assetfeed',
-      checkStrategy: 'fetch-models',
+      checkStrategy: 'embed-probe',
       credentialStrategy: 'api-key'
     })
     const fetchMock = vi.fn().mockImplementation(async () =>
@@ -1388,6 +1388,62 @@ describe('basic API-key provider registrations', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
       })
     )
+  })
+
+  describe('AssetFeed embeddings', () => {
+    const makeProvider = () => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!
+      return new AiSdkProvider({ ...defaults, apiKey: 'test-key' }, createProviderSettings())
+    }
+
+    it('checks the key with an authenticated embeddings request', async () => {
+      const fetchMock = vi.fn(async () =>
+        Response.json({ data: [{ index: 0, embedding: [0.1, 0.2] }] })
+      )
+      global.fetch = fetchMock as unknown as typeof fetch
+
+      await expect(makeProvider().check()).resolves.toEqual({ isOk: true, errorMsg: null })
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+      expect(url).toBe('https://api.assetfeed.com/api/v1/models/embeddings')
+      expect(init.method).toBe('POST')
+      expect(init.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer test-key' }))
+      expect(JSON.parse(init.body as string)).toMatchObject({
+        model: 'assetfeed/assetfeed-embed-v1.3',
+        input: ['ping'],
+        dimensions: 256
+      })
+    })
+
+    it('reports an authentication error for an invalid key', async () => {
+      global.fetch = vi.fn(
+        async () => new Response('{"error":"invalid api key"}', { status: 401 })
+      ) as unknown as typeof fetch
+
+      const result = await makeProvider().check()
+      expect(result.isOk).toBe(false)
+      expect(result.errorMsg).toContain('Authentication failed')
+      expect(result.errorMsg).toContain('401')
+    })
+
+    it.each([
+      ['query', 'query'],
+      ['document', 'document'],
+      [undefined, undefined]
+    ] as const)('sends input_type %s', async (purpose, expected) => {
+      const fetchMock = vi.fn(async () =>
+        Response.json({ data: [{ index: 0, embedding: [1, 2] }] })
+      )
+      global.fetch = fetchMock as unknown as typeof fetch
+
+      const vectors = await makeProvider().embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['x'], {
+        inputType: purpose
+      })
+      expect(vectors).toEqual([[1, 2]])
+      const body = JSON.parse(
+        (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string
+      )
+      expect(body.input_type).toBe(expected)
+    })
   })
 
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {

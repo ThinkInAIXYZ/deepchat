@@ -26,7 +26,8 @@ function createStore(
     }),
     insertChunks: vi.fn(async () => undefined),
     updateChunkStatus: vi.fn(async () => undefined),
-    insertVector: vi.fn(async () => undefined)
+    insertVector: vi.fn(async () => undefined),
+    similarityQuery: vi.fn(async () => [])
   }
   const taskQueue = new KnowledgeTaskQueue(1)
   const events = {
@@ -132,5 +133,22 @@ describe('KnowledgeBase file processing', () => {
     } finally {
       finishRequest?.([[0.1, 0.2]])
     }
+  })
+
+  it('embeds chunks as documents and search terms as queries', async () => {
+    const { embeddings, store } = context
+    await store.addFile('/tmp/notes.md')
+    await vi.waitFor(() => expect(embeddings.getEmbeddings).toHaveBeenCalled())
+    expect(embeddings.getEmbeddings.mock.calls[0][4]).toBe('document')
+
+    embeddings.getEmbeddings.mockClear()
+    await store.similarityQuery('find me')
+    expect(embeddings.getEmbeddings).toHaveBeenCalledWith(
+      'provider-1',
+      'embedding-1',
+      ['find me'],
+      undefined,
+      'query'
+    )
   })
 })

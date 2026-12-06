@@ -64,6 +64,7 @@ import type {
   ProviderLocalePort
 } from './ports'
 import { resolveAiSdkProviderDefinition } from './providerRegistry'
+import { AiSdkProvider } from './providers/aiSdkProvider'
 import { PROVIDER_CONNECTION_TIMEOUT_MS } from './providerService'
 import { AcpProvider } from './providers/acpProvider'
 import type { OllamaProvider } from './providers/ollamaProvider'
@@ -1016,8 +1017,15 @@ export class ProviderRuntime
     providerId: string,
     modelId: string,
     texts: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    purpose?: 'query' | 'document'
   ): Promise<number[][]> {
+    if (providerId === 'assetfeed') {
+      const instance = this.getProviderInstance(providerId)
+      if (instance instanceof AiSdkProvider) {
+        return instance.embedAssetFeed(modelId, texts, { inputType: purpose, signal })
+      }
+    }
     return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal)
   }
 

@@ -360,6 +360,7 @@ const monoIconUrls = new Set<string>([
   aigrowIcon,
   straitlyIcon,
   lazuIcon,
+  assetfeedIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,

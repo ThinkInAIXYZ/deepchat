@@ -58,7 +58,7 @@ export type AiSdkKeyStatusStrategy =
   | 'genmagic'
   | 'uberllm'
 
-export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
+export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text' | 'embed-probe'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -775,9 +775,10 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'assetfeed',
-    // GET /models is public, so the connection check does not validate the key.
+    // GET /models is public, so the check sends one authenticated embeddings request instead.
     createDefinition({
       ...OPENAI_BASE,
+      checkStrategy: 'embed-probe',
       modelSource: 'assetfeed',
       credentialStrategy: 'api-key'
     })

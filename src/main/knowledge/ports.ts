@@ -79,7 +79,8 @@ export interface KnowledgeEmbeddingPort {
     providerId: string,
     modelId: string,
     texts: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    purpose?: 'query' | 'document'
   ): Promise<number[][]>
 }
 
