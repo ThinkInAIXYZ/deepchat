@@ -177,4 +177,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Impact Relay as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'impact-relay',
+        name: 'Impact Relay',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.impact-relay.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://impact-relay.com',
+          apiKey: 'https://impact-relay.com/api-keys',
+          docs: 'https://impact-relay.com/docs',
+          models: 'https://impact-relay.com/models',
+          defaultBaseUrl: 'https://api.impact-relay.com/v1'
+        })
+      })
+    )
+  })
 })

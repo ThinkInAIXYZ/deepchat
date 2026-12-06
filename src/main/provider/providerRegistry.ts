@@ -764,6 +764,20 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'impact-relay',
+    // GET /v1/models is public, so verify the key with a short request to a zero-priced model.
+    createDefinition({
+      ...OPENAI_BASE,
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'qwen3.8-27b-free',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
+    })
+  ],
+  [
     'cysuo',
     // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
     createDefinition({

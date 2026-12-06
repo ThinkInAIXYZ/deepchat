@@ -767,6 +767,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'impact-relay',
+    name: 'Impact Relay',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.impact-relay.com/v1',
+    websites: {
+      official: 'https://impact-relay.com',
+      apiKey: 'https://impact-relay.com/api-keys',
+      docs: 'https://impact-relay.com/docs',
+      models: 'https://impact-relay.com/models'
+    }
+  },
+  {
     id: 'cysuo',
     name: 'Cysuo',
     baseUrl: 'https://api.cysuo.com/v1',

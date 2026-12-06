@@ -1094,6 +1094,44 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Impact Relay through a chat check because the model catalog is public', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'impact-relay')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'qwen3.8-27b-free'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'qwen3.8-27b-free', object: 'model', owned_by: 'free' },
+          { id: 'claude-sonnet-5-5', object: 'model', owned_by: 'anthropic' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'qwen3.8-27b-free', providerId: 'impact-relay' }),
+      expect.objectContaining({ id: 'claude-sonnet-5-5', providerId: 'impact-relay' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.impact-relay.com/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves UncensoredLabs with live capability discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'uncensoredlabs')!
     expect(defaults).toBeDefined()
