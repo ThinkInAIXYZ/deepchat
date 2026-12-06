@@ -54,7 +54,7 @@ const validUnlockProgress = {
   safeStorageAvailable: true
 }
 
-const installElectronPreloadMock = () => {
+const installElectronPreloadMock = (contextIsolated = true) => {
   const listeners = new Map<string, Listener[]>()
   const exposeInMainWorld = vi.fn((key: string, api: unknown) => {
     Object.defineProperty(window, key, {
@@ -137,7 +137,7 @@ const installElectronPreloadMock = () => {
   }))
 
   Object.defineProperty(process, 'contextIsolated', {
-    value: true,
+    value: contextIsolated,
     configurable: true
   })
 
@@ -159,6 +159,36 @@ describe('preload IPC boundaries', () => {
     delete (window as { deepchatPlugin?: unknown }).deepchatPlugin
     delete (window as { deepchatSplash?: unknown }).deepchatSplash
   })
+
+  it.each([
+    {
+      name: 'floating button',
+      load: () => import('../../../src/preload/floating-preload'),
+      error: 'Floating button preload requires contextIsolation'
+    },
+    {
+      name: 'plugin settings',
+      load: () => import('../../../src/preload/plugin-settings-preload'),
+      error: 'Plugin settings preload requires contextIsolation'
+    },
+    {
+      name: 'splash',
+      load: () => import('../../../src/preload/splash-preload'),
+      error: 'Splash preload requires contextIsolation'
+    }
+  ])(
+    'rejects the $name preload before IPC access without context isolation',
+    async ({ load, error }) => {
+      const { exposeInMainWorld, ipcRenderer } = installElectronPreloadMock(false)
+
+      await expect(load()).rejects.toThrow(error)
+
+      expect(exposeInMainWorld).not.toHaveBeenCalled()
+      expect(ipcRenderer.on).not.toHaveBeenCalled()
+      expect(ipcRenderer.invoke).not.toHaveBeenCalled()
+      expect(ipcRenderer.send).not.toHaveBeenCalled()
+    }
+  )
 
   it('exposes floating listeners with scoped unsubscribe and payload validation', async () => {
     const { ipcRenderer, listeners } = installElectronPreloadMock()

@@ -1,0 +1,36 @@
+name: PR Target
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-target:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: github.base_ref == 'main'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check PR target
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$BASE_BRANCH" == dev ]]; then exit 0; fi
+          release_branch='^release/v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)\.[0-9]+)?$'
+          if [[ "$BASE_BRANCH" != main || ! "$HEAD_BRANCH" =~ $release_branch ]]; then
+            echo 'Target dev for routine PRs or open release/<version> against main.' >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor "$HEAD_SHA" origin/dev || {
+            echo 'The release commit must already be on dev.' >&2
+            exit 1
+          }

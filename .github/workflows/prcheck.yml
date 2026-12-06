@@ -2,6 +2,7 @@ name: PR Check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
       - dev
 
@@ -9,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  # A metadata edit must not cancel an in-flight check for the same PR.
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
   cancel-in-progress: true
 
 env:
@@ -18,11 +20,13 @@ env:
 
 jobs:
   static:
+    if: &check-pr github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js
@@ -36,6 +40,14 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/check-commit-metadata.mjs --range "$BASE_SHA" "$HEAD_SHA"
+          pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
 
       - name: Lint
         run: pnpm run lint
@@ -56,6 +68,7 @@ jobs:
         run: pnpm run typecheck
 
   test-main:
+    if: *check-pr
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -113,6 +126,7 @@ jobs:
         run: pnpm run test:harness:node
 
   test-renderer:
+    if: *check-pr
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -138,6 +152,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
 
   build:
+    if: *check-pr
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -161,6 +176,7 @@ jobs:
         run: pnpm run build
 
   test-native-memory:
+    if: *check-pr
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -243,7 +259,9 @@ jobs:
           if-no-files-found: error
 
   pr-required:
-    if: always()
+    # Keep a skipped metadata edit out of the required check's history.
+    name: pr-required${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
+    if: always() && (github.event.action != 'edited' || github.event.changes.base)
     needs:
       - static
       - test-main

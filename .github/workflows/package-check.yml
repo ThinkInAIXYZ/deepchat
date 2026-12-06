@@ -2,6 +2,7 @@ name: Package Check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
       - dev
 
@@ -9,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  # A metadata edit must not cancel an in-flight check for the same PR.
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
   cancel-in-progress: true
 
 env:
@@ -18,6 +20,7 @@ env:
 
 jobs:
   package-impact:
+    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -139,7 +142,9 @@ jobs:
       enforce-installer-size: true
 
   package-required:
-    if: always()
+    # Keep a skipped metadata edit out of the required check's history.
+    name: package-required${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
+    if: always() && (github.event.action != 'edited' || github.event.changes.base)
     needs:
       - package-impact
       - package-windows
