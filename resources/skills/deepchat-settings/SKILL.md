@@ -18,8 +18,9 @@ Use this skill to safely change DeepChat *application* settings during a convers
 - Only change settings when the user is asking to change **DeepChat** settings.
 - Use the dedicated settings tools; never attempt arbitrary key/value writes.
 - These tools are intended to be available only when this skill is active.
-- Viewing the main `deepchat-settings` `SKILL.md` activates this skill for the current conversation and exposes the `deepchat_settings_*` tools in the next tool loop iteration.
-- Viewing linked files under this skill does **not** activate the skill.
+- The tools require `deepchat-settings` to be active for the current conversation. Do not assume
+  reading this document activates it. If the tools are unavailable, ask the user to activate or
+  select the skill with the existing Skills controls; do not call unpublished tools directly.
 - If the request is ambiguous, ask a clarifying question before applying.
 - For unsupported or high-risk settings (MCP, prompts, providers, API keys, paths): do **not** apply changes; instead explain where to change it and open Settings.
 
@@ -27,24 +28,25 @@ Use this skill to safely change DeepChat *application* settings during a convers
 
 Toggles:
 
-- `soundEnabled`: enable/disable sound effects.
 - `copyWithCotEnabled`: enable/disable copying COT details.
 
 Enums:
 
-- `language`: DeepChat locale, including `system`, `zh-CN`, `en-US`, `zh-TW`, `zh-HK`, `ko-KR`, `ru-RU`, `ja-JP`, `fr-FR`, `fa-IR`, `pt-BR`, `da-DK`, `he-IL`, `ar-SA`.
+- `language`: DeepChat locale, including `system`, `zh-CN`, `en-US`, `zh-TW`, `zh-HK`, `ko-KR`,
+  `ru-RU`, `ja-JP`, `fr-FR`, `fa-IR`, `pt-BR`, `da-DK`, `he-IL`, `ar-SA`, `es-ES`, `de-DE`, `tr-TR`,
+  `id-ID`, `ms-MY`, `it-IT`, `pl-PL`, `vi-VN`, `bo-CN`, `ug-CN`, `mn-Mong-CN`.
 - `theme`: `dark | light | system`.
-- `fontSizeLevel`: integer level within supported range.
+- `fontSizeLevel`: integer level from `0` to `4`.
 
 Settings navigation (open-only):
 
 - Use `deepchat_settings_open` only when the request cannot be fulfilled by the settings tools, and avoid calling it if the change is already applied.
-- `section` hints: `common`, `display`, `provider`, `mcp`, `prompt`, `acp`, `skills`, `knowledge-base`, `database`, `shortcut`, `about`.
+- `section` hints: `common`, `display`, `provider`, `mcp`, `prompt`, `acp`, `memory`, `knowledge-base`, `database`, `shortcut`, `about`.
 
 ## Workflow
 
 1. Confirm the user is requesting a DeepChat settings change.
-2. If the settings tools are not yet present, inspect the main `deepchat-settings` skill document first so the skill becomes active for this conversation.
+2. If the settings tools are not present, ask the user to activate or select `deepchat-settings` with the existing Skills controls. Do not repeatedly read this document or call unpublished tools.
 3. Determine the target setting and the intended value.
 4. If the setting is supported, call the matching tool:
    - toggles: `deepchat_settings_toggle`
@@ -57,7 +59,6 @@ Settings navigation (open-only):
 ## Examples (activate this skill)
 
 - "把主题改成深色"
-- "Turn off sound effects"
 - "语言改成英文"
 - "复制时不要带 COT"
 - "Open the MCP settings page"
