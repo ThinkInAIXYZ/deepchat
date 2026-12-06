@@ -565,14 +565,20 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
     }
 
     const descriptor = this.describeCdpActivity(method, params)
+    const prepareBeforeDispatch = () => {
+      beforeDispatch?.()
+      signal?.throwIfAborted()
+      if (activitySource === 'agent' && !state.visible) {
+        this.runPostDispatchProjection(sessionId, `CDP ${method} preview host`, () => {
+          this.ensurePreviewHost(state)
+        })
+      }
+    }
     const projectDispatch = () => {
       if (activitySource !== 'agent') return
       this.runPostDispatchProjection(sessionId, `CDP ${method}`, () => {
         state.targetDispatchObserved = true
         this.updateOwner(state, activitySource, agentRunId)
-        if (!state.visible) {
-          this.ensurePreviewHost(state)
-        }
         const windowId = state.attachedWindowId ?? this.resolveHostWindowId()
         if (windowId != null) {
           this.emitOpenRequested(sessionId, windowId, state.page.url, 'agent', state.agentRunId)
@@ -585,7 +591,7 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
         state.page.sendCdpCommand(
           method,
           params,
-          beforeDispatch,
+          prepareBeforeDispatch,
           () => {
             projectDispatch()
             startActivity()
@@ -595,7 +601,13 @@ export class YoBrowserPresenter implements IYoBrowserPresenter {
       )
     }
 
-    return await state.page.sendCdpCommand(method, params, beforeDispatch, projectDispatch, signal)
+    return await state.page.sendCdpCommand(
+      method,
+      params,
+      prepareBeforeDispatch,
+      projectDispatch,
+      signal
+    )
   }
 
   async startDownload(url: string, savePath?: string): Promise<DownloadInfo> {

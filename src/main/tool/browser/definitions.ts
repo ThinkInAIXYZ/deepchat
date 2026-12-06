@@ -17,6 +17,7 @@ const yoBrowserSchemas = {
         'Page.navigate',
         'Page.reload',
         'Page.captureScreenshot',
+        'Page.handleJavaScriptDialog',
         'Runtime.evaluate',
         'DOM.getDocument',
         'DOM.querySelector',
