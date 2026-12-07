@@ -2597,4 +2597,152 @@ describe('basic API-key provider registrations', () => {
     fetchMock.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
     await expect(provider.check()).resolves.toMatchObject({ isOk: false })
   })
+
+  it('checks Amux AI keys against /usage and lists chat and embedding models from /models', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'amuxai')!
+    const config = { ...defaults, apiKey: 'amux-test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'amuxai',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'amuxai',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'openai'
+    })
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === 'https://gateway.amux.ai/v1/usage') {
+        return Response.json({
+          isValid: true,
+          planName: 'Amux',
+          unit: 'USD',
+          mode: 'unrestricted',
+          remaining: 12.5,
+          balance: 12.5
+        })
+      }
+      if (url === 'https://gateway.amux.ai/v1/models') {
+        return Response.json({
+          object: 'list',
+          data: [
+            {
+              id: 'claude-sonnet-5-5',
+              canonical_id: 'anthropic/claude-sonnet-5-5',
+              display_name: 'Anthropic: Claude Sonnet 5.5',
+              owned_by: 'anthropic',
+              model_type: 'chat',
+              context_length: 1000000,
+              max_output: 128000,
+              protocols: ['openai_chat', 'anthropic_messages'],
+              capabilities: { vision: true, tools: true, reasoning: true }
+            },
+            {
+              id: 'jina-embeddings-v3',
+              canonical_id: 'jina/jina-embeddings-v3',
+              display_name: 'Jina AI: Jina Embeddings v3',
+              owned_by: 'jina',
+              model_type: 'embedding',
+              context_length: 8192,
+              max_output: null,
+              protocols: ['openai_embeddings'],
+              capabilities: { vision: false, tools: false, reasoning: false }
+            },
+            {
+              id: 'jina-ocr-v1',
+              model_type: 'ocr',
+              protocols: ['openai_chat']
+            },
+            {
+              id: 'responses-only-chat',
+              model_type: 'chat',
+              protocols: ['openai_responses']
+            },
+            {
+              id: 'flux-image',
+              model_type: 'image',
+              protocols: ['openai_images']
+            },
+            {
+              id: '  ',
+              model_type: 'chat'
+            }
+          ]
+        })
+      }
+      return new Response('Not Found', { status: 404 })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const missingKeyProvider = new AiSdkProvider(defaults, createProviderSettings())
+    await expect(missingKeyProvider.check()).resolves.toEqual({
+      isOk: false,
+      errorMsg: 'Missing API key'
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const provider = new AiSdkProvider(config, createProviderSettings())
+    await expect(provider.getKeyStatus()).resolves.toEqual({ limit_remaining: '$12.50' })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      {
+        id: 'claude-sonnet-5-5',
+        name: 'Anthropic: Claude Sonnet 5.5',
+        group: 'default',
+        providerId: 'amuxai',
+        isCustom: false,
+        type: 'chat',
+        contextLength: 1000000,
+        maxTokens: 128000,
+        vision: true,
+        functionCall: true,
+        reasoning: true,
+        ownedBy: 'anthropic'
+      },
+      {
+        id: 'jina-embeddings-v3',
+        name: 'Jina AI: Jina Embeddings v3',
+        group: 'default',
+        providerId: 'amuxai',
+        isCustom: false,
+        type: 'embedding',
+        contextLength: 8192,
+        ownedBy: 'jina'
+      }
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://gateway.amux.ai/v1/usage',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer amux-test-key' })
+      })
+    )
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://gateway.amux.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer amux-test-key' })
+      })
+    )
+
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        isValid: true,
+        planName: 'Amux',
+        unit: 'USD',
+        mode: 'unrestricted',
+        remaining: 0
+      })
+    )
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ isValid: true, planName: 'Amux', unit: 'USD', mode: 'unrestricted' })
+    )
+    await expect(provider.getKeyStatus()).resolves.toEqual({ limit_remaining: 'Available' })
+
+    fetchMock.mockResolvedValueOnce(Response.json({ isValid: false }))
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+
+    fetchMock.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+  })
 })

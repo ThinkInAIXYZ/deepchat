@@ -555,6 +555,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/brocoding.svg" width="50" height="50" alt="Brocoding Icon"><br/>
       <a href="https://brocod.ing">Brocoding</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/amuxai.svg" width="50" height="50" alt="Amux AI Icon"><br/>
+      <a href="https://amux.ai">Amux AI</a>
+    </td>
   </tr>
 
 </table>

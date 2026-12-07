@@ -767,6 +767,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'amuxai',
+    name: 'Amux AI',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://gateway.amux.ai/v1',
+    websites: {
+      official: 'https://amux.ai',
+      apiKey: 'https://amux.ai/keys',
+      docs: 'https://amux.ai/docs',
+      models: 'https://amux.ai/models'
+    }
+  },
+  {
     id: 'cysuo',
     name: 'Cysuo',
     baseUrl: 'https://api.cysuo.com/v1',

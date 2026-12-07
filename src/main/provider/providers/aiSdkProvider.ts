@@ -822,6 +822,8 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchCloudgpuModels()
       case 'obscurify':
         return this.fetchObscurifyModels()
+      case 'amuxai':
+        return this.fetchAmuxModels()
       case 'genmagic':
         return this.fetchGenMagicModels()
       case 'lazu':
@@ -1543,6 +1545,67 @@ export class AiSdkProvider extends BaseLLMProvider {
       })
   }
 
+  private async fetchAmuxModels(): Promise<MODEL_META[]> {
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const models: MODEL_META[] = []
+    for (const model of records) {
+      const modelId = typeof model.id === 'string' ? model.id.trim() : ''
+      if (!modelId) {
+        continue
+      }
+      const modelType = typeof model.model_type === 'string' ? model.model_type.trim() : ''
+      const protocols = Array.isArray(model.protocols)
+        ? model.protocols.filter((item): item is string => typeof item === 'string')
+        : undefined
+      let type: ModelType
+      if (modelType === 'chat') {
+        if (protocols && !protocols.includes('openai_chat')) {
+          continue
+        }
+        type = ModelType.Chat
+      } else if (modelType === 'embedding') {
+        if (protocols && !protocols.includes('openai_embeddings')) {
+          continue
+        }
+        type = ModelType.Embedding
+      } else {
+        continue
+      }
+      const displayName =
+        typeof model.display_name === 'string' && model.display_name.trim().length > 0
+          ? model.display_name.trim()
+          : modelId
+      const contextLength = toPositiveFiniteNumber(model.context_length)
+      const maxTokens = toPositiveFiniteNumber(model.max_output)
+      const capabilities =
+        type === ModelType.Chat &&
+        model.capabilities &&
+        typeof model.capabilities === 'object' &&
+        !Array.isArray(model.capabilities)
+          ? (model.capabilities as Record<string, unknown>)
+          : undefined
+      models.push({
+        id: modelId,
+        name: displayName,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        type,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(typeof capabilities?.vision === 'boolean' ? { vision: capabilities.vision } : {}),
+        ...(typeof capabilities?.tools === 'boolean' ? { functionCall: capabilities.tools } : {}),
+        ...(typeof capabilities?.reasoning === 'boolean'
+          ? { reasoning: capabilities.reasoning }
+          : {}),
+        ...(typeof model.owned_by === 'string' && model.owned_by.trim().length > 0
+          ? { ownedBy: model.owned_by.trim() }
+          : {})
+      })
+    }
+    return models
+  }
+
   private async fetchGenMagicModels(): Promise<MODEL_META[]> {
     const baseUrl = (this.provider.baseUrl || 'https://www.genmagic.co/api/v1').replace(/\/+$/, '')
     const catalog = await this.requestProviderJson<{
@@ -1921,6 +1984,31 @@ export class AiSdkProvider extends BaseLLMProvider {
           : 0
         return {
           usage: `$${usageUsd.toFixed(2)}`
+        }
+      }
+      case 'amuxai': {
+        const credentialError = this.validateCredentials('api-key')
+        if (credentialError) throw new Error(credentialError)
+
+        const baseUrl = (this.provider.baseUrl || 'https://gateway.amux.ai/v1').replace(/\/+$/, '')
+        const usage = await this.requestProviderJson<{
+          isValid?: unknown
+          remaining?: unknown
+          balance?: unknown
+        } | null>(`${baseUrl}/usage`, { method: 'GET' }, this.getModelFetchTimeout())
+        if (!usage || usage.isValid !== true) {
+          throw new Error('Invalid Amux AI usage response')
+        }
+        const remaining =
+          typeof usage.remaining === 'number' && Number.isFinite(usage.remaining)
+            ? usage.remaining
+            : typeof usage.balance === 'number' && Number.isFinite(usage.balance)
+              ? usage.balance
+              : undefined
+        // Valid keys can still have $0 balance (e.g. free-tier models or top-up later),
+        // and non-admin org keys omit balance while returning isValid: true.
+        return {
+          limit_remaining: remaining !== undefined ? `$${remaining.toFixed(2)}` : 'Available'
         }
       }
       case 'genmagic': {
