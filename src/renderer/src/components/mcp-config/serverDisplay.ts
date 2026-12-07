@@ -1,7 +1,13 @@
+import { WEBROUTER_PRESET_DESCRIPTION, WEBROUTER_PRESET_NAME } from '@shared/mcpPresets'
+
 type TranslateWithDefault = (key: string, defaultMessage: string) => string
 
-// Presets that run as separate processes but ship translated display text.
-const LOCALIZED_PRESET_SERVERS = new Set(['webrouter'])
+// Presets that run as separate processes but ship translated display text. A preset
+// matches only while it keeps its default description, so a custom server with the
+// same name or an edited description keeps its own text.
+const LOCALIZED_PRESET_DESCRIPTIONS = new Map([
+  [WEBROUTER_PRESET_NAME, WEBROUTER_PRESET_DESCRIPTION]
+])
 
 export interface McpServerDisplayText {
   name: string
@@ -16,7 +22,7 @@ export function getMcpServerDisplayText(
   const description = server.descriptions ?? ''
   const keyPrefix = isBuiltIn
     ? `mcp.inmemory.${server.name}`
-    : LOCALIZED_PRESET_SERVERS.has(server.name)
+    : LOCALIZED_PRESET_DESCRIPTIONS.get(server.name) === description
       ? `mcp.presets.${server.name}`
       : null
 

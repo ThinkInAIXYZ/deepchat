@@ -1,6 +1,7 @@
 import logger from '@shared/logger'
 import type { MCPServerConfig, McpEnterpriseIdentityProfile } from '@shared/types/mcp'
 import type { BuiltinKnowledgeConfig } from '@shared/types/knowledge'
+import { WEBROUTER_PRESET_DESCRIPTION, WEBROUTER_PRESET_NAME } from '@shared/mcpPresets'
 import ElectronStore from 'electron-store'
 import { compare } from 'compare-versions'
 import { isBuiltinKnowledgeSupported } from '../knowledge/support'
@@ -398,12 +399,11 @@ const DEFAULT_MCP_SERVERS = {
         'User-Agent': 'deepchat-mcp'
       }
     },
-    webrouter: {
+    [WEBROUTER_PRESET_NAME]: {
       command: 'uvx',
       args: ['--python', '>=3.11', '--from', 'webrouter[mcp]', 'web-router-mcp'],
       env: {},
-      descriptions:
-        'WebRouter MCP: web search and page extraction (search, extract) routed across many search and scraping backends, falling back to another backend when one fails. No API key required. Runs locally with uvx. To add backends, set their keys as environment variables of this server, such as TAVILY_API_KEY, EXA_API_KEY or FIRECRAWL_API_KEY; calls to a keyed backend are billed by that provider. Docs: https://docs.webrouter.net.',
+      descriptions: WEBROUTER_PRESET_DESCRIPTION,
       icons: '🔀',
       disable: false,
       type: 'stdio' as MCPServerType

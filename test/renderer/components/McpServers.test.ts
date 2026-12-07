@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { WEBROUTER_PRESET_DESCRIPTION } from '@shared/mcpPresets'
 
 const passthrough = (name: string) =>
   defineComponent({
@@ -365,7 +366,7 @@ describe('McpServers', () => {
     const { wrapper } = await setup({
       serverList: [
         server('braveSearch', 'DeepChat built-in Brave'),
-        server('webrouter', 'WebRouter MCP'),
+        server('webrouter', WEBROUTER_PRESET_DESCRIPTION),
         server('notes', 'Notes')
       ],
       config: {
@@ -385,6 +386,30 @@ describe('McpServers', () => {
 
     const cards = wrapper.findAll('[data-testid="server-card"]').map((card) => card.text())
     expect(cards).toEqual(['braveSearch:false', 'webrouter:false'])
+  })
+
+  it('keeps the text of a custom server named webrouter', async () => {
+    const { wrapper } = await setup({
+      serverList: [
+        {
+          name: 'webrouter',
+          icons: '',
+          descriptions: 'Team notes',
+          command: 'node',
+          args: [],
+          enabled: false,
+          isRunning: false
+        }
+      ],
+      config: { mcpServers: { webrouter: { type: 'stdio' } } },
+      messages: { 'mcp.presets.webrouter.name': 'WebRouter — 无需 API Key 的网页搜索' }
+    })
+
+    await wrapper.find('input').setValue('搜索')
+    expect(wrapper.findAll('[data-testid="server-card"]')).toHaveLength(0)
+
+    await wrapper.find('input').setValue('team notes')
+    expect(wrapper.findAll('[data-testid="server-card"]')).toHaveLength(1)
   })
 
   it('closes the removal dialog before a slow server shutdown finishes', async () => {
