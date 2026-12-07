@@ -415,6 +415,7 @@
       "pullSuccessTitle": "Получение успешно",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Пользовательское S3-совместимое",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Скопируйте учетные данные клиента S3 со страницы API-токена Cloudflare R2.",
       "r2EndpointHint": "Используйте URL Endpoint для клиентов S3, соответствующий юрисдикции",
       "r2AccessKeyHint": "Используйте Access Key ID, а не Account ID",
@@ -431,7 +432,16 @@
       "prefixDescription": "Резервные копии записываются под этим префиксом пути.",
       "saveAndTest": "Сохранить и проверить",
       "saveOnly": "Только сохранить",
-      "saveAndTestFirst": "Сначала сохраните и проверьте облачную конфигурацию."
+      "saveAndTestFirst": "Сначала сохраните и проверьте облачную конфигурацию.",
+      "webdavUrl": "URL WebDAV",
+      "webdavUrlDescription": "Укажите полный адрес WebDAV, например URL файлов Nextcloud.",
+      "webdavUrlInvalid": "Введите URL, начинающийся с http:// или https://.",
+      "webdavUsername": "Имя пользователя",
+      "webdavPassword": "Пароль",
+      "webdavPasswordDescription": "Используйте пароль приложения, если сервер его поддерживает.",
+      "webdavPasswordStoredDescription": "Пароль сохранён. Оставьте поле пустым, чтобы сохранить его, или введите новое значение для замены.",
+      "webdavFolder": "Удалённая папка",
+      "webdavFolderDescription": "Резервные копии записываются в эту папку. DeepChat создаст её, если она не существует."
     },
     "legacyBackupPassword": "Пароль старой зашифрованной резервной копии (необязательно)"
   },

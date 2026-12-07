@@ -788,6 +788,7 @@
       "pullSuccessTitle": "Tarikan berjaya",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Serasi S3 tersuai",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Salin kelayakan klien S3 daripada halaman token API Cloudflare R2.",
       "r2EndpointHint": "Gunakan URL Endpoint khusus bidang kuasa untuk klien S3",
       "r2AccessKeyHint": "Gunakan Access Key ID, bukan Account ID",
@@ -804,7 +805,16 @@
       "prefixDescription": "Sandaran ditulis di bawah awalan laluan ini.",
       "saveAndTest": "Simpan dan uji",
       "saveOnly": "Simpan sahaja",
-      "saveAndTestFirst": "Simpan dan uji konfigurasi awan dahulu."
+      "saveAndTestFirst": "Simpan dan uji konfigurasi awan dahulu.",
+      "webdavUrl": "URL WebDAV",
+      "webdavUrlDescription": "Gunakan alamat WebDAV penuh, contohnya URL fail Nextcloud.",
+      "webdavUrlInvalid": "Masukkan URL yang bermula dengan http:// atau https://.",
+      "webdavUsername": "Nama pengguna",
+      "webdavPassword": "Kata laluan",
+      "webdavPasswordDescription": "Gunakan kata laluan aplikasi jika pelayan anda menyediakannya.",
+      "webdavPasswordStoredDescription": "Kata laluan telah disimpan. Biarkan kosong untuk mengekalkannya, atau masukkan nilai baharu untuk menggantikannya.",
+      "webdavFolder": "Folder jauh",
+      "webdavFolderDescription": "Sandaran ditulis ke folder ini. DeepChat menciptanya jika ia tidak wujud."
     },
     "legacyBackupPassword": "Kata laluan sandaran tersulit lama (pilihan)"
   },

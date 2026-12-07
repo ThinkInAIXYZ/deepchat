@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Cloud operation failed",
     "noLocalBackup": "No local backup to upload. Run a backup first.",
     "safeStorageUnavailable": "Sistem anahtarlığı kullanılamıyor; gizli anahtar güvenli şekilde saklanamıyor.",
-    "cloudUnauthorized": "Bulut kimlik doğrulaması başarısız. Endpoint, bucket, Access Key ID, Secret Access Key ve R2 token izinlerini kontrol edin."
+    "cloudUnauthorized": "Bulut kimlik doğrulaması başarısız. Endpoint, bucket, Access Key ID, Secret Access Key ve R2 token izinlerini kontrol edin.",
+    "webdavUnauthorized": "WebDAV oturumu açılamadı. Kullanıcı adını ve parolayı kontrol edin.",
+    "webdavNotFound": "WebDAV sunucusu bu adresi bulamadı. URL’yi kontrol edin.",
+    "webdavNoBackup": "WebDAV klasöründe kullanılabilir yedek yok"
   },
   "tunnel": {
     "title": "Device sync",

@@ -35,6 +35,7 @@ const setup = async (
     databaseSecurityGetStatus?: ReturnType<typeof vi.fn>
     realAlertDialog?: boolean
     syncInitialize?: ReturnType<typeof vi.fn>
+    cloudConfig?: Record<string, unknown>
   } = {}
 ) => {
   vi.resetModules()
@@ -54,13 +55,19 @@ const setup = async (
     backups: [] as Array<{ fileName: string; createdAt: number; size: number }>,
     cloudConfig: {
       enabled: false,
+      provider: 's3',
       endpoint: '',
       bucket: '',
       region: 'auto',
       prefix: 'deepchat-backups',
       accessKeyId: '',
+      webdavUrl: '',
+      webdavUsername: '',
+      webdavFolder: 'deepchat-backups',
       hasSecret: false,
-      safeStorageAvailable: true
+      hasWebdavPassword: false,
+      safeStorageAvailable: true,
+      ...options.cloudConfig
     },
     isCloudBusy: false,
     initialize: options.syncInitialize ?? vi.fn().mockResolvedValue(undefined),
@@ -77,7 +84,8 @@ const setup = async (
         ...syncStore.cloudConfig,
         ...config,
         enabled: config.enabled ?? syncStore.cloudConfig.enabled,
-        hasSecret: Boolean(config.secretAccessKey) || syncStore.cloudConfig.hasSecret
+        hasSecret: Boolean(config.secretAccessKey) || syncStore.cloudConfig.hasSecret,
+        hasWebdavPassword: Boolean(config.webdavPassword) || syncStore.cloudConfig.hasWebdavPassword
       }
       return Promise.resolve(syncStore.cloudConfig)
     }),
@@ -432,6 +440,7 @@ describe('DataSettings', () => {
     await flushPromises()
 
     expect(syncStore.saveCloudConfig).toHaveBeenCalledWith({
+      provider: 's3',
       endpoint: 'https://minio.example.com',
       bucket: 'deepchat',
       region: 'auto',
@@ -439,6 +448,51 @@ describe('DataSettings', () => {
       accessKeyId: 'access-key',
       secretAccessKey: 'secret-key'
     })
+  })
+
+  it('saves and tests a WebDAV destination, then enables upload', async () => {
+    const { wrapper, syncStore } = await setup()
+    const uploadButton = () => findButtonByText(wrapper, 'settings.data.cloudSync.upload', 'Upload')
+
+    await wrapper.get('[data-testid="cloud-provider-webdav"]').trigger('keydown', { key: 'Enter' })
+    await nextTick()
+    expect(wrapper.find('#cloud-endpoint').exists()).toBe(false)
+    expect(uploadButton().attributes('disabled')).toBeDefined()
+
+    await wrapper.get('#cloud-webdav-url').setValue('https://dav.example.com/dav/')
+    await wrapper.get('#cloud-webdav-username').setValue('me')
+    expect(wrapper.get('[data-testid="cloud-save-test"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="cloud-webdav-password-input"]').setValue('app-password')
+    await wrapper.get('[data-testid="cloud-save-test"]').trigger('click')
+    await flushPromises()
+
+    expect(syncStore.saveCloudConfig).toHaveBeenCalledWith({
+      provider: 'webdav',
+      webdavUrl: 'https://dav.example.com/dav',
+      webdavUsername: 'me',
+      webdavFolder: 'deepchat-backups',
+      webdavPassword: 'app-password'
+    })
+    expect(syncStore.testCloud).toHaveBeenCalled()
+    expect(uploadButton().attributes('disabled')).toBeUndefined()
+  })
+
+  it('opens the WebDAV tab when WebDAV is the saved destination', async () => {
+    const { wrapper } = await setup({
+      cloudConfig: {
+        provider: 'webdav',
+        webdavUrl: 'https://dav.example.com/dav',
+        webdavUsername: 'me',
+        hasWebdavPassword: true
+      }
+    })
+
+    expect((wrapper.get('#cloud-webdav-url').element as HTMLInputElement).value).toBe(
+      'https://dav.example.com/dav'
+    )
+    expect(
+      findButtonByText(wrapper, 'settings.data.cloudSync.upload', 'Upload').attributes('disabled')
+    ).toBeUndefined()
   })
 
   it('updates privacy mode from the data settings page', async () => {

@@ -415,6 +415,7 @@
       "pullSuccessTitle": "取得に成功しました",
       "providerR2": "Cloudflare R2",
       "providerCustom": "カスタム S3 互換",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Cloudflare R2 の API トークンページから S3 クライアント認証情報をコピーしてください。",
       "r2EndpointHint": "S3 クライアント用の管轄区域固有の Endpoint URL を使用します",
       "r2AccessKeyHint": "Account ID ではなく Access Key ID を使用します",
@@ -431,7 +432,16 @@
       "prefixDescription": "バックアップはこのパスプレフィックス配下に書き込まれます。",
       "saveAndTest": "保存してテスト",
       "saveOnly": "保存のみ",
-      "saveAndTestFirst": "まずクラウド設定を保存してテストしてください。"
+      "saveAndTestFirst": "まずクラウド設定を保存してテストしてください。",
+      "webdavUrl": "WebDAV URL",
+      "webdavUrlDescription": "Nextcloud のファイル URL など、WebDAV の完全なアドレスを入力してください。",
+      "webdavUrlInvalid": "http:// または https:// で始まる URL を入力してください。",
+      "webdavUsername": "ユーザー名",
+      "webdavPassword": "パスワード",
+      "webdavPasswordDescription": "サーバーがアプリパスワードに対応している場合は、アプリパスワードを使用してください。",
+      "webdavPasswordStoredDescription": "パスワードは保存済みです。空欄のままにすると保持され、新しい値を入力すると置き換えられます。",
+      "webdavFolder": "リモートフォルダー",
+      "webdavFolderDescription": "バックアップはこのフォルダーに保存されます。フォルダーが存在しない場合は DeepChat が作成します。"
     },
     "legacyBackupPassword": "旧暗号化バックアップのパスワード（任意）"
   },

@@ -788,6 +788,7 @@
       "pullSuccessTitle": "Çekme başarılı",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Özel S3 uyumlu",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "S3 istemci kimlik bilgilerini Cloudflare R2 API token sayfasından kopyalayın.",
       "r2EndpointHint": "S3 istemcileri için yargı bölgesine özel Endpoint URL’sini kullanın",
       "r2AccessKeyHint": "Account ID yerine Access Key ID kullanın",
@@ -804,7 +805,16 @@
       "prefixDescription": "Yedekler bu yol önekinin altına yazılır.",
       "saveAndTest": "Kaydet ve test et",
       "saveOnly": "Yalnızca kaydet",
-      "saveAndTestFirst": "Önce bulut yapılandırmasını kaydedip test edin."
+      "saveAndTestFirst": "Önce bulut yapılandırmasını kaydedip test edin.",
+      "webdavUrl": "WebDAV URL",
+      "webdavUrlDescription": "Tam WebDAV adresini girin, örneğin bir Nextcloud dosya URL’si.",
+      "webdavUrlInvalid": "http:// veya https:// ile başlayan bir URL girin.",
+      "webdavUsername": "Kullanıcı adı",
+      "webdavPassword": "Parola",
+      "webdavPasswordDescription": "Sunucunuz destekliyorsa uygulama parolası kullanın.",
+      "webdavPasswordStoredDescription": "Bir parola kayıtlı. Korumak için boş bırakın veya değiştirmek için yeni bir değer girin.",
+      "webdavFolder": "Uzak klasör",
+      "webdavFolderDescription": "Yedekler bu klasöre yazılır. Klasör yoksa DeepChat oluşturur."
     },
     "legacyBackupPassword": "Eski şifreli yedek parolası (isteğe bağlı)"
   },

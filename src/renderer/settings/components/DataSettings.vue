@@ -227,6 +227,12 @@
                   :disabled="isCloudInteractionDisabled"
                   >{{ t('settings.data.cloudSync.providerCustom') }}</TabsTrigger
                 >
+                <TabsTrigger
+                  value="webdav"
+                  data-testid="cloud-provider-webdav"
+                  :disabled="isCloudInteractionDisabled"
+                  >{{ t('settings.data.cloudSync.providerWebdav') }}</TabsTrigger
+                >
                 <TabsTrigger value="tunnel" data-testid="cloud-provider-tunnel">{{
                   t('sync.tunnel.title')
                 }}</TabsTrigger>
@@ -284,7 +290,7 @@
                   </div>
                 </div>
 
-                <div class="grid gap-3 sm:grid-cols-2">
+                <div v-if="cloudProviderMode !== 'webdav'" class="grid gap-3 sm:grid-cols-2">
                   <div class="flex flex-col gap-1.5 sm:col-span-2">
                     <Label for="cloud-endpoint" class="text-xs">
                       {{ t('settings.data.cloudSync.endpoint') }}
@@ -390,6 +396,79 @@
                       class="h-8!"
                       placeholder="deepchat-backups"
                     />
+                  </div>
+                </div>
+
+                <div v-else class="grid gap-3 sm:grid-cols-2">
+                  <div class="flex flex-col gap-1.5 sm:col-span-2">
+                    <Label for="cloud-webdav-url" class="text-xs">
+                      {{ t('settings.data.cloudSync.webdavUrl') }}
+                    </Label>
+                    <Input
+                      id="cloud-webdav-url"
+                      v-model="cloudForm.webdavUrl"
+                      :disabled="isCloudInteractionDisabled"
+                      class="h-8!"
+                      placeholder="https://dav.example.com/remote.php/dav/files/user"
+                      :aria-invalid="
+                        cloudValidation.errors.includes('webdavUrlInvalid') ? 'true' : 'false'
+                      "
+                    />
+                    <p
+                      v-if="cloudValidation.errors.includes('webdavUrlInvalid')"
+                      data-testid="cloud-webdav-url-error"
+                      class="text-xs text-destructive"
+                    >
+                      {{ t('settings.data.cloudSync.webdavUrlInvalid') }}
+                    </p>
+                    <p v-else class="text-xs text-muted-foreground">
+                      {{ t('settings.data.cloudSync.webdavUrlDescription') }}
+                    </p>
+                  </div>
+                  <div class="flex flex-col gap-1.5">
+                    <Label for="cloud-webdav-username" class="text-xs">
+                      {{ t('settings.data.cloudSync.webdavUsername') }}
+                    </Label>
+                    <Input
+                      id="cloud-webdav-username"
+                      v-model="cloudForm.webdavUsername"
+                      :disabled="isCloudInteractionDisabled"
+                      class="h-8!"
+                      autocomplete="off"
+                    />
+                  </div>
+                  <div class="flex flex-col gap-1.5">
+                    <Label for="cloud-webdav-password" class="text-xs">
+                      {{ t('settings.data.cloudSync.webdavPassword') }}
+                    </Label>
+                    <Input
+                      id="cloud-webdav-password"
+                      v-model="cloudForm.webdavPassword"
+                      :disabled="isCloudInteractionDisabled"
+                      data-testid="cloud-webdav-password-input"
+                      type="password"
+                      class="h-8!"
+                      autocomplete="off"
+                      :placeholder="webdavPasswordPlaceholder"
+                    />
+                    <p class="text-xs text-muted-foreground">
+                      {{ webdavPasswordStatusText }}
+                    </p>
+                  </div>
+                  <div class="flex flex-col gap-1.5 sm:col-span-2">
+                    <Label for="cloud-webdav-folder" class="text-xs">
+                      {{ t('settings.data.cloudSync.webdavFolder') }}
+                    </Label>
+                    <Input
+                      id="cloud-webdav-folder"
+                      v-model="cloudForm.webdavFolder"
+                      :disabled="isCloudInteractionDisabled"
+                      class="h-8!"
+                      placeholder="deepchat-backups"
+                    />
+                    <p class="text-xs text-muted-foreground">
+                      {{ t('settings.data.cloudSync.webdavFolderDescription') }}
+                    </p>
                   </div>
                 </div>
 
@@ -907,6 +986,7 @@ import { createDatabaseSecurityClient } from '@api/DatabaseSecurityClient'
 import {
   CLOUD_SYNC_DEFAULTS,
   buildCloudSyncConfigInput,
+  buildWebdavSyncConfigInput,
   createDefaultCloudSyncForm,
   validateCloudSyncForm,
   type CloudSyncProviderMode
@@ -1076,7 +1156,7 @@ const handleOpenSyncFolder = async () => {
 const cloudProviderMode = ref<CloudSyncProviderMode>('r2')
 const syncTab = ref('r2')
 function onSyncTabChange(value: string | number) {
-  if (value === 'r2' || value === 'custom') setCloudProviderMode(value)
+  if (value === 'r2' || value === 'custom' || value === 'webdav') setCloudProviderMode(value)
 }
 const cloudPullMode = ref<'increment' | 'overwrite'>('increment')
 const cloudForm = ref(createDefaultCloudSyncForm())
@@ -1092,7 +1172,10 @@ const setCloudProviderMode = (mode: CloudSyncProviderMode) => {
 }
 
 const cloudFormSignature = computed(() =>
-  JSON.stringify(buildCloudSyncConfigInput(cloudForm.value))
+  JSON.stringify([
+    buildCloudSyncConfigInput(cloudForm.value),
+    buildWebdavSyncConfigInput(cloudForm.value)
+  ])
 )
 const cloudFormDirty = computed(
   () => cloudFormInitialized.value && cloudFormSignature.value !== cloudCommittedSignature.value
@@ -1105,6 +1188,14 @@ const applyCloudConfig = (config: NonNullable<typeof cloudConfig.value>) => {
   cloudForm.value.prefix = config.prefix || CLOUD_SYNC_DEFAULTS.prefix
   cloudForm.value.accessKeyId = config.accessKeyId
   cloudForm.value.secretAccessKey = ''
+  cloudForm.value.webdavUrl = config.webdavUrl ?? ''
+  cloudForm.value.webdavUsername = config.webdavUsername ?? ''
+  cloudForm.value.webdavFolder = config.webdavFolder || CLOUD_SYNC_DEFAULTS.prefix
+  cloudForm.value.webdavPassword = ''
+  if (!cloudFormInitialized.value && config.provider === 'webdav') {
+    syncTab.value = 'webdav'
+    setCloudProviderMode('webdav')
+  }
   cloudCommittedSignature.value = cloudFormSignature.value
   cloudFormInitialized.value = true
 }
@@ -1121,16 +1212,21 @@ watch(
 )
 
 const hasStoredCloudSecret = computed(() => Boolean(cloudConfig.value?.hasSecret))
+const hasStoredWebdavPassword = computed(() => Boolean(cloudConfig.value?.hasWebdavPassword))
 const cloudValidation = computed(() =>
   validateCloudSyncForm(cloudForm.value, {
     providerMode: cloudProviderMode.value,
-    hasStoredSecret: hasStoredCloudSecret.value
+    hasStoredSecret: hasStoredCloudSecret.value,
+    hasStoredWebdavPassword: hasStoredWebdavPassword.value
   })
 )
 const isCloudSecretWriteUnavailable = computed(
   () =>
-    Boolean(cloudForm.value.secretAccessKey.trim()) &&
-    cloudConfig.value?.safeStorageAvailable === false
+    Boolean(
+      cloudProviderMode.value === 'webdav'
+        ? cloudForm.value.webdavPassword
+        : cloudForm.value.secretAccessKey.trim()
+    ) && cloudConfig.value?.safeStorageAvailable === false
 )
 const isCloudInteractionDisabled = computed(() => Boolean(isCloudBusy.value) || !cloudConfig.value)
 const isCloudSaveDisabled = computed(
@@ -1142,14 +1238,25 @@ const isCloudSaveDisabled = computed(
     !cloudValidation.value.canSave ||
     isCloudSecretWriteUnavailable.value
 )
-const hasUsableCloudConfig = computed(() =>
-  Boolean(
-    cloudConfig.value?.endpoint?.trim() &&
-    cloudConfig.value?.bucket?.trim() &&
-    cloudConfig.value?.accessKeyId?.trim() &&
-    cloudConfig.value?.hasSecret
+// Upload and pull use the saved destination, so they stay disabled on a tab that is not saved.
+const hasUsableCloudConfig = computed(() => {
+  const config = cloudConfig.value
+  if (!config) return false
+  if (cloudProviderMode.value === 'webdav') {
+    return (
+      config.provider === 'webdav' &&
+      Boolean(config.webdavUrl?.trim()) &&
+      (!config.webdavUsername?.trim() || config.hasWebdavPassword)
+    )
+  }
+  return Boolean(
+    config.provider !== 'webdav' &&
+    config.endpoint?.trim() &&
+    config.bucket?.trim() &&
+    config.accessKeyId?.trim() &&
+    config.hasSecret
   )
-)
+})
 const isCloudOperationDisabled = computed(
   () =>
     isCloudInteractionDisabled.value ||
@@ -1167,13 +1274,27 @@ const cloudSecretStatusText = computed(() => {
   }
   return t('settings.data.cloudSync.secretInputDescription')
 })
+const webdavPasswordPlaceholder = computed(() =>
+  hasStoredWebdavPassword.value ? t('settings.data.cloudSync.secretConfigured') : ''
+)
+const webdavPasswordStatusText = computed(() => {
+  if (hasStoredWebdavPassword.value && !cloudForm.value.webdavPassword) {
+    return t('settings.data.cloudSync.webdavPasswordStoredDescription')
+  }
+  return t('settings.data.cloudSync.webdavPasswordDescription')
+})
 
 const persistCloudConfig = async (): Promise<boolean> => {
   if (isCloudBusy.value || !cloudValidation.value.canSave || isCloudSecretWriteUnavailable.value) {
     return false
   }
-  await syncStore.saveCloudConfig(buildCloudSyncConfigInput(cloudForm.value))
+  await syncStore.saveCloudConfig(
+    cloudProviderMode.value === 'webdav'
+      ? buildWebdavSyncConfigInput(cloudForm.value)
+      : buildCloudSyncConfigInput(cloudForm.value)
+  )
   cloudForm.value.secretAccessKey = ''
+  cloudForm.value.webdavPassword = ''
   cloudCommittedSignature.value = cloudFormSignature.value
   cloudFormInitialized.value = true
   return true

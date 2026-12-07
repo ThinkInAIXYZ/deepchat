@@ -12,6 +12,7 @@ import type {
 
 const CLOUD_SYNC_BASE_KEY = 'cloudSyncConfig'
 const CLOUD_SYNC_SECRET_KEY = 'cloudSyncSecret'
+const CLOUD_SYNC_WEBDAV_SECRET_KEY = 'cloudSyncWebdavSecret'
 
 export class SyncSettings {
   constructor(
@@ -53,6 +54,7 @@ export class SyncSettings {
     return {
       ...base,
       hasSecret: Boolean(this.secrets.get(CLOUD_SYNC_SECRET_KEY)),
+      hasWebdavPassword: Boolean(this.secrets.get(CLOUD_SYNC_WEBDAV_SECRET_KEY)),
       safeStorageAvailable: this.secrets.isAvailable()
     }
   }
@@ -61,27 +63,37 @@ export class SyncSettings {
     const current = this.getCloudBase()
     const next: CloudSyncConfigBase = {
       enabled: config.enabled ?? current.enabled,
+      provider: config.provider ?? current.provider,
       endpoint: config.endpoint ?? current.endpoint,
       bucket: config.bucket ?? current.bucket,
       region: config.region ?? current.region,
       prefix: config.prefix ?? current.prefix,
-      accessKeyId: config.accessKeyId ?? current.accessKeyId
+      accessKeyId: config.accessKeyId ?? current.accessKeyId,
+      webdavUrl: config.webdavUrl ?? current.webdavUrl,
+      webdavUsername: config.webdavUsername ?? current.webdavUsername,
+      webdavFolder: config.webdavFolder ?? current.webdavFolder
     }
-    const currentWrappedSecret = this.secrets.getWrapped(CLOUD_SYNC_SECRET_KEY)
-    const nextWrappedSecret = config.secretAccessKey?.length
-      ? this.secrets.wrap(config.secretAccessKey)
-      : undefined
+    const secretUpdates = [
+      { key: CLOUD_SYNC_SECRET_KEY, value: config.secretAccessKey },
+      { key: CLOUD_SYNC_WEBDAV_SECRET_KEY, value: config.webdavPassword }
+    ]
+      .filter((update): update is { key: string; value: string } => Boolean(update.value?.length))
+      .map(({ key, value }) => ({
+        key,
+        previous: this.secrets.getWrapped(key),
+        next: this.secrets.wrap(value)
+      }))
 
-    let secretWritten = false
+    const written: typeof secretUpdates = []
     try {
-      if (nextWrappedSecret !== undefined) {
-        this.secrets.setWrapped(CLOUD_SYNC_SECRET_KEY, nextWrappedSecret)
-        secretWritten = true
+      for (const update of secretUpdates) {
+        this.secrets.setWrapped(update.key, update.next)
+        written.push(update)
       }
       this.settings.set(CLOUD_SYNC_BASE_KEY, next)
     } catch (error) {
-      if (secretWritten) {
-        this.secrets.restoreWrapped(CLOUD_SYNC_SECRET_KEY, currentWrappedSecret)
+      for (const update of written) {
+        this.secrets.restoreWrapped(update.key, update.previous)
       }
       throw error
     }
@@ -91,11 +103,25 @@ export class SyncSettings {
 
   getResolvedCloudConfig(): ResolvedCloudSyncConfig | null {
     const base = this.getCloudBase()
+    if (base.provider === 'webdav') {
+      if (!base.webdavUrl) {
+        return null
+      }
+      return {
+        provider: 'webdav',
+        url: base.webdavUrl,
+        username: base.webdavUsername,
+        password: base.webdavUsername ? this.secrets.get(CLOUD_SYNC_WEBDAV_SECRET_KEY) : '',
+        folder: base.webdavFolder
+      }
+    }
+
     const secretAccessKey = this.secrets.get(CLOUD_SYNC_SECRET_KEY)
     if (!base.endpoint || !base.bucket || !base.accessKeyId || !secretAccessKey) {
       return null
     }
     return {
+      provider: 's3',
       endpoint: base.endpoint,
       bucket: base.bucket,
       region: base.region,
@@ -109,11 +135,15 @@ export class SyncSettings {
     const stored = this.settings.get<Partial<CloudSyncConfigBase>>(CLOUD_SYNC_BASE_KEY)
     return {
       enabled: stored?.enabled ?? false,
+      provider: stored?.provider === 'webdav' ? 'webdav' : 's3',
       endpoint: stored?.endpoint ?? '',
       bucket: stored?.bucket ?? '',
       region: stored?.region ?? 'auto',
       prefix: stored?.prefix ?? 'deepchat-backups',
-      accessKeyId: stored?.accessKeyId ?? ''
+      accessKeyId: stored?.accessKeyId ?? '',
+      webdavUrl: stored?.webdavUrl ?? '',
+      webdavUsername: stored?.webdavUsername ?? '',
+      webdavFolder: stored?.webdavFolder ?? 'deepchat-backups'
     }
   }
 

@@ -415,6 +415,7 @@
       "pullSuccessTitle": "가져오기 성공",
       "providerR2": "Cloudflare R2",
       "providerCustom": "사용자 지정 S3 호환",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Cloudflare R2 API 토큰 페이지에서 S3 클라이언트 자격 증명을 복사하세요.",
       "r2EndpointHint": "S3 클라이언트용 관할 구역별 Endpoint URL을 사용하세요",
       "r2AccessKeyHint": "Account ID가 아니라 Access Key ID를 사용하세요",
@@ -431,7 +432,16 @@
       "prefixDescription": "백업은 이 경로 접두사 아래에 기록됩니다.",
       "saveAndTest": "저장 및 테스트",
       "saveOnly": "저장만",
-      "saveAndTestFirst": "먼저 클라우드 설정을 저장하고 테스트하세요."
+      "saveAndTestFirst": "먼저 클라우드 설정을 저장하고 테스트하세요.",
+      "webdavUrl": "WebDAV URL",
+      "webdavUrlDescription": "Nextcloud 파일 URL처럼 전체 WebDAV 주소를 입력하세요.",
+      "webdavUrlInvalid": "http:// 또는 https://로 시작하는 URL을 입력하세요.",
+      "webdavUsername": "사용자 이름",
+      "webdavPassword": "비밀번호",
+      "webdavPasswordDescription": "서버가 앱 비밀번호를 지원하면 앱 비밀번호를 사용하세요.",
+      "webdavPasswordStoredDescription": "비밀번호가 저장되어 있습니다. 비워 두면 유지되고, 새 값을 입력하면 교체됩니다.",
+      "webdavFolder": "원격 폴더",
+      "webdavFolderDescription": "백업은 이 폴더에 저장됩니다. 폴더가 없으면 DeepChat이 만듭니다."
     },
     "legacyBackupPassword": "이전 암호화 백업 비밀번호 (선택 사항)"
   },

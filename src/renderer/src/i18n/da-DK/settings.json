@@ -348,6 +348,7 @@
       "pullSuccessTitle": "Hentning lykkedes",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Brugerdefineret S3-kompatibel",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Kopiér S3-klientoplysningerne fra API-token-siden i Cloudflare R2.",
       "r2EndpointHint": "Brug den jurisdiktionsspecifikke Endpoint-URL til S3-klienter",
       "r2AccessKeyHint": "Brug Access Key ID, ikke Account ID",
@@ -364,7 +365,16 @@
       "prefixDescription": "Sikkerhedskopier skrives under dette stipræfiks.",
       "saveAndTest": "Gem og test",
       "saveOnly": "Gem kun",
-      "saveAndTestFirst": "Gem og test cloud-konfigurationen først."
+      "saveAndTestFirst": "Gem og test cloud-konfigurationen først.",
+      "webdavUrl": "WebDAV-URL",
+      "webdavUrlDescription": "Angiv den fulde WebDAV-adresse, for eksempel en Nextcloud-fil-URL.",
+      "webdavUrlInvalid": "Angiv en URL, der starter med http:// eller https://.",
+      "webdavUsername": "Brugernavn",
+      "webdavPassword": "Adgangskode",
+      "webdavPasswordDescription": "Brug en app-adgangskode, hvis din server tilbyder en.",
+      "webdavPasswordStoredDescription": "En adgangskode er gemt. Lad feltet stå tomt for at beholde den, eller angiv en ny værdi for at erstatte den.",
+      "webdavFolder": "Fjernmappe",
+      "webdavFolderDescription": "Sikkerhedskopier skrives til denne mappe. DeepChat opretter den, hvis den ikke findes."
     },
     "legacyBackupPassword": "Adgangskode til gammel krypteret sikkerhedskopi (valgfri)"
   },

@@ -415,6 +415,7 @@
       "pullSuccessTitle": "Récupération réussie",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Compatible S3 personnalisé",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Copiez les identifiants client S3 depuis la page de jeton API Cloudflare R2.",
       "r2EndpointHint": "Utilisez l’URL Endpoint propre à la juridiction pour les clients S3",
       "r2AccessKeyHint": "Utilisez Access Key ID, pas Account ID",
@@ -431,7 +432,16 @@
       "prefixDescription": "Les sauvegardes sont écrites sous ce préfixe de chemin.",
       "saveAndTest": "Enregistrer et tester",
       "saveOnly": "Enregistrer uniquement",
-      "saveAndTestFirst": "Enregistrez et testez d’abord la configuration cloud."
+      "saveAndTestFirst": "Enregistrez et testez d’abord la configuration cloud.",
+      "webdavUrl": "URL WebDAV",
+      "webdavUrlDescription": "Saisissez l'adresse WebDAV complète, par exemple l'URL des fichiers Nextcloud.",
+      "webdavUrlInvalid": "Saisissez une URL commençant par http:// ou https://.",
+      "webdavUsername": "Nom d'utilisateur",
+      "webdavPassword": "Mot de passe",
+      "webdavPasswordDescription": "Utilisez un mot de passe d'application si votre serveur en propose un.",
+      "webdavPasswordStoredDescription": "Un mot de passe est enregistré. Laissez vide pour le conserver ou saisissez une nouvelle valeur pour le remplacer.",
+      "webdavFolder": "Dossier distant",
+      "webdavFolderDescription": "Les sauvegardes sont écrites dans ce dossier. DeepChat le crée s'il n'existe pas."
     },
     "legacyBackupPassword": "Mot de passe de l’ancienne sauvegarde chiffrée (facultatif)"
   },

@@ -788,6 +788,7 @@
       "pullSuccessTitle": "Descarga correcta",
       "providerR2": "Cloudflare R2",
       "providerCustom": "S3-compatible personalizado",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Copia las credenciales de cliente S3 desde la página del token API de Cloudflare R2.",
       "r2EndpointHint": "Usa la URL de Endpoint específica de la jurisdicción para clientes S3",
       "r2AccessKeyHint": "Usa Access Key ID, no Account ID",
@@ -804,7 +805,16 @@
       "prefixDescription": "Las copias de seguridad se escriben bajo este prefijo de ruta.",
       "saveAndTest": "Guardar y probar",
       "saveOnly": "Solo guardar",
-      "saveAndTestFirst": "Guarda y prueba primero la configuración de nube."
+      "saveAndTestFirst": "Guarda y prueba primero la configuración de nube.",
+      "webdavUrl": "URL de WebDAV",
+      "webdavUrlDescription": "Usa la dirección WebDAV completa, por ejemplo la URL de archivos de Nextcloud.",
+      "webdavUrlInvalid": "Introduce una URL que empiece por http:// o https://.",
+      "webdavUsername": "Nombre de usuario",
+      "webdavPassword": "Contraseña",
+      "webdavPasswordDescription": "Usa una contraseña de aplicación si tu servidor la ofrece.",
+      "webdavPasswordStoredDescription": "Hay una contraseña guardada. Déjalo en blanco para conservarla o introduce un valor nuevo para reemplazarla.",
+      "webdavFolder": "Carpeta remota",
+      "webdavFolderDescription": "Las copias de seguridad se guardan en esta carpeta. DeepChat la crea si no existe."
     },
     "legacyBackupPassword": "Contraseña de la copia cifrada anterior (opcional)"
   },

@@ -26,7 +26,10 @@
     "cloudOperationFailed": "ᠡᠭᠦᠯᠡᠨ ᠠᠵᠢᠯᠯᠠᠵᠤ ᠢᠯᠠᠭᠳᠠᠭᠰᠠᠨ",
     "noLocalBackup": "ᠣᠷᠤᠨ ᠤ ᠪᠡᠯᠡᠳᠭᠡᠯ ᠬᠢᠵᠦ ᠪᠤᠯᠬᠤ ᠦᠭᠡᠢ᠂ ᠤᠷᠢᠳᠠᠪᠡᠷ ᠪᠡᠯᠡᠳᠭᠡᠯ ᠬᠢᠭᠡᠷᠡᠢ",
     "safeStorageUnavailable": "ᠰᠢᠰᠲ᠋ᠧᠮ ᠦᠨ ᠬᠢᠨ ᠤ ᠵᠠᠬᠢᠶ᠎ᠠ ᠬᠡᠷᠡᠭᠯᠡᠬᠦ ᠦᠭᠡᠢ ᠪᠣᠯᠵᠠᠢ ᠂ ᠲᠦᠯᠬᠢᠭᠦᠷ ᠢ ᠠᠮᠤᠷ ᠲᠦᠪᠰᠢᠨ ᠬᠠᠳᠠᠭᠠᠯᠠᠵᠤ ᠳᠡᠶᠢᠯᠬᠦ ᠦᠭᠡᠢ ᠃",
-    "cloudUnauthorized": "ᠡᠭᠦᠯᠡᠨ ᠭᠡᠷᠡᠴᠢᠯᠡᠵᠦ ᠳᠡᠶᠢᠯᠬᠦ ᠦᠭᠡᠢ ᠃ Endpoint᠂ ᠰᠠᠭᠤᠯᠠᠭ᠎ᠠ᠂Access Key ID᠂Secret Access Key ᠪᠣᠯᠣᠨ R2 ᠶᠢᠨ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠯ ᠢ ᠪᠠᠶᠢᠴᠠᠭᠠᠭᠠᠷᠠᠢ᠃"
+    "cloudUnauthorized": "ᠡᠭᠦᠯᠡᠨ ᠭᠡᠷᠡᠴᠢᠯᠡᠵᠦ ᠳᠡᠶᠢᠯᠬᠦ ᠦᠭᠡᠢ ᠃ Endpoint᠂ ᠰᠠᠭᠤᠯᠠᠭ᠎ᠠ᠂Access Key ID᠂Secret Access Key ᠪᠣᠯᠣᠨ R2 ᠶᠢᠨ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠯ ᠢ ᠪᠠᠶᠢᠴᠠᠭᠠᠭᠠᠷᠠᠢ᠃",
+    "webdavUnauthorized": "WebDAV ᠳᠤ ᠨᠡᠪᠲᠡᠷᠡᠵᠦ ᠴᠢᠳᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ᠃ ᠬᠡᠷᠡᠭᠯᠡᠭᠴᠢ ᠶᠢᠨ ᠨᠡᠷ᠎ᠡ ᠪᠠ ᠨᠢᠭᠤᠴᠠ ᠺᠣᠳ ᠢ ᠰᠢᠯᠭᠠᠨ᠎ᠠ ᠤᠤ᠃",
+    "webdavNotFound": "WebDAV ᠰᠧᠷᠸᠧᠷ ᠡᠨᠡ ᠬᠠᠶᠢᠭ ᠢ ᠣᠯᠤᠭᠰᠠᠨ ᠦᠭᠡᠢ᠃ ᠬᠠᠶᠢᠭ ᠢ ᠰᠢᠯᠭᠠᠨ᠎ᠠ ᠤᠤ᠃",
+    "webdavNoBackup": "WebDAV ᠬᠠᠪᠴᠤᠷᠭ᠎ᠠ ᠳᠤ ᠬᠡᠷᠡᠭᠯᠡᠵᠦ ᠪᠣᠯᠬᠤ ᠨᠥᠬᠥᠴᠡ ᠦᠭᠡᠢ"
   },
   "tunnel": {
     "title": "Device sync",

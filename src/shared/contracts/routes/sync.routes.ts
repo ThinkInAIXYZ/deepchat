@@ -5,25 +5,37 @@ import { defineRouteContract } from '../common'
 const SyncBackupInfoSchema = z.custom<SyncBackupInfo>()
 const CloudSyncResultSchema = z.custom<CloudSyncResult>()
 
+const CloudSyncProviderSchema = z.enum(['s3', 'webdav'])
+
 const CloudSyncConfigViewSchema = z.object({
   enabled: z.boolean(),
+  provider: CloudSyncProviderSchema,
   endpoint: z.string(),
   bucket: z.string(),
   region: z.string(),
   prefix: z.string(),
   accessKeyId: z.string(),
+  webdavUrl: z.string(),
+  webdavUsername: z.string(),
+  webdavFolder: z.string(),
   hasSecret: z.boolean(),
+  hasWebdavPassword: z.boolean(),
   safeStorageAvailable: z.boolean()
 })
 
 const CloudSyncConfigInputSchema = z.object({
   enabled: z.boolean().optional(),
+  provider: CloudSyncProviderSchema.optional(),
   endpoint: z.string().optional(),
   bucket: z.string().optional(),
   region: z.string().optional(),
   prefix: z.string().optional(),
   accessKeyId: z.string().optional(),
-  secretAccessKey: z.string().optional()
+  secretAccessKey: z.string().optional(),
+  webdavUrl: z.string().optional(),
+  webdavUsername: z.string().optional(),
+  webdavFolder: z.string().optional(),
+  webdavPassword: z.string().optional()
 })
 
 export const syncGetBackupStatusRoute = defineRouteContract({
