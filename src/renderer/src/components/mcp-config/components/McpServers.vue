@@ -27,6 +27,7 @@ import McpServerForm from '../McpServerForm.vue'
 import McpToolPanel from './McpToolPanel.vue'
 import McpPromptPanel from './McpPromptPanel.vue'
 import McpResourceViewer from './McpResourceViewer.vue'
+import { getMcpServerDisplayText } from '../serverDisplay'
 import type { MCPServerConfig, McpCredentialBinding, McpCredentialInput } from '@shared/types/mcp'
 import { createMcpClient } from '@api/McpClient'
 
@@ -135,14 +136,19 @@ const isBuiltInServer = (serverName: string) => {
   return config?.type === 'inmemory' || isDeepChatManagedServer(config)
 }
 
+const getServerDisplayText = (server: { name: string; descriptions?: string }) =>
+  getMcpServerDisplayText(t, server, isBuiltInServer(server.name))
+
 const filteredServers = computed(() => {
   const query = searchQuery.value.trim().toLowerCase()
 
   return mcpStore.serverList.filter((server) => {
+    const displayText = getServerDisplayText(server)
     const matchesQuery =
       !query ||
-      server.name.toLowerCase().includes(query) ||
-      server.descriptions?.toLowerCase().includes(query)
+      [server.name, server.descriptions, displayText.name, displayText.description].some((text) =>
+        text?.toLowerCase().includes(query)
+      )
     const matchesFilter =
       activeFilter.value === 'all' ||
       (activeFilter.value === 'running' && server.isRunning) ||
@@ -722,8 +728,10 @@ defineExpose({
     <DcSheetPanel
       appearance="plain"
       :open="Boolean(selectedDetailServer)"
-      :title="selectedDetailServer?.name ?? ''"
-      :description="selectedDetailServer?.descriptions ?? ''"
+      :title="selectedDetailServer ? getServerDisplayText(selectedDetailServer).name : ''"
+      :description="
+        selectedDetailServer ? getServerDisplayText(selectedDetailServer).description : ''
+      "
       @update:open="closeDetail"
     >
       <div v-if="selectedDetailServer" class="flex flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
