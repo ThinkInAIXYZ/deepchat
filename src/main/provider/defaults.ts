@@ -767,6 +767,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'topxai',
+    name: 'TopxAI',
+    baseUrl: 'https://api.topxai.xyz/v1',
+    websites: {
+      official: 'https://api.topxai.xyz',
+      apiKey: 'https://api.topxai.xyz/keys',
+      docs: 'https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route',
+      models: 'https://api.topxai.xyz/pricing'
+    }
+  },
+  {
     id: 'cysuo',
     name: 'Cysuo',
     baseUrl: 'https://api.cysuo.com/v1',

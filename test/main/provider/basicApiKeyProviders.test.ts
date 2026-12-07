@@ -1305,6 +1305,45 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves TopxAI with key-gated OpenAI-compatible discovery', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'topxai')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'topx-pip', object: 'model', owned_by: 'topxai' },
+          { id: 'topx-arc', object: 'model', owned_by: 'topxai' },
+          { id: 'topx-orb', object: 'model', owned_by: 'topxai' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'topx-pip', providerId: 'topxai' }),
+      expect.objectContaining({ id: 'topx-arc', providerId: 'topxai' }),
+      expect.objectContaining({ id: 'topx-orb', providerId: 'topxai' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.topxai.xyz/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Brocoding with key-gated OpenAI-compatible discovery', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'brocoding')!
     expect(defaults).toBeDefined()
