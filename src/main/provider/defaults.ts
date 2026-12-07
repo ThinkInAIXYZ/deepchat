@@ -767,6 +767,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'ruapi',
+    name: 'RuAPI',
+    baseUrl: 'https://www.ruapi.ai/v1',
+    websites: {
+      official: 'https://www.ruapi.ai/?lng=en&utm_source=deepchat',
+      apiKey: 'https://www.ruapi.ai/register?lng=en&utm_source=deepchat',
+      docs: 'https://docs.ruapi.ai/en?utm_source=deepchat',
+      models: 'https://www.ruapi.ai/pricing?lng=en&utm_source=deepchat'
+    }
+  },
+  {
     id: 'cysuo',
     name: 'Cysuo',
     baseUrl: 'https://api.cysuo.com/v1',

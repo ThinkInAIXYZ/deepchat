@@ -1346,6 +1346,45 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves RuAPI with key-gated OpenAI-compatible discovery', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'ruapi')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek' },
+          { id: 'claude-haiku-5-5', object: 'model', owned_by: 'anthropic' },
+          { id: 'gpt-6-luna', object: 'model', owned_by: 'openai' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-flash', providerId: 'ruapi' }),
+      expect.objectContaining({ id: 'claude-haiku-5-5', providerId: 'ruapi' }),
+      expect.objectContaining({ id: 'gpt-6-luna', providerId: 'ruapi' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://www.ruapi.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
     const config = { ...defaults, apiKey: 'scoped-key' }

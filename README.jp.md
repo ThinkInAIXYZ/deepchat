@@ -549,6 +549,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/brocoding.svg" width="50" height="50" alt="Brocoding Icon"><br/>
       <a href="https://brocod.ing">Brocoding</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
+      <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a>
+    </td>
   </tr>
 
 </table>
