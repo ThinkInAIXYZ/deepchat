@@ -638,7 +638,7 @@
           "high": "High - 상세한 답변"
         }
       },
-      "resetToDefault": "기본값으로 재설정하십시오",
+      "resetToDefault": "기본값으로 재설정",
       "saveConfig": "구성 저장",
       "useModelDefault": "모델 기본 설정 사용",
       "currentUsingModelDefault": "현재 모델 기본 설정 사용 중",
@@ -652,14 +652,14 @@
       },
       "title": "사용자 정의 모델 매개 변수",
       "type": {
-        "description": "모델 유형을 선택하십시오",
+        "description": "모델 유형 선택",
         "label": "모델 유형",
         "options": {
           "chat": "언어 모델",
           "embedding": "임베드 모델",
           "imageGeneration": "이미지 생성 모델",
           "judgment": "판정 모델",
-          "rerank": "모델을 재정렬하십시오",
+          "rerank": "리랭크 모델",
           "videoGeneration": "비디오 생성 모델"
         }
       },
@@ -956,11 +956,11 @@
         "checking": "테스트 ...",
         "description": "연결 및 유용성 테스트 모델을 선택하십시오",
         "failed": "모델 테스트가 실패했습니다",
-        "model": "모델을 선택하십시오",
-        "modelPlaceholder": "테스트 할 모델을 선택하십시오",
+        "model": "모델 선택",
+        "modelPlaceholder": "테스트할 모델을 선택하세요",
         "noModels": "이 서비스 제공 업체에는 사용할 수있는 모델이 없습니다",
         "success": "모델 테스트가 성공했습니다",
-        "test": "테스트를 시작하십시오",
+        "test": "테스트 시작",
         "title": "모델 점검",
         "enabledOnly": "활성화된 모델만",
         "noMatch": "일치하는 모델이 없습니다"
@@ -985,10 +985,10 @@
     "azureApiVersion": "API 버전",
     "safety": {
       "title": "보안 설정",
-      "blockHighest": "높은 위험을 차단하십시오",
+      "blockHighest": "높은 위험 차단",
       "blockMost": "중간 위험을 차단합니다",
       "blockNone": "차단되지 않았습니다",
-      "blockSome": "낮은 위험을 차단하십시오"
+      "blockSome": "낮은 위험 차단"
     },
     "serverList": "서버 목록",
     "totalServers": "총 서버 수",
@@ -1055,7 +1055,7 @@
         "title": "제공자 설정 세부 정보"
       },
       "invalidKey": "잘못된 API 키",
-      "keyRequired": "API 키를 입력하십시오",
+      "keyRequired": "API 키를 입력하세요",
       "mcpSync": {
         "authenticationFailed": "인증 실패, API 키를 확인하십시오",
         "convertingServers": "서버 구성 변환 ...",
@@ -1074,7 +1074,7 @@
         "pageSize": "페이지 당 수량",
         "serverAlreadyExists": "서버가 이미 존재하고 가져 오기를 건너 뛰십시오",
         "skipped": "{count} 서비스를 건너 뛰십시오",
-        "sync": "동기화를 시작하십시오",
+        "sync": "동기화 시작",
         "syncComplete": "동기 완성",
         "syncing": "동기화...",
         "title": "MCP 서비스 동기화"
@@ -1230,8 +1230,8 @@
     "autoDetectDimensionsError": "임베디드 치수 고장을 자동으로 감지합니다",
     "fragmentsNumber": "요청 된 문서 조각의 수",
     "fragmentsNumberHelper": "요청 된 문서의 조각이 많을수록 더 많은 정보가 제공되지만 더 많은 토큰을 소비해야합니다.",
-    "selectRerankModel": "재주문 모델을 선택하십시오",
-    "rerankModel": "모델을 재정렬하십시오",
+    "selectRerankModel": "리랭크 모델 선택",
+    "rerankModel": "리랭크 모델",
     "embeddingModel": "임베드 모델",
     "return": "반품",
     "uploadHelper": "여기에서 파일을 업로드하거나 드래그하려면 클릭하십시오",
@@ -1246,23 +1246,23 @@
     "uploadError": "업로드 실패",
     "delete": "삭제",
     "reason": "이유",
-    "deleteSuccess": "성공적으로 삭제하십시오",
+    "deleteSuccess": "삭제되었습니다",
     "copy": "복사",
-    "copySuccess": "성공적으로 복사하십시오",
+    "copySuccess": "복사되었습니다",
     "source": "원천",
     "normalized": "L2 정규화",
     "normalizedHelper": "모델이 출력 벡터의 L2 정규화를 지원하는지 확인하십시오.",
     "dialog": {
       "beforequit": {
         "cancel": "취소",
-        "confirm": "확인하다",
+        "confirm": "확인",
         "title": "확인 확인",
         "description": "실행중인 지식 기반 작업이 있습니다. 소프트웨어를 종료 하시겠습니까? 소프트웨어를 다시 시작한 후 낙태 된 작업을 복원 할 수 있습니다."
       }
     },
     "searchError": "쿼리가 실패했습니다",
     "processing": "업로드",
-    "paused": "일시 정지를 업로드하십시오",
+    "paused": "업로드 일시 정지",
     "unknown": "알 수없는 상태",
     "reAddFile": {
       "title": "확인 확인",
@@ -1277,7 +1277,7 @@
     "separators": "블록 분리기",
     "separatorsHelper": "문서 분할 구분 기호, 단일 구분 기호는 큰따옴표(\"\")로 묶고, 구분 기호는 쉼표(,)로 구분합니다",
     "invalidSeparators": "잘못된 분리기",
-    "selectLanguage": "사전 설정을 선택하십시오",
+    "selectLanguage": "사전 설정을 선택하세요",
     "separatorsPreset": "사전 설정을로드합니다",
     "nowledgeMem": {
       "apiKey": "API 키",
@@ -1386,7 +1386,7 @@
       "browseHigress": "Higress MCP Marketplace를보십시오",
       "selectFolderError": "폴더 선택 오류",
       "folders": "폴더에 액세스 할 수 있습니다",
-      "addFolder": "폴더를 추가하십시오",
+      "addFolder": "폴더 추가",
       "noFoldersSelected": "폴더가 선택되지 않았습니다",
       "useE2B": "E2B 샌드 박스를 활성화하십시오",
       "e2bDescription": "E2B 샌드 박스를 사용하여 파이썬 코드를 실행하십시오",
@@ -1769,7 +1769,7 @@
     "fontSearchEmpty": "일치하는 글꼴이 없습니다.",
     "fontSearchPlaceholder": "글꼴 검색",
     "fontSystemLoading": "시스템 글꼴 로드 중...",
-    "fontTitle": "세례반",
+    "fontTitle": "글꼴",
     "fontUsageHint": "일부 인터페이스를 적용하려면 애플리케이션을 다시 시작해야 합니다. 글꼴을 사용할 수 없는 경우 자동으로 기본 글꼴로 돌아갑니다."
   },
   "shortcuts": {
@@ -1783,13 +1783,13 @@
     "deleteConversation": "대화 삭제",
     "goSettings": "열기 설정",
     "hideWindow": "창을 숨기십시오",
-    "quitApp": "프로그램을 종료하십시오",
+    "quitApp": "앱 종료",
     "toggleSidebar": "사이드바 표시/숨기기",
     "toggleWorkspace": "작업 영역 표시/숨기기",
     "toggleTerminal": "터미널 표시/숨기기",
-    "zoomIn": "글꼴을 확대하십시오",
-    "zoomOut": "글꼴을 줄입니다",
-    "zoomReset": "글꼴을 재설정하십시오",
+    "zoomIn": "글꼴 확대",
+    "zoomOut": "글꼴 축소",
+    "zoomReset": "글꼴 크기 초기화",
     "newWindow": "새 창을 엽니 다",
     "showHideWindow": "창을 표시/숨기기",
     "newConversation": "새로운 대화",
@@ -1818,7 +1818,7 @@
     "disabledDescription": "속도 제한 기능이 비활성화되었습니다"
   },
   "promptSetting": {
-    "resetToDefault": "기본 프롬프트 단어로 재설정하십시오",
+    "resetToDefault": "기본 프롬프트로 재설정",
     "resetToDefaultSuccess": "기본 시스템 프롬프트로 성공적으로 재설정되었습니다",
     "resetToDefaultFailed": "재설정에 실패했습니다. 다시 시도해 주세요"
   },
@@ -1826,7 +1826,7 @@
     "addEnv": "변수 추가",
     "args": "매개변수",
     "argsPlaceholder": "선택 사항이며 공백으로 구분됩니다. 매개변수를 그룹화하려면 따옴표를 사용하세요.",
-    "command": "주문하다",
+    "command": "명령어",
     "commandPlaceholder": "실행 파일 또는 스크립트 경로",
     "deleteSuccess": "에이전트가 삭제되었습니다.",
     "description": "DeepChat에서 시작된 로컬 에이전트 클라이언트 프로토콜 프록시를 관리합니다.",
