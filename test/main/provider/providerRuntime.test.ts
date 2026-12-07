@@ -333,14 +333,13 @@ describe('ProviderRuntime Integration Tests', () => {
           body: null,
           text: vi.fn().mockResolvedValue(body)
         }) as never
-      const probeModelNotFound = () =>
+      const probeModelNotFound = (location = 'us-central1', shortWording = false) =>
         probeResponse(
           404,
           JSON.stringify({
             error: {
               code: 404,
-              message:
-                'Publisher Model `projects/demo-project/locations/us-central1/publishers/google/models/deepchat-connection-check` was not found or your project does not have access to it.',
+              message: `Publisher Model \`projects/demo-project/locations/${location}/publishers/google/models/deepchat-connection-check\` ${shortWording ? 'not found.' : 'was not found or your project does not have access to it.'}`,
               status: 'NOT_FOUND'
             }
           })
@@ -366,7 +365,7 @@ describe('ProviderRuntime Integration Tests', () => {
           vi.mocked(global.fetch).mockImplementation(async (input) =>
             String(input).includes('/endpoints')
               ? probeResponse(403, 'Permission aiplatform.endpoints.list denied')
-              : probeModelNotFound()
+              : probeModelNotFound(location)
           )
           const completeDraft = vi.fn()
           providerRuntime.setNativeModels({ completeDraft } as never)
@@ -397,8 +396,40 @@ describe('ProviderRuntime Integration Tests', () => {
         }
       )
 
+      it('accepts the short Vertex missing-model wording', async () => {
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeModelNotFound('us-central1', true))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+        await expect(
+          providerRuntime.validateDraft(vertexDraft(), { loadModels: false })
+        ).resolves.toEqual({ isOk: true, errorMsg: null, models: [] })
+      })
+
+      it('rejects a missing-model response from a different region', async () => {
+        const body = JSON.stringify({
+          error: {
+            code: 404,
+            message:
+              'Publisher Model `projects/demo-project/locations/us-central1/publishers/google/models/deepchat-connection-check` was not found.',
+            status: 'NOT_FOUND'
+          }
+        })
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(404, body))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+        await expect(
+          providerRuntime.validateDraft(vertexDraft({ location: 'europe-west4' }), {
+            loadModels: false
+          })
+        ).resolves.toEqual({
+          isOk: false,
+          errorMsg: `Vertex AI check failed (404): ${body}`,
+          models: []
+        })
+      })
+
       it('sends the provider custom headers with the inference probe', async () => {
-        vi.mocked(global.fetch).mockResolvedValueOnce(probeModelNotFound())
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeModelNotFound('europe-west4'))
         providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
         const baseUrl =
           'https://europe-west4-aiplatform.googleapis.com/v1/projects/demo-project/locations/europe-west4/publishers/google'

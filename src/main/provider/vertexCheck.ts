@@ -24,12 +24,10 @@ export function vertexCredentialCheckUrl(provider: VERTEX_PROVIDER): string | un
   return `${root}/publishers/google/models/${PROBE_MODEL_ID}:generateContent`
 }
 
-// Vertex's model-lookup error names the missing publisher model, e.g.
-// "Publisher Model `projects/p/locations/l/publishers/google/models/<id>` was not found ...".
-// A gateway that echoes the request URL ("No route for POST /.../models/<id>:generateContent")
-// does not match.
+// Vertex's model-lookup error names the missing publisher model, with both "was not found"
+// and "not found." observed in production. A gateway that echoes the request URL does not match.
 const PROBE_MODEL_NOT_FOUND = new RegExp(
-  `^Publisher Model \`projects/[^/\`]+/locations/[^/\`]+/publishers/google/models/${PROBE_MODEL_ID}\` was not found`
+  `^Publisher Model \`projects/[^/\`]+/locations/([^/\`]+)/publishers/google/models/${PROBE_MODEL_ID}\` (?:was not found|not found)(?:[. ]|$)`
 )
 
 const parseJson = (body: string): unknown => {
@@ -44,14 +42,11 @@ const parseJson = (body: string): unknown => {
  * True only for Vertex's own model-lookup error for the probe model. A 404 from a gateway or a
  * wrong path never reached the model lookup, so it says nothing about the credential.
  */
-const isProbeModelNotFound = (body: string): boolean => {
+const isProbeModelNotFound = (body: string, location: string): boolean => {
   const error = (parseJson(body) as { error?: { status?: unknown; message?: unknown } } | undefined)
     ?.error
-  return (
-    error?.status === 'NOT_FOUND' &&
-    typeof error.message === 'string' &&
-    PROBE_MODEL_NOT_FOUND.test(error.message)
-  )
+  if (error?.status !== 'NOT_FOUND' || typeof error.message !== 'string') return false
+  return PROBE_MODEL_NOT_FOUND.exec(error.message)?.[1] === location
 }
 
 /** True when a successful response is a Vertex generateContent result, not a gateway page. */
@@ -96,7 +91,11 @@ export async function checkVertexCredentials(
   })
   const body = await response.text().catch(() => '')
   if (response.ok && isInferenceResponse(body)) return
-  if (response.status === 404 && isProbeModelNotFound(body)) return
+  if (
+    response.status === 404 &&
+    isProbeModelNotFound(body, resolveVertexSettings(provider).location)
+  )
+    return
   const detail = body.slice(0, 300)
   throw new Error(`Vertex AI check failed (${response.status})${detail ? `: ${detail}` : ''}`)
 }
