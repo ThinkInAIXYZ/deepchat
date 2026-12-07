@@ -30,7 +30,11 @@ import { getGlobalChatGPTAuth } from '../../provider/auth/chatgpt'
 import { CHATGPT_API_BASE_URL } from '../../provider/auth/chatgpt/constants'
 import type { ProviderLocalePort } from '../ports'
 import type { ProviderTransportKind } from '../providerEndpoints'
-import { normalizeAzureBaseUrl, normalizeGeminiBaseUrl } from '../providerEndpoints'
+import {
+  normalizeAmuxBaseUrl,
+  normalizeAzureBaseUrl,
+  normalizeGeminiBaseUrl
+} from '../providerEndpoints'
 import {
   resolveAiSdkProviderDefinition,
   type AiSdkCredentialStrategy,
@@ -199,6 +203,10 @@ export class AiSdkProvider extends BaseLLMProvider {
       /^https:\/\/api\.fireworks\.ai\/inference\/?$/.test(base.baseUrl)
     ) {
       base.baseUrl = 'https://api.fireworks.ai/inference/v1'
+    }
+
+    if (base.id.trim().toLowerCase() === 'amuxai') {
+      base.baseUrl = normalizeAmuxBaseUrl(base.baseUrl)
     }
 
     if (shouldUseXaiGrokOAuthFetch(base)) {
@@ -1545,14 +1553,9 @@ export class AiSdkProvider extends BaseLLMProvider {
       })
   }
 
-  private getAmuxBaseUrl(): string {
-    const normalized = this.provider.baseUrl?.trim().replace(/\/+$/, '')
-    return normalized || 'https://gateway.amux.ai/v1'
-  }
-
   private async fetchAmuxModels(): Promise<MODEL_META[]> {
     const payload = await this.requestProviderJson<unknown>(
-      `${this.getAmuxBaseUrl()}/models`,
+      `${normalizeAmuxBaseUrl(this.provider.baseUrl)}/models`,
       { method: 'GET' },
       this.getModelFetchTimeout(),
       { providerKind: this.definition.runtimeKind }
@@ -2005,7 +2008,11 @@ export class AiSdkProvider extends BaseLLMProvider {
           isValid?: unknown
           remaining?: unknown
           balance?: unknown
-        } | null>(`${this.getAmuxBaseUrl()}/usage`, { method: 'GET' }, this.getModelFetchTimeout())
+        } | null>(
+          `${normalizeAmuxBaseUrl(this.provider.baseUrl)}/usage`,
+          { method: 'GET' },
+          this.getModelFetchTimeout()
+        )
         if (!usage || usage.isValid !== true) {
           throw new Error('Invalid Amux AI usage response')
         }
