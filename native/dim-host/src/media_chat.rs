@@ -260,20 +260,35 @@ fn detect_image_limit_error(
     if !eligible_status || request_images <= 1 {
         return None;
     }
-    std::iter::once(message.as_str())
-        .chain(
-            failure
-                .as_ref()
-                .and_then(|info| info.reason.as_deref())
-                .into_iter(),
-        )
+    let mut best: Option<crate::media_history::DetectedImageLimit> = None;
+    for text in std::iter::once(message.as_str())
+        .chain(failure.as_ref().and_then(|info| info.reason.as_deref()))
         .chain(
             failure
                 .as_ref()
                 .into_iter()
                 .flat_map(|info| info.cause.iter().map(String::as_str)),
         )
-        .find_map(|text| crate::media_history::parse_image_limit_error(text, request_images))
+    {
+        if let Some(detected) =
+            crate::media_history::parse_image_limit_error(text, request_images)
+        {
+            best = match (best, detected) {
+                (
+                    Some(crate::media_history::DetectedImageLimit::Explicit(prev)),
+                    crate::media_history::DetectedImageLimit::Explicit(next),
+                ) => Some(crate::media_history::DetectedImageLimit::Explicit(
+                    prev.min(next),
+                )),
+                (
+                    Some(crate::media_history::DetectedImageLimit::Explicit(prev)),
+                    crate::media_history::DetectedImageLimit::AtMost(_),
+                ) => Some(crate::media_history::DetectedImageLimit::Explicit(prev)),
+                (_, next) => Some(next),
+            };
+        }
+    }
+    best
 }
 
 fn can_compact_images_below_limit(request: &ModelRequest, limit: usize) -> bool {
@@ -1173,6 +1188,26 @@ mod tests {
         };
         assert_eq!(
             detect_image_limit_error(&request, &error),
+            Some(crate::media_history::DetectedImageLimit::Explicit(4))
+        );
+
+        // When top-level message is numberless ("Too many images in prompt") but `reason` or
+        // `cause` gives an explicit numeric cap, prefer the explicit cap across all fields.
+        let mut explicit_cause_facts = ModelFailureFacts::unknown(Some(
+            "Too many images in prompt".into(),
+        ));
+        explicit_cause_facts.kind = ModelFailureKind::InvalidRequest;
+        explicit_cause_facts.status = Some(400);
+        explicit_cause_facts.cause = vec!["At most 4 image(s) may be provided in one prompt.".into()];
+        let multi_field_error = HostError::Failed {
+            kind: HostErrorKind::InvalidRequest,
+            message: "Too many images in prompt".into(),
+            budget: None,
+            model: Some(Box::new(explicit_cause_facts)),
+            presentation: None,
+        };
+        assert_eq!(
+            detect_image_limit_error(&request, &multi_field_error),
             Some(crate::media_history::DetectedImageLimit::Explicit(4))
         );
 

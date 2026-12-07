@@ -326,14 +326,40 @@ fn find_standalone_numbers(text: &str) -> Vec<(usize, usize, usize)> {
         let end = index;
         let preceded = start > 0 && is_ident_byte(bytes[start - 1]);
         let followed = end < bytes.len() && is_ident_byte(bytes[end]);
+        let part_of_decimal = (start >= 2
+            && bytes[start - 1] == b'.'
+            && bytes[start - 2].is_ascii_digit())
+            || (end + 1 < bytes.len()
+                && bytes[end] == b'.'
+                && bytes[end + 1].is_ascii_digit());
         if !preceded
             && !followed
+            && !part_of_decimal
             && let Ok(value) = text[start..end].parse::<usize>()
         {
             out.push((start, end, value));
         }
     }
     out
+}
+
+fn split_diagnostic_clauses(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut clauses = Vec::new();
+    let mut start = 0usize;
+    for (idx, &byte) in bytes.iter().enumerate() {
+        let is_decimal_dot = byte == b'.'
+            && idx > 0
+            && bytes[idx - 1].is_ascii_digit()
+            && idx + 1 < bytes.len()
+            && bytes[idx + 1].is_ascii_digit();
+        if matches!(byte, b';' | b'\n') || (byte == b'.' && !is_decimal_dot) {
+            clauses.push(&text[start..idx]);
+            start = idx + 1;
+        }
+    }
+    clauses.push(&text[start..]);
+    clauses
 }
 
 fn next_word(text: &str) -> &str {
@@ -413,7 +439,6 @@ fn is_limit_connector_word(word: &str) -> bool {
             | "per"
             | "prompt"
             | "request"
-            | "message"
             | "turn"
             | "call"
             | "input"
@@ -433,24 +458,124 @@ fn is_limit_connector_word(word: &str) -> bool {
     )
 }
 
+const NON_PROMPT_SCOPE_MARKERS: &[&str] = &[
+    "per minute",
+    "per second",
+    "per hour",
+    "per day",
+    "per sec",
+    "per min",
+    "per hr",
+    "/min",
+    "/sec",
+    "/hr",
+    "/hour",
+    "/day",
+    "a minute",
+    "a second",
+    "an hour",
+    "a day",
+    "per message",
+    "in a message",
+    "in one message",
+    "in a single message",
+];
+
+fn trim_leading_delim(text: &str) -> &str {
+    text.trim_start_matches(|c: char| {
+        c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '-' | ',')
+    })
+}
+
+fn strip_image_noun(text: &str) -> Option<&str> {
+    let trimmed = trim_leading_delim(text);
+    for noun in ["image(s)", "images", "image_urls", "image_url", "image"] {
+        if let Some(rest) = trimmed.strip_prefix(noun)
+            && !rest
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        {
+            return Some(trim_leading_delim(rest));
+        }
+    }
+    None
+}
+
+fn text_before_parenthetical(text: &str) -> &str {
+    text.split_once('(').map_or(text, |(head, _)| head)
+}
+
+fn has_non_prompt_image_tail(tail_after_image: &str) -> bool {
+    const NON_COUNT_IMAGE_NOUNS: &[&str] = &[
+        "placeholder",
+        "tag",
+        "slot",
+        "marker",
+        "size",
+        "width",
+        "height",
+        "dimension",
+        "resolution",
+        "format",
+        "byte",
+        "pixel",
+    ];
+    if NON_COUNT_IMAGE_NOUNS
+        .iter()
+        .any(|word| tail_after_image.starts_with(word))
+    {
+        return true;
+    }
+    let scope = text_before_parenthetical(tail_after_image);
+    NON_PROMPT_SCOPE_MARKERS
+        .iter()
+        .any(|marker| scope.contains(marker))
+}
+
+fn preceded_by_rate_limit(prefix: &str) -> bool {
+    let mut trimmed = prefix.trim_end_matches(|c: char| {
+        c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '=' | '-')
+    });
+    for connector in ["of", "is", "at", "to"] {
+        if let Some(rest) = trimmed.strip_suffix(connector)
+            && !rest
+                .as_bytes()
+                .last()
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            trimmed = rest.trim_end_matches(|c: char| {
+                c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '=' | '-')
+            });
+        }
+    }
+    trimmed.ends_with("rate limit") || trimmed.ends_with("rate-limit") || trimmed.ends_with("rate_limit")
+}
+
+fn contains_time_window_or_non_prompt_scope(clause: &str) -> bool {
+    clause.contains("rate limit")
+        || clause.contains("rate-limit")
+        || clause.contains("rate_limit")
+        || NON_PROMPT_SCOPE_MARKERS
+            .iter()
+            .any(|marker| clause.contains(marker))
+}
+
 fn has_non_image_following_unit(after_num: &str) -> bool {
     if is_non_image_unit_word(next_word(after_num)) {
         return true;
     }
-    let trimmed = after_num.trim_start_matches(|c: char| {
-        c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '-' | ',')
-    });
-    trimmed.starts_with("image placeholder")
-        || trimmed.starts_with("images placeholder")
-        || trimmed.starts_with("image(s) placeholder")
-        || trimmed.starts_with("image tag")
-        || trimmed.starts_with("images tag")
-        || trimmed.starts_with("image slot")
-        || trimmed.starts_with("images slot")
-        || trimmed.starts_with("per minute")
-        || trimmed.starts_with("per second")
-        || trimmed.starts_with("per hour")
-        || trimmed.starts_with("per day")
+    let scope = text_before_parenthetical(trim_leading_delim(after_num));
+    if NON_PROMPT_SCOPE_MARKERS
+        .iter()
+        .any(|marker| scope.starts_with(marker))
+    {
+        return true;
+    }
+    if let Some(tail_after_image) = strip_image_noun(after_num) {
+        return has_non_prompt_image_tail(tail_after_image);
+    }
+    false
 }
 
 fn direct_number_after_marker(tail: &str) -> Option<usize> {
@@ -533,13 +658,11 @@ fn contains_size_or_non_count_unit(clause: &str) -> bool {
     false
 }
 
-/// Extracts an explicit positive per-prompt image cap from a single clause when the number is
-/// grammatically bound to an image-count expression. Returns `Some(cap)` even if
-/// `cap >= request_images` so callers can distinguish an admitting cap from a numberless overflow.
-fn extract_clause_image_cap(clause: &str) -> Option<usize> {
-    // Pattern 1: `<cap_prefix> <N> image...` (e.g. "at most 64 image(s)", "up to 4 images",
-    // "more than 10 image_url", "max 4 images"). The number must immediately precede `image`,
-    // preventing unrelated counts such as "Image #1 failed validation: at most 4 retries".
+/// Pattern 1: `<cap_prefix> <N> image...` (e.g. "at most 64 image(s)", "up to 4 images",
+/// "more than 10 image_url", "max 4 images"). Because `<N>` is directly bound to `image(s)` and
+/// non-count / time-window / per-message tails are excluded, this safely extracts the image cap
+/// even when the same clause also carries a parenthetical size or rate-limit note.
+fn extract_before_image_cap(clause: &str) -> Option<usize> {
     const BEFORE_IMAGE_PREFIXES: &[&str] = &[
         "at most",
         "up to",
@@ -568,42 +691,37 @@ fn extract_clause_image_cap(clause: &str) -> Option<usize> {
         if value < 1 {
             continue;
         }
-        let after = clause[num_end..].trim_start_matches(|c: char| {
-            c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '-')
+        let Some(tail_after_image) = strip_image_noun(&clause[num_end..]) else {
+            continue;
+        };
+        if has_non_prompt_image_tail(tail_after_image) {
+            continue;
+        }
+        let before = clause[..num_start].trim_end_matches(|c: char| {
+            c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '=' | '-')
         });
-        if after.starts_with("image")
-            && !after.starts_with("image placeholder")
-            && !after.starts_with("images placeholder")
-            && !after.starts_with("image(s) placeholder")
-            && !after.starts_with("image tag")
-            && !after.starts_with("image slot")
+        if preceded_by_rate_limit(before) {
+            continue;
+        }
+        if BEFORE_IMAGE_PREFIXES
+            .iter()
+            .any(|prefix| before.ends_with(prefix))
+            || tail_after_image.starts_with("may be provided")
+            || tail_after_image.starts_with("per prompt")
+            || tail_after_image.starts_with("per request")
+            || tail_after_image.starts_with("allowed")
+            || tail_after_image.starts_with("limit")
         {
-            let before = clause[..num_start].trim_end_matches(|c: char| {
-                c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '=' | '-')
-            });
-            if BEFORE_IMAGE_PREFIXES
-                .iter()
-                .any(|prefix| before.ends_with(prefix))
-                || after.starts_with("image(s) may be provided")
-                || after.starts_with("image(s) per ")
-                || after.starts_with("images per ")
-                || after.starts_with("image per ")
-                || after.starts_with("image(s) allowed")
-                || after.starts_with("images allowed")
-                || after.starts_with("image limit")
-                || after.starts_with("images limit")
-            {
-                return Some(value);
-            }
+            return Some(value);
         }
     }
+    None
+}
 
-    // Pattern 2: `<explicit_limit_phrase> <connectors> <N>` within the same clause
-    // (e.g. "maximum number of images (100)", "image limit: 64", "images per prompt is 4").
-    // Excludes bare count subjects ("image count", "number of images") and requires only
-    // limit-binding connectors between the phrase and `<N>` so submitted or placeholder counts
-    // (e.g. "Image count 12 exceeds ...", "Image count must match the 2 placeholders ...")
-    // cannot be misread as a provider cap.
+/// Patterns 2 & 3: `<explicit_limit_phrase> <connectors> <N>` and clause-level image-count
+/// comparisons (e.g. "maximum number of images (100)", "Image count 12 exceeds the maximum
+/// allowed 4", "Image count 12 exceeds limit of 4").
+fn extract_after_marker_image_cap(clause: &str) -> Option<usize> {
     const EXPLICIT_LIMIT_PHRASES: &[&str] = &[
         "maximum number of image",
         "max number of image",
@@ -614,10 +732,8 @@ fn extract_clause_image_cap(clause: &str) -> Option<usize> {
         "max image",
         "images per prompt",
         "images per request",
-        "images per message",
         "image(s) per prompt",
         "image(s) per request",
-        "image(s) per message",
     ];
     for phrase in EXPLICIT_LIMIT_PHRASES {
         for (pos, _) in clause.match_indices(phrase) {
@@ -627,9 +743,6 @@ fn extract_clause_image_cap(clause: &str) -> Option<usize> {
         }
     }
 
-    // Pattern 3: Image-count comparison in the same clause
-    // (e.g. "Prompt contains 65 images, maximum allowed is 64",
-    // "Image count 12 exceeds the maximum allowed 4", "Image count 12 exceeds limit of 4").
     const COUNT_SUBJECTS: &[&str] = &["number of image", "image count", "images count"];
     let has_explicit_count_subject = COUNT_SUBJECTS
         .iter()
@@ -727,7 +840,7 @@ fn is_negated_limit_clause(clause: &str) -> bool {
 }
 
 fn matches_image_count_overflow_phrase(clause: &str) -> bool {
-    if is_negated_limit_clause(clause) {
+    if is_negated_limit_clause(clause) || contains_time_window_or_non_prompt_scope(clause) {
         return false;
     }
     const DIRECT_OVERFLOW_PHRASES: &[&str] = &["too many image", "too_many_image"];
@@ -750,10 +863,8 @@ fn matches_image_count_overflow_phrase(clause: &str) -> bool {
         "max image",
         "images per prompt",
         "images per request",
-        "images per message",
         "image(s) per prompt",
         "image(s) per request",
-        "image(s) per message",
         "image(s) may be provided",
     ];
     const OVERFLOW_PREDICATES: &[&str] = &[
@@ -802,20 +913,27 @@ pub(crate) fn parse_image_limit_error(
     let mut saw_admitting_cap = false;
     let mut saw_numberless_overflow = false;
 
-    for clause in lower.split(['.', ';', '\n']) {
+    for clause in split_diagnostic_clauses(&lower) {
         if !clause.contains("image")
-            || contains_size_or_non_count_unit(clause)
+            || clause.contains("placeholder")
             || is_negated_limit_clause(clause)
         {
             continue;
         }
-        if let Some(cap) = extract_clause_image_cap(clause) {
+        let cap = extract_before_image_cap(clause).or_else(|| {
+            (!contains_size_or_non_count_unit(clause))
+                .then(|| extract_after_marker_image_cap(clause))
+                .flatten()
+        });
+        if let Some(cap) = cap {
             if cap < request_images {
                 explicit_cap = Some(explicit_cap.map_or(cap, |prev| prev.min(cap)));
             } else {
                 saw_admitting_cap = true;
             }
-        } else if matches_image_count_overflow_phrase(clause) {
+        } else if !contains_size_or_non_count_unit(clause)
+            && matches_image_count_overflow_phrase(clause)
+        {
             saw_numberless_overflow = true;
         }
     }
@@ -1067,6 +1185,17 @@ mod tests {
             Some(DetectedImageLimit::Explicit(4))
         );
         assert_eq!(
+            parse_image_limit_error(
+                "At most 4 images per prompt (each image must be under 20 MB)",
+                5
+            ),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
+            parse_image_limit_error("Image limit: 4. Request rejected.", 5),
+            Some(DetectedImageLimit::Explicit(4))
+        );
+        assert_eq!(
             parse_image_limit_error("gpt-4o: Too many images in prompt", 12),
             Some(DetectedImageLimit::AtMost(11))
         );
@@ -1074,8 +1203,39 @@ mod tests {
             parse_image_limit_error("Image limit exceeded", 5),
             Some(DetectedImageLimit::AtMost(4))
         );
-        // Non-count, prompt-specific placeholder, negated, rate-limit-only, and admitting-cap
-        // diagnostics must never learn a bogus cap.
+        // Non-count, prompt-specific placeholder, negated, rate-limit, decimal size, per-message,
+        // and admitting-cap diagnostics must never learn a bogus per-prompt cap.
+        assert_eq!(
+            parse_image_limit_error(
+                "Images rejected: rate limit of 10 images per minute was exceeded",
+                12
+            ),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("At most 10 images per minute", 12),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("At most 10 images per hour", 12),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("Image limit per minute exceeded", 5),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("At most 4 images are allowed per minute", 6),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("At most 4 images per message", 5),
+            None
+        );
+        assert_eq!(
+            parse_image_limit_error("Image limit: 4.5 MB", 5),
+            None
+        );
         assert_eq!(
             parse_image_limit_error(
                 "Image count must match the 2 placeholders in this prompt, received 3.",
