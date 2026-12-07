@@ -220,6 +220,12 @@
       "desc": "Permita que los modelos operen aplicaciones macOS como Calendario, Contactos, Correo, Mapas, Notas y Recordatorios."
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — búsqueda web sin clave de API",
+      "desc": "Ejecuta localmente con uvx el servidor MCP de terceros WebRouter. Las búsquedas y lecturas de páginas se envían a servicios externos de búsqueda y extracción. Funciona sin clave de API. Para usar un servicio con clave, añade su clave de API a las variables de entorno de este servidor; ese proveedor factura esas llamadas. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "No hay prompts disponibles",
     "noDescription": "Aún no hay descripción",

@@ -220,6 +220,12 @@
       "desc": "Modellerin Takvim, Kişiler, Mail, Haritalar, Notlar ve Anımsatıcılar gibi macOS uygulamalarını çalıştırmasına izin verin."
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — API anahtarı gerektirmeyen web araması",
+      "desc": "Üçüncü taraf WebRouter MCP sunucusunu uvx ile yerel olarak çalıştırır. Aramalar ve sayfa okumaları harici arama ve kazıma servislerine gönderilir. API anahtarı olmadan çalışır. Anahtar gerektiren bir servisi kullanmak için API anahtarını bu sunucunun ortam değişkenlerine ekleyin; bu çağrılar o sağlayıcı tarafından ücretlendirilir. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Hayır prompt Mevcut",
     "noDescription": "Henüz açıklama yok",

@@ -220,6 +220,12 @@
       "desc": "Permette al modello di usare funzioni di sistema macOS come Calendario, Contatti, Mail, Mappe, Note e Promemoria"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — ricerca web senza chiave API",
+      "desc": "Esegue localmente con uvx il server MCP di terze parti WebRouter. Le ricerche e le letture delle pagine vengono inviate a servizi esterni di ricerca ed estrazione. Funziona senza chiave API. Per usare un servizio con chiave, aggiungi la sua chiave API alle variabili d'ambiente di questo server; quel fornitore addebita tali chiamate. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Nessun Prompt disponibile",
     "noDescription": "Nessuna descrizione",

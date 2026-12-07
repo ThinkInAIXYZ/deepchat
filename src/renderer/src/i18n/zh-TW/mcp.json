@@ -220,6 +220,12 @@
       "name": "macOS系統助手"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — 無需 API Key 的網頁搜尋",
+      "desc": "透過 uvx 在本機執行第三方 WebRouter MCP 服務。搜尋與網頁讀取請求會傳送至外部搜尋與擷取後端。無需 API Key 即可使用。如需使用需要 Key 的後端，請在此服務的環境變數中加入其 API Key，相關呼叫由該服務商計費。https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "暫無可用的 Prompts",
     "noDescription": "暫無描述",

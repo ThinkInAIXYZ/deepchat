@@ -220,6 +220,12 @@
       "desc": "Benarkan model mengendalikan kalendar, kenalan, e-mel, peta, memo, peringatan dan fungsi sistem lain macOS"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — carian web tanpa kunci API",
+      "desc": "Menjalankan pelayan MCP pihak ketiga WebRouter secara setempat dengan uvx. Carian dan bacaan halaman dihantar ke perkhidmatan carian dan pengikisan luaran. Berfungsi tanpa kunci API. Untuk menggunakan perkhidmatan berkunci, tambahkan kunci API-nya ke pemboleh ubah persekitaran pelayan ini; pembekal itu mengenakan caj bagi panggilan tersebut. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Tiada Prompts tersedia lagi",
     "noDescription": "Tiada penerangan lagi",

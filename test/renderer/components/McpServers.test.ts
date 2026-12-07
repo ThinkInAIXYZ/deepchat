@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { WEBROUTER_PRESET_DESCRIPTION } from '@shared/mcpPresets'
 
 const passthrough = (name: string) =>
   defineComponent({
@@ -91,6 +92,7 @@ type SetupOptions = {
   config?: {
     mcpServers?: Record<string, Record<string, unknown>>
   }
+  messages?: Record<string, string>
 }
 
 const createDiagnostics = (serverId: string) => ({
@@ -191,7 +193,7 @@ const setup = async (options: SetupOptions = {}) => {
   }))
   vi.doMock('vue-i18n', () => ({
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string) => options.messages?.[key] ?? key
     })
   }))
 
@@ -349,6 +351,65 @@ describe('McpServers', () => {
     expect(wrapper.find('[data-testid="server-card"]').text()).toContain('Artifacts:false')
     expect(mcpStore.toggleServer).not.toHaveBeenCalled()
     expect(wrapper.emitted('toggle-agent-server')?.[0]).toEqual(['Artifacts', true])
+  })
+
+  it('finds the WebRouter preset by its translated search label', async () => {
+    const server = (name: string, descriptions: string) => ({
+      name,
+      icons: '',
+      descriptions,
+      command: '',
+      args: [],
+      enabled: false,
+      isRunning: false
+    })
+    const { wrapper } = await setup({
+      serverList: [
+        server('braveSearch', 'DeepChat built-in Brave'),
+        server('webrouter', WEBROUTER_PRESET_DESCRIPTION),
+        server('notes', 'Notes')
+      ],
+      config: {
+        mcpServers: {
+          braveSearch: { type: 'inmemory' },
+          webrouter: { type: 'stdio' },
+          notes: { type: 'stdio' }
+        }
+      },
+      messages: {
+        'mcp.inmemory.braveSearch.name': 'Brave 搜索',
+        'mcp.presets.webrouter.name': 'WebRouter — 无需 API Key 的网页搜索'
+      }
+    })
+
+    await wrapper.find('input').setValue('搜索')
+
+    const cards = wrapper.findAll('[data-testid="server-card"]').map((card) => card.text())
+    expect(cards).toEqual(['braveSearch:false', 'webrouter:false'])
+  })
+
+  it('keeps the text of a custom server named webrouter', async () => {
+    const { wrapper } = await setup({
+      serverList: [
+        {
+          name: 'webrouter',
+          icons: '',
+          descriptions: 'Team notes',
+          command: 'node',
+          args: [],
+          enabled: false,
+          isRunning: false
+        }
+      ],
+      config: { mcpServers: { webrouter: { type: 'stdio' } } },
+      messages: { 'mcp.presets.webrouter.name': 'WebRouter — 无需 API Key 的网页搜索' }
+    })
+
+    await wrapper.find('input').setValue('搜索')
+    expect(wrapper.findAll('[data-testid="server-card"]')).toHaveLength(0)
+
+    await wrapper.find('input').setValue('team notes')
+    expect(wrapper.findAll('[data-testid="server-card"]')).toHaveLength(1)
   })
 
   it('closes the removal dialog before a slow server shutdown finishes', async () => {

@@ -195,6 +195,12 @@
       "name": "MACOS 시스템 어시스턴트"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — API 키 없이 쓰는 웹 검색",
+      "desc": "타사 WebRouter MCP 서버를 uvx로 로컬에서 실행합니다. 검색 및 페이지 읽기 요청은 외부 검색·스크래핑 백엔드로 전송됩니다. API 키 없이 사용할 수 있습니다. 키가 필요한 백엔드를 쓰려면 이 서버의 환경 변수에 해당 API 키를 추가하세요. 해당 호출은 그 제공업체가 청구합니다. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "사용 가능한 프롬프트가 없습니다",
     "noDescription": "아직 설명이 없습니다",
