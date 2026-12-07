@@ -427,21 +427,22 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(completions).not.toHaveBeenCalled()
     })
 
-    it('does not send text to a disabled AssetFeed provider or model', async () => {
-      const send = vi.spyOn(AiSdkProvider.prototype, 'embedAssetFeed').mockResolvedValue([[1]])
-      mockProviderSettings.getProviderById = vi
-        .fn()
-        .mockReturnValue({ ...mockProvider, id: 'assetfeed', enable: false })
-      await expect(providerRuntime.getEmbeddings('assetfeed', 'm', ['secret'])).rejects.toThrow(
-        'Provider is unavailable'
+    it('sends AssetFeed input type and dimensions through the native embedding request', async () => {
+      const send = vi.spyOn(AiSdkProvider.prototype, 'embedAssetFeed')
+      const embed = vi.fn().mockResolvedValue({ vectors: [[1, 0]] })
+      const model = { providerId: 'native-provider', modelId: 'native-model' }
+      providerRuntime.setNativeEmbedding(
+        new DimEmbeddingModels({ models: { admit: async () => model }, bridge: { embed } })
       )
-      mockProviderSettings.getProviderById = vi
-        .fn()
-        .mockReturnValue({ ...mockProvider, id: 'assetfeed', enable: true })
-      mockProviderSettings.getModelStatus = vi.fn().mockReturnValue(false)
-      await expect(providerRuntime.getEmbeddings('assetfeed', 'm', ['secret'])).rejects.toThrow(
-        'Model is disabled'
-      )
+      await providerRuntime.getEmbeddings('assetfeed', 'm', ['q'], undefined, 'query', 2)
+      await providerRuntime.getEmbeddings('mock-openai-api', 'm', ['d'], undefined, 'document', 2)
+      expect(embed.mock.calls.map((call) => call[3])).toEqual([
+        { inputType: 'query', dimensions: 2 },
+        undefined
+      ])
+      await expect(
+        providerRuntime.getEmbeddings('assetfeed', 'm', ['q'], undefined, 'query', 3)
+      ).rejects.toThrow('Invalid native embedding dimensions')
       expect(send).not.toHaveBeenCalled()
       send.mockRestore()
     })

@@ -2031,7 +2031,7 @@ export class AiSdkProvider extends BaseLLMProvider {
     }
   }
 
-  // AssetFeed serves embeddings only; the native embedding host cannot send its `input_type`.
+  // Key check only; knowledge-base and memory embeddings go through the native embedding host.
   public async embedAssetFeed(
     modelId: string,
     texts: string[],

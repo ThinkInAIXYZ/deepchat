@@ -74,10 +74,8 @@ describe('MemoryProviderGateway', () => {
   })
 
   it('maps the memory purpose to the embedding purpose', async () => {
-    const { gateway, getEmbeddings } = (() => {
-      const getEmbeddings = vi.fn(async () => [[1]])
-      return { ...makeGateway({ getEmbeddings }), getEmbeddings }
-    })()
+    const getEmbeddings = vi.fn<MemoryProviderGatewayDeps['getEmbeddings']>(async () => [[1]])
+    const { gateway } = makeGateway({ getEmbeddings })
     await gateway.getEmbeddings('a', 'p', 'm', ['q'], 'query-embedding')
     await gateway.getEmbeddings('a', 'p', 'm', ['d'], 'embedding-batch')
     expect(getEmbeddings.mock.calls.map((call) => call[4])).toEqual(['query', 'document'])

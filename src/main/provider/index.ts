@@ -64,7 +64,6 @@ import type {
   ProviderLocalePort
 } from './ports'
 import { resolveAiSdkProviderDefinition } from './providerRegistry'
-import { AiSdkProvider } from './providers/aiSdkProvider'
 import { PROVIDER_CONNECTION_TIMEOUT_MS } from './providerService'
 import { AcpProvider } from './providers/acpProvider'
 import type { OllamaProvider } from './providers/ollamaProvider'
@@ -1021,18 +1020,9 @@ export class ProviderRuntime
     purpose?: 'query' | 'document',
     dimensions?: number
   ): Promise<number[][]> {
-    if (providerId === 'assetfeed') {
-      // Same admission as the native path: a disabled provider or model must not receive text.
-      if (!this.providerSettings.getProviderById(providerId)?.enable)
-        throw new Error('Provider is unavailable')
-      if (!this.providerSettings.getModelStatus(providerId, modelId))
-        throw new Error('Model is disabled')
-      const instance = this.getProviderInstance(providerId)
-      if (instance instanceof AiSdkProvider) {
-        return instance.embedAssetFeed(modelId, texts, { inputType: purpose, dimensions, signal })
-      }
-    }
-    return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal)
+    // Only AssetFeed reads input_type and dimensions; other APIs may reject unknown fields.
+    const options = providerId === 'assetfeed' ? { inputType: purpose, dimensions } : undefined
+    return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal, options)
   }
 
   async getDimensions(
