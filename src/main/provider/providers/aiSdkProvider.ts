@@ -1545,8 +1545,19 @@ export class AiSdkProvider extends BaseLLMProvider {
       })
   }
 
+  private getAmuxBaseUrl(): string {
+    const normalized = this.provider.baseUrl?.trim().replace(/\/+$/, '')
+    return normalized || 'https://gateway.amux.ai/v1'
+  }
+
   private async fetchAmuxModels(): Promise<MODEL_META[]> {
-    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const payload = await this.requestProviderJson<unknown>(
+      `${this.getAmuxBaseUrl()}/models`,
+      { method: 'GET' },
+      this.getModelFetchTimeout(),
+      { providerKind: this.definition.runtimeKind }
+    )
+    const records = toModelRecordArray(payload)
     const models: MODEL_META[] = []
     for (const model of records) {
       const modelId = typeof model.id === 'string' ? model.id.trim() : ''
@@ -1990,12 +2001,11 @@ export class AiSdkProvider extends BaseLLMProvider {
         const credentialError = this.validateCredentials('api-key')
         if (credentialError) throw new Error(credentialError)
 
-        const baseUrl = (this.provider.baseUrl || 'https://gateway.amux.ai/v1').replace(/\/+$/, '')
         const usage = await this.requestProviderJson<{
           isValid?: unknown
           remaining?: unknown
           balance?: unknown
-        } | null>(`${baseUrl}/usage`, { method: 'GET' }, this.getModelFetchTimeout())
+        } | null>(`${this.getAmuxBaseUrl()}/usage`, { method: 'GET' }, this.getModelFetchTimeout())
         if (!usage || usage.isValid !== true) {
           throw new Error('Invalid Amux AI usage response')
         }

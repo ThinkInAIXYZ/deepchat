@@ -2744,5 +2744,31 @@ describe('basic API-key provider registrations', () => {
 
     fetchMock.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
     await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+
+    fetchMock.mockClear()
+    const emptyBaseUrlProvider = new AiSdkProvider(
+      { ...config, baseUrl: '   ' },
+      createProviderSettings()
+    )
+    await expect(emptyBaseUrlProvider.fetchModels({ suppressErrors: false })).resolves.toHaveLength(
+      2
+    )
+    await expect(emptyBaseUrlProvider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://gateway.amux.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer amux-test-key' })
+      })
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://gateway.amux.ai/v1/usage',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer amux-test-key' })
+      })
+    )
   })
 })
