@@ -1362,9 +1362,20 @@ describe('basic API-key provider registrations', () => {
       Response.json({
         object: 'list',
         data: [
-          { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek' },
-          { id: 'claude-haiku-5-5', object: 'model', owned_by: 'anthropic' },
-          { id: 'gpt-6-luna', object: 'model', owned_by: 'openai' }
+          { id: 'deepseek-flash', owned_by: 'deepseek', supported_endpoint_types: ['openai'] },
+          {
+            id: 'claude-haiku-5-5',
+            owned_by: 'anthropic',
+            supported_endpoint_types: ['anthropic', 'openai']
+          },
+          { id: 'gpt-6-luna', owned_by: 'openai' },
+          { id: 'gpt-image-2', supported_endpoint_types: ['image-generation', 'openai'] },
+          { id: 'nano-banana-pro', supported_endpoint_types: ['gemini', 'openai'] },
+          { id: 'doubao-seedance-2.0' },
+          { id: 'text-embedding-3-small' },
+          { id: 'video-gen' },
+          { id: 'media-a', supported_endpoint_types: ['openai-video'] },
+          { id: 'media-b', supported_endpoint_types: ['image-generation', 'openai'] }
         ]
       })
     )

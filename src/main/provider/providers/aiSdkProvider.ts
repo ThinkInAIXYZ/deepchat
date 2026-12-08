@@ -372,6 +372,20 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      if (this.provider.id === 'ruapi') {
+        // Some image-generation models also advertise the generic OpenAI endpoint.
+        const endpoints = model.supported_endpoint_types
+        if (
+          /image|banana|seedance|video|embed/i.test(model.id) ||
+          (Array.isArray(endpoints) &&
+            (!endpoints.includes('openai') ||
+              endpoints.includes('image-generation') ||
+              endpoints.includes('openai-video')))
+        ) {
+          continue
+        }
+      }
+
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||
