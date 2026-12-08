@@ -15,6 +15,7 @@ export const usePendingInputStore = defineStore('pendingInput', () => {
   const retryingItemId = ref<string | null>(null)
   const error = ref<string | null>(null)
   let latestLoadRequestId = 0
+  let refreshRequested = false
 
   const queueItems = computed(() =>
     items.value
@@ -28,6 +29,7 @@ export const usePendingInputStore = defineStore('pendingInput', () => {
   async function loadPendingInputs(sessionId: string): Promise<void> {
     const requestedId = sessionId
     const requestId = ++latestLoadRequestId
+    refreshRequested = false
     if (currentSessionId.value !== requestedId) {
       items.value = []
       resumeAvailable.value = false
@@ -49,7 +51,8 @@ export const usePendingInputStore = defineStore('pendingInput', () => {
       error.value = `Failed to load pending inputs: ${e}`
     } finally {
       if (requestId === latestLoadRequestId && requestedId === currentSessionId.value) {
-        loading.value = false
+        if (refreshRequested) await loadPendingInputs(requestedId)
+        else loading.value = false
       }
     }
   }
@@ -194,7 +197,8 @@ export const usePendingInputStore = defineStore('pendingInput', () => {
     if (!payload.sessionId || payload.sessionId !== currentSessionId.value) {
       return
     }
-    void loadPendingInputs(payload.sessionId)
+    if (loading.value) refreshRequested = true
+    else void loadPendingInputs(payload.sessionId)
   }
 
   const unsubscribePendingInputsUpdated = sessionClient.onPendingInputsChanged(pendingInputsHandler)
