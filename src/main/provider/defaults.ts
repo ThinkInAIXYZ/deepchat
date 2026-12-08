@@ -1,10 +1,9 @@
 import { ModelType } from '@shared/model'
 import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
+import { TOPXAI_BASE_URL } from './providerEndpoints'
 
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
-
-export const TOPXAI_BASE_URL = 'https://api.topxai.xyz/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',

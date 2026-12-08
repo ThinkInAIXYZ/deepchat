@@ -1,6 +1,6 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
+import { TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
-import { TOPXAI_BASE_URL } from './defaults'
 
 export type AiSdkBehaviorPreset =
   | 'openai'
