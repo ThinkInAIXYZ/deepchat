@@ -561,21 +561,35 @@ fn contains_time_window_or_non_prompt_scope(clause: &str) -> bool {
             .any(|marker| clause.contains(marker))
 }
 
+fn is_quota_time_unit(word: &str) -> bool {
+    matches!(word,
+        "s" | "sec" | "secs" | "second" | "seconds" | "m" | "min" | "mins" | "minute" | "minutes"
+        | "h" | "hr" | "hrs" | "hour" | "hours" | "d" | "day" | "days" | "w" | "week" | "weeks"
+        | "month" | "months" | "year" | "years"
+    )
+}
+
 // A provider/model cache applies to every request. Quotas tied to an account or a
 // time window cannot establish that cap, even when they name an explicit image count.
 fn has_non_request_quota(clause: &str) -> bool {
-    // A separately stated rate in parentheses can accompany a valid per-prompt cap.
-    let scope = clause.split_once(" (rate limit").map_or(clause, |(cap, _)| cap);
-    let mut words = scope.split(|ch: char| !ch.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
+    let mut words = clause
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty());
     while let Some(word) = words.next() {
-        if matches!(word, "hourly" | "daily" | "weekly" | "monthly" | "yearly") {
+        if matches!(
+            word, "account" | "organization" | "plan" | "project" | "hourly" | "daily" | "weekly" | "monthly" | "yearly"
+        ) || (word.as_bytes()[0].is_ascii_digit()
+            && is_quota_time_unit(word.trim_start_matches(|ch: char| ch.is_ascii_digit())))
+        {
             return true;
         }
-        if matches!(word, "per" | "this" | "every" | "each" | "last" | "past") {
-            let next = words.clone().find(|word| !word.bytes().all(|ch| ch.is_ascii_digit()));
-            if matches!(next, Some("second" | "seconds" | "minute" | "minutes" | "hour" | "hours"
-                | "day" | "days" | "week" | "weeks" | "month" | "months" | "year" | "years"
-                | "account" | "user" | "organization" | "project")) {
+        if matches!(word, "per" | "in" | "this" | "every" | "each" | "last" | "past") {
+            let mut following = words.clone().skip_while(|word| word.bytes().all(|b| b.is_ascii_digit()));
+            let unit = following.next();
+            if unit == Some("user") && !matches!(following.next(), Some("prompt" | "request")) {
+                return true;
+            }
+            if unit.is_some_and(is_quota_time_unit) {
                 return true;
             }
         }
@@ -684,7 +698,7 @@ fn contains_size_or_non_count_unit(clause: &str) -> bool {
 /// "more than 10 image_url", "max 4 images"). Because `<N>` is directly bound to `image(s)` and
 /// non-count / time-window / per-message tails are excluded, this safely extracts the image cap
 /// even when the same clause also carries a parenthetical size or rate-limit note.
-fn extract_before_image_cap(clause: &str) -> Option<usize> {
+fn extract_before_image_cap(clause: &str, require_request_scope: bool) -> Option<usize> {
     const BEFORE_IMAGE_PREFIXES: &[&str] = &[
         "at most",
         "up to",
@@ -716,7 +730,19 @@ fn extract_before_image_cap(clause: &str) -> Option<usize> {
         let Some(tail_after_image) = strip_image_noun(&clause[num_end..]) else {
             continue;
         };
-        if has_non_prompt_image_tail(tail_after_image) {
+        let scope_tail = ["may be provided ", "are allowed ", "allowed "]
+            .iter()
+            .find_map(|verb| tail_after_image.strip_prefix(verb))
+            .unwrap_or(tail_after_image);
+        let mentions_request_scope = ["per ", "in a single ", "in a ", "in one "]
+            .iter()
+            .find_map(|prefix| scope_tail.strip_prefix(prefix))
+            .is_some_and(|tail| {
+                matches!(next_word(tail.strip_prefix("user ").unwrap_or(tail)), "prompt" | "request")
+            });
+        if !mentions_request_scope
+            && (require_request_scope || has_non_prompt_image_tail(tail_after_image))
+        {
             continue;
         }
         let before = clause[..num_start].trim_end_matches(|c: char| {
@@ -729,8 +755,7 @@ fn extract_before_image_cap(clause: &str) -> Option<usize> {
             .iter()
             .any(|prefix| before.ends_with(prefix))
             || tail_after_image.starts_with("may be provided")
-            || tail_after_image.starts_with("per prompt")
-            || tail_after_image.starts_with("per request")
+            || (tail_after_image.starts_with("per ") && mentions_request_scope)
             || tail_after_image.starts_with("allowed")
             || tail_after_image.starts_with("limit")
         {
@@ -743,7 +768,7 @@ fn extract_before_image_cap(clause: &str) -> Option<usize> {
 /// Patterns 2 & 3: `<explicit_limit_phrase> <connectors> <N>` and clause-level image-count
 /// comparisons (e.g. "maximum number of images (100)", "Image count 12 exceeds the maximum
 /// allowed 4", "Image count 12 exceeds limit of 4").
-fn extract_after_marker_image_cap(clause: &str) -> Option<usize> {
+fn extract_after_marker_image_cap(clause: &str, require_request_scope: bool) -> Option<usize> {
     const EXPLICIT_LIMIT_PHRASES: &[&str] = &[
         "maximum number of image",
         "max number of image",
@@ -758,6 +783,9 @@ fn extract_after_marker_image_cap(clause: &str) -> Option<usize> {
         "image(s) per request",
     ];
     for phrase in EXPLICIT_LIMIT_PHRASES {
+        if require_request_scope && !phrase.contains(" per ") {
+            continue;
+        }
         for (pos, _) in clause.match_indices(phrase) {
             if let Some(value) = direct_number_after_marker(&clause[pos + phrase.len()..]) {
                 return Some(value);
@@ -765,6 +793,9 @@ fn extract_after_marker_image_cap(clause: &str) -> Option<usize> {
         }
     }
 
+    if require_request_scope {
+        return None;
+    }
     const COUNT_SUBJECTS: &[&str] = &["number of image", "image count", "images count"];
     let has_explicit_count_subject = COUNT_SUBJECTS
         .iter()
@@ -939,13 +970,14 @@ pub(crate) fn parse_image_limit_error(
         if !clause.contains("image")
             || clause.contains("placeholder")
             || is_negated_limit_clause(clause)
-            || has_non_request_quota(clause)
         {
             continue;
         }
-        let cap = extract_before_image_cap(clause).or_else(|| {
+        // With multiple scopes in one diagnostic, only learn a number bound to a request.
+        let require_request_scope = has_non_request_quota(clause);
+        let cap = extract_before_image_cap(clause, require_request_scope).or_else(|| {
             (!contains_size_or_non_count_unit(clause))
-                .then(|| extract_after_marker_image_cap(clause))
+                .then(|| extract_after_marker_image_cap(clause, require_request_scope))
                 .flatten()
         });
         if let Some(cap) = cap {
@@ -954,7 +986,8 @@ pub(crate) fn parse_image_limit_error(
             } else {
                 saw_admitting_cap = true;
             }
-        } else if !contains_size_or_non_count_unit(clause)
+        } else if !require_request_scope
+            && !contains_size_or_non_count_unit(clause)
             && matches_image_count_overflow_phrase(clause)
         {
             saw_numberless_overflow = true;
@@ -1235,7 +1268,22 @@ mod tests {
             ),
             None
         );
+        for diagnostic in [
+            "At most 4 images per prompt (20 images per minute)",
+            "At most 4 images per user prompt",
+            "Your account allows 2 images per hour and 4 images per request",
+            "Your account allows 20 images per day (images per prompt: 4)",
+        ] {
+            assert_eq!(
+                parse_image_limit_error(diagnostic, 8),
+                Some(DetectedImageLimit::Explicit(4)),
+                "{diagnostic}"
+            );
+        }
         for quota in [
+            "At most 4 images per 24h",
+            "At most 4 images/24h",
+            "Your account allows 4 images",
             "At most 4 images per 24 hours",
             "At most 4 images per week",
             "Your daily image limit is 4 images",
