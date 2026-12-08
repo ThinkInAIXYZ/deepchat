@@ -19,6 +19,7 @@ export type AiSdkModelSourceStrategy =
   | 'genmagic'
   | 'lazu'
   | 'uncensoredlabs'
+  | 'impact-relay'
   | 'wiro'
   | 'apistore'
   | 'apimart'
@@ -758,6 +759,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
+    })
+  ],
+  [
+    'impact-relay',
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'impact-relay',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [
