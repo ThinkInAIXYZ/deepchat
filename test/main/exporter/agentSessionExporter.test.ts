@@ -327,6 +327,85 @@ describe('AgentSessionExportService', () => {
     expect(result.content).not.toContain('PRIVATE_IMAGE_BYTES')
   })
 
+  it.each(['markdown', 'html', 'txt', 'nowledge-mem'] as const)(
+    'excludes sent compaction indicator rows from %s exports',
+    async (format) => {
+      const { service, messages } = createFixture()
+      messages.push({
+        id: 'dim:session:branch:compaction:5',
+        sessionId: 'session-1',
+        orderSeq: 4,
+        role: 'assistant',
+        content: JSON.stringify([
+          {
+            type: 'content',
+            content: 'Conversation context compacted.',
+            status: 'success',
+            timestamp: 140
+          }
+        ]),
+        status: 'sent',
+        isContextEdge: 0,
+        metadata: JSON.stringify({
+          messageType: 'compaction',
+          compactionStatus: 'compacted',
+          compactionSummary: 'Earlier session background'
+        }),
+        createdAt: 140,
+        updatedAt: 140
+      })
+
+      const result = await service.export('session-1', format)
+
+      expect(result.content).toContain('plain user fallback')
+      expect(result.content).toContain('assistant result')
+      expect(result.content).not.toContain('Conversation context compacted.')
+      if (format === 'nowledge-mem') {
+        const thread = JSON.parse(result.content)
+        expect(thread.messages).toHaveLength(2)
+        expect(thread.messages.map((message: { role: string }) => message.role)).toEqual([
+          'user',
+          'assistant'
+        ])
+      }
+    }
+  )
+
+  it('rejects Nowledge Mem submission when only compaction indicator rows are sent', async () => {
+    const { service, messages } = createFixture({
+      nowledgeConfig: { baseUrl: 'https://mem.example', timeout: 5000 }
+    })
+    messages.splice(0, messages.length, {
+      id: 'dim:session:branch:compaction:5',
+      sessionId: 'session-1',
+      orderSeq: 1,
+      role: 'assistant',
+      content: JSON.stringify([
+        {
+          type: 'content',
+          content: 'Conversation context compacted.',
+          status: 'success',
+          timestamp: 140
+        }
+      ]),
+      status: 'sent',
+      isContextEdge: 0,
+      metadata: JSON.stringify({
+        messageType: 'compaction',
+        compactionStatus: 'compacted'
+      }),
+      createdAt: 140,
+      updatedAt: 140
+    })
+
+    await expect(
+      service.submitToNowledgeMem({
+        sessionId: 'session-1',
+        apiBaseUrl: 'https://mem.example'
+      })
+    ).rejects.toThrow('There are no sent messages to export')
+  })
+
   it('locks generation-settings precedence and model-config fallbacks', async () => {
     const explicit = createFixture({
       generationSettings: {
