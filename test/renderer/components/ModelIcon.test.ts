@@ -51,6 +51,18 @@ describe('ModelIcon', () => {
     expect(model.get('img').attributes('src')).toBe(inferIcon)
   })
 
+  it('gives Amux AI its monochrome mark and keeps model-family icons for its models', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const amuxaiIcon = (await import('@/assets/llm-icons/amuxai.svg?url')).default
+    const claudeIcon = (await import('@/assets/llm-icons/claude-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'amuxai', isDark: true } })
+    const model = mount(ModelIcon, { props: { modelId: 'claude-sonnet-5-5' } })
+
+    expect(provider.get('img').attributes('src')).toBe(amuxaiIcon)
+    expect(provider.get('img').classes()).toContain('invert')
+    expect(model.get('img').attributes('src')).toBe(claudeIcon)
+  })
+
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default

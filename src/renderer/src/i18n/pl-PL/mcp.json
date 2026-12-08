@@ -234,6 +234,12 @@
       "name": "Asystent systemu macOS"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — wyszukiwanie w sieci bez klucza API",
+      "desc": "Uruchamia lokalnie przez uvx zewnętrzny serwer MCP WebRouter. Wyszukiwania i odczyty stron są wysyłane do zewnętrznych usług wyszukiwania i pobierania. Działa bez klucza API. Aby użyć usługi wymagającej klucza, dodaj jej klucz API do zmiennych środowiskowych tego serwera; te wywołania rozlicza ten dostawca. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Brak dostępnych Prompt",
     "noDescription": "Nie ma jeszcze opisu",

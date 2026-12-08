@@ -101,6 +101,12 @@
       "name": "RAGFlow vidensbase søgning"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — websøgning uden API-nøgle",
+      "desc": "Kører tredjeparts-MCP-serveren WebRouter lokalt med uvx. Søgninger og sidelæsninger sendes til eksterne søge- og scraping-tjenester. Virker uden API-nøgle. For at bruge en tjeneste med nøgle skal du tilføje dens API-nøgle til denne servers miljøvariabler; den udbyder fakturerer de kald. https://docs.webrouter.net"
+    }
+  },
   "isDefault": "Standardserver",
   "market": {
     "apiKeyPlaceholder": "Indtast MCPRouter API-nøgle",

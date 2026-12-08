@@ -195,6 +195,12 @@
       "name": "Assistant système macOS"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — recherche web sans clé API",
+      "desc": "Exécute localement avec uvx le serveur MCP tiers WebRouter. Les recherches et les lectures de pages sont envoyées à des services externes de recherche et d'extraction. Fonctionne sans clé API. Pour utiliser un service à clé, ajoutez sa clé API aux variables d'environnement de ce serveur ; ce fournisseur facture ces appels. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Aucune invite disponible",
     "noDescription": "Aucune description encore",

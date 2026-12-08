@@ -37,7 +37,8 @@ import type {
   RateLimitQueueSnapshot,
   StandaloneImageGenerationResult,
   StandaloneSpeechGenerationResult,
-  StandaloneVideoGenerationResult
+  StandaloneVideoGenerationResult,
+  VERTEX_PROVIDER
 } from '@shared/types/provider'
 import type {
   ProviderCatalogRefreshReason,
@@ -63,10 +64,14 @@ import type {
   AcpProviderAdminPort,
   ProviderLocalePort
 } from './ports'
-import { resolveAiSdkProviderDefinition } from './providerRegistry'
+import { type AiSdkCheckStrategy, resolveAiSdkProviderDefinition } from './providerRegistry'
 import { PROVIDER_CONNECTION_TIMEOUT_MS } from './providerService'
 import { AcpProvider } from './providers/acpProvider'
+import { checkVertexCredentials, vertexCredentialCheckUrl } from './vertexCheck'
 import type { OllamaProvider } from './providers/ollamaProvider'
+
+const usesModelProbe = (strategy: AiSdkCheckStrategy | undefined): boolean =>
+  strategy === 'generate-text' || strategy === 'vertex-credentials'
 
 const createAbortError = (): Error => {
   if (typeof DOMException !== 'undefined') {
@@ -808,7 +813,24 @@ export class ProviderRuntime
       const isProviderCheck = !modelId
       if (configured && configured.apiType !== 'acp' && isProviderCheck) {
         const definition = resolveAiSdkProviderDefinition(configured)
-        if (definition?.checkStrategy === 'generate-text') modelId = definition.checkModelId
+        const vertexCheckUrl =
+          definition?.checkStrategy === 'vertex-credentials'
+            ? vertexCredentialCheckUrl(configured as VERTEX_PROVIDER)
+            : undefined
+        if (vertexCheckUrl) {
+          try {
+            await checkVertexCredentials(
+              configured as VERTEX_PROVIDER,
+              vertexCheckUrl,
+              AbortSignal.timeout(PROVIDER_CONNECTION_TIMEOUT_MS)
+            )
+            return { isOk: true, errorMsg: null }
+          } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : String(error)
+            return { isOk: false, errorMsg: `Provider check failed: ${errorMessage}` }
+          }
+        }
+        if (usesModelProbe(definition?.checkStrategy)) modelId = definition?.checkModelId
       }
       if (modelId) {
         try {
@@ -900,8 +922,17 @@ export class ProviderRuntime
 
     try {
       const definition = resolveAiSdkProviderDefinition(draft)
-      const checkResult =
-        definition?.checkStrategy === 'generate-text'
+      const vertexCheckUrl =
+        definition?.checkStrategy === 'vertex-credentials'
+          ? vertexCredentialCheckUrl(draft as VERTEX_PROVIDER)
+          : undefined
+      const checkResult = vertexCheckUrl
+        ? await checkVertexCredentials(
+            draft as VERTEX_PROVIDER,
+            vertexCheckUrl,
+            AbortSignal.timeout(60_000)
+          ).then(() => ({ isOk: true, errorMsg: null }))
+        : definition && usesModelProbe(definition.checkStrategy)
           ? await this.requireNativeModels()
               .completeDraft(
                 draft,

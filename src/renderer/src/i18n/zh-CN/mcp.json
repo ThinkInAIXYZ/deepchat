@@ -220,6 +220,12 @@
       "desc": "让模型能操作macOS的日历、联系人、邮件、地图、备忘录、提醒事项等系统功能"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — 无需 API Key 的网页搜索",
+      "desc": "通过 uvx 在本地运行第三方 WebRouter MCP 服务。搜索和网页读取请求会发送到外部搜索与抓取后端。无需 API Key 即可使用。如需使用需要 Key 的后端，请在此服务的环境变量中添加其 API Key，相关调用由该服务商计费。https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "暂无可用的 Prompts",
     "noDescription": "暂无描述",

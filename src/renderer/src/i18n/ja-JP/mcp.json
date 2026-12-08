@@ -195,6 +195,12 @@
       "name": "MACOSシステムアシスタント"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — API キー不要のウェブ検索",
+      "desc": "サードパーティの WebRouter MCP サーバーを uvx でローカル実行します。検索とページ取得のリクエストは外部の検索・スクレイピングバックエンドに送信されます。API キーなしで使えます。キーが必要なバックエンドを使うには、このサーバーの環境変数にその API キーを追加してください。その呼び出しはそのプロバイダーから課金されます。https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "利用可能なプロンプトはありません",
     "noDescription": "まだ説明はありません",

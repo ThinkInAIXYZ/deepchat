@@ -170,3 +170,10 @@ export function normalizeAzureBaseUrl(
     }
   }
 }
+
+export const DEFAULT_AMUX_BASE_URL = 'https://gateway.amux.ai/v1'
+
+export function normalizeAmuxBaseUrl(baseUrl: string | undefined): string {
+  const normalized = baseUrl?.trim().replace(/\/+$/, '')
+  return normalized || DEFAULT_AMUX_BASE_URL
+}
