@@ -26,7 +26,8 @@ import {
   normalizeAmuxBaseUrl,
   normalizeAnthropicBaseUrl,
   normalizeAzureBaseUrl,
-  normalizeGeminiBaseUrl
+  normalizeGeminiBaseUrl,
+  normalizeOllamaOpenAIBaseUrl
 } from '@/provider/providerEndpoints'
 import { XAI_GROK_API_BASE_URL } from '@/provider/auth/xaiGrok/constants'
 import { shouldUseXaiGrokOAuthFetch } from '@/provider/xaiGrokAuthAdapter'
@@ -543,7 +544,7 @@ export class DimModelCatalog {
     if (vertex) baseUrl = vertex.baseUrl
     if (kind === 'aws-bedrock' && !baseUrl)
       baseUrl = `https://bedrock-runtime.${bedrockRegion(provider)}.amazonaws.com`
-    if (isOllama(provider)) baseUrl = baseUrl.replace(/\/(api|v1)$/, '') + '/v1'
+    if (isOllama(provider)) baseUrl = normalizeOllamaOpenAIBaseUrl(provider.baseUrl)
     const url = new URL(baseUrl)
     if (
       !['http:', 'https:'].includes(url.protocol) ||

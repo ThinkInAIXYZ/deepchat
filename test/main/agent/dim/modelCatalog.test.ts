@@ -124,7 +124,12 @@ it.each([
     'https://custom.amux.test/v1/',
     'https://custom.amux.test/v1',
     'fixture'
-  ]
+  ],
+  ['ollama', 'ollama', 'localhost:11434', 'http://localhost:11434/v1', 'fixture'],
+  ['ollama', 'ollama', '', 'http://127.0.0.1:11434/v1', 'fixture'],
+  ['ollama', 'ollama', '   ', 'http://127.0.0.1:11434/v1', 'fixture'],
+  ['ollama', 'ollama', ':11434', 'http://127.0.0.1:11434/v1', 'fixture'],
+  ['ollama', 'ollama', 'http://localhost:11434/API/', 'http://localhost:11434/v1', 'fixture']
 ] as const)(
   'preserves the supported %s endpoint through native configuration',
   async (id, apiType, baseUrl, expected, modelId) => {
