@@ -842,8 +842,9 @@ export class AiSdkProvider extends BaseLLMProvider {
         return this.fetchGenMagicModels()
       case 'lazu':
         return this.fetchLazuModels()
+      case 'impact-relay':
       case 'uncensoredlabs':
-        return this.fetchUncensoredLabsModels()
+        return this.fetchCapabilityCatalogModels()
       case 'wiro':
         return this.fetchWiroModels()
       case 'apistore':
@@ -1332,7 +1333,8 @@ export class AiSdkProvider extends BaseLLMProvider {
     return models
   }
 
-  private async fetchUncensoredLabsModels(): Promise<MODEL_META[]> {
+  private async fetchCapabilityCatalogModels(): Promise<MODEL_META[]> {
+    if (!this.provider.baseUrl?.trim()) throw new Error('Provider API base URL is required')
     const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
     for (const model of records) {
@@ -1341,7 +1343,10 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
       const displayName =
-        typeof model.name === 'string' && model.name.trim().length > 0 ? model.name.trim() : modelId
+        (typeof model.display_name === 'string' && model.display_name.trim()) ||
+        (typeof model.name === 'string' && model.name.trim()) ||
+        modelId
+      const inputModalities = (model.architecture as Record<string, unknown>)?.input_modalities
       const contextLength = toPositiveFiniteNumber(model.context_length)
       const maxTokens = toPositiveFiniteNumber(model.max_output_tokens)
       const capabilities = Array.isArray(model.capabilities)
@@ -1357,12 +1362,9 @@ export class AiSdkProvider extends BaseLLMProvider {
         rawReasoningEfforts !== undefined
           ? Array.from(new Set(rawReasoningEfforts.filter(isReasoningEffort)))
           : undefined
-      const reasoning =
-        rawReasoningEfforts !== undefined
-          ? rawReasoningEfforts.some((effort) => effort !== 'none')
-          : capabilities !== undefined && capabilities.includes('reasoning')
-            ? true
-            : undefined
+      const reasoning = rawReasoningEfforts?.length
+        ? rawReasoningEfforts.some((effort) => effort !== 'none')
+        : capabilities?.includes('reasoning') || (rawReasoningEfforts ? false : undefined)
       models.push({
         id: modelId,
         name: displayName,
@@ -1372,12 +1374,15 @@ export class AiSdkProvider extends BaseLLMProvider {
         type: ModelType.Chat,
         ...(contextLength !== undefined ? { contextLength } : {}),
         ...(maxTokens !== undefined ? { maxTokens } : {}),
-        ...(capabilities !== undefined
+        ...(capabilities || Array.isArray(inputModalities)
           ? {
-              vision: capabilities.includes('images') || capabilities.includes('vision'),
-              functionCall: capabilities.includes('tools')
+              vision:
+                !!capabilities?.includes('images') ||
+                !!capabilities?.includes('vision') ||
+                (Array.isArray(inputModalities) && inputModalities.includes('image'))
             }
           : {}),
+        ...(capabilities ? { functionCall: capabilities.includes('tools') } : {}),
         ...(reasoning !== undefined ? { reasoning } : {}),
         ...(reasoningEffortOptions && reasoningEffortOptions.length > 0
           ? { reasoningEffortOptions }

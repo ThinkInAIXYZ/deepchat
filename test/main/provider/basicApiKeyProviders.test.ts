@@ -1094,6 +1094,79 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('checks Impact Relay credentials against its live model catalog and uses its capabilities', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'impact-relay')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'impact-relay',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          {
+            id: 'gpt-6.2-sol',
+            display_name: 'GPT-6.2 Sol',
+            context_length: 872000,
+            max_output_tokens: 128000,
+            capabilities: ['reasoning', 'tools'],
+            architecture: { input_modalities: ['text', 'image'] },
+            reasoning_efforts: ['low', 'medium', 'high']
+          },
+          {
+            id: 'auto',
+            name: 'Impact Auto',
+            capabilities: ['reasoning', 'vision', 'tools'],
+            reasoning_efforts: []
+          }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({
+        id: 'gpt-6.2-sol',
+        name: 'GPT-6.2 Sol',
+        contextLength: 872000,
+        maxTokens: 128000,
+        vision: true,
+        functionCall: true,
+        reasoning: true,
+        reasoningEffortOptions: ['low', 'medium', 'high']
+      }),
+      expect.objectContaining({ id: 'auto', name: 'Impact Auto', vision: true, reasoning: true })
+    ])
+    fetchMock.mockResolvedValueOnce(new Response('Invalid API key', { status: 401 }))
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'https://api.impact-relay.com/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
+  it('does not send an Impact Relay key to another service when its base URL is empty', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'impact-relay')!
+    const provider = new AiSdkProvider(
+      { ...defaults, apiKey: 'test-key', baseUrl: '' },
+      createProviderSettings()
+    )
+    const fetchMock = vi.fn()
+    global.fetch = fetchMock
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('resolves UncensoredLabs with live capability discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'uncensoredlabs')!
     expect(defaults).toBeDefined()
@@ -1413,6 +1486,46 @@ describe('basic API-key provider registrations', () => {
     ])
     expect(fetchMock).toHaveBeenCalledWith(
       'https://brocod.ing/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
+  it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek-v4.1-flash-1017'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'deepseek-v4.1-flash-1017', object: 'model', owned_by: 'deepseek' },
+          { id: 'moonshotai/kimi-k3.1-pro', object: 'model', owned_by: 'moonshotai' },
+          { id: 'glm-5.3', object: 'model', owned_by: 'zai' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-1017', providerId: 'inferencenet' }),
+      expect.objectContaining({ id: 'moonshotai/kimi-k3.1-pro', providerId: 'inferencenet' }),
+      expect.objectContaining({ id: 'glm-5.3', providerId: 'inferencenet' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.inference.net/v1/models',
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'Bearer test-key' })

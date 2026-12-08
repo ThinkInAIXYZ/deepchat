@@ -625,6 +625,7 @@ describe('SyncService backup import', () => {
         agentCommandShell: { preference: 'windows-powershell' },
         cloudSyncConfig: { provider: 's3', bucket: 'foreign-device' },
         cloudSyncSecret: 'foreign-wrapped-secret',
+        cloudSyncWebdavSecret: 'foreign-wrapped-webdav-password',
         nowledgeMemPlugin: { connections: { remote: {} } },
         nowledgeMem: { credentials: { wrapped: 'foreign-secret' } }
       },
@@ -693,6 +694,7 @@ describe('SyncService backup import', () => {
     })
     expect(appSettings.cloudSyncConfig).toBeUndefined()
     expect(appSettings.cloudSyncSecret).toBeUndefined()
+    expect(appSettings.cloudSyncWebdavSecret).toBeUndefined()
 
     const customPrompts = JSON.parse(
       fs.readFileSync(path.join(userDataDir, 'custom_prompts.json'), 'utf-8')
@@ -780,6 +782,42 @@ describe('SyncService backup import', () => {
     await expect(service.testCloudConnection()).resolves.toEqual({
       success: false,
       message: 'sync.error.cloudUnauthorized'
+    })
+  })
+
+  describe('with a WebDAV destination', () => {
+    beforeEach(() => {
+      syncSettings.getResolvedCloudConfig.mockReturnValue({
+        provider: 'webdav',
+        url: 'https://dav.example.com/dav',
+        username: 'me',
+        password: 'dav-password',
+        folder: 'deepchat-backups'
+      })
+    })
+
+    it.each([
+      [
+        'PermissionDenied (permanent) at create_dir, context: { response: Parts { status: 401 } }',
+        'sync.error.webdavUnauthorized'
+      ],
+      [
+        'NotFound (permanent) at create_dir, context: { response: Parts { status: 404 } }',
+        'sync.error.webdavNotFound'
+      ]
+    ])('maps "%s" to %s', async (error, message) => {
+      cloudStorageMocks.testConnection.mockRejectedValue(new Error(error))
+
+      await expect(service.testCloudConnection()).resolves.toEqual({ success: false, message })
+    })
+
+    it('reports an empty WebDAV folder with the WebDAV no-backup key', async () => {
+      cloudStorageMocks.downloadLatest.mockResolvedValue(null)
+
+      await expect(service.downloadLatestBackupFromCloud()).resolves.toEqual({
+        success: false,
+        message: 'sync.error.webdavNoBackup'
+      })
     })
   })
 

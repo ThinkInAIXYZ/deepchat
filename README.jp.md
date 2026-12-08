@@ -546,6 +546,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <a href="https://apistore.cloud/">API Store</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/impact-relay.svg" width="50" height="50" alt="Impact Relay Icon"><br/>
+      <a href="https://impact-relay.com">Impact Relay</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/brocoding.svg" width="50" height="50" alt="Brocoding Icon"><br/>
       <a href="https://brocod.ing">Brocoding</a>
     </td>
@@ -556,6 +560,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
     <td>
       <img src="./src/renderer/src/assets/llm-icons/topxai.svg" width="50" height="50" alt="TopxAI Icon"><br/>
       <a href="https://api.topxai.xyz">TopxAI</a>
+    </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/inferencenet.svg" width="50" height="50" alt="Inference.net Icon"><br/>
+      <a href="https://inference.net">Inference.net</a>
     </td>
   </tr>
 

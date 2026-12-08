@@ -26,7 +26,10 @@
     "cloudOperationFailed": "פעולת הענן נכשלה",
     "noLocalBackup": "אין גיבוי מקומי להעלאה. הפעל גיבוי תחילה.",
     "safeStorageUnavailable": "מחזיק המפתחות של המערכת אינו זמין; אי אפשר לשמור את המפתח הסודי באופן מאובטח.",
-    "cloudUnauthorized": "אימות הענן נכשל. בדוק את Endpoint, bucket, Access Key ID, Secret Access Key והרשאות אסימון R2."
+    "cloudUnauthorized": "אימות הענן נכשל. בדוק את Endpoint, bucket, Access Key ID, Secret Access Key והרשאות אסימון R2.",
+    "webdavUnauthorized": "ההתחברות ל-WebDAV נכשלה. בדקו את שם המשתמש והסיסמה.",
+    "webdavNotFound": "שרת ה-WebDAV לא מצא את הכתובת הזו. בדקו את הכתובת.",
+    "webdavNoBackup": "אין גיבוי זמין בתיקיית ה-WebDAV"
   },
   "tunnel": {
     "title": "Device sync",

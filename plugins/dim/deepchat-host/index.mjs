@@ -4,6 +4,46 @@ import { registerSessionControls } from './session-controls.mjs'
 import { registerAgentProfiles } from './agent-profiles.mjs'
 import { withNativeClient } from './native-client.mjs'
 
+// Subscribe to every event domain desktop projects while excluding `context/prepare`
+// and `model/call`, whose hydrated `ModelRequest` payloads can exceed the 16 MiB
+// plugin bridge frame limit in long multimodal sessions.
+export const DESKTOP_EVENT_KEYS = [
+  'input/*',
+  'stop/*',
+  'approval/*',
+  'permission/*',
+  'exec/*',
+  'turn/*',
+  'prompt/*',
+  'context/configured',
+  'context/scope',
+  'context/compact',
+  'context/compaction-start',
+  'context/compaction',
+  'context/budget',
+  'model/usage',
+  'step/*',
+  'branch/*',
+  'collaboration/*',
+  'session/*',
+  'deepchat/*'
+]
+
+// Desktop readers always catch up from `deepchat.storage.history` and only inspect
+// event metadata on notifications; strip `data` so live notices never hit the
+// 16 MiB notification frame limit or drop active watches.
+export function desktopEventNotice(event) {
+  if (!event || typeof event !== 'object') return event
+  return {
+    id: event.id,
+    sequence: event.sequence,
+    create_at: event.create_at,
+    type: event.type,
+    name: event.name,
+    data: {}
+  }
+}
+
 export default definePlugin({
   name: 'DeepChatHost',
   inject: ['managementMethods', 'sessions', 'partRegistry', 'callChannel'],
@@ -22,37 +62,42 @@ export default definePlugin({
       inject: ['dispatcher', 'timelineIdentity'],
       async apply(branch) {
         const identity = await branch.use('timelineIdentity').get()
-        await branch.use('dispatcher').listen('deepchat-desktop-events', ['*'], (event) => {
-          for (const [watchId, watch] of watches) {
-            if (watch.sessionId !== identity.sessionId || watch.branchId !== identity.branchId)
-              continue
-            if (watch.pending >= 64) {
-              watches.delete(watchId)
+        await branch
+          .use('dispatcher')
+          .listen('deepchat-desktop-events', DESKTOP_EVENT_KEYS, (event) => {
+            const noticeEvent = desktopEventNotice(event)
+            for (const [watchId, watch] of watches) {
+              if (watch.sessionId !== identity.sessionId || watch.branchId !== identity.branchId)
+                continue
+              if (watch.pending >= 64) {
+                watches.delete(watchId)
+                void channel
+                  .notify({
+                    ...watch.route,
+                    method: 'deepchat.host.gap',
+                    params: { watchId, ...identity }
+                  })
+                  .catch(() => {})
+                continue
+              }
+              watch.pending++
               void channel
                 .notify({
                   ...watch.route,
-                  method: 'deepchat.host.gap',
-                  params: { watchId, ...identity }
+                  method: 'deepchat.host.event',
+                  params: { watchId, ...identity, event: noticeEvent }
                 })
-                .catch(() => {})
-              continue
+                .catch(() => watches.delete(watchId))
+                .finally(() => {
+                  watch.pending--
+                })
             }
-            watch.pending++
-            void channel
-              .notify({
-                ...watch.route,
-                method: 'deepchat.host.event',
-                params: { watchId, ...identity, event }
-              })
-              .catch(() => watches.delete(watchId))
-              .finally(() => {
-                watch.pending--
-              })
-          }
-        })
+          })
       }
     })
-    await ctx.use('partRegistry').registerDefinition('branch', 'DeepChatDesktopEvents', observer)
+    if (!config.nativeEvents) {
+      await ctx.use('partRegistry').registerDefinition('branch', 'DeepChatDesktopEvents', observer)
+    }
     await registerSessionControls(ctx, config.hostAddress, config.profile)
     await registerAgentProfiles(ctx, config.hostAddress, config.profile)
     const operations = {
@@ -139,6 +184,12 @@ export default definePlugin({
           }
         }
         if (method === 'deepchat.host.subscribe') {
+          if (config.nativeEvents) {
+            return {
+              code: 'unsupported',
+              message: 'Native desktop event subscriptions use deepchat.native_events.subscribe'
+            }
+          }
           if (
             !call.origin?.connectionId ||
             !params ||

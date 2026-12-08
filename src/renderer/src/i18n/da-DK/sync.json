@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Cloud operation failed",
     "noLocalBackup": "No local backup to upload. Run a backup first.",
     "safeStorageUnavailable": "Systemets nøglering er ikke tilgængelig; den hemmelige nøgle kan ikke gemmes sikkert.",
-    "cloudUnauthorized": "Cloud-godkendelsen mislykkedes. Kontrollér Endpoint, bucket, Access Key ID, Secret Access Key og R2-tokenets tilladelser."
+    "cloudUnauthorized": "Cloud-godkendelsen mislykkedes. Kontrollér Endpoint, bucket, Access Key ID, Secret Access Key og R2-tokenets tilladelser.",
+    "webdavUnauthorized": "WebDAV-login mislykkedes. Kontrollér brugernavn og adgangskode.",
+    "webdavNotFound": "WebDAV-serveren kan ikke finde denne adresse. Kontrollér URL’en.",
+    "webdavNoBackup": "Der er ingen sikkerhedskopi i WebDAV-mappen"
   },
   "tunnel": {
     "title": "Device sync",

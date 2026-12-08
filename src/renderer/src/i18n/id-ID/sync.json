@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Operasi cloud gagal",
     "noLocalBackup": "Tidak ada cadangan lokal untuk diunggah. Jalankan pencadangan terlebih dahulu.",
     "safeStorageUnavailable": "Keychain sistem tidak tersedia; kunci rahasia tidak dapat disimpan dengan aman.",
-    "cloudUnauthorized": "Autentikasi cloud gagal. Periksa Endpoint, bucket, Access Key ID, Secret Access Key, dan izin token R2."
+    "cloudUnauthorized": "Autentikasi cloud gagal. Periksa Endpoint, bucket, Access Key ID, Secret Access Key, dan izin token R2.",
+    "webdavUnauthorized": "Gagal masuk ke WebDAV. Periksa nama pengguna dan kata sandi.",
+    "webdavNotFound": "Server WebDAV tidak dapat menemukan alamat ini. Periksa URL.",
+    "webdavNoBackup": "Tidak ada cadangan di folder WebDAV"
   },
   "tunnel": {
     "title": "Device sync",

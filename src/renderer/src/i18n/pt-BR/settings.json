@@ -415,6 +415,7 @@
       "pullSuccessTitle": "Obtenção bem-sucedida",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Compatível com S3 personalizado",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Copie as credenciais de cliente S3 da página de token de API do Cloudflare R2.",
       "r2EndpointHint": "Use a URL de Endpoint específica da jurisdição para clientes S3",
       "r2AccessKeyHint": "Use Access Key ID, não Account ID",
@@ -431,7 +432,16 @@
       "prefixDescription": "Os backups são gravados sob este prefixo de caminho.",
       "saveAndTest": "Salvar e testar",
       "saveOnly": "Apenas salvar",
-      "saveAndTestFirst": "Salve e teste a configuração da nuvem primeiro."
+      "saveAndTestFirst": "Salve e teste a configuração da nuvem primeiro.",
+      "webdavUrl": "URL do WebDAV",
+      "webdavUrlDescription": "Use o endereço WebDAV completo, por exemplo a URL de arquivos do Nextcloud.",
+      "webdavUrlInvalid": "Insira um endereço HTTP ou HTTPS sem credenciais ou parâmetros de consulta",
+      "webdavUsername": "Nome de usuário",
+      "webdavPassword": "Senha",
+      "webdavPasswordDescription": "Use uma senha de aplicativo se o seu servidor oferecer uma.",
+      "webdavPasswordStoredDescription": "Há uma senha salva. Deixe em branco para mantê-la ou digite um novo valor para substituí-la.",
+      "webdavFolder": "Pasta remota",
+      "webdavFolderDescription": "Os backups são gravados nesta pasta. O DeepChat cria a pasta se ela não existir."
     },
     "legacyBackupPassword": "Senha do backup criptografado antigo (opcional)"
   },

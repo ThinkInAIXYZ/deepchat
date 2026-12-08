@@ -3284,3 +3284,314 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
   },
   60_000
 )
+
+it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
+  'keeps native branches running and wakes desktop readers across >16 MiB tool-result batches',
+  async () => {
+    const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-dim-large-batch-'))
+    let modelCalls = 0
+    const postToolRequestBytes: number[] = []
+    let activeMode: 'text' | 'image-url' = 'text'
+    const fixture = createServer(async (request, response) => {
+      let raw = ''
+      for await (const chunk of request) raw += chunk.toString('utf8')
+      const body = JSON.parse(raw) as {
+        stream?: boolean
+        messages?: Array<{ role: string; content: unknown }>
+      }
+      const title = JSON.stringify(body.messages ?? []).includes(
+        'Write a short title for this conversation:'
+      )
+      const last = body.messages?.findLast(
+        (message) =>
+          message.role !== 'user' ||
+          !(typeof message.content === 'string' && message.content.startsWith('<dim-state '))
+      )
+      const emitTools = !title && last?.role === 'user'
+      if (!title) {
+        modelCalls += 1
+        if (emitTools) {
+          const prompt =
+            typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content ?? '')
+          activeMode = prompt.includes('image-url') ? 'image-url' : 'text'
+        } else {
+          postToolRequestBytes.push(Buffer.byteLength(raw, 'utf8'))
+        }
+      }
+      const toolCalls = emitTools
+        ? [1, 2, 3].map((index) => ({
+            id: `${activeMode === 'image-url' ? 'img' : 'batch'}-call-${index}`,
+            type: 'function',
+            function: {
+              name:
+                activeMode === 'image-url' ? 'deepchat_large_image_url' : 'deepchat_large_chunk',
+              arguments: JSON.stringify({ index })
+            }
+          }))
+        : undefined
+      const finalText =
+        activeMode === 'image-url' ? 'Image batch completed cleanly' : 'Batch completed cleanly'
+      const message = emitTools
+        ? { role: 'assistant', tool_calls: toolCalls }
+        : { role: 'assistant', content: title ? 'Large batch title' : finalText }
+      const finishReason = emitTools ? 'tool_calls' : 'stop'
+      const result = {
+        id: randomUUID(),
+        object: 'chat.completion',
+        model: 'fixture',
+        created: 0,
+        choices: [{ index: 0, message, finish_reason: finishReason }]
+      }
+      if (body.stream) {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        response.end(
+          `data: ${JSON.stringify({
+            ...result,
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  ...message,
+                  ...(toolCalls
+                    ? { tool_calls: toolCalls.map((call, index) => ({ ...call, index })) }
+                    : {})
+                },
+                finish_reason: finishReason
+              }
+            ]
+          })}\n\ndata: [DONE]\n\n`
+        )
+      } else {
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify(result))
+      }
+    })
+    await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve))
+    let executedCalls = 0
+    const payloadSize = 6 * 1024 * 1024
+    const gateway = new DimProductGateway({
+      resolve: async () => ({
+        version: 'large-batch-v1',
+        tools: [
+          {
+            name: 'deepchat_large_chunk',
+            description:
+              'Returns a 6 MiB text payload to exercise >16 MiB combined tool-result batches',
+            inputSchema: { type: 'object' },
+            source: 'extension',
+            risk: 'session'
+          },
+          {
+            name: 'deepchat_large_image_url',
+            description:
+              'Returns a 6 MiB image data URL block to exercise >16 MiB combined image-URL batches',
+            inputSchema: { type: 'object' },
+            source: 'extension',
+            risk: 'session'
+          }
+        ],
+        execute: async (call) => {
+          executedCalls += 1
+          if (call.name === 'deepchat_large_image_url') {
+            return {
+              content: [
+                { type: 'text', text: `screenshot-${call.arguments.index}` },
+                {
+                  type: 'image',
+                  source: {
+                    type: 'url',
+                    mediaType: 'image/png',
+                    url: `data:image/png;base64,${'A'.repeat(payloadSize)}`
+                  }
+                }
+              ],
+              ...(call.arguments.index === 3 ? { isError: true } : {})
+            }
+          }
+          return { content: `chunk-${call.arguments.index}:${'x'.repeat(payloadSize)}` }
+        }
+      })
+    })
+    const host = new DimRuntimeSupervisor({
+      runtimeRoot: path.resolve(process.env.DEEPCHAT_DIM_TEST_RUNTIME_ROOT ?? 'runtime/dim'),
+      profileRoot: profile,
+      nodeExecutable: path.resolve(
+        'runtime/node',
+        ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node'])
+      ),
+      nativePlugins: true,
+      gateway
+    })
+    let reader: DimSessionConnection | undefined
+    try {
+      const client = await host.start()
+      const model = await new DimModelBridge(host).configure({
+        key: 'native-large-batch-fixture',
+        displayName: 'Native large batch fixture',
+        connection: {
+          driverKind: 'openai-compatible',
+          baseUrl: `http://127.0.0.1:${(fixture.address() as { port: number }).port}/v1`,
+          auth: { type: 'anonymous' }
+        },
+        model: {
+          modelId: 'fixture',
+          displayName: 'Native large batch fixture',
+          status: 'active',
+          capabilities: {
+            modalities: ['text', 'image'],
+            structuredOutput: false,
+            vision: true,
+            audio: false,
+            reasoning: false,
+            contextWindow: 10_000_000,
+            maxOutputTokens: 4096,
+            toolCalling: true,
+            streaming: true
+          }
+        }
+      })
+      const { agentId } = await client.call<{ agentId: string }>('agent.create', {
+        profile: { name: 'Large batch fixture', description: '', systemPrompt: '' }
+      })
+      const { sessionId } = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        agent: agentId,
+        model: { ...model },
+        policy: { preset: 'full-access' }
+      })
+      const ref = { sessionId, branchId: 'main' }
+      await client.call('session.deepchat_tools.refresh', ref)
+
+      const nativeNotices: Array<{ type: string; name: string; data: Record<string, unknown> }> = []
+      client.on('notification', (notice) => {
+        if (notice.method === 'deepchat.native_events.event') {
+          nativeNotices.push(notice.params.event)
+        }
+      })
+
+      const hookEvents: HookEvent[] = []
+      const observeHooks = observeDimNotificationHooks(
+        {
+          newSessionsTable: { get: () => ({ agent_id: 'deepchat', project_dir: profile }) },
+          deepchatSessionsTable: {
+            get: () => ({ provider_id: model.providerId, model_id: model.modelId })
+          }
+        } as unknown as Parameters<typeof observeDimNotificationHooks>[0],
+        {
+          isObserved: (event) => event === 'PostToolUse' || event === 'PostToolUseFailure',
+          notify: (event) => hookEvents.push(event)
+        }
+      )
+
+      let binding: DimSessionBinding = {
+        sessionId: 'desktop-large-batch',
+        dimSessionId: sessionId,
+        branchId: 'main',
+        generation: 1,
+        cursor: '0',
+        nextOrderSeq: 1,
+        activeTurnId: null,
+        assistantMessageId: null,
+        status: 'idle'
+      }
+      const messages = new Map<string, ChatMessageRecord>()
+      const inputCache = new Map<string, DimEvent>()
+      const failures: unknown[] = []
+      reader = new DimSessionConnection(
+        client,
+        ref,
+        (event) => {
+          const projection = projectDimEvent(
+            binding,
+            event,
+            (id) => messages.get(id) ?? null,
+            (id) => inputCache.get(id) ?? null
+          )
+          for (const input of projection.inputEvents ?? []) inputCache.set(input.id, input)
+          for (const id of projection.consumedInputs ?? []) inputCache.delete(id)
+          for (const message of projection.messages) messages.set(message.id, message)
+          binding = projection.binding
+          observeHooks(projection)
+        },
+        (error) => failures.push(error),
+        binding.cursor
+      )
+      await reader.start()
+      await reader.send('run large text batch')
+      await reader.waitIdle()
+      await reader.send('run large image-url batch')
+      await reader.waitIdle()
+
+      expect(failures).toEqual([])
+      expect(executedCalls).toBe(6)
+      expect(modelCalls).toBe(4)
+      expect(postToolRequestBytes).toHaveLength(2)
+      expect(postToolRequestBytes[0]).toBeGreaterThan(3 * payloadSize)
+      expect(postToolRequestBytes[1]).toBeGreaterThan(3 * payloadSize)
+      expect(binding.status).toBe('idle')
+      expect(
+        nativeNotices.filter((event) => event.type === 'step' && event.name === 'tool-result')
+          .length
+      ).toBeGreaterThanOrEqual(2)
+      expect(
+        nativeNotices.filter((event) => event.type === 'turn' && event.name === 'end').length
+      ).toBeGreaterThanOrEqual(2)
+      expect(nativeNotices.every((event) => Object.keys(event.data).length === 0)).toBe(true)
+
+      const assistants = [...messages.values()]
+        .filter((message) => message.role === 'assistant')
+        .sort((a, b) => a.orderSeq - b.orderSeq)
+      expect(assistants).toHaveLength(2)
+
+      const textBlocks = JSON.parse(assistants[0].content) as AssistantMessageBlock[]
+      const textToolBlocks = textBlocks.filter((block) => block.type === 'tool_call')
+      expect(textToolBlocks).toHaveLength(3)
+      for (const [index, block] of textToolBlocks.entries()) {
+        expect(block.status).toBe('success')
+        expect(block.tool_call?.response).toContain(`chunk-${index + 1}:`)
+        expect(block.tool_call?.response).toContain('[truncated for history transport]')
+        expect(block.tool_call?.response?.length ?? 0).toBeGreaterThan(1_000_000)
+      }
+      expect(
+        textBlocks.some(
+          (block) => block.type === 'content' && block.content === 'Batch completed cleanly'
+        )
+      ).toBe(true)
+
+      const imageBlocks = JSON.parse(assistants[1].content) as AssistantMessageBlock[]
+      const imageToolBlocks = imageBlocks.filter((block) => block.type === 'tool_call')
+      expect(imageToolBlocks).toHaveLength(3)
+      for (const [index, block] of imageToolBlocks.entries()) {
+        expect(block.status).toBe(index === 2 ? 'error' : 'success')
+        expect(block.tool_call?.response).toContain(`screenshot-${index + 1}`)
+        expect(block.tool_call?.response).toContain('[image omitted: exceeds history frame limit]')
+        expect(block.tool_call?.response).not.toContain('data:image/png;base64,')
+      }
+      expect(
+        imageBlocks.some(
+          (block) => block.type === 'content' && block.content === 'Image batch completed cleanly'
+        )
+      ).toBe(true)
+
+      expect(
+        hookEvents.map((event) => ({ event: event.event, callId: event.tool?.callId }))
+      ).toEqual([
+        { event: 'PostToolUse', callId: 'batch-call-1' },
+        { event: 'PostToolUse', callId: 'batch-call-2' },
+        { event: 'PostToolUse', callId: 'batch-call-3' },
+        { event: 'PostToolUse', callId: 'img-call-1' },
+        { event: 'PostToolUse', callId: 'img-call-2' },
+        { event: 'PostToolUseFailure', callId: 'img-call-3' }
+      ])
+    } finally {
+      await reader?.close()
+      await host.stop()
+      await gateway.stop()
+      fixture.closeAllConnections()
+      await new Promise<void>((resolve) => fixture.close(() => resolve()))
+      await rm(profile, { recursive: true, force: true })
+    }
+  },
+  120_000
+)

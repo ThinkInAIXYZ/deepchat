@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { JsonValue } from '@shared/contracts/json'
-import type { DimPluginClient } from './pluginClient'
+import { DimMethodError, type DimPluginClient } from './pluginClient'
 
 export interface DimSessionRef {
   sessionId: string
@@ -41,8 +41,23 @@ export function dimSequence(value: number | string): bigint {
   return result
 }
 
+const EVENT_NOTIFICATIONS = new Set(['deepchat.native_events.event', 'deepchat.host.event'])
+const GAP_NOTIFICATIONS = new Set(['deepchat.native_events.gap', 'deepchat.host.gap'])
+
+function isUnknownMethodError(error: unknown): boolean {
+  if (!(error instanceof DimMethodError)) return false
+  if (error.code === -32601) return true
+  return (
+    !!error.data &&
+    typeof error.data === 'object' &&
+    !Array.isArray(error.data) &&
+    error.data.appError === 'unknown_method'
+  )
+}
+
 export class DimSessionConnection {
   private watchId: string | null = null
+  private subscriptionNamespace: 'deepchat.native_events' | 'deepchat.host' = 'deepchat.host'
   private reading = false
   private started = false
   private refreshScheduled = false
@@ -67,14 +82,17 @@ export class DimSessionConnection {
   }
 
   private readonly notice = (message: Notice): void => {
-    if (this.stopped || !['deepchat.host.event', 'deepchat.host.gap'].includes(message.method))
+    if (
+      this.stopped ||
+      (!EVENT_NOTIFICATIONS.has(message.method) && !GAP_NOTIFICATIONS.has(message.method))
+    )
       return
     if (this.watchId && message.params.watchId !== this.watchId) return
     if (!this.watchId) {
       this.needsCatchup = true
       return
     }
-    if (message.method === 'deepchat.host.gap') {
+    if (GAP_NOTIFICATIONS.has(message.method)) {
       this.reportFailure(new Error('dim event subscription overflowed; reconnect and catch up'))
       return
     }
@@ -105,11 +123,9 @@ export class DimSessionConnection {
     this.client.on('notification', this.notice)
     this.client.on('disconnected', this.disconnected)
     try {
-      const { watchId } = await this.client.call<{ watchId: string }>(
-        'deepchat.host.subscribe',
-        this.ref as unknown as JsonValue
-      )
-      this.watchId = watchId
+      const subscription = await this.subscribe()
+      this.subscriptionNamespace = subscription.namespace
+      this.watchId = subscription.watchId
       do {
         this.needsCatchup = false
         await this.catchUp()
@@ -119,6 +135,28 @@ export class DimSessionConnection {
       await this.close()
       throw error
     }
+  }
+
+  private async subscribe(): Promise<{
+    namespace: 'deepchat.native_events' | 'deepchat.host'
+    watchId: string
+  }> {
+    try {
+      const reply = await this.client.call<{ watchId?: string }>(
+        'deepchat.native_events.subscribe',
+        this.ref as unknown as JsonValue
+      )
+      if (typeof reply?.watchId === 'string' && reply.watchId) {
+        return { namespace: 'deepchat.native_events', watchId: reply.watchId }
+      }
+    } catch (error) {
+      if (!isUnknownMethodError(error)) throw error
+    }
+    const { watchId } = await this.client.call<{ watchId: string }>(
+      'deepchat.host.subscribe',
+      this.ref as unknown as JsonValue
+    )
+    return { namespace: 'deepchat.host', watchId }
   }
 
   async send(
@@ -196,7 +234,10 @@ export class DimSessionConnection {
     this.client.off('disconnected', this.disconnected)
     const watchId = this.watchId
     this.watchId = null
-    if (watchId) await this.client.call('deepchat.host.unsubscribe', { watchId }).catch(() => {})
+    if (watchId)
+      await this.client
+        .call(`${this.subscriptionNamespace}.unsubscribe`, { watchId })
+        .catch(() => {})
     await this.work
   }
 
@@ -229,7 +270,9 @@ export class DimSessionConnection {
     if (this.watchId) {
       const watchId = this.watchId
       this.watchId = null
-      void this.client.call('deepchat.host.unsubscribe', { watchId }).catch(() => {})
+      void this.client
+        .call(`${this.subscriptionNamespace}.unsubscribe`, { watchId })
+        .catch(() => {})
     }
     this.failed(error)
   }

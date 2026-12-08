@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Cloud operation failed",
     "noLocalBackup": "No local backup to upload. Run a backup first.",
     "safeStorageUnavailable": "System keychain unavailable; cannot securely store the secret key.",
-    "cloudUnauthorized": "Cloud authentication failed. Check the endpoint, bucket, Access Key ID, Secret Access Key, and R2 token permissions."
+    "cloudUnauthorized": "Cloud authentication failed. Check the endpoint, bucket, Access Key ID, Secret Access Key, and R2 token permissions.",
+    "webdavUnauthorized": "WebDAV sign-in failed. Check the username and password.",
+    "webdavNotFound": "The WebDAV server could not find this address. Check the URL.",
+    "webdavNoBackup": "No backup available in the WebDAV folder"
   },
   "tunnel": {
     "title": "Device sync",
