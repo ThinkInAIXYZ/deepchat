@@ -11,6 +11,7 @@ export type AiSdkBehaviorPreset =
 
 export type AiSdkModelSourceStrategy =
   | 'openai'
+  | 'amuxai'
   | 'apimodels'
   | 'runcrate'
   | 'cloudgpu'
@@ -18,6 +19,7 @@ export type AiSdkModelSourceStrategy =
   | 'genmagic'
   | 'lazu'
   | 'uncensoredlabs'
+  | 'impact-relay'
   | 'wiro'
   | 'apistore'
   | 'apimart'
@@ -56,8 +58,13 @@ export type AiSdkKeyStatusStrategy =
   | 'modelscope'
   | 'genmagic'
   | 'uberllm'
+  | 'amuxai'
 
-export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
+export type AiSdkCheckStrategy =
+  | 'fetch-models'
+  | 'key-status'
+  | 'generate-text'
+  | 'vertex-credentials'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -755,6 +762,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'impact-relay',
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'impact-relay',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'brocoding',
     // GET /v1/models needs a valid key, so the default model-list check validates it.
     createDefinition({
@@ -764,17 +780,14 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
-    'impact-relay',
-    // GET /v1/models is public, so verify the key with a short request to a zero-priced model.
+    'amuxai',
+    // /v1/models is public; verify credentials against authenticated GET /v1/usage.
     createDefinition({
       ...OPENAI_BASE,
-      checkStrategy: 'generate-text',
-      credentialStrategy: 'api-key',
-      embeddingStrategy: 'none',
-      checkModelId: 'qwen3.8-27b-free',
-      checkPrompt: 'Hello',
-      checkTemperature: 0.2,
-      checkMaxTokens: 16
+      modelSource: 'amuxai',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'amuxai',
+      credentialStrategy: 'api-key'
     })
   ],
   [
@@ -1089,12 +1102,12 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       runtimeKind: 'vertex',
       behaviorPreset: 'google',
       modelSource: 'config-db',
-      checkStrategy: 'generate-text',
+      checkStrategy: 'vertex-credentials',
       credentialStrategy: 'vertex',
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'google',
-      checkModelId: 'gemini-1.5-flash-001',
+      checkModelId: 'gemini-3.8-flash',
       checkPrompt: 'Hello from Vertex AI',
       checkTemperature: 0.2,
       checkMaxTokens: 16

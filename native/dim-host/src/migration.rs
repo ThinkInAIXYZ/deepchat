@@ -83,6 +83,18 @@ struct Message {
     updated_at: u64,
 }
 
+fn is_compaction_message(message: &Message) -> bool {
+    serde_json::from_str::<Value>(&message.metadata)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("messageType")
+                .and_then(Value::as_str)
+                .map(|kind| kind == "compaction")
+        })
+        .unwrap_or(false)
+}
+
 impl Snapshot {
     fn validate_context_text(&self) -> Result<(), RpcError> {
         if self
@@ -103,6 +115,9 @@ impl Snapshot {
     }
 
     fn context_messages(&self, message: &Message) -> Result<Vec<ContextMessage>, RpcError> {
+        if is_compaction_message(message) {
+            return Ok(Vec::new());
+        }
         let content: Value = serde_json::from_str(&message.content)
             .map_err(|_| invalid("Invalid imported message content"))?;
         let mut messages = Vec::new();
@@ -508,7 +523,10 @@ async fn commit(
         .await?;
     }
     for (index, message) in snapshot.messages.iter().enumerate() {
-        if message.order_seq < context_from || excluded.contains(&message.id) {
+        if message.order_seq < context_from
+            || excluded.contains(&message.id)
+            || is_compaction_message(message)
+        {
             continue;
         }
         append_history(
@@ -766,6 +784,58 @@ mod tests {
             .context_text
             .insert("missing".into(), "Invalid association".into());
         assert!(snapshot.validate_context_text().is_err());
+    }
+
+    #[test]
+    fn compaction_indicators_are_excluded_from_imported_model_context() {
+        let compaction = Message {
+            id: "dim:s:main:compaction:5".into(),
+            session_id: "session".into(),
+            order_seq: 2,
+            role: "assistant".into(),
+            content: r#"[{"type":"content","content":"Conversation context compacted.","status":"success","timestamp":2}]"#.into(),
+            metadata: r#"{"messageType":"compaction","compactionStatus":"compacted","dim":{"eventId":"e5","sequence":"5","turnId":null}}"#.into(),
+            status: "sent".into(),
+            created_at: 2,
+            updated_at: 2,
+        };
+        let reply = Message {
+            id: "dim:s:main:turn:t1:assistant".into(),
+            session_id: "session".into(),
+            order_seq: 3,
+            role: "assistant".into(),
+            content: r#"[{"type":"content","content":"Actual assistant reply.","status":"success","timestamp":3}]"#.into(),
+            metadata: r#"{"dim":{"eventId":"e6","sequence":"6","turnId":"t1"}}"#.into(),
+            status: "sent".into(),
+            created_at: 3,
+            updated_at: 3,
+        };
+        let snapshot = Snapshot {
+            format_version: 1,
+            product_session_id: "session".into(),
+            messages: vec![compaction, reply],
+            summary: None,
+            context_from_order_seq: Some(1),
+            pending_inputs: Vec::new(),
+            excluded_context_message_ids: Vec::new(),
+            images: BTreeMap::new(),
+            context_text: BTreeMap::new(),
+            plugin_hook_state: None,
+        };
+        assert!(is_compaction_message(&snapshot.messages[0]));
+        assert!(
+            snapshot
+                .context_messages(&snapshot.messages[0])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!is_compaction_message(&snapshot.messages[1]));
+        let imported_reply = snapshot.context_messages(&snapshot.messages[1]).unwrap();
+        assert_eq!(imported_reply.len(), 1);
+        assert_eq!(
+            imported_reply[0],
+            ContextMessage::text(Role::Assistant, "Actual assistant reply.")
+        );
     }
 }
 

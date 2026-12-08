@@ -818,4 +818,46 @@ describe('YoBrowserPresenter', () => {
     ).toBeUndefined()
     expect(extractPoint('document.querySelector("button")?.click()')).toBeUndefined()
   })
+
+  it('ensures the preview host before dispatching hidden agent CDP screenshots', async () => {
+    const { presenter, windows, previewHosts, getSessionWebContents } = await setupPresenter()
+    windows.set(1, new MockBrowserWindow(1))
+
+    const loadPromise = presenter.loadUrl(
+      'session-a',
+      'https://example.com',
+      undefined,
+      1,
+      'agent',
+      'run-1'
+    )
+    await Promise.resolve()
+    const webContents = getSessionWebContents('session-a')!
+    webContents.emitDomReady()
+    await loadPromise
+    webContents.finishLoad()
+
+    await presenter.releaseInactivePreview('session-a')
+    expect(previewHosts).toHaveLength(1)
+    expect(previewHosts[0].destroyed).toBe(true)
+
+    let hostActiveAtDispatch = false
+    let throttlingAtDispatch: boolean | null = null
+    cdpCommandObserver = (method) => {
+      if (method === 'Page.captureScreenshot') {
+        const latestHost = previewHosts[previewHosts.length - 1]
+        hostActiveAtDispatch =
+          previewHosts.length === 2 && Boolean(latestHost && !latestHost.destroyed)
+        throttlingAtDispatch = webContents.backgroundThrottling
+      }
+    }
+
+    await presenter.sendCdpCommand('session-a', 'Page.captureScreenshot', {}, 'agent', 'run-2')
+
+    expect(hostActiveAtDispatch).toBe(true)
+    if (process.platform !== 'darwin') {
+      expect(throttlingAtDispatch).toBe(false)
+    }
+    await presenter.shutdown()
+  })
 })

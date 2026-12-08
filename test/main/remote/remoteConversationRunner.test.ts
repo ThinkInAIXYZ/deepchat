@@ -906,4 +906,101 @@ describe('RemoteConversationRunner', () => {
     expect(result.session.agentId).toBe('codex')
     expect(result.agent.agentId).toBe('codex')
   })
+
+  it('ignores dim compaction indicator rows when selecting and polling remote assistant replies', async () => {
+    const existingSession = createSession({ id: 'session-1', status: 'idle' })
+    const userMessage = {
+      id: 'user-1',
+      role: 'user' as const,
+      orderSeq: 1,
+      status: 'sent',
+      content: '{"text":"Summarize status"}',
+      metadata: '{}'
+    }
+    const compactionRow = {
+      id: 'dim:native:main:compaction:10',
+      role: 'assistant' as const,
+      orderSeq: 3,
+      status: 'sent',
+      content: JSON.stringify([
+        {
+          type: 'content',
+          content: 'Conversation context compacted.',
+          status: 'success',
+          timestamp: 3
+        }
+      ]),
+      metadata: JSON.stringify({
+        messageType: 'compaction',
+        compactionStatus: 'compacted'
+      })
+    }
+    const realAssistantReply = {
+      id: 'dim:native:main:turn:t1:assistant',
+      role: 'assistant' as const,
+      orderSeq: 2,
+      status: 'sent',
+      content: JSON.stringify([
+        {
+          type: 'content',
+          content: 'Actual remote reply.',
+          status: 'success',
+          timestamp: 4
+        }
+      ]),
+      metadata: '{}'
+    }
+
+    // Event order: before submission -> empty; on first poll after turn/start + compaction ->
+    // compaction row has higher orderSeq than real reply; next poll -> real reply is present too.
+    const getMessages = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([userMessage, compactionRow])
+      .mockResolvedValue([userMessage, realAssistantReply, compactionRow])
+
+    const getMessage = vi.fn(async (id: string) =>
+      id === realAssistantReply.id
+        ? realAssistantReply
+        : id === compactionRow.id
+          ? compactionRow
+          : null
+    )
+
+    const sessionPorts = createRemoteSessionPorts({
+      turn: {
+        sendMessage: vi.fn(async () => ({ requestId: null, messageId: null }))
+      },
+      projection: {
+        getSession: vi.fn(async () => existingSession),
+        getMessages,
+        getMessage
+      }
+    })
+    const rememberActiveEvent = vi.fn()
+    const runner = createRunner(
+      {
+        catalog: createCatalog(),
+        workspace: createWorkspace(),
+        ...sessionPorts,
+        resolveDefaultAgentId: vi.fn().mockResolvedValue('deepchat')
+      },
+      {
+        getBinding: vi.fn().mockReturnValue({ sessionId: 'session-1' }),
+        setBinding: vi.fn(),
+        rememberActiveEvent,
+        clearActiveEvent: vi.fn(),
+        getTelegramDefaultWorkdir: vi.fn().mockReturnValue('')
+      } as any
+    )
+
+    const execution = await runner.sendText('telegram:100:0', 'Summarize status')
+    const snapshot = await execution.getSnapshot()
+
+    expect(rememberActiveEvent).toHaveBeenCalledWith('telegram:100:0', realAssistantReply.id)
+    expect(rememberActiveEvent).not.toHaveBeenCalledWith('telegram:100:0', compactionRow.id)
+    expect(snapshot.messageId).toBe(realAssistantReply.id)
+    expect(snapshot.finalText).toBe('Actual remote reply.')
+    expect(snapshot.finalText).not.toContain('Conversation context compacted.')
+  })
 })

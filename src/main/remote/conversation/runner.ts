@@ -26,6 +26,7 @@ import {
 } from '../types'
 import { resolveAcpAgentAlias } from '@shared/utils/acpAgentAlias'
 import { buildAssistantDeliverySegments } from '@shared/lib/assistantDeliverySegments'
+import { isCompactionMessageMetadata } from '@/agent/dim/messageProjection'
 import { safeParseAssistantBlocks } from '../channels/telegram/telegramOutbound'
 import {
   REMOTE_NO_RESPONSE_TEXT,
@@ -1272,7 +1273,7 @@ export class RemoteConversationRunner {
     while (Date.now() < deadline) {
       if (options?.preferredMessageId && options.preferredMessageId !== options.ignoreMessageId) {
         const message = await this.deps.projection.getMessage(options.preferredMessageId)
-        if (message?.role === 'assistant') {
+        if (message?.role === 'assistant' && !isCompactionMessageMetadata(message.metadata)) {
           return message
         }
       }
@@ -1308,7 +1309,7 @@ export class RemoteConversationRunner {
       }
 
       const message = await this.deps.projection.getMessage(messageId)
-      if (message?.role === 'assistant') {
+      if (message?.role === 'assistant' && !isCompactionMessageMetadata(message.metadata)) {
         return message
       }
     }
@@ -1329,6 +1330,7 @@ export class RemoteConversationRunner {
     const assistants = messages.filter(
       (message) =>
         message.role === 'assistant' &&
+        !isCompactionMessageMetadata(message.metadata) &&
         message.orderSeq > afterOrderSeq &&
         message.id !== ignoreMessageId
     )
@@ -1360,7 +1362,9 @@ export class RemoteConversationRunner {
   ): Promise<PendingInteractionDetails | null> {
     const messages = await this.deps.projection.getMessages(sessionId)
     const assistants = [...messages]
-      .filter((message) => message.role === 'assistant')
+      .filter(
+        (message) => message.role === 'assistant' && !isCompactionMessageMetadata(message.metadata)
+      )
       .sort((left, right) => right.orderSeq - left.orderSeq)
 
     for (const message of assistants) {

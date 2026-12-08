@@ -311,10 +311,12 @@ export function isCompactionMessageItem(item: MessageListItem): boolean {
 }
 
 export function findLatestAssistantMessageId(
-  messages: readonly Pick<DisplayMessage, 'id' | 'role'>[]
+  messages: readonly Pick<DisplayMessage, 'id' | 'role' | 'messageType'>[]
 ): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === 'assistant') return messages[index].id
+    if (messages[index].role === 'assistant' && messages[index].messageType !== 'compaction') {
+      return messages[index].id
+    }
   }
   return null
 }

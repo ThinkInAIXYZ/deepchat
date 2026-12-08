@@ -1,6 +1,7 @@
 import { computed, nextTick, reactive, ref } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { useDisplayMessages } from '@/features/chat-page/composables/useDisplayMessages'
+import { findLatestAssistantMessageId } from '@/features/chat-page/model/displayMessage'
 import type { AssistantMessageBlock, ChatMessageRecord } from '@shared/types/agent-interface'
 
 type DisplayMessageOptions = Parameters<typeof useDisplayMessages>[0]
@@ -218,5 +219,21 @@ describe('useDisplayMessages', () => {
     expect(display.pendingAssistantPlaceholder.value).toBeNull()
     expect(display.regeneratingMessageId.value).toBeNull()
     expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id])
+  })
+
+  it('excludes compaction indicators when finding the latest assistant message', () => {
+    expect(
+      findLatestAssistantMessageId([
+        { id: 'u1', role: 'user' },
+        { id: 'a1', role: 'assistant', messageType: 'normal' },
+        { id: 'c1', role: 'assistant', messageType: 'compaction' }
+      ])
+    ).toBe('a1')
+    expect(
+      findLatestAssistantMessageId([
+        { id: 'u1', role: 'user' },
+        { id: 'c1', role: 'assistant', messageType: 'compaction' }
+      ])
+    ).toBeNull()
   })
 })

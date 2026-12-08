@@ -193,6 +193,25 @@ describe('McpSettings', () => {
     })
   })
 
+  it('keeps an upgraded WebRouter server enabled with its environment', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+    const stored = (await helper.getMcpServers()).webrouter
+
+    mcpStore.set('mcpServers', {
+      webrouter: { ...stored, enabled: true, env: { TAVILY_API_KEY: 'configured' } }
+    })
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.webrouter).toMatchObject({
+      command: 'uvx',
+      env: { TAVILY_API_KEY: 'configured' },
+      enabled: true
+    })
+  })
+
   it('migrates legacy builtin knowledge configs out of MCP env', async () => {
     const { McpSettings } = await loadHelper('win32')
     const helper = new McpSettings()
