@@ -218,6 +218,26 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Lunomi as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'lunomi',
+        name: 'Lunomi',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.lunomi.io/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://lunomi.io',
+          apiKey: 'https://lunomi.io/keys',
+          docs: 'https://lunomi.io/docs',
+          models: 'https://lunomi.io/pricing',
+          defaultBaseUrl: 'https://api.lunomi.io/v1'
+        })
+      })
+    )
+  })
+
   it('includes Amux AI as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({

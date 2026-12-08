@@ -82,6 +82,7 @@ import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
 import cysuoIcon from '@/assets/llm-icons/cysuo.svg?url'
 import topxaiIcon from '@/assets/llm-icons/topxai.svg?url'
+import lunomiIcon from '@/assets/llm-icons/lunomi.svg?url'
 import uncensoredlabsIcon from '@/assets/llm-icons/uncensoredlabs.svg?url'
 import inferIcon from '@/assets/llm-icons/infer.svg?url'
 import obscurifyIcon from '@/assets/llm-icons/obscurify.svg?url'
@@ -267,6 +268,7 @@ export const modelIcons = {
   lazu: lazuIcon,
   cysuo: cysuoIcon,
   topxai: topxaiIcon,
+  lunomi: lunomiIcon,
   uncensoredlabs: uncensoredlabsIcon,
   obscurify: obscurifyIcon,
   demonroute: demonrouteColorIcon,

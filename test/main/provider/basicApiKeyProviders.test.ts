@@ -1379,6 +1379,56 @@ describe('basic API-key provider registrations', () => {
   })
 
   it.each([
+    ['', 'https://api.lunomi.io/v1'],
+    ['https://proxy.test/lunomi/v1/', 'https://proxy.test/lunomi/v1']
+  ])(
+    'resolves Lunomi with key-gated OpenAI-compatible discovery for %j',
+    async (baseUrl, endpoint) => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lunomi')!
+      expect(defaults).toBeDefined()
+      const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+      expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+        runtimeKind: 'openai-compatible',
+        modelSource: 'openai',
+        checkStrategy: 'fetch-models',
+        credentialStrategy: 'api-key',
+        embeddingStrategy: 'none',
+        routeStrategy: 'none'
+      })
+      const fetchMock = vi.fn().mockImplementation(async () =>
+        Response.json({
+          object: 'list',
+          data: [
+            { id: 'deepseek-v4.1-flash-uncensored', object: 'model', owned_by: 'lunomi' },
+            { id: 'deepseek-v4.1-flash-uncensored-nothink', object: 'model', owned_by: 'lunomi' },
+            { id: 'qwen4-35b-a3b-uncensored', object: 'model', owned_by: 'lunomi' },
+            { id: 'qwen4-35b-a3b-uncensored-nothink', object: 'model', owned_by: 'lunomi' }
+          ]
+        })
+      )
+      global.fetch = fetchMock as unknown as typeof fetch
+      const provider = new AiSdkProvider(config, createProviderSettings())
+
+      await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+        expect.objectContaining({ id: 'deepseek-v4.1-flash-uncensored', providerId: 'lunomi' }),
+        expect.objectContaining({
+          id: 'deepseek-v4.1-flash-uncensored-nothink',
+          providerId: 'lunomi'
+        }),
+        expect.objectContaining({ id: 'qwen4-35b-a3b-uncensored', providerId: 'lunomi' }),
+        expect.objectContaining({ id: 'qwen4-35b-a3b-uncensored-nothink', providerId: 'lunomi' })
+      ])
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${endpoint}/models`,
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+        })
+      )
+    }
+  )
+
+  it.each([
     ['', 'https://api.topxai.xyz'],
     ['https://proxy.test/topx/v1/', 'https://proxy.test/topx']
   ])('resolves the key-gated TopxAI chat catalog for %j', async (baseUrl, endpoint) => {

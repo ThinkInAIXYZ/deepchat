@@ -141,6 +141,14 @@ it.each([
     'https://proxy.test/topx/v1',
     'fixture'
   ],
+  ['lunomi', 'openai-completions', ' ', 'https://api.lunomi.io/v1', 'fixture'],
+  [
+    'lunomi',
+    'openai-completions',
+    'https://proxy.test/lunomi/v1/',
+    'https://proxy.test/lunomi/v1',
+    'fixture'
+  ],
   ['ollama', 'ollama', 'localhost:11434', 'http://localhost:11434/v1', 'fixture'],
   ['ollama', 'ollama', '', 'http://127.0.0.1:11434/v1', 'fixture'],
   ['ollama', 'ollama', '   ', 'http://127.0.0.1:11434/v1', 'fixture'],

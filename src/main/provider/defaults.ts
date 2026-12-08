@@ -1,6 +1,6 @@
 import { ModelType } from '@shared/model'
 import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
-import { TOPXAI_BASE_URL } from './providerEndpoints'
+import { LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
@@ -815,6 +815,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://api.topxai.xyz/keys',
       docs: 'https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route',
       models: 'https://api.topxai.xyz/pricing'
+    }
+  },
+  {
+    id: 'lunomi',
+    name: 'Lunomi',
+    baseUrl: LUNOMI_BASE_URL,
+    websites: {
+      official: 'https://lunomi.io',
+      apiKey: 'https://lunomi.io/keys',
+      docs: 'https://lunomi.io/docs',
+      models: 'https://lunomi.io/pricing'
     }
   },
   {
