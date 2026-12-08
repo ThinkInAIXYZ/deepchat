@@ -57,6 +57,7 @@ const MIGRATED_APP_SETTINGS_KEYS = new Set([
 const MACHINE_LOCAL_APP_SETTINGS_KEYS = [
   'cloudSyncConfig',
   'cloudSyncSecret',
+  'cloudSyncWebdavSecret',
   'agentCommandShell'
 ] as const
 const KNOWN_IMPORT_ERRORS = new Set([
@@ -184,16 +185,25 @@ export class SyncService {
     'status code: 403'
   ]
 
+  private isWebdavCloud(): boolean {
+    return this.settings.getResolvedCloudConfig()?.provider === 'webdav'
+  }
+
   private normalizeCloudError(error: unknown): string {
     const message = error instanceof Error ? error.message : String(error)
     if (message.startsWith('sync.error.')) {
       return message
     }
+    const isWebdav = this.isWebdavCloud()
     const normalizedMessage = message.toLowerCase()
     if (
       SyncService.CLOUD_UNAUTHORIZED_SIGNALS.some((signal) => normalizedMessage.includes(signal))
     ) {
-      return 'sync.error.cloudUnauthorized'
+      return isWebdav ? 'sync.error.webdavUnauthorized' : 'sync.error.cloudUnauthorized'
+    }
+    // OpenDAL errors start with their kind, e.g. "NotFound (permanent) at create_dir, ...".
+    if (isWebdav && message.startsWith('NotFound')) {
+      return 'sync.error.webdavNotFound'
     }
     return message || 'sync.error.cloudOperationFailed'
   }
@@ -250,7 +260,10 @@ export class SyncService {
       const backupsDir = this.getBackupsDirectory(syncFolderPath)
       const fileName = await service.downloadLatest(backupsDir)
       if (!fileName) {
-        return { success: false, message: 'sync.error.cloudNoBackup' }
+        return {
+          success: false,
+          message: this.isWebdavCloud() ? 'sync.error.webdavNoBackup' : 'sync.error.cloudNoBackup'
+        }
       }
       return { success: true, message: 'sync.success.cloudPulled', fileName }
     } catch (error) {

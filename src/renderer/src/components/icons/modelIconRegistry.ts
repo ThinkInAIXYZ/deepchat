@@ -72,9 +72,11 @@ import llmtrIcon from '@/assets/llm-icons/llmtr.svg?url'
 import teamorouterIcon from '@/assets/llm-icons/teamorouter.svg?url'
 import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
+import impactRelayIcon from '@/assets/llm-icons/impact-relay.svg?url'
 import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
 import ruapiIcon from '@/assets/llm-icons/ruapi.png?url'
 import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
+import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -254,9 +256,11 @@ export const modelIcons = {
   teamorouter: teamorouterIcon,
   straitly: straitlyIcon,
   morse: morseIcon,
+  'impact-relay': impactRelayIcon,
   brocoding: brocodingIcon,
   ruapi: ruapiIcon,
   amuxai: amuxaiIcon,
+  inferencenet: inferencenetIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -368,6 +372,7 @@ const monoIconUrls = new Set<string>([
   aigrowIcon,
   straitlyIcon,
   lazuIcon,
+  impactRelayIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,

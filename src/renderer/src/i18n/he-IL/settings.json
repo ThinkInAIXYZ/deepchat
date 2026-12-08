@@ -415,6 +415,7 @@
       "pullSuccessTitle": "המשיכה הצליחה",
       "providerR2": "Cloudflare R2",
       "providerCustom": "תואם S3 מותאם אישית",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "העתק את אישורי לקוח S3 מדף אסימון ה-API של Cloudflare R2.",
       "r2EndpointHint": "השתמש בכתובת ה-Endpoint הספציפית לתחום השיפוט עבור לקוחות S3",
       "r2AccessKeyHint": "השתמש ב-Access Key ID, לא ב-Account ID",
@@ -431,7 +432,16 @@
       "prefixDescription": "גיבויים נכתבים תחת קידומת הנתיב הזו.",
       "saveAndTest": "שמור ובדוק",
       "saveOnly": "שמור בלבד",
-      "saveAndTestFirst": "שמור ובדוק קודם את תצורת הענן."
+      "saveAndTestFirst": "שמור ובדוק קודם את תצורת הענן.",
+      "webdavUrl": "כתובת WebDAV",
+      "webdavUrlDescription": "הזינו את כתובת ה-WebDAV המלאה, למשל כתובת הקבצים של Nextcloud.",
+      "webdavUrlInvalid": "הזן כתובת HTTP או HTTPS ללא פרטי התחברות או פרמטרים של שאילתה",
+      "webdavUsername": "שם משתמש",
+      "webdavPassword": "סיסמה",
+      "webdavPasswordDescription": "השתמשו בסיסמת אפליקציה אם השרת מספק אותה.",
+      "webdavPasswordStoredDescription": "סיסמה שמורה. השאירו ריק כדי לשמור אותה, או הזינו ערך חדש כדי להחליף אותה.",
+      "webdavFolder": "תיקייה מרוחקת",
+      "webdavFolderDescription": "הגיבויים נכתבים לתיקייה זו. DeepChat יוצר אותה אם היא לא קיימת."
     },
     "legacyBackupPassword": "סיסמת הגיבוי המוצפן הישן (אופציונלי)"
   },

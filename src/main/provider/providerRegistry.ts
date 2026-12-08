@@ -20,6 +20,7 @@ export type AiSdkModelSourceStrategy =
   | 'genmagic'
   | 'lazu'
   | 'uncensoredlabs'
+  | 'impact-relay'
   | 'wiro'
   | 'apistore'
   | 'apimart'
@@ -763,6 +764,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'impact-relay',
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'impact-relay',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'brocoding',
     // GET /v1/models needs a valid key, so the default model-list check validates it.
     createDefinition({
@@ -789,6 +799,20 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       checkStrategy: 'key-status',
       keyStatusStrategy: 'amuxai',
       credentialStrategy: 'api-key'
+    })
+  ],
+  [
+    'inferencenet',
+    // GET /v1/models is public; validate credentials with a minimal chat completion.
+    createDefinition({
+      ...OPENAI_BASE,
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek-v4.1-flash-1017',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
     })
   ],
   [

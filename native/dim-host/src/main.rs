@@ -10,6 +10,7 @@ mod archive_transfer;
 mod child_mcp;
 mod context;
 mod decisions;
+mod desktop_events;
 mod embeddings;
 mod facts;
 mod gateway;
@@ -81,6 +82,7 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
     migration::install(builder);
     queue::install(builder);
     storage::install(builder);
+    desktop_events::install(builder);
     memory::install(builder);
     plugin_hooks::install(builder);
     skill_catalog::install(builder);

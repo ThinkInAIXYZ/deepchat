@@ -788,6 +788,7 @@
       "pullSuccessTitle": "Abruf erfolgreich",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Benutzerdefiniert S3-kompatibel",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Kopiere die S3-Client-Anmeldedaten von der API-Token-Seite in Cloudflare R2.",
       "r2EndpointHint": "Verwende die gerichtsbarkeitsbezogene Endpoint-URL für S3-Clients",
       "r2AccessKeyHint": "Verwende Access Key ID, nicht Account ID",
@@ -804,7 +805,16 @@
       "prefixDescription": "Backups werden unter diesem Pfadpräfix gespeichert.",
       "saveAndTest": "Speichern und testen",
       "saveOnly": "Nur speichern",
-      "saveAndTestFirst": "Speichere und teste zuerst die Cloud-Konfiguration."
+      "saveAndTestFirst": "Speichere und teste zuerst die Cloud-Konfiguration.",
+      "webdavUrl": "WebDAV-URL",
+      "webdavUrlDescription": "Geben Sie die vollständige WebDAV-Adresse ein, zum Beispiel eine Nextcloud-Datei-URL.",
+      "webdavUrlInvalid": "Geben Sie eine HTTP- oder HTTPS-Adresse ohne Anmeldedaten oder Abfrageparameter ein",
+      "webdavUsername": "Benutzername",
+      "webdavPassword": "Passwort",
+      "webdavPasswordDescription": "Verwenden Sie ein App-Passwort, wenn Ihr Server eines anbietet.",
+      "webdavPasswordStoredDescription": "Ein Passwort ist gespeichert. Leer lassen, um es zu behalten, oder einen neuen Wert eingeben, um es zu ersetzen.",
+      "webdavFolder": "Remote-Ordner",
+      "webdavFolderDescription": "Sicherungen werden in diesen Ordner geschrieben. DeepChat legt ihn an, wenn er nicht existiert."
     },
     "legacyBackupPassword": "Passwort des alten verschlüsselten Backups (optional)"
   },

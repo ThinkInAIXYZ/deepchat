@@ -26,7 +26,10 @@
     "cloudOperationFailed": "تعذّر تنفيذ عملية السحابة",
     "noLocalBackup": "لا توجد نسخة احتياطية محلية لرفعها. أنشئ نسخة احتياطية أولًا.",
     "safeStorageUnavailable": "سلسلة مفاتيح النظام غير متاحة؛ تعذّر تخزين المفتاح السري بأمان.",
-    "cloudUnauthorized": "تعذّر مصادقة السحابة. تحقّق من نقطة النهاية و Bucket و Access Key ID و Secret Access Key وأذونات رمز وصول R2."
+    "cloudUnauthorized": "تعذّر مصادقة السحابة. تحقّق من نقطة النهاية و Bucket و Access Key ID و Secret Access Key وأذونات رمز وصول R2.",
+    "webdavUnauthorized": "فشل تسجيل الدخول إلى WebDAV. تحقّق من اسم المستخدم وكلمة المرور.",
+    "webdavNotFound": "تعذّر على خادم WebDAV العثور على هذا العنوان. تحقّق من العنوان.",
+    "webdavNoBackup": "لا توجد نسخة احتياطية متاحة في مجلد WebDAV"
   },
   "tunnel": {
     "title": "مزامنة الأجهزة",
