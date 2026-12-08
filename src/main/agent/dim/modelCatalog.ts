@@ -516,7 +516,8 @@ export class DimModelCatalog {
                 ? { type: 'aws_bedrock' }
                 : { type: 'bearer' }
     let baseUrl = (
-      provider.baseUrl ||
+      provider.baseUrl?.trim() ||
+      definition?.defaultBaseUrl ||
       (jev
         ? 'https://api.typesafe.ai/v1/systemone'
         : isVoiceAi(provider)

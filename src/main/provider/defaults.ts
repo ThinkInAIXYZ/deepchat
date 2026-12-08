@@ -4,6 +4,8 @@ import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
 
+export const TOPXAI_BASE_URL = 'https://api.topxai.xyz/v1'
+
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
   apiKey: 'https://platform.xiaomimimo.com/#/console/plan-manage',
@@ -782,7 +784,7 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
   {
     id: 'topxai',
     name: 'TopxAI',
-    baseUrl: 'https://api.topxai.xyz/v1',
+    baseUrl: TOPXAI_BASE_URL,
     websites: {
       official: 'https://api.topxai.xyz',
       apiKey: 'https://api.topxai.xyz/keys',

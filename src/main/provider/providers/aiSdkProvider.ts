@@ -205,6 +205,10 @@ export class AiSdkProvider extends BaseLLMProvider {
       base.baseUrl = 'https://api.fireworks.ai/inference/v1'
     }
 
+    if (this.definition.defaultBaseUrl) {
+      base.baseUrl = base.baseUrl?.trim() || this.definition.defaultBaseUrl
+    }
+
     if (base.id.trim().toLowerCase() === 'amuxai') {
       base.baseUrl = normalizeAmuxBaseUrl(base.baseUrl)
     }
@@ -1672,7 +1676,8 @@ export class AiSdkProvider extends BaseLLMProvider {
     if (available.length === 0) return []
 
     // /v1/models is scoped to the key. The public catalog identifies Chat Completions support.
-    const base = this.provider.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '')
+    const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
+    const base = baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '')
     const response = await this.fetchProvider(`${base}/api/pricing`, {
       signal: AbortSignal.timeout(timeout)
     })
@@ -1687,8 +1692,9 @@ export class AiSdkProvider extends BaseLLMProvider {
         entry?.kind !== 'text' ||
         !Array.isArray(entry.supported_endpoint_types) ||
         !entry.supported_endpoint_types.includes('openai')
-      )
+      ) {
         continue
+      }
       const model = byId.get(entry.model_name)
       if (!model) continue
       const contextLength = toPositiveFiniteNumber(entry.context_window)

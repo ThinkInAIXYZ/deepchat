@@ -1,5 +1,6 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import type { ProviderTransportKind } from './providerEndpoints'
+import { TOPXAI_BASE_URL } from './defaults'
 
 export type AiSdkBehaviorPreset =
   | 'openai'
@@ -87,6 +88,7 @@ export interface AiSdkProviderDefinition {
   checkPrompt?: string
   checkTemperature?: number
   checkMaxTokens?: number
+  defaultBaseUrl?: string
   defaultHeadersPatch?: Record<string, string>
   anthropicBaseUrl?: string
   textOnlyInput?: boolean
@@ -785,6 +787,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     'topxai',
     createDefinition({
       ...OPENAI_BASE,
+      defaultBaseUrl: TOPXAI_BASE_URL,
       modelSource: 'topxai',
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'

@@ -1305,10 +1305,13 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
-  it('resolves TopxAI with key-gated OpenAI-compatible discovery', async () => {
+  it.each([
+    ['', 'https://api.topxai.xyz'],
+    ['https://proxy.test/topx/v1/', 'https://proxy.test/topx']
+  ])('resolves the key-gated TopxAI chat catalog for %j', async (baseUrl, endpoint) => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'topxai')!
     expect(defaults).toBeDefined()
-    const config = { ...defaults, apiKey: 'test-key' }
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
     expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
       runtimeKind: 'openai-compatible',
       modelSource: 'topxai',
@@ -1317,15 +1320,16 @@ describe('basic API-key provider registrations', () => {
       embeddingStrategy: 'none',
       routeStrategy: 'none'
     })
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url === 'https://api.topxai.xyz/v1/models') {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === `${endpoint}/v1/models`) {
         return Response.json({
           data: ['topx-pip', 'topx-image', 'topx-video', 'topx-decision', 'messages-only'].map(
             (id) => ({ id, owned_by: 'topxai' })
           )
         })
       }
-      expect(url).toBe('https://api.topxai.xyz/api/pricing')
+      expect(url).toBe(`${endpoint}/api/pricing`)
+      expect(new Headers(init?.headers).has('Authorization')).toBe(false)
       return Response.json({
         topx_models: [
           {
@@ -1367,7 +1371,7 @@ describe('basic API-key provider registrations', () => {
       })
     ])
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.topxai.xyz/v1/models',
+      `${endpoint}/v1/models`,
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'Bearer test-key' })

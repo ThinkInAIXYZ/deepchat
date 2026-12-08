@@ -124,6 +124,14 @@ it.each([
     'https://custom.amux.test/v1/',
     'https://custom.amux.test/v1',
     'fixture'
+  ],
+  ['topxai', 'openai-completions', ' ', 'https://api.topxai.xyz/v1', 'fixture'],
+  [
+    'topxai',
+    'openai-completions',
+    'https://proxy.test/topx/v1/',
+    'https://proxy.test/topx/v1',
+    'fixture'
   ]
 ] as const)(
   'preserves the supported %s endpoint through native configuration',
