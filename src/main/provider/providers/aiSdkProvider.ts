@@ -818,6 +818,8 @@ export class AiSdkProvider extends BaseLLMProvider {
       }
       case 'runcrate':
         return this.fetchRuncrateModels()
+      case 'topxai':
+        return this.fetchTopxAiModels()
       case 'cloudgpu':
         return this.fetchCloudgpuModels()
       case 'obscurify':
@@ -1581,6 +1583,50 @@ export class AiSdkProvider extends BaseLLMProvider {
           : {}),
         ...(typeof model.capabilities?.reasoning === 'boolean'
           ? { reasoning: model.capabilities.reasoning }
+          : {})
+      })
+    }
+    return models
+  }
+
+  private async fetchTopxAiModels(): Promise<MODEL_META[]> {
+    const timeout = this.getModelFetchTimeout()
+    const available = await this.fetchDefaultOpenAIModels({ timeout })
+    if (available.length === 0) return []
+
+    // /v1/models is scoped to the key. The public catalog identifies Chat Completions support.
+    const base = this.provider.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '')
+    const response = await this.fetchProvider(`${base}/api/pricing`, {
+      signal: AbortSignal.timeout(timeout)
+    })
+    if (!response.ok) throw new Error(`TopxAI catalog request failed (${response.status})`)
+    const catalog = await response.json()
+    if (!Array.isArray(catalog?.topx_models)) throw new Error('Invalid TopxAI model catalog')
+
+    const byId = new Map(available.map((model) => [model.id, model]))
+    const models: MODEL_META[] = []
+    for (const entry of catalog.topx_models) {
+      if (
+        entry?.kind !== 'text' ||
+        !Array.isArray(entry.supported_endpoint_types) ||
+        !entry.supported_endpoint_types.includes('openai')
+      )
+        continue
+      const model = byId.get(entry.model_name)
+      if (!model) continue
+      const contextLength = toPositiveFiniteNumber(entry.context_window)
+      const maxTokens = toPositiveFiniteNumber(entry.max_output)
+      models.push({
+        ...model,
+        type: ModelType.Chat,
+        name:
+          typeof entry.display_name === 'string' && entry.display_name.trim()
+            ? entry.display_name.trim()
+            : model.name,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(typeof entry.capabilities?.vision === 'boolean'
+          ? { vision: entry.capabilities.vision }
           : {})
       })
     }

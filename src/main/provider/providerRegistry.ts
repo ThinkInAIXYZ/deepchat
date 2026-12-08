@@ -13,6 +13,7 @@ export type AiSdkModelSourceStrategy =
   | 'openai'
   | 'apimodels'
   | 'runcrate'
+  | 'topxai'
   | 'cloudgpu'
   | 'obscurify'
   | 'genmagic'
@@ -765,9 +766,9 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
   ],
   [
     'topxai',
-    // GET /v1/models lists the ids the key can call and needs the key, so the default check validates it.
     createDefinition({
       ...OPENAI_BASE,
+      modelSource: 'topxai',
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
