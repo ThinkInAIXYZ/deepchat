@@ -1346,6 +1346,46 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek-v4.1-flash-1017'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'deepseek-v4.1-flash-1017', object: 'model', owned_by: 'deepseek' },
+          { id: 'moonshotai/kimi-k3.1-pro', object: 'model', owned_by: 'moonshotai' },
+          { id: 'glm-5.3', object: 'model', owned_by: 'zai' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-1017', providerId: 'inferencenet' }),
+      expect.objectContaining({ id: 'moonshotai/kimi-k3.1-pro', providerId: 'inferencenet' }),
+      expect.objectContaining({ id: 'glm-5.3', providerId: 'inferencenet' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.inference.net/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
     const config = { ...defaults, apiKey: 'scoped-key' }

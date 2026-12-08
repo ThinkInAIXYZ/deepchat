@@ -197,4 +197,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Inference.net as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'inferencenet',
+        name: 'Inference.net',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.inference.net/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://inference.net',
+          apiKey: 'https://inference.net/dashboard/api-keys',
+          docs: 'https://inference.net/docs',
+          models: 'https://inference.net/models',
+          defaultBaseUrl: 'https://api.inference.net/v1'
+        })
+      })
+    )
+  })
 })
