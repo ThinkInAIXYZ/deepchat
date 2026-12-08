@@ -1,4 +1,5 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
+import { TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
 import { RUAPI_BASE_URL } from './defaults'
 
@@ -15,6 +16,7 @@ export type AiSdkModelSourceStrategy =
   | 'amuxai'
   | 'apimodels'
   | 'runcrate'
+  | 'topxai'
   | 'cloudgpu'
   | 'obscurify'
   | 'genmagic'
@@ -799,6 +801,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       checkStrategy: 'key-status',
       keyStatusStrategy: 'amuxai',
       credentialStrategy: 'api-key'
+    })
+  ],
+  [
+    'topxai',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: TOPXAI_BASE_URL,
+      modelSource: 'topxai',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [

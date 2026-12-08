@@ -568,6 +568,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://amux.ai">Amux AI</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/topxai.svg" width="50" height="50" alt="TopxAI Icon"><br/>
+      <a href="https://api.topxai.xyz">TopxAI</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/inferencenet.svg" width="50" height="50" alt="Inference.net Icon"><br/>
       <a href="https://inference.net">Inference.net</a>
     </td>

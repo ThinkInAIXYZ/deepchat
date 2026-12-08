@@ -1,5 +1,6 @@
 import { ModelType } from '@shared/model'
 import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
+import { TOPXAI_BASE_URL } from './providerEndpoints'
 
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
@@ -803,6 +804,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://amux.ai/keys',
       docs: 'https://amux.ai/docs',
       models: 'https://amux.ai/models'
+    }
+  },
+  {
+    id: 'topxai',
+    name: 'TopxAI',
+    baseUrl: TOPXAI_BASE_URL,
+    websites: {
+      official: 'https://api.topxai.xyz',
+      apiKey: 'https://api.topxai.xyz/keys',
+      docs: 'https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route',
+      models: 'https://api.topxai.xyz/pricing'
     }
   },
   {

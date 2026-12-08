@@ -1378,6 +1378,80 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['', 'https://api.topxai.xyz'],
+    ['https://proxy.test/topx/v1/', 'https://proxy.test/topx']
+  ])('resolves the key-gated TopxAI chat catalog for %j', async (baseUrl, endpoint) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'topxai')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'topxai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === `${endpoint}/v1/models`) {
+        return Response.json({
+          data: ['topx-pip', 'topx-image', 'topx-video', 'topx-decision', 'messages-only'].map(
+            (id) => ({ id, owned_by: 'topxai' })
+          )
+        })
+      }
+      expect(url).toBe(`${endpoint}/api/pricing`)
+      expect(new Headers(init?.headers).has('Authorization')).toBe(false)
+      return Response.json({
+        topx_models: [
+          {
+            model_name: 'topx-pip',
+            display_name: 'TopxAI Pip',
+            kind: 'text',
+            supported_endpoint_types: ['anthropic', 'openai'],
+            context_window: 1000000,
+            max_output: 128000,
+            capabilities: { vision: true }
+          },
+          { model_name: 'topx-orb', kind: 'text', supported_endpoint_types: ['openai'] },
+          { model_name: 'messages-only', kind: 'text', supported_endpoint_types: ['anthropic'] },
+          {
+            model_name: 'topx-image',
+            kind: 'image',
+            supported_endpoint_types: ['image-generation']
+          },
+          { model_name: 'topx-video', kind: 'video', supported_endpoint_types: ['openai-video'] },
+          {
+            model_name: 'topx-decision',
+            kind: 'systemone',
+            supported_endpoint_types: ['systemone']
+          }
+        ]
+      })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({
+        id: 'topx-pip',
+        providerId: 'topxai',
+        name: 'TopxAI Pip',
+        contextLength: 1000000,
+        maxTokens: 128000,
+        vision: true
+      })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${endpoint}/v1/models`,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Brocoding with key-gated OpenAI-compatible discovery', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'brocoding')!
     expect(defaults).toBeDefined()

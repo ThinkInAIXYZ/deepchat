@@ -21,6 +21,13 @@ describe('ModelIcon', () => {
     providerStore.providers = []
   })
 
+  it('uses the TopxAI icon for its provider ID', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const icon = (await import('@/assets/llm-icons/topxai.svg?url')).default
+    const wrapper = mount(ModelIcon, { props: { modelId: 'TopxAI' } })
+    expect(wrapper.get('img').attributes('src')).toBe(icon)
+  })
+
   it('lets a model family outrank the vendor hosting it', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const zhipuIcon = (await import('@/assets/llm-icons/zhipu-color.svg?url')).default

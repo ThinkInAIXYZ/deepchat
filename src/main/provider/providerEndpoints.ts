@@ -1,3 +1,5 @@
+export const TOPXAI_BASE_URL = 'https://api.topxai.xyz/v1'
+
 export type ProviderTransportKind =
   | 'openai-compatible'
   | 'openai-responses'

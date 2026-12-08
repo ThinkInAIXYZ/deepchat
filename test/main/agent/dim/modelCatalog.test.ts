@@ -133,6 +133,14 @@ it.each([
     'https://custom.amux.test/v1',
     'fixture'
   ],
+  ['topxai', 'openai-completions', ' ', 'https://api.topxai.xyz/v1', 'fixture'],
+  [
+    'topxai',
+    'openai-completions',
+    'https://proxy.test/topx/v1/',
+    'https://proxy.test/topx/v1',
+    'fixture'
+  ],
   ['ollama', 'ollama', 'localhost:11434', 'http://localhost:11434/v1', 'fixture'],
   ['ollama', 'ollama', '', 'http://127.0.0.1:11434/v1', 'fixture'],
   ['ollama', 'ollama', '   ', 'http://127.0.0.1:11434/v1', 'fixture'],

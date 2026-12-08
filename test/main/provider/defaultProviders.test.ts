@@ -198,6 +198,26 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes TopxAI as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'topxai',
+        name: 'TopxAI',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.topxai.xyz/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://api.topxai.xyz',
+          apiKey: 'https://api.topxai.xyz/keys',
+          docs: 'https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route',
+          models: 'https://api.topxai.xyz/pricing',
+          defaultBaseUrl: 'https://api.topxai.xyz/v1'
+        })
+      })
+    )
+  })
+
   it('includes Amux AI as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
