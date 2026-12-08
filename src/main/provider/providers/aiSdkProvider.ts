@@ -205,6 +205,10 @@ export class AiSdkProvider extends BaseLLMProvider {
       base.baseUrl = 'https://api.fireworks.ai/inference/v1'
     }
 
+    if (this.definition.defaultBaseUrl) {
+      base.baseUrl = base.baseUrl?.trim() || this.definition.defaultBaseUrl
+    }
+
     if (base.id.trim().toLowerCase() === 'amuxai') {
       base.baseUrl = normalizeAmuxBaseUrl(base.baseUrl)
     }

@@ -1346,10 +1346,13 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
-  it('resolves RuAPI with key-gated OpenAI-compatible discovery', async () => {
+  it.each([
+    ['', 'https://www.ruapi.ai/v1/models'],
+    ['https://proxy.test/ru/v1/', 'https://proxy.test/ru/v1/models']
+  ])('resolves the key-gated RuAPI chat catalog for %j', async (baseUrl, expectedUrl) => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'ruapi')!
     expect(defaults).toBeDefined()
-    const config = { ...defaults, apiKey: 'test-key' }
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
     expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
       runtimeKind: 'openai-compatible',
       modelSource: 'openai',
@@ -1388,7 +1391,7 @@ describe('basic API-key provider registrations', () => {
       expect.objectContaining({ id: 'gpt-6-luna', providerId: 'ruapi' })
     ])
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://www.ruapi.ai/v1/models',
+      expectedUrl,
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
