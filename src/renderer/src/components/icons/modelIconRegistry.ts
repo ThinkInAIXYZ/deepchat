@@ -74,6 +74,7 @@ import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
 import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
 import ruapiIcon from '@/assets/llm-icons/ruapi.png?url'
+import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -255,6 +256,7 @@ export const modelIcons = {
   morse: morseIcon,
   brocoding: brocodingIcon,
   ruapi: ruapiIcon,
+  amuxai: amuxaiIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -313,6 +315,12 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
   const cachedIconKey = iconMatchCache.get(normalizedSource)
   if (cachedIconKey) {
     return cachedIconKey
+  }
+
+  if (Object.hasOwn(modelIcons, normalizedSource)) {
+    const exactIconKey = normalizedSource as ModelIconKey
+    iconMatchCache.set(normalizedSource, exactIconKey)
+    return exactIconKey
   }
 
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
@@ -375,7 +383,8 @@ const monoIconUrls = new Set<string>([
   novitaAiIcon,
   amdIcon,
   apimartIcon,
-  anonrouterIcon
+  anonrouterIcon,
+  amuxaiIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)

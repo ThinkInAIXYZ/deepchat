@@ -50,6 +50,18 @@ vi.mock('electron', () => {
   }
 })
 
+const googleAuthMock = vi.hoisted(() => ({
+  options: [] as unknown[],
+  getAccessToken: vi.fn()
+}))
+
+vi.mock('google-auth-library', () => ({
+  GoogleAuth: vi.fn().mockImplementation(function (options: unknown) {
+    googleAuthMock.options.push(options)
+    return { getAccessToken: googleAuthMock.getAccessToken }
+  })
+}))
+
 vi.mock('@/platform/proxy', () => ({
   proxyConfig: {
     getProxyUrl: vi.fn().mockReturnValue(null)
@@ -264,7 +276,8 @@ describe('ProviderRuntime Integration Tests', () => {
     it.each([
       ['alibaba-token-plan-cn', 'openai-completions', 'deepseek-v4-flash'],
       ['anthropic', 'anthropic', 'claude-sonnet-5-5'],
-      ['gemini', 'gemini', 'gemini-3.8-flash']
+      ['gemini', 'gemini', 'gemini-3.8-flash'],
+      ['vertex', 'vertex', 'gemini-3.8-flash']
     ])(
       'validates %s without background catalog writes or replacing the live instance',
       async (id, apiType, modelId) => {
@@ -299,6 +312,224 @@ describe('ProviderRuntime Integration Tests', () => {
         expect(draft).toMatchObject({ enable: true, apiKey: 'replacement-key' })
       }
     )
+
+    describe('Vertex service account check', () => {
+      const vertexDraft = (overrides: Record<string, unknown> = {}) => ({
+        ...mockProvider,
+        id: 'vertex',
+        apiType: 'vertex',
+        apiKey: '',
+        baseUrl: '',
+        projectId: 'demo-project',
+        location: 'us-central1',
+        accountClientEmail: 'checker@demo-project.iam.gserviceaccount.com',
+        accountPrivateKey: 'private-key',
+        ...overrides
+      })
+      const probeResponse = (status: number, body = '') =>
+        ({
+          ok: status >= 200 && status < 300,
+          status,
+          body: null,
+          text: vi.fn().mockResolvedValue(body)
+        }) as never
+      const probeModelNotFound = (location = 'us-central1', shortWording = false) =>
+        probeResponse(
+          404,
+          JSON.stringify({
+            error: {
+              code: 404,
+              message: `Publisher Model \`projects/demo-project/locations/${location}/publishers/google/models/deepchat-connection-check\` ${shortWording ? 'not found.' : 'was not found or your project does not have access to it.'}`,
+              status: 'NOT_FOUND'
+            }
+          })
+        )
+
+      beforeEach(() => {
+        vi.stubEnv('GOOGLE_VERTEX_API_KEY', '')
+        googleAuthMock.options.length = 0
+        googleAuthMock.getAccessToken.mockResolvedValue('sa-token')
+      })
+
+      afterEach(() => {
+        vi.unstubAllEnvs()
+      })
+
+      it.each([
+        ['us-central1', 'https://us-central1-aiplatform.googleapis.com'],
+        ['global', 'https://aiplatform.googleapis.com'],
+        ['eu', 'https://aiplatform.eu.rep.googleapis.com']
+      ])(
+        'accepts a %s service account allowed to predict but not to list endpoints',
+        async (location, host) => {
+          vi.mocked(global.fetch).mockImplementation(async (input) =>
+            String(input).includes('/endpoints')
+              ? probeResponse(403, 'Permission aiplatform.endpoints.list denied')
+              : probeModelNotFound(location)
+          )
+          const completeDraft = vi.fn()
+          providerRuntime.setNativeModels({ completeDraft } as never)
+
+          await expect(
+            providerRuntime.validateDraft(vertexDraft({ location }), { loadModels: false })
+          ).resolves.toEqual({ isOk: true, errorMsg: null, models: [] })
+
+          expect(completeDraft).not.toHaveBeenCalled()
+          expect(googleAuthMock.options).toEqual([
+            expect.objectContaining({
+              projectId: 'demo-project',
+              credentials: {
+                client_email: 'checker@demo-project.iam.gserviceaccount.com',
+                private_key: 'private-key'
+              }
+            })
+          ])
+          expect(global.fetch).toHaveBeenCalledOnce()
+          expect(global.fetch).toHaveBeenCalledWith(
+            `${host}/v1/projects/demo-project/locations/${location}/publishers/google/models/deepchat-connection-check:generateContent`,
+            expect.objectContaining({
+              method: 'POST',
+              headers: expect.objectContaining({ Authorization: 'Bearer sa-token' })
+            })
+          )
+          expect(mockProviderSettings.setProviderModels).not.toHaveBeenCalled()
+        }
+      )
+
+      it('accepts the short Vertex missing-model wording', async () => {
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeModelNotFound('us-central1', true))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+        await expect(
+          providerRuntime.validateDraft(vertexDraft(), { loadModels: false })
+        ).resolves.toEqual({ isOk: true, errorMsg: null, models: [] })
+      })
+
+      it('rejects a missing-model response from a different region', async () => {
+        const body = JSON.stringify({
+          error: {
+            code: 404,
+            message:
+              'Publisher Model `projects/demo-project/locations/us-central1/publishers/google/models/deepchat-connection-check` was not found.',
+            status: 'NOT_FOUND'
+          }
+        })
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(404, body))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+        await expect(
+          providerRuntime.validateDraft(vertexDraft({ location: 'europe-west4' }), {
+            loadModels: false
+          })
+        ).resolves.toEqual({
+          isOk: false,
+          errorMsg: `Vertex AI check failed (404): ${body}`,
+          models: []
+        })
+      })
+
+      it('sends the provider custom headers with the inference probe', async () => {
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeModelNotFound('europe-west4'))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+        const baseUrl =
+          'https://europe-west4-aiplatform.googleapis.com/v1/projects/demo-project/locations/europe-west4/publishers/google'
+
+        await expect(
+          providerRuntime.validateDraft(
+            vertexDraft({
+              location: 'europe-west4',
+              baseUrl,
+              customHeaders: { 'X-Goog-User-Project': 'billing-project' }
+            }),
+            { loadModels: false }
+          )
+        ).resolves.toEqual({ isOk: true, errorMsg: null, models: [] })
+
+        const [url, init] = vi.mocked(global.fetch).mock.calls[0]
+        expect(url).toBe(`${baseUrl}/models/deepchat-connection-check:generateContent`)
+        const headers = new Headers(init?.headers)
+        expect(headers.get('authorization')).toBe('Bearer sa-token')
+        expect(headers.get('x-goog-user-project')).toBe('billing-project')
+      })
+
+      it.each([
+        ['a gateway route', 404, '404 Gateway: no matching route'],
+        ['an HTML page', 404, '<html><body>Not Found</body></html>'],
+        [
+          'another Vertex resource',
+          404,
+          JSON.stringify({
+            error: { code: 404, message: 'Project `other` was not found.', status: 'NOT_FOUND' }
+          })
+        ],
+        [
+          'a gateway echoing the probe URL',
+          404,
+          JSON.stringify({
+            error: {
+              code: 404,
+              message:
+                'No route for POST /vertex/v1/projects/demo-project/locations/europe-west4/publishers/google/models/deepchat-connection-check:generateContent',
+              status: 'NOT_FOUND'
+            }
+          })
+        ],
+        ['a gateway landing page', 200, '<html><body>Welcome</body></html>'],
+        ['a non-inference JSON body', 200, JSON.stringify({ status: 'ok' })]
+      ])('rejects a %s response instead of treating it as Vertex', async (_, status, body) => {
+        vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(status, body))
+        providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+        await expect(
+          providerRuntime.validateDraft(
+            vertexDraft({
+              location: 'europe-west4',
+              baseUrl:
+                'https://gateway.example.com/vertex/v1/projects/demo-project/locations/europe-west4/publishers/google',
+              customHeaders: { 'X-Gateway-Route': 'vertex' }
+            }),
+            { loadModels: false }
+          )
+        ).resolves.toEqual({
+          isOk: false,
+          errorMsg: `Vertex AI check failed (${status}): ${body}`,
+          models: []
+        })
+      })
+
+      it.each([401, 403])(
+        'returns the Vertex error when inference is rejected with %s',
+        async (status) => {
+          vi.mocked(global.fetch).mockResolvedValueOnce(probeResponse(status, 'Permission denied'))
+          providerRuntime.setNativeModels({ completeDraft: vi.fn() } as never)
+
+          await expect(
+            providerRuntime.validateDraft(vertexDraft({ location: 'europe-west4' }), {
+              loadModels: false
+            })
+          ).resolves.toEqual({
+            isOk: false,
+            errorMsg: `Vertex AI check failed (${status}): Permission denied`,
+            models: []
+          })
+        }
+      )
+
+      it('stops waiting for the access token when the check is aborted', async () => {
+        googleAuthMock.getAccessToken.mockReturnValue(new Promise(() => undefined))
+        const controller = new AbortController()
+        const { checkVertexCredentials } = await import('@/provider/vertexCheck')
+        const pending = checkVertexCredentials(
+          vertexDraft() as never,
+          'https://x',
+          controller.signal
+        )
+        controller.abort(new Error('check timed out'))
+
+        await expect(pending).rejects.toThrow('check timed out')
+        expect(global.fetch).not.toHaveBeenCalled()
+      })
+    })
 
     it('returns the upstream credential error without saving the rejected draft', async () => {
       const completeDraft = vi.fn().mockRejectedValue(new Error('Invalid API-key provided'))

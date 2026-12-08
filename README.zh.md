@@ -555,6 +555,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/ruapi.png" width="50" height="50" alt="RuAPI Icon"><br/>
       <a href="https://www.ruapi.ai/?lng=en&amp;utm_source=deepchat">RuAPI</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/amuxai.svg" width="50" height="50" alt="Amux AI Icon"><br/>
+      <a href="https://amux.ai">Amux AI</a>
+    </td>
   </tr>
 
 </table>
