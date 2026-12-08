@@ -11,6 +11,7 @@ export type AiSdkBehaviorPreset =
 
 export type AiSdkModelSourceStrategy =
   | 'openai'
+  | 'amuxai'
   | 'apimodels'
   | 'runcrate'
   | 'cloudgpu'
@@ -56,6 +57,7 @@ export type AiSdkKeyStatusStrategy =
   | 'modelscope'
   | 'genmagic'
   | 'uberllm'
+  | 'amuxai'
 
 export type AiSdkCheckStrategy =
   | 'fetch-models'
@@ -765,6 +767,17 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       ...OPENAI_BASE,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'amuxai',
+    // /v1/models is public; verify credentials against authenticated GET /v1/usage.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'amuxai',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'amuxai',
+      credentialStrategy: 'api-key'
     })
   ],
   [
