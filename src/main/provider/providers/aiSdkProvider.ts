@@ -30,7 +30,11 @@ import { getGlobalChatGPTAuth } from '../../provider/auth/chatgpt'
 import { CHATGPT_API_BASE_URL } from '../../provider/auth/chatgpt/constants'
 import type { ProviderLocalePort } from '../ports'
 import type { ProviderTransportKind } from '../providerEndpoints'
-import { normalizeAzureBaseUrl, normalizeGeminiBaseUrl } from '../providerEndpoints'
+import {
+  normalizeAssetFeedBaseUrl,
+  normalizeAzureBaseUrl,
+  normalizeGeminiBaseUrl
+} from '../providerEndpoints'
 import {
   resolveAiSdkProviderDefinition,
   type AiSdkCredentialStrategy,
@@ -199,6 +203,10 @@ export class AiSdkProvider extends BaseLLMProvider {
       /^https:\/\/api\.fireworks\.ai\/inference\/?$/.test(base.baseUrl)
     ) {
       base.baseUrl = 'https://api.fireworks.ai/inference/v1'
+    }
+
+    if (this.definition.modelSource === 'assetfeed') {
+      base.baseUrl = normalizeAssetFeedBaseUrl(base.baseUrl)
     }
 
     if (shouldUseXaiGrokOAuthFetch(base)) {
@@ -2039,7 +2047,7 @@ export class AiSdkProvider extends BaseLLMProvider {
   ): Promise<number[][]> {
     const credentialError = this.validateCredentials('api-key')
     if (credentialError) throw new Error(credentialError)
-    const baseUrl = this.provider.baseUrl.replace(/\/+$/, '')
+    const baseUrl = normalizeAssetFeedBaseUrl(this.provider.baseUrl)
     const payload = await this.requestProviderJson<{
       data?: Array<{ index?: number; embedding?: number[] }>
     }>(

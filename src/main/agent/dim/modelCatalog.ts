@@ -24,6 +24,7 @@ import { resolveVertexSettings } from '@/provider/vertexSettings'
 import { CHATGPT_API_BASE_URL } from '@/provider/auth/chatgpt/constants'
 import {
   normalizeAnthropicBaseUrl,
+  normalizeAssetFeedBaseUrl,
   normalizeAzureBaseUrl,
   normalizeGeminiBaseUrl
 } from '@/provider/providerEndpoints'
@@ -523,6 +524,8 @@ export class DimModelCatalog {
           : '')
     ).replace(/\/+$/, '')
     if (isChatGPT(provider)) baseUrl = CHATGPT_API_BASE_URL
+    if (provider.id.trim().toLowerCase() === 'assetfeed')
+      baseUrl = normalizeAssetFeedBaseUrl(provider.baseUrl)
     if (kind === 'gemini') baseUrl = normalizeGeminiBaseUrl(provider.baseUrl)
     if (kind === 'anthropic' && !baseUrl.endsWith('/messages'))
       baseUrl = normalizeAnthropicBaseUrl(provider.baseUrl)

@@ -1390,6 +1390,33 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['', 'https://api.assetfeed.com/api/v1/models'],
+    ['   ', 'https://api.assetfeed.com/api/v1/models'],
+    ['https://custom.example/v1/', 'https://custom.example/v1']
+  ])(
+    'uses the configured AssetFeed origin for discovery and key checks (%j)',
+    async (baseUrl, expected) => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!
+      const provider = new AiSdkProvider(
+        { ...defaults, baseUrl, apiKey: 'test-key' },
+        createProviderSettings()
+      )
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ data: [] }))
+        .mockResolvedValueOnce(Response.json({ data: [{ embedding: Array(256).fill(0.1) }] }))
+      global.fetch = fetchMock
+
+      await provider.fetchModels({ suppressErrors: false })
+      await expect(provider.check()).resolves.toMatchObject({ isOk: true })
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        `${expected}/models`,
+        `${expected}/embeddings`
+      ])
+    }
+  )
+
   describe('AssetFeed embeddings', () => {
     const makeProvider = () => {
       const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!

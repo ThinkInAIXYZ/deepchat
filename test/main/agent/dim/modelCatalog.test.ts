@@ -95,6 +95,14 @@ it.each([
 })
 
 it.each([
+  ['assetfeed', 'openai-completions', '', 'https://api.assetfeed.com/api/v1/models', 'fixture'],
+  [
+    'assetfeed',
+    'openai-completions',
+    'https://example.test/v1/',
+    'https://example.test/v1',
+    'fixture'
+  ],
   [
     'gemini',
     'gemini',

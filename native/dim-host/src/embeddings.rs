@@ -83,7 +83,10 @@ impl DynPlugin for Embeddings {
                                 "Embedding page requires 1 to 32 values",
                             ));
                         }
-                        if input.dimensions.is_some_and(|value| value == 0 || value > 65_536) {
+                        if input
+                            .dimensions
+                            .is_some_and(|value| value == 0 || value > 65_536)
+                        {
                             return Err(RpcError::invalid(
                                 "Embedding dimensions must be 1 to 65536",
                             ));
@@ -297,10 +300,9 @@ mod tests {
     #[test]
     fn adds_requested_fields_to_the_embedding_body() {
         let body = br#"{"model":"m","input":["a"],"encoding_format":"float"}"#;
-        let value: serde_json::Value = serde_json::from_slice(
-            &with_fields(body, Some(InputType::Query), Some(256)).unwrap(),
-        )
-        .unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&with_fields(body, Some(InputType::Query), Some(256)).unwrap())
+                .unwrap();
         assert_eq!(value["input_type"], "query");
         assert_eq!(value["dimensions"], 256);
         assert_eq!(value["input"], json!(["a"]));

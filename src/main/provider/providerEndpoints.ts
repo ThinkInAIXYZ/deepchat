@@ -8,6 +8,12 @@ export type ProviderTransportKind =
   | 'vertex'
   | 'aws-bedrock'
 
+export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
+
+export function normalizeAssetFeedBaseUrl(baseUrl: string | undefined): string {
+  return baseUrl?.trim().replace(/\/+$/, '') || ASSETFEED_BASE_URL
+}
+
 export function normalizeGeminiBaseUrl(baseUrl: string | undefined): string {
   const normalized = (baseUrl || '').trim().replace(/\/+$/, '')
 
