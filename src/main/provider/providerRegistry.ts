@@ -1,5 +1,6 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import type { ProviderTransportKind } from './providerEndpoints'
+import { RUAPI_BASE_URL } from './defaults'
 
 export type AiSdkBehaviorPreset =
   | 'openai'
@@ -87,6 +88,7 @@ export interface AiSdkProviderDefinition {
   checkPrompt?: string
   checkTemperature?: number
   checkMaxTokens?: number
+  defaultBaseUrl?: string
   defaultHeadersPatch?: Record<string, string>
   anthropicBaseUrl?: string
   textOnlyInput?: boolean
@@ -775,6 +777,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     // GET /v1/models needs a valid key, so the default model-list check validates it.
     createDefinition({
       ...OPENAI_BASE,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'ruapi',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: RUAPI_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })

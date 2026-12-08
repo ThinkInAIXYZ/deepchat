@@ -1419,6 +1419,59 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['', 'https://www.ruapi.ai/v1/models'],
+    ['https://proxy.test/ru/v1/', 'https://proxy.test/ru/v1/models']
+  ])('resolves the key-gated RuAPI chat catalog for %j', async (baseUrl, expectedUrl) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'ruapi')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'deepseek-flash', owned_by: 'deepseek', supported_endpoint_types: ['openai'] },
+          {
+            id: 'claude-haiku-5-5',
+            owned_by: 'anthropic',
+            supported_endpoint_types: ['anthropic', 'openai']
+          },
+          { id: 'gpt-6-luna', owned_by: 'openai' },
+          { id: 'gpt-image-2', supported_endpoint_types: ['image-generation', 'openai'] },
+          { id: 'nano-banana-pro', supported_endpoint_types: ['gemini', 'openai'] },
+          { id: 'doubao-seedance-2.0' },
+          { id: 'text-embedding-3-small' },
+          { id: 'video-gen' },
+          { id: 'media-a', supported_endpoint_types: ['openai-video'] },
+          { id: 'media-b', supported_endpoint_types: ['image-generation', 'openai'] }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-flash', providerId: 'ruapi' }),
+      expect.objectContaining({ id: 'claude-haiku-5-5', providerId: 'ruapi' }),
+      expect.objectContaining({ id: 'gpt-6-luna', providerId: 'ruapi' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()

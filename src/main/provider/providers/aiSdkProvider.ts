@@ -205,6 +205,10 @@ export class AiSdkProvider extends BaseLLMProvider {
       base.baseUrl = 'https://api.fireworks.ai/inference/v1'
     }
 
+    if (this.definition.defaultBaseUrl) {
+      base.baseUrl = base.baseUrl?.trim() || this.definition.defaultBaseUrl
+    }
+
     if (base.id.trim().toLowerCase() === 'amuxai') {
       base.baseUrl = normalizeAmuxBaseUrl(base.baseUrl)
     }
@@ -378,6 +382,20 @@ export class AiSdkProvider extends BaseLLMProvider {
     for (const model of response) {
       if (typeof model.id !== 'string') {
         continue
+      }
+
+      if (this.provider.id === 'ruapi') {
+        // Some image-generation models also advertise the generic OpenAI endpoint.
+        const endpoints = model.supported_endpoint_types
+        if (
+          /image|banana|seedance|video|embed/i.test(model.id) ||
+          (Array.isArray(endpoints) &&
+            (!endpoints.includes('openai') ||
+              endpoints.includes('image-generation') ||
+              endpoints.includes('openai-video')))
+        ) {
+          continue
+        }
       }
 
       if (

@@ -4,6 +4,8 @@ import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
 
+export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
+
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
   apiKey: 'https://platform.xiaomimimo.com/#/console/plan-manage',
@@ -777,6 +779,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://brocod.ing/keys',
       docs: 'https://brocod.ing/docs',
       models: 'https://brocod.ing/models'
+    }
+  },
+  {
+    id: 'ruapi',
+    name: 'RuAPI',
+    baseUrl: RUAPI_BASE_URL,
+    websites: {
+      official: 'https://www.ruapi.ai/?lng=en&utm_source=deepchat',
+      apiKey: 'https://www.ruapi.ai/register?lng=en&utm_source=deepchat',
+      docs: 'https://docs.ruapi.ai/en?utm_source=deepchat',
+      models: 'https://www.ruapi.ai/pricing?lng=en&utm_source=deepchat'
     }
   },
   {

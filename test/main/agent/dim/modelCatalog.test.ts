@@ -116,6 +116,14 @@ it.each([
     'https://example.openai.azure.com/openai/deployments/production?api-version=2025-04-01-preview',
     'production'
   ],
+  ['ruapi', 'openai-completions', ' ', 'https://www.ruapi.ai/v1', 'fixture'],
+  [
+    'ruapi',
+    'openai-completions',
+    'https://proxy.test/ru/v1/',
+    'https://proxy.test/ru/v1',
+    'fixture'
+  ],
   ['amuxai', 'openai-completions', '', 'https://gateway.amux.ai/v1', 'fixture'],
   ['amuxai', 'openai-completions', '   ', 'https://gateway.amux.ai/v1', 'fixture'],
   [
