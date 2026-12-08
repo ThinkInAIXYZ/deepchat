@@ -115,6 +115,15 @@ it.each([
     'https://example.openai.azure.com/openai/deployments/production/responses?api-version=2025-04-01-preview',
     'https://example.openai.azure.com/openai/deployments/production?api-version=2025-04-01-preview',
     'production'
+  ],
+  ['amuxai', 'openai-completions', '', 'https://gateway.amux.ai/v1', 'fixture'],
+  ['amuxai', 'openai-completions', '   ', 'https://gateway.amux.ai/v1', 'fixture'],
+  [
+    'amuxai',
+    'openai-completions',
+    'https://custom.amux.test/v1/',
+    'https://custom.amux.test/v1',
+    'fixture'
   ]
 ] as const)(
   'preserves the supported %s endpoint through native configuration',

@@ -220,6 +220,12 @@
       "desc": "Ermöglicht dem Modell die Nutzung von macOS-Systemfunktionen wie Kalender, Kontakte, Mail, Karten, Notizen und Erinnerungen"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — Websuche ohne API-Schlüssel",
+      "desc": "Führt den WebRouter-MCP-Server eines Drittanbieters lokal mit uvx aus. Suchanfragen und Seitenabrufe werden an externe Such- und Scraping-Backends gesendet. Funktioniert ohne API-Schlüssel. Um ein Backend mit Schlüssel zu nutzen, fügen Sie dessen API-Schlüssel den Umgebungsvariablen dieses Servers hinzu; diese Aufrufe rechnet der jeweilige Anbieter ab. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Keine Prompts verfügbar",
     "noDescription": "Keine Beschreibung",

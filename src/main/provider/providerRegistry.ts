@@ -11,6 +11,7 @@ export type AiSdkBehaviorPreset =
 
 export type AiSdkModelSourceStrategy =
   | 'openai'
+  | 'amuxai'
   | 'apimodels'
   | 'runcrate'
   | 'topxai'
@@ -57,8 +58,13 @@ export type AiSdkKeyStatusStrategy =
   | 'modelscope'
   | 'genmagic'
   | 'uberllm'
+  | 'amuxai'
 
-export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
+export type AiSdkCheckStrategy =
+  | 'fetch-models'
+  | 'key-status'
+  | 'generate-text'
+  | 'vertex-credentials'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -765,6 +771,17 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'amuxai',
+    // /v1/models is public; verify credentials against authenticated GET /v1/usage.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'amuxai',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'amuxai',
+      credentialStrategy: 'api-key'
+    })
+  ],
+  [
     'topxai',
     createDefinition({
       ...OPENAI_BASE,
@@ -1085,12 +1102,12 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       runtimeKind: 'vertex',
       behaviorPreset: 'google',
       modelSource: 'config-db',
-      checkStrategy: 'generate-text',
+      checkStrategy: 'vertex-credentials',
       credentialStrategy: 'vertex',
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'google',
-      checkModelId: 'gemini-1.5-flash-001',
+      checkModelId: 'gemini-3.8-flash',
       checkPrompt: 'Hello from Vertex AI',
       checkTemperature: 0.2,
       checkMaxTokens: 16

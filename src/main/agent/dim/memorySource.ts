@@ -6,6 +6,7 @@ import type {
   MemorySourceRange
 } from '@/memory/runtimeContracts'
 import { isRetiredWorkflowResultMessageMetadata } from '@shared/orchestration/retiredWorkflowData'
+import { isCompactionMessageMetadata } from './messageProjection'
 import { parseAssistantBlocks } from '@/session/data/messageContent'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 import type { DimContent } from './content'
@@ -39,7 +40,12 @@ export class DimMemorySource {
       throw new Error('Memory source was replaced during its read')
     const lastAssistant =
       snapshot.messages
-        .filter((message) => message.role === 'assistant' && message.status !== 'pending')
+        .filter(
+          (message) =>
+            message.role === 'assistant' &&
+            message.status !== 'pending' &&
+            !isCompactionMessageMetadata(message.metadata)
+        )
         .at(-1)?.orderSeq ?? 0
     return {
       cursorCommitAllowed: true,
@@ -49,7 +55,8 @@ export class DimMemorySource {
             message.orderSeq > from &&
             message.orderSeq <= Math.min(to, lastAssistant) &&
             message.status !== 'pending' &&
-            !isRetiredWorkflowResultMessageMetadata(message.metadata)
+            !isRetiredWorkflowResultMessageMetadata(message.metadata) &&
+            !isCompactionMessageMetadata(message.metadata)
         )
         .map((message) => ({
           sessionId,

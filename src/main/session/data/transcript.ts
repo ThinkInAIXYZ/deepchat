@@ -820,6 +820,9 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
     for (const row of this.database.deepchatMessagesTable.getCompactionRecoveryCandidates()) {
       try {
         const metadata = parseMessageMetadata(row.metadata)
+        if (metadata.dim) {
+          continue
+        }
         const compactionAttemptId = normalizeCompactionAttemptId(metadata.compactionAttemptId)
         const anchor = compactionAttemptId
           ? this.compactionAnchors.getReconstructionAnchorByCompactionAttemptId(

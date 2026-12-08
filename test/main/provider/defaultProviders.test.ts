@@ -197,4 +197,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Amux AI as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'amuxai',
+        name: 'Amux AI',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://gateway.amux.ai/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://amux.ai',
+          apiKey: 'https://amux.ai/keys',
+          docs: 'https://amux.ai/docs',
+          models: 'https://amux.ai/models',
+          defaultBaseUrl: 'https://gateway.amux.ai/v1'
+        })
+      })
+    )
+  })
 })
