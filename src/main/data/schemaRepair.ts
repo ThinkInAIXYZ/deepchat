@@ -300,8 +300,7 @@ export class DatabaseRepairService {
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
     const backupPath = `${this.dbPath}.${timestamp}.repair.bak`
-    this.db.pragma('wal_checkpoint(TRUNCATE)')
-    fs.copyFileSync(this.dbPath, backupPath)
+    this.db.exec(`VACUUM INTO '${backupPath.replaceAll("'", "''")}'`)
     return backupPath
   }
 }
