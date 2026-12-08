@@ -831,6 +831,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'bf16',
+    name: 'bf16.ai',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.bf16.ai/v1',
+    websites: {
+      official: 'https://bf16.ai',
+      apiKey: 'https://bf16.ai/dashboard/keys',
+      docs: 'https://bf16.ai/docs',
+      models: 'https://bf16.ai/models'
+    }
+  },
+  {
     id: 'cysuo',
     name: 'Cysuo',
     baseUrl: 'https://api.cysuo.com/v1',

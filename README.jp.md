@@ -569,6 +569,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/inferencenet.svg" width="50" height="50" alt="Inference.net Icon"><br/>
       <a href="https://inference.net">Inference.net</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/bf16.svg" width="50" height="50" alt="bf16.ai Icon"><br/>
+      <a href="https://bf16.ai">bf16.ai</a>
+    </td>
   </tr>
 
 </table>

@@ -571,6 +571,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/inferencenet.svg" width="50" height="50" alt="Inference.net Icon"><br/>
       <a href="https://inference.net">Inference.net</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/bf16.svg" width="50" height="50" alt="bf16.ai Icon"><br/>
+      <a href="https://bf16.ai">bf16.ai</a>
+    </td>
   </tr>
 
 </table>

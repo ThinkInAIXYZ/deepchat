@@ -257,4 +257,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes bf16.ai as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'bf16',
+        name: 'bf16.ai',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.bf16.ai/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://bf16.ai',
+          apiKey: 'https://bf16.ai/dashboard/keys',
+          docs: 'https://bf16.ai/docs',
+          models: 'https://bf16.ai/models',
+          defaultBaseUrl: 'https://api.bf16.ai/v1'
+        })
+      })
+    )
+  })
 })

@@ -1586,6 +1586,53 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves bf16.ai with OpenAI-compatible discovery and a text-generation check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'bf16')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek/deepseek-v4.1-flash-uncensored'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'bf16/auto', object: 'model', owned_by: 'bf16' },
+          {
+            id: 'deepseek/deepseek-v4.1-flash-uncensored',
+            object: 'model',
+            owned_by: 'deepseek'
+          },
+          { id: 'qwen/qwen4-35b-a3b-uncensored', object: 'model', owned_by: 'qwen' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'bf16/auto', providerId: 'bf16' }),
+      expect.objectContaining({
+        id: 'deepseek/deepseek-v4.1-flash-uncensored',
+        providerId: 'bf16'
+      }),
+      expect.objectContaining({ id: 'qwen/qwen4-35b-a3b-uncensored', providerId: 'bf16' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.bf16.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
     const config = { ...defaults, apiKey: 'scoped-key' }

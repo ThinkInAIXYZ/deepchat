@@ -828,6 +828,20 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'bf16',
+    // GET /v1/models is public; validate credentials with a minimal chat completion.
+    createDefinition({
+      ...OPENAI_BASE,
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek/deepseek-v4.1-flash-uncensored',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
+    })
+  ],
+  [
     'cysuo',
     // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
     createDefinition({
