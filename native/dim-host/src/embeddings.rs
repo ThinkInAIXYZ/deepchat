@@ -1,6 +1,7 @@
 use aimux_core::embedding_model::{EmbeddingCallOptions, embed};
 use aimux_core::{AbortSignal, AiMuxError};
 use aimux_provider_utils::Resolvable;
+use aimux_provider_utils::fetch::{Fetch, FetchError, FetchFunction, FetchRequest, FetchResponse};
 use aimux_providers::PresetSettings;
 use dim_agent_aimux::MediaTransport;
 use dim_agent_capabilities::host::{
@@ -38,6 +39,16 @@ impl Embeddings {
 struct Input {
     model: ModelId,
     values: Vec<String>,
+    /// Sent as `input_type` only when the product opts the provider in.
+    input_type: Option<InputType>,
+    /// Requested vector size, sent as `dimensions`.
+    dimensions: Option<u32>,
+}
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum InputType {
+    Query,
+    Document,
 }
 impl DynPlugin for Embeddings {
     fn name(&self) -> &str {
@@ -70,6 +81,14 @@ impl DynPlugin for Embeddings {
                         if input.values.is_empty() || input.values.len() > 32 {
                             return Err(RpcError::invalid(
                                 "Embedding page requires 1 to 32 values",
+                            ));
+                        }
+                        if input
+                            .dimensions
+                            .is_some_and(|value| value == 0 || value > 65_536)
+                        {
+                            return Err(RpcError::invalid(
+                                "Embedding dimensions must be 1 to 65536",
                             ));
                         }
                         let closed = async move {
@@ -150,7 +169,14 @@ async fn run(
             ModelProtocol::Gemini => "google",
             _ => "openai",
         });
-    let (base_url, fetch) = MediaTransport::new().resolve(&http.network, &http.base_url);
+    let (base_url, mut fetch) = MediaTransport::new().resolve(&http.network, &http.base_url);
+    if input.input_type.is_some() || input.dimensions.is_some() {
+        fetch = Arc::new(EmbeddingFields {
+            inner: fetch,
+            input_type: input.input_type,
+            dimensions: input.dimensions,
+        });
+    }
     let provider = aimux_providers::create_provider(
         name,
         PresetSettings {
@@ -226,6 +252,67 @@ async fn run(
 
 fn failed() -> RpcError {
     RpcError::service("embedding_failed", "Native embedding request failed")
+}
+
+// Aimux embedding models have no `input_type` option, so the fields are added to the
+// final JSON body of this connection's embeddings request.
+struct EmbeddingFields {
+    inner: FetchFunction,
+    input_type: Option<InputType>,
+    dimensions: Option<u32>,
+}
+#[async_trait::async_trait]
+impl Fetch for EmbeddingFields {
+    async fn fetch(&self, mut request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        if !request.body.is_empty() {
+            request.body = with_fields(&request.body, self.input_type, self.dimensions)
+                .ok_or_else(|| FetchError::Other("Invalid embedding request body".into()))?
+                .into();
+            request.headers.remove("content-length");
+        }
+        self.inner.fetch(request).await
+    }
+}
+fn with_fields(
+    body: &[u8],
+    input_type: Option<InputType>,
+    dimensions: Option<u32>,
+) -> Option<Vec<u8>> {
+    let mut value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let object = value.as_object_mut()?;
+    if let Some(input_type) = input_type {
+        let name = match input_type {
+            InputType::Query => "query",
+            InputType::Document => "document",
+        };
+        object.insert("input_type".into(), json!(name));
+    }
+    if let Some(dimensions) = dimensions {
+        object.insert("dimensions".into(), json!(dimensions));
+    }
+    serde_json::to_vec(&value).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_requested_fields_to_the_embedding_body() {
+        let body = br#"{"model":"m","input":["a"],"encoding_format":"float"}"#;
+        let value: serde_json::Value =
+            serde_json::from_slice(&with_fields(body, Some(InputType::Query), Some(256)).unwrap())
+                .unwrap();
+        assert_eq!(value["input_type"], "query");
+        assert_eq!(value["dimensions"], 256);
+        assert_eq!(value["input"], json!(["a"]));
+        let value: serde_json::Value =
+            serde_json::from_slice(&with_fields(body, Some(InputType::Document), None).unwrap())
+                .unwrap();
+        assert_eq!(value["input_type"], "document");
+        assert!(value.get("dimensions").is_none());
+        assert!(with_fields(b"[1]", Some(InputType::Query), None).is_none());
+    }
 }
 fn batch_rejected(error: &AiMuxError) -> bool {
     let AiMuxError::ApiCall(error) = error else {

@@ -1,7 +1,7 @@
 import type { LLM_EMBEDDING_ATTRS } from '@shared/types/provider'
 import { EMBEDDING_TEST_KEY, isNormalized } from '@/utils/vector'
 import type { DimModelCatalog } from './modelCatalog'
-import type { DimModelBridge } from './modelBridge'
+import type { DimEmbeddingOptions, DimModelBridge } from './modelBridge'
 
 export class DimEmbeddingModels {
   constructor(
@@ -15,18 +15,19 @@ export class DimEmbeddingModels {
     providerId: string,
     modelId: string,
     texts: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: DimEmbeddingOptions
   ): Promise<number[][]> {
     signal?.throwIfAborted()
     if (!texts.length) return []
     const model = await this.options.models.admit(providerId, modelId)
     signal?.throwIfAborted()
     const vectors: number[][] = []
-    let dimensions: number | undefined
+    let dimensions = options?.dimensions
     for (let offset = 0; offset < texts.length; offset += 32) {
       signal?.throwIfAborted()
       const values = texts.slice(offset, offset + 32)
-      const reply = await this.options.bridge.embed(model, values, signal)
+      const reply = await this.options.bridge.embed(model, values, signal, options)
       signal?.throwIfAborted()
       if (reply.vectors.length !== values.length)
         throw new Error('Missing native embedding vectors')

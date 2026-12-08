@@ -54,7 +54,7 @@
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto">
-        <div v-if="!hasModels && !result" class="py-6">
+        <div v-if="!hasModels && !hasProviderModels && !result" class="py-6">
           <div class="text-center text-muted-foreground">
             <Icon icon="lucide:info" class="w-8 h-8 mx-auto mb-2" />
             <p>{{ t('settings.provider.dialog.modelCheck.noModels') }}</p>
@@ -151,9 +151,9 @@
         </DcButton>
         <DcButton
           data-testid="model-check-submit"
-          v-if="hasModels"
+          v-if="hasModels || hasProviderModels"
           type="button"
-          :disabled="!selectedModelId || isChecking"
+          :disabled="(hasModels && !selectedModelId) || isChecking"
           @click="handleCheck"
         >
           <Spinner v-if="isChecking" data-icon="inline-start" />
@@ -261,6 +261,13 @@ watch(
 )
 
 const hasModels = computed(() => availableModels.value.length > 0)
+// Providers with only non-chat models (embedding, rerank) are checked at provider level.
+const hasProviderModels = computed(
+  () =>
+    !hasModels.value &&
+    (modelStore.allProviderModels.find((p) => p.providerId === props.providerId)?.models.length ??
+      0) > 0
+)
 
 watch(
   () => props.open,
@@ -304,7 +311,8 @@ const closeDialog = () => {
 const handleCheck = async () => {
   if (
     isChecking.value ||
-    !availableModels.value.some((model) => model.id === selectedModelId.value)
+    (!hasProviderModels.value &&
+      !availableModels.value.some((model) => model.id === selectedModelId.value))
   )
     return
   const version = ++checkVersion
@@ -313,7 +321,10 @@ const handleCheck = async () => {
     isChecking.value = true
     result.value = null
 
-    const checkResult = await providerStore.checkProvider(props.providerId, selectedModelId.value)
+    const checkResult = await providerStore.checkProvider(
+      props.providerId,
+      hasProviderModels.value ? undefined : selectedModelId.value
+    )
     if (version === checkVersion) result.value = checkResult
   } catch (error) {
     if (version !== checkVersion) return

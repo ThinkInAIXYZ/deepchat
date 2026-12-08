@@ -17,6 +17,7 @@ export type AiSdkModelSourceStrategy =
   | 'cloudgpu'
   | 'obscurify'
   | 'genmagic'
+  | 'assetfeed'
   | 'lazu'
   | 'uncensoredlabs'
   | 'wiro'
@@ -64,6 +65,7 @@ export type AiSdkCheckStrategy =
   | 'key-status'
   | 'generate-text'
   | 'vertex-credentials'
+  | 'embed-probe'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -787,6 +789,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       ...OPENAI_BASE,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'assetfeed',
+    // GET /models is public, so the check sends one authenticated embeddings request instead.
+    createDefinition({
+      ...OPENAI_BASE,
+      checkStrategy: 'embed-probe',
+      modelSource: 'assetfeed',
+      credentialStrategy: 'api-key'
     })
   ],
   [

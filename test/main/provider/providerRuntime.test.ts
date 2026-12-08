@@ -8,6 +8,7 @@ import { DimMediaSubmissionError } from '@/agent/dim/modality'
 import { DEFAULT_PROVIDERS } from '@/provider/defaults'
 import { ProviderInstanceManager } from '@/provider/managers/providerInstanceManager'
 import { resolveAiSdkProviderDefinition } from '@/provider/providerRegistry'
+import { AiSdkProvider } from '@/provider/providers/aiSdkProvider'
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainDatabase } from '../../../src/main/data/mainDatabase'
@@ -655,6 +656,26 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(complete).toHaveBeenCalledOnce()
       expect(legacy).not.toHaveBeenCalled()
       expect(completions).not.toHaveBeenCalled()
+    })
+
+    it('sends AssetFeed input type and dimensions through the native embedding request', async () => {
+      const send = vi.spyOn(AiSdkProvider.prototype, 'embedAssetFeed')
+      const embed = vi.fn().mockResolvedValue({ vectors: [[1, 0]] })
+      const model = { providerId: 'native-provider', modelId: 'native-model' }
+      providerRuntime.setNativeEmbedding(
+        new DimEmbeddingModels({ models: { admit: async () => model }, bridge: { embed } })
+      )
+      await providerRuntime.getEmbeddings('assetfeed', 'm', ['q'], undefined, 'query', 2)
+      await providerRuntime.getEmbeddings('mock-openai-api', 'm', ['d'], undefined, 'document', 2)
+      expect(embed.mock.calls.map((call) => call[3])).toEqual([
+        { inputType: 'query', dimensions: 2 },
+        undefined
+      ])
+      await expect(
+        providerRuntime.getEmbeddings('assetfeed', 'm', ['q'], undefined, 'query', 3)
+      ).rejects.toThrow('Invalid native embedding dimensions')
+      expect(send).not.toHaveBeenCalled()
+      send.mockRestore()
     })
 
     it('routes knowledge embeddings and dimension failures exclusively through dim', async () => {

@@ -1047,9 +1047,13 @@ export class ProviderRuntime
     providerId: string,
     modelId: string,
     texts: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    purpose?: 'query' | 'document',
+    dimensions?: number
   ): Promise<number[][]> {
-    return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal)
+    // Only AssetFeed reads input_type and dimensions; other APIs may reject unknown fields.
+    const options = providerId === 'assetfeed' ? { inputType: purpose, dimensions } : undefined
+    return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal, options)
   }
 
   async getDimensions(

@@ -1,5 +1,6 @@
 import { ModelType } from '@shared/model'
 import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
+import { ASSETFEED_BASE_URL } from './providerEndpoints'
 
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
@@ -788,6 +789,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://cysuo.com/docs/userguide/apikey',
       docs: 'https://cysuo.com/docs/api-reference/guide',
       models: 'https://cysuo.com/model-market'
+    }
+  },
+  {
+    id: 'assetfeed',
+    name: 'AssetFeed',
+    baseUrl: ASSETFEED_BASE_URL,
+    websites: {
+      official: 'https://assetfeed.com',
+      apiKey: 'https://assetfeed.com/api-keys',
+      docs: 'https://assetfeed.com/models/embeddings/api',
+      models: 'https://assetfeed.com/models'
     }
   },
   {

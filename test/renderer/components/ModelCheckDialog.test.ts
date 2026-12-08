@@ -128,4 +128,14 @@ describe('text model checks', () => {
     await wrapper.get('[data-testid="model-check-search"]').setValue('deepseek-chat')
     expect(optionIds()).toEqual(['deepseek-chat'])
   })
+
+  it('runs a provider-level check when the provider has only non-chat models', async () => {
+    const { wrapper, checkProvider } = await setup(
+      [{ id: 'embed', name: 'Embedding', type: ModelType.Embedding }],
+      []
+    )
+    await wrapper.get('[data-testid="model-check-submit"]').trigger('click')
+    await flushPromises()
+    expect(checkProvider).toHaveBeenLastCalledWith('p1', undefined)
+  })
 })
