@@ -323,7 +323,8 @@ export class DimRuntimeSupervisor {
           provides: {},
           config: {
             hostAddress: address,
-            profile: this.options.profile ?? 'product'
+            profile: this.options.profile ?? 'product',
+            nativeEvents: native !== null
           }
         },
         {
