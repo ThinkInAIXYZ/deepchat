@@ -175,7 +175,7 @@ export class AutoPromptingServer {
               `Template parameter name "${param.name}" creates an unsafe regex pattern. Please use a simpler parameter name.`
             )
           }
-          filledContent = filledContent.replace(new RegExp(pattern, 'g'), value)
+          filledContent = filledContent.replace(new RegExp(pattern, 'g'), () => value)
         }
       }
 
