@@ -1257,3 +1257,984 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   },
   90_000
 )
+
+it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
+  'learns provider image-count limits, auto-compacts to recover, and prunes single-message overflow',
+  async () => {
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const MAX_IMAGES = 4
+    const chatRequests: Array<{
+      model: string
+      imageCount: number
+      imageUrls: string[]
+      hasOmittedToolImagePlaceholder: boolean
+      rejected: boolean
+      rejectionTransport?: 'http-400' | 'sse-error' | 'sse-after-output'
+      isSummary: boolean
+      isTitle: boolean
+    }> = []
+
+    const extractMessageImages = (messages: unknown): string[] => {
+      if (!Array.isArray(messages)) return []
+      const urls: string[] = []
+      for (const message of messages) {
+        if (!message || typeof message !== 'object') continue
+        const content = (message as { content?: unknown }).content
+        if (!Array.isArray(content)) continue
+        for (const part of content) {
+          if (
+            part &&
+            typeof part === 'object' &&
+            (part as { type?: unknown }).type === 'image_url'
+          ) {
+            const url = (part as { image_url?: { url?: unknown } }).image_url?.url
+            urls.push(typeof url === 'string' ? url : '')
+          }
+        }
+      }
+      return urls
+    }
+
+    const fixture = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        model: string
+        stream?: boolean
+        messages?: Array<{ role?: string; content?: unknown }>
+      }
+      if (request.url !== '/v1/chat/completions') {
+        response.writeHead(404).end()
+        return
+      }
+      const imageUrls = extractMessageImages(body.messages)
+      const imageCount = imageUrls.length
+      const hasOmittedToolImagePlaceholder =
+        Array.isArray(body.messages) &&
+        body.messages.some(
+          (message) =>
+            message.role === 'tool' &&
+            JSON.stringify(message.content ?? '').includes(
+              `provider limit of ${MAX_IMAGES} images per prompt`
+            )
+        )
+      const isSummary =
+        Array.isArray(body.messages) &&
+        body.messages.some(
+          (message) =>
+            message.role === 'system' &&
+            typeof message.content === 'string' &&
+            message.content.includes('summarize a coding session')
+        )
+      const isTitle =
+        Array.isArray(body.messages) &&
+        body.messages.some(
+          (message) =>
+            message.role === 'system' &&
+            typeof message.content === 'string' &&
+            message.content.includes('Write a short title')
+        )
+      const toolResultCount = Array.isArray(body.messages)
+        ? body.messages.filter((message) => message.role === 'tool').length
+        : 0
+      const userPromptContains = (needle: string): boolean =>
+        Array.isArray(body.messages) &&
+        body.messages.some((message) => {
+          if (message.role !== 'user') return false
+          if (typeof message.content === 'string') return message.content.includes(needle)
+          if (Array.isArray(message.content)) {
+            return message.content.some(
+              (part) =>
+                part &&
+                typeof part === 'object' &&
+                (part as { type?: unknown }).type === 'text' &&
+                typeof (part as { text?: unknown }).text === 'string' &&
+                (part as { text: string }).text.includes(needle)
+            )
+          }
+          return false
+        })
+      const wantsLookupTool =
+        !isSummary && !isTitle && toolResultCount === 0 && userPromptContains('USE_LOOKUP_TOOL')
+      const wantsScreenshotThenText =
+        !isSummary && !isTitle && userPromptContains('USE_SCREENSHOT_THEN_TEXT_TOOLS')
+      if (
+        body.model === 'vision-placeholder-mismatch' &&
+        !isSummary &&
+        !isTitle &&
+        userPromptContains('TRIGGER_PLACEHOLDER_MISMATCH')
+      ) {
+        chatRequests.push({
+          model: body.model,
+          imageCount,
+          imageUrls,
+          hasOmittedToolImagePlaceholder,
+          rejected: true,
+          rejectionTransport: 'http-400',
+          isSummary,
+          isTitle
+        })
+        response.writeHead(400, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            error: {
+              message: 'Image count must match the 2 placeholders in this prompt, received 3.',
+              type: 'invalid_request_error'
+            }
+          })
+        )
+        return
+      }
+      if (imageCount > MAX_IMAGES) {
+        const errorMessage =
+          body.model === 'vision-no-number' || body.model === 'vision-no-number-batch'
+            ? 'Too many images in prompt'
+            : `At most ${MAX_IMAGES} image(s) may be provided in one prompt.`
+        if (body.model === 'vision-sse-limit' && body.stream) {
+          chatRequests.push({
+            model: body.model,
+            imageCount,
+            imageUrls,
+            hasOmittedToolImagePlaceholder,
+            rejected: true,
+            rejectionTransport: 'sse-error',
+            isSummary,
+            isTitle
+          })
+          response
+            .writeHead(200, { 'Content-Type': 'text/event-stream' })
+            .end(
+              `data: ${JSON.stringify({ error: { message: errorMessage, type: 'invalid_request_error' } })}\n\n`
+            )
+          return
+        }
+        if (body.model === 'vision-sse-after-output' && body.stream) {
+          chatRequests.push({
+            model: body.model,
+            imageCount,
+            imageUrls,
+            hasOmittedToolImagePlaceholder,
+            rejected: true,
+            rejectionTransport: 'sse-after-output',
+            isSummary,
+            isTitle
+          })
+          response
+            .writeHead(200, { 'Content-Type': 'text/event-stream' })
+            .end(
+              `data: ${JSON.stringify({ id: `chat-${chatRequests.length}`, object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: 'Partial output before error' }, finish_reason: null }] })}\n\n` +
+                `data: ${JSON.stringify({ error: { message: errorMessage, type: 'invalid_request_error' } })}\n\n`
+            )
+          return
+        }
+        chatRequests.push({
+          model: body.model,
+          imageCount,
+          imageUrls,
+          hasOmittedToolImagePlaceholder,
+          rejected: true,
+          rejectionTransport: 'http-400',
+          isSummary,
+          isTitle
+        })
+        response.writeHead(400, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            error: {
+              message: errorMessage,
+              type: 'invalid_request_error'
+            }
+          })
+        )
+        return
+      }
+      chatRequests.push({
+        model: body.model,
+        imageCount,
+        imageUrls,
+        hasOmittedToolImagePlaceholder,
+        rejected: false,
+        isSummary,
+        isTitle
+      })
+      const nextToolCall =
+        wantsLookupTool && body.stream
+          ? { id: 'call_lookup_1', name: 'deepchat_lookup_status' }
+          : wantsScreenshotThenText && body.stream && toolResultCount === 0
+            ? { id: 'call_shot_1', name: 'deepchat_capture_screenshot' }
+            : wantsScreenshotThenText && body.stream && toolResultCount === 1
+              ? { id: 'call_text_2', name: 'deepchat_lookup_status' }
+              : null
+      if (nextToolCall) {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(
+          `data: ${JSON.stringify({
+            id: `chat-${chatRequests.length}`,
+            object: 'chat.completion.chunk',
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: nextToolCall.id,
+                      type: 'function',
+                      function: { name: nextToolCall.name, arguments: '{}' }
+                    }
+                  ]
+                },
+                finish_reason: 'tool_calls'
+              }
+            ]
+          })}\n\ndata: [DONE]\n\n`
+        )
+        return
+      }
+      const reply = isSummary
+        ? 'Summary of earlier screenshots and observations.'
+        : `Reply ok (${imageCount} images)`
+      if (body.stream) {
+        response
+          .writeHead(200, { 'Content-Type': 'text/event-stream' })
+          .end(
+            `data: ${JSON.stringify({ id: `chat-${chatRequests.length}`, object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: reply }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
+          )
+      } else {
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            id: `chat-${chatRequests.length}`,
+            object: 'chat.completion',
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: reply },
+                finish_reason: 'stop'
+              }
+            ]
+          })
+        )
+      }
+    })
+    await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve))
+
+    const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-dim-img-limit-'))
+    const database = dimDatabase()
+    let catalog!: DimModelCatalog
+    const imageDataUrl = (tag?: string) => {
+      const base64 = tag
+        ? Buffer.concat([Buffer.from(pngBase64, 'base64'), Buffer.from(tag)]).toString('base64')
+        : pngBase64
+      return { base64, url: `data:image/png;base64,${base64}` }
+    }
+    const imageBlock = (tag?: string) => ({
+      type: 'image' as const,
+      source: {
+        type: 'base64' as const,
+        mediaType: 'image/png',
+        data: imageDataUrl(tag).base64
+      }
+    })
+
+    const gateway = new DimProductGateway({
+      resolve: async () => ({
+        version: 'v1',
+        tools: [
+          {
+            name: 'deepchat_lookup_status',
+            description: 'Return a short text status for tool-continuation tests',
+            inputSchema: { type: 'object' },
+            source: 'extension',
+            risk: 'session'
+          },
+          {
+            name: 'deepchat_capture_screenshot',
+            description: 'Return a tool screenshot image for active-turn pruning tests',
+            inputSchema: { type: 'object' },
+            source: 'extension',
+            risk: 'session'
+          }
+        ],
+        execute: async (call) => {
+          if (call.name === 'deepchat_capture_screenshot') {
+            return {
+              content: [{ type: 'text', text: 'captured screenshot T' }, imageBlock('tool-shot-T')]
+            }
+          }
+          return { content: 'status: ok' }
+        }
+      }),
+      credential: (id, reference, signal) => catalog.credential(id, reference, signal)
+    })
+    const host = new DimRuntimeSupervisor({
+      runtimeRoot: path.resolve(process.env.DEEPCHAT_DIM_TEST_RUNTIME_ROOT ?? 'runtime/dim'),
+      profileRoot: profile,
+      nodeExecutable: path.resolve(
+        'runtime/node',
+        ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node'])
+      ),
+      nativePlugins: true,
+      gateway
+    })
+    const provider = {
+      id: 'vision-limit-provider',
+      name: 'Vision limit fixture',
+      apiType: 'openai-completions',
+      enable: true,
+      baseUrl: `http://127.0.0.1:${(fixture.address() as { port: number }).port}/v1`,
+      apiKey: 'test-key'
+    }
+    const getModelConfig = () =>
+      ({
+        type: ModelType.Chat,
+        contextLength: 200_000,
+        maxTokens: 16_000,
+        functionCall: true,
+        vision: true,
+        reasoning: false
+      }) as ModelConfig
+    catalog = new DimModelCatalog({
+      settings: {
+        getProviderById: () => provider,
+        getModelStatus: () => true,
+        getModelConfig,
+        getProviderModelRouteMetadata: () => undefined,
+        getCapabilitySnapshot: () =>
+          ({
+            supportsReasoning: false,
+            supportsAudioInput: false,
+            reasoningPortrait: null
+          }) as ReturnType<ProviderSettingsPort['getCapabilitySnapshot']>
+      },
+      models: new DimModelBridge(host),
+      grants: database.data.dimProviderGrantsTable,
+      credential: async () => 'test-key'
+    })
+
+    try {
+      let client = await host.start()
+      const controls = new DimSessionControls(host)
+      const content = new DimContent(host)
+
+      // Part 1: Multi-turn vision conversation hits provider 4-image limit on Turn 5 while
+      // token count is far below the 200k window. Should auto-compact, keep the current turn's
+      // image, retry cleanly, and proactively auto-compact on Turn 8 without additional 400s.
+      const multiTurnModel = await catalog.admit(provider.id, 'vision-multi-turn', {
+        session: true
+      })
+      const created = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...multiTurnModel },
+        tools: []
+      })
+      const ref = { sessionId: created.sessionId, branchId: 'main' }
+
+      for (let turn = 1; turn <= 8; turn += 1) {
+        await client.call('deepchat.host.input', {
+          ...ref,
+          mode: 'queue',
+          submissionId: randomUUID(),
+          rawBlocks: [],
+          content: [{ type: 'text', text: `Inspect screenshot #${turn}` }, imageBlock()]
+        })
+        await client.call('deepchat.host.idle', ref)
+        const latestEnd = await content.latest(ref, ['turn/end'])
+        expect(
+          latestEnd?.event.data,
+          `turn ${turn} ended unexpectedly: ${JSON.stringify(chatRequests)}`
+        ).toMatchObject({ status: 'completed' })
+        if (turn === 5 || turn === 8) {
+          // Persistent ContextUsage reading must remain healthy (no counter algorithm fault).
+          const usage = await controls.call<{ estimatedInputTokens: number }>('context', ref)
+          expect(usage.estimatedInputTokens).toBeGreaterThan(0)
+        }
+      }
+
+      const history = await content.events(
+        ref,
+        ['context/compaction-start', 'context/compaction', 'turn/end'],
+        200
+      )
+      const compactions = history.events
+        .map((item) => item.event)
+        .filter((event) => event.type === 'context' && event.name === 'compaction')
+      expect(compactions.length).toBeGreaterThanOrEqual(2)
+      expect(compactions.every((event) => event.data.status === 'completed')).toBe(true)
+      expect(
+        compactions.some(
+          (event) =>
+            (event.data.diagnostics as { trigger?: string } | undefined)?.trigger ===
+            'provider_output_budget_exhausted'
+        )
+      ).toBe(true)
+      expect(
+        compactions.some(
+          (event) =>
+            (event.data.diagnostics as { trigger?: string } | undefined)?.trigger === 'threshold'
+        )
+      ).toBe(true)
+
+      const multiTurnRequests = chatRequests.filter((req) => req.model === 'vision-multi-turn')
+      const multiTurnRejected = multiTurnRequests.filter((req) => req.rejected)
+      expect(multiTurnRejected).toHaveLength(1)
+      expect(multiTurnRejected[0].rejectionTransport).toBe('http-400')
+      const succeededMultiTurn = multiTurnRequests.filter(
+        (req) => !req.rejected && !req.isSummary && !req.isTitle
+      )
+      expect(succeededMultiTurn, JSON.stringify(multiTurnRequests, null, 2)).toHaveLength(8)
+      expect(
+        succeededMultiTurn.every((req) => req.imageCount >= 1 && req.imageCount <= MAX_IMAGES),
+        JSON.stringify(succeededMultiTurn, null, 2)
+      ).toBe(true)
+
+      // Part 2: Single message containing 5 images (> limit 4) cannot be compacted below 4.
+      // - Turn 1 (before learning): hits 400 once, learns limit=4, retries immediately with 4 images.
+      // - Turn 2 (1 new image): proactively compacts Turn 1's 5 images and keeps Turn 2's 1 image
+      //   with 0 additional 400s.
+      // - Fresh session Turn 1 (5 images, after learning): proactively prunes to 4 images in
+      //   rewrite() with 0 HTTP 400s and without destructive Turn-1 compaction.
+      const singleTurnModel = await catalog.admit(provider.id, 'vision-single-turn', {
+        session: true
+      })
+      const singleSession = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...singleTurnModel },
+        tools: []
+      })
+      const singleRef = { sessionId: singleSession.sessionId, branchId: 'main' }
+
+      await client.call('deepchat.host.input', {
+        ...singleRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Compare 5 screenshots batch #1' },
+          imageBlock(),
+          imageBlock(),
+          imageBlock(),
+          imageBlock(),
+          imageBlock()
+        ]
+      })
+      await client.call('deepchat.host.idle', singleRef)
+      expect((await content.latest(singleRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+
+      await client.call('deepchat.host.input', {
+        ...singleRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [{ type: 'text', text: 'Follow-up screenshot' }, imageBlock()]
+      })
+      await client.call('deepchat.host.idle', singleRef)
+      expect((await content.latest(singleRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+
+      const singleSession2 = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...singleTurnModel },
+        tools: []
+      })
+      const singleRef2 = { sessionId: singleSession2.sessionId, branchId: 'main' }
+      await client.call('deepchat.host.input', {
+        ...singleRef2,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Compare 5 screenshots batch #2' },
+          imageBlock(),
+          imageBlock(),
+          imageBlock(),
+          imageBlock(),
+          imageBlock()
+        ]
+      })
+      await client.call('deepchat.host.idle', singleRef2)
+      expect((await content.latest(singleRef2, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+
+      const singleRequests = chatRequests.filter((req) => req.model === 'vision-single-turn')
+      const singleRejected = singleRequests.filter((req) => req.rejected)
+      expect(singleRejected).toHaveLength(1)
+      expect(singleRejected[0].rejectionTransport).toBe('http-400')
+      const succeededSingle = singleRequests.filter(
+        (req) => !req.rejected && !req.isSummary && !req.isTitle
+      )
+      expect(
+        succeededSingle.map((req) => req.imageCount),
+        JSON.stringify(singleRequests, null, 2)
+      ).toEqual([MAX_IMAGES, 1, MAX_IMAGES])
+
+      // Part 3: Multi-message session after learning limit=4 sending full 4-image current-turn
+      // batches must preserve every image identity in the current batch rather than letting
+      // compaction strip them under dim's tail/pin budgets.
+      const batchSession = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...multiTurnModel },
+        tools: []
+      })
+      const batchRef = { sessionId: batchSession.sessionId, branchId: 'main' }
+      const batchStartIndex = chatRequests.length
+
+      await client.call('deepchat.host.input', {
+        ...batchRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [{ type: 'text', text: 'Ready for screenshots' }]
+      })
+      await client.call('deepchat.host.idle', batchRef)
+
+      const batchA = ['batchA-1', 'batchA-2', 'batchA-3', 'batchA-4']
+      await client.call('deepchat.host.input', {
+        ...batchRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Inspect full batch A' },
+          ...batchA.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', batchRef)
+      expect((await content.latest(batchRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+
+      const batchB = ['batchB-1', 'batchB-2', 'batchB-3', 'batchB-4']
+      await client.call('deepchat.host.input', {
+        ...batchRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Inspect full batch B' },
+          ...batchB.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', batchRef)
+      expect((await content.latest(batchRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+
+      await client.call('deepchat.host.input', {
+        ...batchRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [{ type: 'text', text: 'Follow up with single image C' }, imageBlock('batchC-1')]
+      })
+      await client.call('deepchat.host.idle', batchRef)
+      expect((await content.latest(batchRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+
+      const batchRequests = chatRequests
+        .slice(batchStartIndex)
+        .filter((req) => req.model === 'vision-multi-turn')
+      expect(batchRequests.filter((req) => req.rejected)).toHaveLength(0)
+      const succeededBatchTurns = batchRequests.filter(
+        (req) => !req.rejected && !req.isSummary && !req.isTitle
+      )
+      expect(succeededBatchTurns).toHaveLength(4)
+      expect(succeededBatchTurns[0].imageUrls).toEqual([])
+      expect(succeededBatchTurns[1].imageUrls).toEqual(batchA.map((tag) => imageDataUrl(tag).url))
+      expect(succeededBatchTurns[2].imageUrls).toEqual(batchB.map((tag) => imageDataUrl(tag).url))
+      expect(succeededBatchTurns[3].imageUrls).toEqual([imageDataUrl('batchC-1').url])
+
+      // Part 4: Numberless "Too many images in prompt" rejection starting from an 11-image
+      // single prompt (cap=4) reduces geometrically within bounded retries (11 -> 10 -> 5 -> 2)
+      // instead of exhausting linear retries before reaching a valid request, and caches the
+      // proven upper bound (4) for subsequent sessions.
+      const noNumberModel = await catalog.admit(provider.id, 'vision-no-number', {
+        session: true
+      })
+      const noNumberSession = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...noNumberModel },
+        tools: []
+      })
+      const noNumberRef = { sessionId: noNumberSession.sessionId, branchId: 'main' }
+      const elevenTags = Array.from({ length: 11 }, (_, idx) => `n${idx + 1}`)
+      await client.call('deepchat.host.input', {
+        ...noNumberRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Inspect 11 images with numberless limit error' },
+          ...elevenTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', noNumberRef)
+      expect((await content.latest(noNumberRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+      const noNumberRequests = chatRequests.filter(
+        (req) => req.model === 'vision-no-number' && !req.isSummary && !req.isTitle
+      )
+      expect(
+        noNumberRequests.map((req) => ({
+          count: req.imageCount,
+          rejected: req.rejected,
+          transport: req.rejectionTransport
+        }))
+      ).toEqual([
+        { count: 11, rejected: true, transport: 'http-400' },
+        { count: 10, rejected: true, transport: 'http-400' },
+        { count: 5, rejected: true, transport: 'http-400' },
+        { count: 2, rejected: false, transport: undefined }
+      ])
+      expect(noNumberRequests[3].imageUrls).toEqual(
+        elevenTags.slice(9).map((tag) => imageDataUrl(tag).url)
+      )
+
+      // Fresh session on the same model uses the cached proven bound (4) directly with 0 rejects.
+      const noNumberFollowUp = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...noNumberModel },
+        tools: []
+      })
+      const noNumberFollowUpRef = { sessionId: noNumberFollowUp.sessionId, branchId: 'main' }
+      const fiveTags = ['f1', 'f2', 'f3', 'f4', 'f5']
+      await client.call('deepchat.host.input', {
+        ...noNumberFollowUpRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Fresh session after learning cap 4' },
+          ...fiveTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', noNumberFollowUpRef)
+      expect((await content.latest(noNumberFollowUpRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+      const noNumberAll = chatRequests.filter(
+        (req) => req.model === 'vision-no-number' && !req.isSummary && !req.isTitle
+      )
+      expect(noNumberAll).toHaveLength(5)
+      expect(noNumberAll[4]).toMatchObject({ imageCount: MAX_IMAGES, rejected: false })
+      expect(noNumberAll[4].imageUrls).toEqual(
+        fiveTags.slice(1).map((tag) => imageDataUrl(tag).url)
+      )
+
+      // Part 4b: Numberless error with 4 older + 4 current-turn images (cap=4) drops older images
+      // and tries the full 4-image current-turn batch (8 -> 7 -> 4) instead of halving below it.
+      const noNumberBatchModel = await catalog.admit(provider.id, 'vision-no-number-batch', {
+        session: true
+      })
+      const noNumberBatchSession = await client.call<{ sessionId: string }>(
+        'deepchat.host.launch',
+        {
+          cwd: profile,
+          model: { ...noNumberBatchModel },
+          tools: []
+        }
+      )
+      const noNumberBatchRef = { sessionId: noNumberBatchSession.sessionId, branchId: 'main' }
+      const nbOldTags = ['nb-old-1', 'nb-old-2', 'nb-old-3', 'nb-old-4']
+      const nbCurTags = ['nb-cur-1', 'nb-cur-2', 'nb-cur-3', 'nb-cur-4']
+      await client.call('deepchat.host.input', {
+        ...noNumberBatchRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Turn 1 four screenshots' },
+          ...nbOldTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', noNumberBatchRef)
+      expect((await content.latest(noNumberBatchRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+      await client.call('deepchat.host.input', {
+        ...noNumberBatchRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Turn 2 four new screenshots' },
+          ...nbCurTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', noNumberBatchRef)
+      expect((await content.latest(noNumberBatchRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+      const noNumberBatchReqs = chatRequests.filter(
+        (req) => req.model === 'vision-no-number-batch' && !req.isSummary && !req.isTitle
+      )
+      expect(
+        noNumberBatchReqs.map((req) => ({
+          count: req.imageCount,
+          rejected: req.rejected,
+          transport: req.rejectionTransport
+        }))
+      ).toEqual([
+        { count: 4, rejected: false, transport: undefined },
+        { count: 8, rejected: true, transport: 'http-400' },
+        { count: 7, rejected: true, transport: 'http-400' },
+        { count: 4, rejected: false, transport: undefined }
+      ])
+      expect(noNumberBatchReqs[3].imageUrls).toEqual(nbCurTags.map((tag) => imageDataUrl(tag).url))
+
+      // Part 5: HTTP 200 followed immediately by an SSE `invalid_request_error` on a single-message
+      // 5-image prompt takes the same prune-and-retry path as HTTP 400; whereas an SSE error after
+      // output has already been delivered does not retry.
+      const sseLimitModel = await catalog.admit(provider.id, 'vision-sse-limit', {
+        session: true
+      })
+      const sseSession = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...sseLimitModel },
+        tools: []
+      })
+      const sseRef = { sessionId: sseSession.sessionId, branchId: 'main' }
+      const sseTags = ['sse1', 'sse2', 'sse3', 'sse4', 'sse5']
+      await client.call('deepchat.host.input', {
+        ...sseRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Inspect 5 images over SSE error transport' },
+          ...sseTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', sseRef)
+      expect((await content.latest(sseRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+      const sseRequests = chatRequests.filter(
+        (req) => req.model === 'vision-sse-limit' && !req.isSummary && !req.isTitle
+      )
+      expect(
+        sseRequests.map((req) => ({
+          count: req.imageCount,
+          rejected: req.rejected,
+          transport: req.rejectionTransport
+        }))
+      ).toEqual([
+        { count: 5, rejected: true, transport: 'sse-error' },
+        { count: 4, rejected: false, transport: undefined }
+      ])
+      expect(sseRequests[1].imageUrls).toEqual(sseTags.slice(1).map((tag) => imageDataUrl(tag).url))
+
+      const sseAfterOutputModel = await catalog.admit(provider.id, 'vision-sse-after-output', {
+        session: true
+      })
+      const sseAfterOutputSession = await client.call<{ sessionId: string }>(
+        'deepchat.host.launch',
+        {
+          cwd: profile,
+          model: { ...sseAfterOutputModel },
+          tools: []
+        }
+      )
+      const sseAfterOutputRef = { sessionId: sseAfterOutputSession.sessionId, branchId: 'main' }
+      await client.call('deepchat.host.input', {
+        ...sseAfterOutputRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Inspect 5 images with error after output' },
+          ...sseTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', sseAfterOutputRef)
+      expect((await content.latest(sseAfterOutputRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'failed'
+      })
+      const sseAfterOutputRequests = chatRequests.filter(
+        (req) => req.model === 'vision-sse-after-output' && !req.isSummary && !req.isTitle
+      )
+      expect(sseAfterOutputRequests).toHaveLength(1)
+      expect(sseAfterOutputRequests[0].rejectionTransport).toBe('sse-after-output')
+
+      // Part 6: Active-turn tool continuation with 4 user screenshots (learned cap=4) followed by
+      // an assistant tool call and text-only tool result must preserve all 4 user screenshot
+      // identities on the continuation request without triggering destructive compaction.
+      const toolSession = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        cwd: profile,
+        model: { ...multiTurnModel },
+        policy: { preset: 'full-access' }
+      })
+      const toolRef = { sessionId: toolSession.sessionId, branchId: 'main' }
+      await client.call('session.deepchat_tools.refresh', toolRef)
+      const toolStartIndex = chatRequests.length
+      const toolTags = ['tool-1', 'tool-2', 'tool-3', 'tool-4']
+      await client.call('deepchat.host.input', {
+        ...toolRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'USE_LOOKUP_TOOL inspect all four screenshots' },
+          ...toolTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', toolRef)
+      const toolEnd = (await content.latest(toolRef, ['turn/end']))?.event.data
+      expect(
+        toolEnd,
+        `toolRef failed: ${JSON.stringify({ toolEnd, reqs: chatRequests.slice(toolStartIndex) })}`
+      ).toMatchObject({
+        status: 'completed'
+      })
+      const toolRequests = chatRequests
+        .slice(toolStartIndex)
+        .filter((req) => req.model === 'vision-multi-turn' && !req.isTitle)
+      expect(toolRequests.filter((req) => req.rejected)).toHaveLength(0)
+      expect(toolRequests.filter((req) => req.isSummary)).toHaveLength(0)
+      expect(toolRequests).toHaveLength(2)
+      const expectedToolUrls = toolTags.map((tag) => imageDataUrl(tag).url)
+      expect(toolRequests[0].imageUrls).toEqual(expectedToolUrls)
+      expect(toolRequests[1].imageUrls).toEqual(expectedToolUrls)
+
+      // Part 6b: Active-turn continuation with 4 user screenshots (A, B, C, D) -> tool 1 returns
+      // screenshot T -> tool 2 returns text only (learned cap=4). Both continuations must prefer
+      // dropping tool screenshot T and preserve exact user attachments [A, B, C, D].
+      const screenshotToolSession = await client.call<{ sessionId: string }>(
+        'deepchat.host.launch',
+        {
+          cwd: profile,
+          model: { ...multiTurnModel },
+          policy: { preset: 'full-access' }
+        }
+      )
+      const screenshotToolRef = { sessionId: screenshotToolSession.sessionId, branchId: 'main' }
+      await client.call('session.deepchat_tools.refresh', screenshotToolRef)
+      const screenshotToolStartIndex = chatRequests.length
+      const userAttachmentTags = ['cont-A', 'cont-B', 'cont-C', 'cont-D']
+      await client.call('deepchat.host.input', {
+        ...screenshotToolRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'USE_SCREENSHOT_THEN_TEXT_TOOLS inspect A B C D' },
+          ...userAttachmentTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', screenshotToolRef)
+      const screenshotToolEnd = (await content.latest(screenshotToolRef, ['turn/end']))?.event.data
+      expect(
+        screenshotToolEnd,
+        `screenshotToolRef failed: ${JSON.stringify({ screenshotToolEnd, reqs: chatRequests.slice(screenshotToolStartIndex) })}`
+      ).toMatchObject({
+        status: 'completed'
+      })
+      const screenshotToolRequests = chatRequests
+        .slice(screenshotToolStartIndex)
+        .filter((req) => req.model === 'vision-multi-turn' && !req.isTitle)
+      expect(screenshotToolRequests.filter((req) => req.rejected)).toHaveLength(0)
+      expect(screenshotToolRequests.filter((req) => req.isSummary)).toHaveLength(0)
+      expect(screenshotToolRequests).toHaveLength(3)
+      const expectedUserAttachmentUrls = userAttachmentTags.map((tag) => imageDataUrl(tag).url)
+      expect(screenshotToolRequests[0].imageUrls).toEqual(expectedUserAttachmentUrls)
+      expect(screenshotToolRequests[0].hasOmittedToolImagePlaceholder).toBe(false)
+      expect(screenshotToolRequests[1].imageUrls).toEqual(expectedUserAttachmentUrls)
+      expect(screenshotToolRequests[1].hasOmittedToolImagePlaceholder).toBe(true)
+      expect(screenshotToolRequests[2].imageUrls).toEqual(expectedUserAttachmentUrls)
+      expect(screenshotToolRequests[2].hasOmittedToolImagePlaceholder).toBe(true)
+
+      // Part 6c: Prompt-specific placeholder mismatch error ("Image count must match the 2
+      // placeholders in this prompt, received 3.") must NOT cache cap=2; a subsequent valid
+      // 3-image request on the same provider/model must keep all 3 attachments.
+      const placeholderModel = await catalog.admit(provider.id, 'vision-placeholder-mismatch', {
+        session: true
+      })
+      const placeholderBadSession = await client.call<{ sessionId: string }>(
+        'deepchat.host.launch',
+        {
+          cwd: profile,
+          model: { ...placeholderModel },
+          tools: []
+        }
+      )
+      const placeholderBadRef = { sessionId: placeholderBadSession.sessionId, branchId: 'main' }
+      await client.call('deepchat.host.input', {
+        ...placeholderBadRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'TRIGGER_PLACEHOLDER_MISMATCH check 3 images' },
+          imageBlock('pm-bad-1'),
+          imageBlock('pm-bad-2'),
+          imageBlock('pm-bad-3')
+        ]
+      })
+      await client.call('deepchat.host.idle', placeholderBadRef)
+      expect((await content.latest(placeholderBadRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'failed'
+      })
+
+      const placeholderGoodSession = await client.call<{ sessionId: string }>(
+        'deepchat.host.launch',
+        {
+          cwd: profile,
+          model: { ...placeholderModel },
+          tools: []
+        }
+      )
+      const placeholderGoodRef = { sessionId: placeholderGoodSession.sessionId, branchId: 'main' }
+      const placeholderGoodTags = ['pm-ok-1', 'pm-ok-2', 'pm-ok-3']
+      await client.call('deepchat.host.input', {
+        ...placeholderGoodRef,
+        mode: 'queue',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [
+          { type: 'text', text: 'Valid follow-up with three screenshots' },
+          ...placeholderGoodTags.map((tag) => imageBlock(tag))
+        ]
+      })
+      await client.call('deepchat.host.idle', placeholderGoodRef)
+      expect((await content.latest(placeholderGoodRef, ['turn/end']))?.event.data).toMatchObject({
+        status: 'completed'
+      })
+      const placeholderReqs = chatRequests.filter(
+        (req) => req.model === 'vision-placeholder-mismatch' && !req.isSummary && !req.isTitle
+      )
+      expect(
+        placeholderReqs.map((req) => ({
+          count: req.imageCount,
+          rejected: req.rejected,
+          transport: req.rejectionTransport
+        }))
+      ).toEqual([
+        { count: 3, rejected: true, transport: 'http-400' },
+        { count: 3, rejected: false, transport: undefined }
+      ])
+      expect(placeholderReqs[1].imageUrls).toEqual(
+        placeholderGoodTags.map((tag) => imageDataUrl(tag).url)
+      )
+
+      // Part 7: Restart host and verify persisted ContextUsage restores cleanly on the original session.
+      await host.stop()
+      client = await host.start()
+      const restoredUsage = await controls.call<{ estimatedInputTokens: number }>('context', ref)
+      expect(restoredUsage.estimatedInputTokens).toBeGreaterThan(0)
+    } finally {
+      await host.stop()
+      await gateway.stop()
+      database.sqlite.close()
+      fixture.closeAllConnections()
+      await new Promise<void>((resolve) => fixture.close(() => resolve()))
+      await rm(profile, { recursive: true, force: true })
+    }
+  },
+  90_000
+)
