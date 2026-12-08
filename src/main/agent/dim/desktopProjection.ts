@@ -57,11 +57,12 @@ export class DimDesktopProjection {
         message.status !== 'pending' ||
         (JSON.parse(message.metadata) as MessageMetadata).dim?.revision === 0
     )
-    if (changedRecords.length || removedMessageIds?.length)
+    const removed = [...new Set([...(removedMessageIds ?? []), ...(projection.retractions ?? [])])]
+    if (changedRecords.length || removed.length)
       this.options.publishEvent('sessions.messages.changed', {
         sessionId,
         messages: changedRecords,
-        ...(removedMessageIds?.length ? { removedMessageIds } : {}),
+        ...(removed.length ? { removedMessageIds: removed } : {}),
         version: Date.now()
       })
     if (
@@ -76,6 +77,7 @@ export class DimDesktopProjection {
     for (const message of messages) {
       if (message.role !== 'assistant') continue
       const metadata = JSON.parse(message.metadata) as MessageMetadata
+      if (metadata.messageType === 'compaction') continue
       const blocks = JSON.parse(message.content) as AssistantMessageBlock[]
       const requestId = binding.activeTurnId ?? completed?.requestId
       if (!requestId) continue

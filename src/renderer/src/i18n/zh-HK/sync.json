@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Cloud operation failed",
     "noLocalBackup": "No local backup to upload. Run a backup first.",
     "safeStorageUnavailable": "系統鑰匙圈不可用，無法安全儲存密鑰。",
-    "cloudUnauthorized": "雲端驗證失敗。請檢查 Endpoint、儲存桶、Access Key ID、Secret Access Key 以及 R2 權杖權限。"
+    "cloudUnauthorized": "雲端驗證失敗。請檢查 Endpoint、儲存桶、Access Key ID、Secret Access Key 以及 R2 權杖權限。",
+    "webdavUnauthorized": "WebDAV 登入失敗。請檢查使用者名稱和密碼。",
+    "webdavNotFound": "WebDAV 伺服器找不到此位址。請檢查網址。",
+    "webdavNoBackup": "WebDAV 資料夾中沒有可用的備份檔案"
   },
   "tunnel": {
     "title": "Device sync",

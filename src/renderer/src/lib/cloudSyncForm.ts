@@ -1,11 +1,12 @@
 import type { CloudSyncConfigInput } from '@shared/types/sync'
+import { isValidWebdavUrl, normalizeWebdavUrl } from '@shared/webdav'
 
 export const CLOUD_SYNC_DEFAULTS = {
   region: 'auto',
   prefix: 'deepchat-backups'
 } as const
 
-export type CloudSyncProviderMode = 'r2' | 'custom'
+export type CloudSyncProviderMode = 'r2' | 'custom' | 'webdav'
 
 export type CloudSyncForm = {
   endpoint: string
@@ -14,15 +15,20 @@ export type CloudSyncForm = {
   prefix: string
   accessKeyId: string
   secretAccessKey: string
+  webdavUrl: string
+  webdavUsername: string
+  webdavPassword: string
+  webdavFolder: string
 }
 
-export type CloudSyncValidationError = 'r2SecretLooksLikeApiToken'
+export type CloudSyncValidationError = 'r2SecretLooksLikeApiToken' | 'webdavUrlInvalid'
 
 export type CloudSyncValidationWarning = 'r2AccessKeyLooksLikeAccountId'
 
 export type CloudSyncValidationOptions = {
   providerMode: CloudSyncProviderMode
   hasStoredSecret: boolean
+  hasStoredWebdavPassword?: boolean
 }
 
 export type CloudSyncValidationResult = {
@@ -70,13 +76,21 @@ export const createDefaultCloudSyncForm = (): CloudSyncForm => ({
   region: CLOUD_SYNC_DEFAULTS.region,
   prefix: CLOUD_SYNC_DEFAULTS.prefix,
   accessKeyId: '',
-  secretAccessKey: ''
+  secretAccessKey: '',
+  webdavUrl: '',
+  webdavUsername: '',
+  webdavPassword: '',
+  webdavFolder: CLOUD_SYNC_DEFAULTS.prefix
 })
 
 export const validateCloudSyncForm = (
   form: CloudSyncForm,
   options: CloudSyncValidationOptions
 ): CloudSyncValidationResult => {
+  if (options.providerMode === 'webdav') {
+    return validateWebdavSyncForm(form, Boolean(options.hasStoredWebdavPassword))
+  }
+
   const endpoint = normalizeCloudSyncEndpoint(form.endpoint)
   const bucket = form.bucket.trim()
   const region = form.region.trim() || CLOUD_SYNC_DEFAULTS.region
@@ -112,6 +126,7 @@ export const validateCloudSyncForm = (
 export const buildCloudSyncConfigInput = (form: CloudSyncForm): CloudSyncConfigInput => {
   const secretAccessKey = form.secretAccessKey.trim()
   const input: CloudSyncConfigInput = {
+    provider: 's3',
     endpoint: normalizeCloudSyncEndpoint(form.endpoint),
     bucket: form.bucket.trim(),
     region: form.region.trim() || CLOUD_SYNC_DEFAULTS.region,
@@ -121,6 +136,41 @@ export const buildCloudSyncConfigInput = (form: CloudSyncForm): CloudSyncConfigI
 
   if (secretAccessKey) {
     input.secretAccessKey = secretAccessKey
+  }
+
+  return input
+}
+
+const validateWebdavSyncForm = (
+  form: CloudSyncForm,
+  hasStoredPassword: boolean
+): CloudSyncValidationResult => {
+  const url = normalizeWebdavUrl(form.webdavUrl)
+  const errors: CloudSyncValidationError[] = []
+  if (url && !isValidWebdavUrl(url)) {
+    errors.push('webdavUrlInvalid')
+  }
+  const hasUsername = Boolean(form.webdavUsername.trim())
+  const hasPassword = Boolean(form.webdavPassword) || hasStoredPassword
+
+  return {
+    canSave: Boolean(url) && errors.length === 0 && (!hasUsername || hasPassword),
+    errors,
+    warnings: []
+  }
+}
+
+export const buildWebdavSyncConfigInput = (form: CloudSyncForm): CloudSyncConfigInput => {
+  const input: CloudSyncConfigInput = {
+    provider: 'webdav',
+    webdavUrl: normalizeWebdavUrl(form.webdavUrl),
+    webdavUsername: form.webdavUsername.trim(),
+    webdavFolder: normalizeCloudSyncPrefix(form.webdavFolder)
+  }
+
+  // Passwords may legitimately start or end with spaces, so keep the value as typed.
+  if (form.webdavPassword) {
+    input.webdavPassword = form.webdavPassword
   }
 
   return input

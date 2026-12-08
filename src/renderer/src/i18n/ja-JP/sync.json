@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Cloud operation failed",
     "noLocalBackup": "No local backup to upload. Run a backup first.",
     "safeStorageUnavailable": "システムのキーチェーンを利用できないため、シークレットキーを安全に保存できません。",
-    "cloudUnauthorized": "クラウド認証に失敗しました。Endpoint、bucket、Access Key ID、Secret Access Key、および R2 トークン権限を確認してください。"
+    "cloudUnauthorized": "クラウド認証に失敗しました。Endpoint、bucket、Access Key ID、Secret Access Key、および R2 トークン権限を確認してください。",
+    "webdavUnauthorized": "WebDAV へのサインインに失敗しました。ユーザー名とパスワードを確認してください。",
+    "webdavNotFound": "WebDAV サーバーでこのアドレスが見つかりません。URL を確認してください。",
+    "webdavNoBackup": "WebDAV フォルダーに利用できるバックアップがありません"
   },
   "tunnel": {
     "title": "Device sync",

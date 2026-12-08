@@ -788,6 +788,7 @@
       "pullSuccessTitle": "Kéo thành công",
       "providerR2": "Cloudflare R2",
       "providerCustom": "Tùy chỉnh tương thích S3",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "Sao chép thông tin xác thực máy khách S3 từ trang token API của Cloudflare R2.",
       "r2EndpointHint": "Dùng URL Endpoint theo khu vực pháp lý cho máy khách S3",
       "r2AccessKeyHint": "Dùng Access Key ID, không phải Account ID",
@@ -804,7 +805,16 @@
       "prefixDescription": "Bản sao lưu được ghi dưới tiền tố đường dẫn này.",
       "saveAndTest": "Lưu và kiểm tra",
       "saveOnly": "Chỉ lưu",
-      "saveAndTestFirst": "Hãy lưu và kiểm tra cấu hình đám mây trước."
+      "saveAndTestFirst": "Hãy lưu và kiểm tra cấu hình đám mây trước.",
+      "webdavUrl": "URL WebDAV",
+      "webdavUrlDescription": "Nhập địa chỉ WebDAV đầy đủ, ví dụ URL tệp của Nextcloud.",
+      "webdavUrlInvalid": "Nhập địa chỉ HTTP hoặc HTTPS không chứa thông tin đăng nhập hay tham số truy vấn",
+      "webdavUsername": "Tên người dùng",
+      "webdavPassword": "Mật khẩu",
+      "webdavPasswordDescription": "Hãy dùng mật khẩu ứng dụng nếu máy chủ hỗ trợ.",
+      "webdavPasswordStoredDescription": "Đã lưu mật khẩu. Để trống để giữ nguyên, hoặc nhập giá trị mới để thay thế.",
+      "webdavFolder": "Thư mục từ xa",
+      "webdavFolderDescription": "Bản sao lưu được ghi vào thư mục này. DeepChat sẽ tạo thư mục nếu chưa có."
     },
     "legacyBackupPassword": "Mật khẩu bản sao lưu mã hóa cũ (không bắt buộc)"
   },

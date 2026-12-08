@@ -17,6 +17,7 @@ import { Separator } from '@shadcn/components/ui/separator'
 import { Spinner } from '@shadcn/components/ui/spinner'
 import type { McpServerAuthStatus } from '@shared/types/mcp'
 import type { McpServerLifecycleStatus } from '@shared/types/core/mcp'
+import { getMcpServerDisplayText } from '../serverDisplay'
 
 interface ServerInfo {
   name: string
@@ -69,13 +70,9 @@ const isDescriptionExpanded = ref(false)
 const descriptionRef = ref<HTMLElement>()
 const needsExpansion = ref(false)
 
-const getLocalizedServerName = (serverName: string) => {
-  return t(`mcp.inmemory.${serverName}.name`, serverName)
-}
-
-const getLocalizedServerDesc = (serverName: string, fallbackDesc: string) => {
-  return t(`mcp.inmemory.${serverName}.desc`, fallbackDesc)
-}
+const displayText = computed(() =>
+  getMcpServerDisplayText(t, props.server, Boolean(props.isBuiltIn))
+)
 
 const serverStatus = computed(() => {
   if (props.isLoading) return 'loading'
@@ -141,11 +138,7 @@ const statusConfig = computed(() => {
   }
 })
 
-const fullDescription = computed(() => {
-  return props.isBuiltIn
-    ? getLocalizedServerDesc(props.server.name, props.server.descriptions)
-    : props.server.descriptions
-})
+const fullDescription = computed(() => displayText.value.description)
 
 const canEdit = computed(() => !props.isManaged)
 
@@ -177,7 +170,7 @@ watch(watchDescription, () => {
           <span class="shrink-0">{{ server.icons }}</span>
 
           <h3 class="text-sm font-bold truncate flex-1">
-            {{ isBuiltIn ? getLocalizedServerName(server.name) : server.name }}
+            {{ displayText.name }}
           </h3>
         </div>
 
@@ -268,7 +261,7 @@ watch(watchDescription, () => {
           </DcButton>
           <Switch
             :model-value="server.enabled && !toggleDisabled"
-            :aria-label="isBuiltIn ? getLocalizedServerName(server.name) : server.name"
+            :aria-label="displayText.name"
             :disabled="disabled || isLoading || toggleDisabled"
             @update:model-value="$emit('toggle')"
           />

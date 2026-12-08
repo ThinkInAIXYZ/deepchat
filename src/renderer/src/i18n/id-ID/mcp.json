@@ -220,6 +220,12 @@
       "desc": "Izinkan model mengoperasikan fungsi sistem macOS seperti kalender, kontak, mail, peta, memo, pengingat, dll."
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — pencarian web tanpa kunci API",
+      "desc": "Menjalankan server MCP pihak ketiga WebRouter secara lokal dengan uvx. Pencarian dan pembacaan halaman dikirim ke layanan pencarian dan scraping eksternal. Berfungsi tanpa kunci API. Untuk memakai layanan berkunci, tambahkan kunci API-nya ke variabel lingkungan server ini; penyedia tersebut menagih panggilan itu. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Belum ada Prompts yang tersedia",
     "noDescription": "Belum ada deskripsi",

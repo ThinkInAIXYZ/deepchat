@@ -234,6 +234,12 @@
       "name": "macOS System Assistant"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — web search without an API key",
+      "desc": "Runs the third-party WebRouter MCP server locally with uvx. Searches and page reads are sent to external search and scraping backends. Works without an API key. To use a keyed backend, add its API key to this server's environment; that provider bills those calls. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "No Prompts Available",
     "noDescription": "No description yet",

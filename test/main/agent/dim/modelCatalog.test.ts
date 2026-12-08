@@ -115,7 +115,21 @@ it.each([
     'https://example.openai.azure.com/openai/deployments/production/responses?api-version=2025-04-01-preview',
     'https://example.openai.azure.com/openai/deployments/production?api-version=2025-04-01-preview',
     'production'
-  ]
+  ],
+  ['amuxai', 'openai-completions', '', 'https://gateway.amux.ai/v1', 'fixture'],
+  ['amuxai', 'openai-completions', '   ', 'https://gateway.amux.ai/v1', 'fixture'],
+  [
+    'amuxai',
+    'openai-completions',
+    'https://custom.amux.test/v1/',
+    'https://custom.amux.test/v1',
+    'fixture'
+  ],
+  ['ollama', 'ollama', 'localhost:11434', 'http://localhost:11434/v1', 'fixture'],
+  ['ollama', 'ollama', '', 'http://127.0.0.1:11434/v1', 'fixture'],
+  ['ollama', 'ollama', '   ', 'http://127.0.0.1:11434/v1', 'fixture'],
+  ['ollama', 'ollama', ':11434', 'http://127.0.0.1:11434/v1', 'fixture'],
+  ['ollama', 'ollama', 'http://localhost:11434/API/', 'http://localhost:11434/v1', 'fixture']
 ] as const)(
   'preserves the supported %s endpoint through native configuration',
   async (id, apiType, baseUrl, expected, modelId) => {

@@ -195,6 +195,12 @@
       "name": "Assistente do Sistema macOS"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — busca na web sem chave de API",
+      "desc": "Executa localmente com uvx o servidor MCP de terceiros WebRouter. As buscas e leituras de páginas são enviadas a serviços externos de busca e extração. Funciona sem chave de API. Para usar um serviço com chave, adicione a chave de API dele às variáveis de ambiente deste servidor; esse provedor cobra essas chamadas. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Nenhum Prompt Disponível",
     "noDescription": "Ainda sem descrição",

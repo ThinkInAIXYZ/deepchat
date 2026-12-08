@@ -415,6 +415,7 @@
       "pullSuccessTitle": "دریافت موفق بود",
       "providerR2": "Cloudflare R2",
       "providerCustom": "سازگار با S3 سفارشی",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "اعتبارنامه‌های کلاینت S3 را از صفحه توکن API در Cloudflare R2 کپی کنید.",
       "r2EndpointHint": "URL مربوط به Endpoint اختصاصی حوزه قضایی را برای کلاینت‌های S3 استفاده کنید",
       "r2AccessKeyHint": "از Access Key ID استفاده کنید، نه Account ID",
@@ -431,7 +432,16 @@
       "prefixDescription": "نسخه‌های پشتیبان زیر این پیشوند مسیر نوشته می‌شوند.",
       "saveAndTest": "ذخیره و آزمایش",
       "saveOnly": "فقط ذخیره",
-      "saveAndTestFirst": "ابتدا پیکربندی ابر را ذخیره و آزمایش کنید."
+      "saveAndTestFirst": "ابتدا پیکربندی ابر را ذخیره و آزمایش کنید.",
+      "webdavUrl": "نشانی WebDAV",
+      "webdavUrlDescription": "نشانی کامل WebDAV را وارد کنید، برای مثال نشانی فایل‌های Nextcloud.",
+      "webdavUrlInvalid": "یک نشانی HTTP یا HTTPS بدون اطلاعات ورود یا پارامترهای پرس‌وجو وارد کنید",
+      "webdavUsername": "نام کاربری",
+      "webdavPassword": "گذرواژه",
+      "webdavPasswordDescription": "اگر سرور شما گذرواژه برنامه ارائه می‌دهد، از آن استفاده کنید.",
+      "webdavPasswordStoredDescription": "یک گذرواژه ذخیره شده است. برای نگه داشتن آن خالی بگذارید یا برای جایگزینی مقدار جدیدی وارد کنید.",
+      "webdavFolder": "پوشه راه دور",
+      "webdavFolderDescription": "پشتیبان‌ها در این پوشه نوشته می‌شوند. اگر پوشه وجود نداشته باشد DeepChat آن را می‌سازد."
     },
     "legacyBackupPassword": "گذرواژهٔ نسخهٔ پشتیبان رمزگذاری‌شدهٔ قدیمی (اختیاری)"
   },

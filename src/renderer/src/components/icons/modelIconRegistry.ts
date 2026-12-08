@@ -72,7 +72,10 @@ import llmtrIcon from '@/assets/llm-icons/llmtr.svg?url'
 import teamorouterIcon from '@/assets/llm-icons/teamorouter.svg?url'
 import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
+import impactRelayIcon from '@/assets/llm-icons/impact-relay.svg?url'
 import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
+import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
+import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -252,7 +255,10 @@ export const modelIcons = {
   teamorouter: teamorouterIcon,
   straitly: straitlyIcon,
   morse: morseIcon,
+  'impact-relay': impactRelayIcon,
   brocoding: brocodingIcon,
+  amuxai: amuxaiIcon,
+  inferencenet: inferencenetIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -313,6 +319,12 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     return cachedIconKey
   }
 
+  if (Object.hasOwn(modelIcons, normalizedSource)) {
+    const exactIconKey = normalizedSource as ModelIconKey
+    iconMatchCache.set(normalizedSource, exactIconKey)
+    return exactIconKey
+  }
+
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
     key === 'infer'
       ? normalizedSource === 'infer' || normalizedSource.startsWith('infer/')
@@ -358,6 +370,7 @@ const monoIconUrls = new Set<string>([
   aigrowIcon,
   straitlyIcon,
   lazuIcon,
+  impactRelayIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,
@@ -373,7 +386,8 @@ const monoIconUrls = new Set<string>([
   novitaAiIcon,
   amdIcon,
   apimartIcon,
-  anonrouterIcon
+  anonrouterIcon,
+  amuxaiIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)

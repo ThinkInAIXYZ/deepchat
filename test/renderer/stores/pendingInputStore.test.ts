@@ -51,7 +51,10 @@ const setupStore = async () => {
     steerPendingInput: vi.fn(),
     deletePendingInput: vi.fn(),
     resolveBlockedPendingInput: vi.fn(),
-    onPendingInputsChanged: vi.fn(() => unsubscribePendingInputsChanged)
+    onPendingInputsChanged: vi.fn(
+      (_handler: (event: { sessionId: string; version: number }) => void) =>
+        unsubscribePendingInputsChanged
+    )
   }
 
   vi.doMock('../../../src/renderer/api/SessionClient', () => ({
@@ -132,6 +135,25 @@ describe('pendingInput store', () => {
     expect(store.resumeAvailable).toBe(false)
     nextLoad.resolve(createPendingResult([]))
     await operation
+  })
+
+  it('refreshes the queue once after a burst of changes during a pending read', async () => {
+    const { store, sessionClient } = await setupStore()
+    const first = createDeferred<ReturnType<typeof createPendingResult>>()
+    const latest = createPendingItem('queued-during-read', 's1')
+    sessionClient.listPendingInputs
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(createPendingResult([latest]))
+    const load = store.loadPendingInputs('s1')
+    const [notify] = sessionClient.onPendingInputsChanged.mock.calls[0]
+    for (let version = 1; version <= 100; version++) notify({ sessionId: 's1', version })
+    expect(sessionClient.listPendingInputs).toHaveBeenCalledTimes(1)
+
+    first.resolve(createPendingResult([]))
+    await load
+    expect(sessionClient.listPendingInputs).toHaveBeenCalledTimes(2)
+    expect(store.items).toEqual([latest])
+    expect(store.loading).toBe(false)
   })
 
   it('rejects an old load after a rapid A-B-A session cycle', async () => {

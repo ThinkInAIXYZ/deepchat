@@ -415,6 +415,7 @@
       "pullSuccessTitle": "拉取成功",
       "providerR2": "Cloudflare R2",
       "providerCustom": "自訂 S3 兼容",
+      "providerWebdav": "WebDAV",
       "r2GuideTitle": "在 Cloudflare R2 的 API 權杖頁面複製 S3 用戶端憑證。",
       "r2EndpointHint": "複製「S3 用戶端使用管轄地特定的端點」中的 URL",
       "r2AccessKeyHint": "複製「存取金鑰 ID」，不是 Account ID",
@@ -431,7 +432,16 @@
       "prefixDescription": "備份會寫入此路徑前綴下。",
       "saveAndTest": "儲存並測試",
       "saveOnly": "僅儲存",
-      "saveAndTestFirst": "請先儲存並測試雲端設定。"
+      "saveAndTestFirst": "請先儲存並測試雲端設定。",
+      "webdavUrl": "WebDAV 網址",
+      "webdavUrlDescription": "填寫完整的 WebDAV 網址，例如 Nextcloud 的檔案網址。",
+      "webdavUrlInvalid": "請輸入不含帳號或查詢參數的 HTTP(S) 地址",
+      "webdavUsername": "使用者名稱",
+      "webdavPassword": "密碼",
+      "webdavPasswordDescription": "如果伺服器支援應用程式密碼，建議使用應用程式密碼。",
+      "webdavPasswordStoredDescription": "已儲存密碼。留空則保留，輸入新值則取代。",
+      "webdavFolder": "遠端資料夾",
+      "webdavFolderDescription": "備份會寫入此資料夾。資料夾不存在時 DeepChat 會自動建立。"
     },
     "legacyBackupPassword": "舊加密備份密碼（選填）"
   },

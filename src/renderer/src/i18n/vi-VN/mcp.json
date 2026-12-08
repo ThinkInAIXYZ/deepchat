@@ -234,6 +234,12 @@
       "name": "Trợ lý hệ thống macOS"
     }
   },
+  "presets": {
+    "webrouter": {
+      "name": "WebRouter — tìm kiếm web không cần khóa API",
+      "desc": "Chạy máy chủ MCP WebRouter của bên thứ ba cục bộ bằng uvx. Các yêu cầu tìm kiếm và đọc trang được gửi tới các dịch vụ tìm kiếm và thu thập bên ngoài. Hoạt động không cần khóa API. Để dùng một dịch vụ cần khóa, hãy thêm khóa API của dịch vụ đó vào biến môi trường của máy chủ này; nhà cung cấp đó sẽ tính phí các lệnh gọi này. https://docs.webrouter.net"
+    }
+  },
   "prompts": {
     "noPromptsAvailable": "Không có sẵn Prompt",
     "noDescription": "Chưa có mô tả",

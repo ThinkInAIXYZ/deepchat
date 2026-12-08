@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.0-beta.2 (2026-12-08)
+- Added Amux AI and Brocoding as built-in providers. Amux AI supports chat and embedding model discovery and validates API keys through its usage endpoint.
+- Added a Perplexity MCP server preset with search, page reading, reasoning, and research tools. WebRouter now has localized display text and can be found through MCP Center search.
+- Chat now shows compaction activity with its outcome, a readable summary when available, and error details for failed compactions.
+- Prevented YoBrowser agent commands from stalling indefinitely by adding command timeouts, JavaScript dialog handling, and recovery for hidden browser sessions.
+- Fixed Vertex AI connection checks for service accounts and regional endpoints, and updated the model used by API-key checks.
+- Improved Korean interface translations and reduced unnecessary chat list rendering and plain-text search work.
+- Hardened floating, plugin-settings, and splash windows to fail closed when Electron context isolation is unavailable.
+- 新增 Amux AI 和 Brocoding 内置服务商。Amux AI 支持发现聊天与嵌入模型，并通过用量接口验证 API 密钥。
+- MCP 中心新增 Perplexity 服务预设，提供搜索、网页读取、推理和研究工具。WebRouter 现在显示本地化名称与说明，并可通过 MCP 中心搜索找到。
+- 对话现在会显示上下文压缩活动及其结果，在可用时展示易读摘要，并在压缩失败时显示错误详情。
+- 为 YoBrowser Agent 命令增加超时、JavaScript 对话框处理和隐藏浏览器会话恢复，避免命令无限期卡住。
+- 修复 Vertex AI 使用服务账号和区域端点时的连接检查，并更新 API 密钥检查所用的模型。
+- 改进韩语界面翻译，减少聊天列表渲染和普通文本搜索中的不必要开销。
+- 加强悬浮窗、插件设置窗口和启动窗口的安全边界，在 Electron 上下文隔离不可用时默认拒绝暴露 API。
+
 ## v1.2.0-beta.1 (2026-12-05)
 - Refreshed the desktop interface with the affectUI Clean visual language: solid primary actions, thin-bordered cards and inputs, compact tool call summaries, and a single approval panel. Light, dark, and system themes, keyboard focus, narrow windows, and large type were re-checked.
 - Added Arabic (ar-SA) as a right-to-left interface language, including native menus and database migration prompts.

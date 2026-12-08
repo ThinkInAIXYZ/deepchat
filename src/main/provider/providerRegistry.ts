@@ -11,6 +11,7 @@ export type AiSdkBehaviorPreset =
 
 export type AiSdkModelSourceStrategy =
   | 'openai'
+  | 'amuxai'
   | 'apimodels'
   | 'runcrate'
   | 'cloudgpu'
@@ -18,6 +19,7 @@ export type AiSdkModelSourceStrategy =
   | 'genmagic'
   | 'lazu'
   | 'uncensoredlabs'
+  | 'impact-relay'
   | 'wiro'
   | 'apistore'
   | 'apimart'
@@ -56,8 +58,13 @@ export type AiSdkKeyStatusStrategy =
   | 'modelscope'
   | 'genmagic'
   | 'uberllm'
+  | 'amuxai'
 
-export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
+export type AiSdkCheckStrategy =
+  | 'fetch-models'
+  | 'key-status'
+  | 'generate-text'
+  | 'vertex-credentials'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -755,12 +762,46 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'impact-relay',
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'impact-relay',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'brocoding',
     // GET /v1/models needs a valid key, so the default model-list check validates it.
     createDefinition({
       ...OPENAI_BASE,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'amuxai',
+    // /v1/models is public; verify credentials against authenticated GET /v1/usage.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'amuxai',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'amuxai',
+      credentialStrategy: 'api-key'
+    })
+  ],
+  [
+    'inferencenet',
+    // GET /v1/models is public; validate credentials with a minimal chat completion.
+    createDefinition({
+      ...OPENAI_BASE,
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek-v4.1-flash-1017',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
     })
   ],
   [
@@ -1075,12 +1116,12 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       runtimeKind: 'vertex',
       behaviorPreset: 'google',
       modelSource: 'config-db',
-      checkStrategy: 'generate-text',
+      checkStrategy: 'vertex-credentials',
       credentialStrategy: 'vertex',
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'google',
-      checkModelId: 'gemini-1.5-flash-001',
+      checkModelId: 'gemini-3.8-flash',
       checkPrompt: 'Hello from Vertex AI',
       checkTemperature: 0.2,
       checkMaxTokens: 16

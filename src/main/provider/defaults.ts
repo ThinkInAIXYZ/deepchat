@@ -754,6 +754,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'impact-relay',
+    name: 'Impact Relay',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.impact-relay.com/v1',
+    websites: {
+      official: 'https://impact-relay.com',
+      apiKey: 'https://impact-relay.com/api-keys',
+      docs: 'https://impact-relay.com/docs',
+      models: 'https://impact-relay.com/models'
+    }
+  },
+  {
     id: 'brocoding',
     name: 'Brocoding',
     apiType: 'openai-completions',
@@ -764,6 +777,32 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://brocod.ing/keys',
       docs: 'https://brocod.ing/docs',
       models: 'https://brocod.ing/models'
+    }
+  },
+  {
+    id: 'amuxai',
+    name: 'Amux AI',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://gateway.amux.ai/v1',
+    websites: {
+      official: 'https://amux.ai',
+      apiKey: 'https://amux.ai/keys',
+      docs: 'https://amux.ai/docs',
+      models: 'https://amux.ai/models'
+    }
+  },
+  {
+    id: 'inferencenet',
+    name: 'Inference.net',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.inference.net/v1',
+    websites: {
+      official: 'https://inference.net',
+      apiKey: 'https://inference.net/dashboard/api-keys',
+      docs: 'https://inference.net/docs',
+      models: 'https://inference.net/models'
     }
   },
   {
