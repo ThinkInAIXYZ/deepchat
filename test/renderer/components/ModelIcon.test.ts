@@ -63,6 +63,18 @@ describe('ModelIcon', () => {
     expect(model.get('img').attributes('src')).toBe(claudeIcon)
   })
 
+  it('gives Inference.net its color mark and keeps model-family icons for its models', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const inferencenetIcon = (await import('@/assets/llm-icons/inferencenet.svg?url')).default
+    const deepseekIcon = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'inferencenet', isDark: true } })
+    const model = mount(ModelIcon, { props: { modelId: 'deepseek-v4.1-flash-1017' } })
+
+    expect(provider.get('img').attributes('src')).toBe(inferencenetIcon)
+    expect(provider.get('img').classes()).not.toContain('invert')
+    expect(model.get('img').attributes('src')).toBe(deepseekIcon)
+  })
+
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default

@@ -559,6 +559,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/amuxai.svg" width="50" height="50" alt="Amux AI Icon"><br/>
       <a href="https://amux.ai">Amux AI</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/inferencenet.svg" width="50" height="50" alt="Inference.net Icon"><br/>
+      <a href="https://inference.net">Inference.net</a>
+    </td>
   </tr>
 
 </table>

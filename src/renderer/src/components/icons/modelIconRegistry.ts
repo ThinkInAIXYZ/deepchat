@@ -74,6 +74,7 @@ import straitlyIcon from '@/assets/llm-icons/straitly.svg?url'
 import morseIcon from '@/assets/llm-icons/morse.svg?url'
 import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
 import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
+import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -255,6 +256,7 @@ export const modelIcons = {
   morse: morseIcon,
   brocoding: brocodingIcon,
   amuxai: amuxaiIcon,
+  inferencenet: inferencenetIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,

@@ -780,6 +780,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'inferencenet',
+    name: 'Inference.net',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: 'https://api.inference.net/v1',
+    websites: {
+      official: 'https://inference.net',
+      apiKey: 'https://inference.net/dashboard/api-keys',
+      docs: 'https://inference.net/docs',
+      models: 'https://inference.net/models'
+    }
+  },
+  {
     id: 'cysuo',
     name: 'Cysuo',
     baseUrl: 'https://api.cysuo.com/v1',
