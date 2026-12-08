@@ -418,6 +418,20 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://logbrew.co/mcp'
+    },
+    perplexity: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Perplexity MCP: web search with ranked results (perplexity_search), page content by URL (perplexity_context), and cited answers and research (perplexity_ask, perplexity_reason, perplexity_research). Requires a Perplexity API key from https://console.perplexity.ai/project/keys. Set the Authorization header to Bearer YOUR_PERPLEXITY_API_KEY. Docs: https://docs.perplexity.ai/docs/getting-started/integrations/mcp-server.',
+      icons: '🔎',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.perplexity.ai/mcp',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_PERPLEXITY_API_KEY'
+      }
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
