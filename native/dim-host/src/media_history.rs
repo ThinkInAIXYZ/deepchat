@@ -561,6 +561,28 @@ fn contains_time_window_or_non_prompt_scope(clause: &str) -> bool {
             .any(|marker| clause.contains(marker))
 }
 
+// A provider/model cache applies to every request. Quotas tied to an account or a
+// time window cannot establish that cap, even when they name an explicit image count.
+fn has_non_request_quota(clause: &str) -> bool {
+    // A separately stated rate in parentheses can accompany a valid per-prompt cap.
+    let scope = clause.split_once(" (rate limit").map_or(clause, |(cap, _)| cap);
+    let mut words = scope.split(|ch: char| !ch.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
+    while let Some(word) = words.next() {
+        if matches!(word, "hourly" | "daily" | "weekly" | "monthly" | "yearly") {
+            return true;
+        }
+        if matches!(word, "per" | "this" | "every" | "each" | "last" | "past") {
+            let next = words.clone().find(|word| !word.bytes().all(|ch| ch.is_ascii_digit()));
+            if matches!(next, Some("second" | "seconds" | "minute" | "minutes" | "hour" | "hours"
+                | "day" | "days" | "week" | "weeks" | "month" | "months" | "year" | "years"
+                | "account" | "user" | "organization" | "project")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn has_non_image_following_unit(after_num: &str) -> bool {
     if is_non_image_unit_word(next_word(after_num)) {
         return true;
@@ -917,6 +939,7 @@ pub(crate) fn parse_image_limit_error(
         if !clause.contains("image")
             || clause.contains("placeholder")
             || is_negated_limit_clause(clause)
+            || has_non_request_quota(clause)
         {
             continue;
         }
@@ -1212,6 +1235,15 @@ mod tests {
             ),
             None
         );
+        for quota in [
+            "At most 4 images per 24 hours",
+            "At most 4 images per week",
+            "Your daily image limit is 4 images",
+            "Image limit per user exceeded",
+            "Image limit exceeded for this user this month",
+        ] {
+            assert_eq!(parse_image_limit_error(quota, 8), None, "{quota}");
+        }
         assert_eq!(
             parse_image_limit_error("At most 10 images per minute", 12),
             None
