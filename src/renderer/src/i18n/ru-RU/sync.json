@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Cloud operation failed",
     "noLocalBackup": "No local backup to upload. Run a backup first.",
     "safeStorageUnavailable": "Системная связка ключей недоступна; невозможно безопасно сохранить секретный ключ.",
-    "cloudUnauthorized": "Аутентификация в облаке не удалась. Проверьте Endpoint, bucket, Access Key ID, Secret Access Key и разрешения токена R2."
+    "cloudUnauthorized": "Аутентификация в облаке не удалась. Проверьте Endpoint, bucket, Access Key ID, Secret Access Key и разрешения токена R2.",
+    "webdavUnauthorized": "Не удалось войти в WebDAV. Проверьте имя пользователя и пароль.",
+    "webdavNotFound": "Сервер WebDAV не нашёл этот адрес. Проверьте URL.",
+    "webdavNoBackup": "В папке WebDAV нет доступных резервных копий"
   },
   "tunnel": {
     "title": "Device sync",

@@ -6,21 +6,48 @@ import type { ResolvedCloudSyncConfig, SyncBackupInfo } from '@shared/types/sync
 
 const BACKUP_FILE_NAME_REGEX = /^backup-\d+\.zip$/
 
-export class CloudStorageService {
-  private readonly operator: Operator
-  private readonly prefix: string
+const toOpendalRoot = (folder: string): string => {
+  const normalized = folder.replace(/^\/+|\/+$/g, '')
+  return normalized ? `/${normalized}` : '/'
+}
 
-  constructor(config: ResolvedCloudSyncConfig) {
-    this.prefix = config.prefix.replace(/^\/+|\/+$/g, '')
-    this.operator = new Operator('s3', {
-      root: this.toOpendalRoot(this.prefix),
+const buildOperatorOptions = (
+  config: ResolvedCloudSyncConfig
+): { scheme: 's3' | 'webdav'; options: Record<string, string> } => {
+  if (config.provider === 'webdav') {
+    const options: Record<string, string> = {
+      root: toOpendalRoot(config.folder),
+      endpoint: config.url.replace(/\/+$/, '')
+    }
+    if (config.username) {
+      options.username = config.username
+      options.password = config.password
+    }
+    return { scheme: 'webdav', options }
+  }
+
+  return {
+    scheme: 's3',
+    options: {
+      root: toOpendalRoot(config.prefix),
       endpoint: config.endpoint,
       bucket: config.bucket,
       region: config.region || 'auto',
       access_key_id: config.accessKeyId,
       secret_access_key: config.secretAccessKey,
       enable_exact_buf_write: 'true'
-    })
+    }
+  }
+}
+
+export class CloudStorageService {
+  private readonly operator: Operator
+  private readonly provider: ResolvedCloudSyncConfig['provider']
+
+  constructor(config: ResolvedCloudSyncConfig) {
+    this.provider = config.provider
+    const { scheme, options } = buildOperatorOptions(config)
+    this.operator = new Operator(scheme, options)
 
     const timeout = new TimeoutLayer()
     timeout.timeout = 30_000
@@ -33,11 +60,12 @@ export class CloudStorageService {
     this.operator.layer(retry.build())
   }
 
-  private toOpendalRoot(prefix: string): string {
-    return prefix ? `/${prefix}` : '/'
-  }
-
   public async testConnection(): Promise<void> {
+    if (this.provider === 'webdav') {
+      // A WebDAV list of a missing folder succeeds with no entries and so proves nothing.
+      // Creating the folder (a no-op when it exists) checks the URL and the credentials.
+      await this.operator.createDir('/')
+    }
     const lister = await this.operator.lister('/', { limit: 1 })
     await lister.next()
   }
@@ -49,7 +77,7 @@ export class CloudStorageService {
 
   public async listRemoteBackups(): Promise<SyncBackupInfo[]> {
     const backups: SyncBackupInfo[] = []
-    const lister = await this.operator.lister('/', { recursive: true })
+    const lister = await this.operator.lister('/', { recursive: this.provider === 's3' })
     let entry: Entry | null
 
     while ((entry = await lister.next()) !== null) {

@@ -26,7 +26,10 @@
     "cloudOperationFailed": "Échec de l'opération cloud",
     "noLocalBackup": "Aucune sauvegarde locale à envoyer. Lancez d'abord une sauvegarde.",
     "safeStorageUnavailable": "Le trousseau système est indisponible ; impossible de stocker la clé secrète en toute sécurité.",
-    "cloudUnauthorized": "L’authentification cloud a échoué. Vérifiez Endpoint, bucket, Access Key ID, Secret Access Key et les autorisations du jeton R2."
+    "cloudUnauthorized": "L’authentification cloud a échoué. Vérifiez Endpoint, bucket, Access Key ID, Secret Access Key et les autorisations du jeton R2.",
+    "webdavUnauthorized": "La connexion WebDAV a échoué. Vérifiez le nom d’utilisateur et le mot de passe.",
+    "webdavNotFound": "Le serveur WebDAV ne trouve pas cette adresse. Vérifiez l’URL.",
+    "webdavNoBackup": "Aucune sauvegarde disponible dans le dossier WebDAV"
   },
   "tunnel": {
     "title": "Synchronisation d'appareils",
