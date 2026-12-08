@@ -2032,6 +2032,7 @@ export class AiSdkProvider extends BaseLLMProvider {
           }
         }
       case 'generate-text':
+      case 'vertex-credentials':
         return {
           isOk: false,
           errorMsg:

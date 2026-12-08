@@ -57,7 +57,11 @@ export type AiSdkKeyStatusStrategy =
   | 'genmagic'
   | 'uberllm'
 
-export type AiSdkCheckStrategy = 'fetch-models' | 'key-status' | 'generate-text'
+export type AiSdkCheckStrategy =
+  | 'fetch-models'
+  | 'key-status'
+  | 'generate-text'
+  | 'vertex-credentials'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -1075,12 +1079,12 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       runtimeKind: 'vertex',
       behaviorPreset: 'google',
       modelSource: 'config-db',
-      checkStrategy: 'generate-text',
+      checkStrategy: 'vertex-credentials',
       credentialStrategy: 'vertex',
       keyStatusStrategy: 'none',
       routeStrategy: 'none',
       embeddingStrategy: 'google',
-      checkModelId: 'gemini-1.5-flash-001',
+      checkModelId: 'gemini-3.8-flash',
       checkPrompt: 'Hello from Vertex AI',
       checkTemperature: 0.2,
       checkMaxTokens: 16
