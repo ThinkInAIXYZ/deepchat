@@ -808,7 +808,7 @@
       "saveAndTestFirst": "Hãy lưu và kiểm tra cấu hình đám mây trước.",
       "webdavUrl": "URL WebDAV",
       "webdavUrlDescription": "Nhập địa chỉ WebDAV đầy đủ, ví dụ URL tệp của Nextcloud.",
-      "webdavUrlInvalid": "Nhập URL bắt đầu bằng http:// hoặc https://.",
+      "webdavUrlInvalid": "Nhập địa chỉ HTTP hoặc HTTPS không chứa thông tin đăng nhập hay tham số truy vấn",
       "webdavUsername": "Tên người dùng",
       "webdavPassword": "Mật khẩu",
       "webdavPasswordDescription": "Hãy dùng mật khẩu ứng dụng nếu máy chủ hỗ trợ.",

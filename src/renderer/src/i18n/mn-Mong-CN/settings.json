@@ -600,7 +600,7 @@
       "saveAndTestFirst": "ᠡᠭᠦᠯᠡᠨ ᠲᠦᠰᠦᠪᠯᠡᠬᠦ ᠶᠢ ᠤᠷᠢᠳᠠ ᠪᠠᠷ ᠬᠠᠳᠠᠭᠠᠯᠠᠵᠤ ᠦᠵᠡᠭᠡᠷᠡᠢ ᠃",
       "webdavUrl": "WebDAV ᠬᠠᠶᠢᠭ",
       "webdavUrlDescription": "WebDAV ᠬᠠᠶᠢᠭ ᠢ ᠪᠦᠷᠢᠨ ᠪᠢᠴᠢᠨ᠎ᠡ᠂ ᠵᠢᠱᠢᠶᠡᠯᠡᠪᠡᠯ Nextcloud ᠹᠠᠶᠢᠯ ᠤᠨ ᠬᠠᠶᠢᠭ᠃",
-      "webdavUrlInvalid": "http:// ᠡᠰᠡᠬᠦᠯ᠎ᠡ https:// ᠪᠡᠷ ᠡᠬᠢᠯᠡᠭᠰᠡᠨ ᠬᠠᠶᠢᠭ ᠣᠷᠣᠭᠤᠯᠤᠨ᠎ᠠ ᠤᠤ᠃",
+      "webdavUrlInvalid": "ᠳᠠᠩᠰᠠᠯᠠᠯ ᠪᠤᠶᠤ ᠡᠷᠢᠯ ᠦᠨ ᠬᠡᠷᠢᠶᠡᠨ ᠦ ᠲᠣᠭ᠎ᠠ ᠦᠭᠡᠢ HTTP （ S ) ᠬᠠᠶᠢᠭ ᠢ ᠲᠠᠭᠯᠠᠭᠠᠷᠠᠢ ᠃",
       "webdavUsername": "ᠬᠡᠷᠡᠭᠯᠡᠭᠴᠢ ᠶᠢᠨ ᠨᠡᠷ᠎ᠡ",
       "webdavPassword": "ᠨᠢᠭᠤᠴᠠ ᠺᠣᠳ",
       "webdavPasswordDescription": "ᠰᠡᠷᠸᠸᠷ ᠲᠤ ᠠᠫᠫ ᠤᠨ ᠨᠢᠭᠤᠴᠠ ᠺᠣᠳ ᠪᠠᠢᠢᠪᠠᠯ ᠲᠡᠷᠡ ᠶᠢ ᠬᠡᠷᠡᠭᠯᠡᠨ᠎ᠡ ᠦᠦ᠃",

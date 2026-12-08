@@ -77,7 +77,7 @@ export class CloudStorageService {
 
   public async listRemoteBackups(): Promise<SyncBackupInfo[]> {
     const backups: SyncBackupInfo[] = []
-    const lister = await this.operator.lister('/', { recursive: true })
+    const lister = await this.operator.lister('/', { recursive: this.provider === 's3' })
     let entry: Entry | null
 
     while ((entry = await lister.next()) !== null) {

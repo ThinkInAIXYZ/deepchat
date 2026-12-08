@@ -600,7 +600,7 @@
       "saveAndTestFirst": "སྔོན་ལ་སྤྲིན་གྱི་སྒྲིག་འགོད་ཉར་ཚགས་དང་ཚོད་ལྟ་བྱེད་རོགས།",
       "webdavUrl": "WebDAV དྲ་གནས།",
       "webdavUrlDescription": "WebDAV ཁ་བྱང་ཆ་ཚང་འབྲི་དགོས། དཔེར་ན། Nextcloud ཡིག་ཆའི་དྲ་གནས།",
-      "webdavUrlInvalid": "http:// ཡང་ན་ https:// ནས་འགོ་འཛུགས་པའི་དྲ་གནས་ནང་འཇུག་བྱེད།",
+      "webdavUrlInvalid": "རྩིས་ཐོ་དང་འདྲི་རྩད་ཀྱི་གྲངས་ཀ་མེད་པའི་HTTP(S)ས་གནས་ནང་འཇུག་རོགས།",
       "webdavUsername": "སྤྱོད་མཁན་མིང་།",
       "webdavPassword": "གསང་གྲངས།",
       "webdavPasswordDescription": "ཞབས་ཞུ་འཕྲུལ་ཆས་ཀྱིས་མཉེན་ཆས་གསང་གྲངས་རྒྱབ་སྐྱོར་བྱེད་ན་དེ་བེད་སྤྱོད་གཏོང་།",

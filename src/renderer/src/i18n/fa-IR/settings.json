@@ -435,7 +435,7 @@
       "saveAndTestFirst": "ابتدا پیکربندی ابر را ذخیره و آزمایش کنید.",
       "webdavUrl": "نشانی WebDAV",
       "webdavUrlDescription": "نشانی کامل WebDAV را وارد کنید، برای مثال نشانی فایل‌های Nextcloud.",
-      "webdavUrlInvalid": "نشانی‌ای وارد کنید که با http:// یا https:// شروع شود.",
+      "webdavUrlInvalid": "یک نشانی HTTP یا HTTPS بدون اطلاعات ورود یا پارامترهای پرس‌وجو وارد کنید",
       "webdavUsername": "نام کاربری",
       "webdavPassword": "گذرواژه",
       "webdavPasswordDescription": "اگر سرور شما گذرواژه برنامه ارائه می‌دهد، از آن استفاده کنید.",

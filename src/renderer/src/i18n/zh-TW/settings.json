@@ -435,7 +435,7 @@
       "saveAndTestFirst": "請先儲存並測試雲端設定。",
       "webdavUrl": "WebDAV 網址",
       "webdavUrlDescription": "填寫完整的 WebDAV 網址，例如 Nextcloud 的檔案網址。",
-      "webdavUrlInvalid": "請輸入以 http:// 或 https:// 開頭的網址。",
+      "webdavUrlInvalid": "請輸入不含帳號或查詢參數的 HTTP(S) 位址",
       "webdavUsername": "使用者名稱",
       "webdavPassword": "密碼",
       "webdavPasswordDescription": "如果伺服器支援應用程式密碼，建議使用應用程式密碼。",

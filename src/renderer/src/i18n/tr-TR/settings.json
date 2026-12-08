@@ -808,7 +808,7 @@
       "saveAndTestFirst": "Önce bulut yapılandırmasını kaydedip test edin.",
       "webdavUrl": "WebDAV URL",
       "webdavUrlDescription": "Tam WebDAV adresini girin, örneğin bir Nextcloud dosya URL’si.",
-      "webdavUrlInvalid": "http:// veya https:// ile başlayan bir URL girin.",
+      "webdavUrlInvalid": "Kimlik bilgileri veya sorgu parametreleri içermeyen bir HTTP ya da HTTPS adresi girin",
       "webdavUsername": "Kullanıcı adı",
       "webdavPassword": "Parola",
       "webdavPasswordDescription": "Sunucunuz destekliyorsa uygulama parolası kullanın.",

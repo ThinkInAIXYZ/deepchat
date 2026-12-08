@@ -600,7 +600,7 @@
       "saveAndTestFirst": "请先保存并测试云端配置。",
       "webdavUrl": "WebDAV 地址",
       "webdavUrlDescription": "填写完整的 WebDAV 地址，例如 Nextcloud 的文件地址。",
-      "webdavUrlInvalid": "请输入以 http:// 或 https:// 开头的地址。",
+      "webdavUrlInvalid": "请输入不含账号或查询参数的 HTTP(S) 地址",
       "webdavUsername": "用户名",
       "webdavPassword": "密码",
       "webdavPasswordDescription": "如果服务器支持应用密码，建议使用应用密码。",

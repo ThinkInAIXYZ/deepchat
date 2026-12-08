@@ -942,6 +942,7 @@ import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick, useId } fro
 import { storeToRefs } from 'pinia'
 import type { ProviderImportApplyResult } from '@shared/providerImport'
 import type { DatabaseRepairReport } from '@shared/contracts/routes'
+import { isSameWebdavAccount } from '@shared/webdav'
 import {
   Dialog,
   DialogContent,
@@ -988,6 +989,7 @@ import {
   buildCloudSyncConfigInput,
   buildWebdavSyncConfigInput,
   createDefaultCloudSyncForm,
+  normalizeCloudSyncPrefix,
   validateCloudSyncForm,
   type CloudSyncProviderMode
 } from '@/lib/cloudSyncForm'
@@ -1190,7 +1192,7 @@ const applyCloudConfig = (config: NonNullable<typeof cloudConfig.value>) => {
   cloudForm.value.secretAccessKey = ''
   cloudForm.value.webdavUrl = config.webdavUrl ?? ''
   cloudForm.value.webdavUsername = config.webdavUsername ?? ''
-  cloudForm.value.webdavFolder = config.webdavFolder || CLOUD_SYNC_DEFAULTS.prefix
+  cloudForm.value.webdavFolder = config.webdavFolder ?? CLOUD_SYNC_DEFAULTS.prefix
   cloudForm.value.webdavPassword = ''
   if (!cloudFormInitialized.value && config.provider === 'webdav') {
     syncTab.value = 'webdav'
@@ -1212,7 +1214,10 @@ watch(
 )
 
 const hasStoredCloudSecret = computed(() => Boolean(cloudConfig.value?.hasSecret))
-const hasStoredWebdavPassword = computed(() => Boolean(cloudConfig.value?.hasWebdavPassword))
+const hasStoredWebdavPassword = computed(() => {
+  const saved = cloudConfig.value
+  return Boolean(saved?.hasWebdavPassword && isSameWebdavAccount(saved, cloudForm.value))
+})
 const cloudValidation = computed(() =>
   validateCloudSyncForm(cloudForm.value, {
     providerMode: cloudProviderMode.value,
@@ -1243,9 +1248,14 @@ const hasUsableCloudConfig = computed(() => {
   const config = cloudConfig.value
   if (!config) return false
   if (cloudProviderMode.value === 'webdav') {
+    const draft = cloudForm.value
     return (
       config.provider === 'webdav' &&
       Boolean(config.webdavUrl?.trim()) &&
+      isSameWebdavAccount(config, draft) &&
+      normalizeCloudSyncPrefix(draft.webdavFolder) ===
+        normalizeCloudSyncPrefix(config.webdavFolder) &&
+      !draft.webdavPassword &&
       (!config.webdavUsername?.trim() || config.hasWebdavPassword)
     )
   }

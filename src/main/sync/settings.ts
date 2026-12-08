@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { SecretStore } from '@/config/secretStore'
 import type { SettingsStore } from '@/config/settingsStore'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
+import { isSameWebdavAccount, isValidWebdavUrl } from '@shared/webdav'
 import type {
   CloudSyncConfigBase,
   CloudSyncConfigInput,
@@ -70,24 +71,32 @@ export class SyncSettings {
       prefix: config.prefix ?? current.prefix,
       accessKeyId: config.accessKeyId ?? current.accessKeyId,
       webdavUrl: config.webdavUrl ?? current.webdavUrl,
-      webdavUsername: config.webdavUsername ?? current.webdavUsername,
+      webdavUsername: config.webdavUsername?.trim() ?? current.webdavUsername,
       webdavFolder: config.webdavFolder ?? current.webdavFolder
     }
+    const accountChanged = !isSameWebdavAccount(current, next)
     const secretUpdates = [
-      { key: CLOUD_SYNC_SECRET_KEY, value: config.secretAccessKey },
-      { key: CLOUD_SYNC_WEBDAV_SECRET_KEY, value: config.webdavPassword }
+      { key: CLOUD_SYNC_SECRET_KEY, value: config.secretAccessKey || undefined },
+      {
+        key: CLOUD_SYNC_WEBDAV_SECRET_KEY,
+        value: config.webdavPassword || (accountChanged ? '' : undefined)
+      }
     ]
-      .filter((update): update is { key: string; value: string } => Boolean(update.value?.length))
+      .filter((update): update is { key: string; value: string } => update.value !== undefined)
       .map(({ key, value }) => ({
         key,
         previous: this.secrets.getWrapped(key),
-        next: this.secrets.wrap(value)
+        next: value ? this.secrets.wrap(value) : undefined
       }))
 
     const written: typeof secretUpdates = []
     try {
       for (const update of secretUpdates) {
-        this.secrets.setWrapped(update.key, update.next)
+        if (update.next === undefined) {
+          this.secrets.restoreWrapped(update.key, undefined)
+        } else {
+          this.secrets.setWrapped(update.key, update.next)
+        }
         written.push(update)
       }
       this.settings.set(CLOUD_SYNC_BASE_KEY, next)
@@ -104,14 +113,15 @@ export class SyncSettings {
   getResolvedCloudConfig(): ResolvedCloudSyncConfig | null {
     const base = this.getCloudBase()
     if (base.provider === 'webdav') {
-      if (!base.webdavUrl) {
+      const password = base.webdavUsername ? this.secrets.get(CLOUD_SYNC_WEBDAV_SECRET_KEY) : ''
+      if (!isValidWebdavUrl(base.webdavUrl) || (base.webdavUsername && !password)) {
         return null
       }
       return {
         provider: 'webdav',
         url: base.webdavUrl,
         username: base.webdavUsername,
-        password: base.webdavUsername ? this.secrets.get(CLOUD_SYNC_WEBDAV_SECRET_KEY) : '',
+        password,
         folder: base.webdavFolder
       }
     }

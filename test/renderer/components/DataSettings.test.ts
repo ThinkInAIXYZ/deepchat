@@ -477,12 +477,13 @@ describe('DataSettings', () => {
     expect(uploadButton().attributes('disabled')).toBeUndefined()
   })
 
-  it('opens the WebDAV tab when WebDAV is the saved destination', async () => {
+  it('reopens the saved WebDAV root and requires a password for another server', async () => {
     const { wrapper } = await setup({
       cloudConfig: {
         provider: 'webdav',
         webdavUrl: 'https://dav.example.com/dav',
         webdavUsername: 'me',
+        webdavFolder: '',
         hasWebdavPassword: true
       }
     })
@@ -490,9 +491,18 @@ describe('DataSettings', () => {
     expect((wrapper.get('#cloud-webdav-url').element as HTMLInputElement).value).toBe(
       'https://dav.example.com/dav'
     )
+    expect((wrapper.get('#cloud-webdav-folder').element as HTMLInputElement).value).toBe('')
     expect(
       findButtonByText(wrapper, 'settings.data.cloudSync.upload', 'Upload').attributes('disabled')
     ).toBeUndefined()
+    await wrapper.get('#cloud-webdav-url').setValue('https://other.example.com/dav')
+    const saveAndTest = wrapper.get('[data-testid="cloud-save-test"]')
+    expect(
+      findButtonByText(wrapper, 'settings.data.cloudSync.upload', 'Upload').attributes('disabled')
+    ).toBeDefined()
+    expect(saveAndTest.attributes('disabled')).toBeDefined()
+    await wrapper.get('#cloud-webdav-password').setValue('replacement')
+    expect(saveAndTest.attributes('disabled')).toBeUndefined()
   })
 
   it('updates privacy mode from the data settings page', async () => {

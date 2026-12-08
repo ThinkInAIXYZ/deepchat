@@ -7,6 +7,7 @@ vi.mock('electron', () => ({
 }))
 
 import { SyncSettings } from '@/sync/settings'
+import { syncSetCloudConfigRoute } from '@shared/contracts/routes/sync.routes'
 
 function createSettings(initial: Record<string, unknown> = {}) {
   const values = new Map(Object.entries(initial))
@@ -72,6 +73,11 @@ describe('SyncSettings', () => {
     }
   }
 
+  it('rejects embedded WebDAV credentials before the settings route saves the URL', () => {
+    const input = { config: { provider: 'webdav', webdavUrl: 'https://user:pass@dav.example/dav' } }
+    expect(syncSetCloudConfigRoute.input.safeParse(input).success).toBe(false)
+  })
+
   it('stores the WebDAV password in the secret store and resolves a WebDAV config', () => {
     const settings = createSettings({
       cloudSyncConfig: { endpoint: 'https://r2.example.com', bucket: 'deepchat' }
@@ -104,6 +110,35 @@ describe('SyncSettings', () => {
       folder: 'deepchat-backups'
     })
   })
+
+  it.each([{ webdavUrl: 'https://other.example.com/dav' }, { webdavUsername: 'another-user' }])(
+    'forgets the saved password when the WebDAV account changes',
+    (change) => {
+      const settings = createSettings({
+        cloudSyncConfig: {
+          provider: 'webdav',
+          webdavUrl: 'https://dav.example.com/dav',
+          webdavUsername: 'me'
+        }
+      })
+      const secrets = createSecrets({ cloudSyncWebdavSecret: 'wrapped:old-dav' })
+      const syncSettings = new SyncSettings(
+        settings as never,
+        secrets as never,
+        publishDeepchatEvent
+      )
+
+      expect(syncSettings.setCloudConfig({ webdavFolder: 'new-folder' }).hasWebdavPassword).toBe(
+        true
+      )
+      expect(syncSettings.setCloudConfig(change).hasWebdavPassword).toBe(false)
+      expect(syncSettings.getResolvedCloudConfig()).toBeNull()
+      expect(syncSettings.setCloudConfig({ webdavPassword: 'replacement' }).hasWebdavPassword).toBe(
+        true
+      )
+      expect(syncSettings.getResolvedCloudConfig()).toMatchObject({ password: 'replacement' })
+    }
+  )
 
   it('treats a saved config without a provider as S3', () => {
     const settings = createSettings({

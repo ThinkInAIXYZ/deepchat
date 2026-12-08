@@ -600,7 +600,7 @@
       "saveAndTestFirst": "احفظ إعدادات السحابة واختبرها أولًا.",
       "webdavUrl": "عنوان WebDAV",
       "webdavUrlDescription": "استخدم عنوان WebDAV الكامل، مثل عنوان ملفات Nextcloud.",
-      "webdavUrlInvalid": "أدخل عنوانًا يبدأ بـ http:// أو https://.",
+      "webdavUrlInvalid": "أدخل عنوان HTTP أو HTTPS بدون بيانات اعتماد أو معاملات استعلام",
       "webdavUsername": "اسم المستخدم",
       "webdavPassword": "كلمة المرور",
       "webdavPasswordDescription": "استخدم كلمة مرور التطبيق إذا كان الخادم يوفرها.",

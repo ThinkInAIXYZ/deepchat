@@ -90,6 +90,11 @@ describe('CloudStorageService', () => {
     })
   })
 
+  it('lists only the selected WebDAV folder when looking for the latest backup', async () => {
+    await new CloudStorageService(webdavConfig).listRemoteBackups()
+    expect(opendalMocks.operator.lister).toHaveBeenCalledWith('/', { recursive: false })
+  })
+
   it('creates the WebDAV folder when testing the connection', async () => {
     // A WebDAV list of a missing folder returns no entries, so the test must create it first.
     const service = new CloudStorageService(webdavConfig)

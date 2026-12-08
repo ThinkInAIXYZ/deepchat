@@ -368,7 +368,7 @@
       "saveAndTestFirst": "Gem og test cloud-konfigurationen først.",
       "webdavUrl": "WebDAV-URL",
       "webdavUrlDescription": "Angiv den fulde WebDAV-adresse, for eksempel en Nextcloud-fil-URL.",
-      "webdavUrlInvalid": "Angiv en URL, der starter med http:// eller https://.",
+      "webdavUrlInvalid": "Angiv en HTTP- eller HTTPS-adresse uden loginoplysninger eller forespørgselsparametre",
       "webdavUsername": "Brugernavn",
       "webdavPassword": "Adgangskode",
       "webdavPasswordDescription": "Brug en app-adgangskode, hvis din server tilbyder en.",

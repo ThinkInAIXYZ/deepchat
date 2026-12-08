@@ -600,7 +600,7 @@
       "saveAndTestFirst": "Save and test the cloud config first.",
       "webdavUrl": "WebDAV URL",
       "webdavUrlDescription": "Use the full WebDAV address, for example a Nextcloud files URL.",
-      "webdavUrlInvalid": "Enter a URL that starts with http:// or https://.",
+      "webdavUrlInvalid": "Enter an HTTP or HTTPS address without credentials or query parameters",
       "webdavUsername": "Username",
       "webdavPassword": "Password",
       "webdavPasswordDescription": "Use an app password if your server provides one.",

@@ -808,7 +808,7 @@
       "saveAndTestFirst": "Simpan dan uji konfigurasi cloud terlebih dahulu.",
       "webdavUrl": "URL WebDAV",
       "webdavUrlDescription": "Gunakan alamat WebDAV lengkap, misalnya URL file Nextcloud.",
-      "webdavUrlInvalid": "Masukkan URL yang diawali http:// atau https://.",
+      "webdavUrlInvalid": "Masukkan alamat HTTP atau HTTPS tanpa kredensial atau parameter kueri",
       "webdavUsername": "Nama pengguna",
       "webdavPassword": "Kata sandi",
       "webdavPasswordDescription": "Gunakan kata sandi aplikasi jika server Anda menyediakannya.",

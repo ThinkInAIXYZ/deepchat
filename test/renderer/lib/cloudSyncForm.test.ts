@@ -34,6 +34,9 @@ describe('cloudSyncForm WebDAV', () => {
   it.each([
     ['ftp://dav.example.com', false, ['webdavUrlInvalid']],
     ['not a url', false, ['webdavUrlInvalid']],
+    ['https://user:pass@dav.example.com/dav', false, ['webdavUrlInvalid']],
+    ['https://dav.example.com/dav?token=value', false, ['webdavUrlInvalid']],
+    ['https://dav.example.com/dav#fragment', false, ['webdavUrlInvalid']],
     ['', false, []],
     ['http://127.0.0.1:8080/dav', true, []]
   ])('validates WebDAV URL %j', (webdavUrl, canSave, errors) => {

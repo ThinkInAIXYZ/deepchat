@@ -435,7 +435,7 @@
       "saveAndTestFirst": "まずクラウド設定を保存してテストしてください。",
       "webdavUrl": "WebDAV URL",
       "webdavUrlDescription": "Nextcloud のファイル URL など、WebDAV の完全なアドレスを入力してください。",
-      "webdavUrlInvalid": "http:// または https:// で始まる URL を入力してください。",
+      "webdavUrlInvalid": "認証情報やクエリパラメーターを含まない HTTP または HTTPS アドレスを入力してください",
       "webdavUsername": "ユーザー名",
       "webdavPassword": "パスワード",
       "webdavPasswordDescription": "サーバーがアプリパスワードに対応している場合は、アプリパスワードを使用してください。",

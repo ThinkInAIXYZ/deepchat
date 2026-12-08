@@ -600,7 +600,7 @@
       "saveAndTestFirst": "ئالدى بىلەن بۇلۇت تەڭشەشنى ساقلاپ سىناڭ.",
       "webdavUrl": "WebDAV ئادرېسى",
       "webdavUrlDescription": "تولۇق WebDAV ئادرېسىنى كىرگۈزۈڭ، مەسىلەن Nextcloud ھۆججەت ئادرېسى.",
-      "webdavUrlInvalid": "http:// ياكى https:// بىلەن باشلانغان ئادرېس كىرگۈزۈڭ.",
+      "webdavUrlInvalid": "HTTP(S) مەنبە ئادرىسىنى ھېسابات ياكى سۈرۈش پارامېتىرىسىسىز كىرگۈزۈڭ",
       "webdavUsername": "ئىشلەتكۈچى ئاتى",
       "webdavPassword": "پارول",
       "webdavPasswordDescription": "مۇلازىمېتىر ئەپ پارولىنى قوللىسا، ئەپ پارولىنى ئىشلىتىڭ.",

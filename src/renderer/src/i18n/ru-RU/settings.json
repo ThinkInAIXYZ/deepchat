@@ -435,7 +435,7 @@
       "saveAndTestFirst": "Сначала сохраните и проверьте облачную конфигурацию.",
       "webdavUrl": "URL WebDAV",
       "webdavUrlDescription": "Укажите полный адрес WebDAV, например URL файлов Nextcloud.",
-      "webdavUrlInvalid": "Введите URL, начинающийся с http:// или https://.",
+      "webdavUrlInvalid": "Введите адрес HTTP или HTTPS без учётных данных и параметров запроса",
       "webdavUsername": "Имя пользователя",
       "webdavPassword": "Пароль",
       "webdavPasswordDescription": "Используйте пароль приложения, если сервер его поддерживает.",

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { SyncBackupInfo, CloudSyncResult } from '@shared/types/sync'
+import { isValidWebdavUrl } from '@shared/webdav'
 import { defineRouteContract } from '../common'
 
 const SyncBackupInfoSchema = z.custom<SyncBackupInfo>()
@@ -32,7 +33,7 @@ const CloudSyncConfigInputSchema = z.object({
   prefix: z.string().optional(),
   accessKeyId: z.string().optional(),
   secretAccessKey: z.string().optional(),
-  webdavUrl: z.string().optional(),
+  webdavUrl: z.string().refine(isValidWebdavUrl).optional(),
   webdavUsername: z.string().optional(),
   webdavFolder: z.string().optional(),
   webdavPassword: z.string().optional()

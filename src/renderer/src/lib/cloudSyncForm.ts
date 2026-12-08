@@ -1,4 +1,5 @@
 import type { CloudSyncConfigInput } from '@shared/types/sync'
+import { isValidWebdavUrl, normalizeWebdavUrl } from '@shared/webdav'
 
 export const CLOUD_SYNC_DEFAULTS = {
   region: 'auto',
@@ -42,19 +43,6 @@ export const normalizeCloudSyncEndpoint = (endpoint: string): string => {
 
 export const normalizeCloudSyncPrefix = (prefix: string): string => {
   return prefix.trim().replace(/^\/+|\/+$/g, '')
-}
-
-export const normalizeWebdavUrl = (url: string): string => {
-  return url.trim().replace(/\/+$/, '')
-}
-
-export const isValidWebdavUrl = (url: string): boolean => {
-  try {
-    const parsed = new URL(normalizeWebdavUrl(url))
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.host)
-  } catch {
-    return false
-  }
 }
 
 export const extractR2AccountId = (endpoint: string): string => {

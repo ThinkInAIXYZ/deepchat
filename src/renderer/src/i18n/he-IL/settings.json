@@ -435,7 +435,7 @@
       "saveAndTestFirst": "שמור ובדוק קודם את תצורת הענן.",
       "webdavUrl": "כתובת WebDAV",
       "webdavUrlDescription": "הזינו את כתובת ה-WebDAV המלאה, למשל כתובת הקבצים של Nextcloud.",
-      "webdavUrlInvalid": "הזינו כתובת שמתחילה ב-http:// או https://.",
+      "webdavUrlInvalid": "הזן כתובת HTTP או HTTPS ללא פרטי התחברות או פרמטרים של שאילתה",
       "webdavUsername": "שם משתמש",
       "webdavPassword": "סיסמה",
       "webdavPasswordDescription": "השתמשו בסיסמת אפליקציה אם השרת מספק אותה.",
