@@ -1,24 +1,17 @@
 <template>
-  <SettingsPageShell
-    :title="t('routes.settings-display')"
-    :eyebrow="t('settings.controlCenter.groups.setup')"
-    data-testid="settings-appearance-page"
-  >
-    <DcSectionCard class="divide-y divide-border [&>div]:py-4">
-      <div class="flex flex-col gap-2 px-2 py-2">
+  <SettingsPageShell :title="t('routes.settings-display')" data-testid="settings-appearance-page">
+    <div class="divide-y divide-border border-y border-border [&>*]:py-4">
+      <div class="flex flex-col gap-3">
         <div class="flex items-center gap-3">
           <span
-            class="flex items-center gap-2 text-sm font-medium min-w-0 flex-1"
+            class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
             :dir="languageStore.dir"
           >
-            <Icon icon="lucide:sun-moon" class="w-4 h-4 text-muted-foreground" />
+            <Icon icon="lucide:sun-moon" class="size-4 shrink-0 text-muted-foreground" />
             <span class="truncate">{{ t('settings.common.theme') }}</span>
           </span>
-          <span class="ml-auto text-xs text-muted-foreground">
-            {{ t('settings.common.themeSelect') }}
-          </span>
         </div>
-        <div class="flex flex-wrap gap-3">
+        <div class="flex flex-wrap gap-3 sm:pl-7">
           <button
             v-for="option in themeOptions"
             :key="option.value"
@@ -81,16 +74,16 @@
         </div>
       </div>
 
-      <div class="flex flex-col gap-2 px-2 py-2">
-        <div class="flex items-center gap-3">
+      <div class="flex flex-col gap-2">
+        <div class="flex items-center gap-4">
           <span
-            class="flex items-center gap-2 text-sm font-medium min-w-0 flex-1"
+            class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
             :dir="languageStore.dir"
           >
-            <Icon icon="lucide:languages" class="w-4 h-4 text-muted-foreground" />
+            <Icon icon="lucide:languages" class="size-4 shrink-0 text-muted-foreground" />
             <span class="truncate">{{ t('settings.common.language') }}</span>
           </span>
-          <div class="ml-auto w-auto">
+          <div class="w-56 shrink-0">
             <Select
               v-model="selectedLanguage"
               :dir="languageStore.dir === 'rtl' ? 'rtl' : 'ltr'"
@@ -99,7 +92,7 @@
               <SelectTrigger
                 data-testid="language-select"
                 :aria-label="t('settings.common.language')"
-                class="h-8!"
+                class="h-8! w-full border-border hover:bg-accent"
                 @focus="languageMenuReady = true"
               >
                 <SelectValue>{{
@@ -130,13 +123,12 @@
         :description="t('settings.common.notificationsDesc')"
         label-min-width="220px"
         :model-value="notificationsEnabled"
-        class="px-2 py-2"
         @update:model-value="handleNotificationsChange"
       />
 
-      <div class="flex flex-wrap items-center gap-3 px-2 py-2">
+      <div class="flex flex-wrap items-center gap-4">
         <span
-          class="flex min-w-fit flex-1 items-center gap-2 text-sm font-medium"
+          class="flex min-w-fit flex-1 items-center gap-3 text-sm font-medium leading-5"
           :dir="languageStore.dir"
         >
           <Icon icon="lucide:a-large-small" class="size-4 shrink-0 text-muted-foreground" />
@@ -168,7 +160,6 @@
         :label="t('settings.common.contentProtection')"
         label-min-width="220px"
         :model-value="contentProtectionEnabled"
-        class="px-2 py-2"
         @update:model-value="handleContentProtectionChange"
       />
 
@@ -180,10 +171,9 @@
         :description="t('settings.display.floatingButtonDesc')"
         label-min-width="220px"
         :model-value="floatingButtonStore.enabled"
-        class="px-2 py-2"
         @update:model-value="handleFloatingButtonChange"
       />
-    </DcSectionCard>
+    </div>
   </SettingsPageShell>
 
   <Dialog v-model:open="isContentProtectionDialogOpen">
@@ -230,7 +220,6 @@ import {
 import { ref, computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { DcToggleRow } from '@dc-ui/components/toggle-row'
-import { DcSectionCard } from '@dc-ui/components/section-card'
 
 import { FLOATING_BUTTON_AVAILABLE } from '@shared/featureFlags'
 import { useUiSettingsStore } from '@/stores/uiSettingsStore'

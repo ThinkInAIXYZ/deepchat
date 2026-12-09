@@ -1,30 +1,31 @@
 <template>
   <section class="flex flex-col gap-3">
-    <div class="flex items-center gap-3 h-10">
-      <div
-        class="flex items-center gap-2 text-sm font-medium shrink-0 min-w-[220px]"
+    <div class="flex min-h-8 items-center justify-between gap-4">
+      <span
+        class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
         :dir="langStore.dir"
       >
-        <Icon icon="lucide:file-text" class="w-4 h-4 text-muted-foreground" />
+        <Icon icon="lucide:file-text" class="size-4 shrink-0 text-muted-foreground" />
         <span class="truncate">{{ t('settings.common.loggingEnabled') }}</span>
+      </span>
+      <div class="flex shrink-0 items-center gap-3">
         <DcButton
-          variant="ghost"
+          variant="outline"
           size="sm"
-          class="shrink-0 ltr:ml-2 rtl:mr-2"
+          class="h-7 shrink-0 px-2.5 text-xs"
           :dir="langStore.dir"
           @click="openLogFolder"
         >
-          <Icon icon="lucide:external-link" class="w-4 h-4 text-muted-foreground" />
-          <span class="text-sm font-medium">{{ t('settings.common.openLogFolder') }}</span>
+          <Icon icon="lucide:external-link" class="size-3.5 text-muted-foreground" />
+          <span>{{ t('settings.common.openLogFolder') }}</span>
         </DcButton>
+        <Switch
+          id="logging-switch"
+          :aria-label="t('settings.common.loggingEnabled')"
+          :model-value="loggingEnabled"
+          @update:model-value="handleLoggingChange"
+        />
       </div>
-      <Switch
-        id="logging-switch"
-        :aria-label="t('settings.common.loggingEnabled')"
-        class="ml-auto"
-        :model-value="loggingEnabled"
-        @update:model-value="handleLoggingChange"
-      />
     </div>
 
     <Dialog v-model:open="isLoggingDialogOpen" @update:open="cancelLoggingChange">

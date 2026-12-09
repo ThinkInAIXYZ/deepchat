@@ -1,346 +1,332 @@
 <template>
-  <ScrollArea data-testid="settings-notifications-hooks-page" class="h-full w-full">
-    <div ref="pageContent" class="flex h-full w-full flex-col gap-4 p-4">
+  <SettingsPageShell
+    :title="t('settings.notificationsHooks.title')"
+    :description="t('settings.notificationsHooks.commands.description')"
+    data-testid="settings-notifications-hooks-page"
+  >
+    <template #actions>
+      <DcButton
+        v-if="!isLoading && config"
+        data-testid="notifications-hooks-add"
+        variant="outline"
+        size="sm"
+        @click="addHook"
+      >
+        <Icon icon="lucide:plus" class="mr-1 h-4 w-4" />
+        {{ t('settings.notificationsHooks.commands.newHook') }}
+      </DcButton>
+    </template>
+
+    <div ref="pageContent" class="flex w-full flex-col gap-4">
       <div v-if="isLoading" class="text-sm text-muted-foreground">
         {{ t('common.loading') }}
       </div>
       <template v-else-if="config">
-        <div class="space-y-1">
-          <div class="text-base font-medium">{{ t('settings.notificationsHooks.title') }}</div>
-          <div class="text-sm text-muted-foreground">
-            {{ t('settings.notificationsHooks.commands.description') }}
-          </div>
-          <div class="text-xs text-muted-foreground">
-            {{ t('settings.notificationsHooks.commands.hint') }}
-          </div>
-        </div>
+        <p class="text-xs text-muted-foreground">
+          {{ t('settings.notificationsHooks.commands.hint') }}
+        </p>
 
-        <div class="rounded-lg border p-4">
-          <div class="space-y-4">
-            <div class="flex justify-end">
-              <DcButton
-                data-testid="notifications-hooks-add"
-                variant="outline"
-                size="sm"
-                @click="addHook"
-              >
-                <Icon icon="lucide:plus" class="mr-1 h-4 w-4" />
-                {{ t('settings.notificationsHooks.commands.newHook') }}
+        <div class="space-y-4">
+          <Collapsible v-model:open="guideOpen" class="rounded-lg border border-border bg-muted/40">
+            <CollapsibleTrigger as-child>
+              <DcButton variant="ghost" class="flex h-auto w-full items-center justify-between p-4">
+                <div class="min-w-0 text-left">
+                  <div class="text-sm font-medium">
+                    {{ t('settings.notificationsHooks.commands.guideTitle') }}
+                  </div>
+                  <p class="mt-1 text-xs text-muted-foreground">
+                    {{ t('settings.notificationsHooks.commands.guideDescription') }}
+                  </p>
+                </div>
+                <Icon
+                  :icon="guideOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
+                  class="ml-3 h-4 w-4 shrink-0 text-muted-foreground"
+                />
               </DcButton>
-            </div>
+            </CollapsibleTrigger>
 
-            <Collapsible v-model:open="guideOpen" class="rounded-md border bg-muted/20">
-              <CollapsibleTrigger as-child>
-                <DcButton
-                  variant="ghost"
-                  class="flex h-auto w-full items-center justify-between p-4"
-                >
-                  <div class="min-w-0 text-left">
-                    <div class="text-sm font-medium">
-                      {{ t('settings.notificationsHooks.commands.guideTitle') }}
+            <CollapsibleContent class="border-t px-4 pb-4">
+              <div class="space-y-4 pt-4">
+                <div class="grid gap-4 lg:grid-cols-2">
+                  <div class="space-y-2">
+                    <div class="text-xs font-medium text-muted-foreground">
+                      {{ t('settings.notificationsHooks.commands.deliveryTitle') }}
                     </div>
-                    <p class="mt-1 text-xs text-muted-foreground">
-                      {{ t('settings.notificationsHooks.commands.guideDescription') }}
+                    <ul class="space-y-1 text-xs text-muted-foreground">
+                      <li>{{ t('settings.notificationsHooks.commands.deliveryStdin') }}</li>
+                      <li>{{ t('settings.notificationsHooks.commands.deliveryPlaceholder') }}</li>
+                      <li>{{ t('settings.notificationsHooks.commands.deliveryEnv') }}</li>
+                      <li>{{ t('settings.notificationsHooks.commands.metadataOnly') }}</li>
+                    </ul>
+
+                    <div class="rounded-md border bg-background p-3">
+                      <div class="mb-2 text-[11px] font-medium text-muted-foreground">
+                        {{ t('settings.notificationsHooks.commands.stdinPreviewLabel') }}
+                      </div>
+                      <pre
+                        class="overflow-x-auto whitespace-pre-wrap break-all text-[11px] leading-5"
+                        >{{ stdinPreview }}</pre
+                      >
+                    </div>
+                  </div>
+
+                  <div class="space-y-2">
+                    <div class="text-xs font-medium text-muted-foreground">
+                      {{ t('settings.notificationsHooks.commands.placeholdersTitle') }}
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t('settings.notificationsHooks.commands.placeholdersDescription') }}
                     </p>
-                  </div>
-                  <Icon
-                    :icon="guideOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
-                    class="ml-3 h-4 w-4 shrink-0 text-muted-foreground"
-                  />
-                </DcButton>
-              </CollapsibleTrigger>
-
-              <CollapsibleContent class="border-t px-4 pb-4">
-                <div class="space-y-4 pt-4">
-                  <div class="grid gap-4 lg:grid-cols-2">
-                    <div class="space-y-2">
-                      <div class="text-xs font-medium text-muted-foreground">
-                        {{ t('settings.notificationsHooks.commands.deliveryTitle') }}
-                      </div>
-                      <ul class="space-y-1 text-xs text-muted-foreground">
-                        <li>{{ t('settings.notificationsHooks.commands.deliveryStdin') }}</li>
-                        <li>{{ t('settings.notificationsHooks.commands.deliveryPlaceholder') }}</li>
-                        <li>{{ t('settings.notificationsHooks.commands.deliveryEnv') }}</li>
-                        <li>{{ t('settings.notificationsHooks.commands.metadataOnly') }}</li>
-                      </ul>
-
-                      <div class="rounded-md border bg-background p-3">
-                        <div class="mb-2 text-[11px] font-medium text-muted-foreground">
-                          {{ t('settings.notificationsHooks.commands.stdinPreviewLabel') }}
+                    <div class="grid gap-2 sm:grid-cols-2">
+                      <div
+                        v-for="item in placeholderDocs"
+                        :key="item.token"
+                        class="rounded-md border bg-background p-3"
+                      >
+                        <div class="text-xs font-medium">
+                          <code>{{ item.token }}</code>
                         </div>
-                        <pre
-                          class="overflow-x-auto whitespace-pre-wrap break-all text-[11px] leading-5"
-                          >{{ stdinPreview }}</pre
-                        >
-                      </div>
-                    </div>
-
-                    <div class="space-y-2">
-                      <div class="text-xs font-medium text-muted-foreground">
-                        {{ t('settings.notificationsHooks.commands.placeholdersTitle') }}
-                      </div>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t('settings.notificationsHooks.commands.placeholdersDescription') }}
-                      </p>
-                      <div class="grid gap-2 sm:grid-cols-2">
-                        <div
-                          v-for="item in placeholderDocs"
-                          :key="item.token"
-                          class="rounded-md border bg-background p-3"
-                        >
-                          <div class="text-xs font-medium">
-                            <code>{{ item.token }}</code>
-                          </div>
-                          <div class="mt-1 text-[11px] text-muted-foreground">
-                            {{ fieldDescription(item.field) }}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="grid gap-4 lg:grid-cols-2">
-                    <div class="space-y-2">
-                      <div class="text-xs font-medium text-muted-foreground">
-                        {{ t('settings.notificationsHooks.commands.envTitle') }}
-                      </div>
-                      <div class="grid gap-2 sm:grid-cols-2">
-                        <div
-                          v-for="item in envDocs"
-                          :key="item.token"
-                          class="rounded-md border bg-background p-3"
-                        >
-                          <div class="text-xs font-medium">
-                            <code>{{ item.token }}</code>
-                          </div>
-                          <div class="mt-1 text-[11px] text-muted-foreground">
-                            {{ fieldDescription(item.field) }}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="space-y-2">
-                      <div class="text-xs font-medium text-muted-foreground">
-                        {{ t('settings.notificationsHooks.commands.examplesTitle') }}
-                      </div>
-                      <div class="space-y-2">
-                        <div
-                          v-for="item in commandExamples"
-                          :key="item.labelKey"
-                          class="rounded-md border bg-background p-3"
-                        >
-                          <div class="mb-2 text-[11px] font-medium text-muted-foreground">
-                            {{ t(item.labelKey) }}
-                          </div>
-                          <pre
-                            class="overflow-x-auto whitespace-pre-wrap break-all text-[11px] leading-5"
-                            >{{ item.command }}</pre
-                          >
+                        <div class="mt-1 text-[11px] text-muted-foreground">
+                          {{ fieldDescription(item.field) }}
                         </div>
                       </div>
                     </div>
                   </div>
                 </div>
-              </CollapsibleContent>
-            </Collapsible>
 
-            <div
-              v-if="config.hooks.length === 0"
-              data-testid="notifications-hooks-empty"
-              class="rounded-md border border-dashed p-6 text-sm text-muted-foreground"
-            >
-              {{ t('settings.notificationsHooks.commands.empty') }}
-            </div>
-
-            <div v-else class="space-y-3">
-              <div
-                v-for="(hook, index) in config.hooks"
-                :key="hook.id"
-                :data-testid="`notifications-hook-${hook.id}`"
-                class="rounded-md border p-4"
-              >
-                <div class="space-y-4">
-                  <div class="flex flex-wrap items-center justify-between gap-3">
-                    <div class="min-w-[180px]">
-                      <div class="text-sm font-medium">
-                        {{ hook.name || fallbackHookName(index) }}
+                <div class="grid gap-4 lg:grid-cols-2">
+                  <div class="space-y-2">
+                    <div class="text-xs font-medium text-muted-foreground">
+                      {{ t('settings.notificationsHooks.commands.envTitle') }}
+                    </div>
+                    <div class="grid gap-2 sm:grid-cols-2">
+                      <div
+                        v-for="item in envDocs"
+                        :key="item.token"
+                        class="rounded-md border bg-background p-3"
+                      >
+                        <div class="text-xs font-medium">
+                          <code>{{ item.token }}</code>
+                        </div>
+                        <div class="mt-1 text-[11px] text-muted-foreground">
+                          {{ fieldDescription(item.field) }}
+                        </div>
                       </div>
-                      <div class="text-xs text-muted-foreground">{{ hook.id }}</div>
-                    </div>
-
-                    <div class="flex items-center gap-2">
-                      <label class="flex items-center gap-2 text-sm text-muted-foreground">
-                        <span>{{ hook.enabled ? t('common.enabled') : t('common.disabled') }}</span>
-                        <Switch
-                          :aria-label="`${t('common.enabled')}: ${hook.name || fallbackHookName(index)}`"
-                          :model-value="hook.enabled"
-                          :disabled="isHookTesting(hook.id)"
-                          @update:model-value="
-                            (value) => updateHookEnabled(hook.id, value === true)
-                          "
-                        />
-                      </label>
-
-                      <DcButton
-                        variant="outline"
-                        size="sm"
-                        :disabled="isHookTesting(hook.id) || !hook.command.trim()"
-                        :aria-label="`${t('settings.notificationsHooks.test.button')}: ${hook.name || fallbackHookName(index)}`"
-                        @click="runHookTest(hook.id)"
-                      >
-                        <Spinner
-                          v-if="isHookTesting(hook.id)"
-                          class="mr-1 size-4"
-                          data-icon="inline-start"
-                        />
-                        <Icon
-                          v-else
-                          icon="lucide:play"
-                          class="mr-1 size-4"
-                          data-icon="inline-start"
-                        />
-                        {{
-                          isHookTesting(hook.id)
-                            ? t('settings.notificationsHooks.test.testing')
-                            : t('settings.notificationsHooks.test.button')
-                        }}
-                      </DcButton>
-
-                      <DcButton
-                        variant="ghost"
-                        size="sm"
-                        class="text-destructive"
-                        :disabled="isHookTesting(hook.id)"
-                        :aria-label="`${t('common.delete')}: ${hook.name || fallbackHookName(index)}`"
-                        @click="removeHook(hook.id)"
-                      >
-                        <Icon icon="lucide:trash-2" class="mr-1 h-4 w-4" />
-                        {{ t('common.delete') }}
-                      </DcButton>
-                    </div>
-                  </div>
-
-                  <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <div class="space-y-2">
-                      <Label class="text-xs text-muted-foreground">
-                        {{ t('settings.notificationsHooks.commands.name') }}
-                      </Label>
-                      <Input
-                        :aria-label="t('settings.notificationsHooks.commands.name')"
-                        :model-value="hook.name"
-                        :disabled="isHookTesting(hook.id)"
-                        :placeholder="t('settings.notificationsHooks.commands.namePlaceholder')"
-                        @update:model-value="
-                          (value) => updateHookField(hook.id, 'name', String(value))
-                        "
-                        @blur="persistConfig"
-                      />
-                    </div>
-
-                    <div class="space-y-2">
-                      <Label class="text-xs text-muted-foreground">
-                        {{ t('settings.notificationsHooks.commands.commandLabel') }}
-                      </Label>
-                      <Input
-                        :aria-label="t('settings.notificationsHooks.commands.commandLabel')"
-                        :model-value="hook.command"
-                        :disabled="isHookTesting(hook.id)"
-                        :placeholder="t('settings.notificationsHooks.commands.commandPlaceholder')"
-                        @update:model-value="
-                          (value) => updateHookField(hook.id, 'command', String(value))
-                        "
-                        @blur="persistConfig"
-                      />
                     </div>
                   </div>
 
                   <div class="space-y-2">
-                    <Label class="text-xs text-muted-foreground">
-                      {{ t('settings.notificationsHooks.events.title') }}
-                    </Label>
-                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label
-                        v-for="eventName in eventNames"
-                        :key="`${hook.id}-${eventName}`"
-                        class="flex items-center gap-2 text-sm"
+                    <div class="text-xs font-medium text-muted-foreground">
+                      {{ t('settings.notificationsHooks.commands.examplesTitle') }}
+                    </div>
+                    <div class="space-y-2">
+                      <div
+                        v-for="item in commandExamples"
+                        :key="item.labelKey"
+                        class="rounded-md border bg-background p-3"
                       >
-                        <Checkbox
-                          :checked="hook.events.includes(eventName)"
-                          :disabled="isHookTesting(hook.id)"
-                          @update:checked="
-                            (value) => updateHookEvent(hook.id, eventName, value === true)
-                          "
-                        />
-                        <span>{{ eventLabel(eventName) }}</span>
-                      </label>
+                        <div class="mb-2 text-[11px] font-medium text-muted-foreground">
+                          {{ t(item.labelKey) }}
+                        </div>
+                        <pre
+                          class="overflow-x-auto whitespace-pre-wrap break-all text-[11px] leading-5"
+                          >{{ item.command }}</pre
+                        >
+                      </div>
                     </div>
                   </div>
+                </div>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
 
-                  <span role="status" class="sr-only">{{
-                    isHookTesting(hook.id)
-                      ? t('settings.notificationsHooks.test.testing')
-                      : testResults[hook.id]
-                        ? `${hook.name || fallbackHookName(index)}: ${t(testResults[hook.id]?.success ? 'settings.notificationsHooks.test.success' : 'settings.notificationsHooks.test.failed')}`
-                        : ''
-                  }}</span>
-                  <div
-                    v-if="testResults[hook.id]"
-                    role="region"
-                    :aria-label="`${t('settings.notificationsHooks.test.button')}: ${hook.name || fallbackHookName(index)}`"
-                    class="space-y-1 text-xs"
-                  >
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span
-                        :class="
-                          testResults[hook.id]?.success ? 'text-emerald-600' : 'text-destructive'
+          <div
+            v-if="config.hooks.length === 0"
+            data-testid="notifications-hooks-empty"
+            class="rounded-md border border-dashed p-6 text-sm text-muted-foreground"
+          >
+            {{ t('settings.notificationsHooks.commands.empty') }}
+          </div>
+
+          <div v-else class="space-y-3">
+            <div
+              v-for="(hook, index) in config.hooks"
+              :key="hook.id"
+              :data-testid="`notifications-hook-${hook.id}`"
+              class="rounded-md border p-4"
+            >
+              <div class="space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="min-w-[180px]">
+                    <div class="text-sm font-medium">
+                      {{ hook.name || fallbackHookName(index) }}
+                    </div>
+                    <div class="text-xs text-muted-foreground">{{ hook.id }}</div>
+                  </div>
+
+                  <div class="flex items-center gap-2">
+                    <label class="flex items-center gap-2 text-sm text-muted-foreground">
+                      <span>{{ hook.enabled ? t('common.enabled') : t('common.disabled') }}</span>
+                      <Switch
+                        :aria-label="`${t('common.enabled')}: ${hook.name || fallbackHookName(index)}`"
+                        :model-value="hook.enabled"
+                        :disabled="isHookTesting(hook.id)"
+                        @update:model-value="(value) => updateHookEnabled(hook.id, value === true)"
+                      />
+                    </label>
+
+                    <DcButton
+                      variant="outline"
+                      size="sm"
+                      :disabled="isHookTesting(hook.id) || !hook.command.trim()"
+                      :aria-label="`${t('settings.notificationsHooks.test.button')}: ${hook.name || fallbackHookName(index)}`"
+                      @click="runHookTest(hook.id)"
+                    >
+                      <Spinner
+                        v-if="isHookTesting(hook.id)"
+                        class="mr-1 size-4"
+                        data-icon="inline-start"
+                      />
+                      <Icon
+                        v-else
+                        icon="lucide:play"
+                        class="mr-1 size-4"
+                        data-icon="inline-start"
+                      />
+                      {{
+                        isHookTesting(hook.id)
+                          ? t('settings.notificationsHooks.test.testing')
+                          : t('settings.notificationsHooks.test.button')
+                      }}
+                    </DcButton>
+
+                    <DcButton
+                      variant="ghost"
+                      size="sm"
+                      class="text-destructive"
+                      :disabled="isHookTesting(hook.id)"
+                      :aria-label="`${t('common.delete')}: ${hook.name || fallbackHookName(index)}`"
+                      @click="removeHook(hook.id)"
+                    >
+                      <Icon icon="lucide:trash-2" class="mr-1 h-4 w-4" />
+                      {{ t('common.delete') }}
+                    </DcButton>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div class="space-y-2">
+                    <Label class="text-xs text-muted-foreground">
+                      {{ t('settings.notificationsHooks.commands.name') }}
+                    </Label>
+                    <Input
+                      :aria-label="t('settings.notificationsHooks.commands.name')"
+                      :model-value="hook.name"
+                      :disabled="isHookTesting(hook.id)"
+                      :placeholder="t('settings.notificationsHooks.commands.namePlaceholder')"
+                      @update:model-value="
+                        (value) => updateHookField(hook.id, 'name', String(value))
+                      "
+                      @blur="persistConfig"
+                    />
+                  </div>
+
+                  <div class="space-y-2">
+                    <Label class="text-xs text-muted-foreground">
+                      {{ t('settings.notificationsHooks.commands.commandLabel') }}
+                    </Label>
+                    <Input
+                      :aria-label="t('settings.notificationsHooks.commands.commandLabel')"
+                      :model-value="hook.command"
+                      :disabled="isHookTesting(hook.id)"
+                      :placeholder="t('settings.notificationsHooks.commands.commandPlaceholder')"
+                      @update:model-value="
+                        (value) => updateHookField(hook.id, 'command', String(value))
+                      "
+                      @blur="persistConfig"
+                    />
+                  </div>
+                </div>
+
+                <div class="space-y-2">
+                  <Label class="text-xs text-muted-foreground">
+                    {{ t('settings.notificationsHooks.events.title') }}
+                  </Label>
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label
+                      v-for="eventName in eventNames"
+                      :key="`${hook.id}-${eventName}`"
+                      class="flex items-center gap-2 text-sm"
+                    >
+                      <Checkbox
+                        :checked="hook.events.includes(eventName)"
+                        :disabled="isHookTesting(hook.id)"
+                        @update:checked="
+                          (value) => updateHookEvent(hook.id, eventName, value === true)
                         "
-                      >
-                        {{
-                          testResults[hook.id]?.success
-                            ? t('settings.notificationsHooks.test.success')
-                            : t('settings.notificationsHooks.test.failed')
-                        }}
-                      </span>
-                      <span class="text-muted-foreground">
-                        {{
-                          t('settings.notificationsHooks.test.duration', {
-                            ms: testResults[hook.id]?.durationMs || 0
-                          })
-                        }}
-                      </span>
-                      <span
-                        v-if="testResults[hook.id]?.exitCode !== undefined"
-                        class="text-muted-foreground"
-                      >
-                        {{
-                          t('settings.notificationsHooks.test.exitCode', {
-                            code: testResults[hook.id]?.exitCode
-                          })
-                        }}
-                      </span>
-                    </div>
-                    <div v-if="testResults[hook.id]?.error" class="break-all text-destructive">
-                      {{ testResults[hook.id]?.error }}
-                    </div>
-                    <div
-                      v-if="testResults[hook.id]?.stdout"
-                      class="break-all text-muted-foreground"
+                      />
+                      <span>{{ eventLabel(eventName) }}</span>
+                    </label>
+                  </div>
+                </div>
+
+                <span role="status" class="sr-only">{{
+                  isHookTesting(hook.id)
+                    ? t('settings.notificationsHooks.test.testing')
+                    : testResults[hook.id]
+                      ? `${hook.name || fallbackHookName(index)}: ${t(testResults[hook.id]?.success ? 'settings.notificationsHooks.test.success' : 'settings.notificationsHooks.test.failed')}`
+                      : ''
+                }}</span>
+                <div
+                  v-if="testResults[hook.id]"
+                  role="region"
+                  :aria-label="`${t('settings.notificationsHooks.test.button')}: ${hook.name || fallbackHookName(index)}`"
+                  class="space-y-1 text-xs"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span
+                      :class="
+                        testResults[hook.id]?.success ? 'text-emerald-600' : 'text-destructive'
+                      "
                     >
-                      <span class="font-medium">
-                        {{ t('settings.notificationsHooks.test.stdout') }}
-                      </span>
-                      : {{ formatPreview(testResults[hook.id]?.stdout) }}
-                    </div>
-                    <div
-                      v-if="testResults[hook.id]?.stderr"
-                      class="break-all text-muted-foreground"
+                      {{
+                        testResults[hook.id]?.success
+                          ? t('settings.notificationsHooks.test.success')
+                          : t('settings.notificationsHooks.test.failed')
+                      }}
+                    </span>
+                    <span class="text-muted-foreground">
+                      {{
+                        t('settings.notificationsHooks.test.duration', {
+                          ms: testResults[hook.id]?.durationMs || 0
+                        })
+                      }}
+                    </span>
+                    <span
+                      v-if="testResults[hook.id]?.exitCode !== undefined"
+                      class="text-muted-foreground"
                     >
-                      <span class="font-medium">
-                        {{ t('settings.notificationsHooks.test.stderr') }}
-                      </span>
-                      : {{ formatPreview(testResults[hook.id]?.stderr) }}
-                    </div>
+                      {{
+                        t('settings.notificationsHooks.test.exitCode', {
+                          code: testResults[hook.id]?.exitCode
+                        })
+                      }}
+                    </span>
+                  </div>
+                  <div v-if="testResults[hook.id]?.error" class="break-all text-destructive">
+                    {{ testResults[hook.id]?.error }}
+                  </div>
+                  <div v-if="testResults[hook.id]?.stdout" class="break-all text-muted-foreground">
+                    <span class="font-medium">
+                      {{ t('settings.notificationsHooks.test.stdout') }}
+                    </span>
+                    : {{ formatPreview(testResults[hook.id]?.stdout) }}
+                  </div>
+                  <div v-if="testResults[hook.id]?.stderr" class="break-all text-muted-foreground">
+                    <span class="font-medium">
+                      {{ t('settings.notificationsHooks.test.stderr') }}
+                    </span>
+                    : {{ formatPreview(testResults[hook.id]?.stderr) }}
                   </div>
                 </div>
               </div>
@@ -349,7 +335,7 @@
         </div>
       </template>
     </div>
-  </ScrollArea>
+  </SettingsPageShell>
 </template>
 
 <script setup lang="ts">
@@ -365,9 +351,9 @@ import {
 } from '@shadcn/components/ui/collapsible'
 import { Input } from '@shadcn/components/ui/input'
 import { Label } from '@shadcn/components/ui/label'
-import { ScrollArea } from '@shadcn/components/ui/scroll-area'
 import { Switch } from '@shadcn/components/ui/switch'
 import { Spinner } from '@shadcn/components/ui/spinner'
+import SettingsPageShell from './control-center/SettingsPageShell.vue'
 import { createConfigClient } from '@api/ConfigClient'
 import { notifyRenderer } from '@renderer-notifications/rendererNotificationPort'
 import { settingsLeaveGuard } from '../services/settingsLeaveGuard'
@@ -585,6 +571,7 @@ const removeHook = (hookId: string) => {
   delete testResults.value[hookId]
   void nextTick(() =>
     pageContent.value
+      ?.closest('[data-testid="settings-notifications-hooks-page"]')
       ?.querySelector<HTMLElement>('[data-testid="notifications-hooks-add"]')
       ?.focus()
   )

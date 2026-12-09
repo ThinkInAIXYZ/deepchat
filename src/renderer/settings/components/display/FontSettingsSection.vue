@@ -1,27 +1,27 @@
 <template>
-  <div class="flex flex-col gap-3 px-2 py-2">
+  <div class="flex flex-col gap-3">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <span
-        class="flex items-center gap-2 text-sm font-medium shrink-0 min-w-[220px]"
+        class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
         :dir="languageStore.dir"
       >
-        <Icon icon="lucide:type" class="w-4 h-4 text-muted-foreground" />
+        <Icon icon="lucide:type" class="size-4 shrink-0 text-muted-foreground" />
         <span class="truncate">{{ t('settings.display.fontTitle') }}</span>
       </span>
       <DcButton
-        variant="ghost"
+        variant="outline"
         size="sm"
-        class="h-9 md:h-8 px-3 w-full md:w-auto justify-center"
+        class="h-7 shrink-0 px-2.5 text-xs"
         :disabled="isResetting || (!uiSettingsStore.fontFamily && !uiSettingsStore.codeFontFamily)"
         @click="handleReset"
       >
-        <Icon icon="lucide:rotate-ccw" class="h-4 w-4 mr-1.5" />
+        <Icon icon="lucide:rotate-ccw" class="size-3.5 text-muted-foreground" />
         {{ t('settings.display.fontReset') }}
       </DcButton>
     </div>
 
-    <div class="flex items-center gap-2 text-[11px] text-muted-foreground">
-      <Spinner v-if="uiSettingsStore.isLoadingFonts" class="h-3 w-3" />
+    <div class="flex items-center gap-2 text-xs text-muted-foreground sm:pl-7">
+      <Spinner v-if="uiSettingsStore.isLoadingFonts" class="size-3" />
       <span>
         {{
           uiSettingsStore.isLoadingFonts
@@ -31,190 +31,185 @@
       </span>
     </div>
 
-    <div class="flex flex-col gap-4">
-      <div class="space-y-1.5">
-        <div class="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
-          <div class="flex items-center gap-2 text-xs text-muted-foreground md:w-32 shrink-0">
-            <span class="text-foreground font-medium text-sm">
-              {{ t('settings.display.fontFamily') }}
-            </span>
+    <div class="flex flex-col gap-3.5 sm:pl-7">
+      <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-medium leading-5 text-foreground">
+            {{ t('settings.display.fontFamily') }}
           </div>
-          <div class="w-full md:w-[260px] ml-auto">
-            <Popover v-model:open="textPopoverOpen">
-              <PopoverTrigger as-child>
-                <DcButton
-                  variant="outline"
-                  class="w-full justify-between h-9"
-                  :aria-label="`${t('settings.display.fontFamily')}: ${textFontLabel}`"
-                  :style="{ fontFamily: textPreviewFont }"
-                >
-                  <span class="truncate">{{ textFontLabel }}</span>
-                  <Icon icon="lucide:chevrons-up-down" class="h-4 w-4 text-muted-foreground/70" />
-                </DcButton>
-              </PopoverTrigger>
-              <PopoverContent class="w-[320px] p-0" align="start">
-                <div class="p-2" :style="{ fontFamily: PREVIEW_FALLBACK }">
-                  <div class="flex items-center gap-2 mb-2">
-                    <Icon icon="lucide:search" class="h-4 w-4 text-muted-foreground" />
-                    <Input
-                      v-model="textQuery"
-                      :aria-label="t('settings.display.fontSearchPlaceholder')"
-                      :placeholder="t('settings.display.fontSearchPlaceholder')"
-                      class="h-8"
-                      :style="{ fontFamily: PREVIEW_FALLBACK }"
-                    />
-                  </div>
-                  <ScrollArea class="h-64">
-                    <div class="flex flex-col">
-                      <button
-                        type="button"
-                        class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
-                        :class="{
-                          'border border-primary/60 bg-primary/5': uiSettingsStore.fontFamily === ''
-                        }"
-                        :style="{ fontFamily: PREVIEW_FALLBACK }"
-                        :aria-pressed="uiSettingsStore.fontFamily === ''"
-                        @click="selectTextFont('')"
-                      >
-                        <span class="truncate">{{ defaultLabel }}</span>
-                        <Icon
-                          v-if="uiSettingsStore.fontFamily === ''"
-                          icon="lucide:check"
-                          class="h-4 w-4 text-primary"
-                        />
-                      </button>
-                      <button
-                        v-for="font in filteredTextFonts"
-                        :key="'text-' + font"
-                        type="button"
-                        class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
-                        :class="{
-                          'border border-primary/60 bg-primary/5':
-                            uiSettingsStore.fontFamily === font
-                        }"
-                        :style="{ fontFamily: buildFontPreview(font) }"
-                        :aria-pressed="uiSettingsStore.fontFamily === font"
-                        @click="selectTextFont(font)"
-                      >
-                        <span class="truncate">{{ font }}</span>
-                        <Icon
-                          v-if="uiSettingsStore.fontFamily === font"
-                          icon="lucide:check"
-                          class="h-4 w-4 text-primary"
-                        />
-                      </button>
-                      <p
-                        v-if="!filteredTextFonts.length"
-                        class="px-2 py-3 text-center text-xs text-muted-foreground"
-                      >
-                        {{ t('settings.display.fontSearchEmpty') }}
-                      </p>
-                    </div>
-                  </ScrollArea>
-                </div>
-              </PopoverContent>
-            </Popover>
-          </div>
+          <p
+            class="mt-0.5 text-xs leading-5 text-muted-foreground"
+            :style="{ fontFamily: textPreviewFont }"
+          >
+            {{ t('settings.display.fontFamilyDesc') }}
+          </p>
         </div>
-        <p
-          class="text-[11px] text-muted-foreground leading-relaxed"
-          :style="{ fontFamily: textPreviewFont }"
-        >
-          {{ t('settings.display.fontFamilyDesc') }}
-        </p>
+        <div class="w-full shrink-0 md:w-56">
+          <Popover v-model:open="textPopoverOpen">
+            <PopoverTrigger as-child>
+              <DcButton
+                variant="outline"
+                class="h-8 w-full justify-between text-sm font-normal"
+                :aria-label="`${t('settings.display.fontFamily')}: ${textFontLabel}`"
+                :style="{ fontFamily: textPreviewFont }"
+              >
+                <span class="truncate">{{ textFontLabel }}</span>
+                <Icon icon="lucide:chevrons-up-down" class="size-4 text-muted-foreground/70" />
+              </DcButton>
+            </PopoverTrigger>
+            <PopoverContent class="w-[320px] p-0" align="start">
+              <div class="p-2" :style="{ fontFamily: PREVIEW_FALLBACK }">
+                <div class="flex items-center gap-2 mb-2">
+                  <Icon icon="lucide:search" class="h-4 w-4 text-muted-foreground" />
+                  <Input
+                    v-model="textQuery"
+                    :aria-label="t('settings.display.fontSearchPlaceholder')"
+                    :placeholder="t('settings.display.fontSearchPlaceholder')"
+                    class="h-8"
+                    :style="{ fontFamily: PREVIEW_FALLBACK }"
+                  />
+                </div>
+                <ScrollArea class="h-64">
+                  <div class="flex flex-col">
+                    <button
+                      type="button"
+                      class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
+                      :class="{
+                        'border border-primary/60 bg-primary/5': uiSettingsStore.fontFamily === ''
+                      }"
+                      :style="{ fontFamily: PREVIEW_FALLBACK }"
+                      :aria-pressed="uiSettingsStore.fontFamily === ''"
+                      @click="selectTextFont('')"
+                    >
+                      <span class="truncate">{{ defaultLabel }}</span>
+                      <Icon
+                        v-if="uiSettingsStore.fontFamily === ''"
+                        icon="lucide:check"
+                        class="h-4 w-4 text-primary"
+                      />
+                    </button>
+                    <button
+                      v-for="font in filteredTextFonts"
+                      :key="'text-' + font"
+                      type="button"
+                      class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
+                      :class="{
+                        'border border-primary/60 bg-primary/5': uiSettingsStore.fontFamily === font
+                      }"
+                      :style="{ fontFamily: buildFontPreview(font) }"
+                      :aria-pressed="uiSettingsStore.fontFamily === font"
+                      @click="selectTextFont(font)"
+                    >
+                      <span class="truncate">{{ font }}</span>
+                      <Icon
+                        v-if="uiSettingsStore.fontFamily === font"
+                        icon="lucide:check"
+                        class="h-4 w-4 text-primary"
+                      />
+                    </button>
+                    <p
+                      v-if="!filteredTextFonts.length"
+                      class="px-2 py-3 text-center text-xs text-muted-foreground"
+                    >
+                      {{ t('settings.display.fontSearchEmpty') }}
+                    </p>
+                  </div>
+                </ScrollArea>
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
       </div>
 
-      <div class="space-y-1.5">
-        <div class="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
-          <div class="flex items-center gap-2 text-xs text-muted-foreground md:w-32 shrink-0">
-            <span class="text-foreground font-medium text-sm">
-              {{ t('settings.display.codeFontFamily') }}
-            </span>
+      <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-medium leading-5 text-foreground">
+            {{ t('settings.display.codeFontFamily') }}
           </div>
-          <div class="w-full md:w-[260px] ml-auto">
-            <Popover v-model:open="codePopoverOpen">
-              <PopoverTrigger as-child>
-                <DcButton
-                  variant="outline"
-                  class="w-full justify-between h-9"
-                  :aria-label="`${t('settings.display.codeFontFamily')}: ${codeFontLabel}`"
-                  :style="{ fontFamily: codePreviewFont }"
-                >
-                  <span class="truncate">{{ codeFontLabel }}</span>
-                  <Icon icon="lucide:chevrons-up-down" class="h-4 w-4 text-muted-foreground/70" />
-                </DcButton>
-              </PopoverTrigger>
-              <PopoverContent class="w-[320px] p-0" align="start">
-                <div class="p-2" :style="{ fontFamily: PREVIEW_FALLBACK }">
-                  <div class="flex items-center gap-2 mb-2">
-                    <Icon icon="lucide:search" class="h-4 w-4 text-muted-foreground" />
-                    <Input
-                      v-model="codeQuery"
-                      :aria-label="t('settings.display.fontSearchPlaceholder')"
-                      :placeholder="t('settings.display.fontSearchPlaceholder')"
-                      class="h-8"
-                      :style="{ fontFamily: PREVIEW_FALLBACK }"
-                    />
-                  </div>
-                  <ScrollArea class="h-64">
-                    <div class="flex flex-col">
-                      <button
-                        type="button"
-                        class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
-                        :class="{
-                          'border border-primary/60 bg-primary/5':
-                            uiSettingsStore.codeFontFamily === ''
-                        }"
-                        :style="{ fontFamily: PREVIEW_FALLBACK }"
-                        :aria-pressed="uiSettingsStore.codeFontFamily === ''"
-                        @click="selectCodeFont('')"
-                      >
-                        <span class="truncate">{{ defaultLabel }}</span>
-                        <Icon
-                          v-if="uiSettingsStore.codeFontFamily === ''"
-                          icon="lucide:check"
-                          class="h-4 w-4 text-primary"
-                        />
-                      </button>
-                      <button
-                        v-for="font in filteredCodeFonts"
-                        :key="'code-' + font"
-                        type="button"
-                        class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
-                        :class="{
-                          'border border-primary/60 bg-primary/5':
-                            uiSettingsStore.codeFontFamily === font
-                        }"
-                        :style="{ fontFamily: buildFontPreview(font) }"
-                        :aria-pressed="uiSettingsStore.codeFontFamily === font"
-                        @click="selectCodeFont(font)"
-                      >
-                        <span class="truncate">{{ font }}</span>
-                        <Icon
-                          v-if="uiSettingsStore.codeFontFamily === font"
-                          icon="lucide:check"
-                          class="h-4 w-4 text-primary"
-                        />
-                      </button>
-                      <p
-                        v-if="!filteredCodeFonts.length"
-                        class="px-2 py-3 text-center text-xs text-muted-foreground"
-                      >
-                        {{ t('settings.display.fontSearchEmpty') }}
-                      </p>
-                    </div>
-                  </ScrollArea>
-                </div>
-              </PopoverContent>
-            </Popover>
-          </div>
+          <p
+            class="mt-0.5 text-xs leading-5 text-muted-foreground"
+            :style="{ fontFamily: codePreviewFont }"
+          >
+            {{ t('settings.display.codeFontFamilyDesc') }}
+          </p>
         </div>
-        <p
-          class="text-[11px] text-muted-foreground leading-relaxed"
-          :style="{ fontFamily: codePreviewFont }"
-        >
-          {{ t('settings.display.codeFontFamilyDesc') }}
-        </p>
+        <div class="w-full shrink-0 md:w-56">
+          <Popover v-model:open="codePopoverOpen">
+            <PopoverTrigger as-child>
+              <DcButton
+                variant="outline"
+                class="h-8 w-full justify-between text-sm font-normal"
+                :aria-label="`${t('settings.display.codeFontFamily')}: ${codeFontLabel}`"
+                :style="{ fontFamily: codePreviewFont }"
+              >
+                <span class="truncate">{{ codeFontLabel }}</span>
+                <Icon icon="lucide:chevrons-up-down" class="size-4 text-muted-foreground/70" />
+              </DcButton>
+            </PopoverTrigger>
+            <PopoverContent class="w-[320px] p-0" align="start">
+              <div class="p-2" :style="{ fontFamily: PREVIEW_FALLBACK }">
+                <div class="flex items-center gap-2 mb-2">
+                  <Icon icon="lucide:search" class="h-4 w-4 text-muted-foreground" />
+                  <Input
+                    v-model="codeQuery"
+                    :aria-label="t('settings.display.fontSearchPlaceholder')"
+                    :placeholder="t('settings.display.fontSearchPlaceholder')"
+                    class="h-8"
+                    :style="{ fontFamily: PREVIEW_FALLBACK }"
+                  />
+                </div>
+                <ScrollArea class="h-64">
+                  <div class="flex flex-col">
+                    <button
+                      type="button"
+                      class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
+                      :class="{
+                        'border border-primary/60 bg-primary/5':
+                          uiSettingsStore.codeFontFamily === ''
+                      }"
+                      :style="{ fontFamily: PREVIEW_FALLBACK }"
+                      :aria-pressed="uiSettingsStore.codeFontFamily === ''"
+                      @click="selectCodeFont('')"
+                    >
+                      <span class="truncate">{{ defaultLabel }}</span>
+                      <Icon
+                        v-if="uiSettingsStore.codeFontFamily === ''"
+                        icon="lucide:check"
+                        class="h-4 w-4 text-primary"
+                      />
+                    </button>
+                    <button
+                      v-for="font in filteredCodeFonts"
+                      :key="'code-' + font"
+                      type="button"
+                      class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted text-left transition"
+                      :class="{
+                        'border border-primary/60 bg-primary/5':
+                          uiSettingsStore.codeFontFamily === font
+                      }"
+                      :style="{ fontFamily: buildFontPreview(font) }"
+                      :aria-pressed="uiSettingsStore.codeFontFamily === font"
+                      @click="selectCodeFont(font)"
+                    >
+                      <span class="truncate">{{ font }}</span>
+                      <Icon
+                        v-if="uiSettingsStore.codeFontFamily === font"
+                        icon="lucide:check"
+                        class="h-4 w-4 text-primary"
+                      />
+                    </button>
+                    <p
+                      v-if="!filteredCodeFonts.length"
+                      class="px-2 py-3 text-center text-xs text-muted-foreground"
+                    >
+                      {{ t('settings.display.fontSearchEmpty') }}
+                    </p>
+                  </div>
+                </ScrollArea>
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
       </div>
     </div>
   </div>

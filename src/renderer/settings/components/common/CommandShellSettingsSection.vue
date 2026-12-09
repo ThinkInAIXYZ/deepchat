@@ -4,15 +4,15 @@
     class="flex flex-col gap-2"
     data-testid="command-shell-settings"
   >
-    <div class="flex min-h-10 flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3">
+    <div class="flex min-h-8 flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-4">
       <span
-        class="flex shrink-0 items-center gap-2 text-sm font-medium sm:min-w-[220px]"
+        class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
         :dir="langStore.dir"
       >
-        <Icon icon="lucide:terminal" class="size-4 text-muted-foreground" />
+        <Icon icon="lucide:terminal" class="size-4 shrink-0 text-muted-foreground" />
         <span class="truncate">{{ t('settings.common.commandShell.title') }}</span>
       </span>
-      <div class="w-full sm:ml-auto sm:max-w-[320px]">
+      <div class="w-full shrink-0 sm:w-48">
         <Select
           :model-value="config.preference"
           :disabled="loading || saving"
@@ -58,12 +58,12 @@
     </div>
 
     <template v-if="config.preference === 'git-bash'">
-      <div class="flex min-h-10 flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3">
+      <div class="flex min-h-8 flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-4">
         <span
-          class="flex shrink-0 items-center gap-2 text-sm font-medium sm:min-w-[220px]"
+          class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
           :dir="langStore.dir"
         >
-          <Icon icon="lucide:file-terminal" class="size-4 text-muted-foreground" />
+          <Icon icon="lucide:file-terminal" class="size-4 shrink-0 text-muted-foreground" />
           <span class="truncate">{{ t('settings.common.commandShell.executable') }}</span>
         </span>
         <div class="flex w-full min-w-0 items-center gap-1.5 sm:ml-auto sm:max-w-[320px]">

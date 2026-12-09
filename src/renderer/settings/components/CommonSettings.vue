@@ -1,10 +1,6 @@
 <template>
-  <SettingsPageShell
-    :title="t('routes.settings-common')"
-    :eyebrow="t('settings.controlCenter.groups.setup')"
-    data-testid="settings-general-page"
-  >
-    <DcSectionCard class="divide-y divide-border [&>*]:h-auto [&>*]:py-4">
+  <SettingsPageShell :title="t('routes.settings-common')" data-testid="settings-general-page">
+    <div class="divide-y divide-border border-y border-border [&>*]:h-auto [&>*]:py-3.5">
       <UploadFileSettingsSection />
       <ProxySettingsSection />
       <CommandShellSettingsSection />
@@ -42,7 +38,7 @@
         @update:model-value="handleTraceDebugChange"
       />
       <LoggingSettingsSection />
-    </DcSectionCard>
+    </div>
   </SettingsPageShell>
 </template>
 
@@ -51,7 +47,6 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useUiSettingsStore } from '@/stores/uiSettingsStore'
 import { DcToggleRow } from '@dc-ui/components/toggle-row'
-import { DcSectionCard } from '@dc-ui/components/section-card'
 import ProxySettingsSection from './common/ProxySettingsSection.vue'
 import CommandShellSettingsSection from './common/CommandShellSettingsSection.vue'
 import LoggingSettingsSection from './common/LoggingSettingsSection.vue'

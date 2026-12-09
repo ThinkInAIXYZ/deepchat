@@ -278,4 +278,16 @@ describe('NotificationsHooksSettings', () => {
     expect(configClient.testHookCommand).toHaveBeenCalledWith('hook-1')
     expect(wrapper.text()).toContain('Success')
   })
+
+  it('restores focus to the header add button after deleting a hook', async () => {
+    const { wrapper } = await setup()
+    const addButton = wrapper.get('[data-testid="notifications-hooks-add"]')
+    const focusSpy = vi.spyOn(addButton.element as HTMLElement, 'focus')
+    const deleteButton = wrapper.findAll('button').find((button) => button.text() === 'Delete')!
+
+    await deleteButton.trigger('click')
+    await flushPromises()
+
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+  })
 })

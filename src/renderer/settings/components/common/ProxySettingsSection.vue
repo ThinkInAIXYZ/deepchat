@@ -1,18 +1,18 @@
 <template>
-  <section class="flex flex-col gap-2">
-    <div class="flex items-center gap-3 h-10">
+  <section class="flex flex-col gap-3">
+    <div class="flex min-h-8 items-center gap-4">
       <span
-        class="flex items-center gap-2 text-sm font-medium shrink-0 min-w-[220px]"
+        class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
         :dir="langStore.dir"
       >
-        <Icon icon="lucide:globe" class="w-4 h-4 text-muted-foreground" />
+        <Icon icon="lucide:globe" class="size-4 shrink-0 text-muted-foreground" />
         <span class="truncate">{{ t('settings.common.proxyMode') }}</span>
       </span>
-      <div class="ml-auto w-auto">
+      <div class="w-48 shrink-0">
         <Select v-model="selectedProxyMode">
           <SelectTrigger
             :aria-label="t('settings.common.proxyMode')"
-            class="h-8! text-sm border-border hover:bg-accent"
+            class="h-8! w-full text-sm border-border hover:bg-accent"
           >
             <SelectValue :placeholder="t('settings.common.proxyModeSelect')" />
           </SelectTrigger>
@@ -25,28 +25,28 @@
       </div>
     </div>
 
-    <div v-if="selectedProxyMode === 'custom'" class="flex flex-col gap-2 h-10">
-      <div class="flex items-center gap-3">
+    <div v-if="selectedProxyMode === 'custom'" class="flex flex-col gap-1.5">
+      <div class="flex min-h-8 items-center gap-4">
         <span
-          class="flex items-center gap-2 text-sm font-medium shrink-0 min-w-[220px]"
+          class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
           :dir="langStore.dir"
         >
-          <Icon icon="lucide:link" class="w-4 h-4 text-muted-foreground" />
+          <Icon icon="lucide:link" class="size-4 shrink-0 text-muted-foreground" />
           <span class="truncate">{{ t('settings.common.customProxyUrl') }}</span>
         </span>
-        <div class="ml-auto w-[320px]">
+        <div class="w-full max-w-[320px] shrink-0">
           <Input
             v-model="customProxyUrl"
             :aria-label="t('settings.common.customProxyUrl')"
             :placeholder="t('settings.common.customProxyUrlPlaceholder')"
-            :class="{ 'border-red-500': showUrlError }"
+            :class="{ 'border-destructive': showUrlError }"
             :aria-invalid="showUrlError"
             @input="validateProxyUrl"
             @blur="validateProxyUrl"
           />
         </div>
       </div>
-      <div v-if="showUrlError" role="alert" class="text-xs text-red-500 pt-1 lg:pl-[220px] pl-10">
+      <div v-if="showUrlError" role="alert" class="pl-7 text-xs text-destructive">
         {{ t('settings.common.invalidProxyUrl') }}
       </div>
     </div>
