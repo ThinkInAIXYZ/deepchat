@@ -432,6 +432,20 @@ const DEFAULT_MCP_SERVERS = {
       customHeaders: {
         Authorization: 'Bearer YOUR_PERPLEXITY_API_KEY'
       }
+    },
+    yir: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Yir image, video and audio generation MCP: one account for GPT Image, Nano Banana, Seedream, FLUX, Seedance, Kling, Veo and more. List models, get a price quote, then generate with a max cost per job. Sign in with your Yir account in the browser (OAuth); no API key needed. Generation is billed to your Yir balance; model lists, quotes, job status and balance checks are free. Requests include the header User-Agent: deepchat-mcp, which identifies DeepChat as the calling app. Docs: https://yir.ai/docs/integrations/mcp',
+      icons: '🎞️',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://gateway.yir.ai/mcp',
+      customHeaders: {
+        'User-Agent': 'deepchat-mcp'
+      }
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
