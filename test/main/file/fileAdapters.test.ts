@@ -2,8 +2,10 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { zipSync, strToU8 } from 'fflate'
+import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CsvFileAdapter } from '../../../src/main/file/adapters/CsvFileAdapter'
+import { ImageFileAdapter } from '../../../src/main/file/adapters/ImageFileAdapter'
 import { OpenDocumentFileAdapter } from '../../../src/main/file/adapters/OpenDocumentFileAdapter'
 import { RtfFileAdapter } from '../../../src/main/file/adapters/RtfFileAdapter'
 
@@ -70,5 +72,33 @@ describe('file adapters', () => {
 
     expect(content).toContain('Quarterly Notes')
     expect(content).toContain('Revenue increased.')
+  })
+
+  it('flattens transparent PNG pixels onto white when converting to JPEG', async () => {
+    const pngBuffer = await sharp({
+      create: {
+        width: 16,
+        height: 16,
+        channels: 4,
+        background: { r: 0, g: 0, b: 0, alpha: 0 }
+      }
+    })
+      .png()
+      .toBuffer()
+
+    const filePath = await createTempFile('transparent.png', pngBuffer)
+    const adapter = new ImageFileAdapter(filePath, 1024 * 1024)
+
+    for (const dataUrl of [await adapter.getThumbnail(), await adapter.getLLMContent()]) {
+      expect(dataUrl).toBeDefined()
+      expect(dataUrl!.startsWith('data:image/jpeg;base64,')).toBe(true)
+
+      const jpegBuffer = Buffer.from(dataUrl!.slice('data:image/jpeg;base64,'.length), 'base64')
+      const { data } = await sharp(jpegBuffer).raw().toBuffer({ resolveWithObject: true })
+
+      expect(data[0]).toBeGreaterThan(240)
+      expect(data[1]).toBeGreaterThan(240)
+      expect(data[2]).toBeGreaterThan(240)
+    }
   })
 })

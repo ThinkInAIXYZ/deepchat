@@ -42,6 +42,7 @@ export class ImageFileAdapter extends BaseFileAdapter {
         fit: 'inside',
         withoutEnlargement: true
       })
+      .flatten({ background: '#ffffff' })
       .jpeg({
         quality: 70,
         mozjpeg: true
@@ -66,6 +67,7 @@ export class ImageFileAdapter extends BaseFileAdapter {
         fit: 'inside',
         withoutEnlargement: true
       })
+      .flatten({ background: '#ffffff' })
       .jpeg({
         quality: 70,
         mozjpeg: true
