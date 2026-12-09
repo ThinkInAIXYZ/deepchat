@@ -732,7 +732,7 @@ export function dimModelParameters(
       (adaptive &&
         reasoningPortrait?.defaultEnabled === true &&
         reasoningPortrait.effortOptions?.includes('none') === false)
-    const disabled = effort === 'none' || budget === 0
+    const disabled = effort === 'none' || (budget === 0 && !miniMaxM4)
     const thinking: JsonObject | undefined =
       disabled && !alwaysOn
         ? { type: 'disabled' }

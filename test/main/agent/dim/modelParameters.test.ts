@@ -124,9 +124,13 @@ it('keeps MiniMax-M4 adaptive when reasoning metadata is unavailable', () => {
       providerOptions: adaptive
     })
   }
-  expect(dimModelParameters({ ...base, reasoningEffort: 'max' }, context)).toEqual({
-    ...baseParameters,
-    reasoning: { effort: 'max' },
-    providerOptions: adaptive
-  })
+  for (const thinkingBudget of [undefined, 0]) {
+    expect(
+      dimModelParameters({ ...base, thinkingBudget, reasoningEffort: 'low' }, context)
+    ).toEqual({
+      ...baseParameters,
+      reasoning: { effort: 'low' },
+      providerOptions: adaptive
+    })
+  }
 })
