@@ -109,3 +109,24 @@ it.each(['MiniMax-M3', 'vendor/minimax-m3-preview', 'minimax-m3.1-flash'])(
     })
   }
 )
+
+it('keeps MiniMax-M4 adaptive when reasoning metadata is unavailable', () => {
+  const context = { providerKind: 'anthropic', modelId: 'minimax/MiniMax-M4' }
+  const adaptive = { anthropic: { thinking: { type: 'adaptive' } } }
+  for (const settings of [
+    {},
+    { reasoningEffort: 'none' as const },
+    { thinkingBudget: 0 },
+    { thinkingBudget: 2048 }
+  ]) {
+    expect(dimModelParameters({ ...base, ...settings }, context)).toEqual({
+      ...baseParameters,
+      providerOptions: adaptive
+    })
+  }
+  expect(dimModelParameters({ ...base, reasoningEffort: 'max' }, context)).toEqual({
+    ...baseParameters,
+    reasoning: { effort: 'max' },
+    providerOptions: adaptive
+  })
+})
