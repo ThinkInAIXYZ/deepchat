@@ -1,5 +1,5 @@
 <template>
-  <component :is="scrollable ? ScrollArea : 'div'" class="h-full w-full bg-container">
+  <component :is="scrollable ? ScrollArea : 'div'" class="h-full w-full bg-background">
     <section
       :data-testid="dataTestid"
       class="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-10 lg:py-8"
@@ -9,7 +9,7 @@
         :class="[
           'flex min-w-0 shrink-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between',
           stickyHeader
-            ? 'sticky top-0 z-[var(--dc-z-sticky)] border-b border-border bg-container py-3'
+            ? 'sticky top-0 z-[var(--dc-z-sticky)] border-b border-border bg-background py-3'
             : ''
         ]"
       >

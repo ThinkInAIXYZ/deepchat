@@ -68,7 +68,7 @@
 
       <template v-else-if="dashboard">
         <section v-if="hasData">
-          <Card data-testid="usage-summary-panel" class="border-none bg-card py-5 shadow-none">
+          <Card data-testid="usage-summary-panel" class="bg-card py-5">
             <CardContent :class="['grid gap-6', props.hideNostalgia ? '' : 'lg:grid-cols-2']">
               <UsageNostalgiaCard
                 v-if="!props.hideNostalgia"
@@ -225,7 +225,7 @@
           </div>
         </section>
 
-        <Card class="overflow-hidden border-none bg-card shadow-none">
+        <Card class="overflow-hidden bg-card">
           <CardHeader class="pb-4">
             <div class="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
               <div class="space-y-1">
@@ -341,7 +341,7 @@
           </CardContent>
         </Card>
 
-        <Card class="border-none bg-card shadow-none">
+        <Card class="bg-card">
           <CardHeader class="pb-4">
             <CardTitle>{{ t('settings.dashboard.breakdown.categoryTitle') }}</CardTitle>
             <CardDescription>
@@ -406,7 +406,7 @@
         </Card>
 
         <div class="grid gap-4 xl:grid-cols-2">
-          <Card class="border-none bg-card shadow-none">
+          <Card class="bg-card">
             <CardHeader class="pb-4">
               <CardTitle>{{ t('settings.dashboard.breakdown.providerTitle') }}</CardTitle>
               <CardDescription>
@@ -464,7 +464,7 @@
             </CardContent>
           </Card>
 
-          <Card class="border-none bg-card shadow-none">
+          <Card class="bg-card">
             <CardHeader class="pb-4">
               <CardTitle>{{ t('settings.dashboard.breakdown.modelTitle') }}</CardTitle>
               <CardDescription>
