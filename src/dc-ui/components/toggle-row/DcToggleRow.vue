@@ -32,8 +32,16 @@ const handleChecked = (value: boolean | 'indeterminate') => {
 </script>
 
 <template>
-  <div class="flex min-h-14 w-full items-center gap-4 py-3">
-    <Icon v-if="icon" :icon="icon" class="size-4 shrink-0 text-muted-foreground" />
+  <div
+    class="flex min-h-14 w-full gap-3 py-3"
+    :class="description ? 'items-start' : 'items-center'"
+  >
+    <Icon
+      v-if="icon"
+      :icon="icon"
+      class="size-4 shrink-0 text-muted-foreground"
+      :class="description ? 'mt-0.5' : ''"
+    />
     <div class="min-w-0 flex-1" :style="labelMinWidth ? { flexBasis: labelMinWidth } : undefined">
       <Label :for="id" class="text-sm font-medium leading-5">
         {{ label }}
@@ -42,7 +50,7 @@ const handleChecked = (value: boolean | 'indeterminate') => {
         {{ description }}
       </p>
     </div>
-    <div class="flex shrink-0 items-center gap-3">
+    <div class="flex shrink-0 items-center gap-3 self-center">
       <slot name="trailing" />
       <Switch
         :id="id"
