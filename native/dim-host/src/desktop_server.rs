@@ -1,5 +1,7 @@
 use crate::desktop_protocol::{self, Request, Response, Session, Token};
-use std::io::{self, BufRead};
+use std::io;
+use std::io::BufRead;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -65,10 +67,24 @@ pub async fn serve_unix(
             "desktop socket path is too long",
         ));
     }
-    if socket_path.exists() {
-        std::fs::remove_file(socket_path)?;
+    match std::fs::symlink_metadata(socket_path) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "desktop socket path already exists",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let listener = UnixListener::bind(socket_path)?;
+    if let Err(error) =
+        std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))
+    {
+        drop(listener);
+        let _ = std::fs::remove_file(socket_path);
+        return Err(error);
+    }
     let result = accept_connections(listener, token, shutdown.clone()).await;
     let _ = std::fs::remove_file(socket_path);
     result
@@ -125,6 +141,7 @@ async fn write_frame(stream: &mut UnixStream, value: &Response) -> io::Result<()
 mod tests {
     use super::*;
     use crate::desktop_protocol::{HandshakeRequest, HandshakeResponse, PROTOCOL_VERSION};
+    use std::os::unix::fs::FileTypeExt;
     use std::time::Duration;
 
     fn socket_path() -> std::path::PathBuf {
@@ -145,6 +162,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_to_replace_existing_path() {
+        let path = socket_path();
+        std::fs::write(&path, b"keep me").unwrap();
+        let token = Arc::new(
+            Token::parse(b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n")
+                .unwrap(),
+        );
+        let error = serve_unix(&path, token, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
     async fn serves_handshake_and_ping() {
         let path = socket_path();
         let shutdown = CancellationToken::new();
@@ -159,6 +192,9 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert!(metadata.file_type().is_socket());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
         let mut stream = UnixStream::connect(&path).await.unwrap();
         send(
             &mut stream,
