@@ -12,6 +12,7 @@ mod context;
 mod decisions;
 mod desktop_events;
 mod desktop_protocol;
+mod desktop_server;
 mod embeddings;
 mod facts;
 mod gateway;
