@@ -82,6 +82,24 @@ describe('ModelIcon', () => {
     expect(model.get('img').attributes('src')).toBe(deepseekIcon)
   })
 
+  it('gives bf16.ai its color mark only for exact or bf16/ prefixed ids', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const bf16Icon = (await import('@/assets/llm-icons/bf16.svg?url')).default
+    const deepseekIcon = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'bf16', isDark: true } })
+    const router = mount(ModelIcon, { props: { modelId: 'bf16/auto' } })
+    const model = mount(ModelIcon, {
+      props: { modelId: 'deepseek/deepseek-v4.1-flash-uncensored' }
+    })
+    const quantSuffix = mount(ModelIcon, { props: { modelId: 'example-7b-bf16' } })
+
+    expect(provider.get('img').attributes('src')).toBe(bf16Icon)
+    expect(provider.get('img').classes()).not.toContain('invert')
+    expect(router.get('img').attributes('src')).toBe(bf16Icon)
+    expect(model.get('img').attributes('src')).toBe(deepseekIcon)
+    expect(quantSuffix.get('img').attributes('alt')).toBe('default')
+  })
+
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default

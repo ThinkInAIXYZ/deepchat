@@ -77,6 +77,7 @@ import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
 import ruapiIcon from '@/assets/llm-icons/ruapi.png?url'
 import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
 import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
+import bf16Icon from '@/assets/llm-icons/bf16.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -262,6 +263,7 @@ export const modelIcons = {
   ruapi: ruapiIcon,
   amuxai: amuxaiIcon,
   inferencenet: inferencenetIcon,
+  bf16: bf16Icon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -330,8 +332,8 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
   }
 
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
-    key === 'infer'
-      ? normalizedSource === 'infer' || normalizedSource.startsWith('infer/')
+    key === 'infer' || key === 'bf16'
+      ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
       : normalizedSource.includes(key)
   )
   if (matchedIconKey) {
