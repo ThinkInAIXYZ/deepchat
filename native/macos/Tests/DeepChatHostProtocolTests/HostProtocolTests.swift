@@ -1,0 +1,29 @@
+import Foundation
+import Testing
+
+@testable import DeepChatHostProtocol
+
+@Test func encodesRustCompatibleHandshake() throws {
+  let request = HostRequest.handshake(
+    HandshakeRequest(productVersion: "1.0.0", nonce: "nonce", capabilityScope: ["ping"]))
+  let frame = try FrameCodec.encode(request)
+  let json = try JSONSerialization.jsonObject(with: frame.dropFirst(4)) as? [String: Any]
+  #expect(json?["kind"] as? String == "handshake")
+  #expect(json?["protocolVersion"] as? Int == 1)
+  #expect(try FrameCodec.decode(HostRequest.self, from: frame) == request)
+}
+
+@Test func decodesErrorResponse() throws {
+  let payload = #"{"kind":"error","code":"unsupported_version","message":"no"}"#
+  var frame = Data([0, 0, 0, UInt8(payload.utf8.count)])
+  frame.append(Data(payload.utf8))
+  #expect(
+    try FrameCodec.decode(HostResponse.self, from: frame)
+      == .error(code: .unsupportedVersion, message: "no"))
+}
+
+@Test func rejectsTruncatedFrame() {
+  #expect(throws: FrameError.truncated) {
+    try FrameCodec.decode(HostResponse.self, from: Data([0, 0, 0, 2, 123]))
+  }
+}
