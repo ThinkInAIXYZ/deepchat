@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.0-beta.4 (2026-12-10)
+- Applied model-specific temperature and top-P policies across chat, completion, auxiliary, and transcription requests, with clearer provider error details.
+- 在聊天、补全、辅助模型和转写请求中应用模型专属的 temperature 与 top-P 策略，并保留更清晰的供应商错误详情。
+
 ## v1.2.0-beta.3 (2026-12-10)
 - Added Inference.net, Impact Relay, RuAPI, TopxAI, bf16.ai, and Lunomi as built-in providers.
 - Added WebDAV as a cloud backup destination with connection testing, upload, and restore on another installation.
