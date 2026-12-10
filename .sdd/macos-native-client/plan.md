@@ -63,8 +63,9 @@
   - 握手校验 token（常量时间比较）、协议版本、nonce；未握手或 token 错误返回 `unauthorized` 并断开。
   - 已实现 handshake、ping、cancel（目前只回执）；Rust 单测与 Swift↔Rust 端到端测试通过。
 - [x] Swift 客户端探针：`native/macos` Swift Package（`DeepChatHostProtocol`），含帧编解码、token 生成、阻塞式 Unix socket 客户端（关闭 SIGPIPE）。
-- [ ] 原型补齐：事件订阅与 sequence、请求级取消语义、build digest 校验。
-  - [x] Swift socket 读写与握手有可配置 deadline；HostLauncher 对启动超时、早退和退出升级有清理兜底。
+- [x] 事件帧合同：Swift/Rust 已实现 `subscribe`、`unsubscribe`、`event`、`gap`，sequence 使用 `u64`/`UInt64`，事件 payload 支持任意 JSON；standalone host 在尚未接 runtime 时返回明确错误。
+- [ ] 原型补齐：将事件订阅连接到 `desktop_events` runtime registry，并实现 sequence 回放、gap 和连接断开清理。
+- [ ] 请求级取消语义、build digest 校验。
 - [ ] 将 desktop-server 接入 app-server 进程（当前为独立子命令，未连接 dim runtime）。
 - [ ] 在真实 Electron profile 副本上验证数据库、safeStorage、native profile 和 provider migration。
 - [x] 已验证 Rust host 启动超时/早退、协议不兼容、cancel 回执、stdin 关闭优雅退出，以及 Swift 静默 socket 对端 deadline。
