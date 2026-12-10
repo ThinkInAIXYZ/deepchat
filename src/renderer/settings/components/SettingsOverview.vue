@@ -53,7 +53,7 @@
         interactive
         @select="openRoute('settings-deepchat-agents')"
       />
-      <Card class="min-w-0 border-none bg-card shadow-none">
+      <Card class="min-w-0 bg-card">
         <CardHeader class="gap-2 pb-2">
           <div class="flex items-center justify-between gap-3">
             <CardDescription class="truncate">
@@ -68,7 +68,7 @@
               v-for="task in quickTasks"
               :key="task.key"
               type="button"
-              class="flex h-8 min-w-0 items-center gap-2 rounded-md bg-card/60 px-2 text-start text-xs transition-colors hover:bg-card"
+              class="flex h-8 min-w-0 items-center gap-2 rounded-md bg-muted/50 px-2 text-start text-xs transition-colors hover:bg-muted"
               :title="t(task.descriptionKey)"
               @click="openRoute(task.routeName)"
             >
@@ -93,7 +93,6 @@
     </section>
 
     <SettingsSectionCard
-      class="border-none bg-card shadow-none"
       :title="t('settings.controlCenter.activity.title')"
       :description="t('settings.controlCenter.activity.description')"
     >

@@ -1,9 +1,5 @@
 <template>
-  <SettingsPageShell
-    :title="t('settings.shortcuts.title')"
-    :eyebrow="t('settings.controlCenter.groups.system')"
-    data-testid="settings-shortcut-page"
-  >
+  <SettingsPageShell :title="t('settings.shortcuts.title')" data-testid="settings-shortcut-page">
     <template #actions>
       <DcButton variant="outline" size="sm" @click="resetShortcutKeys()">
         <Spinner v-if="resetLoading" class="mr-1 size-4" data-icon="inline-start" />
@@ -12,25 +8,26 @@
       </DcButton>
     </template>
 
-    <div class="flex flex-col gap-4">
+    <div class="divide-y divide-border border-y border-border">
       <div
         v-for="shortcut in shortcuts"
         :key="shortcut.id"
         :data-testid="`shortcut-row-${shortcut.id}`"
-        class="flex flex-row items-center"
+        class="group flex flex-row items-center justify-between gap-4 py-3"
       >
-        <span class="flex flex-row items-center gap-2 grow" :dir="languageStore.dir">
-          <Icon :icon="shortcut.icon" class="w-4 h-4 text-muted-foreground" />
-          <span class="text-sm font-medium">{{ t(shortcut.label) }}</span>
+        <span class="flex min-w-0 flex-1 flex-row items-center gap-3" :dir="languageStore.dir">
+          <Icon :icon="shortcut.icon" class="size-4 shrink-0 text-muted-foreground" />
+          <span class="truncate text-sm font-medium leading-5">{{ t(shortcut.label) }}</span>
         </span>
 
-        <div class="shrink-0 min-w-[240px]" :data-testid="`shortcut-value-${shortcut.id}`">
+        <div class="min-w-[240px] shrink-0" :data-testid="`shortcut-value-${shortcut.id}`">
           <div
-            class="group flex items-center gap-3 rounded-md border bg-background/60 px-3 transition"
+            class="flex min-h-8 items-center gap-3 rounded-md border px-2.5 transition-colors"
             :class="{
-              'border-primary ring-2 ring-primary/50':
+              'border-transparent': recordingShortcutId !== shortcut.id,
+              'border-primary bg-background ring-2 ring-primary/50':
                 recordingShortcutId === shortcut.id && !shortcutError,
-              'border-destructive ring-2 ring-destructive/50':
+              'border-destructive bg-background ring-2 ring-destructive/50':
                 recordingShortcutId === shortcut.id && shortcutError,
               'opacity-60': shortcut.disabled
             }"

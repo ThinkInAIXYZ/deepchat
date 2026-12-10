@@ -5,16 +5,11 @@
         {{ t('common.skipToContent') }}
       </button>
       <div
-        class="w-full h-9 window-drag-region shrink-0 justify-end flex flex-row relative border border-b-0 border-window-inner-border box-border rounded-t-[10px]"
-        :class="[
-          isMacOS ? '' : 'rounded-t-none',
-          isMacOS ? 'bg-window-background' : 'bg-window-background/10'
-        ]"
+        class="w-full h-9 window-drag-region shrink-0 justify-end flex flex-row relative bg-sidebar"
       >
-        <div class="absolute bottom-0 left-0 w-full h-[1px] bg-border z-10"></div>
         <DcButton
           v-if="!isMacOS"
-          class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-red-700/80 hover:text-white text-xs font-medium text-foreground flex items-center justify-center transition-all duration-200 group"
+          class="window-no-drag-region shrink-0 w-12 bg-transparent shadow-none rounded-none hover:bg-destructive hover:text-destructive-foreground text-xs font-medium text-foreground flex items-center justify-center transition-colors motion-reduce:transition-none group"
           :tooltip="t('common.close')"
           :aria-label="t('common.close')"
           @click="closeWindow"
@@ -22,20 +17,20 @@
           <CloseIcon class="h-3! w-3!" />
         </DcButton>
       </div>
-      <div class="w-full h-0 flex-1 flex flex-row bg-sidebar relative">
-        <div
-          class="border-x border-b border-window-inner-border rounded-b-[10px] absolute z-10 top-0 left-0 bottom-0 right-0 pointer-events-none"
-        ></div>
+      <div
+        class="w-full h-0 flex-1 flex flex-row bg-sidebar relative overflow-hidden pb-1.5 pe-1.5"
+        :dir="languageStore.dir"
+      >
         <nav
           :aria-label="t('routes.settings')"
           data-testid="settings-navigation"
           class="flex h-full w-52 shrink-0 flex-col bg-sidebar sm:w-60"
         >
-          <div class="shrink-0 space-y-3 px-3 pb-4 pt-3">
+          <div class="shrink-0 space-y-2 px-3 pb-3 pt-1">
             <DcButton
               variant="ghost"
               icon="lucide:arrow-left"
-              class="w-full justify-start text-sm font-normal"
+              class="h-8 w-full justify-start gap-2 px-2.5 text-sm font-normal text-muted-foreground hover:text-foreground"
               @click="closeWindow"
             >
               {{ t('settings.common.returnToChat') }}
@@ -43,7 +38,7 @@
             <div class="relative">
               <Icon
                 icon="lucide:search"
-                class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
               />
               <Input
                 v-model="navigationQuery"
@@ -51,7 +46,7 @@
                 type="search"
                 :aria-label="t('settings.common.navigationSearch')"
                 :placeholder="t('settings.common.navigationSearch')"
-                class="h-9 bg-card pl-9"
+                class="h-8 border-border bg-card pl-8"
                 @keydown.esc.prevent="navigationQuery = ''"
               />
             </div>
@@ -62,7 +57,7 @@
               :key="group.key"
               class="mb-5 flex flex-col gap-1"
             >
-              <div class="px-2 text-xs font-medium text-muted-foreground">
+              <div class="px-2.5 text-xs font-medium text-muted-foreground">
                 {{ t(group.titleKey) }}
               </div>
               <div class="flex flex-col gap-1">
@@ -72,10 +67,10 @@
                   type="button"
                   :data-testid="getSettingsTabTestId(setting.name)"
                   :class="[
-                    'flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-start transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring',
+                    'flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md border px-2.5 py-1.5 text-start transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                     route.name === setting.name
-                      ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
-                      : 'font-normal text-sidebar-foreground',
+                      ? 'border-sidebar-border bg-card font-medium text-card-foreground shadow-[var(--dc-panel-shadow)]'
+                      : 'border-transparent font-normal text-sidebar-foreground hover:bg-sidebar-accent',
                     pendingRouteName === setting.name ? 'cursor-wait' : ''
                   ]"
                   :aria-busy="pendingRouteName === setting.name"
@@ -88,7 +83,14 @@
                     v-if="pendingRouteName === setting.name"
                     class="size-4 shrink-0 text-muted-foreground"
                   />
-                  <Icon v-else :icon="setting.icon" class="size-4 shrink-0 text-muted-foreground" />
+                  <Icon
+                    v-else
+                    :icon="setting.icon"
+                    class="size-4 shrink-0"
+                    :class="
+                      route.name === setting.name ? 'text-foreground' : 'text-muted-foreground'
+                    "
+                  />
                   <span class="min-w-0 truncate text-sm" :title="t(setting.title)">{{
                     t(setting.title)
                   }}</span>
@@ -98,7 +100,7 @@
             <p
               v-if="filteredSettingGroups.length === 0"
               role="status"
-              class="px-2 py-6 text-sm text-muted-foreground"
+              class="px-2.5 py-6 text-sm text-muted-foreground"
             >
               {{ t('settings.common.navigationSearchEmpty') }}
             </p>
@@ -108,7 +110,7 @@
           ref="settingsContent"
           tabindex="-1"
           :aria-label="title || t('routes.settings')"
-          class="min-w-0 min-h-0 flex-1 overflow-hidden rounded-ss-[10px] border-s border-t border-border bg-background"
+          class="min-w-0 min-h-0 flex-1 overflow-hidden rounded-xl border border-border bg-background shadow-[var(--dc-panel-shadow)]"
         >
           <RouterView />
         </main>

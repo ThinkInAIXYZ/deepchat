@@ -4,215 +4,224 @@
     :title="t('settings.data.privacyTitle')"
     :description="t('settings.data.privacyDescription')"
   >
-    <div class="flex w-full flex-col gap-4">
-      <div data-testid="backup-sync-section" class="rounded-xl border border-border bg-card/30 p-4">
-        <div class="flex flex-col gap-4">
-          <div
-            class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
-            :dir="languageStore.dir"
-          >
-            <span class="flex flex-row items-center gap-2">
-              <Icon icon="lucide:refresh-cw" class="h-4 w-4 text-muted-foreground" />
-              <span class="text-sm font-medium">{{ t('settings.data.syncEnable') }}</span>
-            </span>
-            <div class="shrink-0">
-              <Switch
-                :model-value="syncEnabled"
-                :aria-label="t('settings.data.syncEnable')"
-                :disabled="isSyncInteractionDisabled"
-                @update:model-value="handleSyncEnabledChange"
-              />
-            </div>
-          </div>
-
-          <div
-            class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"
-            :dir="languageStore.dir"
-          >
-            <span class="flex flex-row items-center gap-2">
-              <Icon icon="lucide:folder" class="h-4 w-4 text-muted-foreground" />
-              <span class="text-sm font-medium">{{ t('settings.data.syncFolder') }}</span>
-            </span>
-            <div class="flex w-full gap-2 lg:w-96">
-              <button
-                type="button"
-                :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
-                class="h-8 w-full truncate rounded-md border border-input bg-background px-3 text-left text-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                @click="handleSelectSyncFolder"
-              >
-                <span class="sr-only">{{ t('settings.data.syncFolder') }}: </span
-                >{{ syncFolderPath }}
-              </button>
-              <DcButton
-                size="icon-sm"
-                variant="outline"
-                :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
-                :tooltip="t('settings.data.openSyncFolder')"
-                @click="handleOpenSyncFolder"
-              >
-                <Icon icon="lucide:external-link" class="h-4 w-4" />
-              </DcButton>
-            </div>
-          </div>
-
-          <div
-            class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-            :dir="languageStore.dir"
-          >
-            <span class="flex flex-row items-center gap-2">
-              <Icon icon="lucide:clock" class="h-4 w-4 text-muted-foreground" />
-              <span class="text-sm font-medium">{{ t('settings.data.lastSyncTime') }}</span>
-            </span>
-            <span class="text-sm text-muted-foreground">
-              {{
-                !syncStore.lastSyncTime
-                  ? t('settings.data.never')
-                  : new Date(syncStore.lastSyncTime).toLocaleString()
-              }}
-            </span>
-          </div>
-
-          <div class="flex flex-col gap-2 sm:flex-row">
-            <DcButton
-              variant="outline"
-              class="w-full sm:w-auto"
+    <div class="flex w-full flex-col gap-8">
+      <div data-testid="backup-sync-section" class="flex flex-col gap-8">
+        <section class="flex flex-col gap-2">
+          <h2 class="text-xs font-semibold text-muted-foreground" :dir="languageStore.dir">
+            {{ t('settings.data.syncSectionTitle') }}
+          </h2>
+          <div class="divide-y divide-border border-y border-border">
+            <div
+              class="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between"
               :dir="languageStore.dir"
-              :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
-              @click="handleBackup"
             >
-              <Spinner v-if="syncStore.isBackingUp" class="size-4 text-muted-foreground" />
-              <Icon v-else icon="lucide:save" class="size-4 text-muted-foreground" />
-              <span class="text-sm font-medium">
+              <span class="flex flex-row items-center gap-3">
+                <Icon icon="lucide:refresh-cw" class="size-4 shrink-0 text-muted-foreground" />
+                <span class="text-sm font-medium">{{ t('settings.data.syncEnable') }}</span>
+              </span>
+              <div class="shrink-0">
+                <Switch
+                  :model-value="syncEnabled"
+                  :aria-label="t('settings.data.syncEnable')"
+                  :disabled="isSyncInteractionDisabled"
+                  @update:model-value="handleSyncEnabledChange"
+                />
+              </div>
+            </div>
+
+            <div
+              class="flex flex-col gap-3 py-3.5 lg:flex-row lg:items-center lg:justify-between"
+              :dir="languageStore.dir"
+            >
+              <span class="flex flex-row items-center gap-3">
+                <Icon icon="lucide:folder" class="size-4 shrink-0 text-muted-foreground" />
+                <span class="text-sm font-medium">{{ t('settings.data.syncFolder') }}</span>
+              </span>
+              <div class="flex w-full gap-2 lg:w-96">
+                <button
+                  type="button"
+                  :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
+                  class="h-8 w-full truncate rounded-md border border-border bg-background px-3 text-left text-sm shadow-(--dc-field-shadow) transition-colors hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                  @click="handleSelectSyncFolder"
+                >
+                  <span class="sr-only">{{ t('settings.data.syncFolder') }}: </span
+                  >{{ syncFolderPath }}
+                </button>
+                <DcButton
+                  size="icon-sm"
+                  variant="outline"
+                  :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
+                  :tooltip="t('settings.data.openSyncFolder')"
+                  @click="handleOpenSyncFolder"
+                >
+                  <Icon icon="lucide:external-link" class="h-4 w-4" />
+                </DcButton>
+              </div>
+            </div>
+
+            <div
+              class="flex flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+              :dir="languageStore.dir"
+            >
+              <span class="flex flex-row items-center gap-3">
+                <Icon icon="lucide:clock" class="size-4 shrink-0 text-muted-foreground" />
+                <span class="text-sm font-medium">{{ t('settings.data.lastSyncTime') }}</span>
+              </span>
+              <span class="text-sm text-muted-foreground">
                 {{
-                  syncStore.isBackingUp
-                    ? t('settings.data.backingUp')
-                    : t('settings.data.startBackup')
+                  !syncStore.lastSyncTime
+                    ? t('settings.data.never')
+                    : new Date(syncStore.lastSyncTime).toLocaleString()
                 }}
               </span>
-            </DcButton>
-
-            <Dialog :open="isImportDialogOpen" @update:open="handleImportDialogOpenChange">
-              <DialogTrigger as-child>
-                <DcButton
-                  variant="outline"
-                  class="w-full sm:w-auto"
-                  :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
-                  :dir="languageStore.dir"
-                >
-                  <Icon icon="lucide:download" class="h-4 w-4 text-muted-foreground" />
-                  <span class="text-sm font-medium">{{ t('settings.data.importData') }}</span>
-                </DcButton>
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>{{ t('settings.data.importConfirmTitle') }}</DialogTitle>
-                  <DialogDescription>
-                    {{ t('settings.data.importConfirmDescription') }}
-                  </DialogDescription>
-                </DialogHeader>
-                <div class="flex flex-col gap-4 px-4 pb-4">
-                  <div class="flex flex-col gap-2">
-                    <Label class="text-sm font-medium" :dir="languageStore.dir">
-                      {{ t('settings.data.backupSelectLabel') }}
-                    </Label>
-                    <Select
-                      v-model="selectedBackup"
-                      :disabled="syncStore.isImporting || !availableBackups.length"
-                    >
-                      <SelectTrigger
-                        :aria-label="t('settings.data.selectBackupPlaceholder')"
-                        class="h-8!"
-                        :dir="languageStore.dir"
-                      >
-                        <SelectValue :placeholder="t('settings.data.selectBackupPlaceholder')" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="backup in availableBackups"
-                          :key="backup.fileName"
-                          :value="backup.fileName"
-                          :dir="languageStore.dir"
-                        >
-                          {{ formatBackupLabel(backup.fileName, backup.createdAt, backup.size) }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <p class="text-xs text-muted-foreground" :dir="languageStore.dir">
-                      {{
-                        availableBackups.length
-                          ? t('settings.data.backupSelectDescription')
-                          : t('settings.data.noBackupsAvailable')
-                      }}
-                    </p>
-                  </div>
-
-                  <div class="flex flex-col gap-1.5">
-                    <Label for="legacy-backup-password">{{
-                      t('settings.data.legacyBackupPassword')
-                    }}</Label>
-                    <Input
-                      id="legacy-backup-password"
-                      v-model="legacyBackupPassword"
-                      type="password"
-                      autocomplete="off"
-                      :disabled="syncStore.isImporting"
-                    />
-                  </div>
-                  <RadioGroup
-                    v-model="importMode"
-                    :aria-label="t('settings.data.importData')"
-                    :disabled="syncStore.isImporting"
-                    class="flex flex-col gap-2"
-                  >
-                    <div class="flex items-center space-x-2">
-                      <RadioGroupItem :id="`${importModeId}-increment`" value="increment" />
-                      <Label :for="`${importModeId}-increment`">{{
-                        t('settings.data.incrementImport')
-                      }}</Label>
-                    </div>
-                    <div class="flex items-center space-x-2">
-                      <RadioGroupItem :id="`${importModeId}-overwrite`" value="overwrite" />
-                      <Label :for="`${importModeId}-overwrite`">{{
-                        t('settings.data.overwriteImport')
-                      }}</Label>
-                    </div>
-                  </RadioGroup>
-                </div>
-                <DialogFooter>
-                  <DcButton
-                    variant="outline"
-                    :disabled="syncStore.isImporting"
-                    @click="closeImportDialog"
-                  >
-                    {{ t('dialog.cancel') }}
-                  </DcButton>
-                  <DcButton
-                    variant="default"
-                    :disabled="syncStore.isImporting || !selectedBackup"
-                    @click="handleImport"
-                  >
-                    {{
-                      syncStore.isImporting
-                        ? t('settings.data.importing')
-                        : t('settings.data.confirmImport')
-                    }}
-                  </DcButton>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
-          </div>
-
-          <div class="flex flex-col gap-4 border-t border-border pt-4" :dir="languageStore.dir">
-            <div class="flex flex-col gap-1">
-              <span class="flex flex-row items-center gap-2">
-                <Icon icon="lucide:cloud" class="h-4 w-4 text-muted-foreground" />
-                <span class="text-sm font-medium">{{ t('sync.tunnel.syncTitle') }}</span>
-              </span>
-              <p class="text-xs text-muted-foreground">
-                {{ t('sync.tunnel.syncDescription') }}
-              </p>
             </div>
 
+            <div class="flex flex-col gap-2 py-3.5 sm:flex-row">
+              <DcButton
+                variant="outline"
+                size="sm"
+                class="w-full sm:w-auto"
+                :dir="languageStore.dir"
+                :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
+                @click="handleBackup"
+              >
+                <Spinner v-if="syncStore.isBackingUp" class="size-4 text-muted-foreground" />
+                <Icon v-else icon="lucide:save" class="size-4 text-muted-foreground" />
+                <span class="text-sm font-medium">
+                  {{
+                    syncStore.isBackingUp
+                      ? t('settings.data.backingUp')
+                      : t('settings.data.startBackup')
+                  }}
+                </span>
+              </DcButton>
+
+              <Dialog :open="isImportDialogOpen" @update:open="handleImportDialogOpenChange">
+                <DialogTrigger as-child>
+                  <DcButton
+                    variant="outline"
+                    size="sm"
+                    class="w-full sm:w-auto"
+                    :disabled="!syncStore.syncEnabled || isSyncInteractionDisabled"
+                    :dir="languageStore.dir"
+                  >
+                    <Icon icon="lucide:download" class="h-4 w-4 text-muted-foreground" />
+                    <span class="text-sm font-medium">{{ t('settings.data.importData') }}</span>
+                  </DcButton>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>{{ t('settings.data.importConfirmTitle') }}</DialogTitle>
+                    <DialogDescription>
+                      {{ t('settings.data.importConfirmDescription') }}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div class="flex flex-col gap-4 px-4 pb-4">
+                    <div class="flex flex-col gap-2">
+                      <Label class="text-sm font-medium" :dir="languageStore.dir">
+                        {{ t('settings.data.backupSelectLabel') }}
+                      </Label>
+                      <Select
+                        v-model="selectedBackup"
+                        :disabled="syncStore.isImporting || !availableBackups.length"
+                      >
+                        <SelectTrigger
+                          :aria-label="t('settings.data.selectBackupPlaceholder')"
+                          class="h-8!"
+                          :dir="languageStore.dir"
+                        >
+                          <SelectValue :placeholder="t('settings.data.selectBackupPlaceholder')" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem
+                            v-for="backup in availableBackups"
+                            :key="backup.fileName"
+                            :value="backup.fileName"
+                            :dir="languageStore.dir"
+                          >
+                            {{ formatBackupLabel(backup.fileName, backup.createdAt, backup.size) }}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p class="text-xs text-muted-foreground" :dir="languageStore.dir">
+                        {{
+                          availableBackups.length
+                            ? t('settings.data.backupSelectDescription')
+                            : t('settings.data.noBackupsAvailable')
+                        }}
+                      </p>
+                    </div>
+
+                    <div class="flex flex-col gap-1.5">
+                      <Label for="legacy-backup-password">{{
+                        t('settings.data.legacyBackupPassword')
+                      }}</Label>
+                      <Input
+                        id="legacy-backup-password"
+                        v-model="legacyBackupPassword"
+                        type="password"
+                        autocomplete="off"
+                        :disabled="syncStore.isImporting"
+                      />
+                    </div>
+                    <RadioGroup
+                      v-model="importMode"
+                      :aria-label="t('settings.data.importData')"
+                      :disabled="syncStore.isImporting"
+                      class="flex flex-col gap-2"
+                    >
+                      <div class="flex items-center space-x-2">
+                        <RadioGroupItem :id="`${importModeId}-increment`" value="increment" />
+                        <Label :for="`${importModeId}-increment`">{{
+                          t('settings.data.incrementImport')
+                        }}</Label>
+                      </div>
+                      <div class="flex items-center space-x-2">
+                        <RadioGroupItem :id="`${importModeId}-overwrite`" value="overwrite" />
+                        <Label :for="`${importModeId}-overwrite`">{{
+                          t('settings.data.overwriteImport')
+                        }}</Label>
+                      </div>
+                    </RadioGroup>
+                  </div>
+                  <DialogFooter>
+                    <DcButton
+                      variant="outline"
+                      :disabled="syncStore.isImporting"
+                      @click="closeImportDialog"
+                    >
+                      {{ t('dialog.cancel') }}
+                    </DcButton>
+                    <DcButton
+                      variant="default"
+                      :disabled="syncStore.isImporting || !selectedBackup"
+                      @click="handleImport"
+                    >
+                      {{
+                        syncStore.isImporting
+                          ? t('settings.data.importing')
+                          : t('settings.data.confirmImport')
+                      }}
+                    </DcButton>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+            </div>
+          </div>
+        </section>
+
+        <section class="flex flex-col gap-3" :dir="languageStore.dir">
+          <div class="flex flex-col gap-1">
+            <span class="flex flex-row items-center gap-3">
+              <Icon icon="lucide:cloud" class="size-4 shrink-0 text-muted-foreground" />
+              <span class="text-sm font-medium">{{ t('sync.tunnel.syncTitle') }}</span>
+            </span>
+            <p class="pl-7 text-xs text-muted-foreground">
+              {{ t('sync.tunnel.syncDescription') }}
+            </p>
+          </div>
+
+          <div class="rounded-lg border border-border bg-muted/40 p-4">
             <Tabs v-model="syncTab" @update:model-value="onSyncTabChange">
               <TabsList class="flex h-auto w-fit max-w-full flex-wrap">
                 <TabsTrigger
@@ -613,295 +622,291 @@
               </TabsContent>
             </Tabs>
           </div>
-        </div>
+        </section>
       </div>
 
       <PrivacySettingsSection />
 
-      <div class="rounded-xl border border-border bg-card/30 p-4">
-        <div class="flex flex-col divide-y divide-border">
-          <div
-            ref="providerImportSectionRef"
-            class="flex flex-col gap-3 py-4 first:pt-0 lg:flex-row lg:items-center lg:justify-between"
-            :dir="languageStore.dir"
-          >
-            <div class="flex gap-3">
-              <Icon icon="lucide:download" class="mt-1 h-4 w-4 text-muted-foreground" />
-              <div class="flex flex-col gap-1">
-                <div class="text-sm font-medium">
-                  {{ t('settings.data.providerImport.entryTitle') }}
-                </div>
-                <p class="text-xs text-muted-foreground">
-                  {{ t('settings.data.providerImport.entryDescription') }}
-                </p>
+      <div class="flex flex-col divide-y divide-border border-y border-border">
+        <div
+          ref="providerImportSectionRef"
+          class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
+          :dir="languageStore.dir"
+        >
+          <div class="flex gap-3">
+            <Icon icon="lucide:download" class="mt-1 h-4 w-4 text-muted-foreground" />
+            <div class="flex flex-col gap-1">
+              <div class="text-sm font-medium">
+                {{ t('settings.data.providerImport.entryTitle') }}
               </div>
+              <p class="text-xs text-muted-foreground">
+                {{ t('settings.data.providerImport.entryDescription') }}
+              </p>
             </div>
+          </div>
+          <DcButton
+            variant="outline"
+            class="w-full shrink-0 lg:w-56"
+            :dir="languageStore.dir"
+            @click="openProviderImportDialog"
+          >
+            <Icon icon="lucide:download" class="h-4 w-4 text-muted-foreground" />
+            <span class="text-sm font-medium">
+              {{ t('settings.data.providerImport.entryButton') }}
+            </span>
+          </DcButton>
+        </div>
+
+        <div
+          data-testid="database-repair-section"
+          class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
+          :dir="languageStore.dir"
+        >
+          <div class="flex gap-3">
+            <Icon icon="lucide:database" class="mt-1 h-4 w-4 text-muted-foreground" />
+            <div class="flex flex-col gap-1">
+              <div class="text-sm font-medium">{{ t('settings.data.databaseRepair.title') }}</div>
+              <p class="text-xs text-muted-foreground">
+                {{ t('settings.data.databaseRepair.description') }}
+              </p>
+              <p v-if="repairSummaryText" class="text-xs text-muted-foreground">
+                {{
+                  t('settings.data.databaseRepair.lastResultLabel', {
+                    result: repairSummaryText
+                  })
+                }}
+              </p>
+              <p v-if="repairManualHintText" class="text-xs text-amber-600 dark:text-amber-400">
+                {{ repairManualHintText }}
+              </p>
+            </div>
+          </div>
+          <DcButton
+            data-testid="database-repair-button"
+            variant="outline"
+            class="w-full shrink-0 lg:w-56"
+            :disabled="isRepairActionDisabled"
+            :dir="languageStore.dir"
+            @click="runSchemaRepair()"
+          >
+            <Spinner v-if="isRepairing" class="size-4 text-muted-foreground" />
+            <Icon v-else icon="lucide:wrench" class="size-4 text-muted-foreground" />
+            <span class="text-sm font-medium">
+              {{
+                isRepairing
+                  ? t('settings.data.databaseRepair.running')
+                  : t('settings.data.databaseRepair.button')
+              }}
+            </span>
+          </DcButton>
+        </div>
+
+        <div
+          class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
+          :dir="languageStore.dir"
+        >
+          <div class="flex gap-3">
+            <Icon icon="lucide:refresh-cw" class="mt-1 h-4 w-4 text-muted-foreground" />
+            <div class="flex flex-col gap-1">
+              <div class="text-sm font-medium">
+                {{ t('settings.data.modelConfigUpdate.title') }}
+              </div>
+              <p class="text-xs text-muted-foreground">
+                {{ t('settings.data.modelConfigUpdate.descriptionPrefix') }}
+                <a
+                  class="inline-flex items-center gap-1 hover:text-primary"
+                  :href="PUBLIC_PROVIDER_CONF_URL"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  @click.prevent="openExternalLink(PUBLIC_PROVIDER_CONF_URL)"
+                >
+                  <span>{{ t('settings.data.modelConfigUpdate.linkLabel') }}</span>
+                  <Icon icon="lucide:external-link" class="h-3.5 w-3.5" />
+                </a>
+                {{ t('settings.data.modelConfigUpdate.descriptionSuffix') }}
+              </p>
+            </div>
+          </div>
+          <DcButton
+            variant="outline"
+            class="w-full shrink-0 lg:w-40"
+            :disabled="isUpdatingModelConfig"
+            :dir="languageStore.dir"
+            @click="handleRefreshProviderDb"
+          >
+            <Spinner v-if="isUpdatingModelConfig" class="size-4 text-muted-foreground" />
+            <Icon v-else icon="lucide:refresh-cw" class="size-4 text-muted-foreground" />
+            <span class="text-sm font-medium">
+              {{
+                isUpdatingModelConfig
+                  ? t('settings.data.modelConfigUpdate.updating')
+                  : t('settings.data.modelConfigUpdate.button')
+              }}
+            </span>
+          </DcButton>
+        </div>
+
+        <div
+          class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
+          :dir="languageStore.dir"
+        >
+          <div class="flex gap-3">
+            <Icon icon="lucide:rotate-ccw" class="mt-1 h-4 w-4 text-muted-foreground" />
+            <div class="flex flex-col gap-1">
+              <div class="text-sm font-medium">{{ t('settings.data.dangerZone.title') }}</div>
+              <p class="text-xs text-muted-foreground">
+                {{ t('settings.data.dangerZone.description') }}
+              </p>
+            </div>
+          </div>
+          <DcButton
+            variant="outline"
+            class="w-full shrink-0 justify-center border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive lg:w-40"
+            :disabled="isResetActionDisabled"
+            :dir="languageStore.dir"
+            data-testid="danger-zone-reset-entry"
+            aria-haspopup="dialog"
+            @click="openResetDialog"
+          >
+            <Icon icon="lucide:triangle-alert" class="h-4 w-4" />
+            <span class="text-sm font-medium">{{ t('settings.data.resetData') }}</span>
+          </DcButton>
+          <DcConfirmDialog
+            :open="isResetDialogOpen"
+            :title="t('settings.data.resetConfirmTitle')"
+            :description="t('settings.data.resetConfirmDescription')"
+            :confirm-label="
+              isResetting ? t('settings.data.resetting') : t('settings.data.confirmReset')
+            "
+            :busy="isResetting"
+            :disabled-confirm="isResetActionDisabled"
+            :confirm-attrs="{ 'data-testid': 'danger-zone-reset-confirm' }"
+            @update:open="handleResetDialogOpenChange"
+            @confirm="handleReset"
+            @cancel="closeResetDialog"
+          >
+            <div class="p-4">
+              <RadioGroup v-model="resetType" class="flex flex-col gap-3" :disabled="isResetting">
+                <div
+                  class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
+                  :class="resetType === 'chat' ? 'border-destructive/25 bg-destructive/5' : ''"
+                  data-testid="danger-zone-reset-option-chat"
+                  @click="selectResetType('chat')"
+                >
+                  <RadioGroupItem value="chat" id="reset-chat" class="mt-1" />
+                  <div class="flex flex-col">
+                    <Label for="reset-chat" class="font-medium">{{
+                      t('settings.data.resetChatData')
+                    }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t('settings.data.resetChatDataDesc') }}
+                    </p>
+                  </div>
+                </div>
+                <div
+                  class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
+                  :class="resetType === 'knowledge' ? 'border-destructive/25 bg-destructive/5' : ''"
+                  data-testid="danger-zone-reset-option-knowledge"
+                  @click="selectResetType('knowledge')"
+                >
+                  <RadioGroupItem value="knowledge" id="reset-knowledge" class="mt-1" />
+                  <div class="flex flex-col">
+                    <Label for="reset-knowledge" class="font-medium">{{
+                      t('settings.data.resetKnowledgeData')
+                    }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t('settings.data.resetKnowledgeDataDesc') }}
+                    </p>
+                  </div>
+                </div>
+                <div
+                  class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
+                  :class="resetType === 'config' ? 'border-destructive/25 bg-destructive/5' : ''"
+                  data-testid="danger-zone-reset-option-config"
+                  @click="selectResetType('config')"
+                >
+                  <RadioGroupItem value="config" id="reset-config" class="mt-1" />
+                  <div class="flex flex-col">
+                    <Label for="reset-config" class="font-medium">{{
+                      t('settings.data.resetConfig')
+                    }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t('settings.data.resetConfigDesc') }}
+                    </p>
+                  </div>
+                </div>
+                <div
+                  class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
+                  :class="resetType === 'all' ? 'border-destructive/25 bg-destructive/5' : ''"
+                  data-testid="danger-zone-reset-option-all"
+                  @click="selectResetType('all')"
+                >
+                  <RadioGroupItem value="all" id="reset-all" class="mt-1" />
+                  <div class="flex flex-col">
+                    <Label for="reset-all" class="font-medium">{{
+                      t('settings.data.resetAll')
+                    }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t('settings.data.resetAllDesc') }}
+                    </p>
+                  </div>
+                </div>
+              </RadioGroup>
+            </div>
+          </DcConfirmDialog>
+        </div>
+
+        <div
+          data-testid="yobrowser-sandbox-section"
+          class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
+          :dir="languageStore.dir"
+        >
+          <div class="flex gap-3">
+            <Icon icon="lucide:shield" class="mt-1 h-4 w-4 text-muted-foreground" />
+            <div class="flex flex-col gap-1">
+              <div class="text-sm font-medium">{{ t('settings.data.yoBrowser.title') }}</div>
+              <p class="text-xs text-muted-foreground">
+                {{ t('settings.data.yoBrowser.description') }}
+              </p>
+            </div>
+          </div>
+          <div class="flex w-full shrink-0 flex-col gap-2 lg:w-56">
+            <BrowserDataImportDialog />
             <DcButton
               variant="outline"
               class="w-full shrink-0 lg:w-56"
-              :dir="languageStore.dir"
-              @click="openProviderImportDialog"
+              :loading="isClearingSandbox"
+              icon="lucide:trash-2"
+              data-testid="yobrowser-clear-sandbox-button"
+              :disabled="isClearingSandbox"
+              @click="isClearSandboxDialogOpen = true"
             >
-              <Icon icon="lucide:download" class="h-4 w-4 text-muted-foreground" />
-              <span class="text-sm font-medium">
-                {{ t('settings.data.providerImport.entryButton') }}
-              </span>
-            </DcButton>
-          </div>
-
-          <div
-            data-testid="database-repair-section"
-            class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
-            :dir="languageStore.dir"
-          >
-            <div class="flex gap-3">
-              <Icon icon="lucide:database" class="mt-1 h-4 w-4 text-muted-foreground" />
-              <div class="flex flex-col gap-1">
-                <div class="text-sm font-medium">{{ t('settings.data.databaseRepair.title') }}</div>
-                <p class="text-xs text-muted-foreground">
-                  {{ t('settings.data.databaseRepair.description') }}
-                </p>
-                <p v-if="repairSummaryText" class="text-xs text-muted-foreground">
-                  {{
-                    t('settings.data.databaseRepair.lastResultLabel', {
-                      result: repairSummaryText
-                    })
-                  }}
-                </p>
-                <p v-if="repairManualHintText" class="text-xs text-amber-600 dark:text-amber-400">
-                  {{ repairManualHintText }}
-                </p>
-              </div>
-            </div>
-            <DcButton
-              data-testid="database-repair-button"
-              variant="outline"
-              class="w-full shrink-0 lg:w-56"
-              :disabled="isRepairActionDisabled"
-              :dir="languageStore.dir"
-              @click="runSchemaRepair()"
-            >
-              <Spinner v-if="isRepairing" class="size-4 text-muted-foreground" />
-              <Icon v-else icon="lucide:wrench" class="size-4 text-muted-foreground" />
               <span class="text-sm font-medium">
                 {{
-                  isRepairing
-                    ? t('settings.data.databaseRepair.running')
-                    : t('settings.data.databaseRepair.button')
-                }}
-              </span>
-            </DcButton>
-          </div>
-
-          <div
-            class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
-            :dir="languageStore.dir"
-          >
-            <div class="flex gap-3">
-              <Icon icon="lucide:refresh-cw" class="mt-1 h-4 w-4 text-muted-foreground" />
-              <div class="flex flex-col gap-1">
-                <div class="text-sm font-medium">
-                  {{ t('settings.data.modelConfigUpdate.title') }}
-                </div>
-                <p class="text-xs text-muted-foreground">
-                  {{ t('settings.data.modelConfigUpdate.descriptionPrefix') }}
-                  <a
-                    class="inline-flex items-center gap-1 hover:text-primary"
-                    :href="PUBLIC_PROVIDER_CONF_URL"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    @click.prevent="openExternalLink(PUBLIC_PROVIDER_CONF_URL)"
-                  >
-                    <span>{{ t('settings.data.modelConfigUpdate.linkLabel') }}</span>
-                    <Icon icon="lucide:external-link" class="h-3.5 w-3.5" />
-                  </a>
-                  {{ t('settings.data.modelConfigUpdate.descriptionSuffix') }}
-                </p>
-              </div>
-            </div>
-            <DcButton
-              variant="outline"
-              class="w-full shrink-0 lg:w-40"
-              :disabled="isUpdatingModelConfig"
-              :dir="languageStore.dir"
-              @click="handleRefreshProviderDb"
-            >
-              <Spinner v-if="isUpdatingModelConfig" class="size-4 text-muted-foreground" />
-              <Icon v-else icon="lucide:refresh-cw" class="size-4 text-muted-foreground" />
-              <span class="text-sm font-medium">
-                {{
-                  isUpdatingModelConfig
-                    ? t('settings.data.modelConfigUpdate.updating')
-                    : t('settings.data.modelConfigUpdate.button')
-                }}
-              </span>
-            </DcButton>
-          </div>
-
-          <div
-            class="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
-            :dir="languageStore.dir"
-          >
-            <div class="flex gap-3">
-              <Icon icon="lucide:rotate-ccw" class="mt-1 h-4 w-4 text-muted-foreground" />
-              <div class="flex flex-col gap-1">
-                <div class="text-sm font-medium">{{ t('settings.data.dangerZone.title') }}</div>
-                <p class="text-xs text-muted-foreground">
-                  {{ t('settings.data.dangerZone.description') }}
-                </p>
-              </div>
-            </div>
-            <DcButton
-              variant="outline"
-              class="w-full shrink-0 justify-center border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive lg:w-40"
-              :disabled="isResetActionDisabled"
-              :dir="languageStore.dir"
-              data-testid="danger-zone-reset-entry"
-              aria-haspopup="dialog"
-              @click="openResetDialog"
-            >
-              <Icon icon="lucide:triangle-alert" class="h-4 w-4" />
-              <span class="text-sm font-medium">{{ t('settings.data.resetData') }}</span>
-            </DcButton>
-            <DcConfirmDialog
-              :open="isResetDialogOpen"
-              :title="t('settings.data.resetConfirmTitle')"
-              :description="t('settings.data.resetConfirmDescription')"
-              :confirm-label="
-                isResetting ? t('settings.data.resetting') : t('settings.data.confirmReset')
-              "
-              :busy="isResetting"
-              :disabled-confirm="isResetActionDisabled"
-              :confirm-attrs="{ 'data-testid': 'danger-zone-reset-confirm' }"
-              @update:open="handleResetDialogOpenChange"
-              @confirm="handleReset"
-              @cancel="closeResetDialog"
-            >
-              <div class="p-4">
-                <RadioGroup v-model="resetType" class="flex flex-col gap-3" :disabled="isResetting">
-                  <div
-                    class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
-                    :class="resetType === 'chat' ? 'border-destructive/25 bg-destructive/5' : ''"
-                    data-testid="danger-zone-reset-option-chat"
-                    @click="selectResetType('chat')"
-                  >
-                    <RadioGroupItem value="chat" id="reset-chat" class="mt-1" />
-                    <div class="flex flex-col">
-                      <Label for="reset-chat" class="font-medium">{{
-                        t('settings.data.resetChatData')
-                      }}</Label>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t('settings.data.resetChatDataDesc') }}
-                      </p>
-                    </div>
-                  </div>
-                  <div
-                    class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
-                    :class="
-                      resetType === 'knowledge' ? 'border-destructive/25 bg-destructive/5' : ''
-                    "
-                    data-testid="danger-zone-reset-option-knowledge"
-                    @click="selectResetType('knowledge')"
-                  >
-                    <RadioGroupItem value="knowledge" id="reset-knowledge" class="mt-1" />
-                    <div class="flex flex-col">
-                      <Label for="reset-knowledge" class="font-medium">{{
-                        t('settings.data.resetKnowledgeData')
-                      }}</Label>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t('settings.data.resetKnowledgeDataDesc') }}
-                      </p>
-                    </div>
-                  </div>
-                  <div
-                    class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
-                    :class="resetType === 'config' ? 'border-destructive/25 bg-destructive/5' : ''"
-                    data-testid="danger-zone-reset-option-config"
-                    @click="selectResetType('config')"
-                  >
-                    <RadioGroupItem value="config" id="reset-config" class="mt-1" />
-                    <div class="flex flex-col">
-                      <Label for="reset-config" class="font-medium">{{
-                        t('settings.data.resetConfig')
-                      }}</Label>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t('settings.data.resetConfigDesc') }}
-                      </p>
-                    </div>
-                  </div>
-                  <div
-                    class="-m-2 flex cursor-pointer items-start space-x-3 rounded-lg border border-transparent p-2 transition-colors hover:bg-accent"
-                    :class="resetType === 'all' ? 'border-destructive/25 bg-destructive/5' : ''"
-                    data-testid="danger-zone-reset-option-all"
-                    @click="selectResetType('all')"
-                  >
-                    <RadioGroupItem value="all" id="reset-all" class="mt-1" />
-                    <div class="flex flex-col">
-                      <Label for="reset-all" class="font-medium">{{
-                        t('settings.data.resetAll')
-                      }}</Label>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t('settings.data.resetAllDesc') }}
-                      </p>
-                    </div>
-                  </div>
-                </RadioGroup>
-              </div>
-            </DcConfirmDialog>
-          </div>
-
-          <div
-            data-testid="yobrowser-sandbox-section"
-            class="flex flex-col gap-3 pt-4 lg:flex-row lg:items-center lg:justify-between"
-            :dir="languageStore.dir"
-          >
-            <div class="flex gap-3">
-              <Icon icon="lucide:shield" class="mt-1 h-4 w-4 text-muted-foreground" />
-              <div class="flex flex-col gap-1">
-                <div class="text-sm font-medium">{{ t('settings.data.yoBrowser.title') }}</div>
-                <p class="text-xs text-muted-foreground">
-                  {{ t('settings.data.yoBrowser.description') }}
-                </p>
-              </div>
-            </div>
-            <div class="flex w-full shrink-0 flex-col gap-2 lg:w-56">
-              <BrowserDataImportDialog />
-              <DcButton
-                variant="outline"
-                class="w-full shrink-0 lg:w-56"
-                :loading="isClearingSandbox"
-                icon="lucide:trash-2"
-                data-testid="yobrowser-clear-sandbox-button"
-                :disabled="isClearingSandbox"
-                @click="isClearSandboxDialogOpen = true"
-              >
-                <span class="text-sm font-medium">
-                  {{
-                    isClearingSandbox
-                      ? t('settings.data.yoBrowser.clearing')
-                      : t('settings.data.yoBrowser.clearButton')
-                  }}
-                </span>
-              </DcButton>
-              <DcConfirmDialog
-                :open="isClearSandboxDialogOpen"
-                :title="t('settings.data.yoBrowser.confirmTitle')"
-                :description="t('settings.data.yoBrowser.confirmDescription')"
-                :confirm-label="
                   isClearingSandbox
                     ? t('settings.data.yoBrowser.clearing')
-                    : t('settings.data.yoBrowser.confirmAction')
-                "
-                :busy="isClearingSandbox"
-                :confirm-attrs="{ 'data-testid': 'yobrowser-clear-sandbox-confirm' }"
-                @update:open="handleClearSandboxDialogOpenChange"
-                @confirm="handleClearSandboxData"
-              >
-                <p v-if="sandboxClearFailed" role="alert" class="text-sm text-destructive">
-                  {{ t('settings.data.yoBrowser.clearFailedTitle') }}
-                </p>
-              </DcConfirmDialog>
-            </div>
+                    : t('settings.data.yoBrowser.clearButton')
+                }}
+              </span>
+            </DcButton>
+            <DcConfirmDialog
+              :open="isClearSandboxDialogOpen"
+              :title="t('settings.data.yoBrowser.confirmTitle')"
+              :description="t('settings.data.yoBrowser.confirmDescription')"
+              :confirm-label="
+                isClearingSandbox
+                  ? t('settings.data.yoBrowser.clearing')
+                  : t('settings.data.yoBrowser.confirmAction')
+              "
+              :busy="isClearingSandbox"
+              :confirm-attrs="{ 'data-testid': 'yobrowser-clear-sandbox-confirm' }"
+              @update:open="handleClearSandboxDialogOpenChange"
+              @confirm="handleClearSandboxData"
+            >
+              <p v-if="sandboxClearFailed" role="alert" class="text-sm text-destructive">
+                {{ t('settings.data.yoBrowser.clearFailedTitle') }}
+              </p>
+            </DcConfirmDialog>
           </div>
         </div>
       </div>

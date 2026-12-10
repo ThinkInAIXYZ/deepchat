@@ -1,10 +1,10 @@
 <template>
-  <section class="flex flex-col gap-3 rounded-lg border border-border/60 bg-background/70 p-4">
-    <div class="flex items-start gap-3">
-      <div class="flex min-w-0 flex-1 items-start gap-2">
-        <Icon icon="lucide:shield" class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+  <section class="flex flex-col gap-3 border-y border-border py-5">
+    <div class="flex items-start gap-4">
+      <div class="flex min-w-0 flex-1 items-start gap-3">
+        <Icon icon="lucide:shield" class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div class="min-w-0">
-          <div :id="privacyModeLabelId" class="text-sm font-medium">
+          <div :id="privacyModeLabelId" class="text-sm font-medium leading-5">
             {{ t('settings.common.privacyMode') }}
           </div>
           <p :id="privacyModeDescriptionId" class="mt-1 text-xs leading-5 text-muted-foreground">
@@ -23,14 +23,14 @@
       />
     </div>
 
-    <ul class="list-disc space-y-1 pl-5 text-xs leading-5 text-muted-foreground">
+    <ul class="list-disc space-y-1 pl-11 text-xs leading-5 text-muted-foreground">
       <li>{{ t('settings.common.privacyModeAutoUpdate') }}</li>
       <li>{{ t('settings.common.privacyModeProviderDb') }}</li>
       <li>{{ t('settings.common.privacyModeAcpRegistry') }}</li>
       <li>{{ t('settings.common.privacyModeNpmRegistry') }}</li>
     </ul>
 
-    <div class="space-y-1 text-xs leading-5 text-muted-foreground">
+    <div class="space-y-1 pl-7 text-xs leading-5 text-muted-foreground">
       <p>{{ t('settings.common.privacyModeManualActions') }}</p>
       <p>{{ t('settings.common.privacyModeIntegrations') }}</p>
     </div>

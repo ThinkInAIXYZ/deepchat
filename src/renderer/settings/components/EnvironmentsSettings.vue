@@ -2,7 +2,6 @@
   <SettingsPageShell
     :title="t('settings.environments.title')"
     :description="t('settings.environments.description')"
-    :eyebrow="t('settings.controlCenter.groups.setup')"
     :scrollable="false"
     data-testid="settings-environments-page"
   >
@@ -19,14 +18,20 @@
       </DcButton>
     </template>
 
-    <div class="flex min-h-0 w-full flex-1 flex-col gap-3">
-      <div class="flex shrink-0 flex-wrap items-center gap-2 px-2">
+    <div class="flex min-h-0 w-full flex-1 flex-col gap-4">
+      <div
+        class="inline-flex w-fit shrink-0 flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-1"
+      >
         <DcButton
           variant="ghost"
           size="sm"
           data-testid="environments-active-tab"
           :aria-pressed="currentView === 'active'"
-          :class="currentView === 'active' ? 'bg-accent text-foreground' : 'text-muted-foreground'"
+          :class="
+            currentView === 'active'
+              ? 'h-7 bg-card text-foreground shadow-(--dc-field-shadow) hover:bg-card'
+              : 'h-7 text-muted-foreground hover:bg-transparent hover:text-foreground'
+          "
           @click="currentView = 'active'"
         >
           {{ t('settings.environments.tabs.active', { count: activeEnvironments.length }) }}
@@ -37,7 +42,9 @@
           data-testid="environments-archived-tab"
           :aria-pressed="currentView === 'archived'"
           :class="
-            currentView === 'archived' ? 'bg-accent text-foreground' : 'text-muted-foreground'
+            currentView === 'archived'
+              ? 'h-7 bg-card text-foreground shadow-(--dc-field-shadow) hover:bg-card'
+              : 'h-7 text-muted-foreground hover:bg-transparent hover:text-foreground'
           "
           @click="currentView = 'archived'"
         >
@@ -45,9 +52,12 @@
         </DcButton>
       </div>
 
-      <div v-if="currentView === 'active'" class="flex shrink-0 items-center gap-3 px-2 py-1">
-        <span class="flex items-center gap-2 text-sm font-medium text-foreground">
-          <Icon icon="lucide:folder-x" class="h-4 w-4 text-muted-foreground" />
+      <div
+        v-if="currentView === 'active'"
+        class="flex shrink-0 items-center gap-4 border-y border-border py-3"
+      >
+        <span class="flex items-center gap-3 text-sm font-medium text-foreground">
+          <Icon icon="lucide:folder-x" class="size-4 shrink-0 text-muted-foreground" />
           {{ t('settings.environments.actions.showMissing') }}
         </span>
         <div class="ml-auto">

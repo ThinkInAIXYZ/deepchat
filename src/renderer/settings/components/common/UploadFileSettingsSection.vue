@@ -1,27 +1,33 @@
 <template>
-  <div class="flex flex-row items-center gap-2 h-10">
-    <span class="flex flex-row items-center gap-2 grow w-full">
-      <Icon icon="lucide:file" class="w-4 h-4 text-muted-foreground" />
-      <span class="text-sm font-medium">{{ t('settings.common.fileMaxSize') }}</span>
-      <div class="text-xs text-muted-foreground ml-1">
-        {{ t('settings.common.fileMaxSizeHint') }}
+  <div class="flex min-h-14 w-full items-center justify-between gap-4">
+    <div class="flex min-w-0 flex-1 items-start gap-3">
+      <Icon icon="lucide:file" class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <div class="min-w-0 flex-1">
+        <div class="text-sm font-medium leading-5">{{ t('settings.common.fileMaxSize') }}</div>
+        <p class="mt-1 text-xs leading-5 text-muted-foreground">
+          {{ t('settings.common.fileMaxSizeHint') }}
+        </p>
       </div>
-    </span>
+    </div>
 
-    <div class="shrink-0 flex items-center gap-1">
+    <div
+      class="inline-flex h-8 shrink-0 items-center overflow-hidden rounded-md border border-border bg-card shadow-(--dc-field-shadow) transition-colors focus-within:border-ring"
+    >
       <DcButton
-        variant="outline"
+        variant="ghost"
         size="icon"
         icon="lucide:minus"
         icon-size="3"
         :aria-label="`${t('common.decrease')}: ${t('settings.common.fileMaxSize')}`"
         :tooltip="t('common.decrease')"
-        class="h-8 w-8"
+        class="h-full w-8 rounded-none border-0 shadow-none focus-visible:bg-accent focus-visible:-outline-offset-2"
         @click="decreaseFileMaxSize"
         :disabled="fileMaxSize <= minSize"
       />
 
-      <div class="relative">
+      <div
+        class="flex h-full items-center border-x border-border px-2 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-ring"
+      >
         <Input
           :aria-label="`${t('settings.common.fileMaxSize')} (MB)`"
           type="number"
@@ -29,25 +35,24 @@
           :max="maxSize"
           :model-value="fileMaxSize"
           @update:model-value="handleChange"
-          class="min-w-16 h-8 text-center text-sm font-semibold rounded px-2"
+          class="h-full w-10 border-0 bg-transparent px-0 text-center text-sm font-medium tabular-nums shadow-none focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0"
         />
+        <span class="select-none text-xs text-muted-foreground">{{ 'MB' }}</span>
       </div>
 
       <DcButton
-        variant="outline"
+        variant="ghost"
         size="icon"
         icon="lucide:plus"
         icon-size="3"
         :aria-label="`${t('common.increase')}: ${t('settings.common.fileMaxSize')}`"
         :tooltip="t('common.increase')"
-        class="h-8 w-8"
+        class="h-full w-8 rounded-none border-0 shadow-none focus-visible:bg-accent focus-visible:-outline-offset-2"
         @click="increaseFileMaxSize"
         :disabled="fileMaxSize >= maxSize"
       />
 
       <span role="status" class="sr-only">{{ fileMaxSize }} MB</span>
-
-      <span class="text-xs text-muted-foreground ml-1">{{ 'MB' }}</span>
     </div>
   </div>
 </template>
