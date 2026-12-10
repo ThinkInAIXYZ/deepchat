@@ -369,6 +369,8 @@ it('keeps custom headers behind immutable grants, including anonymous connection
 it.each([
   { apiType: 'ollama', apiKey: '', auth: 'anonymous' },
   { apiType: 'ollama', apiKey: 'cloud-key', auth: 'bearer' },
+  { apiType: 'lmstudio', apiKey: '', auth: 'anonymous' },
+  { apiType: 'lmstudio', apiKey: 'local-key', auth: 'bearer' },
   { apiType: 'openai-completions', apiKey: '', auth: 'anonymous' }
 ])(
   'adopts $apiType credentials with $auth and fences authentication changes',

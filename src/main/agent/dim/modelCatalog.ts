@@ -484,6 +484,7 @@ export class DimModelCatalog {
       !definition &&
       !anonymous &&
       !isOllama(provider) &&
+      !isLmStudio(provider) &&
       !copilot &&
       !jev &&
       !isVoiceAi(provider)
@@ -627,12 +628,16 @@ function isVoiceAi(provider: LLM_PROVIDER): boolean {
 function isOllama(provider: LLM_PROVIDER): boolean {
   return provider.apiType === 'ollama' || provider.id === 'ollama'
 }
+function isLmStudio(provider: LLM_PROVIDER): boolean {
+  return provider.apiType === 'lmstudio' || provider.id === 'lmstudio'
+}
 function isAnonymous(provider: LLM_PROVIDER): boolean {
   return (
     !provider.apiKey &&
     !isChatGPT(provider) &&
     !shouldUseXaiGrokOAuthFetch(provider) &&
     (isOllama(provider) ||
+      isLmStudio(provider) ||
       ['openai', 'openai-completions', 'openai-responses'].includes(provider.apiType ?? 'openai'))
   )
 }
