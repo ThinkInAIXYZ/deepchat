@@ -1,7 +1,7 @@
 # DeepChat tests
 
 Tests protect user workflows and maintained contracts. Completing a feature does not retire its
-regression coverage. Follow the repository's [validation policy](../docs/spec-driven-dev.md).
+regression coverage. Follow the repository's [validation rules](../docs/rules/verification-and-build.md).
 
 ## Scope and commands
 

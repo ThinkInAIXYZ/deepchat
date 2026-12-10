@@ -67,7 +67,7 @@ If a call is rate limited, wait for the service's retry time before trying again
 errors, check access to the endpoint and the plugin's diagnostic. Do not add an Authorization
 header to this anonymous example. For service limits and support, see the
 [Parallel Search MCP guide](https://docs.parallel.ai/integrations/mcp/search-mcp); for installation
-behavior, see DeepChat's [user-plugin guide](../../../docs/features/user-plugins/authoring.md).
+behavior, see DeepChat's [user-plugin guide](../README.md).
 
 These example files use DeepChat's [Apache-2.0 license](./LICENSE). Parallel operates the hosted
 service separately. I work at Parallel.

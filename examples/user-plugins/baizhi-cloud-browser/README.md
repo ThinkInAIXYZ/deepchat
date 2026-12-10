@@ -74,7 +74,7 @@ inputs. Avoid repeated retries of potentially billable tools.
 
 [Product](https://baizhibrowser.cloud/) ·
 [Integration materials](https://github.com/ctcbyzx/baizhi-cloud-browser) ·
-[DeepChat user-plugin guide](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/docs/features/user-plugins/authoring.md)
+[DeepChat user-plugin guide](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/examples/user-plugins/README.md)
 
 These example files use [Apache-2.0](./LICENSE), consistent with DeepChat. The hosted
 service is operated separately by Baizhi Cloud; its backend source is not included.

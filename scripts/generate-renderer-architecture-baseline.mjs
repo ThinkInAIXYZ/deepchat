@@ -6,7 +6,7 @@ const ROOT = process.cwd()
 const checkMode = process.argv.includes('--check')
 const REPORT_PATH = path.join(
   ROOT,
-  'docs/architecture/baselines/renderer-application-boundaries-baseline.json'
+  'scripts/baselines/renderer-application-boundaries-baseline.json'
 )
 
 const apps = [

@@ -74,7 +74,7 @@ Prefer running `pnpm run typecheck` before cutting the release branch. Run tests
 - Never click "Update branch" on the release PR.
 - Use `pnpm run release:ff -- release/<version> --tag v<version>` to publish after approval.
 
-Read [../../../docs/release-flow.md](../../../docs/release-flow.md) when you need the full repository policy or if the checklist and repo docs ever diverge.
+Read [the release channel rules](../../../docs/rules/release-channels.md) when you need the full repository policy or if the checklist and repo docs ever diverge.
 
 ## Common Recovery Case
 

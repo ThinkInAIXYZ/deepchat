@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { assertBaselineOutputSafety } from '../../../scripts/generate-architecture-baseline.mjs'
 
 const ROOT = process.cwd()
-const CANONICAL_OUTPUT = path.join(ROOT, 'docs/architecture/baselines')
+const CANONICAL_OUTPUT = path.join(ROOT, 'scripts/baselines')
 const CANONICAL_AGENT_BASELINE = path.join(
   CANONICAL_OUTPUT,
   'agent-system-layered-runtime-baseline.json'

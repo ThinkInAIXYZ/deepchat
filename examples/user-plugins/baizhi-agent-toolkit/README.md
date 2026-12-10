@@ -108,7 +108,7 @@ not auto-approve calls or override DeepChat's tool-selection and permission cont
 
 For service/account support, use the [Baizhi Cloud integration repository](https://github.com/chaitin/baizhi-agent-toolkit).
 For DeepChat installation behavior, see the repository's
-[user-plugin guide](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/docs/features/user-plugins/authoring.md).
+[user-plugin guide](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/examples/user-plugins/README.md).
 When reporting an issue, include versions and redacted diagnostics, never a real API key.
 
 These example files are licensed under [Apache-2.0](./LICENSE), consistent with DeepChat.

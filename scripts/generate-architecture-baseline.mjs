@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = process.cwd()
-const REPORT_DIR = path.join(ROOT, 'docs/architecture/baselines')
+const REPORT_DIR = path.join(ROOT, 'scripts/baselines')
 const execFileAsync = promisify(execFile)
 const AGENT_SYSTEM_SOURCE_ROOTS = [
   'src/main/agent/shared',
@@ -196,7 +196,7 @@ const RENDERER_QUARANTINE_ROOTS = []
 const RENDERER_QUARANTINE_EXIT_MAX_FILES = 0
 const BRIDGE_REGISTER_PATH = path.join(
   ROOT,
-  'docs/architecture/baselines/main-kernel-bridge-register.json'
+  'scripts/baselines/main-kernel-bridge-register.json'
 )
 
 const HOT_PATH_FILES = [
