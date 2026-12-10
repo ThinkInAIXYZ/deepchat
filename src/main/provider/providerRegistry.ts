@@ -1,5 +1,5 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
-import { TOPXAI_BASE_URL } from './providerEndpoints'
+import { LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
 import { RUAPI_BASE_URL } from './defaults'
 
@@ -809,6 +809,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       ...OPENAI_BASE,
       defaultBaseUrl: TOPXAI_BASE_URL,
       modelSource: 'topxai',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'lunomi',
+    // GET /v1/models requires a valid key (401 otherwise) and lists Lunomi's text chat models.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: LUNOMI_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
