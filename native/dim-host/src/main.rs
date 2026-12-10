@@ -11,6 +11,7 @@ mod child_mcp;
 mod context;
 mod decisions;
 mod desktop_events;
+mod desktop_protocol;
 mod embeddings;
 mod facts;
 mod gateway;
