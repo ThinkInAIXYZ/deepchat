@@ -60,7 +60,7 @@ Swift 与 Electron 使用同一 bundle ID、版本号和发布渠道。允许引
 
 ## macOS 基线
 
-最低 macOS 版本需要在实施前根据 SwiftUI/AppKit、Sparkle、Rust host、computer-use 权限和 universal binary 依赖矩阵确定。目标是在不过度提高系统要求的前提下使用当前 Apple 推荐 API。默认支持 Intel 与 Apple Silicon；是否以 universal app 或按架构产物分发需结合 Sparkle 和发布验证确定。
+最低 macOS 跟随当前 Electron 主版本：`electron` 43.8.3 的官方 README 写明支持 macOS Monterey (12) 及以上，因此 Swift 客户端的部署目标为 macOS 12。SwiftUI/AppKit、Sparkle、Rust host 和 computer-use 权限 API 必须在 macOS 12 上可用，或提供运行时降级。发布形态为 universal binary（Intel + Apple Silicon）。
 
 ## 验收标准
 

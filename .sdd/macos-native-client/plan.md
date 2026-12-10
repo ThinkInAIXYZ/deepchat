@@ -4,7 +4,7 @@
 
 ## 目标与边界
 
-从现有 `dev` 基线规划 macOS Swift/SwiftUI 客户端，使其替代 macOS Electron 壳，Linux/Windows 继续使用 Electron。此阶段只完成架构、协议、迁移、发布和验收设计，不实现 Swift 客户端或 Rust 协议。
+从现有 `dev` 基线规划并实现 macOS Swift/SwiftUI 客户端，使其替代 macOS Electron 壳，Linux/Windows 继续使用 Electron。当前处于第 7 节协议原型阶段。
 
 ## 实施切片
 
@@ -34,7 +34,8 @@
 
 ### 4. Swift UI 与原生能力
 
-- [ ] 以当前 Electron 主版本官方最低 macOS 支持版本为基线，核对 SwiftUI/AppKit、Sparkle、Rust host 和 computer-use 权限的交集。
+- [x] 以当前 Electron 主版本官方最低 macOS 支持版本为基线：Electron 43.8.3 为 macOS 12，Swift 包部署目标设为 macOS 12。
+- [ ] 核对 SwiftUI/AppKit、Sparkle、Rust host 和 computer-use 权限在 macOS 12 上的可用性。
 - [ ] 设计窗口、导航、会话、流式消息、编辑器、搜索、workspace、设置、菜单、快捷键、tray/menu bar 和辅助功能。
 - [ ] 设计 WKWebView browser overlay 的独立来源与 host bridge，盘点 computer-use 权限流程。
 - [ ] 定义 Swift UI 只消费协议投影、不直接访问 native storage/credential 的边界。
@@ -57,7 +58,13 @@
 
 ### 7. 迁移与协议验证原型
 
-- [ ] 先实现最小 Rust host 握手/能力/事件/取消原型和 Swift 客户端探针，不接入完整 UI。
+- [x] 最小 Rust host 握手原型：`deepchat-dim-host desktop-server --socket <path>`，stdin 首行传 64 位小写 hex token，关闭 stdin 即优雅退出并删除 socket。
+  - 帧格式：4 字节大端长度 + JSON，单帧上限 16 MiB；字段统一 camelCase，`kind` 为判别字段。
+  - 握手校验 token（常量时间比较）、协议版本、nonce；未握手或 token 错误返回 `unauthorized` 并断开。
+  - 已实现 handshake、ping、cancel（目前只回执）；Rust 单测与 Swift↔Rust 端到端测试通过。
+- [x] Swift 客户端探针：`native/macos` Swift Package（`DeepChatHostProtocol`），含帧编解码、token 生成、阻塞式 Unix socket 客户端（关闭 SIGPIPE）。
+- [ ] 原型补齐：事件订阅与 sequence、请求 deadline、真实取消语义、build digest 校验、host 崩溃与启动超时处理。
+- [ ] 将 desktop-server 接入 app-server 进程（当前为独立子命令，未连接 dim runtime）。
 - [ ] 在真实 Electron profile 副本上验证数据库、safeStorage、native profile 和 provider migration。
 - [ ] 验证 Rust host 崩溃、启动超时、协议不兼容、取消和优雅退出。
 - 完成条件：原型证明关键风险可解决，再进入正式实现；否则回到对应设计切片。
@@ -69,6 +76,13 @@
 - [ ] 逐项迁移 agent/ACP、MCP、media、OCR、computer use、workspace、memory、plugins/skills、sync/backup、CLI 和 overlay。
 - [ ] 最后切换 macOS 发布产物并停止 Electron macOS 发布。
 - 完成条件：功能矩阵全部通过真实 macOS 验收，Electron→Swift migration 和 Sparkle 更新闭环完成。
+
+## 本地验证命令
+
+- Rust：`rustup run 1.98.1 cargo test --manifest-path native/dim-host/Cargo.toml --bin deepchat-dim-host desktop_`（默认 stable 为 1.95 时低于 crate 要求的 1.98）。
+- Swift：先 `rustup run 1.98.1 cargo build --manifest-path native/dim-host/Cargo.toml`，再在 `native/macos` 下执行 `swift build --build-tests`，然后 `DEEPCHAT_DIM_HOST=<path>/native/dim-host/target/debug/deepchat-dim-host swift test --skip-build`。
+  - 只装 Command Line Tools 时，`swift test` 直接编译偶发找不到 `TestingMacros` 插件；先 build 再 `--skip-build` 可稳定运行。XCTest 在仅 CLT 环境不可用，测试使用 Swift Testing。
+  - 正式 App target、签名和 CI 需要完整 Xcode，本机当前未安装。
 
 ## 依赖
 
