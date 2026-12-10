@@ -5,7 +5,40 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
 
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Standalone probe entry: `desktop-server --socket <path>`. Exits when stdin closes.
+pub fn probe_main(mut args: impl Iterator<Item = String>) -> i32 {
+    let (Some(flag), Some(path), None) = (args.next(), args.next(), args.next()) else {
+        eprintln!("desktop-server requires --socket <path>");
+        return 2;
+    };
+    if flag != "--socket" {
+        eprintln!("desktop-server requires --socket <path>");
+        return 2;
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("desktop-server runtime failed: {error}");
+            return 1;
+        }
+    };
+    let shutdown = CancellationToken::new();
+    let stdin_shutdown = shutdown.clone();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        stdin_shutdown.cancel();
+    });
+    match runtime.block_on(serve_unix(path, shutdown)) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("desktop-server failed: {error}");
+            1
+        }
+    }
+}
 
 pub async fn serve_unix(
     socket_path: impl AsRef<Path>,
@@ -45,11 +78,7 @@ async fn accept_connections(listener: UnixListener, shutdown: CancellationToken)
 async fn handle_connection(mut stream: UnixStream, shutdown: CancellationToken) -> io::Result<()> {
     loop {
         let request: Request = read_frame(&mut stream).await?;
-        let response = match request {
-            Request::Handshake(request) => desktop_protocol::handle_handshake(request),
-            Request::Ping { request_id } => Response::Pong { request_id },
-            Request::Cancel { cancellation_id } => Response::Accepted { cancellation_id },
-        };
+        let response = desktop_protocol::dispatch(request);
         write_frame(&mut stream, &response).await?;
         if shutdown.is_cancelled() {
             return Ok(());
@@ -58,33 +87,14 @@ async fn handle_connection(mut stream: UnixStream, shutdown: CancellationToken) 
 }
 
 async fn read_frame(stream: &mut UnixStream) -> io::Result<Request> {
-    let length = stream.read_u32().await? as usize;
-    if length > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "frame too large",
-        ));
-    }
+    let length = desktop_protocol::check_length(stream.read_u32().await?)?;
     let mut payload = vec![0; length];
     stream.read_exact(&mut payload).await?;
-    serde_json::from_slice(&payload).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid frame: {error}"),
-        )
-    })
+    desktop_protocol::decode_payload(&payload)
 }
 
-async fn write_frame<T: serde::Serialize>(stream: &mut UnixStream, value: &T) -> io::Result<()> {
-    let payload = serde_json::to_vec(value).map_err(io::Error::other)?;
-    if payload.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "frame too large",
-        ));
-    }
-    stream.write_u32(payload.len() as u32).await?;
-    stream.write_all(&payload).await
+async fn write_frame(stream: &mut UnixStream, value: &Response) -> io::Result<()> {
+    stream.write_all(&desktop_protocol::encode(value)?).await
 }
 
 #[cfg(test)]

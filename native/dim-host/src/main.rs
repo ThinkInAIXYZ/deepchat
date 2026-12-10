@@ -100,6 +100,9 @@ fn main() {
             &mut std::io::stderr(),
         ));
     }
+    if std::env::args().nth(1).as_deref() == Some("desktop-server") {
+        std::process::exit(desktop_server::probe_main(std::env::args().skip(2)));
+    }
     if std::env::args().nth(1).as_deref() != Some("app-server") {
         eprintln!("The DeepChat dim host requires app-server");
         std::process::exit(2);

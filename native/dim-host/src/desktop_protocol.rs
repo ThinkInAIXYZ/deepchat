@@ -1,9 +1,8 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::io::{self, Read, Write};
+use std::io;
 
 pub const PROTOCOL_VERSION: u16 = 1;
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +23,11 @@ pub struct HandshakeResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Request {
     Handshake(HandshakeRequest),
     Ping { request_id: String },
@@ -32,7 +35,11 @@ pub enum Request {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Response {
     Handshake(HandshakeResponse),
     Pong { request_id: String },
@@ -65,19 +72,19 @@ pub fn encode<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
-pub fn decode<T: for<'de> Deserialize<'de>>(reader: &mut impl Read) -> io::Result<T> {
-    let mut length = [0; 4];
-    reader.read_exact(&mut length)?;
-    let length = u32::from_be_bytes(length) as usize;
+pub fn check_length(length: u32) -> io::Result<usize> {
+    let length = length as usize;
     if length > MAX_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "frame too large",
         ));
     }
-    let mut payload = vec![0; length];
-    reader.read_exact(&mut payload)?;
-    serde_json::from_slice(&payload).map_err(|error| {
+    Ok(length)
+}
+
+pub fn decode_payload<T: for<'de> Deserialize<'de>>(payload: &[u8]) -> io::Result<T> {
+    serde_json::from_slice(payload).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid frame: {error}"),
@@ -106,23 +113,24 @@ pub fn handle_handshake(request: HandshakeRequest) -> Response {
     })
 }
 
-pub fn serve_once(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<()> {
-    let request: Request = decode(reader)?;
-    let response = match request {
+pub fn dispatch(request: Request) -> Response {
+    match request {
         Request::Handshake(request) => handle_handshake(request),
         Request::Ping { request_id } => Response::Pong { request_id },
         Request::Cancel { cancellation_id } => Response::Accepted { cancellation_id },
-    };
-    writer.write_all(&encode(&response)?)
+    }
 }
-
-#[allow(dead_code)]
-fn _keep_value_import(_: Value) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+
+    fn round_trip<T: Serialize + for<'de> Deserialize<'de>>(value: &T) -> T {
+        let frame = encode(value).unwrap();
+        let length = check_length(u32::from_be_bytes(frame[..4].try_into().unwrap())).unwrap();
+        assert_eq!(length, frame.len() - 4);
+        decode_payload(&frame[4..]).unwrap()
+    }
 
     #[test]
     fn round_trips_handshake() {
@@ -132,10 +140,7 @@ mod tests {
             nonce: "nonce".into(),
             capability_scope: vec!["ping".into()],
         });
-        let mut input = Cursor::new(encode(&request).unwrap());
-        let mut output = Vec::new();
-        serve_once(&mut input, &mut output).unwrap();
-        let response: Response = decode(&mut Cursor::new(output)).unwrap();
+        let response = round_trip(&dispatch(round_trip(&request)));
         assert_eq!(
             response,
             Response::Handshake(HandshakeResponse {
@@ -144,6 +149,24 @@ mod tests {
                 capabilities: vec!["ping".into(), "cancel".into()],
                 nonce: "nonce".into(),
             })
+        );
+    }
+
+    #[test]
+    fn uses_camel_case_variant_fields() {
+        let json = serde_json::to_value(Response::Pong {
+            request_id: "r".into(),
+        })
+        .unwrap();
+        assert_eq!(json, serde_json::json!({"kind": "pong", "requestId": "r"}));
+        let request: Request =
+            serde_json::from_value(serde_json::json!({"kind": "cancel", "cancellationId": "c"}))
+                .unwrap();
+        assert_eq!(
+            request,
+            Request::Cancel {
+                cancellation_id: "c".into()
+            }
         );
     }
 
@@ -166,10 +189,7 @@ mod tests {
 
     #[test]
     fn rejects_oversized_frame() {
-        let payload = vec![0u8; MAX_FRAME_BYTES + 1];
-        let mut frame = Vec::new();
-        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        frame.extend_from_slice(&payload);
-        assert!(decode::<Request>(&mut Cursor::new(frame)).is_err());
+        assert!(check_length(MAX_FRAME_BYTES as u32 + 1).is_err());
+        assert!(decode_payload::<Request>(b"{\"kind\":\"nope\"}").is_err());
     }
 }
