@@ -63,15 +63,16 @@
   - 握手校验 token（常量时间比较）、协议版本、nonce；未握手或 token 错误返回 `unauthorized` 并断开。
   - 已实现 handshake、ping、cancel（目前只回执）；Rust 单测与 Swift↔Rust 端到端测试通过。
 - [x] Swift 客户端探针：`native/macos` Swift Package（`DeepChatHostProtocol`），含帧编解码、token 生成、阻塞式 Unix socket 客户端（关闭 SIGPIPE）。
-- [ ] 原型补齐：事件订阅与 sequence、请求 deadline、真实取消语义、build digest 校验、host 崩溃与启动超时处理。
+- [ ] 原型补齐：事件订阅与 sequence、请求级取消语义、build digest 校验。
+  - [x] Swift socket 读写与握手有可配置 deadline；HostLauncher 对启动超时、早退和退出升级有清理兜底。
 - [ ] 将 desktop-server 接入 app-server 进程（当前为独立子命令，未连接 dim runtime）。
 - [ ] 在真实 Electron profile 副本上验证数据库、safeStorage、native profile 和 provider migration。
-- [ ] 验证 Rust host 崩溃、启动超时、协议不兼容、取消和优雅退出。
+- [x] 已验证 Rust host 启动超时/早退、协议不兼容、cancel 回执、stdin 关闭优雅退出，以及 Swift 静默 socket 对端 deadline。
 - 完成条件：原型证明关键风险可解决，再进入正式实现；否则回到对应设计切片。
 
 ### 8. 分阶段实现
 
-- [ ] 先实现 Rust desktop host 稳定协议和 Swift 宿主生命周期。
+- [x] 先实现 Rust desktop host 稳定协议和 Swift 宿主生命周期。
 - [ ] 再实现数据访问投影、provider/auth、会话和普通聊天。
 - [ ] 逐项迁移 agent/ACP、MCP、media、OCR、computer use、workspace、memory、plugins/skills、sync/backup、CLI 和 overlay。
 - [ ] 最后切换 macOS 发布产物并停止 Electron macOS 发布。
@@ -80,9 +81,9 @@
 ## 本地验证命令
 
 - Rust：`rustup run 1.98.1 cargo test --manifest-path native/dim-host/Cargo.toml --bin deepchat-dim-host desktop_`（默认 stable 为 1.95 时低于 crate 要求的 1.98）。
-- Swift：先 `rustup run 1.98.1 cargo build --manifest-path native/dim-host/Cargo.toml`，再在 `native/macos` 下执行 `swift build --build-tests`，然后 `DEEPCHAT_DIM_HOST=<path>/native/dim-host/target/debug/deepchat-dim-host swift test --skip-build`。
-  - 只装 Command Line Tools 时，`swift test` 直接编译偶发找不到 `TestingMacros` 插件；先 build 再 `--skip-build` 可稳定运行。XCTest 在仅 CLT 环境不可用，测试使用 Swift Testing。
-  - 正式 App target、签名和 CI 需要完整 Xcode，本机当前未安装。
+- Swift：先 `rustup run 1.98.1 cargo build --manifest-path native/dim-host/Cargo.toml`，再在 `native/macos` 下执行 `swift build --build-tests`，然后 `DEEPCHAT_DIM_HOST=<path>/native/dim-host/target/debug/deepchat-dim-host swift test`。
+  - 当前验证环境为 Xcode 27.2（`/Applications/Xcode.app/Contents/Developer`），测试使用 Swift Testing；仅 Command Line Tools 环境仍可能需要先 build 再 `--skip-build`。
+  - 正式 App target、签名、公证和 CI 仍需在完整 Xcode/macOS runner 上完成。
 
 ## 依赖
 
