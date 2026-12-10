@@ -621,10 +621,8 @@ $ pip install setuptools
 $ pnpm run dev
 ```
 
-开发需要 Rust 1.98.1（通过 rustup 安装；Windows 还需 Visual Studio C++ Build Tools）。
-`pnpm dev` 会先准备锁定版本的 Node/dim release、插件运行时和原生宿主，再启动 Electron。
-首次需要网络并构建宿主；之后复用已验证的本地资源，直到 runtime 源码或版本锁发生变化。
-详见[快速入门](docs/guides/getting-started.md)。正式安装包内置这些 runtime，用户无需安装 Rust。
+开发需要仓库固定的 Rust 工具链（Windows 还需 Visual Studio C++ Build Tools）。
+`pnpm dev` 会先准备固定运行时和原生宿主，再启动 Electron。首次需要网络并构建宿主；之后复用已验证的本地资源，直到运行时源码或版本锁发生变化。正式安装包内置这些运行时，用户无需安装 Rust。
 
 ### 构建
 
@@ -647,7 +645,7 @@ $ pnpm run build:linux:x64
 $ pnpm run build:linux:arm64
 ```
 
-开发环境、项目结构与架构说明请见[开发者指南](./docs/guides/getting-started.md)和[文档索引](./docs/README.md)。
+贡献者设置和验证流程请参阅[贡献指南](./CONTRIBUTING.zh.md)。
 
 ## 👥 社区与贡献
 

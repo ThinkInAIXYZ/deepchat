@@ -79,7 +79,7 @@ DeepChat 现有凭据表单通过 SecretStore 单独保存输入；MCP 配置只
 - **连接失败：**检查到固定 HTTPS 地址的网络连通性和连接诊断。对外提供日志前，移除凭据与敏感工具输入。
 
 服务与账号问题可通过[百智云集成仓库](https://github.com/chaitin/baizhi-agent-toolkit)反馈；
-DeepChat 安装机制参见[用户插件说明](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/docs/features/user-plugins/authoring.md)。
+DeepChat 安装机制参见[用户插件说明](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/examples/user-plugins/README.md)。
 反馈时提供版本与脱敏诊断，不要提供真实 Key。
 
 示例文件按 DeepChat 的 [Apache-2.0 许可证](./LICENSE)提供；托管服务由百智云独立运营，适用其服务条款，

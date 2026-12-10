@@ -60,7 +60,7 @@ Bearer 前缀。反馈连接或存储问题时附版本及脱敏诊断，不分�
 
 [产品](https://baizhibrowser.cloud/zh/) ·
 [接入材料](https://github.com/ctcbyzx/baizhi-cloud-browser) ·
-[DeepChat 插件说明](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/docs/features/user-plugins/authoring.md)
+[DeepChat 插件说明](https://github.com/ThinkInAIXYZ/deepchat/blob/dev/examples/user-plugins/README.md)
 
 示例文件采用与 DeepChat 一致的 [Apache-2.0](./LICENSE)；托管服务由百智云独立运营，
 此目录不包含后端源码。

@@ -69,19 +69,18 @@ Choose the code owner based on the required behavior:
 
 ## Workflow
 
-1. Read `docs/features/provider-runtime/spec.md` when the provider work touches the provider runtime
-   scope. Also read `plan.md` if it exists for an active provider-runtime goal. Treat any legacy
-   `tasks.md` as migration input rather than another execution tracker.
+1. Read `docs/requirements/providers-and-auth.md` and `docs/decisions/provider-runtime.md`
+   when the provider work touches product behavior or architecture. Update an active
+   `.sdd/<goal>/plan.md` as coherent slices land; create one with the `deepchat-sdd` skill when the
+   change is substantial.
 2. Inspect the relevant files above and derive the effective endpoint, auth kind and native driver
    for the test model.
 3. Add the smallest explicit source changes for the selected path.
 4. Verify provider creation, auth handling, and model discovery as affected. For changes to
    request routing or driver behavior, send a built-in agent request through Dim. A successful
    model list or connection check does not exercise the native conversation path.
-5. Update an active SDD `plan.md` as coherent implementation slices land, when one exists. For a
-   legacy `tasks.md`, merge remaining work into the existing plan; without one, keep a single-slice
-   complex bug checklist in `spec.md` and create `plan.md` for feature, architecture, or multi-slice
-   bug work. Do not update or recreate the task file.
+5. On completion, remove temporary `.sdd` artifacts after extracting any durable non-code fact
+   into `docs/requirements/` or `docs/decisions/`.
 6. Run:
 
 ```bash

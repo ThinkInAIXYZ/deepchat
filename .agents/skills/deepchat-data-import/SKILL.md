@@ -22,8 +22,8 @@ session export for a transcript and its full backup for restorable native histor
 3. Read [references/sqlite-access.md](references/sqlite-access.md) before opening SQLite. Decide
    whether the database is unencrypted, can be unlocked through Electron safeStorage, or must ask
    the user for the SQLite password.
-4. Read [references/schema-reference.md](references/schema-reference.md) for provider config,
-   settings, session, message, and legacy table relationships.
+4. Read [references/schema-reference.md](references/schema-reference.md) for schema discovery,
+   compatibility caveats and the authority of live schema over prose snapshots.
 5. Read [references/import-recipes.md](references/import-recipes.md) when writing extractor code,
    mapping DeepChat data to another app, or creating a compatibility import.
 
@@ -40,8 +40,8 @@ session export for a transcript and its full backup for restorable native histor
 
 ## Source Files
 
-Use these repository files as the current source of truth when updating the skill or answering
-version-sensitive questions:
+Use the live schema, migrations and types as the source of truth when updating the skill or
+answering version-sensitive questions. The most relevant owners are:
 
 - SQLite and legacy encryption: `src/main/data/mainDatabase.ts`, `src/main/data/connectionConfig.ts`,
   `src/main/app/databaseSecurity.ts`.

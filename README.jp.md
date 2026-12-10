@@ -619,10 +619,8 @@ $ pip install setuptools
 $ pnpm run dev
 ```
 
-開発には Rust 1.98.1（rustup 経由、Windows では Visual Studio C++ Build Tools も）が必要です。
-`pnpm dev` は固定バージョンの Node/dim、プラグインランタイム、ネイティブホストを準備してから
-Electron を起動します。初回はネットワーク接続とビルドが必要です。以後はソースやロックの変更まで
-検証済みのローカル資産を再利用します。配布アプリにはランタイムが同梱され、Rust は不要です。
+開発にはリポジトリで固定された Rust ツールチェーン（Windows では Visual Studio C++ Build Tools も）が必要です。
+`pnpm dev` は固定ランタイムとネイティブホストを準備してから Electron を起動します。初回はネットワーク接続とビルドが必要です。以後はソースやロックの変更まで検証済みのローカル資産を再利用します。配布アプリにはランタイムが同梱され、Rust は不要です。
 
 ### ビルド
 
@@ -645,7 +643,7 @@ $ pnpm run build:linux:x64
 $ pnpm run build:linux:arm64
 ```
 
-開発環境、プロジェクト構成、アーキテクチャの詳細は[開発者ガイド](./docs/guides/getting-started.md)と[ドキュメント索引](./docs/README.md)を参照してください。
+コントリビューター向けのセットアップと検証については[コントリビューションガイド](./CONTRIBUTING.md)を参照してください。
 
 ## 👥 コミュニティと貢献
 

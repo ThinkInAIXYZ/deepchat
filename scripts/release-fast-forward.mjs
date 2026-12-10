@@ -11,7 +11,7 @@ if (process.platform === 'win32') {
   console.error('Please follow the manual release steps in:')
   console.error('- CONTRIBUTING.md')
   console.error('- CONTRIBUTING.zh.md')
-  console.error('- docs/release-flow.md')
+  console.error('- docs/rules/release-channels.md')
   process.exit(1)
 }
 
