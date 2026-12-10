@@ -62,6 +62,7 @@ export class DimSessionConnection {
   private started = false
   private refreshScheduled = false
   private stopped = false
+  private terminalError: unknown = null
   private through: bigint
   private work: Promise<void> = Promise.resolve()
   private needsCatchup = false
@@ -210,7 +211,10 @@ export class DimSessionConnection {
   }
   private async synchronizeCommitted(): Promise<void> {
     this.reading = true
-    if (this.stopped) throw new Error('dim reader stopped before completing its projection')
+    if (this.stopped) {
+      if (this.terminalError instanceof Error) throw this.terminalError
+      throw new Error('dim reader stopped before completing its projection')
+    }
     try {
       do {
         this.needsCatchup = false
@@ -265,6 +269,7 @@ export class DimSessionConnection {
   private reportFailure(error: unknown): void {
     if (this.stopped) return
     this.stopped = true
+    if (this.terminalError === null) this.terminalError = error
     this.client.off('notification', this.notice)
     this.client.off('disconnected', this.disconnected)
     if (this.watchId) {
