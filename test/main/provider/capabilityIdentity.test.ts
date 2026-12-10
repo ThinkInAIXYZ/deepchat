@@ -132,6 +132,13 @@ const state = vi.hoisted(() => ({
               supported: true,
               default: true
             }
+          },
+          {
+            id: 'claude-sonnet-5-5',
+            reasoning: {
+              supported: true,
+              default: true
+            }
           }
         ]
       },
@@ -331,6 +338,51 @@ describe('capability identity resolution', () => {
       })
     ).toMatchObject({
       providerId: 'anthropic'
+    })
+  })
+
+  it('uses explicit OpenRouter negative sampling facts without inferring positive support', () => {
+    const identity = resolveCapabilityIdentity({
+      providerId: 'openrouter',
+      modelId: 'anthropic/claude-sonnet-5.5'
+    })
+    expect(identity).toMatchObject({ providerId: 'anthropic' })
+
+    const negative = buildResolvedCapabilitySnapshot(identity, {
+      temperatureCapability: false,
+      topPCapability: false
+    })
+    expect(negative.temperatureCapability).toBe(false)
+    expect(negative.supportsTemperatureControl).toBe(false)
+    expect(negative.requestPolicy).toMatchObject({
+      temperature: { mode: 'omit' },
+      topP: { mode: 'omit' }
+    })
+
+    const temperatureOnly = buildResolvedCapabilitySnapshot(identity, {
+      temperatureCapability: false
+    })
+    expect(temperatureOnly.requestPolicy).toMatchObject({
+      temperature: { mode: 'omit' },
+      topP: { mode: 'passthrough' }
+    })
+
+    const topPOnly = buildResolvedCapabilitySnapshot(identity, {
+      topPCapability: false
+    })
+    expect(topPOnly.requestPolicy).toMatchObject({
+      temperature: { mode: 'passthrough' },
+      topP: { mode: 'omit' }
+    })
+
+    const unknown = buildResolvedCapabilitySnapshot(identity, {
+      temperatureCapability: true,
+      topPCapability: true
+    })
+    expect(unknown.temperatureCapability).not.toBe(false)
+    expect(unknown.requestPolicy).toMatchObject({
+      temperature: { mode: 'passthrough' },
+      topP: { mode: 'passthrough' }
     })
   })
 

@@ -67,6 +67,8 @@ export type MODEL_META = {
   functionCall?: boolean
   reasoning?: boolean
   reasoningEffortOptions?: ReasoningEffort[]
+  temperatureCapability?: boolean
+  topPCapability?: boolean
   enableSearch?: boolean
   type?: ModelType
   contextLength?: number

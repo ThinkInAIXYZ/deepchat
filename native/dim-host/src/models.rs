@@ -5,7 +5,7 @@ use dim_agent_capabilities::{
     methods::{Interruption, MethodDecl, RpcError, reply},
 };
 use dim_agent_runtime::{AgentBuilder, Names};
-use dim_agent_types::{ModelConfig, ModelId};
+use dim_agent_types::{FAILURE_REASON_CHARS, ModelConfig, ModelId, one_line};
 use dim_app_server::methods::ManagementMethods;
 use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
@@ -120,7 +120,13 @@ impl DynPlugin for Models {
                             auxiliary_model::complete(&host, connection.0.as_ref(), target, input.request, &run_cancel).await
                         };
                         auxiliary_model::record(&input.model, started, result.as_ref());
-                        let value = result.map_err(|_| RpcError::service("model_failed", "Native auxiliary model request failed"))?;
+                        let value = result.map_err(|error| {
+                            let detail = one_line(&error.message, FAILURE_REASON_CHARS);
+                            RpcError::service(
+                                "model_failed",
+                                detail.unwrap_or_else(|| "Native auxiliary model request failed".into()),
+                            )
+                        })?;
                         if streaming {
                             reply(json!({"reply":value, "eventCount":count.load(Ordering::SeqCst).to_string()}))
                         } else { reply(value) }

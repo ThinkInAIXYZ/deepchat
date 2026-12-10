@@ -403,6 +403,8 @@ export const buildResolvedCapabilitySnapshot = (
   options: Pick<CapabilitySnapshotQuery, 'reasoningEnabled'> &
     Partial<Pick<ResolvedModelCapabilitySnapshot, 'mediaSettings'>> & {
       reasoningEffortOptions?: readonly ReasoningEffort[]
+      temperatureCapability?: boolean
+      topPCapability?: boolean
     } = {}
 ): ResolvedModelCapabilitySnapshot => {
   const catalogModelId = identity.catalogModelId ?? identity.requestModelId
@@ -410,6 +412,13 @@ export const buildResolvedCapabilitySnapshot = (
     identity.providerId,
     catalogModelId
   )
+  // Dynamic discovery may carry explicit negative endpoint evidence that the
+  // static catalog lacks. Positive support is never inferred this way.
+  const temperatureCapability =
+    catalog.temperatureCapability === false || options.temperatureCapability === false
+      ? false
+      : catalog.temperatureCapability
+  const topPCapability = options.topPCapability === false ? false : undefined
   const discoveredEffortOptions = options.reasoningEffortOptions
     ? Array.from(new Set(options.reasoningEffortOptions.filter(isReasoningEffort)))
     : []
@@ -461,7 +470,7 @@ export const buildResolvedCapabilitySnapshot = (
   )
   const temperaturePolicy = resolveCapabilityAwareRequestParameterPolicy(
     baseRequestPolicy.temperature,
-    catalog.temperatureCapability
+    temperatureCapability
   )
   const capabilityAwareRequestPolicy =
     temperaturePolicy === baseRequestPolicy.temperature
@@ -470,16 +479,21 @@ export const buildResolvedCapabilitySnapshot = (
           ...baseRequestPolicy,
           temperature: temperaturePolicy
         }
+  const topPPolicy = resolveCapabilityAwareRequestParameterPolicy(
+    capabilityAwareRequestPolicy.topP,
+    topPCapability
+  )
   const omitAnthropicTopP =
-    capabilityAwareRequestPolicy.topP.mode === 'passthrough' &&
+    topPPolicy.mode === 'passthrough' &&
     identity.providerId === 'anthropic' &&
     catalog.temperatureCapability === false
-  const requestPolicy = omitAnthropicTopP
-    ? {
-        ...capabilityAwareRequestPolicy,
-        topP: { mode: 'omit' as const }
-      }
-    : capabilityAwareRequestPolicy
+  const requestPolicy =
+    omitAnthropicTopP || topPPolicy !== capabilityAwareRequestPolicy.topP
+      ? {
+          ...capabilityAwareRequestPolicy,
+          topP: omitAnthropicTopP ? { mode: 'omit' as const } : topPPolicy
+        }
+      : capabilityAwareRequestPolicy
 
   return {
     identity,
@@ -492,8 +506,8 @@ export const buildResolvedCapabilitySnapshot = (
     thinkingBudgetRange,
     supportsSearch: catalog.supportsSearch,
     searchDefaults: catalog.searchDefaults,
-    temperatureCapability: catalog.temperatureCapability,
-    supportsTemperatureControl: catalog.temperatureCapability !== false,
+    temperatureCapability,
+    supportsTemperatureControl: temperatureCapability !== false,
     supportsReasoningEffort,
     reasoningEffortDefault,
     supportsVerbosity: catalog.supportsVerbosity,

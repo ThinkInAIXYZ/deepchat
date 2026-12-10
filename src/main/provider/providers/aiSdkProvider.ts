@@ -1008,6 +1008,22 @@ export class AiSdkProvider extends BaseLLMProvider {
               supportedParameters.includes('include_reasoning')
             : undefined
 
+        // OpenRouter declares only negative evidence: a parameter absent from
+        // supported_parameters is unsupported, but presence may be true for
+        // just one routed endpoint and must not mark the model as supported.
+        const temperatureCapability =
+          strategy === 'openrouter' &&
+          hasSupportedParameterFacts &&
+          !supportedParameters.includes('temperature')
+            ? false
+            : undefined
+        const topPCapability =
+          strategy === 'openrouter' &&
+          hasSupportedParameterFacts &&
+          !supportedParameters.includes('top_p')
+            ? false
+            : undefined
+
         models.push({
           id: modelId,
           name:
@@ -1033,7 +1049,9 @@ export class AiSdkProvider extends BaseLLMProvider {
                 : undefined,
           ...(hasVision !== undefined ? { vision: hasVision } : {}),
           ...(hasFunctionCalling !== undefined ? { functionCall: hasFunctionCalling } : {}),
-          ...(reasoning !== undefined ? { reasoning } : {})
+          ...(reasoning !== undefined ? { reasoning } : {}),
+          ...(temperatureCapability !== undefined ? { temperatureCapability } : {}),
+          ...(topPCapability !== undefined ? { topPCapability } : {})
         })
       }
 
