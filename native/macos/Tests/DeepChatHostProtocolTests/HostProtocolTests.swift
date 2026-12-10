@@ -5,12 +5,22 @@ import Testing
 
 @Test func encodesRustCompatibleHandshake() throws {
   let request = HostRequest.handshake(
-    HandshakeRequest(productVersion: "1.0.0", nonce: "nonce", capabilityScope: ["ping"]))
+    HandshakeRequest(
+      productVersion: "1.0.0", nonce: "nonce", capabilityScope: ["ping"], token: "secret"))
   let frame = try FrameCodec.encode(request)
   let json = try JSONSerialization.jsonObject(with: frame.dropFirst(4)) as? [String: Any]
   #expect(json?["kind"] as? String == "handshake")
   #expect(json?["protocolVersion"] as? Int == 1)
+  #expect(json?["token"] as? String == "secret")
   #expect(try FrameCodec.decode(HostRequest.self, from: frame) == request)
+  #expect(!String(describing: request).contains("secret"))
+}
+
+@Test func generatesHexTokens() {
+  let token = HostToken.generate()
+  #expect(token.count == 64)
+  #expect(token.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+  #expect(token != HostToken.generate())
 }
 
 @Test func decodesErrorResponse() throws {

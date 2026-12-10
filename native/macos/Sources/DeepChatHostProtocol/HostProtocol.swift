@@ -5,22 +5,44 @@ public enum HostProtocol {
   public static let maxFrameBytes = 16 * 1024 * 1024
 }
 
-public struct HandshakeRequest: Codable, Equatable, Sendable {
+public struct HandshakeRequest: Codable, Equatable, Sendable, CustomStringConvertible,
+  CustomDebugStringConvertible
+{
   public var protocolVersion: UInt16
   public var productVersion: String
   public var nonce: String
   public var capabilityScope: [String]
+  public var token: String
 
   public init(
     protocolVersion: UInt16 = HostProtocol.version,
     productVersion: String,
     nonce: String,
-    capabilityScope: [String]
+    capabilityScope: [String],
+    token: String
   ) {
     self.protocolVersion = protocolVersion
     self.productVersion = productVersion
     self.nonce = nonce
     self.capabilityScope = capabilityScope
+    self.token = token
+  }
+
+  public var description: String {
+    "HandshakeRequest(protocolVersion: \(protocolVersion), productVersion: \(productVersion), "
+      + "nonce: \(nonce), capabilityScope: \(capabilityScope), token: <redacted>)"
+  }
+
+  public var debugDescription: String { description }
+}
+
+/// One-time capability token passed to the host on stdin and echoed in the handshake.
+public enum HostToken {
+  public static func generate() -> String {
+    var generator = SystemRandomNumberGenerator()
+    return (0..<32).map { _ in
+      String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator))
+    }.joined()
   }
 }
 

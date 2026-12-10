@@ -4,13 +4,49 @@ use std::io;
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HandshakeRequest {
     pub protocol_version: u16,
     pub product_version: String,
     pub nonce: String,
     pub capability_scope: Vec<String>,
+    pub token: String,
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Token(..)")
+    }
+}
+
+/// One-time capability token handed to the host on stdin by its launcher.
+pub struct Token([u8; 64]);
+
+impl Token {
+    pub fn parse(line: &[u8]) -> Option<Self> {
+        let hex = line.strip_suffix(b"\n")?;
+        if hex.len() != 64
+            || !hex
+                .iter()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return None;
+        }
+        Some(Self(hex.try_into().ok()?))
+    }
+
+    /// Constant-time comparison so response timing does not leak the token.
+    pub fn matches(&self, candidate: &str) -> bool {
+        let candidate = candidate.as_bytes();
+        candidate.len() == self.0.len()
+            && self
+                .0
+                .iter()
+                .zip(candidate)
+                .fold(0u8, |diff, (left, right)| diff | (left ^ right))
+                == 0
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -92,7 +128,59 @@ pub fn decode_payload<T: for<'de> Deserialize<'de>>(payload: &[u8]) -> io::Resul
     })
 }
 
-pub fn handle_handshake(request: HandshakeRequest) -> Response {
+impl std::fmt::Debug for HandshakeRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HandshakeRequest")
+            .field("protocol_version", &self.protocol_version)
+            .field("product_version", &self.product_version)
+            .field("nonce", &self.nonce)
+            .field("capability_scope", &self.capability_scope)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Connection state: requests other than a handshake are rejected until one succeeds.
+pub struct Session<'a> {
+    token: &'a Token,
+    authenticated: bool,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(token: &'a Token) -> Self {
+        Self {
+            token,
+            authenticated: false,
+        }
+    }
+
+    /// Returns the response and whether the connection must close after sending it.
+    pub fn dispatch(&mut self, request: Request) -> (Response, bool) {
+        match request {
+            Request::Handshake(request) => {
+                if !self.token.matches(&request.token) {
+                    return (unauthorized(), true);
+                }
+                let response = handle_handshake(request);
+                self.authenticated = matches!(response, Response::Handshake(_));
+                let close = !self.authenticated;
+                (response, close)
+            }
+            _ if !self.authenticated => (unauthorized(), true),
+            Request::Ping { request_id } => (Response::Pong { request_id }, false),
+            Request::Cancel { cancellation_id } => (Response::Accepted { cancellation_id }, false),
+        }
+    }
+}
+
+fn unauthorized() -> Response {
+    Response::Error {
+        code: ErrorCode::Unauthorized,
+        message: "Desktop host authentication failed".into(),
+    }
+}
+
+fn handle_handshake(request: HandshakeRequest) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
         return Response::Error {
             code: ErrorCode::UnsupportedVersion,
@@ -113,17 +201,25 @@ pub fn handle_handshake(request: HandshakeRequest) -> Response {
     })
 }
 
-pub fn dispatch(request: Request) -> Response {
-    match request {
-        Request::Handshake(request) => handle_handshake(request),
-        Request::Ping { request_id } => Response::Pong { request_id },
-        Request::Cancel { cancellation_id } => Response::Accepted { cancellation_id },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn token() -> Token {
+        Token::parse(format!("{TOKEN}\n").as_bytes()).unwrap()
+    }
+
+    fn handshake(token: &str) -> Request {
+        Request::Handshake(HandshakeRequest {
+            protocol_version: PROTOCOL_VERSION,
+            product_version: "1.2.0-beta.3".into(),
+            nonce: "nonce".into(),
+            capability_scope: vec!["ping".into()],
+            token: token.into(),
+        })
+    }
 
     fn round_trip<T: Serialize + for<'de> Deserialize<'de>>(value: &T) -> T {
         let frame = encode(value).unwrap();
@@ -134,13 +230,11 @@ mod tests {
 
     #[test]
     fn round_trips_handshake() {
-        let request = Request::Handshake(HandshakeRequest {
-            protocol_version: PROTOCOL_VERSION,
-            product_version: "1.2.0-beta.3".into(),
-            nonce: "nonce".into(),
-            capability_scope: vec!["ping".into()],
-        });
-        let response = round_trip(&dispatch(round_trip(&request)));
+        let token = token();
+        let mut session = Session::new(&token);
+        let (response, close) = session.dispatch(round_trip(&handshake(TOKEN)));
+        assert!(!close);
+        let response = round_trip(&response);
         assert_eq!(
             response,
             Response::Handshake(HandshakeResponse {
@@ -171,12 +265,53 @@ mod tests {
     }
 
     #[test]
+    fn requires_token_before_other_requests() {
+        let token = token();
+        let mut session = Session::new(&token);
+        let (response, close) = session.dispatch(Request::Ping {
+            request_id: "r".into(),
+        });
+        assert_eq!(response, unauthorized());
+        assert!(close);
+
+        let wrong = TOKEN.replace('0', "1");
+        let (response, close) = Session::new(&token).dispatch(handshake(&wrong));
+        assert_eq!(response, unauthorized());
+        assert!(close);
+
+        let mut session = Session::new(&token);
+        assert!(!session.dispatch(handshake(TOKEN)).1);
+        assert_eq!(
+            session.dispatch(Request::Ping {
+                request_id: "r".into()
+            }),
+            (
+                Response::Pong {
+                    request_id: "r".into()
+                },
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn parses_only_well_formed_tokens() {
+        assert!(Token::parse(format!("{TOKEN}\n").as_bytes()).is_some());
+        assert!(Token::parse(TOKEN.as_bytes()).is_none());
+        assert!(Token::parse(format!("{}\n", TOKEN.to_uppercase()).as_bytes()).is_none());
+        assert!(Token::parse(b"abc\n").is_none());
+        assert!(!token().matches(&TOKEN[..63]));
+        assert_eq!(format!("{:?}", token()), "Token(..)");
+    }
+
+    #[test]
     fn rejects_unsupported_version() {
         let response = handle_handshake(HandshakeRequest {
             protocol_version: PROTOCOL_VERSION + 1,
             product_version: "1".into(),
             nonce: "nonce".into(),
             capability_scope: vec![],
+            token: TOKEN.into(),
         });
         assert!(matches!(
             response,

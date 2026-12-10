@@ -17,6 +17,10 @@ public final class HostConnection {
   public init(socketPath: String) throws {
     let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
     guard descriptor >= 0 else { throw HostConnectionError.socket(errno) }
+    // Report writes to a closed peer as EPIPE instead of terminating the app with SIGPIPE.
+    var noSigPipe: Int32 = 1
+    setsockopt(
+      descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
     let capacity = MemoryLayout.size(ofValue: address.sun_path)
@@ -59,6 +63,7 @@ public final class HostConnection {
         let written = write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
         if written < 0 {
           if errno == EINTR { continue }
+          if errno == EPIPE { throw HostConnectionError.closed }
           throw HostConnectionError.socket(errno)
         }
         offset += written
@@ -76,6 +81,7 @@ public final class HostConnection {
       if received == 0 { throw HostConnectionError.closed }
       if received < 0 {
         if errno == EINTR { continue }
+        if errno == ECONNRESET { throw HostConnectionError.closed }
         throw HostConnectionError.socket(errno)
       }
       offset += received
