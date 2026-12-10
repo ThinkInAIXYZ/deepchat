@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.2.0-beta.3 (2026-12-10)
+- Added Inference.net, Impact Relay, RuAPI, TopxAI, bf16.ai, and Lunomi as built-in providers.
+- Added WebDAV as a cloud backup destination with connection testing, upload, and restore on another installation.
+- Added an optional Yir MCP server preset for image, video, and audio generation with browser OAuth sign-in.
+- Vision chats now recover from provider image-count limits by trimming older images, compacting context, and retrying eligible requests before output begins.
+- Large multimodal and tool-heavy histories now use bounded pages and compact desktop event notices to stay below native bridge frame limits.
+- Improved Ollama endpoint normalization and kept MiniMax-M4 thinking adaptive when reasoning metadata is unavailable.
+- Aligned the settings window shell, page layouts, controls, spacing, and focus behavior with the main window.
+- Transparent images now use a white background for thumbnails and model inputs, and MCP prompt template values preserve literal `$` sequences.
+- Repair backups now include committed rows still held in SQLite WAL files.
+- 新增 Inference.net、Impact Relay、RuAPI、TopxAI、bf16.ai 和 Lunomi 内置服务商。
+- 新增 WebDAV 云备份目标，支持连接测试、上传备份，以及在另一台安装中拉取恢复。
+- MCP 中心新增可选的 Yir 服务预设，支持通过浏览器 OAuth 登录后生成图片、视频和音频。
+- 视觉对话遇到服务商图片数量限制时，现在会移除较旧图片、压缩上下文，并在尚未开始输出时重试符合条件的请求。
+- 大型多模态和工具密集型会话历史改用有大小上限的分页及精简桌面事件通知，避免超过原生桥接帧限制。
+- 改进 Ollama 端点规范化，并在缺少推理元数据时保持 MiniMax-M4 的自适应思考模式。
+- 设置窗口的外框、页面布局、控件、间距和焦点行为现已与主窗口保持一致。
+- 透明图片在缩略图和模型输入中改用白色背景，MCP 提示词模板值会原样保留 `$` 序列。
+- 修复备份现在会包含仍保存在 SQLite WAL 文件中的已提交数据行。
+
 ## v1.2.0-beta.2 (2026-12-08)
 - Added Amux AI and Brocoding as built-in providers. Amux AI supports chat and embedding model discovery and validates API keys through its usage endpoint.
 - Added a Perplexity MCP server preset with search, page reading, reasoning, and research tools. WebRouter now has localized display text and can be found through MCP Center search.
