@@ -723,13 +723,16 @@ export function dimModelParameters(
       }
   const { reasoningEffort: effort, reasoningVisibility, thinkingBudget: budget } = settings
   if (providerKind === 'anthropic') {
-    const miniMax = /^minimax-m3(?:[.-]|$)/.test(getUnqualifiedModelId(modelId))
+    const bareModelId = getUnqualifiedModelId(modelId)
+    const miniMaxM4 = bareModelId === 'minimax-m4'
+    const miniMax = miniMaxM4 || /^minimax-m3(?:[.-]|$)/.test(bareModelId)
     const adaptive = miniMax || reasoningPortrait?.mode === 'effort'
     const alwaysOn =
-      adaptive &&
-      reasoningPortrait?.defaultEnabled === true &&
-      reasoningPortrait.effortOptions?.includes('none') === false
-    const disabled = effort === 'none' || budget === 0
+      miniMaxM4 ||
+      (adaptive &&
+        reasoningPortrait?.defaultEnabled === true &&
+        reasoningPortrait.effortOptions?.includes('none') === false)
+    const disabled = effort === 'none' || (budget === 0 && !miniMaxM4)
     const thinking: JsonObject | undefined =
       disabled && !alwaysOn
         ? { type: 'disabled' }
@@ -739,7 +742,7 @@ export function dimModelParameters(
             ? { type: 'enabled', budgetTokens: budget }
             : undefined
     const effectiveEffort = disabled
-      ? alwaysOn && effort
+      ? alwaysOn && effort && !miniMaxM4
         ? reasoningPortrait?.effort
         : undefined
       : effort
