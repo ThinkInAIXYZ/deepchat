@@ -113,7 +113,7 @@ export class DimAuxiliaryModels {
         : undefined
     const parameters =
       merged && this.options.models.restrictParameters
-        ? this.options.models.restrictParameters(input.providerId, merged)
+        ? this.options.models.restrictParameters(input.providerId, input.modelId, merged)
         : merged
     return { model, request, parameters }
   }

@@ -134,3 +134,39 @@ it('keeps MiniMax-M4 adaptive when reasoning metadata is unavailable', () => {
     })
   }
 })
+
+it('omits unsupported sampling keys while preserving passthrough zero temperature', () => {
+  const omitSampling = {
+    temperature: { mode: 'omit' as const },
+    topP: { mode: 'omit' as const },
+    reasoning: { mode: 'passthrough' as const }
+  }
+  const omitted = dimModelParameters(base, {
+    providerKind: 'openai-compatible',
+    requestPolicy: omitSampling
+  })
+  expect(omitted).toEqual({ maxTokens: 1024 })
+  expect(omitted).not.toHaveProperty('temperature')
+  expect(omitted).not.toHaveProperty('topP')
+
+  const passthrough = {
+    temperature: { mode: 'passthrough' as const },
+    topP: { mode: 'passthrough' as const },
+    reasoning: { mode: 'passthrough' as const }
+  }
+  expect(
+    dimModelParameters(
+      { ...base, temperature: 0 },
+      { providerKind: 'openai-compatible', requestPolicy: passthrough }
+    )
+  ).toEqual({ ...baseParameters, temperature: 0 })
+
+  const fixed = {
+    temperature: { mode: 'fixed' as const, value: 1 },
+    topP: { mode: 'passthrough' as const },
+    reasoning: { mode: 'passthrough' as const }
+  }
+  expect(
+    dimModelParameters(base, { providerKind: 'openai-compatible', requestPolicy: fixed })
+  ).toEqual({ ...baseParameters, temperature: 1 })
+})

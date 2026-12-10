@@ -114,3 +114,34 @@ it('validates draft credentials without a sampling override', async () => {
     { maxTokens: 16 }
   )
 })
+
+it('routes auxiliary sampling parameters through the model capability restriction', async () => {
+  const complete = vi.fn(async () => ({ text: 'native', stopReason: 'end_turn' as const }))
+  const model = { providerId: 'native-provider', modelId: 'fixture' }
+  const restrictParameters = vi.fn((providerId: string, modelId: string, parameters: never) => {
+    expect(providerId).toBe('openrouter')
+    expect(modelId).toBe('anthropic/claude-sonnet-5.5')
+    const {
+      temperature: _temperature,
+      topP: _topP,
+      ...rest
+    } = parameters as Record<string, unknown>
+    return rest
+  })
+  const auxiliary = new DimAuxiliaryModels({
+    models: { admit: async () => model, restrictParameters: restrictParameters as never },
+    bridge: { complete },
+    parameters: () => ({ temperature: 0.7, topP: 0.9, maxTokens: 100 })
+  })
+  await auxiliary.complete({
+    providerId: 'openrouter',
+    modelId: 'anthropic/claude-sonnet-5.5',
+    messages: [{ role: 'user', content: 'prompt' }],
+    parameters: { temperature: 0 }
+  })
+  expect(restrictParameters).toHaveBeenCalledOnce()
+  const parameters = complete.mock.calls[0][3] as Record<string, unknown>
+  expect(parameters).toEqual({ maxTokens: 100 })
+  expect(parameters).not.toHaveProperty('temperature')
+  expect(parameters).not.toHaveProperty('topP')
+})

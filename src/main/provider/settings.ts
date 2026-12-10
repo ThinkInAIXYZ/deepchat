@@ -583,6 +583,8 @@ export class ProviderSettings implements ProviderSettingsPort {
     const snapshot = buildResolvedCapabilitySnapshot(identity, {
       reasoningEnabled,
       reasoningEffortOptions: providerFacts?.reasoningEffortOptions,
+      temperatureCapability: providerFacts?.temperatureCapability,
+      topPCapability: providerFacts?.topPCapability,
       mediaSettings: resolveMediaSettingsCapabilities(
         transport?.providerKind,
         modelId,

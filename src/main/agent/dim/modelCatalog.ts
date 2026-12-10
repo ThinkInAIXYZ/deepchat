@@ -1,4 +1,5 @@
 import { resolveOpenAICompatibleVideoRequestBodyShape } from '@shared/videoGenerationSettings'
+import { applyRequestParameterPolicy, type ModelRequestPolicy } from '@shared/modelRequestPolicy'
 import { createHash, randomUUID } from 'node:crypto'
 import type { JsonValue } from '@shared/contracts/json'
 import type {
@@ -160,11 +161,20 @@ export class DimModelCatalog {
       : this.configure(providerId, modelId, options, false)
   }
 
-  restrictParameters(providerId: string, parameters: DimModelParameters): DimModelParameters {
+  restrictParameters(
+    providerId: string,
+    modelId: string,
+    parameters: DimModelParameters
+  ): DimModelParameters {
     const provider = this.options.settings.getProviderById(providerId)
-    if (!provider || !isChatGPT(provider)) return parameters
-    const { temperature: _temperature, topP: _topP, maxTokens: _maxTokens, ...rest } = parameters
-    return rest
+    if (provider && isChatGPT(provider)) {
+      const { temperature: _temperature, topP: _topP, maxTokens: _maxTokens, ...rest } = parameters
+      return rest
+    }
+    return applyModelSamplingPolicy(
+      parameters,
+      this.options.settings.getCapabilitySnapshot({ providerId, modelId }).requestPolicy
+    )
   }
 
   parameters(providerId: string, modelId: string, settings: GenerationParameters) {
@@ -655,14 +665,16 @@ function dimModality(config: ModelConfig): { kind: string; output?: string; oper
   }
 }
 
-type GenerationParameters = Pick<
-  SessionGenerationSettings,
-  | 'temperature'
-  | 'maxTokens'
-  | 'topP'
-  | 'reasoningEffort'
-  | 'thinkingBudget'
-  | 'reasoningVisibility'
+type GenerationParameters = Partial<
+  Pick<
+    SessionGenerationSettings,
+    | 'temperature'
+    | 'maxTokens'
+    | 'topP'
+    | 'reasoningEffort'
+    | 'thinkingBudget'
+    | 'reasoningVisibility'
+  >
 >
 
 type ReasoningContext = {
@@ -671,6 +683,7 @@ type ReasoningContext = {
   providerId?: string
   chatgptPlan?: boolean
   reasoningPortrait?: ReasoningPortrait | null
+  requestPolicy?: ModelRequestPolicy
 }
 
 export function dimReasoningContext(
@@ -697,6 +710,11 @@ export function dimReasoningContext(
           ) ?? null
         ).providerKind
       : 'openai-compatible'
+  const snapshot = catalog.getCapabilitySnapshot({
+    providerId,
+    modelId,
+    resolvedModelConfig: modelConfig
+  })
   return {
     providerKind,
     providerId,
@@ -704,15 +722,31 @@ export function dimReasoningContext(
     ...(provider && isChatGPT(provider) ? { chatgptPlan: true } : {}),
     reasoningPortrait:
       providerKind === 'anthropic' || providerKind === 'gemini' || providerKind === 'vertex'
-        ? catalog.getCapabilitySnapshot({ providerId, modelId, resolvedModelConfig: modelConfig })
-            .reasoningPortrait
-        : undefined
+        ? snapshot.reasoningPortrait
+        : undefined,
+    requestPolicy: snapshot.requestPolicy
+  }
+}
+
+function applyModelSamplingPolicy(
+  parameters: DimModelParameters,
+  policy: ModelRequestPolicy | undefined
+): DimModelParameters {
+  if (!policy || (policy.temperature.mode === 'passthrough' && policy.topP.mode === 'passthrough'))
+    return parameters
+  const temperature = applyRequestParameterPolicy(policy.temperature, parameters.temperature)
+  const topP = applyRequestParameterPolicy(policy.topP, parameters.topP)
+  const { temperature: _temperature, topP: _topP, ...rest } = parameters
+  return {
+    ...rest,
+    ...(temperature === undefined ? {} : { temperature }),
+    ...(topP === undefined ? {} : { topP })
   }
 }
 
 export function dimModelParameters(
   settings: GenerationParameters,
-  { providerKind, modelId, chatgptPlan, reasoningPortrait }: ReasoningContext
+  { providerKind, modelId, chatgptPlan, reasoningPortrait, requestPolicy }: ReasoningContext
 ): DimModelParameters {
   const parameters = chatgptPlan
     ? {}
@@ -746,11 +780,14 @@ export function dimModelParameters(
         ? reasoningPortrait?.effort
         : undefined
       : effort
-    return {
-      ...parameters,
-      ...(effectiveEffort ? { reasoning: { effort: effectiveEffort } } : {}),
-      ...(thinking ? { providerOptions: { anthropic: { thinking } } } : {})
-    }
+    return applyModelSamplingPolicy(
+      {
+        ...parameters,
+        ...(effectiveEffort ? { reasoning: { effort: effectiveEffort } } : {}),
+        ...(thinking ? { providerOptions: { anthropic: { thinking } } } : {})
+      },
+      requestPolicy
+    )
   }
 
   const gemini = providerKind === 'gemini' || providerKind === 'vertex'
@@ -771,7 +808,10 @@ export function dimModelParameters(
   } else if (effort) {
     reasoning.effort = effort
   }
-  return Object.keys(reasoning).length ? { ...parameters, reasoning } : parameters
+  return applyModelSamplingPolicy(
+    Object.keys(reasoning).length ? { ...parameters, reasoning } : parameters,
+    requestPolicy
+  )
 }
 
 function fingerprint(value: JsonValue): string {

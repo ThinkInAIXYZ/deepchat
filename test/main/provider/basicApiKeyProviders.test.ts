@@ -2077,6 +2077,43 @@ describe('basic API-key provider registrations', () => {
     expect(models[0]).not.toHaveProperty('reasoning')
   })
 
+  it('records only negative OpenRouter sampling capability evidence', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        data: [
+          {
+            id: 'anthropic/claude-sonnet-5.5',
+            supported_parameters: ['max_tokens', 'reasoning', 'tools']
+          },
+          {
+            id: 'openai/gpt-5',
+            supported_parameters: ['temperature', 'top_p', 'tools']
+          }
+        ]
+      })
+    }) as unknown as typeof fetch
+
+    const provider = new AiSdkProvider(
+      createProvider({
+        id: 'openrouter',
+        name: 'OpenRouter',
+        baseUrl: 'https://openrouter.ai/api/v1'
+      }),
+      createProviderSettings()
+    )
+    const models = await provider.fetchModels()
+
+    expect(models[0]).toMatchObject({
+      id: 'anthropic/claude-sonnet-5.5',
+      temperatureCapability: false,
+      topPCapability: false
+    })
+    expect(models[1]).toMatchObject({ id: 'openai/gpt-5' })
+    expect(models[1]).not.toHaveProperty('temperatureCapability')
+    expect(models[1]).not.toHaveProperty('topPCapability')
+  })
+
   it('keeps inferred remote capabilities and invalid limits out of provider facts', async () => {
     const cases = [
       { providerId: 'groq', modelId: 'opaque-model' },
