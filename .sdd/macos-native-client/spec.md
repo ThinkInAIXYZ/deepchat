@@ -1,0 +1,84 @@
+# macOS 原生客户端 RFC
+
+状态：规划中，待产品确认
+
+## 背景
+
+DeepChat 当前以 Electron/Vue 作为三平台桌面壳。Rust `deepchat-dim-host` 已承担 agent、provider connection、凭证引用解析、native session storage、media、memory、MCP、插件 hooks、迁移与同步等核心能力。产品目标是以 Swift/SwiftUI 原生 macOS 客户端替代 macOS Electron 壳，同时保持 Linux 和 Windows 的 Electron 实现。
+
+## 目标
+
+- 用原生 macOS Swift 客户端替代 macOS Electron 客户端。
+- 保持现有完整产品功能，不提供 Electron fallback；功能缺口必须显式列出并单独决策。
+- Swift 客户端直接启动、管理并监督 `deepchat-dim-host`。
+- 设计新的、稳定、可版本化的 Swift ↔ Rust desktop host 协议，不复用 Electron IPC。
+- 保留现有 bundle ID、产品版本号和发布渠道，使 Electron 用户可以升级到 Swift 版本。
+- 支持 Electron → Swift 一次性迁移，包括旧 `chat.db`、provider 配置和历史凭证。
+- 支持 Intel 与 Apple Silicon，发布 universal binary。
+- 采用符合 Apple 平台习惯的 SwiftUI/AppKit 设计，不要求像素级复刻 Vue UI。
+- 维持 Linux/Windows Electron 路线不变。
+
+## 非目标
+
+- 不保留 macOS Electron fallback。
+- 不支持 Swift → Electron 回退。
+- 不允许通过共享数据库绕过 Rust/桌面所有权边界。
+- 不允许 UI 直接访问凭证、SQLite、native profile、文件系统或 provider 网络。
+- 不在本 RFC 中实现 Swift 客户端、Rust 协议或迁移代码。
+
+## 关键决策
+
+### 桌面运行时
+
+Swift App 是 macOS 桌面事实拥有者，负责窗口、菜单、生命周期、用户授权、Keychain 访问、更新和原生权限。Rust host 负责 agent/dim 能力及其 native storage。Swift 与 Rust 之间通过新的本地 IPC/desktop host 协议通信。
+
+协议采用 Swift App 与 Rust desktop host 之间的本机 Unix domain socket 长连接，使用长度前缀的二进制 envelope 承载 versioned JSON/MessagePack payload。Rust host 启动时由 Swift 生成一次性随机 capability token，通过受保护的 stdin/启动参数传入；连接握手校验 protocol version、product version、host build digest、nonce 和 capability scope。每个请求带 request id、deadline 和 cancellation id；事件带 monotonic sequence，断线后由 Swift 按最后序号恢复或重新建立投影。大文件不进入 envelope，只传递由 host 创建并校验的临时文件引用。错误分为 transport、protocol、authorization、validation、provider、storage、cancelled 和 internal 类别，禁止返回凭证、原始响应和本机敏感路径。关闭顺序为 stop accepting、cancel active work、flush durable state、acknowledge shutdown、等待进程退出；超时或崩溃由 Swift 标记为可恢复失败并重新启动。协议契约放在 Rust/Swift 共享生成源中，并通过兼容性版本规则演进。当前 Rust host 的 Unix socket gateway、token 帧和受界限 JSON framing 可作为迁移参考，但不是最终公共协议。
+
+### JavaScript、插件与浏览器能力
+
+macOS 版本不保留 Node/Electron 主进程。browser overlay 使用 WKWebView，并继续通过独立来源、权限确认和受控 host bridge 隔离网页内容；不把 WKWebView 当作主应用权限边界。插件优先采用 rutis/dim plugin 方案，以 Rust plugin capability、版本握手、权限和生命周期作为事实边界。CLI/local-control 优先由 Rust 原生 control plane 提供；仍需执行 JavaScript 的兼容入口再评估 `rquickjs`、`moejs` 或受控独立 runtime。若直接提供原生转发层，必须保持现有本机调用者校验、能力范围、批准关联、文件边界和退出清理语义。
+
+### 数据所有权
+
+用户目录保持兼容，但 Swift 不直接把 `agent.db` 或 `dim/rust` 当作普通 UI 数据库读写。Rust/native storage 或受控迁移服务拥有 native profile；Swift 通过协议获得所需投影和操作结果。正常用户场景以 Electron → Swift 升级迁移为主，不要求长期支持两个客户端并行运行。Swift 启动时使用一个简单的 profile lock/迁移 marker：发现 Electron 正在运行或迁移未完成时，等待或提示用户退出，不进入数据库写入。开发者同时运行两个版本属于受限场景，失败时必须保持原目录不变。
+
+### 迁移
+
+首次 Swift 启动应检测 Electron profile，显示一次迁移确认，执行可恢复、可验证、带版本记录的迁移并在必要时重启。迁移至少覆盖：当前 `agent.db` 及 WAL/SHM、`dim/rust` native profile、旧 `chat.db`、provider/model 配置、legacy JSON fallback、凭证与 `database-security.json`。
+
+Electron `safeStorage` 包装数据由 Swift 直接兼容读取，视为 macOS 稳定 Keychain API 和现有 SQLCipher 参数的兼容性验证项，而不是另起一套凭证迁移机制。实现前验证 Keychain 服务名、访问组、bundle identity、签名团队、Electron safeStorage backend 和 SQLCipher 参数；验证通过后按现有格式解密，不改变凭证内容。迁移仍需保留原始目录备份、校验和迁移完成标记；失败时停止并保留原始数据，不清除或猜测修复。
+
+### 更新
+
+Swift 与 Electron 使用同一 bundle ID、版本号和发布渠道。允许引入 Sparkle，但必须先决定 Sparkle feed、签名密钥、EdDSA 公钥分发、GitHub Release 资产布局、Electron→Swift 首次更新识别、失败回滚和 CI 公证流程。DMG/ZIP 更新资产和 universal binary 规则需要与现有发布 contract 协调。最低 macOS 版本以当前 Electron 主版本官方支持的最低 macOS 版本为基线；在实际实现前记录对应 Electron 版本、官方支持矩阵和 Sparkle/Rust 依赖的交集，不额外提高系统要求。
+
+## 功能兼容范围
+
+第一阶段目标包含当前产品全部功能：普通聊天、agent/ACP、MCP、provider 与账号登录、media generation、OCR、computer use、workspace、memory、plugins/skills、sync/backup、CLI/local control、多窗口、tray/menu bar、browser overlay，以及现有会话和权限语义。
+
+功能兼容以行为契约为准，而不是 Vue 组件复刻。必须保持凭证不泄露、会话归属、流式输出、取消、恢复、历史分页、文件边界、批准状态、同步恢复和辅助功能语义。
+
+## macOS 基线
+
+最低 macOS 版本需要在实施前根据 SwiftUI/AppKit、Sparkle、Rust host、computer-use 权限和 universal binary 依赖矩阵确定。目标是在不过度提高系统要求的前提下使用当前 Apple 推荐 API。默认支持 Intel 与 Apple Silicon；是否以 universal app 或按架构产物分发需结合 Sparkle 和发布验证确定。
+
+## 验收标准
+
+- Swift 包能在现有 Electron 安装目录上完成受控迁移，成功后数据、会话、provider、凭证和 native profile 可用。
+- 迁移失败、取消、崩溃和磁盘不足均保留原始数据，不产生半迁移事实。
+- Swift 与 Rust host 通过版本化、认证、可取消、可恢复的协议完成启动、调用、事件、关闭和重启恢复。
+- macOS 功能矩阵中的全部功能均有 Swift 实现或已批准的等价能力。
+- Swift 客户端不依赖 Node/Electron 主进程运行。
+- Swift 版本使用现有产品身份发布，支持签名、公证、universal binary、Sparkle 更新和失败回滚。
+- Linux/Windows Electron 构建和更新行为不因 macOS 替换而退化。
+- 真实 macOS 设备验收 Keychain、数据库解密、迁移、窗口、菜单栏、辅助功能、屏幕录制、computer use、插件、更新和卸载/重新安装。
+
+## 未决问题
+
+- desktop host envelope 选用 JSON 还是 MessagePack，以及共享契约的生成方式。
+- Rust host 的具体 Swift 启动参数、stdin token 传递和 Unix socket 路径布局。
+- Keychain 兼容验证所需的真实 Electron profile、签名团队和测试设备。
+- `rquickjs`、`moejs` 和完全原生 control plane 之间的最终取舍。
+- Sparkle feed、更新签名密钥、GitHub Release 资产命名和 Electron→Swift 版本切换规则。
+- WKWebView overlay 与 computer-use helper 的权限和进程生命周期细节。
+- 当前完整功能矩阵、公开 Rust API 和外部验收设备清单。
