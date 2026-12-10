@@ -66,8 +66,22 @@ pub struct HandshakeResponse {
 )]
 pub enum Request {
     Handshake(HandshakeRequest),
-    Ping { request_id: String },
-    Cancel { cancellation_id: String },
+    Ping {
+        request_id: String,
+    },
+    Cancel {
+        cancellation_id: String,
+    },
+    Subscribe {
+        request_id: String,
+        session_id: String,
+        branch_id: String,
+        after_sequence: u64,
+    },
+    Unsubscribe {
+        request_id: String,
+        subscription_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -78,9 +92,35 @@ pub enum Request {
 )]
 pub enum Response {
     Handshake(HandshakeResponse),
-    Pong { request_id: String },
-    Accepted { cancellation_id: String },
-    Error { code: ErrorCode, message: String },
+    Pong {
+        request_id: String,
+    },
+    Accepted {
+        cancellation_id: String,
+    },
+    Subscribed {
+        request_id: String,
+        subscription_id: String,
+        next_sequence: u64,
+    },
+    Unsubscribed {
+        request_id: String,
+        subscription_id: String,
+    },
+    Event {
+        subscription_id: String,
+        sequence: u64,
+        event: serde_json::Value,
+    },
+    Gap {
+        subscription_id: String,
+        from_sequence: u64,
+        to_sequence: u64,
+    },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -169,6 +209,13 @@ impl<'a> Session<'a> {
             _ if !self.authenticated => (unauthorized(), true),
             Request::Ping { request_id } => (Response::Pong { request_id }, false),
             Request::Cancel { cancellation_id } => (Response::Accepted { cancellation_id }, false),
+            Request::Subscribe { .. } | Request::Unsubscribe { .. } => (
+                Response::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message: "Desktop event subscriptions are not connected to the runtime".into(),
+                },
+                false,
+            ),
         }
     }
 }
@@ -196,7 +243,12 @@ fn handle_handshake(request: HandshakeRequest) -> Response {
     Response::Handshake(HandshakeResponse {
         protocol_version: PROTOCOL_VERSION,
         host_version: env!("CARGO_PKG_VERSION").into(),
-        capabilities: vec!["ping".into(), "cancel".into()],
+        capabilities: vec![
+            "ping".into(),
+            "cancel".into(),
+            "events.subscribe".into(),
+            "events.unsubscribe".into(),
+        ],
         nonce: request.nonce,
     })
 }
@@ -229,6 +281,43 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_event_subscription_frames() {
+        let subscribe = Request::Subscribe {
+            request_id: "r1".into(),
+            session_id: "s1".into(),
+            branch_id: "b1".into(),
+            after_sequence: 41,
+        };
+        assert_eq!(round_trip(&subscribe), subscribe);
+        let event = Response::Event {
+            subscription_id: "sub1".into(),
+            sequence: 42,
+            event: serde_json::json!({"type":"message"}),
+        };
+        assert_eq!(round_trip(&event), event);
+        let gap = Response::Gap {
+            subscription_id: "sub1".into(),
+            from_sequence: 43,
+            to_sequence: 47,
+        };
+        assert_eq!(round_trip(&gap), gap);
+    }
+
+    #[test]
+    fn rejects_runtime_subscription_until_connected() {
+        let token = token();
+        let mut session = Session::new(&token);
+        let (response, close) = session.dispatch(Request::Subscribe {
+            request_id: "r1".into(),
+            session_id: "s1".into(),
+            branch_id: "b1".into(),
+            after_sequence: 0,
+        });
+        assert!(close);
+        assert_eq!(response, unauthorized());
+    }
+
+    #[test]
     fn round_trips_handshake() {
         let token = token();
         let mut session = Session::new(&token);
@@ -240,7 +329,12 @@ mod tests {
             Response::Handshake(HandshakeResponse {
                 protocol_version: PROTOCOL_VERSION,
                 host_version: env!("CARGO_PKG_VERSION").into(),
-                capabilities: vec!["ping".into(), "cancel".into()],
+                capabilities: vec![
+                    "ping".into(),
+                    "cancel".into(),
+                    "events.subscribe".into(),
+                    "events.unsubscribe".into(),
+                ],
                 nonce: "nonce".into(),
             })
         );

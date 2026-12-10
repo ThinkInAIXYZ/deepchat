@@ -23,6 +23,19 @@ import Testing
   #expect(token != HostToken.generate())
 }
 
+@Test func roundTripsEventFrames() throws {
+  let request = HostRequest.subscribe(
+    requestId: "r1", sessionId: "s1", branchId: "b1", afterSequence: 41)
+  #expect(try FrameCodec.decode(HostRequest.self, from: FrameCodec.encode(request)) == request)
+
+  let event = HostResponse.event(
+    subscriptionId: "sub1", sequence: 42,
+    event: .object(["type": .string("message"), "done": .bool(false)]))
+  #expect(try FrameCodec.decode(HostResponse.self, from: FrameCodec.encode(event)) == event)
+
+  let gap = HostResponse.gap(subscriptionId: "sub1", fromSequence: 43, toSequence: 47)
+  #expect(try FrameCodec.decode(HostResponse.self, from: FrameCodec.encode(gap)) == gap)
+}
 @Test func decodesErrorResponse() throws {
   let payload = #"{"kind":"error","code":"unsupported_version","message":"no"}"#
   var frame = Data([0, 0, 0, UInt8(payload.utf8.count)])
@@ -31,6 +44,7 @@ import Testing
     try FrameCodec.decode(HostResponse.self, from: frame)
       == .error(code: .unsupportedVersion, message: "no"))
 }
+
 
 @Test func rejectsTruncatedFrame() {
   #expect(throws: FrameError.truncated) {

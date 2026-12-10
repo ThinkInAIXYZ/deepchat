@@ -213,7 +213,12 @@ mod tests {
             Response::Handshake(HandshakeResponse {
                 protocol_version: PROTOCOL_VERSION,
                 host_version: env!("CARGO_PKG_VERSION").into(),
-                capabilities: vec!["ping".into(), "cancel".into()],
+                capabilities: vec![
+                    "ping".into(),
+                    "cancel".into(),
+                    "events.subscribe".into(),
+                    "events.unsubscribe".into(),
+                ],
                 nonce: "nonce".into(),
             })
         );
