@@ -486,7 +486,7 @@ export const buildResolvedCapabilitySnapshot = (
   const omitAnthropicTopP =
     topPPolicy.mode === 'passthrough' &&
     identity.providerId === 'anthropic' &&
-    temperatureCapability === false
+    catalog.temperatureCapability === false
   const requestPolicy =
     omitAnthropicTopP || topPPolicy !== capabilityAwareRequestPolicy.topP
       ? {

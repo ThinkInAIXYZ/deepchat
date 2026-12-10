@@ -101,7 +101,7 @@ fixedProbeTest(fixedProbeTitle, async ({ app }, testInfo) => {
     }, baseUrl)
     expect(baseline).toMatchObject({
       isOk: false,
-      errorMsg: 'Native auxiliary model request failed'
+      errorMsg: 'AccessDenied.Unpurchased'
     })
     expect(calls.at(-1)).toEqual({
       model: expect.stringMatching(/\S/),

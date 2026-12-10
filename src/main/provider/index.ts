@@ -176,13 +176,7 @@ export class ProviderRuntime
       providerId,
       modelId,
       messages,
-      parameters: dimModelParameters(
-        {
-          ...(temperature === undefined ? {} : { temperature }),
-          ...(maxTokens === undefined ? {} : { maxTokens })
-        },
-        dimReasoningContext(this.providerSettings, providerId, modelId)
-      ),
+      parameters: { temperature, maxTokens },
       signal
     })
     return {
@@ -706,10 +700,7 @@ export class ProviderRuntime
             ]
           }
         ],
-        parameters: dimModelParameters(
-          { temperature: 0 },
-          dimReasoningContext(this.providerSettings, providerId, modelId, config)
-        ),
+        parameters: { temperature: 0 },
         signal
       })
       return reply.text.trim()

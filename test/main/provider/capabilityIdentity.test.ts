@@ -359,6 +359,22 @@ describe('capability identity resolution', () => {
       topP: { mode: 'omit' }
     })
 
+    const temperatureOnly = buildResolvedCapabilitySnapshot(identity, {
+      temperatureCapability: false
+    })
+    expect(temperatureOnly.requestPolicy).toMatchObject({
+      temperature: { mode: 'omit' },
+      topP: { mode: 'passthrough' }
+    })
+
+    const topPOnly = buildResolvedCapabilitySnapshot(identity, {
+      topPCapability: false
+    })
+    expect(topPOnly.requestPolicy).toMatchObject({
+      temperature: { mode: 'passthrough' },
+      topP: { mode: 'omit' }
+    })
+
     const unknown = buildResolvedCapabilitySnapshot(identity, {
       temperatureCapability: true,
       topPCapability: true
