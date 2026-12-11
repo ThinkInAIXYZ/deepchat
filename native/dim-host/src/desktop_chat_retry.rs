@@ -2,6 +2,7 @@
 use super::*;
 use dim_agent_runtime::QueryEvent;
 use dim_agent_types::{AgentEvent, FinishReason, ModelOutputOutcome};
+use std::collections::HashMap;
 
 pub(super) const NOT_RETRYABLE: &str =
     "Select a completed reply to a single plain-text message that you sent.";
@@ -12,20 +13,29 @@ pub(super) async fn event_by_id(
     through: u64,
     id: &str,
 ) -> Result<Option<QueryEvent>, &'static str> {
+    Ok(events_by_id(store, key, through, vec![json!(id)])
+        .await?
+        .and_then(|mut events| events.pop()))
+}
+
+async fn events_by_id(
+    store: &dyn TimelineStore,
+    key: &TimelineKey,
+    through: u64,
+    ids: Vec<Value>,
+) -> Result<Option<Vec<QueryEvent>>, &'static str> {
+    let limit = NonZeroU64::new(ids.len() as u64).ok_or(NOT_RETRYABLE)?;
     let query = QuerySpec {
         filter: Some(QueryFilter::In {
             value: QueryOperand::Field { path: "id".into() },
-            values: vec![json!(id)],
+            values: ids,
         }),
         select: QuerySelect::Events,
         group_by: vec![],
         pick: None,
         order_by: vec![],
     };
-    let page = QueryPage {
-        limit: NonZeroU64::MIN,
-        after: None,
-    };
+    let page = QueryPage { limit, after: None };
     let result = store
         .query(&main_prefix(key, through), &query, Some(&page))
         .await
@@ -34,7 +44,7 @@ pub(super) async fn event_by_id(
         return Ok(None);
     }
     match result.result {
-        QueryOutput::Events { mut events } if events.len() <= 1 => Ok(events.pop()),
+        QueryOutput::Events { events } if events.len() as u64 <= limit.get() => Ok(Some(events)),
         _ => Err(UNAVAILABLE),
     }
 }
@@ -97,9 +107,13 @@ pub(super) async fn reply_turn(
     }
 
     // Consumption has no turn ID, so inspect the entire bounded top-level turn.
-    // A second input (including steering), a later model request, or a truncated
-    // result makes the origin ambiguous. Never infer it from transcript order.
-    let mut kinds = vec!["input/consumed", "step/model-start", "step/model-output-end"];
+    // Resolve each consumption against its durable input; context-only appends
+    // can be consumed alongside the first user message.
+    let mut kinds = vec![
+        "input/consumed",
+        "step/model-start",
+        "step/model-output-end",
+    ];
     if plain_turn {
         kinds.extend([
             "step/tool-use-start",
@@ -119,18 +133,25 @@ pub(super) async fn reply_turn(
         None,
     )
     .await?;
-    let mut input_id = None;
+    let mut consumed = HashMap::new();
     let mut request_id = None;
     let mut last_output = None;
     for row in &events {
         match &row.event.kind {
             EventKind::InputConsumed(input)
-                if input_id.is_none() && request_id.is_none() && last_output.is_none() =>
+                if request_id.is_none()
+                    && last_output.is_none()
+                    && valid_activity_field(&input.input_id) =>
             {
-                input_id = Some((input.input_id.as_str(), row.position.sequence));
+                if consumed
+                    .insert(input.input_id.as_str(), row.position.sequence)
+                    .is_some()
+                {
+                    return Err(NOT_RETRYABLE);
+                }
             }
             EventKind::ModelStart(model)
-                if input_id.is_some()
+                if !consumed.is_empty()
                     && request_id.is_none()
                     && (!plain_turn || last_output.is_none())
                     && model.turn_id == output.turn_id =>
@@ -150,20 +171,45 @@ pub(super) async fn reply_turn(
     if request_id.is_some() || last_output != Some(reply.event.id.as_str()) {
         return Err(NOT_RETRYABLE);
     }
-    let (input_id, consumed_at) = input_id
-        .filter(|(id, _)| valid_activity_field(id))
-        .ok_or(NOT_RETRYABLE)?;
-    if request_text(store, key, sequence - 1, &output.request_id, None)
-        .await?
-        .trim()
-        .is_empty()
+    let inputs = events_by_id(
+        store,
+        key,
+        sequence - 1,
+        consumed.keys().map(|id| json!(id)).collect(),
+    )
+    .await?
+    .ok_or(NOT_RETRYABLE)?;
+    let mut primary_input = None;
+    for row in inputs {
+        let consumed_at = consumed
+            .remove(row.event.id.as_str())
+            .ok_or(NOT_RETRYABLE)?;
+        let EventKind::InputMessage(input) = &row.event.kind else {
+            return Err(NOT_RETRYABLE);
+        };
+        if row.event.parent_call_id.is_some() || row.position.sequence >= consumed_at {
+            return Err(NOT_RETRYABLE);
+        }
+        if input.effective_mode() == InputMode::Append
+            && input.user.is_none()
+            && input.submission_id.is_none()
+            && input.handover.is_none()
+        {
+            continue;
+        }
+        if primary_input.replace(row).is_some() {
+            return Err(NOT_RETRYABLE);
+        }
+    }
+    if !consumed.is_empty()
+        || request_text(store, key, sequence - 1, &output.request_id, None)
+            .await?
+            .trim()
+            .is_empty()
     {
         return Err(NOT_RETRYABLE);
     }
-    let input = event_by_id(store, key, consumed_at - 1, input_id)
-        .await?
-        .ok_or(NOT_RETRYABLE)?;
-    Ok((input, end.position.sequence))
+    Ok((primary_input.ok_or(NOT_RETRYABLE)?, end.position.sequence))
 }
 
 async fn top_level_events(

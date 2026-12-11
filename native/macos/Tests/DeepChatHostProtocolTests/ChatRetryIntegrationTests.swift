@@ -35,7 +35,11 @@ func branchesAndRetriesAnEarlierCompletedReplyIndependently() throws {
 
   let other = try client.createSession(cwd: directory.path, model: model)
   let otherTurn = try finishTurn("A separate conversation", in: other, after: 0)
+  // Match the desktop's context estimate before the first send. Startup context
+  // appends may be consumed in the same turn as this first user input.
+  _ = try client.contextUsage(sessionId: source.id)
   let prefix = try finishTurn("Keep this prefix", in: source, after: 0)
+  let firstAnswer = try #require(prefix.messages.first { $0.role == "assistant" })
   let prompt = "The original retry prompt\nWith a second line."
   let target = try finishTurn(prompt, in: source, after: prefix.through)
   let answer = try #require(target.messages.first { $0.role == "assistant" })
@@ -70,13 +74,13 @@ func branchesAndRetriesAnEarlierCompletedReplyIndependently() throws {
   let calls = fixture.modelCallCount
   try #require(calls > 0)
   let branch = try withCurrentFixtureHead(client, sessionId: source.id, after: suffix.through, staleError: staleBranch) { head in
-    try client.branchFromReply(sessionId: source.id, assistantMessageId: answer.id, expectedHead: head)
+    try client.branchFromReply(sessionId: source.id, assistantMessageId: firstAnswer.id, expectedHead: head)
   }
   #expect(branch.modelPreserved && branch.session.model == model && branch.session.cwd == source.cwd)
   #expect(branch.session.agentId == source.agentId)
   let branchedHistory = try client.history(sessionId: branch.session.id)
   #expect(!branchedHistory.isRunning && !branchedHistory.hasMore)
-  #expect(branchedHistory.messages == prefix.messages + target.messages)
+  #expect(branchedHistory.messages == prefix.messages)
   #expect(try client.history(sessionId: source.id, after: prefix.through).messages == target.messages + suffix.messages)
   #expect(fixture.modelCallCount == calls)
 
