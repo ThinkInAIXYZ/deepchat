@@ -60,30 +60,17 @@ struct AgentSheet: View {
     List {
       ForEach(store.agents) { agent in
         HStack {
-          Button {
-            store.selectAgent(agent.id)
-            dismiss()
-          } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-              Image(systemName: agent.id == store.selectedAgentID ? "checkmark.circle.fill" : "circle")
-                .accessibilityHidden(true)
-              VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: agent.displayName).font(.headline)
-                if !agent.isEnabled {
-                  Text("Disabled for new chats").font(.caption).foregroundStyle(.secondary)
-                }
-                if !agent.description.isEmpty {
-                  Text(verbatim: agent.description).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(2)
-                }
-              }
-              Spacer(minLength: 0)
+          VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: agent.displayName).font(.headline)
+            if !agent.isEnabled {
+              Text("Disabled for new chats").font(.caption).foregroundStyle(.secondary)
             }
-            .contentShape(Rectangle())
+            if !agent.description.isEmpty {
+              Text(verbatim: agent.description).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(2)
+            }
           }
-          .buttonStyle(.plain)
-          .disabled(!agent.isEnabled || saving)
-          .accessibilityAddTraits(agent.id == store.selectedAgentID ? .isSelected : [])
+          Spacer(minLength: 0)
           if !agent.isDefault {
             Menu {
               Button("Edit…") { load(agent.id) }

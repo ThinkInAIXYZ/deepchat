@@ -217,29 +217,63 @@ private struct ChatWindow: View {
   }
 
   private var sidebar: some View {
-    VStack(spacing: 0) {
-      ChatSidebar(agent: store.selectedAgent?.displayName ?? "DeepChat", groups: sidebarGroups,
-        selection: Binding(
-          get: { store.visibleSessions.contains(where: { $0.id == store.selectedSessionID })
-            ? store.selectedSessionID : nil },
-          set: { if let id = $0 { store.selectedSessionID = id } }
-        ),
-        onNewChat: beginNewChat,
-        onSearch: store.ready ? { showsConversationSearch = true } : nil,
-        onSettings: store.ready ? { showsProviders = true } : nil,
-        onAgent: store.ready ? { showsAgents = true } : nil,
-        canCreate: store.ready && !store.busy && store.selectedAgent != nil,
-        rowActions: { id in AnyView(actionsForRow(id)) })
-      if store.ready && store.agents.count > 1 {
-        Picker("History Agent", selection: $store.historyAgentID) {
-          Text("All Agents").tag(nil as String?)
-          ForEach(store.agents) { Text(verbatim: $0.displayName).tag(Optional($0.id)) }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(ChatPalette.canvas)
+    ChatSidebar(agent: allAgentsTitle, groups: sidebarGroups,
+      selection: Binding(
+        get: { store.visibleSessions.contains(where: { $0.id == store.selectedSessionID })
+          ? store.selectedSessionID : nil },
+        set: { if let id = $0 { store.selectedSessionID = id } }
+      ),
+      onNewChat: beginNewChat,
+      onSearch: store.ready ? { showsConversationSearch = true } : nil,
+      settingsMenu: store.ready ? AnyView(sidebarSettingsMenu) : nil,
+      agentMenu: store.ready ? AnyView(sidebarAgentMenu) : nil,
+      canCreate: store.ready && !store.busy && store.selectedAgent != nil,
+      rowActions: { id in AnyView(actionsForRow(id)) })
+  }
+
+  private var allAgentsTitle: String { NSLocalizedString("All Agents", comment: "Sidebar Agent filter") }
+
+  private var sidebarAgentMenu: some View {
+    let filter = store.agents.first { $0.id == store.historyAgentID }
+    return Menu {
+      Button { store.historyAgentID = nil } label: {
+        Label("All Agents", systemImage: filter == nil ? "checkmark" : "square.stack")
       }
+      Divider()
+      ForEach(store.agents.filter(\.isEnabled)) { agent in
+        Button { store.historyAgentID = agent.id } label: {
+          Label(agent.displayName, systemImage: agent.id == filter?.id ? "checkmark" : "sparkle")
+        }
+      }
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: filter == nil ? "square.stack" : "sparkle")
+          .foregroundStyle(ChatPalette.secondaryText).accessibilityHidden(true)
+        Text(verbatim: filter?.displayName ?? allAgentsTitle).lineLimit(1)
+        Spacer(minLength: 0)
+        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(ChatPalette.secondaryText).accessibilityHidden(true)
+      }
+      .font(.system(size: 13, weight: .semibold))
+      .padding(.horizontal, 8)
+      .contentShape(Rectangle())
     }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .accessibilityLabel("Filter Conversations by Agent")
+  }
+
+  private var sidebarSettingsMenu: some View {
+    Menu {
+      Button("Model Providers…") { showsProviders = true }
+      Button("Manage Agents…") { showsAgents = true }
+    } label: {
+      Label("Settings", systemImage: "gearshape")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+    }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
   }
 
   private var sidebarGroups: [ChatSidebar.Group] {

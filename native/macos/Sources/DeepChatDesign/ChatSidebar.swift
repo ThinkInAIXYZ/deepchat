@@ -43,8 +43,8 @@ public struct ChatSidebar: View {
   private let onNewChat: () -> Void
   private let rowActions: ((String) -> AnyView)?
   private let onSearch: (() -> Void)?
-  private let onSettings: (() -> Void)?
-  private let onAgent: (() -> Void)?
+  private let settingsMenu: AnyView?
+  private let agentMenu: AnyView?
 
   public init(
     agent: String,
@@ -52,8 +52,8 @@ public struct ChatSidebar: View {
     selection: Binding<String?>,
     onNewChat: @escaping () -> Void,
     onSearch: (() -> Void)? = nil,
-    onSettings: (() -> Void)? = nil,
-    onAgent: (() -> Void)? = nil,
+    settingsMenu: AnyView? = nil,
+    agentMenu: AnyView? = nil,
     canCreate: Bool = true,
     rowActions: ((String) -> AnyView)? = nil
   ) {
@@ -64,24 +64,15 @@ public struct ChatSidebar: View {
     self.canCreate = canCreate
     self.rowActions = rowActions
     self.onSearch = onSearch
-    self.onSettings = onSettings
-    self.onAgent = onAgent
+    self.settingsMenu = settingsMenu
+    self.agentMenu = agentMenu
   }
 
   public var body: some View {
     VStack(spacing: 0) {
       VStack(spacing: 3) {
-        if let onAgent {
-          Button(action: onAgent) {
-            HStack {
-              agentLabel
-              Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(ChatPalette.secondaryText)
-                .accessibilityHidden(true)
-            }
-          }
-          .buttonStyle(SidebarControlStyle())
+        if let agentMenu {
+          agentMenu.frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
         } else {
           agentLabel.padding(.horizontal, 8).frame(height: 32)
         }
@@ -124,14 +115,13 @@ public struct ChatSidebar: View {
         sessions
       }
 
-      if let onSettings {
+      if let settingsMenu {
         Divider()
-        Button(action: onSettings) {
-          controlLabel("Settings", icon: "gearshape")
-        }
-        .buttonStyle(SidebarControlStyle())
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        settingsMenu
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .frame(height: 32)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 8)
       }
     }
     .frame(maxHeight: .infinity)

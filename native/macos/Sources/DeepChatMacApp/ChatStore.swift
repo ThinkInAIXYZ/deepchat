@@ -198,6 +198,9 @@ final class ChatStore: ObservableObject {
       self.agents = agents
       self.sessions = sessions
       self.providers = providers
+      if let historyAgentID, !agents.contains(where: { $0.id == historyAgentID && $0.isEnabled }) {
+        self.historyAgentID = nil
+      }
       if selectedAgent == nil {
         setSelectedAgent(agents.first(where: { $0.isDefault && $0.isEnabled })?.id
           ?? agents.first(where: \.isEnabled)?.id)
@@ -252,6 +255,7 @@ final class ChatStore: ObservableObject {
     defer { busy = false }
     let updated = try await host.withClient { client, _ in try operation(client) }
     if let index = agents.firstIndex(where: { $0.id == updated.id }) { agents[index] = updated }
+    if historyAgentID == updated.id, !updated.isEnabled { historyAgentID = nil }
     if selectedAgent == nil { setSelectedAgent(agents.first(where: \.isEnabled)?.id) }
   }
 
