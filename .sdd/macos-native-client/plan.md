@@ -34,6 +34,13 @@
 
 ### 4. Swift UI 与原生能力
 
+- [x] 对照现有 DeepChat，提炼中性色、侧栏、会话标题、消息、输入区与状态组件。调研开源 SwiftUI 组件，优先复用系统控件，富文本与多页设置另按需求选型。
+- [x] 交付不依赖宿主的独立 Gallery；实机窗口核对明暗、700 点宽布局、空白、新建、输入发送、生成、停止与失败样例。
+- [x] Gallery 使用 macOS 26+ 原生 Liquid Glass 与短弹簧，提供旧版样式对照和系统辅助功能降级；构建仍以 macOS 12 为最低部署版本。
+- [x] 在 macOS 27.2.1 核对实际玻璃、浅色/深色与手动旧样式对照；通过辅助功能操作检查新建、发送、生成和停止的状态切换。
+- [ ] 实测短弹簧表现、键盘快捷键、VoiceOver、系统辅助功能降级和 macOS 12 实机兼容。
+- [ ] 将组件接入隔离聊天开发版并验收。
+
 - [x] 以当前 Electron 主版本官方最低 macOS 支持版本为基线：Electron 43.8.3 为 macOS 12，Swift 包部署目标设为 macOS 12。
 - [ ] 核对 SwiftUI/AppKit、Sparkle、Rust host 和 computer-use 权限在 macOS 12 上的可用性。
 - [ ] 设计窗口、导航、会话、流式消息、编辑器、搜索、workspace、设置、菜单、快捷键、tray/menu bar 和辅助功能。

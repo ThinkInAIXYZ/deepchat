@@ -5,6 +5,33 @@ bundle uses the separate `com.wefonk.deepchat.native-dev` identity, and the clie
 `~/Library/Application Support/DeepChat Native Preview`. It does not migrate or open the Electron
 profile. Do not point preview builds at your production data.
 
+## Review the native components
+
+```sh
+sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+swift run --package-path native/macos \
+  -Xlinker -platform_version -Xlinker macos -Xlinker 12.0 -Xlinker "$sdk_version" \
+  DeepChatDesignGallery
+```
+
+The Gallery uses sample data only. It does not launch the host or open a profile. Use the
+sidebar to switch between normal, empty, streaming, stopped, and error examples. The top-right
+menu switches between system, light, and dark appearance. On macOS 26 or later, the same menu
+can preview the older macOS style. Typing and sending only updates the local sample conversation.
+
+Use Xcode 26 or later for Liquid Glass. The linker options retain the macOS 12 deployment target
+while recording the actual SDK version (some SwiftPM builds otherwise report the deployment target
+as the SDK version). The Gallery uses the older style on earlier macOS versions or when the system
+requests reduced transparency or increased contrast. Reduce Motion disables the springs.
+
+The Gallery keeps native lists, selection, menus and editing rather than importing a whole UI
+kit. [Awesome SwiftUI Libraries](https://github.com/Toni77777/awesome-swiftui-libraries) and
+[Awesome SwiftUI](https://github.com/onmyway133/awesome-swiftui) are discovery references. Consider
+[Settings](https://github.com/sindresorhus/Settings) when multiple preference panes are needed, or
+[MarkdownUI 2.4.1](https://github.com/gonzalezreal/swift-markdown-ui/tree/2.4.1) for rich messages
+only after reviewing macOS 12 limitations and replacing its default network image providers.
+Neither is a Gallery dependency.
+
 ## Build and open the app
 
 Use the Node and pnpm versions pinned by the repository, Xcode, and the Rust toolchain pinned by

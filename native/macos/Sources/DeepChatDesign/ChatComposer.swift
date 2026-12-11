@@ -1,0 +1,328 @@
+import AppKit
+import SwiftUI
+
+/// The chat input surface. It owns editing and presentation, not message or model state.
+public struct ChatComposer: View {
+  public enum State: Equatable {
+    case ready, sending, streaming, disabled
+  }
+
+  @Binding private var text: String
+  @Environment(\.isEnabled) private var isEnabled
+  @ChatUsesGlass private var usesGlass
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var editorFocused = false
+  private let placeholder: LocalizedStringKey
+  private let state: State
+  private let modelName: String?
+  private let workspaceName: String?
+  private let allowsEditing: Bool
+  private let onAttach: (() -> Void)?
+  private let onChooseModel: (() -> Void)?
+  private let onChooseWorkspace: (() -> Void)?
+  private let onSend: () -> Void
+  private let onStop: () -> Void
+
+  public init(
+    text: Binding<String>,
+    placeholder: LocalizedStringKey = "Message DeepChat",
+    state: State = .ready,
+    modelName: String? = nil,
+    workspaceName: String? = nil,
+    allowsEditing: Bool = true,
+    onAttach: (() -> Void)? = nil,
+    onChooseModel: (() -> Void)? = nil,
+    onChooseWorkspace: (() -> Void)? = nil,
+    onSend: @escaping () -> Void,
+    onStop: @escaping () -> Void = {}
+  ) {
+    _text = text
+    self.placeholder = placeholder
+    self.state = state
+    self.modelName = modelName
+    self.workspaceName = workspaceName
+    self.allowsEditing = allowsEditing
+    self.onAttach = onAttach
+    self.onChooseModel = onChooseModel
+    self.onChooseWorkspace = onChooseWorkspace
+    self.onSend = onSend
+    self.onStop = onStop
+  }
+
+  private var editable: Bool { isEnabled && allowsEditing && (state == .ready || state == .streaming) }
+  private var canSend: Bool {
+    editable && state == .ready && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  public var body: some View {
+    let shape = RoundedRectangle(
+      cornerRadius: usesGlass ? 22 : ChatMetrics.composerRadius, style: .continuous
+    )
+    VStack(spacing: 5) {
+      ZStack(alignment: .topLeading) {
+        ComposerEditor(
+          text: $text, focused: $editorFocused, editable: editable,
+          send: canSend ? onSend : nil, stop: isEnabled && state == .streaming ? onStop : nil
+        )
+        if text.isEmpty {
+          Text(placeholder)
+            .font(.system(size: 14))
+            .foregroundStyle(ChatPalette.secondaryText)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
+      .frame(height: 46)
+      .padding(.horizontal, 14)
+      .padding(.top, 11)
+
+      HStack(spacing: 5) {
+        if let onAttach {
+          Button(action: onAttach) {
+            Image(systemName: "plus")
+              .font(.system(size: 14, weight: .medium))
+              .frame(width: 28, height: 28)
+          }
+          .buttonStyle(ComposerToolStyle())
+          .help("Add attachment")
+          .accessibilityLabel("Add attachment")
+          .disabled(!editable)
+        }
+        if let workspaceName {
+          context(workspaceName, icon: "folder", help: "Workspace", action: onChooseWorkspace)
+        }
+        Spacer(minLength: 4)
+        if let modelName {
+          context(modelName, icon: "cpu", help: "Model", action: onChooseModel)
+        }
+        ZStack { primaryAction }
+        .frame(width: 30, height: 30)
+        .animation(usesGlass && !reduceMotion ? ChatMotion.transition : nil, value: state)
+      }
+      .padding(.horizontal, usesGlass ? 10 : 8)
+      .padding(.bottom, usesGlass ? 10 : 8)
+    }
+    .background {
+      if !usesGlass { shape.fill(ChatPalette.surface) }
+    }
+    .chatGlass(in: shape)
+    .overlay {
+      if editorFocused && editable {
+        shape.strokeBorder(ChatPalette.focus).allowsHitTesting(false)
+      } else if !usesGlass {
+        shape.strokeBorder(ChatPalette.separator).allowsHitTesting(false)
+      }
+    }
+  }
+
+  @ViewBuilder private func context(
+    _ value: String, icon: String, help: LocalizedStringKey, action: (() -> Void)?
+  ) -> some View {
+    let content = HStack(spacing: 5) {
+      Image(systemName: icon)
+        .accessibilityHidden(true)
+      Text(verbatim: value).lineLimit(1)
+      if action != nil {
+        Image(systemName: "chevron.down")
+          .font(.system(size: 8, weight: .semibold))
+          .accessibilityHidden(true)
+      }
+    }
+    .font(.system(size: 11, weight: .medium))
+    .padding(.horizontal, 7)
+    .frame(height: 28)
+    if let action {
+      Button(action: action) { content }
+        .buttonStyle(ComposerToolStyle())
+        .accessibilityLabel(help)
+        .accessibilityValue(Text(verbatim: value))
+        .help(help)
+        .disabled(!editable)
+    } else {
+      content
+        .foregroundStyle(ChatPalette.secondaryText)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(help)
+        .accessibilityValue(Text(verbatim: value))
+        .help(help)
+    }
+  }
+
+  private var actionTransition: AnyTransition {
+    usesGlass && !reduceMotion ? .scale(scale: 0.92).combined(with: .opacity) : .identity
+  }
+
+  @ViewBuilder private var primaryAction: some View {
+    switch state {
+    case .sending:
+      ProgressView()
+        .controlSize(.small)
+        .frame(width: 30, height: 30)
+        .background(ChatPalette.mutedSurface, in: primaryShape)
+        .accessibilityLabel("Sending message")
+        .transition(actionTransition)
+    case .streaming:
+      Button(action: onStop) {
+        symbol("stop.fill", tint: ChatPalette.text, fill: ChatPalette.mutedSurface)
+          .overlay(primaryShape.strokeBorder(ChatPalette.separator).allowsHitTesting(false))
+      }
+      .buttonStyle(ComposerPrimaryStyle())
+      .help("Stop generation (Esc in editor)")
+      .accessibilityLabel("Stop generation")
+      .transition(actionTransition)
+    case .ready, .disabled:
+      Button(action: onSend) {
+        symbol(
+          "arrow.up", tint: canSend ? ChatPalette.onAction : ChatPalette.secondaryText,
+          fill: canSend ? ChatPalette.action : ChatPalette.mutedSurface
+        )
+      }
+      .buttonStyle(ComposerPrimaryStyle())
+      .help("Send message (⌘↩ in editor)")
+      .accessibilityLabel("Send message")
+      .disabled(!canSend)
+      .transition(actionTransition)
+    }
+  }
+
+  private var primaryShape: RoundedRectangle {
+    RoundedRectangle(cornerRadius: usesGlass ? 15 : 7, style: .continuous)
+  }
+
+  private func symbol(_ name: String, tint: Color, fill: Color) -> some View {
+    Image(systemName: name)
+      .font(.system(size: 13, weight: .semibold))
+      .foregroundStyle(tint)
+      .frame(width: 30, height: 30)
+      .background(fill, in: primaryShape)
+  }
+}
+
+private struct ComposerPrimaryStyle: ButtonStyle {
+  @ChatUsesGlass private var usesGlass
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func makeBody(configuration: Configuration) -> some View {
+    let animated = usesGlass && !reduceMotion
+    return configuration.label
+      .opacity(configuration.isPressed ? 0.82 : 1)
+      .scaleEffect(animated && configuration.isPressed ? 0.92 : 1)
+      .animation(animated ? ChatMotion.control : nil, value: configuration.isPressed)
+  }
+}
+
+private struct ComposerToolStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    ToolLabel(configuration: configuration)
+  }
+
+  private struct ToolLabel: View {
+    let configuration: Configuration
+    @Environment(\.isEnabled) private var isEnabled
+    @ChatUsesGlass private var usesGlass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+      let animated = usesGlass && !reduceMotion
+      return configuration.label
+        .foregroundStyle(isEnabled && hovering ? ChatPalette.text : ChatPalette.secondaryText)
+        .background(
+          isEnabled && (configuration.isPressed || hovering) ? ChatPalette.mutedSurface : .clear,
+          in: RoundedRectangle(cornerRadius: 6)
+        )
+        .contentShape(Rectangle())
+        .scaleEffect(animated && configuration.isPressed ? 0.95 : 1)
+        .animation(animated ? ChatMotion.control : nil, value: configuration.isPressed)
+        .onHover { hovering = $0 }
+    }
+  }
+}
+
+/// A per-instance AppKit editor keeps native multiline behavior without changing the
+/// system scroll-view appearance (SwiftUI's scroll-content background API needs macOS 13).
+private struct ComposerEditor: NSViewRepresentable {
+  @Binding var text: String
+  @Binding var focused: Bool
+  var editable: Bool
+  var send: (() -> Void)?
+  var stop: (() -> Void)?
+
+  func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = EditorView.scrollableTextView()
+    guard let editor = scroll.documentView as? EditorView else { return scroll }
+    editor.isRichText = false
+    editor.importsGraphics = false
+    editor.allowsUndo = true
+    editor.isAutomaticQuoteSubstitutionEnabled = false
+    editor.isAutomaticDashSubstitutionEnabled = false
+    editor.drawsBackground = false
+    scroll.drawsBackground = false
+    scroll.autohidesScrollers = true
+    editor.textContainerInset = .zero
+    editor.textContainer?.lineFragmentPadding = 0
+    editor.font = .systemFont(ofSize: 14)
+    editor.textColor = .labelColor
+    editor.setAccessibilityLabel(NSLocalizedString("Message", comment: "Chat text editor"))
+    editor.delegate = context.coordinator
+    editor.focusChanged = { [weak coordinator = context.coordinator] value in
+      DispatchQueue.main.async { [weak coordinator] in coordinator?.parent.focused = value }
+    }
+    return scroll
+  }
+
+  func updateNSView(_ scroll: NSScrollView, context: Context) {
+    context.coordinator.parent = self
+    guard let editor = scroll.documentView as? EditorView else { return }
+    editor.isEditable = editable
+    if editor.string != text, !editor.hasMarkedText() { editor.string = text }
+    editor.send = send
+    editor.stop = stop
+  }
+
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    var parent: ComposerEditor
+
+    init(parent: ComposerEditor) { self.parent = parent }
+
+    func textDidChange(_ notification: Notification) {
+      guard let editor = notification.object as? EditorView else { return }
+      parent.text = editor.string
+    }
+  }
+
+  private final class EditorView: NSTextView {
+    var send: (() -> Void)?
+    var stop: (() -> Void)?
+    var focusChanged: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+      let accepted = super.becomeFirstResponder()
+      if accepted { focusChanged?(true) }
+      return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+      let accepted = super.resignFirstResponder()
+      if accepted { focusChanged?(false) }
+      return accepted
+    }
+
+    override func keyDown(with event: NSEvent) {
+      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      if !hasMarkedText() {
+        if (event.keyCode == 36 || event.keyCode == 76), modifiers == .command, let send {
+          send()
+          return
+        }
+        if event.keyCode == 53, modifiers.isEmpty, let stop {
+          stop()
+          return
+        }
+      }
+      super.keyDown(with: event)
+    }
+  }
+}
