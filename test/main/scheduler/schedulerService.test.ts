@@ -831,6 +831,54 @@ describeIfSqlite('Cron Jobs persistence and service', () => {
     }
   })
 
+  it('keeps a pinned snapshot across toggles and refreshes it on edit', async () => {
+    const { db, sqlitePresenter } = createHarness()
+    try {
+      const status = baseStatus()
+      const schedulerManager = {
+        reconcile: vi.fn().mockResolvedValue(status),
+        restart: vi.fn().mockResolvedValue(status),
+        stop: vi.fn().mockResolvedValue(status),
+        getStatus: vi.fn(() => status)
+      }
+      const agentSettings = {
+        listAgents: vi.fn(async () => [
+          { id: 'agent-1', name: 'Issue agent', type: 'deepchat' as const, enabled: true }
+        ]),
+        resolveDeepChatAgentConfig: vi.fn(async () => ({ systemPrompt: 'system' }))
+      }
+      const service = new SchedulerServiceCtor({
+        ...createRequiredSchedulerDeps(),
+        database: sqlitePresenter as never,
+        schedulerManager: schedulerManager as never,
+        agentSettings: agentSettings as never
+      })
+      const input = {
+        name: 'Snapshot job',
+        enabled: true,
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        agentId: 'agent-1',
+        taskPrompt: 'Summarize issues',
+        modelPolicy: 'pin_current' as const,
+        toolPolicy: 'snapshot' as const,
+        permissionPolicy: 'snapshot' as const
+      }
+      const { job } = await service.upsert(input)
+      agentSettings.resolveDeepChatAgentConfig.mockResolvedValue({ systemPrompt: 'changed' })
+
+      const disabled = await service.toggle(job.id, false)
+      expect(disabled.job.agentSnapshot?.config).toEqual({ systemPrompt: 'system' })
+      const enabled = await service.toggle(job.id, true)
+      expect(enabled.job.agentSnapshot?.config).toEqual({ systemPrompt: 'system' })
+
+      const edited = await service.upsert({ ...input, id: job.id, name: 'Edited job' })
+      expect(edited.job.agentSnapshot?.config).toEqual({ systemPrompt: 'changed' })
+    } finally {
+      db.close()
+    }
+  })
+
   it('creates a fresh session for manual runs when the executor is wired', async () => {
     const { db, sqlitePresenter } = createHarness()
     try {
