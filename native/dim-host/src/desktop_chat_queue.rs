@@ -3,34 +3,86 @@ use super::*;
 use dim_agent_runtime::{QueryComparison, QueryEvent};
 use std::collections::HashMap;
 
-const SUBMISSION_PREFIX: &str = "native-queue:";
-pub(super) const CAPACITY: u64 = 10;
+use crate::queue::{DESKTOP_TEXT_PREFIX as SUBMISSION_PREFIX, desktop_text as queued_text};
+pub(super) use crate::queue::DESKTOP_CAPACITY as CAPACITY;
 const QUEUE_CHANGED: &str = "This queued message already started or was removed.";
 
+pub(super) fn submission_id(id: uuid::Uuid) -> String {
+    format!("{SUBMISSION_PREFIX}{id}")
+}
+
 impl Chat {
-    pub(super) async fn queue_text(&self, session_id: &str, text: String) -> ChatResult {
-        check_main(session_id, "main")?;
+    pub(super) async fn queue_text(
+        &self,
+        session_id: &str,
+        text: String,
+        request_id: Option<&str>,
+    ) -> ChatResult {
+        // Only report a definitive rejection before sending a runtime mutation.
+        // Older clients expect these failures on the error channel.
+        let reject = |message| match request_id {
+            Some(_) => Ok(json!({"status":"rejected","message":message})),
+            None => Err(message),
+        };
+        if let Err(message) = check_main(session_id, "main") {
+            return reject(message);
+        }
+        let id = match request_id {
+            Some(id) => match uuid::Uuid::parse_str(id) {
+                Ok(uuid) if uuid.to_string() == id => uuid,
+                _ => return reject("Invalid submission identity."),
+            },
+            None => uuid::Uuid::new_v4(),
+        };
         if text.trim() == "/compact" {
-            return Err("Use /compact on its own to compact an existing conversation.");
+            return reject("Use /compact on its own to compact an existing conversation.");
         }
         if text.len() > 256 * 1024 || text.trim().is_empty() {
-            return Err("Enter a non-empty message under 256 KB.");
+            return reject("Enter a non-empty message under 256 KB.");
         }
         let _mutation = self.chat_mutations.lock().await;
         self.chat_config(session_id).await?;
-        self.compactions.check_idle(session_id)?;
-        if self.is_archived(session_id)? {
-            return Err("Restore this conversation before queuing a message.");
-        }
         let store = self.store.timeline_store();
         let key = main_key(session_id);
         let head = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        let submission = submission_id(id);
+        if request_id.is_some() && head > 0 {
+            let existing = query_rows(
+                &*store,
+                &key,
+                head,
+                QueryFilter::And {
+                    conditions: vec![
+                        marked_input(),
+                        ids_filter("data.submission_id", vec![json!(&submission)]),
+                    ],
+                },
+                2,
+            )
+            .await?;
+            if let [row] = existing.as_slice() {
+                return if matches!(&row.event.kind, EventKind::InputMessage(input) if queued_text(input) == Some(text.as_str())) {
+                    Ok(Value::Null)
+                } else {
+                    reject("Submission identity already belongs to a different queued message.")
+                };
+            }
+            if !existing.is_empty() {
+                return Err(UNAVAILABLE);
+            }
+        }
+        if let Err(message) = self.compactions.check_idle(session_id) {
+            return reject(message);
+        }
+        if self.is_archived(session_id)? {
+            return reject("Restore this conversation before queuing a message.");
+        }
         let rows = queued_inputs(&*store, &key, head).await?;
         if rows.len() as u64 >= CAPACITY {
-            return Err("The conversation already has 10 queued messages.");
+            return reject("The conversation already has 10 queued messages.");
         }
         let input = InputMessageData {
-            submission_id: Some(format!("{SUBMISSION_PREFIX}{}", uuid::Uuid::new_v4())),
+            submission_id: Some(submission),
             user: Some(UserInput {
                 content: vec![ContentBlock::Text { text }],
             }),
@@ -43,7 +95,7 @@ impl Chat {
             .await?
             .call(
                 Method::SubmitProductInput,
-                json!({"sessionId":session_id,"branchId":"main","input":input}),
+                json!({"sessionId":session_id,"branchId":"main","input":input,"requirePublished":true}),
             )
             .await?;
         Ok(Value::Null)
@@ -97,24 +149,6 @@ fn main_key(session_id: &str) -> TimelineKey {
 
 pub(super) fn is_queued_input(input: &InputMessageData) -> bool {
     queued_text(input).is_some()
-}
-
-fn queued_text(input: &InputMessageData) -> Option<&str> {
-    if input.effective_mode() != InputMode::Queue
-        || input.handover.is_some()
-        || !input.blocks.is_empty()
-        || !input
-            .submission_id
-            .as_deref()
-            .and_then(|id| id.strip_prefix(SUBMISSION_PREFIX))
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-    {
-        return None;
-    }
-    match input.user.as_ref()?.content.as_slice() {
-        [ContentBlock::Text { text }] => Some(text),
-        _ => None,
-    }
 }
 
 fn field(path: &str) -> QueryOperand {

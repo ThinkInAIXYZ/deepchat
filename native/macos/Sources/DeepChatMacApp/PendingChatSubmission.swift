@@ -4,10 +4,14 @@ import Foundation
 struct PendingChatSubmission: Codable, Equatable {
   let id: UUID
   let fingerprint: String
+  /// Missing in older records, which only tracked immediate sends.
+  private let queued: Bool?
+  var isQueued: Bool { queued == true }
 
-  init(id: UUID, text: String) {
+  init(id: UUID, text: String, queued: Bool = false) {
     self.id = id
     fingerprint = NewAgentDrafts.fingerprint(text)
+    self.queued = queued ? true : nil
   }
 
   func matches(_ text: String) -> Bool { fingerprint == NewAgentDrafts.fingerprint(text) }

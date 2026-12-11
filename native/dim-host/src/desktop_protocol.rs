@@ -178,6 +178,8 @@ pub enum ChatAction {
         session_id: String,
         branch_id: String,
         submission_id: String,
+        #[serde(default)]
+        queued: bool,
     },
     BeginCompaction {
         session_id: String,
@@ -198,6 +200,8 @@ pub enum ChatAction {
     QueueText {
         session_id: String,
         text: String,
+        #[serde(default)]
+        tracked: bool,
     },
     RemoveQueuedInput {
         session_id: String,

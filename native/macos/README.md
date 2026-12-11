@@ -85,13 +85,14 @@ In an idle conversation, send `/compact` on its own to summarize earlier context
 another chat message. Wait for any queued messages first. Use **Stop** to interrupt compaction.
 If the app cannot confirm the command started, it keeps the draft and does not resend it.
 
-If an ordinary text send loses its acknowledgment, the app keeps the conversation draft and
-checks whether the host received it. **Check Status** checks again without sending. If status
+If a text send or queue request loses its acknowledgment, the app keeps the conversation draft
+and checks whether the host accepted it. **Check Status** checks again without sending. A queue
+receipt confirms only that the message was accepted, not that a reply has started. If status
 remains unknown, review the conversation before choosing **Unlock Draft…**; unlocking does not
 resend anything. The pending status survives reopening the app. In **New Chat**, this applies
 once the app confirms which conversation it created. If creation cannot be confirmed, the Agent
 keeps its draft and no message is sent, even if the host created an empty conversation. Attachments
-and queued messages do not use this check.
+do not use this check.
 
 For eligible text messages, **Edit in New Chat…** keeps the earlier history and puts the selected
 prompt in a draft. **Retry in New Chat…** starts from the original prompt for an eligible completed

@@ -42,17 +42,60 @@ fn conflict() -> RpcError {
         "The native queue changed; refresh before editing",
     )
 }
+pub(crate) const DESKTOP_TEXT_PREFIX: &str = "native-queue:";
+pub(crate) const DESKTOP_CAPACITY: u64 = 10;
+
+pub(crate) fn desktop_text(input: &InputMessageData) -> Option<&str> {
+    use dim_agent_types::ContentBlock;
+
+    if input.effective_mode() != InputMode::Queue
+        || input.handover.is_some()
+        || !input.blocks.is_empty()
+        || !input.submission_id.as_deref()
+            .and_then(|id| id.strip_prefix(DESKTOP_TEXT_PREFIX))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        return None;
+    }
+    match input.user.as_ref()?.content.as_slice() {
+        [ContentBlock::Text { text }] => Some(text),
+        _ => None,
+    }
+}
+
 pub(crate) async fn pending(
     metadata: &DeepChatInputMetadata,
 ) -> Result<Vec<Arc<AgentEvent>>, RpcError> {
-    events(&metadata.timeline, and(vec![
+    pending_with(metadata, vec![]).await
+}
+
+pub(crate) async fn check_desktop_capacity(metadata: &DeepChatInputMetadata) -> Result<(), RpcError> {
+    let rows = pending_with(metadata, vec![
+        json!({"op":"prefix","value":field("data.submission_id"),"prefix":DESKTOP_TEXT_PREFIX}),
+        json!({"op":"not","condition":{"op":"present","value":field("parent_call_id")}}),
+    ]).await?;
+    let count = rows.iter().filter(|event| {
+        matches!(&event.kind, EventKind::InputMessage(input) if desktop_text(input).is_some())
+    }).count();
+    if count as u64 >= DESKTOP_CAPACITY {
+        return Err(RpcError::service("queue_full", "The conversation already has 10 queued messages"));
+    }
+    Ok(())
+}
+
+async fn pending_with(
+    metadata: &DeepChatInputMetadata,
+    mut filters: Vec<Value>,
+) -> Result<Vec<Arc<AgentEvent>>, RpcError> {
+    filters.extend([
         equal("kind", json!("input/message")),
         json!({"op":"not","condition":{"op":"present","value":field("data.handover")}}),
         json!({"op":"not","condition":{"op":"exists","condition":and(vec![
             one_of("kind", json!(["input/consumed","input/deleted"])),
             json!({"op":"compare","left":field("data.input_id"),"comparison":"eq","right":{"kind":"outer","path":"id"}})
-        ])}})
-    ])).await
+        ])}}),
+    ]);
+    events(&metadata.timeline, and(filters)).await
 }
 async fn transitions(
     metadata: &DeepChatInputMetadata,

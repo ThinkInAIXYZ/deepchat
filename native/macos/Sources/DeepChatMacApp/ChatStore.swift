@@ -24,6 +24,7 @@ final class ChatStore: ObservableObject {
   private var approvalRevision: UInt64 = 0
   @Published private(set) var queuedInputs: [ChatQueuedInput]?
   @Published private(set) var queueCapacity: Int?
+  private var queueReceiptsSupported = false
   @Published private(set) var contextUsage: ChatContextUsage?
   @Published private var compactions: [String: Compaction] = [:]
   private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
@@ -64,6 +65,7 @@ final class ChatStore: ObservableObject {
     approvals = []
     queuedInputs = nil
     queueCapacity = nil
+    queueReceiptsSupported = false
     contextUsage = nil
     error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
   }
@@ -213,11 +215,15 @@ final class ChatStore: ObservableObject {
     busy = true
     error = nil
     defer { busy = false }
+    if queueReceiptsSupported {
+      await submitTrackedText(text, sessionID: id, baseline: nil)
+      return
+    }
     do {
       try await host.withClient { client, _ in try client.queueText(sessionId: id, text: text) }
       if (drafts[id] ?? "") == text { saveDraft("", for: id) }
     } catch {
-      // The admission may already be durable. Keep the draft and let the watch refresh.
+      // Legacy hosts have no receipt. Keep the draft and let the watch refresh.
       self.error = Self.describe(error)
     }
   }
@@ -352,7 +358,7 @@ final class ChatStore: ObservableObject {
       sessions.insert(session, at: 0)
       defer { if selectedSessionID == nil { selectSession(session) } }
       if attachment == nil {
-        await sendTrackedText(text, sessionID: session.id, baseline: 0, movingDraftFrom: agent.id)
+        await submitTrackedText(text, sessionID: session.id, baseline: 0, movingDraftFrom: agent.id)
         return
       }
       try await host.withClient { client, _ in
@@ -499,7 +505,7 @@ final class ChatStore: ObservableObject {
       busy = false
     }
     guard let attachment else {
-      await sendTrackedText(text, sessionID: id, baseline: baseline)
+      await submitTrackedText(text, sessionID: id, baseline: baseline)
       return
     }
     do {
@@ -515,10 +521,11 @@ final class ChatStore: ObservableObject {
     if (drafts[id] ?? "") == text { saveDraft("", for: id) }
   }
 
-  private func sendTrackedText(
-    _ text: String, sessionID id: String, baseline: UInt64, movingDraftFrom agentID: String? = nil
+  private func submitTrackedText(
+    _ text: String, sessionID id: String, baseline: UInt64?, movingDraftFrom agentID: String? = nil
   ) async {
-    let intent = PendingChatSubmission(id: UUID(), text: text)
+    // A queued input does not start a turn immediately, so it has no send baseline.
+    let intent = PendingChatSubmission(id: UUID(), text: text, queued: baseline == nil)
     do {
       let files = try NewAgentDrafts(profile: LocalHost.profileURL())
       // Preserve the exact draft and receipt key before putting anything on the wire.
@@ -538,7 +545,11 @@ final class ChatStore: ObservableObject {
     }
     do {
       try await host.withClient { client, _ in
-        try client.submit(sessionId: id, text: text, submissionID: intent.id)
+        if intent.isQueued {
+          try client.queueText(sessionId: id, text: text, submissionID: intent.id)
+        } else {
+          try client.submit(sessionId: id, text: text, submissionID: intent.id)
+        }
       }
     } catch is ChatSubmissionOutcomeUnknown {
       await checkSubmission(intent, sessionID: id)
@@ -549,7 +560,7 @@ final class ChatStore: ObservableObject {
       self.error = Self.describe(error)
       return
     }
-    recordAcceptedSend(id, baseline: baseline)
+    if let baseline { recordAcceptedSend(id, baseline: baseline) }
     do { try settleSubmission(intent, sessionID: id) }
     catch { self.error = Self.describe(error) }
   }
@@ -605,7 +616,7 @@ final class ChatStore: ObservableObject {
     checkingReceipt = true
     defer { checkingReceipt = false }
     let receipt = try? await host.withClient { client, _ in
-      try client.submissionReceipt(sessionId: id, submissionID: intent.id)
+      try client.submissionReceipt(sessionId: id, submissionID: intent.id, queued: intent.isQueued)
     }
     // An unavailable read says nothing about the mutation. Never submit again here.
     guard receipt != nil else { return }
@@ -720,6 +731,7 @@ final class ChatStore: ObservableObject {
     approvals = []
     queuedInputs = nil
     queueCapacity = nil
+    queueReceiptsSupported = false
     contextUsage = nil
     cursor = 0
     failure = nil
@@ -771,6 +783,7 @@ final class ChatStore: ObservableObject {
         if !page.hasMore {
           if page.queuedInputs != queuedInputs { queuedInputs = page.queuedInputs }
           if page.queueCapacity != queueCapacity { queueCapacity = page.queueCapacity }
+          queueReceiptsSupported = page.queueReceiptsSupported == true
         }
         if let pending = pendingSends[id],
           page.isRunning || page.failure != nil

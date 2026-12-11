@@ -74,11 +74,12 @@ import Testing
   }
 }
 
-@Test func restoresAnUnconfirmedSendAndOnlyClearsItsExactDraft() throws {
+@Test(arguments: [false, true])
+func restoresAnUnconfirmedSubmissionAndOnlyClearsItsExactDraft(queued: Bool) throws {
   try withDraftTestProfile { profile in
     let files = NewAgentDrafts(profile: profile)
     let original = "Unicode α · draft\n"
-    let intent = PendingChatSubmission(id: UUID(), text: original)
+    let intent = PendingChatSubmission(id: UUID(), text: original, queued: queued)
     try files.write(original, for: .session("first"))
     try files.write("Other conversation", for: .session("second"))
     try intent.write(to: files, sessionID: "first")
@@ -88,6 +89,7 @@ import Testing
     let stored = try PendingChatSubmission.read(from: reopened, sessionID: "first")
     let recovered = try #require(stored)
     #expect(recovered == intent)
+    #expect(recovered.isQueued == queued)
     #expect(try PendingChatSubmission.read(from: reopened, sessionID: "second") == nil)
     #expect(try reopened.read(.session("first")) == original)
     #expect(try !recovered.clearMatchingDraft(in: reopened, sessionID: "first", currentText: "Later edit"))

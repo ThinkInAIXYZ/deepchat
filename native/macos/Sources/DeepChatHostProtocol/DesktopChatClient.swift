@@ -179,6 +179,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public var queuedInputs: [ChatQueuedInput]? = nil
   /// Admission limit from the same tail snapshot as queuedInputs.
   public var queueCapacity: Int? = nil
+  /// Hosts with this tail-page capability accept a durable receipt key on queue admission.
+  public var queueReceiptsSupported: Bool? = nil
   /// A published manual command that is still active, only on the tail page.
   public var compactionSequence: UInt64? = nil
 }
@@ -199,7 +201,7 @@ public struct ChatSubmissionReceipt: Equatable, Sendable {
 /// A tracked submission may have reached the host. Check its receipt; do not replay it.
 public struct ChatSubmissionOutcomeUnknown: LocalizedError, Sendable {
   public var errorDescription: String? {
-    NSLocalizedString("Could not confirm that the message was sent. Check its send receipt before sending again.",
+    NSLocalizedString("Could not confirm that the message was accepted. Check its status before sending again.",
       comment: "")
   }
 }
@@ -351,6 +353,7 @@ public final class DesktopChatClient {
       !page.hasMore || ((page.pendingQuestions ?? []).isEmpty && page.queuedInputs == nil && page.compactionSequence == nil),
       page.compactionSequence.map({ $0 > 0 && $0 <= page.through }) ?? true,
       page.queueCapacity.map({ $0 > 0 && !page.hasMore && page.queuedInputs != nil }) ?? true,
+      page.queueReceiptsSupported != true || (!page.hasMore && page.queuedInputs != nil),
       (page.queuedInputs ?? []).allSatisfy({ $0.sequence <= page.through })
     else { throw unexpected() }
     return page
@@ -383,11 +386,11 @@ public final class DesktopChatClient {
   }
 
   /// A missing receipt only means the input was not found at the current durable head.
-  public func submissionReceipt(sessionId: String, branchId: String = "main", submissionID: UUID) throws
-    -> ChatSubmissionReceipt?
+  public func submissionReceipt(sessionId: String, branchId: String = "main", submissionID: UUID,
+    queued: Bool = false) throws -> ChatSubmissionReceipt?
   {
-    guard case .submissionReceipt(let receipt) = try call(
-      .submissionReceipt(sessionId: sessionId, branchId: branchId, submissionID: submissionID), timeBudget: 1),
+    guard case .submissionReceipt(let receipt) = try call(.submissionReceipt(
+      sessionId: sessionId, branchId: branchId, submissionID: submissionID, queued: queued), timeBudget: 1),
       receipt?.inputId.isEmpty != true, receipt?.sequence != 0 else { throw unexpected() }
     return receipt
   }
@@ -423,8 +426,15 @@ public final class DesktopChatClient {
     }
   }
 
-  public func queueText(sessionId: String, text: String) throws {
-    guard case .queueText = try call(.queueText(sessionId: sessionId, text: text)) else { throw unexpected() }
+  /// Supply a fresh submission ID only when History advertises queue receipt support.
+  public func queueText(sessionId: String, text: String, submissionID: UUID? = nil) throws {
+    switch try call(.queueText(sessionId: sessionId, text: text, tracked: submissionID != nil), submissionID: submissionID) {
+    case .queueText: return
+    case .queueTextRejected(let message): throw HostLauncherError(message)
+    default:
+      if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
+      throw unexpected()
+    }
   }
 
   public func removeQueuedInput(sessionId: String, inputId: String) throws {
@@ -473,7 +483,7 @@ public final class DesktopChatClient {
     guard handshake.capabilities.contains("chat") else {
       throw HostLauncherError("This host does not support desktop chat")
     }
-    // The host uses the Submit envelope UUID as the Dim submission identity.
+    // The host derives the submission identity from the tracked request's envelope UUID.
     let requestId = (submissionID ?? UUID()).uuidString.lowercased()
     let replyTimeout = try remaining()
     let response: HostResponse

@@ -37,12 +37,25 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
   let discarded = "Force a model error"
   let kept = "Verify native agent prompt"
   try client.queueText(sessionId: session.id, text: discarded)
-  try client.queueText(sessionId: session.id, text: kept)
+  let submissionID = UUID()
+  do {
+    let peer = try RawDesktopPeer(launcher, capabilities: ["chat"])
+    try peer.send(.chat(requestId: submissionID.uuidString.lowercased(),
+      action: .queueText(sessionId: session.id, text: kept, tracked: true)))
+    try peer.close()
+  }
   let parked = try waitForQueueHistory(client, sessionId: session.id, after: start) {
     $0.queuedInputs?.count == 2
   }
   let queue = try #require(parked.queuedInputs)
+  #expect(parked.queueReceiptsSupported == true)
   #expect(queue.map(\.text) == [discarded, kept])
+  let receipt = try #require(try client.submissionReceipt(
+    sessionId: session.id, submissionID: submissionID, queued: true))
+  #expect(receipt.inputId == queue[1].id)
+  #expect(receipt.sequence == queue[1].sequence)
+  #expect(try client.submissionReceipt(sessionId: session.id, submissionID: submissionID) == nil)
+  #expect(try client.submissionReceipt(sessionId: other.id, submissionID: submissionID, queued: true) == nil)
   let capacity = try #require(parked.queueCapacity)
   try #require(capacity == 10)
   #expect(queue.allSatisfy { $0.isRemovable })
@@ -57,9 +70,15 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
     $0.queuedInputs?.count == capacity
   }
   #expect(full.queueCapacity == capacity)
+  try client.queueText(sessionId: session.id, text: kept, submissionID: submissionID)
   #expect(throws: HostLauncherError.self) {
-    try client.queueText(sessionId: session.id, text: "Not admitted")
+    try client.queueText(sessionId: session.id, text: "Different payload", submissionID: submissionID)
   }
+  let rejected = UUID()
+  #expect(throws: HostLauncherError.self) {
+    try client.queueText(sessionId: session.id, text: "Not admitted", submissionID: rejected)
+  }
+  #expect(try client.submissionReceipt(sessionId: session.id, submissionID: rejected, queued: true) == nil)
   for item in try #require(full.queuedInputs) where item.id != queue[1].id {
     try client.removeQueuedInput(sessionId: session.id, inputId: item.id)
   }
@@ -89,6 +108,7 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
   defer { reopened.stop() }
   try reopened.start(timeout: 15).close()
   let restored = DesktopChatClient(launcher: reopened)
+  #expect(try restored.submissionReceipt(sessionId: session.id, submissionID: submissionID, queued: true) == receipt)
   var cursor: UInt64 = 0
   var messages: [ChatMessage] = []
   for _ in 0..<10 {

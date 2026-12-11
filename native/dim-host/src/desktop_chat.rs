@@ -442,12 +442,13 @@ impl Chat {
                 session_id,
                 branch_id,
                 submission_id,
+                queued,
             } => tokio::time::timeout(
                 SUBMISSION_RECEIPT_TIMEOUT,
-                self.submission_receipt(&session_id, &branch_id, &submission_id),
+                self.submission_receipt(&session_id, &branch_id, &submission_id, queued),
             )
             .await
-            .unwrap_or(Err("Checking the send receipt timed out.")),
+            .unwrap_or(Err("Checking the message receipt timed out.")),
             ChatAction::BeginCompaction {
                 session_id,
                 branch_id,
@@ -559,7 +560,11 @@ impl Chat {
                     .await?;
                 Ok(Value::Null)
             }
-            ChatAction::QueueText { session_id, text } => self.queue_text(&session_id, text).await,
+            ChatAction::QueueText {
+                session_id,
+                text,
+                tracked,
+            } => self.queue_text(&session_id, text, tracked.then_some(request_id)).await,
             ChatAction::RemoveQueuedInput {
                 session_id,
                 input_id,
@@ -1244,13 +1249,18 @@ impl Chat {
         session_id: &str,
         branch_id: &str,
         submission_id: &str,
+        queued: bool,
     ) -> ChatResult {
         check_main(session_id, branch_id)?;
-        let canonical =
-            uuid::Uuid::parse_str(submission_id).is_ok_and(|id| id.to_string() == submission_id);
-        if !canonical {
-            return Err("Invalid submission identity.");
-        }
+        let id = uuid::Uuid::parse_str(submission_id)
+            .ok()
+            .filter(|id| id.to_string() == submission_id)
+            .ok_or("Invalid submission identity.")?;
+        let submission_id = if queued {
+            desktop_chat_queue::submission_id(id)
+        } else {
+            id.to_string()
+        };
         self.chat_config(session_id).await?;
         // This reads a fixed durable branch head without acquiring or restoring the session.
         let receipt = Runtime::connect(&self.runtime_socket)
@@ -1727,6 +1737,7 @@ impl Chat {
             "pendingQuestions": questions, "pendingApprovals": pending_approvals,
             "queuedInputs": queued_inputs,
             "queueCapacity": queued_inputs.as_ref().map(|_| desktop_chat_queue::CAPACITY),
+            "queueReceiptsSupported": queued_inputs.as_ref().map(|_| true),
             "compactionSequence": compaction_sequence,
         }))
     }

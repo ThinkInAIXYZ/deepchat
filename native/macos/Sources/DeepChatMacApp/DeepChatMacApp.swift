@@ -695,7 +695,7 @@ private struct ChatWindow: View {
           }
           if store.hasUnconfirmedSubmission, !isLoading {
             VStack(alignment: .leading, spacing: 6) {
-              Label("Send not confirmed. The draft is saved.", systemImage: "exclamationmark.circle")
+              Label("Message not confirmed. The draft is saved.", systemImage: "exclamationmark.circle")
               HStack {
                 Button(store.checkingReceipt ? "Checking…" : "Check Status") {
                   Task { await store.recheckSubmission(sessionID: session.id) }

@@ -88,6 +88,8 @@ struct Submit {
     legacy_draft: Option<crate::legacy_queue::DraftRef>,
     #[serde(default)]
     require_idle: bool,
+    #[serde(default)]
+    require_published: bool,
 }
 
 #[derive(Deserialize)]
@@ -398,15 +400,25 @@ impl DynPlugin for Inputs {
                         }
                     }
                     value.input.validate().map_err(RpcError::invalid)?;
+                    if value.require_published && (crate::queue::desktop_text(&value.input).is_none()
+                        || value.representation.is_some() || value.legacy_draft.is_some()) {
+                        return Err(RpcError::invalid("A durable queue receipt requires a desktop text input"));
+                    }
                     if value.input.handover.is_some() { return Err(RpcError::invalid("Product input cannot address a handover")); }
                     let branch = tree.get(&value.branch_id)?;
                     let metadata = branch.service::<DeepChatInputMetadata>()?;
                     let _lane = metadata.lane.lock().await;
                     if let Some(event) = branch.lookup(&submission).await? {
+                        if value.require_published && !matches!(&event.kind, EventKind::InputMessage(input) if input == &value.input) {
+                            return Err(RpcError::invalid("Submission identity already belongs to a different input"));
+                        }
                         return reply(json!({"inputId": event.id, "sequence": event.sequence}));
                     }
                     ensure_active(&metadata).await?;
                     crate::queue::recover(&tree, &value.branch_id, &metadata).await?;
+                    if value.require_published {
+                        crate::queue::check_desktop_capacity(&metadata).await?;
+                    }
                     if value.require_idle {
                         let busy = has_busy_timeline_activity(&metadata).await?
                             || branch.service::<AgentLoop>()?.state().phase != LoopPhase::Idle;
@@ -437,6 +449,9 @@ impl DynPlugin for Inputs {
                     };
                     if let Some(reuse) = value.reuse_user_message {
                         crate::facts::append(&metadata.timeline, "context-restored", json!({"messageId":reuse.message_id}))?;
+                    }
+                    if value.require_published {
+                        crate::facts::published(&metadata.timeline, event.sequence).await?;
                     }
                     reply(json!({"inputId": event.id, "sequence": event.sequence}))
                 })
