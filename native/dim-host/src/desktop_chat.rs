@@ -12,7 +12,10 @@ use crate::{
     inputs::{DeepChatInputMetadata, has_busy_timeline_activity},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use dim_agent_capabilities::context_model::{adopted_config, output_allowance};
+use dim_agent_capabilities::{
+    context_model::{adopted_config, output_allowance},
+    context_preparation::{ContextOpError, ContextPreparation},
+};
 use dim_agent_runtime::{
     CollaborationRole, InputSnapshot, ModelProgress, PermissionPolicy, QueryFilter, QueryOperand,
     QueryOrder, QueryOrderKey, QueryOutput, QueryPage, QueryPick, QuerySelect, QuerySpec,
@@ -57,6 +60,7 @@ const DEFAULT_CONTEXT_WINDOW: u64 = 8192;
 const DEFAULT_MAX_OUTPUT: u64 = 2048;
 const IMAGE_CONTEXT_REQUIRED: &str = "Set a model context window large enough for image input.";
 const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
+const CONTEXT_USAGE_TIMEOUT: Duration = Duration::from_millis(750);
 const UNAVAILABLE: &str = "The chat service is not available. Try again or restart the host.";
 const ARCHIVES_UNAVAILABLE: &str = "Could not access archived conversations.";
 const GENERATION_FAILED: &str =
@@ -391,6 +395,15 @@ impl Chat {
                 branch_id,
                 after,
             } => self.history(session_id, branch_id, after).await,
+            ChatAction::ContextUsage {
+                session_id,
+                branch_id,
+            } => tokio::time::timeout(
+                CONTEXT_USAGE_TIMEOUT,
+                self.context_usage(&session_id, &branch_id, cancel),
+            )
+            .await
+            .unwrap_or(Err("The context estimate timed out.")),
             ChatAction::Submit {
                 session_id,
                 branch_id,
@@ -1218,6 +1231,47 @@ impl Chat {
             .await
             .map_err(|_| UNAVAILABLE)?;
         Ok(busy || running())
+    }
+
+    async fn context_usage(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        cancel: &CancellationToken,
+    ) -> ChatResult {
+        check_main(session_id, branch_id)?;
+        self.chat_config(session_id).await?;
+        // Call the same service as session.context.usage without the generic RPC's
+        // acquire-and-restore path. No cold session may be resumed by this query.
+        let Some((owner, session)) = self.index.session(session_id) else {
+            return Ok(Value::Null);
+        };
+        if owner.owner.is_some() || !supported_chat(session.config()) {
+            return Err("Conversation not found.");
+        }
+        let service = session
+            .service::<ContextPreparation>(branch_id)
+            .map_err(|_| UNAVAILABLE)?;
+        let usage = match service.usage(cancel.clone()).await {
+            Ok(usage) => usage,
+            Err(ContextOpError::NotConfigured) => return Ok(Value::Null),
+            Err(_) => return Err("Could not estimate context usage."),
+        };
+        let window = usage.context_window.floor();
+        let input = usage.estimated_input_tokens.ceil();
+        // Reject invalid counts rather than silently saturating a float-to-int cast.
+        let limit = u64::MAX as f64; // The first out-of-range value, 2^64.
+        if !(1.0..limit).contains(&window)
+            || !(0.0..limit).contains(&usage.estimated_input_tokens)
+            || input >= limit
+        {
+            return Err("Could not estimate context usage.");
+        }
+        Ok(json!({
+            "through": usage.through,
+            "contextWindow": window as u64,
+            "estimatedInputTokens": input as u64,
+        }))
     }
 
     async fn history(&self, session_id: String, branch_id: String, after: u64) -> ChatResult {

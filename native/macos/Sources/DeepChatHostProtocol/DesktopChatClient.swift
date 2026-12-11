@@ -172,6 +172,13 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public var queuedInputs: [ChatQueuedInput]? = nil
 }
 
+public struct ChatContextUsage: Codable, Equatable, Sendable {
+  /// Published timeline position measured by Dim, not the history page cursor.
+  public let through: UInt64
+  public let estimatedInputTokens: UInt64
+  public let contextWindow: UInt64
+}
+
 /// Scoped operations; the client never connects to app-server's internal endpoint.
 public final class DesktopChatClient {
   private let launcher: HostLauncher
@@ -303,6 +310,14 @@ public final class DesktopChatClient {
     return page
   }
 
+  /// Returns nil when usage is not configured or the conversation is not loaded.
+  public func contextUsage(sessionId: String, branchId: String = "main") throws -> ChatContextUsage? {
+    guard case .contextUsage(let usage) = try call(
+      .contextUsage(sessionId: sessionId, branchId: branchId), timeBudget: 1),
+      usage?.contextWindow != 0 else { throw unexpected() }
+    return usage
+  }
+
   public func submit(
     sessionId: String, branchId: String = "main", text: String, attachment: ChatImageAttachment? = nil,
     document: ChatDocumentAttachment? = nil
@@ -349,16 +364,24 @@ public final class DesktopChatClient {
   }
 
   // A failed or timed-out mutation may already have committed. Never replay it implicitly.
-  private func call(_ action: ChatAction) throws -> ChatResult {
+  private func call(_ action: ChatAction, timeBudget: TimeInterval? = nil) throws -> ChatResult {
     guard launcher.isRunning else { throw HostLauncherError("Host is not running") }
-    let connection = try HostConnection(socketPath: launcher.socketPath, connectTimeout: timeout)
+    let start = DispatchTime.now().uptimeNanoseconds
+    func remaining() throws -> TimeInterval {
+      guard let timeBudget else { return timeout }
+      let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+      let remaining = min(timeout, timeBudget) - elapsed
+      guard remaining > 0 else { throw HostLauncherError("The context estimate timed out.") }
+      return remaining
+    }
+    let connection = try HostConnection(socketPath: launcher.socketPath, connectTimeout: remaining())
     defer { connection.close() }
-    let handshake = try launcher.handshake(connection, capabilityScope: ["chat"], timeout: timeout)
+    let handshake = try launcher.handshake(connection, capabilityScope: ["chat"], timeout: remaining())
     guard handshake.capabilities.contains("chat") else {
       throw HostLauncherError("This host does not support desktop chat")
     }
     let requestId = UUID().uuidString.lowercased()
-    switch try connection.send(.chat(requestId: requestId, action: action), timeout: timeout) {
+    switch try connection.send(.chat(requestId: requestId, action: action), timeout: remaining()) {
     case .chatResult(let id, let result) where id == requestId: return result
     case .error(_, let message): throw HostLauncherError(message)
     default: throw unexpected()

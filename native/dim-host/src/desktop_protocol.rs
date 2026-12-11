@@ -163,6 +163,10 @@ pub enum ChatAction {
         branch_id: String,
         after: u64,
     },
+    ContextUsage {
+        session_id: String,
+        branch_id: String,
+    },
     Submit {
         session_id: String,
         branch_id: String,
@@ -235,6 +239,7 @@ impl ChatAction {
             Self::ForkForResend { .. } => ChatResultKind::ForkForResend,
             Self::ForkForRetry { .. } => ChatResultKind::ForkForRetry,
             Self::History { .. } => ChatResultKind::History,
+            Self::ContextUsage { .. } => ChatResultKind::ContextUsage,
             Self::Submit { .. } => ChatResultKind::Submit,
             Self::QueueText { .. } => ChatResultKind::QueueText,
             Self::RemoveQueuedInput { .. } => ChatResultKind::RemoveQueuedInput,
@@ -279,6 +284,7 @@ pub enum ChatResultKind {
     ForkForResend,
     ForkForRetry,
     History,
+    ContextUsage,
     Submit,
     QueueText,
     RemoveQueuedInput,

@@ -4,7 +4,7 @@ enum ChatOperation: String, Codable {
   case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
   case setSessionModel, deleteSession, forkForResend, forkForRetry, history, submit, stop, respondToQuestion
-  case queueText, removeQueuedInput
+  case queueText, removeQueuedInput, contextUsage
 }
 
 public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertible {
@@ -24,6 +24,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case forkForResend(sessionId: String, messageId: String, expectedHead: UInt64)
   case forkForRetry(sessionId: String, assistantMessageId: String, expectedHead: UInt64)
   case history(sessionId: String, branchId: String, after: UInt64)
+  case contextUsage(sessionId: String, branchId: String)
   case submit(sessionId: String, branchId: String, text: String,
     attachment: ChatImageAttachment? = nil, document: ChatDocumentAttachment? = nil)
   case queueText(sessionId: String, text: String)
@@ -49,6 +50,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
     case .history: return .history
+    case .contextUsage: return .contextUsage
     case .submit: return .submit
     case .queueText: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
@@ -131,6 +133,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId),
         after: try wire.decode(UInt64.self, forKey: .after))
+    case .contextUsage:
+      self = .contextUsage(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId))
     case .submit:
       self = .submit(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -214,6 +220,9 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
       try wire.encode(after, forKey: .after)
+    case .contextUsage(let sessionId, let branchId):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(branchId, forKey: .branchId)
     case .submit(let sessionId, let branchId, let text, let attachment, let document):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -255,6 +264,7 @@ public enum ChatResult: Equatable, Sendable {
   case forkForResend(ChatResendDraft)
   case forkForRetry(ChatResendDraft)
   case history(ChatHistory)
+  case contextUsage(ChatContextUsage?)
   case submit
   case queueText
   case removeQueuedInput
@@ -279,6 +289,7 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
     case .history: return .history
+    case .contextUsage: return .contextUsage
     case .submit: return .submit
     case .queueText: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
@@ -305,6 +316,7 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForResend: self = .forkForResend(try value.decode(ChatResendDraft.self))
     case .forkForRetry: self = .forkForRetry(try value.decode(ChatResendDraft.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
+    case .contextUsage: self = .contextUsage(value.decodeNil() ? nil : try value.decode(ChatContextUsage.self))
     case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
@@ -335,6 +347,8 @@ public enum ChatResult: Equatable, Sendable {
       try value.encode(session)
     case .forkForResend(let draft), .forkForRetry(let draft): try value.encode(draft)
     case .history(let history): try value.encode(history)
+    case .contextUsage(let usage):
+      if let usage { try value.encode(usage) } else { try value.encodeNil() }
     case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion: try value.encodeNil()
     }
   }

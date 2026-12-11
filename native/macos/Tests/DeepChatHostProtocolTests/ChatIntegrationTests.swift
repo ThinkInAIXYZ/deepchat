@@ -33,7 +33,7 @@ func sendsStopsAndReopensNativeChat() throws {
   #expect(try client.sessions().isEmpty)
   let provider = try client.saveProvider(ChatProviderDraft(
     name: "Offline fixture", baseURL: "http://127.0.0.1:\(fixture.port)/v1",
-    modelId: "fixture", apiKey: "test-credential"))
+    modelId: "fixture", apiKey: "test-credential", contextWindow: 32_768))
   #expect(try client.providers().contains(provider))
   #expect(throws: HostLauncherError("Enter an API key to change the provider's base URL.")) {
     try client.saveProvider(ChatProviderDraft(
@@ -61,6 +61,17 @@ func sendsStopsAndReopensNativeChat() throws {
       && !$0.isRunning
   }
   #expect(reply.messages.contains { $0.role == "user" && $0.text == "Hello from Swift" })
+  let usage = try #require(try client.contextUsage(sessionId: session.id))
+  #expect(usage.contextWindow == 32_768)
+  #expect(usage.estimatedInputTokens > 0)
+  #expect(usage.through >= (reply.messages.last?.sequence ?? 0))
+  #expect(usage.through <= (try client.history(sessionId: session.id, after: reply.through)).through)
+  #expect(throws: HostLauncherError("Select the main branch of a conversation.")) {
+    try client.contextUsage(sessionId: session.id, branchId: "child")
+  }
+  #expect(throws: HostLauncherError("Conversation not found.")) {
+    try client.contextUsage(sessionId: UUID().uuidString)
+  }
 
   try client.submit(sessionId: session.id, text: "Wait for cancellation")
   try #require(fixture.waitForPendingRequest())
@@ -114,6 +125,8 @@ func sendsStopsAndReopensNativeChat() throws {
   #expect(restoredHistory.messages.contains { $0.role == "user" && $0.text == "Wait for cancellation" })
   #expect(!restoredHistory.isRunning)
   #expect(!restoredHistory.messages.contains { $0.text == "Cannot send to an archived chat" })
+  #expect(try restored.contextUsage(sessionId: session.id) == nil)
+  #expect(try restored.history(sessionId: session.id, after: restoredHistory.through).through == restoredHistory.through)
   let unarchived = try restored.setSessionArchived(sessionId: session.id, archived: false)
   #expect(!unarchived.isArchived)
   #expect(unarchived.model == alternate)
