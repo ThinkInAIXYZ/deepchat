@@ -19,6 +19,7 @@ func handshakesWithRustHost() throws {
   let handshake = try launcher.handshake(connection, productVersion: "test")
   #expect(handshake.nonce.count == 36)
   #expect(handshake.protocolVersion == HostProtocol.version)
+  #expect(!handshake.capabilities.contains("events.subscribe"))
   #expect(try connection.send(.ping(requestId: "r1")) == .pong(requestId: "r1"))
 
   let incompatible = try HostConnection(socketPath: launcher.socketPath)
@@ -49,4 +50,31 @@ func rejectsWrongTokenAndUnauthenticatedRequests() throws {
 
   let unauthenticated = try HostConnection(socketPath: launcher.socketPath)
   #expect(try unauthenticated.send(.ping(requestId: "r")) == unauthorized)
+}
+
+@Test(.enabled(if: hostBinary != nil))
+func launcherCanStartAppServerWithEvents() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-runtime-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let launcher = HostLauncher(
+    binaryPath: hostBinary!, socketPath: directory.appendingPathComponent("desktop.sock").path,
+    appServerArguments: [
+      "--unix", directory.appendingPathComponent("runtime.sock").path,
+      "--home", directory.appendingPathComponent("state").path,
+      "--product-home", directory.appendingPathComponent("profile").path,
+    ])
+  defer { launcher.stop() }
+
+  let requests = try launcher.start(timeout: 10)
+  let handshake = try launcher.handshake(requests, productVersion: "test")
+  #expect(handshake.capabilities.contains("events.subscribe"))
+  do {
+    _ = try launcher.subscribe(sessionId: UUID().uuidString, branchId: "main", afterSequence: 0)
+    Issue.record("Unexpected subscription for a nonexistent branch")
+  } catch HostSubscriptionError.rejected(let code, _) {
+    #expect(code == .invalidRequest)
+  }
+  #expect(try requests.send(.ping(requestId: "still-open")) == .pong(requestId: "still-open"))
 }

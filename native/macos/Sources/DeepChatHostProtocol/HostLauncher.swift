@@ -9,19 +9,24 @@ public struct HostLauncherError: Error, Equatable, CustomStringConvertible {
   public init(_ description: String) { self.description = description }
 }
 
-/// Manages the lifetime of a `deepchat-dim-host desktop-server` child process:
+/// Manages the lifetime of a `deepchat-dim-host` child process:
 /// writes the capability token on stdin, waits for the socket, and shuts the
 /// host down by closing stdin. One instance manages one host process.
 public final class HostLauncher {
   public let binaryPath: String
   public let socketPath: String
   let token: String
+  private let appServerArguments: [String]?
   private var process: Process?
   private var stdinPipe: Pipe?
 
-  public init(binaryPath: String, socketPath: String) {
+  /// Supply app-server arguments (including a separate `--unix` listener and
+  /// profile options) to enable the runtime. Use a private directory for both
+  /// sockets. The default starts the standalone probe.
+  public init(binaryPath: String, socketPath: String, appServerArguments: [String]? = nil) {
     self.binaryPath = binaryPath
     self.socketPath = socketPath
+    self.appServerArguments = appServerArguments
     self.token = HostToken.generate()
   }
 
@@ -41,7 +46,12 @@ public final class HostLauncher {
     let stdinPipe = Pipe()
     let process = Process()
     process.executableURL = URL(fileURLWithPath: binaryPath)
-    process.arguments = ["desktop-server", "--socket", socketPath]
+    if let appServerArguments {
+      process.arguments = ["app-server", "--deepchat-desktop-socket", socketPath]
+        + appServerArguments
+    } else {
+      process.arguments = ["desktop-server", "--socket", socketPath]
+    }
     process.standardInput = stdinPipe
     // A host that exits before reading the token must not kill the app with SIGPIPE.
     _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
@@ -80,7 +90,7 @@ public final class HostLauncher {
     throw HostLauncherError("Desktop host startup timed out: \(lastError)")
   }
 
-  /// Sends the handshake; the token proves the client is the launcher's child.
+  /// Authenticates the connection using the token provisioned to the child host.
   public func handshake(
     _ connection: HostConnection,
     productVersion: String = "1.0.0",
@@ -116,6 +126,44 @@ public final class HostLauncher {
       throw HostLauncherError("Desktop host returned an unexpected handshake nonce")
     }
     return handshake
+  }
+
+  /// Opens a dedicated branch stream. Closing it unsubscribes without touching the
+  /// normal request connection. The cursor is the highest sequence already applied.
+  /// The timeout applies to connect, handshake, and subscription acknowledgment separately.
+  public func subscribe(
+    sessionId: String, branchId: String, afterSequence: UInt64,
+    productVersion: String = "1.0.0", timeout: TimeInterval = 5.0
+  ) throws -> HostEventSubscription {
+    guard isRunning else { throw HostLauncherError("Host is not running") }
+    guard afterSequence < UInt64.max else { throw HostSubscriptionError.invalidCursor }
+    let connection = try HostConnection(socketPath: socketPath, connectTimeout: timeout)
+    do {
+      let handshake = try handshake(
+        connection, productVersion: productVersion, capabilityScope: ["events.subscribe"],
+        timeout: timeout)
+      guard handshake.capabilities.contains("events.subscribe") else {
+        throw HostSubscriptionError.unsupported
+      }
+      let requestId = UUID().uuidString.lowercased()
+      let response = try connection.send(
+        .subscribe(
+          requestId: requestId, sessionId: sessionId, branchId: branchId,
+          afterSequence: afterSequence),
+        timeout: timeout)
+      switch response {
+      case .subscribed(let replyId, let id, let next)
+        where replyId == requestId && !id.isEmpty && next == afterSequence + 1:
+        return HostEventSubscription(id: id, nextSequence: next, connection: connection)
+      case .error(let code, let message):
+        throw HostSubscriptionError.rejected(code: code, message: message)
+      default:
+        throw HostSubscriptionError.unexpectedFrame
+      }
+    } catch {
+      connection.close()
+      throw error
+    }
   }
 
   /// Closes stdin so the host shuts down. Escalates from terminate to kill after

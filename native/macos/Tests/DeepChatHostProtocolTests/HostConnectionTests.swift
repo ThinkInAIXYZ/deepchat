@@ -38,6 +38,12 @@ private final class SilentUnixServer {
     }
   }
 
+  func acceptConnection() throws -> FileHandle {
+    let peer = accept(descriptor, nil, nil)
+    guard peer >= 0 else { throw HostConnectionError.socket(errno) }
+    return FileHandle(fileDescriptor: peer, closeOnDealloc: true)
+  }
+
   deinit {
     close(descriptor)
     try? FileManager.default.removeItem(atPath: path)
@@ -52,4 +58,57 @@ private final class SilentUnixServer {
   #expect(throws: HostConnectionError.timedOut) {
     try connection.send(.ping(requestId: "timeout"), timeout: 0.05)
   }
+  #expect(throws: HostConnectionError.closed) {
+    try connection.send(.ping(requestId: "cannot-read-stale-reply"), timeout: 1)
+  }
+}
+
+@Test func subscriptionChecksSequenceAndAllowsIdleTimeout() throws {
+  let path = "/tmp/dc-events-\(UUID().uuidString.prefix(8)).sock"
+  let server = try SilentUnixServer(path: path)
+  let connection = try HostConnection(socketPath: path, connectTimeout: 1)
+  let peer = try server.acceptConnection()
+  let stream = HostEventSubscription(id: "sub", nextSequence: 42, connection: connection)
+
+  #expect(throws: HostConnectionError.timedOut) { try stream.next(timeout: 0.05) }
+  try peer.write(contentsOf: FrameCodec.encode(
+    HostResponse.event(subscriptionId: "sub", sequence: 42, event: .string("posted"))))
+  try peer.write(contentsOf: FrameCodec.encode(
+    HostResponse.gap(subscriptionId: "sub", fromSequence: 43, toSequence: 47)))
+  #expect(try stream.next(timeout: 1) == .event(sequence: 42, payload: .string("posted")))
+  #expect(try stream.next(timeout: 1) == .gap(fromSequence: 43, toSequence: 47))
+  try peer.write(contentsOf: FrameCodec.encode(
+    HostResponse.event(subscriptionId: "sub", sequence: 48, event: .null)))
+  #expect(try stream.next(timeout: 1) == .event(sequence: 48, payload: .null))
+
+  try peer.write(contentsOf: FrameCodec.encode(
+    HostResponse.event(subscriptionId: "sub", sequence: 50, event: .null)))
+  #expect(throws: HostSubscriptionError.unexpectedFrame) { try stream.next(timeout: 1) }
+  #expect(throws: HostConnectionError.closed) { try stream.next(timeout: 1) }
+}
+
+@Test func partialEventFrameTimeoutClosesSubscription() throws {
+  let path = "/tmp/dc-partial-\(UUID().uuidString.prefix(8)).sock"
+  let server = try SilentUnixServer(path: path)
+  let connection = try HostConnection(socketPath: path, connectTimeout: 1)
+  let peer = try server.acceptConnection()
+  let stream = HostEventSubscription(id: "sub", nextSequence: 1, connection: connection)
+  let frame = try FrameCodec.encode(
+    HostResponse.event(subscriptionId: "sub", sequence: 1, event: .null))
+  try peer.write(contentsOf: frame.prefix(5))
+
+  #expect(throws: HostConnectionError.timedOut) { try stream.next(timeout: 0.05) }
+  #expect(throws: HostConnectionError.closed) { try stream.next(timeout: 1) }
+}
+
+@Test func closingSubscriptionWakesReader() throws {
+  let path = "/tmp/dc-close-\(UUID().uuidString.prefix(8)).sock"
+  let server = try SilentUnixServer(path: path)
+  let connection = try HostConnection(socketPath: path, connectTimeout: 1)
+  let peer = try server.acceptConnection()
+  defer { try? peer.close() }
+  let stream = HostEventSubscription(id: "sub", nextSequence: 1, connection: connection)
+
+  DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { stream.close() }
+  #expect(throws: HostConnectionError.closed) { try stream.next(timeout: 1) }
 }
