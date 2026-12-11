@@ -150,7 +150,7 @@ private struct ChatWindow: View {
       }
     }
     .focusedSceneValue(\.chatWindowActions, ChatWindowActions(
-      newChat: store.ready && !store.busy ? beginNewChat : nil,
+      newChat: store.ready && !store.busy ? { beginNewChat() } : nil,
       search: store.ready ? { showsConversationSearch = true } : nil,
       find: canFind ? { showsFind = true } : nil))
     .task(id: WatchIdentity(session: store.selectedSessionID, revision: store.watchVersion, ready: store.ready)) {
@@ -244,11 +244,12 @@ private struct ChatWindow: View {
           ? store.selectedSessionID : nil },
         set: { if let id = $0 { store.selectedSessionID = id } }
       ),
-      onNewChat: beginNewChat,
+      onNewChat: { beginNewChat() },
       onSearch: store.ready ? { showsConversationSearch = true } : nil,
       settingsMenu: store.ready ? AnyView(sidebarSettingsMenu) : nil,
       agentMenu: store.ready ? AnyView(sidebarAgentMenu) : nil,
       canCreate: store.ready && !store.busy && store.selectedAgent != nil,
+      onNewWorkspaceChat: { beginNewChat(workspacePath: $0) },
       rowActions: { id in AnyView(actionsForRow(id)) })
   }
 
@@ -301,12 +302,16 @@ private struct ChatWindow: View {
     let active = store.visibleSessions.filter { !$0.isArchived }
     let archived = store.visibleSessions.filter(\.isArchived)
     var groups: [ChatSidebar.Group] = []
-    let byWorkspace = Dictionary(grouping: active, by: \.cwd)
+    let privateWorkspace = (try? LocalHost.profileURL())?.appendingPathComponent("workspace").path
+    let byWorkspace = Dictionary(grouping: active) { session in
+      session.cwd == privateWorkspace ? "" : session.cwd
+    }
     for path in byWorkspace.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
       guard let sessions = byWorkspace[path] else { continue }
       let title = path.isEmpty ? NSLocalizedString("Chats", comment: "") : workspaceName(path)
       groups.append(.init(id: "workspace:\(path)", title: title,
-        icon: path.isEmpty ? nil : "folder", rows: sessions.map(sidebarRow)))
+        icon: path.isEmpty ? nil : "folder", rows: sessions.map(sidebarRow),
+        workspacePath: path.hasPrefix("/") ? path : nil))
     }
     if !archived.isEmpty {
       groups.append(.init(id: "archived", title: NSLocalizedString("Archived", comment: ""),
@@ -321,8 +326,18 @@ private struct ChatWindow: View {
       status: current && (store.generating || store.compacting) ? .working : current && store.failure != nil ? .failed : .idle)
   }
 
-  private func beginNewChat() {
+  private func beginNewChat(workspacePath: String? = nil) {
     guard store.ready, !store.busy, store.selectedAgent != nil else { return }
+    if let path = workspacePath {
+      guard store.visibleSessions.contains(where: { !$0.isArchived && $0.cwd == path }) else { return }
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+        isDirectory.boolValue else {
+        store.error = NSLocalizedString("This workspace is no longer available.", comment: "")
+        return
+      }
+      newChatWorkspace = URL(fileURLWithPath: path, isDirectory: true)
+    }
     newChatModel = nil
     if store.selectedSessionID != nil { newChatAllowsQuestions = false }
     store.selectedSessionID = nil

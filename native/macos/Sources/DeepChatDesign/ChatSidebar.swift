@@ -25,12 +25,14 @@ public struct ChatSidebar: View {
     public let title: String
     public let icon: String?
     public let rows: [Row]
+    public let workspacePath: String?
 
-    public init(id: String, title: String, icon: String? = nil, rows: [Row]) {
+    public init(id: String, title: String, icon: String? = nil, rows: [Row], workspacePath: String? = nil) {
       self.id = id
       self.title = title
       self.icon = icon
       self.rows = rows
+      self.workspacePath = workspacePath
     }
   }
 
@@ -41,6 +43,7 @@ public struct ChatSidebar: View {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   private let canCreate: Bool
   private let onNewChat: () -> Void
+  private let onNewWorkspaceChat: ((String) -> Void)?
   private let rowActions: ((String) -> AnyView)?
   private let onSearch: (() -> Void)?
   private let settingsMenu: AnyView?
@@ -55,6 +58,7 @@ public struct ChatSidebar: View {
     settingsMenu: AnyView? = nil,
     agentMenu: AnyView? = nil,
     canCreate: Bool = true,
+    onNewWorkspaceChat: ((String) -> Void)? = nil,
     rowActions: ((String) -> AnyView)? = nil
   ) {
     self.agent = agent
@@ -62,6 +66,7 @@ public struct ChatSidebar: View {
     self._selection = selection
     self.onNewChat = onNewChat
     self.canCreate = canCreate
+    self.onNewWorkspaceChat = onNewWorkspaceChat
     self.rowActions = rowActions
     self.onSearch = onSearch
     self.settingsMenu = settingsMenu
@@ -149,11 +154,25 @@ public struct ChatSidebar: View {
             }
           }
         } header: {
-          if let icon = group.icon {
-            Label(group.title, systemImage: icon).textCase(nil)
-          } else {
-            Text(verbatim: group.title).textCase(nil)
+          HStack(spacing: 6) {
+            if let icon = group.icon {
+              Label(group.title, systemImage: icon)
+            } else {
+              Text(verbatim: group.title)
+            }
+            Spacer(minLength: 0)
+            if let path = group.workspacePath, let onNewWorkspaceChat {
+              Button { onNewWorkspaceChat(path) } label: {
+                Image(systemName: "plus").padding(.horizontal, 4)
+              }
+              .buttonStyle(.borderless)
+              .help("New Chat in \(group.title)")
+              .accessibilityLabel("New Chat in \(group.title)")
+              .disabled(!canCreate)
+            }
           }
+          .lineLimit(1)
+          .textCase(nil)
         }
       }
     }

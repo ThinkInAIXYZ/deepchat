@@ -61,7 +61,8 @@ DEEPCHAT_DIM_HOST="$host" swift run --package-path native/macos DeepChatMac
 Use **Settings → Manage Agents…** to create or edit an Agent. The Agent menu at the top of the
 sidebar filters history; it does not change the open conversation or the next chat's Agent. In
 **New Chat**, choose the Agent and workspace below the composer and the model in its toolbar.
-A custom Agent's **Chat Model** setting preselects its model; you can override it for the draft
+Use **+** beside a workspace in the sidebar to open New Chat with that folder selected, without
+creating a conversation until you send. A custom Agent's **Chat Model** setting preselects its model; you can override it for the draft
 without changing the preset or an existing conversation. Press Return or **Send** to create the conversation and submit the first message. Shift-Return
 inserts a line break. Edits to an Agent's instructions apply to new conversations. Disabling an
 Agent blocks new conversations without removing or changing existing ones.
