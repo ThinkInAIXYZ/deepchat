@@ -108,6 +108,7 @@ private struct ChatWindow: View {
   @State private var renaming: ChatSession?
   @State private var newTitle = ""
   @State private var deleting: ChatSession?
+  @State private var releasingDraftFor: String?
   @State private var showsConversationSearch = false
   @State private var showsFind = false
   @State private var showsWorkspaceFiles = false
@@ -163,6 +164,7 @@ private struct ChatWindow: View {
       showsFind = false
       answeringQuestion = nil
       forkingMessage = nil
+      releasingDraftFor = nil
     }
     .onChange(of: store.questions) { questions in
       if let pending = answeringQuestion, !questions.contains(where: { $0.id == pending.id }) {
@@ -205,6 +207,14 @@ private struct ChatWindow: View {
       }
     } message: { session in
       Text("“\(session.displayTitle)” and its messages will be permanently deleted.")
+    }
+    .confirmationDialog("Unlock This Draft?", isPresented: Binding(
+      get: { releasingDraftFor != nil }, set: { if !$0 { releasingDraftFor = nil } }
+    ), titleVisibility: .visible, presenting: releasingDraftFor) { id in
+      Button("Unlock Draft") { store.releaseUnconfirmedDraft(sessionID: id) }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text("The original message may already have been received. Unlocking does not send it again. Check the conversation before sending.")
     }
     .sheet(item: $renaming) { session in
       VStack(alignment: .leading, spacing: 16) {
@@ -639,13 +649,31 @@ private struct ChatWindow: View {
               .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
               .padding(.horizontal, 26)
           }
+          if store.hasUnconfirmedSubmission, !isLoading {
+            VStack(alignment: .leading, spacing: 6) {
+              Label("Send not confirmed. The draft is saved.", systemImage: "exclamationmark.circle")
+              HStack {
+                Button(store.checkingReceipt ? "Checking…" : "Check Status") {
+                  Task { await store.recheckSubmission(sessionID: session.id) }
+                }
+                if !session.isArchived {
+                  Button("Unlock Draft…") { releasingDraftFor = session.id }
+                }
+              }
+              .disabled(store.busy || store.checkingReceipt)
+            }
+            .font(.caption)
+            .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
+            .padding(.horizontal, 26)
+          }
           ChatComposer(text: Binding(
               get: { store.historySessionID == session.id ? store.draft : "" },
               set: { store.updateDraft($0, sessionID: session.id) }
             ),
             placeholder: session.isArchived ? "This chat is archived" : "Message DeepChat",
             state: composerState(session, isLoading: isLoading), returnSends: true, workspaceName: workspace,
-            allowsEditing: !isLoading && !session.isArchived, hasAttachment: store.draftAttachment != nil,
+            allowsEditing: !isLoading && !session.isArchived && !store.hasUnconfirmedSubmission,
+            hasAttachment: store.draftAttachment != nil,
             allowsSend: store.canSend && readingAttachment != .session(session.id),
             attachmentShelf: isLoading ? nil : AnyView(attachmentShelf(store.draftAttachment,
               target: .session(session.id), supportsImages: store.currentModelSupportsImages) {

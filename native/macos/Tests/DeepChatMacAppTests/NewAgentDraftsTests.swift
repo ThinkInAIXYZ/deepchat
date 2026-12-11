@@ -53,6 +53,34 @@ import Testing
   }
 }
 
+@Test func restoresAnUnconfirmedSendAndOnlyClearsItsExactDraft() throws {
+  try withDraftTestProfile { profile in
+    let files = NewAgentDrafts(profile: profile)
+    let original = "Unicode α · draft\n"
+    let intent = PendingChatSubmission(id: UUID(), text: original)
+    try files.write(original, for: .session("first"))
+    try files.write("Other conversation", for: .session("second"))
+    try intent.write(to: files, sessionID: "first")
+    #expect(!(try files.read(.submission("first"))).contains("Unicode"))
+
+    let reopened = NewAgentDrafts(profile: profile)
+    let stored = try PendingChatSubmission.read(from: reopened, sessionID: "first")
+    let recovered = try #require(stored)
+    #expect(recovered == intent)
+    #expect(try PendingChatSubmission.read(from: reopened, sessionID: "second") == nil)
+    #expect(try reopened.read(.session("first")) == original)
+    #expect(try !recovered.clearMatchingDraft(in: reopened, sessionID: "first", currentText: "Later edit"))
+    #expect(try recovered.clearMatchingDraft(in: reopened, sessionID: "first", currentText: original))
+
+    // The accepted read can repeat after a crash between clearing the draft and its marker.
+    #expect(try PendingChatSubmission.read(from: reopened, sessionID: "first") == intent)
+    #expect(try !recovered.clearMatchingDraft(in: reopened, sessionID: "first", currentText: ""))
+    try reopened.write("", for: .submission("first"))
+    #expect(try reopened.read(.session("first")) == "")
+    #expect(try reopened.read(.session("second")) == "Other conversation")
+  }
+}
+
 private func withDraftTestProfile(_ body: (URL) throws -> Void) throws {
   let profile = FileManager.default.temporaryDirectory
     .appendingPathComponent("new-agent-drafts-tests-\(UUID().uuidString)", isDirectory: true)

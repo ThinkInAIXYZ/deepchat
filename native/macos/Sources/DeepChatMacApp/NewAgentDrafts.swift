@@ -5,7 +5,7 @@ import Foundation
 /// Keeps text drafts in separate Agent and conversation namespaces in the locked profile.
 struct NewAgentDrafts {
   enum Key {
-    case agent(String), session(String)
+    case agent(String), session(String), submission(String)
   }
   static let maximumBytes = 256 * 1024  // Desktop Submit's text limit.
   let profile: URL
@@ -82,8 +82,13 @@ struct NewAgentDrafts {
     switch key {
     case .agent(let idValue): (prefix, id) = ("new-agent-draft-", idValue)
     case .session(let idValue): (prefix, id) = ("chat-draft-", idValue)
+    case .submission(let idValue): (prefix, id) = ("chat-submission-", idValue)
     }
-    return prefix + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+    return prefix + fingerprint(id)
+  }
+
+  static func fingerprint(_ text: String) -> String {
+    SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 
   enum DraftError: LocalizedError {

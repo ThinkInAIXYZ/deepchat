@@ -25,6 +25,9 @@ final class ChatStore: ObservableObject {
   @Published private(set) var ready = false
   @Published private(set) var busy = false
   @Published private(set) var submitting = false
+  @Published private(set) var checkingReceipt = false
+  @Published private var pendingSubmissions: [String: PendingChatSubmission] = [:]
+  @Published private var unreadableSubmissions: Set<String> = []
   @Published private(set) var loadingHistory = true
   @Published private(set) var generating = false
   @Published private(set) var watchVersion = 0
@@ -117,9 +120,14 @@ final class ChatStore: ObservableObject {
   var draftError: String? { selectedSessionID.flatMap { draftErrors[$0] } }
   private var draftIsTooLong: Bool { draft.utf8.count > NewAgentDrafts.maximumBytes }
 
+  var hasUnconfirmedSubmission: Bool {
+    guard let id = selectedSessionID else { return false }
+    return pendingSubmissions[id] != nil || unreadableSubmissions.contains(id)
+  }
+
   func updateDraft(_ text: String, sessionID: String) {
-    guard ready, !busy, selectedSessionID == sessionID, historySessionID == sessionID,
-      selectedSession?.isArchived == false, text != draft else { return }
+    guard ready, !busy, !loadingHistory, !hasUnconfirmedSubmission, selectedSessionID == sessionID,
+      historySessionID == sessionID, selectedSession?.isArchived == false, text != draft else { return }
     saveDraft(text, for: sessionID)
   }
 
@@ -138,7 +146,7 @@ final class ChatStore: ObservableObject {
   var draftAttachment: ChatAttachmentDraft? { selectedSessionID.flatMap { draftAttachments[$0] } }
 
   var canAttachDocument: Bool {
-    ready && !busy && !loadingHistory && !generating && selectedSession?.isArchived == false
+    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && !generating && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && selectedSession?.model != nil
   }
 
@@ -159,14 +167,14 @@ final class ChatStore: ObservableObject {
   }
 
   var canSend: Bool {
-    ready && !busy && !loadingHistory && !generating && !draftIsTooLong && selectedSession?.isArchived == false
+    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && !generating && !draftIsTooLong && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && selectedSessionID != nil
       && (draftAttachment.map { $0.image == nil ? canAttachDocument : canAttachImage }
         ?? !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   var canQueueText: Bool {
-    ready && !busy && !loadingHistory && generating && !draftIsTooLong && selectedSession?.isArchived == false
+    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && generating && !draftIsTooLong && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && queuedInputs != nil && draftAttachment == nil
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -380,6 +388,7 @@ final class ChatStore: ObservableObject {
     sessions.removeAll { $0.id == id }
     saveDraft("", for: id)
     if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
+    do { try removeSubmission(for: id) } catch { self.error = Self.describe(error) }
     drafts[id] = nil
     draftAttachments[id] = nil
     pendingSends[id] = nil
@@ -435,16 +444,101 @@ final class ChatStore: ObservableObject {
       submitting = false
       busy = false
     }
+    let intent = attachment == nil ? PendingChatSubmission(id: UUID(), text: text) : nil
+    if let intent {
+      do {
+        let files = try NewAgentDrafts(profile: LocalHost.profileURL())
+        // The exact draft must survive before we put anything on the wire.
+        try files.write(text, for: .session(id))
+        try intent.write(to: files, sessionID: id)
+        draftErrors[id] = nil
+        pendingSubmissions[id] = intent
+      } catch {
+        self.error = Self.describe(error)
+        return
+      }
+    }
     do {
       try await host.withClient { client, _ in
-        try client.submit(sessionId: id, text: text, attachment: attachment?.image, document: attachment?.document)
+        try client.submit(sessionId: id, text: text, attachment: attachment?.image,
+          document: attachment?.document, submissionID: intent?.id)
       }
-      if draftAttachments[id] == attachment { draftAttachments[id] = nil }
-      recordAcceptedSend(id, baseline: baseline)
-      if (drafts[id] ?? "") == text { saveDraft("", for: id) }
+    } catch is ChatSubmissionOutcomeUnknown {
+      if let intent { await checkSubmission(intent, sessionID: id) }
+      return
     } catch {
+      if intent != nil {
+        do { try removeSubmission(for: id) }
+        catch { self.error = Self.describe(error); return }
+      }
       self.error = Self.describe(error)
+      return
     }
+    if draftAttachments[id] == attachment { draftAttachments[id] = nil }
+    recordAcceptedSend(id, baseline: baseline)
+    if let intent {
+      do { try settleSubmission(intent, sessionID: id) }
+      catch { self.error = Self.describe(error) }
+    } else if (drafts[id] ?? "") == text {
+      saveDraft("", for: id)
+    }
+  }
+
+  func recheckSubmission(sessionID: String) async {
+    guard ready, !busy, !checkingReceipt, selectedSessionID == sessionID else { return }
+    if let intent = pendingSubmissions[sessionID] {
+      await checkSubmission(intent, sessionID: sessionID)
+    } else if unreadableSubmissions.contains(sessionID) {
+      loadSubmission(for: sessionID)
+      if let intent = pendingSubmissions[sessionID] { await checkSubmission(intent, sessionID: sessionID) }
+    }
+  }
+
+  func releaseUnconfirmedDraft(sessionID: String) {
+    guard ready, !busy, !checkingReceipt, selectedSessionID == sessionID, hasUnconfirmedSubmission else { return }
+    do { try removeSubmission(for: sessionID) }
+    catch { self.error = Self.describe(error) }
+  }
+
+  private func loadSubmission(for id: String) {
+    do {
+      let files = try NewAgentDrafts(profile: LocalHost.profileURL())
+      pendingSubmissions[id] = try PendingChatSubmission.read(from: files, sessionID: id)
+      unreadableSubmissions.remove(id)
+    } catch {
+      unreadableSubmissions.insert(id)
+    }
+  }
+
+  private func checkSubmission(_ intent: PendingChatSubmission, sessionID id: String) async {
+    guard ready, !checkingReceipt else { return }
+    checkingReceipt = true
+    defer { checkingReceipt = false }
+    let receipt = try? await host.withClient { client, _ in
+      try client.submissionReceipt(sessionId: id, submissionID: intent.id)
+    }
+    // An unavailable read says nothing about the mutation. Never submit again here.
+    guard receipt != nil else { return }
+    do { try settleSubmission(intent, sessionID: id) }
+    catch { if selectedSessionID == id { self.error = Self.describe(error) } }
+  }
+
+  private func settleSubmission(_ intent: PendingChatSubmission, sessionID id: String) throws {
+    guard pendingSubmissions[id] == intent else { return }
+    let files = try NewAgentDrafts(profile: LocalHost.profileURL())
+    // Clear the draft first. A crash before removing the intent can be settled again.
+    if try intent.clearMatchingDraft(in: files, sessionID: id, currentText: drafts[id]) {
+      drafts[id] = ""
+      if historySessionID == id { draft = "" }
+      draftErrors[id] = nil
+    }
+    try removeSubmission(for: id)
+  }
+
+  private func removeSubmission(for id: String) throws {
+    try NewAgentDrafts(profile: LocalHost.profileURL()).write("", for: .submission(id))
+    pendingSubmissions[id] = nil
+    unreadableSubmissions.remove(id)
   }
 
   private func recordAcceptedSend(_ id: String, baseline: UInt64) {
@@ -516,6 +610,8 @@ final class ChatStore: ObservableObject {
     generating = id.flatMap { pendingSends[$0] } != nil
     loadingHistory = id != nil
     guard let id, ready else { return }
+    loadSubmission(for: id)
+    var checkedReceipt = false
     var measuredRevision: UsageRevision?
     do {
       while !Task.isCancelled && selectedSessionID == id {
@@ -558,6 +654,14 @@ final class ChatStore: ObservableObject {
         generating = page.isRunning || pendingSends[id] != nil
         if !page.hasMore {
           loadingHistory = false
+          if !checkedReceipt, !busy, !checkingReceipt {
+            checkedReceipt = true
+            if let intent = pendingSubmissions[id] {
+              await checkSubmission(intent, sessionID: id)
+              try Task.checkCancellation()
+              guard ready, selectedSessionID == id else { return }
+            }
+          }
           // Statistics may advance the event cursor themselves. Only remeasure when
           // visible content, the model, or the running state changes.
           let revision = UsageRevision(model: selectedSession?.model,
