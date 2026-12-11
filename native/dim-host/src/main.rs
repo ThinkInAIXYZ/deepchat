@@ -58,6 +58,10 @@ static GATEWAY_TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static PAYLOAD_ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
+    #[cfg(unix)]
+    let desktop = desktop_server::LAUNCH.get().is_some();
+    #[cfg(not(unix))]
+    let desktop = false;
     archive::install(builder);
     dim_session_title::install(builder);
     title_preferences::install(builder);
@@ -94,7 +98,7 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
     storage::install(builder);
     let _desktop_events = desktop_events::install(builder);
     #[cfg(unix)]
-    if desktop_server::LAUNCH.get().is_some() {
+    if desktop {
         let compactions = std::sync::Arc::new(desktop_compaction::Compactions::default());
         desktop_compaction::install(builder, compactions.clone());
         builder.plugin(move |_| {
@@ -106,7 +110,9 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
     }
     memory::install(builder);
     plugin_hooks::install(builder);
-    skill_catalog::install(builder);
+    if !desktop {
+        skill_catalog::install(builder);
+    }
     scopes::install(builder);
     profile::install(builder);
 }
@@ -151,6 +157,9 @@ fn main() {
             }
         } else if arg == "--deepchat-context" {
             context_enabled = true;
+        } else if arg == "--deepchat-no-automatic-skills" {
+            eprintln!("The automatic Skill switch is internal to the desktop host");
+            std::process::exit(2);
         } else {
             forwarded.push(arg);
         }
@@ -202,7 +211,11 @@ fn main() {
             product_home: product_home.expect("validated desktop product home").into(),
             token: std::sync::Arc::new(token),
         });
-        forwarded.extend(["--no-ws".into(), "--deepchat-parent-stdin".into()]);
+        forwarded.extend([
+            "--no-ws".into(),
+            "--deepchat-parent-stdin".into(),
+            "--deepchat-no-automatic-skills".into(),
+        ]);
     }
     let _ = CONTEXT_ENABLED.set(context_enabled);
     if gateway.is_some() {

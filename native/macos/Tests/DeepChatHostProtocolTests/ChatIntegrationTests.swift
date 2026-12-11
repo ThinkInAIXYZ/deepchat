@@ -810,6 +810,7 @@ final class LocalChatModel: @unchecked Sendable {
   private let expectedDocument: String?
   private let holdSummaries: Bool
   private let offersApprovalTool: Bool
+  private let inspectRequest: (@Sendable (Data) -> String?)?
   private var approvalCalls = 0
   var approvalToolCallCount: Int { queue.sync { approvalCalls } }
   var port: UInt16 { listener.port!.rawValue } // Established during initialization.
@@ -820,12 +821,14 @@ final class LocalChatModel: @unchecked Sendable {
   private var finishReply: (() -> Void)?
 
   init(expectedImage: ChatImageAttachment? = nil, expectedDocument: String? = nil,
-    holdSummaries: Bool = false, offersApprovalTool: Bool = false) throws
+    holdSummaries: Bool = false, offersApprovalTool: Bool = false,
+    inspectRequest: (@Sendable (Data) -> String?)? = nil) throws
   {
     self.expectedImage = expectedImage
     self.expectedDocument = expectedDocument
     self.holdSummaries = holdSummaries
     self.offersApprovalTool = offersApprovalTool
+    self.inspectRequest = inspectRequest
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: parameters)
@@ -922,6 +925,10 @@ final class LocalChatModel: @unchecked Sendable {
         let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
         if self.offersApprovalTool, headers.hasPrefix("POST /mcp "), let request {
           self.respondToFixtureMCP(connection, request: request)
+          return
+        }
+        if let reply = self.inspectRequest?(body) {
+          self.finishFixture(connection, delta: ["content": reply], reason: "stop")
           return
         }
         let messages = request?["messages"] as? [[String: Any]]

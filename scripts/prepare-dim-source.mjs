@@ -260,6 +260,7 @@ if (commandCurrent !== commandOriginal && commandCurrent !== commandExpected)
 if (commandCurrent !== commandExpected)
   await writeFile(path.join(directory, commandFile), commandExpected)
 const cliFile = 'crates/dim-app-server/src/cli.rs'
+const executionDefaultsFile = 'crates/dim-agent-capabilities/src/defaults.rs'
 const azureDriversFile = 'crates/dim-app-server/src/provider/drivers.rs'
 const aimuxDriverFile = 'crates/dim-agent-aimux/src/driver.rs'
 const waitFile = 'crates/dim-agent-capabilities/src/wait.rs'
@@ -296,6 +297,7 @@ git([
   '.',
   `:!${filename}`,
   `:!${cliFile}`,
+  `:!${executionDefaultsFile}`,
   `:!${azureDriversFile}`,
   `:!${aimuxDriverFile}`,
   `:!${assemblyFile}`,
@@ -379,15 +381,45 @@ const servicesPrevious = servicesOriginal
     indexExport,
     'pub use agents::{AgentIndex, SessionDeleted, SessionPermissions, SessionRef, SessionsError};'
   )
-const servicesExpected = servicesPrevious.replace(
+const servicesWithRecords = servicesPrevious.replace(
   'pub use agents::{AgentIndex, SessionDeleted, SessionPermissions, SessionRef, SessionsError};',
   'pub use agent_records::{AgentRecord, AgentRecords, SessionOwner};\n' +
     'pub use agents::{AgentIndex, SessionDeleted, SessionPermissions, SessionRef, SessionsError};'
 )
+let servicesExpected = servicesWithRecords
+for (const [before, after] of [
+  [
+    '    pub platform_home: Option<PathBuf>,',
+    `    pub platform_home: Option<PathBuf>,
+    /// Whether the native Skill catalog and its automatic session parts are enabled.
+    pub automatic_skills: bool,`
+  ],
+  [
+    '            platform_home: None,',
+    '            platform_home: None,\n            automatic_skills: true,'
+  ],
+  [
+    `        rows.push(register_part(&mut builtins, builder.catalog(), |names| {
+            Ok(Box::new(skills_management::SkillsCatalogPlugin::new(
+                names,
+            )?))
+        })?);`,
+    `        if config.automatic_skills {
+            rows.push(register_part(&mut builtins, builder.catalog(), |names| {
+                Ok(Box::new(skills_management::SkillsCatalogPlugin::new(names)?))
+            })?);
+        }`
+  ]
+]) {
+  if (servicesExpected.split(before).length !== 2)
+    throw new Error('Native Skill catalog seam changed')
+  servicesExpected = servicesExpected.replace(before, after)
+}
 const servicesCurrent = await readFile(path.join(directory, servicesFile), 'utf8')
 if (
   servicesCurrent !== servicesOriginal &&
   servicesCurrent !== servicesPrevious &&
+  servicesCurrent !== servicesWithRecords &&
   servicesCurrent !== servicesExpected
 )
   throw new Error('Pinned dim service exports have unexpected changes')
@@ -625,10 +657,85 @@ for (const [before, after] of [
   if (cliExpected.split(before).length !== 2) throw new Error('Native parent lifetime seam changed')
   cliExpected = cliExpected.replace(before, after)
 }
+const cliWithParentLifetime = cliExpected
+for (const [before, after] of [
+  [
+    '            "--no-ws" => config.websocket_address = None,',
+    `            "--no-ws" => config.websocket_address = None,
+            "--deepchat-no-automatic-skills" => config.automatic_skills = false,`
+  ],
+  [
+    `            defaults::install_local_execution(
+                &mut builder,`,
+    `            defaults::install_local_execution_with_skills(
+                &mut builder,`
+  ],
+  [
+    `                dim_agent_capabilities::timeline_tree::BranchToolConfig::default(),
+            );`,
+    `                dim_agent_capabilities::timeline_tree::BranchToolConfig::default(),
+                config.automatic_skills,
+            );`
+  ]
+]) {
+  if (cliExpected.split(before).length !== 2)
+    throw new Error('Native desktop Skill switch seam changed')
+  cliExpected = cliExpected.replace(before, after)
+}
 const cliCurrent = await readFile(path.join(directory, cliFile), 'utf8')
-if (cliCurrent !== cliOriginal && cliCurrent !== cliExpected)
+if (
+  cliCurrent !== cliOriginal &&
+  cliCurrent !== cliWithParentLifetime &&
+  cliCurrent !== cliExpected
+)
   throw new Error('Pinned native CLI has unexpected changes')
 if (cliCurrent !== cliExpected) await writeFile(path.join(directory, cliFile), cliExpected)
+
+const executionDefaultsOriginal = git(['show', `HEAD:${executionDefaultsFile}`]) + '\n'
+const executionDefaultsSeam = `    install_with_prompt_capability_and_branch(builder, model, true, branch_text);
+    crate::workspace_tools::install(builder, workspace);`
+const executionDefaultsEnd = `    crate::skills::install(builder);
+}
+
+/// Installs ContextCompaction`
+if (
+  executionDefaultsOriginal.split(executionDefaultsSeam).length !== 2 ||
+  executionDefaultsOriginal.split(executionDefaultsEnd).length !== 2
+)
+  throw new Error('Native Skill session part seam changed')
+const executionDefaultsExpected = executionDefaultsOriginal
+  .replace(
+    executionDefaultsSeam,
+    `    install_local_execution_with_skills(builder, model, workspace, branch_text, true);
+}
+
+/// Lets a product host opt out of automatic Skill discovery and prompt injection.
+pub fn install_local_execution_with_skills(
+    builder: &mut AgentBuilder,
+    model: fn(&Names<'_>) -> Result<ModelProviderPlugin, Error>,
+    workspace: crate::workspace_tools::WorkspaceToolsConfig,
+    branch_text: BranchToolConfig,
+    automatic_skills: bool,
+) {
+${executionDefaultsSeam}`
+  )
+  .replace(
+    executionDefaultsEnd,
+    `    if automatic_skills {
+        crate::skills::install(builder);
+    }
+}
+
+/// Installs ContextCompaction`
+  )
+const executionDefaultsCurrent = await readFile(path.join(directory, executionDefaultsFile), 'utf8')
+if (
+  executionDefaultsCurrent !== executionDefaultsOriginal &&
+  executionDefaultsCurrent !== executionDefaultsExpected
+)
+  throw new Error('Pinned native execution defaults have unexpected changes')
+if (executionDefaultsCurrent !== executionDefaultsExpected)
+  await writeFile(path.join(directory, executionDefaultsFile), executionDefaultsExpected)
 
 const endpointPatches = []
 for (const [file, before, after] of [
@@ -985,6 +1092,7 @@ export const nativeSource = {
     { path: googleOptionsFile, sha256: digest(googleOptionsExpected) },
     { path: usageFile, sha256: digest(usageExpected) },
     { path: cliFile, sha256: digest(cliExpected) },
+    { path: executionDefaultsFile, sha256: digest(executionDefaultsExpected) },
     ...endpointPatches,
     { path: waitFile, sha256: digest(waitExpected) },
     { path: agentLoopFile, sha256: digest(agentLoopExpected) },
