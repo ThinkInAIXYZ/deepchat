@@ -63,6 +63,31 @@ private final class SilentUnixServer {
   }
 }
 
+@Test func fragmentProgressDoesNotExtendRequestDeadline() throws {
+  let path = "/tmp/dc-deadline-\(UUID().uuidString.prefix(8)).sock"
+  let server = try SilentUnixServer(path: path)
+  let connection = try HostConnection(socketPath: path, connectTimeout: 1)
+  let peer = try server.acceptConnection()
+  defer { try? peer.close() }
+  _ = fcntl(peer.fileDescriptor, F_SETNOSIGPIPE, 1)
+  let response = try FrameCodec.encode(HostResponse.pong(requestId: "drip"))
+  // Each fragment arrives within the per-read interval, but the complete
+  // response cannot arrive within the overall deadline.
+  DispatchQueue.global().async {
+    for byte in response.prefix(12) {
+      guard (try? peer.write(contentsOf: Data([byte]))) != nil else { return }
+      Thread.sleep(forTimeInterval: 0.02)
+    }
+    try? peer.write(contentsOf: response.dropFirst(12))
+  }
+  #expect(throws: HostConnectionError.timedOut) {
+    try connection.send(.ping(requestId: "drip"), timeout: 0.15)
+  }
+  #expect(throws: HostConnectionError.closed) {
+    try connection.send(.ping(requestId: "late"), timeout: 1)
+  }
+}
+
 @Test func subscriptionChecksSequenceAndAllowsIdleTimeout() throws {
   let path = "/tmp/dc-events-\(UUID().uuidString.prefix(8)).sock"
   let server = try SilentUnixServer(path: path)

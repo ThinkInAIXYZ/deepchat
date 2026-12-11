@@ -23,7 +23,14 @@ public final class HostConnection: @unchecked Sendable {
     let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     guard descriptor >= 0 else { throw HostConnectionError.socket(errno) }
     do {
+      guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0 else {
+        throw HostConnectionError.socket(errno)
+      }
       try Self.connect(descriptor, socketPath: socketPath, timeout: connectTimeout)
+      let flags = fcntl(descriptor, F_GETFL, 0)
+      guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
+        throw HostConnectionError.socket(errno)
+      }
       var noSigPipe: Int32 = 1
       guard setsockopt(
         descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe,
@@ -52,14 +59,13 @@ public final class HostConnection: @unchecked Sendable {
   }
 
   public func send(_ request: HostRequest, timeout: TimeInterval? = nil) throws -> HostResponse {
+    let deadline = try Self.deadline(after: timeout)
     let frame = try FrameCodec.encode(request)
     return try withIO {
-      if let timeout { try setTimeout(timeout) }
-      defer { if timeout != nil { try? setTimeout(nil) } }
       do {
-        try writeAll(frame)
+        try writeAll(frame, deadline: deadline)
         var bytesRead = 0
-        return try readResponse(bytesRead: &bytesRead)
+        return try readResponse(bytesRead: &bytesRead, deadline: deadline)
       } catch {
         // Even a timeout before reading the reply may leave a late reply in the stream.
         close()
@@ -71,9 +77,8 @@ public final class HostConnection: @unchecked Sendable {
   /// Reads one unsolicited frame. An idle timeout leaves the connection usable;
   /// failure after reading any part of a frame closes it rather than losing framing.
   func receive(timeout: TimeInterval?) throws -> HostResponse {
-    if let timeout, !timeout.isFinite || timeout <= 0 { throw HostConnectionError.timedOut }
+    let deadline = try Self.deadline(after: timeout)
     return try withIO {
-      let deadline = timeout.map { ProcessInfo.processInfo.systemUptime + $0 }
       var bytesRead = 0
       do {
         return try readResponse(bytesRead: &bytesRead, deadline: deadline)
@@ -158,20 +163,31 @@ public final class HostConnection: @unchecked Sendable {
     }
   }
 
-  private func setTimeout(_ timeout: TimeInterval?) throws {
-    var value = timeval()
-    if let timeout {
-      guard timeout.isFinite, timeout > 0 else { throw HostConnectionError.timedOut }
-      let bounded = min(timeout, Double(Int32.max))
-      let seconds = Int(bounded.rounded(.down))
-      let micros = Int32(((bounded - Double(seconds)) * 1_000_000).rounded(.up))
-      value.tv_sec = seconds + Int(micros / 1_000_000)
-      value.tv_usec = micros % 1_000_000
+  private static func deadline(after timeout: TimeInterval?) throws -> TimeInterval? {
+    guard let timeout else { return nil }
+    guard timeout.isFinite, timeout > 0 else { throw HostConnectionError.timedOut }
+    return ProcessInfo.processInfo.systemUptime + timeout
+  }
+
+  private func waitForIO(_ events: Int16, deadline: TimeInterval?) throws {
+    while true {
+      let milliseconds: Int32
+      if let deadline {
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { throw HostConnectionError.timedOut }
+        milliseconds = Self.pollMilliseconds(remaining)
+      } else {
+        milliseconds = -1
+      }
+      var entry = pollfd(fd: descriptor, events: events, revents: 0)
+      let ready = Darwin.poll(&entry, 1, milliseconds)
+      if ready == 0 { continue }
+      if ready < 0 {
+        if errno == EINTR { continue }
+        throw HostConnectionError.socket(errno)
+      }
+      return
     }
-    let length = socklen_t(MemoryLayout<timeval>.size)
-    guard setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &value, length) == 0,
-      setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &value, length) == 0
-    else { throw HostConnectionError.socket(errno) }
   }
 
   private static func pollMilliseconds(_ timeout: TimeInterval) -> Int32 {
@@ -186,16 +202,15 @@ public final class HostConnection: @unchecked Sendable {
     return try FrameCodec.decode(HostResponse.self, from: header + body)
   }
 
-  private func writeAll(_ data: Data) throws {
+  private func writeAll(_ data: Data, deadline: TimeInterval?) throws {
     try data.withUnsafeBytes { buffer in
       var offset = 0
       while offset < buffer.count {
+        try waitForIO(Int16(POLLOUT), deadline: deadline)
         let written = Darwin.write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
         if written < 0 {
-          if errno == EINTR { continue }
-          if errno == EPIPE || errno == EAGAIN || errno == EWOULDBLOCK {
-            throw errno == EPIPE ? HostConnectionError.closed : HostConnectionError.timedOut
-          }
+          if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
+          if errno == EPIPE || errno == ECONNRESET { throw HostConnectionError.closed }
           throw HostConnectionError.socket(errno)
         }
         if written == 0 { throw HostConnectionError.closed }
@@ -208,24 +223,13 @@ public final class HostConnection: @unchecked Sendable {
     var data = Data(count: count)
     var offset = 0
     while offset < count {
-      if let deadline {
-        let remaining = deadline - ProcessInfo.processInfo.systemUptime
-        guard remaining > 0 else { throw HostConnectionError.timedOut }
-        var entry = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-        let ready = Darwin.poll(&entry, 1, Self.pollMilliseconds(remaining))
-        if ready == 0 { continue }
-        if ready < 0 {
-          if errno == EINTR { continue }
-          throw HostConnectionError.socket(errno)
-        }
-      }
+      try waitForIO(Int16(POLLIN), deadline: deadline)
       let received = data.withUnsafeMutableBytes { buffer in
         Darwin.read(descriptor, buffer.baseAddress! + offset, count - offset)
       }
       if received == 0 { throw HostConnectionError.closed }
       if received < 0 {
-        if errno == EINTR { continue }
-        if errno == EAGAIN || errno == EWOULDBLOCK { throw HostConnectionError.timedOut }
+        if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
         if errno == ECONNRESET { throw HostConnectionError.closed }
         throw HostConnectionError.socket(errno)
       }

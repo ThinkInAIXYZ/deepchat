@@ -19,6 +19,7 @@ public final class HostLauncher {
   private let appServerArguments: [String]?
   private var process: Process?
   private var stdinPipe: Pipe?
+  private var socketIdentity: SocketIdentity?
 
   /// Supply app-server arguments (including a separate `--unix` listener and
   /// profile options) to enable the runtime. Use a private directory for both
@@ -72,21 +73,23 @@ public final class HostLauncher {
   }
 
   private func waitForSocket(process: Process, timeout: TimeInterval) throws -> HostConnection {
-    let deadline = Date(timeIntervalSinceNow: timeout)
+    let deadline = ProcessInfo.processInfo.systemUptime + timeout
     var lastError: Error = HostLauncherError("Desktop socket never became reachable")
     repeat {
       guard process.isRunning else {
         throw HostLauncherError("Host exited with status \(process.terminationStatus)")
       }
-      let remaining = deadline.timeIntervalSinceNow
+      let remaining = deadline - ProcessInfo.processInfo.systemUptime
       guard remaining > 0 else { break }
       do {
-        return try HostConnection(socketPath: socketPath, connectTimeout: remaining)
+        let connection = try HostConnection(socketPath: socketPath, connectTimeout: remaining)
+        socketIdentity = Self.socketIdentity(at: socketPath)
+        return connection
       } catch {
         lastError = error
         Thread.sleep(forTimeInterval: min(0.02, max(0.001, remaining)))
       }
-    } while Date() < deadline
+    } while ProcessInfo.processInfo.systemUptime < deadline
     throw HostLauncherError("Desktop host startup timed out: \(lastError)")
   }
 
@@ -180,7 +183,7 @@ public final class HostLauncher {
     }
     self.process = nil
     self.stdinPipe = nil
-    Self.removeSocketIfPresent(socketPath)
+    removeOwnedSocket()
   }
 
   private func abandon(_ process: Process) {
@@ -194,12 +197,12 @@ public final class HostLauncher {
     }
     self.process = nil
     self.stdinPipe = nil
-    Self.removeSocketIfPresent(socketPath)
+    removeOwnedSocket()
   }
 
   private func waitForExit(_ process: Process, timeout: TimeInterval) -> Bool {
-    let deadline = Date(timeIntervalSinceNow: max(0, timeout))
-    while process.isRunning, Date() < deadline {
+    let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
+    while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
       Thread.sleep(forTimeInterval: 0.01)
     }
     return !process.isRunning
@@ -210,10 +213,22 @@ public final class HostLauncher {
     return lstat(path, &info) == 0
   }
 
-  private static func removeSocketIfPresent(_ path: String) {
+  private struct SocketIdentity: Equatable {
+    let device: dev_t
+    let inode: ino_t
+  }
+
+  private static func socketIdentity(at path: String) -> SocketIdentity? {
     var info = stat()
-    guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK else { return }
-    try? FileManager.default.removeItem(atPath: path)
+    guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK,
+      info.st_uid == geteuid() else { return nil }
+    return SocketIdentity(device: info.st_dev, inode: info.st_ino)
+  }
+
+  private func removeOwnedSocket() {
+    defer { socketIdentity = nil }
+    guard let socketIdentity, Self.socketIdentity(at: socketPath) == socketIdentity else { return }
+    try? FileManager.default.removeItem(atPath: socketPath)
   }
 
   deinit { stop() }
