@@ -52,6 +52,15 @@ export interface SchedulerServiceDeps {
   powerMonitor?: Pick<PowerMonitor, 'on' | 'off'>
 }
 
+// Toggling or reconciling a job must not re-pin it to the agent's current settings:
+// keep the snapshot it already has and capture one only when it has none.
+function keepStoredSnapshot(
+  job: Pick<CronJob, 'agentSnapshot'>,
+  captured: CronJobAgentSnapshot | null
+): CronJobAgentSnapshot | null {
+  return captured === null ? null : (job.agentSnapshot ?? captured)
+}
+
 export class SchedulerService {
   private readonly repository: CronJobsRepository
   private readonly schedulerManager: SchedulerProcessManager
@@ -194,7 +203,7 @@ export class SchedulerService {
       status: jobState.status,
       nextRunAt: jobState.nextRunAt,
       scheduleError: jobState.scheduleError,
-      agentSnapshot: jobState.agentSnapshot
+      agentSnapshot: keepStoredSnapshot(existing, jobState.agentSnapshot)
     })
     const schedulerStatus = await this.reconcileScheduler('job-toggle')
     return { job, schedulerStatus }
@@ -468,6 +477,7 @@ export class SchedulerService {
   private async reconcileStoredSchedules(now: number): Promise<void> {
     for (const job of this.repository.listJobs()) {
       const state = await this.computeJobState(job, now, false)
+      const agentSnapshot = keepStoredSnapshot(job, state.agentSnapshot)
       const nextRunAt =
         state.enabled &&
         state.status === 'ready' &&
@@ -481,7 +491,7 @@ export class SchedulerService {
         job.status === state.status &&
         job.nextRunAt === nextRunAt &&
         job.scheduleError === state.scheduleError &&
-        JSON.stringify(job.agentSnapshot) === JSON.stringify(state.agentSnapshot)
+        JSON.stringify(job.agentSnapshot) === JSON.stringify(agentSnapshot)
       ) {
         continue
       }
@@ -490,7 +500,7 @@ export class SchedulerService {
         status: state.status,
         nextRunAt,
         scheduleError: state.scheduleError,
-        agentSnapshot: state.agentSnapshot,
+        agentSnapshot,
         now
       })
     }
