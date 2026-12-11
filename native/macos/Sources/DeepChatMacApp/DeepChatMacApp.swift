@@ -380,7 +380,10 @@ private struct ChatWindow: View {
             if let id = draftAgentID {
               chooseAttachment(.agent(id), supportsImages: selectedProvider?.supportsImageInput == true)
             }
-          }, onSend: sendNewChat)
+          }, onSend: sendNewChat, onDropFile: { url in
+            guard let id = draftAgentID else { return false }
+            return prepareAttachment(url, target: .agent(id))
+          })
           .id(draftAgentID)
         HStack(spacing: 8) {
           Menu {
@@ -697,7 +700,8 @@ private struct ChatWindow: View {
             allowsAttachment: store.canAttachDocument && readingAttachment == nil && store.draftAttachment == nil,
             onAttach: { chooseAttachment(.session(session.id), supportsImages: store.currentModelSupportsImages) },
             onQueue: store.canQueueText ? { Task { await store.queueText() } } : nil,
-            onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } })
+            onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } },
+            onDropFile: { prepareAttachment($0, target: .session(session.id)) })
             .id(session.id)
             .disabled(store.busy)
             .frame(maxWidth: ChatMetrics.contentWidth)
@@ -730,7 +734,7 @@ private struct ChatWindow: View {
   }
 
   private func chooseAttachment(_ target: AttachmentTarget, supportsImages: Bool) {
-    guard readingAttachment == nil, isCurrentAttachmentTarget(target) else { return }
+    guard readingAttachment == nil, canPrepareAttachment(target) else { return }
     let panel = NSOpenPanel()
     panel.title = NSLocalizedString("Attach File", comment: "Chat attachment picker")
     let textTypes: [UTType] = [.plainText] + (UTType(filenameExtension: "md").map { [$0] } ?? [])
@@ -739,9 +743,27 @@ private struct ChatWindow: View {
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
     panel.resolvesAliases = false
-    guard panel.runModal() == .OK, let url = panel.url,
-      isCurrentAttachmentTarget(target), readingAttachment == nil else { return }
-    let image = supportsImages && ["jpg", "jpeg", "png"].contains(url.pathExtension.lowercased())
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    _ = prepareAttachment(url, target: target)
+  }
+
+  private func prepareAttachment(_ url: URL, target: AttachmentTarget) -> Bool {
+    guard readingAttachment == nil, canPrepareAttachment(target) else { return false }
+    let supportsImages: Bool
+    switch target {
+    case .agent: supportsImages = selectedProvider?.supportsImageInput == true
+    case .session: supportsImages = store.currentModelSupportsImages
+    }
+    let fileExtension = url.pathExtension.lowercased()
+    let image = ["jpg", "jpeg", "png"].contains(fileExtension)
+    let text = ["md", "markdown"].contains(fileExtension)
+      || UTType(filenameExtension: fileExtension)?.conforms(to: .plainText) == true
+    guard image ? supportsImages : text else {
+      store.error = NSLocalizedString(supportsImages ? "Choose a text, Markdown, JPEG, or PNG file."
+        : "Choose a text or Markdown file for this model.", comment: "Unsupported chat attachment")
+      return false
+    }
+    store.error = nil
     readingAttachment = target
     Task {
       defer { readingAttachment = nil }
@@ -749,11 +771,20 @@ private struct ChatWindow: View {
         let attachment = try await Task.detached(priority: .userInitiated) {
           try image ? ChatAttachmentDraft.loadImage(url) : ChatAttachmentDraft.loadDocument(url)
         }.value
-        guard isCurrentAttachmentTarget(target) else { return }
+        guard canPrepareAttachment(target) else { return }
         setAttachment(attachment, target: target)
       } catch {
         if isCurrentAttachmentTarget(target) { store.error = ChatStore.describe(error) }
       }
+    }
+    return true
+  }
+
+  private func canPrepareAttachment(_ target: AttachmentTarget) -> Bool {
+    guard store.ready, !store.busy, isCurrentAttachmentTarget(target) else { return false }
+    switch target {
+    case .agent: return selectedProvider != nil && store.newChatAttachment == nil
+    case .session: return store.canAttachDocument && store.draftAttachment == nil
     }
   }
 

@@ -30,6 +30,7 @@ public struct ChatComposer: View {
   private let onChooseWorkspace: (() -> Void)?
   private let onSend: () -> Void
   private let onStop: () -> Void
+  private let onDropFile: ((URL) -> Bool)?
 
   public init(
     text: Binding<String>,
@@ -50,7 +51,8 @@ public struct ChatComposer: View {
     onChooseModel: (() -> Void)? = nil,
     onChooseWorkspace: (() -> Void)? = nil,
     onSend: @escaping () -> Void,
-    onStop: @escaping () -> Void = {}
+    onStop: @escaping () -> Void = {},
+    onDropFile: ((URL) -> Bool)? = nil
   ) {
     _text = text
     self.placeholder = placeholder
@@ -71,6 +73,7 @@ public struct ChatComposer: View {
     self.onChooseWorkspace = onChooseWorkspace
     self.onSend = onSend
     self.onStop = onStop
+    self.onDropFile = onDropFile
   }
 
   private var editable: Bool { isEnabled && allowsEditing && (state == .ready || state == .streaming) }
@@ -90,7 +93,8 @@ public struct ChatComposer: View {
           focusOnAppear: focusOnAppear, returnSends: returnSends,
           send: canSend ? onSend : nil,
           queue: editable && state == .streaming ? onQueue : nil,
-          stop: isEnabled && state == .streaming ? onStop : nil
+          stop: isEnabled && state == .streaming ? onStop : nil,
+          dropFile: editable && allowsAttachment ? onDropFile : nil
         )
         if text.isEmpty {
           Text(placeholder)
@@ -287,6 +291,7 @@ private struct ComposerEditor: NSViewRepresentable {
   var send: (() -> Void)?
   var queue: (() -> Void)?
   var stop: (() -> Void)?
+  var dropFile: ((URL) -> Bool)?
 
   func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -322,11 +327,14 @@ private struct ComposerEditor: NSViewRepresentable {
     editor.send = send
     editor.queue = queue
     editor.stop = stop
+    editor.dropFile = dropFile
     editor.returnSends = returnSends
   }
 
   static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-    (scroll.documentView as? EditorView)?.stop = nil
+    guard let editor = scroll.documentView as? EditorView else { return }
+    editor.stop = nil
+    editor.dropFile = nil
   }
 
   final class Coordinator: NSObject, NSTextViewDelegate {
@@ -346,6 +354,7 @@ private struct ComposerEditor: NSViewRepresentable {
     var stop: (() -> Void)? {
       didSet { updateStopMonitor() }
     }
+    var dropFile: ((URL) -> Bool)?
     var focusChanged: ((Bool) -> Void)?
     var focusOnMoveToWindow = false
     var returnSends = false
@@ -391,6 +400,54 @@ private struct ComposerEditor: NSViewRepresentable {
       let accepted = super.resignFirstResponder()
       if accepted { focusChanged?(false) }
       return accepted
+    }
+
+    private static let fileDragTypes: [NSPasteboard.PasteboardType] =
+      [.fileURL, .init("NSFilenamesPboardType")]
+        + NSFilePromiseReceiver.readableDraggedTypes.map { .init($0) }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+      let standard = super.acceptableDragTypes
+      return standard + Self.fileDragTypes.filter { !standard.contains($0) }
+    }
+
+    override func dragOperation(for dragInfo: any NSDraggingInfo,
+      type: NSPasteboard.PasteboardType
+    ) -> NSDragOperation {
+      guard Self.isFileDrag(dragInfo.draggingPasteboard) else {
+        return super.dragOperation(for: dragInfo, type: type)
+      }
+      return canAcceptFileDrop(dragInfo) ? .copy : []
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      guard Self.isFileDrag(sender.draggingPasteboard) else {
+        return super.prepareForDragOperation(sender)
+      }
+      return canAcceptFileDrop(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      let pasteboard = sender.draggingPasteboard
+      guard Self.isFileDrag(pasteboard) else { return super.performDragOperation(sender) }
+      // Only a concrete file URL, never a promise, text fallback or arbitrary URL.
+      guard canAcceptFileDrop(sender), let raw = pasteboard.pasteboardItems?.first?.string(forType: .fileURL),
+        let url = URL(string: raw), url.isFileURL, url.path.hasPrefix("/"), !url.path.utf8.contains(0),
+        url.host == nil || url.host == "" || url.host == "localhost"
+      else { return false }
+      return dropFile?(url) == true
+    }
+
+    private static func isFileDrag(_ pasteboard: NSPasteboard) -> Bool {
+      if pasteboard.availableType(from: fileDragTypes) != nil { return true }
+      // Do not let AppKit insert an alternate path representation for a file URL.
+      return pasteboard.string(forType: .URL)?.lowercased().hasPrefix("file:") == true
+    }
+
+    private func canAcceptFileDrop(_ sender: any NSDraggingInfo) -> Bool {
+      guard isEditable, dropFile != nil, sender.draggingSourceOperationMask.contains(.copy),
+        let items = sender.draggingPasteboard.pasteboardItems, items.count == 1 else { return false }
+      return items[0].types.contains(.fileURL)
     }
 
     override func keyDown(with event: NSEvent) {

@@ -58,15 +58,44 @@ DEEPCHAT_DIM_HOST="$host" swift run --package-path native/macos DeepChatMac
 
 ## Agent smoke check
 
-Open the Agent selector at the top of the sidebar to create or select an Agent. In **New Chat**,
-confirm the Agent, model and workspace. The new conversation belongs to that Agent; filtering the
-sidebar by **History Agent** does not change the conversation that is open or the Agent selected for
-new chats. Edits to an Agent's instructions apply to new conversations. Disabling an Agent blocks
-new conversations without removing or changing existing ones.
+Use **Settings → Manage Agents…** to create or edit an Agent. The Agent menu at the top of the
+sidebar filters history; it does not change the open conversation or the next chat's Agent. In
+**New Chat**, choose the Agent and workspace below the composer and the model in its toolbar.
+A custom Agent's **Chat Model** setting preselects its model; you can override it for the draft
+without changing the preset or an existing conversation. Press Return or **Send** to create the conversation and submit the first message. Shift-Return
+inserts a line break. Edits to an Agent's instructions apply to new conversations. Disabling an
+Agent blocks new conversations without removing or changing existing ones.
 
-In **New Chat**, opt in to **Allow Agent to Ask Questions** to let the Agent pause for structured
+In **New Chat**, open **Options** and turn on **Allow Agent to Ask Questions** to let the Agent pause for structured
 input. The timeline shows tool status. When prompted, use **Review Question…** to answer or decline,
 or stop generation to cancel the request. This mode does not enable file, shell, or network tools.
+
+While a reply is generating, type a follow-up and press Tab in the editor or choose **Queue
+Message**. The queued list is separate from the transcript. Removing a waiting item does not stop
+the current reply. When available, the estimated context usage appears below the composer and
+updates after replies.
+
+If an existing conversation loses the acknowledgment for an ordinary text send, the app keeps
+that draft and checks whether the host received it. **Check Status** checks again without sending.
+If status remains unknown, review the conversation before choosing **Unlock Draft…**; unlocking
+does not resend anything. The pending status survives reopening the app. This check does not yet
+cover first messages, attachments, or queued messages.
+
+For eligible text messages, **Edit in New Chat…** keeps the earlier history and puts the selected
+prompt in a draft. **Retry in New Chat…** starts from the original prompt for an eligible completed
+reply. Neither action changes the original chat or sends anything without an explicit **Send**.
+
+If the model accepts images, enable **Model Supports Image Input** in **Model Providers** and enter
+its actual **Model Context Window**. Reselect the model in an existing chat to adopt those settings.
+Use **+** or drag a file from Finder into either composer. Attach one local UTF-8 plain-text or
+Markdown file (up to 8 KiB), or one JPEG or PNG when the model supports images. Click the filename to preview the in-memory
+copy. Remove it before choosing a replacement. You can send it with or without a caption.
+Sending shares the contents with the model and keeps them in the conversation's context. The
+native transcript shows an attachment indicator, not the original content.
+
+Use **Show Workspace Files** to open the right sidebar and explicitly choose a local directory
+to browse. Expand folders and preview a text file, then choose **Attach Text to Draft** if you
+want to send a snapshot. Choosing a folder to browse does not grant the model file access.
 
 ## Text chat smoke check
 
