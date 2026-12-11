@@ -162,9 +162,10 @@ struct ChatTranscriptView: View {
             result.request.query == updated.request.query && result.targets.indices.contains(matchIndex)
               ? result.targets[matchIndex] : nil
           }
+          let previousIndex = previous.flatMap { updated.targets.firstIndex(of: $0) }
           searchResult = updated
-          matchIndex = previous.flatMap { updated.targets.firstIndex(of: $0) } ?? 0
-          if previous == nil, let first = updated.targets.first {
+          matchIndex = previousIndex ?? 0
+          if previousIndex == nil, let first = updated.targets.first {
             proxy.scrollTo(first.messageID, anchor: .center)
           }
         } catch is CancellationError {

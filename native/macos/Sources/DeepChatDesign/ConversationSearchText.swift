@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The same text segments the message renders, without links' destinations or decorative labels.
-public struct ConversationSearchText: Equatable, Sendable {
+public struct ConversationSearchText: Sendable {
   public enum Part: Hashable, Sendable {
     case body
     case block(Int)
@@ -14,18 +14,11 @@ public struct ConversationSearchText: Equatable, Sendable {
   }
 
   private let source: String
-  private let markdown: Bool
   let document: AssistantMarkdownDocument?
 
   public init(_ source: String, markdown: Bool) {
     self.source = source
-    self.markdown = markdown
     document = markdown ? AssistantMarkdownDocument(source) : nil
-  }
-
-  public static func == (lhs: Self, rhs: Self) -> Bool {
-    // The original UTF-16 offsets are significant even for canonically equivalent spellings.
-    lhs.markdown == rhs.markdown && lhs.source.utf8.elementsEqual(rhs.source.utf8)
   }
 
   public func matches(_ query: String, limit: Int) -> [Match] {

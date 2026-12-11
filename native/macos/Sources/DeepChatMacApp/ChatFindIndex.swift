@@ -45,7 +45,7 @@ actor ChatFindIndex {
         entry = existing
       } else {
         entry = Cached(message: message, text: ConversationSearchText(message.text,
-          markdown: message.role == "assistant"))
+          markdown: message.role != "user"))
       }
       let size = message.text.utf8.count
       if size <= remainingCacheBytes, nextCache.count < 512 {
