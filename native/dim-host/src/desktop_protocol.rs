@@ -184,14 +184,20 @@ impl std::fmt::Debug for HandshakeRequest {
 pub struct Session<'a> {
     token: &'a Token,
     authenticated: bool,
+    events_enabled: bool,
 }
 
 impl<'a> Session<'a> {
-    pub fn new(token: &'a Token) -> Self {
+    pub fn new(token: &'a Token, events_enabled: bool) -> Self {
         Self {
             token,
             authenticated: false,
+            events_enabled,
         }
+    }
+
+    pub fn can_subscribe(&self) -> bool {
+        self.authenticated && self.events_enabled
     }
 
     /// Returns the response and whether the connection must close after sending it.
@@ -201,7 +207,7 @@ impl<'a> Session<'a> {
                 if !self.token.matches(&request.token) {
                     return (unauthorized(), true);
                 }
-                let response = handle_handshake(request);
+                let response = handle_handshake(request, self.events_enabled);
                 self.authenticated = matches!(response, Response::Handshake(_));
                 let close = !self.authenticated;
                 (response, close)
@@ -227,7 +233,7 @@ fn unauthorized() -> Response {
     }
 }
 
-fn handle_handshake(request: HandshakeRequest) -> Response {
+fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
         return Response::Error {
             code: ErrorCode::UnsupportedVersion,
@@ -240,15 +246,14 @@ fn handle_handshake(request: HandshakeRequest) -> Response {
             message: "Invalid desktop handshake".into(),
         };
     }
+    let mut capabilities = vec!["ping".into(), "cancel".into()];
+    if events_enabled {
+        capabilities.extend(["events.subscribe".into(), "events.unsubscribe".into()]);
+    }
     Response::Handshake(HandshakeResponse {
         protocol_version: PROTOCOL_VERSION,
         host_version: env!("CARGO_PKG_VERSION").into(),
-        capabilities: vec![
-            "ping".into(),
-            "cancel".into(),
-            "events.subscribe".into(),
-            "events.unsubscribe".into(),
-        ],
+        capabilities,
         nonce: request.nonce,
     })
 }
@@ -304,23 +309,37 @@ mod tests {
     }
 
     #[test]
-    fn rejects_runtime_subscription_until_connected() {
+    fn requires_authentication_and_runtime_for_subscription() {
         let token = token();
-        let mut session = Session::new(&token);
-        let (response, close) = session.dispatch(Request::Subscribe {
+        let subscribe = || Request::Subscribe {
             request_id: "r1".into(),
             session_id: "s1".into(),
             branch_id: "b1".into(),
             after_sequence: 0,
-        });
-        assert!(close);
-        assert_eq!(response, unauthorized());
+        };
+        let mut runtime = Session::new(&token, true);
+        assert!(!runtime.can_subscribe());
+        assert_eq!(runtime.dispatch(subscribe()), (unauthorized(), true));
+
+        let mut probe = Session::new(&token, false);
+        assert!(!probe.dispatch(handshake(TOKEN)).1);
+        assert!(!probe.can_subscribe());
+        assert!(matches!(
+            probe.dispatch(subscribe()),
+            (
+                Response::Error {
+                    code: ErrorCode::InvalidRequest,
+                    ..
+                },
+                false
+            )
+        ));
     }
 
     #[test]
     fn round_trips_handshake() {
         let token = token();
-        let mut session = Session::new(&token);
+        let mut session = Session::new(&token, false);
         let (response, close) = session.dispatch(round_trip(&handshake(TOKEN)));
         assert!(!close);
         let response = round_trip(&response);
@@ -329,12 +348,7 @@ mod tests {
             Response::Handshake(HandshakeResponse {
                 protocol_version: PROTOCOL_VERSION,
                 host_version: env!("CARGO_PKG_VERSION").into(),
-                capabilities: vec![
-                    "ping".into(),
-                    "cancel".into(),
-                    "events.subscribe".into(),
-                    "events.unsubscribe".into(),
-                ],
+                capabilities: vec!["ping".into(), "cancel".into()],
                 nonce: "nonce".into(),
             })
         );
@@ -361,7 +375,7 @@ mod tests {
     #[test]
     fn requires_token_before_other_requests() {
         let token = token();
-        let mut session = Session::new(&token);
+        let mut session = Session::new(&token, false);
         let (response, close) = session.dispatch(Request::Ping {
             request_id: "r".into(),
         });
@@ -369,11 +383,11 @@ mod tests {
         assert!(close);
 
         let wrong = TOKEN.replace('0', "1");
-        let (response, close) = Session::new(&token).dispatch(handshake(&wrong));
+        let (response, close) = Session::new(&token, false).dispatch(handshake(&wrong));
         assert_eq!(response, unauthorized());
         assert!(close);
 
-        let mut session = Session::new(&token);
+        let mut session = Session::new(&token, false);
         assert!(!session.dispatch(handshake(TOKEN)).1);
         assert_eq!(
             session.dispatch(Request::Ping {
@@ -400,13 +414,16 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_version() {
-        let response = handle_handshake(HandshakeRequest {
-            protocol_version: PROTOCOL_VERSION + 1,
-            product_version: "1".into(),
-            nonce: "nonce".into(),
-            capability_scope: vec![],
-            token: TOKEN.into(),
-        });
+        let response = handle_handshake(
+            HandshakeRequest {
+                protocol_version: PROTOCOL_VERSION + 1,
+                product_version: "1".into(),
+                nonce: "nonce".into(),
+                capability_scope: vec![],
+                token: TOKEN.into(),
+            },
+            false,
+        );
         assert!(matches!(
             response,
             Response::Error {

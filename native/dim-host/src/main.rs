@@ -11,7 +11,9 @@ mod child_mcp;
 mod context;
 mod decisions;
 mod desktop_events;
+#[cfg(unix)]
 mod desktop_protocol;
+#[cfg(unix)]
 mod desktop_server;
 mod embeddings;
 mod facts;
@@ -84,7 +86,15 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
     migration::install(builder);
     queue::install(builder);
     storage::install(builder);
-    desktop_events::install(builder);
+    let _desktop_events = desktop_events::install(builder);
+    #[cfg(unix)]
+    if desktop_server::LAUNCH.get().is_some() {
+        builder.plugin(move |_| {
+            Ok(Box::new(desktop_server::RuntimeListener(
+                _desktop_events.clone(),
+            )))
+        });
+    }
     memory::install(builder);
     plugin_hooks::install(builder);
     skill_catalog::install(builder);
@@ -100,6 +110,7 @@ fn main() {
             &mut std::io::stderr(),
         ));
     }
+    #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("desktop-server") {
         std::process::exit(desktop_server::probe_main(std::env::args().skip(2)));
     }
@@ -111,7 +122,19 @@ fn main() {
     let mut forwarded = Vec::new();
     let mut gateway = None;
     let mut context_enabled = false;
+    #[cfg(unix)]
+    let mut desktop_socket = None;
     while let Some(arg) = args.next() {
+        #[cfg(unix)]
+        if arg == "--deepchat-desktop-socket" {
+            let path = args.next().filter(|path| path.starts_with('/'));
+            if desktop_socket.is_some() || path.is_none() {
+                eprintln!("Use exactly one --deepchat-desktop-socket with an absolute path");
+                std::process::exit(2);
+            }
+            desktop_socket = path;
+            continue;
+        }
         if arg == "--deepchat-gateway" {
             gateway = args.next();
             if gateway.is_none() {
@@ -122,6 +145,50 @@ fn main() {
         } else {
             forwarded.push(arg);
         }
+    }
+    #[cfg(unix)]
+    if let Some(path) = desktop_socket {
+        let mut unix_paths = forwarded
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| *arg == "--unix");
+        let unix_path = unix_paths
+            .next()
+            .and_then(|(index, _)| forwarded.get(index + 1));
+        if gateway.is_some()
+            || !unix_path.is_some_and(|socket| socket.starts_with('/') && socket != &path)
+            || unix_paths.next().is_some()
+            || !forwarded.windows(2).any(|pair| {
+                pair[0] == "--product-home" && !pair[1].is_empty() && !pair[1].starts_with('-')
+            })
+            || forwarded.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--ws"
+                        | "--pipe"
+                        | "--mock-model"
+                        | "--model-config"
+                        | "--connect-pipe"
+                        | "--export-timeline"
+                        | "--vacuum"
+                        | "--help"
+                )
+            })
+        {
+            eprintln!(
+                "Desktop runtime requires --product-home and a separate private --unix endpoint, without WebSocket or Electron gateway"
+            );
+            std::process::exit(2);
+        }
+        let Some(token) = desktop_server::read_token() else {
+            eprintln!("Invalid desktop capability authentication");
+            std::process::exit(2);
+        };
+        let _ = desktop_server::LAUNCH.set(desktop_server::Launch {
+            path: path.into(),
+            token: std::sync::Arc::new(token),
+        });
+        forwarded.extend(["--no-ws".into(), "--deepchat-parent-stdin".into()]);
     }
     let _ = CONTEXT_ENABLED.set(context_enabled);
     if gateway.is_some() {

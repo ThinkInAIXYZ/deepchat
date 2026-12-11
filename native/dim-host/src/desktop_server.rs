@@ -1,11 +1,24 @@
-use crate::desktop_protocol::{self, Request, Response, Session, Token};
-use std::io;
-use std::io::BufRead;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
+use crate::desktop_events::{EventWatch, WatchRegistry, event_notice};
+use crate::desktop_protocol::{self, ErrorCode, Request, Response, Session, Token};
+use dim_agent_runtime::{
+    QueryOrder, QueryOrderKey, QueryOutput, QueryPage, QuerySelect, QuerySpec, QueryValue,
+    TimelineKey, TimelineQueryDirection, TimelineReadScope, TimelineReadSegment, TimelineStore,
+};
+use dim_app_server::storage::SessionStore;
+use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, TypeKey};
+use std::{
+    io::{self, Read},
+    num::NonZeroU64,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Standalone probe entry: `desktop-server --socket <path>`.
@@ -19,14 +32,7 @@ pub fn probe_main(mut args: impl Iterator<Item = String>) -> i32 {
         eprintln!("desktop-server requires --socket <path>");
         return 2;
     }
-    let mut stdin = io::stdin().lock();
-    let mut line = Vec::new();
-    let token = match stdin.read_until(b'\n', &mut line) {
-        Ok(_) => Token::parse(&line),
-        Err(_) => None,
-    };
-    drop(stdin);
-    let Some(token) = token else {
+    let Some(token) = read_token() else {
         eprintln!("Invalid desktop capability authentication");
         return 2;
     };
@@ -55,12 +61,104 @@ pub fn probe_main(mut args: impl Iterator<Item = String>) -> i32 {
     }
 }
 
-pub async fn serve_unix(
+pub(crate) fn read_token() -> Option<Token> {
+    let mut line = [0; 65];
+    io::stdin().read_exact(&mut line).ok()?;
+    Token::parse(&line)
+}
+
+pub(crate) struct Launch {
+    pub path: PathBuf,
+    pub token: Arc<Token>,
+}
+
+pub(crate) static LAUNCH: OnceLock<Launch> = OnceLock::new();
+
+pub(crate) struct RuntimeListener(pub Arc<WatchRegistry>);
+
+impl DynPlugin for RuntimeListener {
+    fn name(&self) -> &str {
+        "DeepChatDesktopSocket"
+    }
+
+    fn injects(&self) -> Vec<TypeKey> {
+        vec![TypeKey::of::<SessionStore>()]
+    }
+
+    fn apply<'a>(&'a self, ctx: &'a rutis::Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
+        Box::pin(async move {
+            let launch = LAUNCH.get().expect("desktop listener launch configuration");
+            let store = ctx.require::<SessionStore>()?.timeline_store();
+            let failure = |_: io::Error| {
+                rutis::Error::from(rutis::host::ErrorKind::PluginFailed(
+                    "Could not open private desktop socket".into(),
+                ))
+            };
+            let parent = launch
+                .path
+                .parent()
+                .filter(|_| launch.path.is_absolute())
+                .ok_or_else(|| failure(io::ErrorKind::InvalidInput.into()))?;
+            let metadata = std::fs::symlink_metadata(parent).map_err(failure)?;
+            if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+                return Err(failure(io::ErrorKind::PermissionDenied.into()));
+            }
+            let (listener, file) = bind(&launch.path).map_err(failure)?;
+            let shutdown = ctx.cancellation_token();
+            let stop = shutdown.clone();
+            let token = launch.token.clone();
+            let events = RuntimeEvents {
+                registry: self.0.clone(),
+                store,
+            };
+            let task = tokio::spawn(async move {
+                let _file = file;
+                accept_connections(listener, token, shutdown, Some(events)).await
+            });
+            ctx.effect(move || async move {
+                stop.cancel();
+                let _ = task.await;
+                Ok(())
+            })?;
+            Ok(Effect::Done)
+        })
+    }
+}
+
+#[derive(Clone)]
+struct RuntimeEvents {
+    registry: Arc<WatchRegistry>,
+    store: Arc<dyn TimelineStore>,
+}
+
+struct SocketFile {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
+            metadata.file_type().is_socket()
+                && metadata.dev() == self.device
+                && metadata.ino() == self.inode
+        }) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+async fn serve_unix(
     socket_path: impl AsRef<Path>,
     token: Arc<Token>,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
-    let socket_path = socket_path.as_ref();
+    let (listener, _file) = bind(socket_path.as_ref())?;
+    accept_connections(listener, token, shutdown, None).await
+}
+
+fn bind(socket_path: &Path) -> io::Result<(UnixListener, SocketFile)> {
     if socket_path.as_os_str().len() >= 104 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -78,71 +176,319 @@ pub async fn serve_unix(
         Err(error) => return Err(error),
     }
     let listener = UnixListener::bind(socket_path)?;
-    if let Err(error) =
-        std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))
-    {
-        drop(listener);
-        let _ = std::fs::remove_file(socket_path);
-        return Err(error);
-    }
-    let result = accept_connections(listener, token, shutdown.clone()).await;
-    let _ = std::fs::remove_file(socket_path);
-    result
+    let metadata = std::fs::symlink_metadata(socket_path)?;
+    let file = SocketFile {
+        path: socket_path.to_owned(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    };
+    std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))?;
+    Ok((listener, file))
 }
 
 async fn accept_connections(
     listener: UnixListener,
     token: Arc<Token>,
     shutdown: CancellationToken,
+    events: Option<RuntimeEvents>,
 ) -> io::Result<()> {
+    let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            _ = shutdown.cancelled() => return Ok(()),
-            accepted = listener.accept() => {
+            _ = shutdown.cancelled() => break,
+            _ = connections.join_next(), if !connections.is_empty() => {},
+            accepted = listener.accept(), if connections.len() < 128 => {
                 let (stream, _) = accepted?;
-                let connection_token = token.clone();
-                let connection_shutdown = shutdown.clone();
-                tokio::spawn(async move {
-                    let _ = handle_connection(stream, &connection_token, connection_shutdown).await;
-                });
+                let token = token.clone();
+                let events = events.clone();
+                connections.spawn(async move { let _ = handle_connection(stream, &token, events).await; });
             }
         }
     }
+    connections.shutdown().await;
+    Ok(())
 }
 
 async fn handle_connection(
     mut stream: UnixStream,
     token: &Token,
-    shutdown: CancellationToken,
+    events: Option<RuntimeEvents>,
 ) -> io::Result<()> {
-    let mut session = Session::new(token);
+    let mut session = Session::new(token, events.is_some());
+    let first = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut stream)).await??;
+    let mut request = first;
     loop {
-        let request: Request = read_frame(&mut stream).await?;
-        let (response, close) = session.dispatch(request);
+        let (response, close) = match request {
+            Request::Subscribe {
+                request_id,
+                session_id,
+                branch_id,
+                after_sequence,
+            } if session.can_subscribe() => {
+                let events = events.as_ref().expect("event-enabled session");
+                let key = TimelineKey {
+                    session_id,
+                    branch_id,
+                };
+                match events.subscribe(&key, after_sequence).await {
+                    Ok((watch, head)) => {
+                        return stream_events(
+                            stream,
+                            &*events.store,
+                            key,
+                            watch,
+                            request_id,
+                            after_sequence,
+                            head,
+                        )
+                        .await;
+                    }
+                    Err(message) => (invalid_request(message), false),
+                }
+            }
+            other => session.dispatch(other),
+        };
         write_frame(&mut stream, &response).await?;
-        if close || shutdown.is_cancelled() {
+        if close {
             return Ok(());
+        }
+        request = read_frame(&mut stream).await?;
+    }
+}
+
+const REPLAY_WINDOW: u64 = 4096;
+const PAGE_EVENTS: u64 = 128;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn invalid_request(message: &str) -> Response {
+    Response::Error {
+        code: ErrorCode::InvalidRequest,
+        message: message.into(),
+    }
+}
+
+impl RuntimeEvents {
+    async fn subscribe(
+        &self,
+        key: &TimelineKey,
+        after: u64,
+    ) -> Result<(EventWatch, u64), &'static str> {
+        if key.session_id.is_empty() || key.branch_id.is_empty() {
+            return Err("Subscription requires a session and branch");
+        }
+        // Register before reading the durable head so a commit racing the read is not lost.
+        let watch = self
+            .registry
+            .watch(key.clone())
+            .ok_or("Too many desktop subscriptions")?;
+        let head = self
+            .store
+            .head(key)
+            .await
+            .map_err(|_| "Desktop branch unavailable")?;
+        if after > head || after == u64::MAX {
+            return Err("Desktop event cursor is ahead of the branch");
+        }
+        Ok((watch, head))
+    }
+}
+
+async fn stream_events(
+    mut stream: UnixStream,
+    store: &dyn TimelineStore,
+    key: TimelineKey,
+    mut watch: EventWatch,
+    request_id: String,
+    after: u64,
+    mut head: u64,
+) -> io::Result<()> {
+    let subscription_id = watch.id.to_string();
+    let mut next = after + 1;
+    write_frame(
+        &mut stream,
+        &Response::Subscribed {
+            request_id,
+            subscription_id: subscription_id.clone(),
+            next_sequence: next,
+        },
+    )
+    .await?;
+    let (mut reader, mut writer) = stream.split();
+    loop {
+        // Retain the read future across outgoing pages: dropping a partial read
+        // would lose the frame boundary if a client sends unsubscribe in fragments.
+        let incoming = read_frame(&mut reader);
+        tokio::pin!(incoming);
+        let request = loop {
+            let outgoing = async {
+                while next > head {
+                    watch.sequence.changed().await.map_err(io::Error::other)?;
+                    head = head.max(*watch.sequence.borrow_and_update());
+                }
+                head = head.max(*watch.sequence.borrow_and_update());
+                let oldest = head.saturating_sub(REPLAY_WINDOW - 1).max(1);
+                if next < oldest {
+                    let from = next;
+                    next = oldest;
+                    return Ok(vec![Response::Gap {
+                        subscription_id: subscription_id.clone(),
+                        from_sequence: from,
+                        to_sequence: oldest - 1,
+                    }]);
+                }
+                let through = head.min(next.saturating_add(PAGE_EVENTS - 1));
+                let events = read_events(store, &key, &subscription_id, next, through).await?;
+                next = through + 1;
+                Ok::<_, io::Error>(events)
+            };
+            tokio::select! {
+                biased;
+                request = &mut incoming => break request?,
+                responses = outgoing => {
+                    // Bound the whole page: a stalled peer is disconnected rather than
+                    // keeping its subscription alive on partial progress indefinitely.
+                    let responses = responses?;
+                    tokio::time::timeout(IO_TIMEOUT, async {
+                        for response in responses {
+                            writer.write_all(&desktop_protocol::encode(&response)?).await?;
+                        }
+                        Ok::<_, io::Error>(())
+                    }).await??;
+                }
+            }
+        };
+        match request {
+            Request::Unsubscribe {
+                request_id,
+                subscription_id: id,
+            } if id == subscription_id => {
+                drop(watch);
+                return write_frame(
+                    &mut writer,
+                    &Response::Unsubscribed {
+                        request_id,
+                        subscription_id,
+                    },
+                )
+                .await;
+            }
+            Request::Unsubscribe { .. } => {
+                write_frame(
+                    &mut writer,
+                    &invalid_request("Unknown desktop subscription"),
+                )
+                .await?;
+            }
+            _ => {
+                write_frame(
+                    &mut writer,
+                    &invalid_request("Only unsubscribe is accepted on an event stream"),
+                )
+                .await?
+            }
         }
     }
 }
 
-async fn read_frame(stream: &mut UnixStream) -> io::Result<Request> {
+async fn read_events(
+    store: &dyn TimelineStore,
+    key: &TimelineKey,
+    subscription_id: &str,
+    from: u64,
+    through: u64,
+) -> io::Result<Vec<Response>> {
+    let failure = || io::Error::other("Desktop event replay unavailable");
+    let scope = TimelineReadScope {
+        key: key.clone(),
+        through,
+        segments: vec![TimelineReadSegment {
+            branch_id: key.branch_id.clone(),
+            from,
+            through,
+            stored_through: through,
+            tail: vec![],
+        }],
+    };
+    let query = QuerySpec {
+        filter: None,
+        select: QuerySelect::Fields {
+            fields: ["sequence", "id", "create_at", "kind"]
+                .map(str::to_owned)
+                .into(),
+        },
+        group_by: vec![],
+        pick: None,
+        order_by: vec![QueryOrder {
+            key: QueryOrderKey::Position,
+            direction: TimelineQueryDirection::Ascending,
+        }],
+    };
+    let page = QueryPage {
+        limit: NonZeroU64::new(PAGE_EVENTS).unwrap(),
+        after: None,
+    };
+    let result = store
+        .query(&scope, &query, Some(&page))
+        .await
+        .map_err(|_| failure())?;
+    let QueryOutput::Rows { rows } = result.result else {
+        return Err(failure());
+    };
+    if rows.len() as u64 != through - from + 1 || result.next.is_some() {
+        return Err(failure());
+    }
+    rows.into_iter()
+        .zip(from..=through)
+        .map(|(row, sequence)| {
+            let [
+                QueryValue::Value { value: seq },
+                QueryValue::Value { value: id },
+                QueryValue::Value { value: create_at },
+                QueryValue::Value { value: kind },
+            ] = row.values.as_slice()
+            else {
+                return Err(failure());
+            };
+            if seq.as_u64() != Some(sequence) {
+                return Err(failure());
+            }
+            let notice = event_notice(
+                id.as_str().ok_or_else(failure)?,
+                sequence,
+                create_at.as_u64().ok_or_else(failure)?,
+                kind.as_str().ok_or_else(failure)?,
+            );
+            Ok(Response::Event {
+                subscription_id: subscription_id.into(),
+                sequence,
+                event: notice,
+            })
+        })
+        .collect()
+}
+
+async fn read_frame(stream: &mut (impl AsyncReadExt + Unpin)) -> io::Result<Request> {
     let length = desktop_protocol::check_length(stream.read_u32().await?)?;
     let mut payload = vec![0; length];
     stream.read_exact(&mut payload).await?;
     desktop_protocol::decode_payload(&payload)
 }
 
-async fn write_frame(stream: &mut UnixStream, value: &Response) -> io::Result<()> {
-    stream.write_all(&desktop_protocol::encode(value)?).await
+async fn write_frame(
+    stream: &mut (impl AsyncWriteExt + Unpin),
+    value: &Response,
+) -> io::Result<()> {
+    tokio::time::timeout(
+        IO_TIMEOUT,
+        stream.write_all(&desktop_protocol::encode(value)?),
+    )
+    .await?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop_protocol::{HandshakeRequest, HandshakeResponse, PROTOCOL_VERSION};
-    use std::os::unix::fs::FileTypeExt;
-    use std::time::Duration;
 
     fn socket_path() -> std::path::PathBuf {
         std::path::PathBuf::from(format!("/tmp/dc-{}.sock", uuid::Uuid::new_v4().simple()))
@@ -159,6 +505,110 @@ mod tests {
         let mut payload = vec![0; length];
         stream.read_exact(&mut payload).await.unwrap();
         serde_json::from_slice(&payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn replays_durable_metadata_reports_gap_and_resumes_live() {
+        use dim_agent_runtime::{SessionConfig, StoredEvent};
+        use dim_agent_types::{AgentEvent, DeltaData, EventKind};
+        use dim_app_server::storage::{SqliteStorage, SqliteTimelineStore};
+
+        async fn append(
+            store: &dyn TimelineStore,
+            key: &TimelineKey,
+            from: u64,
+            through: u64,
+        ) -> Arc<AgentEvent> {
+            let records: Vec<_> = (from..=through)
+                .map(|sequence| StoredEvent {
+                    event: Arc::new(AgentEvent {
+                        id: format!("event-{sequence}"),
+                        sequence,
+                        create_at: 1000 + sequence,
+                        tags: None,
+                        parent_call_id: None,
+                        kind: EventKind::Text(DeltaData {
+                            turn_id: "turn".into(),
+                            request_id: "request".into(),
+                            delta: "private content".into(),
+                        }),
+                    }),
+                    batch_end: through,
+                    trace: None,
+                })
+                .collect();
+            let event = records.last().unwrap().event.clone();
+            let (done, result) = tokio::sync::oneshot::channel();
+            store
+                .append(
+                    key.clone(),
+                    records,
+                    Box::new(move |result| {
+                        let _ = done.send(result);
+                    }),
+                )
+                .unwrap();
+            result.await.unwrap().unwrap();
+            event
+        }
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            struct TestDirectory(PathBuf);
+            impl Drop for TestDirectory {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let dir = TestDirectory(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+            std::fs::create_dir(&dir.0).unwrap();
+            let db = SqliteStorage::open(dir.0.join("timeline.db")).unwrap();
+            let store = SqliteTimelineStore::new(db.clone());
+            let key = TimelineKey { session_id: "session".into(), branch_id: "main".into() };
+            store.create_session(&key.session_id, &SessionConfig::default()).await.unwrap();
+            let head = REPLAY_WINDOW + 1;
+            append(&*store, &key, 1, head).await;
+            let registry = Arc::new(WatchRegistry::default());
+            let events = RuntimeEvents { registry: registry.clone(), store: store.clone() };
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let token = "ab".repeat(32);
+            let parsed = Token::parse(format!("{token}\n").as_bytes()).unwrap();
+            let task = tokio::spawn(async move { handle_connection(server, &parsed, Some(events)).await });
+            send(&mut client, &Request::Handshake(HandshakeRequest {
+                protocol_version: PROTOCOL_VERSION, product_version: "test".into(), nonce: "nonce".into(),
+                capability_scope: vec!["events.subscribe".into()], token,
+            })).await;
+            let Response::Handshake(handshake) = receive(&mut client).await else { panic!("handshake rejected") };
+            assert!(handshake.capabilities.iter().any(|value| value == "events.subscribe"));
+            for after_sequence in [head + 1, 0] {
+                send(&mut client, &Request::Subscribe {
+                    request_id: "subscribe".into(), session_id: key.session_id.clone(), branch_id: key.branch_id.clone(), after_sequence,
+                }).await;
+                if after_sequence > head {
+                    assert!(matches!(receive::<Response>(&mut client).await, Response::Error { code: ErrorCode::InvalidRequest, .. }));
+                }
+            }
+            let Response::Subscribed { subscription_id, next_sequence, .. } = receive(&mut client).await else { panic!("subscription rejected") };
+            assert_eq!(next_sequence, 1);
+            assert_eq!(receive::<Response>(&mut client).await, Response::Gap { subscription_id: subscription_id.clone(), from_sequence: 1, to_sequence: 1 });
+            for sequence in 2..=head + 1 {
+                if sequence > head {
+                    let event = append(&*store, &key, sequence, sequence).await;
+                    registry.notify_event(&key.session_id, &key.branch_id, &event);
+                }
+                assert_eq!(receive::<Response>(&mut client).await, Response::Event {
+                    subscription_id: subscription_id.clone(), sequence, event: serde_json::json!({
+                        "id": format!("event-{sequence}"), "sequence": sequence, "create_at": 1000 + sequence,
+                        "type": "step", "name": "text", "data": {},
+                    }),
+                });
+            }
+            send(&mut client, &Request::Unsubscribe { request_id: "stop".into(), subscription_id: subscription_id.clone() }).await;
+            assert_eq!(receive::<Response>(&mut client).await, Response::Unsubscribed { request_id: "stop".into(), subscription_id });
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            task.await.unwrap().unwrap();
+            store.close().await.unwrap();
+            db.close().await.unwrap();
+        }).await.unwrap();
     }
 
     #[tokio::test]
@@ -213,12 +663,7 @@ mod tests {
             Response::Handshake(HandshakeResponse {
                 protocol_version: PROTOCOL_VERSION,
                 host_version: env!("CARGO_PKG_VERSION").into(),
-                capabilities: vec![
-                    "ping".into(),
-                    "cancel".into(),
-                    "events.subscribe".into(),
-                    "events.unsubscribe".into(),
-                ],
+                capabilities: vec!["ping".into(), "cancel".into()],
                 nonce: "nonce".into(),
             })
         );

@@ -18,7 +18,7 @@ const MAX_WATCHES: usize = 1024;
 const EVENT_NOTIFICATION: &str = "deepchat.native_events.event";
 const GAP_NOTIFICATION: &str = "deepchat.native_events.gap";
 
-pub fn install(builder: &mut AgentBuilder) {
+pub fn install(builder: &mut AgentBuilder) -> Arc<WatchRegistry> {
     let registry = Arc::new(WatchRegistry::default());
     let process_registry = registry.clone();
     builder.plugin(move |names| {
@@ -27,19 +27,18 @@ pub fn install(builder: &mut AgentBuilder) {
             registry: process_registry.clone(),
         }))
     });
-    let branch_registry = registry;
-    builder.require_feature(
-        Feature::new("DeepChatNativeDesktopEvents").branch(
-            "DeepChatNativeDesktopEvents",
-            move |names| {
-                Ok(Box::new(BranchObserver {
-                    dispatcher: names.key()?,
-                    identity: names.key()?,
-                    registry: branch_registry.clone(),
-                }))
-            },
-        ),
-    );
+    let branch_registry = registry.clone();
+    builder.require_feature(Feature::new("DeepChatNativeDesktopEvents").branch(
+        "DeepChatNativeDesktopEvents",
+        move |names| {
+            Ok(Box::new(BranchObserver {
+                dispatcher: names.key()?,
+                identity: names.key()?,
+                registry: branch_registry.clone(),
+            }))
+        },
+    ));
+    registry
 }
 
 trait NoticeSink: Send + Sync {
@@ -70,11 +69,43 @@ struct WatchState {
 }
 
 #[derive(Default)]
-struct WatchRegistry {
+pub(crate) struct WatchRegistry {
     state: Mutex<WatchState>,
+    #[cfg(unix)]
+    streams: Mutex<HashMap<Uuid, (TimelineKey, tokio::sync::watch::Sender<u64>)>>,
+}
+
+#[cfg(unix)]
+pub(crate) struct EventWatch {
+    registry: Arc<WatchRegistry>,
+    pub id: Uuid,
+    pub sequence: tokio::sync::watch::Receiver<u64>,
+}
+
+#[cfg(unix)]
+impl Drop for EventWatch {
+    fn drop(&mut self) {
+        self.registry.streams.lock().unwrap().remove(&self.id);
+    }
 }
 
 impl WatchRegistry {
+    #[cfg(unix)]
+    pub(crate) fn watch(self: &Arc<Self>, key: TimelineKey) -> Option<EventWatch> {
+        let mut streams = self.streams.lock().unwrap();
+        if streams.len() >= MAX_WATCHES {
+            return None;
+        }
+        let id = Uuid::new_v4();
+        let (sender, sequence) = tokio::sync::watch::channel(0);
+        streams.insert(id, (key, sender));
+        Some(EventWatch {
+            registry: self.clone(),
+            id,
+            sequence,
+        })
+    }
+
     fn subscribe(
         &self,
         session_id: String,
@@ -122,7 +153,19 @@ impl WatchRegistry {
             .retain(|_, watch| watch.sink.connection_id() != connection_id);
     }
 
-    fn notify_event(&self, session_id: &str, branch_id: &str, event: &AgentEvent) {
+    pub(crate) fn notify_event(&self, session_id: &str, branch_id: &str, event: &AgentEvent) {
+        #[cfg(unix)]
+        for (key, sender) in self.streams.lock().unwrap().values() {
+            if key.session_id == session_id && key.branch_id == branch_id {
+                sender.send_if_modified(|through| {
+                    if event.sequence <= *through {
+                        return false;
+                    }
+                    *through = event.sequence;
+                    true
+                });
+            }
+        }
         let targets: Vec<(String, Arc<dyn NoticeSink>)> = {
             let state = self.state.lock().unwrap();
             state
@@ -159,12 +202,15 @@ impl WatchRegistry {
 }
 
 fn desktop_event_notice(event: &AgentEvent) -> Value {
-    let key = event.kind.key();
-    let (event_type, event_name) = key.split_once('/').unwrap_or(("", key));
+    event_notice(&event.id, event.sequence, event.create_at, event.kind.key())
+}
+
+pub(crate) fn event_notice(id: &str, sequence: u64, create_at: u64, kind: &str) -> Value {
+    let (event_type, event_name) = kind.split_once('/').unwrap_or(("", kind));
     json!({
-        "id": event.id,
-        "sequence": event.sequence,
-        "create_at": event.create_at,
+        "id": id,
+        "sequence": sequence,
+        "create_at": create_at,
         "type": event_type,
         "name": event_name,
         "data": {}
@@ -539,7 +585,10 @@ mod tests {
         // Trigger a real turn that executes three parallel 6 MiB tool calls so
         // ToolExecutor emits a single >18 MiB `step/tool-result` batch event.
         session
-            .input(InputMessageData::text("run three large tools", None), "main")
+            .input(
+                InputMessageData::text("run three large tools", None),
+                "main",
+            )
             .await
             .unwrap();
 
