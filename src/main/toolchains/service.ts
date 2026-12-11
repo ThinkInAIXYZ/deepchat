@@ -1127,9 +1127,9 @@ function managedTreesForCustomPath(
 // Resolves `target` the way realpath does: path components are taken one at a
 // time, a symlink's target is put back in front of the rest as raw components,
 // and `..` steps back from the part already resolved. Returns the full path as
-// it stood before each symlink was followed, then the result. Missing
-// components are kept as written; resolution stops after 40 links, as a
-// symlink loop would.
+// it stood before each symlink was followed, each directory that `..` leaves,
+// and the result. Missing components are kept as written; resolution stops
+// after 40 links, as a symlink loop would.
 function pathsAlongSymlinks(target: string): string[] {
   const split = (value: string): string[] =>
     value.split(path.sep === '\\' ? /[\\/]/ : '/').filter(Boolean)
@@ -1146,6 +1146,9 @@ function pathsAlongSymlinks(target: string): string[] {
     remaining = rest
     if (part === '.') continue
     if (part === '..') {
+      // The directory being left is still part of the path, e.g. a version
+      // entry in toolchains/node/v22.14.0/../v20.19.0.
+      paths.push(current)
       current = path.dirname(current)
       continue
     }
