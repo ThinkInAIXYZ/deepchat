@@ -39,6 +39,7 @@ public struct ChatSidebar: View {
   private let agent: String
   private let groups: [Group]
   @Binding private var selection: String?
+  @State private var collapsedGroupIDs: Set<String> = []
   @ChatUsesGlass private var usesGlass
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   private let canCreate: Bool
@@ -142,25 +143,43 @@ public struct ChatSidebar: View {
   private var sessions: some View {
     List(selection: $selection) {
       ForEach(groups) { group in
+        let collapsed = collapsedGroupIDs.contains(group.id)
         Section {
-          ForEach(group.rows) { row in
-            if let rowActions {
-              SidebarSessionRow(row: row)
-                .contextMenu { rowActions(row.id) }
-                .tag(row.id)
-            } else {
-              SidebarSessionRow(row: row)
-                .tag(row.id)
+          if !collapsed {
+            ForEach(group.rows) { row in
+              if let rowActions {
+                SidebarSessionRow(row: row)
+                  .contextMenu { rowActions(row.id) }
+                  .tag(row.id)
+              } else {
+                SidebarSessionRow(row: row)
+                  .tag(row.id)
+              }
             }
           }
         } header: {
           HStack(spacing: 6) {
-            if let icon = group.icon {
-              Label(group.title, systemImage: icon)
-            } else {
-              Text(verbatim: group.title)
+            Button {
+              if collapsed { collapsedGroupIDs.remove(group.id) }
+              else { collapsedGroupIDs.insert(group.id) }
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                  .font(.system(size: 8, weight: .semibold))
+                  .frame(width: 10)
+                  .accessibilityHidden(true)
+                if let icon = group.icon {
+                  Label(group.title, systemImage: icon)
+                } else {
+                  Text(verbatim: group.title)
+                }
+                Spacer(minLength: 0)
+              }
+              .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
+            .buttonStyle(.borderless)
+            .accessibilityValue(collapsed ? Text("Collapsed") : Text("Expanded"))
+            .disabled(group.rows.isEmpty)
             if let path = group.workspacePath, let onNewWorkspaceChat {
               Button { onNewWorkspaceChat(path) } label: {
                 Image(systemName: "plus").padding(.horizontal, 4)
@@ -174,7 +193,17 @@ public struct ChatSidebar: View {
           .lineLimit(1)
           .textCase(nil)
         }
+        // Older sidebar lists supply their own disclosure control. Keep only the header button.
+        .collapsible(false)
       }
+    }
+    .onChange(of: selection) { id in
+      if let id, let group = groups.first(where: { $0.rows.contains(where: { $0.id == id }) }) {
+        collapsedGroupIDs.remove(group.id)
+      }
+    }
+    .onChange(of: groups.map(\.id)) { ids in
+      collapsedGroupIDs.formIntersection(ids)
     }
     .listStyle(.sidebar)
     .environment(\.defaultMinListRowHeight, 30)
