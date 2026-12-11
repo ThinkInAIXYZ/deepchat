@@ -9,7 +9,9 @@
     "moveConversation": "ᠰᠢᠯᠵᠢᠬᠦ ᠬᠤᠷᠠᠯ",
     "export": "ᠭᠠᠷᠭᠠᠬᠤ",
     "exportText": "ᠳᠥᠭᠥᠮ ᠦᠭᠡ",
-    "exportNowledgeMem": "Nowledge-mem"
+    "exportNowledgeMem": "Nowledge-mem",
+    "exportObsidian": "Obsidian руу экспортлох",
+    "chooseObsidianVault": "Obsidian сан сонгох..."
   },
   "export": {
     "failed": "ᠡᠴᠡ ᠭᠠᠳᠠᠭᠰᠢ ᠭᠠᠷᠭᠠᠬᠤ ᠢᠯᠠᠭᠳᠠᠭᠰᠠᠨ",
@@ -22,7 +24,10 @@
     "nowledgeMemSuccessDesc": "ᠢ ᠠᠮᠵᠢᠯᠲᠠ ᠲᠠᠢ ᠪᠠᠷ Nowledge-mem",
     "success": "ᠭᠠᠷᠭᠠᠯᠲᠠ ᠶᠢᠨ ᠠᠮᠵᠢᠯᠲᠠ ᠣᠯᠣᠨ᠎ᠠ",
     "nowledgeMemSuccess": "ᠳᠤ ᠠᠮᠵᠢᠯᠲᠠ ᠲᠠᠶ ᠪᠠᠷ ᠭᠠᠳᠠᠭᠠᠳᠤ ᠳᠤ ᠭᠠᠷᠭᠠᠨ᠎ᠠ Nowledge-mem",
-    "successDesc": "ᠤᠨ ᠬᠤᠷᠠᠯ ᠢ ᠭᠠᠳᠠᠭᠠᠳᠤ ᠳᠤ ᠭᠠᠷᠭᠠᠬᠤ ᠶᠢ ᠠᠮᠵᠢᠯᠲᠠ ᠣᠯᠪᠠ"
+    "successDesc": "ᠤᠨ ᠬᠤᠷᠠᠯ ᠢ ᠭᠠᠳᠠᠭᠠᠳᠤ ᠳᠤ ᠭᠠᠷᠭᠠᠬᠤ ᠶᠢ ᠠᠮᠵᠢᠯᠲᠠ ᠣᠯᠪᠠ",
+    "obsidianSuccess": "Obsidian руу экспортлолоо",
+    "obsidianSuccessDesc": "{filename} файлыг {vault} хавтсанд хадгаллаа",
+    "obsidianFailed": "Obsidian руу экспортлох амжилтгүй боллоо"
   },
   "message": {
     "toolbar": {

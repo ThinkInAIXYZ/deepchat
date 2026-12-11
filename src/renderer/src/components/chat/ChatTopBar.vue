@@ -160,6 +160,19 @@
             :disabled="nowledgeBusy"
             @select="openNowledgeExport"
           />
+          <DropdownMenuSeparator />
+          <DcDropdownActionItem
+            icon="lucide:book-open"
+            :label="t('thread.actions.exportObsidian')"
+            :disabled="obsidianBusy"
+            @select="handleObsidianExport(false)"
+          />
+          <DcDropdownActionItem
+            icon="lucide:folder-open"
+            :label="t('thread.actions.chooseObsidianVault')"
+            :disabled="obsidianBusy"
+            @select="handleObsidianExport(true)"
+          />
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -322,6 +335,7 @@ const nowledgeBusy = ref(false)
 const nowledgeError = ref('')
 const nowledgeTitle = ref('')
 const nowledgeTarget = ref<NowledgeExportInput | null>(null)
+const obsidianBusy = ref(false)
 
 async function openNowledgeExport() {
   if (nowledgeBusy.value) return
@@ -674,6 +688,38 @@ const handleExport = async (format: 'markdown' | 'html' | 'txt' | 'nowledge-mem'
       title: t('thread.export.failed'),
       description: t('thread.export.failedDesc')
     })
+  }
+}
+
+const handleObsidianExport = async (chooseVault: boolean) => {
+  if (obsidianBusy.value) {
+    return
+  }
+  obsidianBusy.value = true
+  try {
+    const result = await sessionStore.exportSessionToObsidian(props.sessionId, { chooseVault })
+    if (result.status === 'canceled') {
+      return
+    }
+    notifyRenderer({
+      kind: 'success',
+      code: 'chat.session.exportedToObsidian',
+      title: t('thread.export.obsidianSuccess'),
+      description: t('thread.export.obsidianSuccessDesc', {
+        filename: result.filename,
+        vault: result.vaultPath
+      })
+    })
+  } catch (error) {
+    console.error('Obsidian export failed:', error)
+    notifyRenderer({
+      kind: 'error',
+      code: 'chat.session.exportFailed',
+      title: t('thread.export.obsidianFailed'),
+      description: error instanceof Error ? error.message : t('thread.export.failedDesc')
+    })
+  } finally {
+    obsidianBusy.value = false
   }
 }
 

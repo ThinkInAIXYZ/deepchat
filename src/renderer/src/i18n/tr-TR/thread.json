@@ -9,7 +9,9 @@
     "export": "İhracat",
     "exportText": "Düz Metin",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Konuşmayı Taşı"
+    "moveConversation": "Konuşmayı Taşı",
+    "exportObsidian": "Obsidian'a Aktar",
+    "chooseObsidianVault": "Obsidian Kasası Seç..."
   },
   "export": {
     "failed": "Dışa aktarma başarısız oldu",
@@ -22,7 +24,10 @@
     "nowledgeMemSuccessDesc": "Konuşma başarıyla noledge-mem formatına aktarıldı",
     "success": "Dışa aktarma başarılı",
     "nowledgeMemSuccess": "Nowledge-mem Dışa Aktarma Başarılı",
-    "successDesc": "Görüşme başarıyla dışa aktarıldı"
+    "successDesc": "Görüşme başarıyla dışa aktarıldı",
+    "obsidianSuccess": "Obsidian'a aktarıldı",
+    "obsidianSuccessDesc": "{filename}, {vault} konumuna kaydedildi",
+    "obsidianFailed": "Obsidian dışa aktarımı başarısız"
   },
   "message": {
     "toolbar": {

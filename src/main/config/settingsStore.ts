@@ -36,7 +36,8 @@ export function createSettingsStore(): SettingsStore {
         skillDraftSuggestionsEnabled: false,
         appVersion: app.getVersion(),
         hooksNotifications: { hooks: [] },
-        agentCommandShell: { preference: 'auto' }
+        agentCommandShell: { preference: 'auto' },
+        obsidianVaultPath: ''
       }
     }) as unknown as StoreLike<Record<string, unknown>>
   )

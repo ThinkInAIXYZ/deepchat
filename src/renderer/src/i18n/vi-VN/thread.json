@@ -9,7 +9,9 @@
     "export": "Xuất khẩu",
     "exportText": "Văn bản thuần túy",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Chuyển cuộc trò chuyện"
+    "moveConversation": "Chuyển cuộc trò chuyện",
+    "exportObsidian": "Xuất sang Obsidian",
+    "chooseObsidianVault": "Chọn kho Obsidian..."
   },
   "toolbar": {
     "save": "Lưu",
@@ -43,6 +45,9 @@
     "nowledgeMemSubmitSuccess": "Gửi Nowledge-mem thành công",
     "nowledgeMemSubmitSuccessDesc": "Cuộc trò chuyện đã được gửi thành công tới nowledge-mem",
     "nowledgeMemSubmitFailed": "Gửi Nowledge-mem không thành công",
-    "nowledgeMemSubmitFailedDesc": "Không thể gửi cuộc trò chuyện tới nowledge-mem"
+    "nowledgeMemSubmitFailedDesc": "Không thể gửi cuộc trò chuyện tới nowledge-mem",
+    "obsidianSuccess": "Đã xuất sang Obsidian",
+    "obsidianSuccessDesc": "Đã lưu {filename} vào {vault}",
+    "obsidianFailed": "Xuất sang Obsidian thất bại"
   }
 }

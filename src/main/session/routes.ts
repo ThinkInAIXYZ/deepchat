@@ -21,6 +21,7 @@ import {
   sessionsEnsureAcpDraftRoute,
   sessionsExportTapeInspectorSupportTraceRoute,
   sessionsExportRoute,
+  sessionsExportToObsidianRoute,
   sessionsForkRoute,
   sessionsGetAcpSessionCommandsRoute,
   sessionsGetAcpSessionConfigOptionsRoute,
@@ -129,7 +130,7 @@ export function createSessionRoutes(deps: {
   agentSettings: Pick<AgentSettingsPort, 'listAgents' | 'getAcpEnabled'>
   scheduler: Scheduler
   historySearch: Pick<SessionHistorySearch, 'search'>
-  exportService: Pick<AgentSessionExportService, 'export'>
+  exportService: Pick<AgentSessionExportService, 'export' | 'exportToObsidian'>
   translation: Pick<SessionTranslation, 'translate'>
   usageStats: Pick<UsageStatsService, 'getDashboard'>
   tapeInspectorHeadWatcher: Pick<TapeInspectorHeadWatcher, 'subscribe' | 'unsubscribe'>
@@ -524,6 +525,14 @@ export function createSessionRoutes(deps: {
       const input = sessionsExportRoute.input.parse(rawInput)
       return sessionsExportRoute.output.parse(
         await deps.exportService.export(input.sessionId, input.format)
+      )
+    }),
+    routeEntry(sessionsExportToObsidianRoute, async (rawInput) => {
+      const input = sessionsExportToObsidianRoute.input.parse(rawInput)
+      return sessionsExportToObsidianRoute.output.parse(
+        await deps.exportService.exportToObsidian(input.sessionId, {
+          chooseVault: input.chooseVault
+        })
       )
     }),
     routeEntry(sessionsDeleteRoute, async (rawInput) => {

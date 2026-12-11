@@ -9,7 +9,9 @@
     "export": "Exportar",
     "exportText": "Texto sin formato",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Mover conversación"
+    "moveConversation": "Mover conversación",
+    "exportObsidian": "Exportar a Obsidian",
+    "chooseObsidianVault": "Elegir bóveda de Obsidian..."
   },
   "export": {
     "failed": "Exportación fallida",
@@ -22,7 +24,10 @@
     "nowledgeMemSuccessDesc": "La conversación se ha exportado correctamente al formato de memoria de conocimiento.",
     "success": "Exportación exitosa",
     "nowledgeMemSuccess": "Nowledge-mem Exportación exitosa",
-    "successDesc": "La conversación se ha exportado correctamente."
+    "successDesc": "La conversación se ha exportado correctamente.",
+    "obsidianSuccess": "Exportado a Obsidian",
+    "obsidianSuccessDesc": "{filename} guardado en {vault}",
+    "obsidianFailed": "Error al exportar a Obsidian"
   },
   "message": {
     "toolbar": {

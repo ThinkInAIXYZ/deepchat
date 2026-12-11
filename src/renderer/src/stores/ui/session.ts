@@ -1031,6 +1031,22 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  async function exportSessionToObsidian(
+    sessionId: string,
+    options?: { chooseVault?: boolean }
+  ): Promise<
+    | { status: 'canceled' }
+    | { status: 'exported'; filename: string; filePath: string; vaultPath: string }
+  > {
+    error.value = null
+    try {
+      return await sessionClient.exportSessionToObsidian(sessionId, options)
+    } catch (exportError) {
+      error.value = `Failed to export session to Obsidian: ${exportError}`
+      throw exportError
+    }
+  }
+
   async function setGroupMode(mode: GroupMode): Promise<void> {
     if (!hasLoadedGroupMode) {
       await ensureGroupModeLoaded()
@@ -1163,6 +1179,7 @@ export const useSessionStore = defineStore('session', () => {
     renameSession,
     toggleSessionPinned,
     exportSession,
+    exportSessionToObsidian,
     setSessionProjectDir,
     moveSessionToAgent,
     setGroupMode,

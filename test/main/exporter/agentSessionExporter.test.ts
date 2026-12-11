@@ -1,4 +1,12 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.unmock('fs')
+vi.unmock('node:fs')
+vi.unmock('path')
+vi.unmock('node:path')
 
 const exporterSpies = vi.hoisted(() => ({
   buildContent: vi.fn(),
@@ -17,17 +25,21 @@ vi.mock('@/exporter/formats/conversationExporter', async (importOriginal) => {
 })
 
 import { AgentSessionExportService } from '@/exporter/agentSessionExporter'
+import { OBSIDIAN_VAULT_PATH_SETTING_KEY } from '@/exporter/obsidianVault'
 
 function createFixture(options?: {
   agentKind?: 'deepchat' | 'acp'
+  title?: string
   generationSettings?: Record<string, unknown> | null
   modelConfig?: Record<string, unknown>
   nowledgeConfig?: { baseUrl: string; apiKey?: string; timeout: number }
+  initialVaultPath?: string
+  selectDirectory?: () => Promise<{ canceled: boolean; filePaths: string[] }>
 }) {
   const session = {
     id: 'session-1',
     agentId: options?.agentKind === 'acp' ? 'acp-coder' : 'deepchat',
-    title: 'Export Target',
+    title: options?.title ?? 'Export Target',
     projectDir: '/repo',
     isPinned: true,
     isDraft: false,
@@ -102,6 +114,19 @@ function createFixture(options?: {
       )
     }
   }
+  const settingsMap = new Map<string, unknown>()
+  if (options?.initialVaultPath !== undefined) {
+    settingsMap.set(OBSIDIAN_VAULT_PATH_SETTING_KEY, options.initialVaultPath)
+  }
+  const settings = {
+    get: vi.fn((key: string) => settingsMap.get(key)),
+    set: vi.fn((key: string, value: unknown) => {
+      settingsMap.set(key, value)
+    })
+  }
+  const selectDirectory = vi.fn(
+    options?.selectDirectory ?? (async () => ({ canceled: true, filePaths: [] }))
+  )
   const service = new AgentSessionExportService({
     nowledgeMemConnections: options?.nowledgeConfig
       ? ({ getExportConfig: () => ({ ...options.nowledgeConfig }) } as never)
@@ -118,9 +143,11 @@ function createFixture(options?: {
           ? options?.modelConfig
           : { temperature: 0.7, contextLength: 32000, maxTokens: 8000 }
       )
-    } as never
+    } as never,
+    settings: settings as never,
+    selectDirectory
   })
-  return { service, messages, handle }
+  return { service, messages, handle, settings, settingsMap, selectDirectory }
 }
 
 describe('AgentSessionExportService', () => {
@@ -444,5 +471,100 @@ describe('AgentSessionExportService', () => {
       providerId: 'runtime-provider',
       modelId: 'runtime-model'
     })
+  })
+
+  it('remembers the selected Obsidian vault, exports in one click later, and avoids overwriting notes', async () => {
+    const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'deepchat-obsidian-'))
+    const vaultA = path.join(tempRoot, 'vault-a')
+    const vaultB = path.join(tempRoot, 'vault-b')
+    await fs.promises.mkdir(vaultA, { recursive: true })
+    await fs.promises.mkdir(vaultB, { recursive: true })
+
+    try {
+      const { service, settingsMap, selectDirectory } = createFixture({
+        title: 'Weekly: Plan/Review?.md',
+        selectDirectory: async () => ({ canceled: false, filePaths: [vaultA] })
+      })
+
+      const expectedMarkdown = (await service.export('session-1', 'markdown')).content
+
+      // First export asks the user for a vault folder and remembers it.
+      const first = await service.exportToObsidian('session-1')
+      expect(selectDirectory).toHaveBeenCalledTimes(1)
+      expect(first).toEqual({
+        status: 'exported',
+        filename: 'Weekly Plan Review.md',
+        filePath: path.join(vaultA, 'Weekly Plan Review.md'),
+        vaultPath: vaultA
+      })
+      expect(settingsMap.get(OBSIDIAN_VAULT_PATH_SETTING_KEY)).toBe(vaultA)
+      expect(await fs.promises.readFile(path.join(vaultA, 'Weekly Plan Review.md'), 'utf8')).toBe(
+        expectedMarkdown
+      )
+
+      // Subsequent export saves in one click without re-prompting and assigns a unique filename.
+      const second = await service.exportToObsidian('session-1')
+      expect(selectDirectory).toHaveBeenCalledTimes(1)
+      expect(second).toEqual({
+        status: 'exported',
+        filename: 'Weekly Plan Review (2).md',
+        filePath: path.join(vaultA, 'Weekly Plan Review (2).md'),
+        vaultPath: vaultA
+      })
+      expect(
+        await fs.promises.readFile(path.join(vaultA, 'Weekly Plan Review (2).md'), 'utf8')
+      ).toBe(expectedMarkdown)
+
+      // Canceling a vault switch writes nothing and preserves the remembered vault.
+      selectDirectory.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+      const canceled = await service.exportToObsidian('session-1', { chooseVault: true })
+      expect(canceled).toEqual({ status: 'canceled' })
+      expect(settingsMap.get(OBSIDIAN_VAULT_PATH_SETTING_KEY)).toBe(vaultA)
+      expect((await fs.promises.readdir(vaultB)).length).toBe(0)
+
+      // Choosing a new folder exports there and updates the remembered vault.
+      selectDirectory.mockResolvedValueOnce({ canceled: false, filePaths: [vaultB] })
+      const switched = await service.exportToObsidian('session-1', { chooseVault: true })
+      expect(switched).toEqual({
+        status: 'exported',
+        filename: 'Weekly Plan Review.md',
+        filePath: path.join(vaultB, 'Weekly Plan Review.md'),
+        vaultPath: vaultB
+      })
+      expect(settingsMap.get(OBSIDIAN_VAULT_PATH_SETTING_KEY)).toBe(vaultB)
+
+      // If the remembered folder is removed, export seamlessly re-prompts for a valid folder.
+      await fs.promises.rm(vaultB, { recursive: true, force: true })
+      selectDirectory.mockResolvedValueOnce({ canceled: false, filePaths: [vaultA] })
+      const recovered = await service.exportToObsidian('session-1')
+      expect(recovered).toEqual({
+        status: 'exported',
+        filename: 'Weekly Plan Review (3).md',
+        filePath: path.join(vaultA, 'Weekly Plan Review (3).md'),
+        vaultPath: vaultA
+      })
+      expect(settingsMap.get(OBSIDIAN_VAULT_PATH_SETTING_KEY)).toBe(vaultA)
+    } finally {
+      await fs.promises.rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to the timestamp export filename for reserved or empty Obsidian note titles', async () => {
+    const tempVault = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'deepchat-obsidian-name-'))
+    try {
+      const { service } = createFixture({
+        title: 'CON',
+        initialVaultPath: tempVault
+      })
+      const result = await service.exportToObsidian('session-1')
+      expect(result).toEqual({
+        status: 'exported',
+        filename: 'export_deepchat_2026-07-13_01-02-03.md',
+        filePath: path.join(tempVault, 'export_deepchat_2026-07-13_01-02-03.md'),
+        vaultPath: tempVault
+      })
+    } finally {
+      await fs.promises.rm(tempVault, { recursive: true, force: true })
+    }
   })
 })

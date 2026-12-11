@@ -1526,7 +1526,13 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
     ])
   }
   const agentSessionExportService = {
-    export: vi.fn().mockResolvedValue({ filename: 'session.md', content: '# Session' })
+    export: vi.fn().mockResolvedValue({ filename: 'session.md', content: '# Session' }),
+    exportToObsidian: vi.fn().mockResolvedValue({
+      status: 'exported',
+      filename: 'Session.md',
+      filePath: '/vault/Session.md',
+      vaultPath: '/vault'
+    })
   }
   const sessionTranslation = {
     translate: vi.fn().mockResolvedValue('translated')
@@ -3536,6 +3542,7 @@ describe('dispatchDeepchatRoute', () => {
       agentId: 'deepchat'
     })
     await dispatch('sessions.export', { sessionId: 'session-1', format: 'markdown' })
+    await dispatch('sessions.exportToObsidian', { sessionId: 'session-1', chooseVault: true })
     sessionProjectionPort.getTapeContext.mockResolvedValueOnce({
       sessionId: 'session-1',
       sourceSessionId: 'acp-child',
@@ -3553,6 +3560,9 @@ describe('dispatchDeepchatRoute', () => {
     expect(sessionHistorySearch.search).toHaveBeenCalledWith('release', { limit: 5 })
     expect(sessionTranslation.translate).toHaveBeenCalledWith('hello', 'fr-FR', 'deepchat')
     expect(agentSessionExportService.export).toHaveBeenCalledWith('session-1', 'markdown')
+    expect(agentSessionExportService.exportToObsidian).toHaveBeenCalledWith('session-1', {
+      chooseVault: true
+    })
     expect(sessionProjectionPort.getTapeContext).toHaveBeenCalledWith('session-1', [7], {
       before: 1,
       sourceSessionId: 'acp-child'

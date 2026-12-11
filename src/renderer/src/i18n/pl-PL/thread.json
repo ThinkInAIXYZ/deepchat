@@ -9,7 +9,9 @@
     "export": "Eksportuj",
     "exportText": "Zwykły tekst",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Przenieś rozmowę"
+    "moveConversation": "Przenieś rozmowę",
+    "exportObsidian": "Eksportuj do Obsidian",
+    "chooseObsidianVault": "Wybierz skarbiec Obsidian..."
   },
   "toolbar": {
     "save": "Zapisz",
@@ -43,6 +45,9 @@
     "nowledgeMemSubmitSuccess": "Nowledge-mem Przesyłanie powiodło się",
     "nowledgeMemSubmitSuccessDesc": "Rozmowa została pomyślnie przesłana do nowledge-mem",
     "nowledgeMemSubmitFailed": "Przesyłanie Nowledge-mem nie powiodło się",
-    "nowledgeMemSubmitFailedDesc": "Nie udało się przesłać rozmowy do nowledge-mem"
+    "nowledgeMemSubmitFailedDesc": "Nie udało się przesłać rozmowy do nowledge-mem",
+    "obsidianSuccess": "Wyeksportowano do Obsidian",
+    "obsidianSuccessDesc": "Zapisano {filename} w {vault}",
+    "obsidianFailed": "Eksport do Obsidian nie powiódł się"
   }
 }

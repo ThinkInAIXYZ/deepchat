@@ -24,6 +24,7 @@ const stores = vi.hoisted(() => ({
     clearSessionMessages: vi.fn(),
     deleteSession: vi.fn(),
     exportSession: vi.fn(),
+    exportSessionToObsidian: vi.fn(),
     selectSession: vi.fn(),
     moveSessionToAgent: vi.fn()
   },
@@ -302,5 +303,64 @@ describe('ChatTopBar destructive operations', () => {
     expect(wrapper.get('[role="alert"]').text()).toBe('common.error.requestFailed')
     expect(notifyRenderer).not.toHaveBeenCalled()
     consoleError.mockRestore()
+  })
+})
+
+describe('ChatTopBar Obsidian export', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('exports to Obsidian in one click, ignores cancellation, and supports choosing another vault', async () => {
+    stores.session.exportSessionToObsidian.mockResolvedValueOnce({
+      status: 'exported',
+      filename: 'Conversation.md',
+      filePath: '/vault/Conversation.md',
+      vaultPath: '/vault'
+    })
+    const wrapper = mountTopBar()
+    const exportAction = wrapper
+      .findAllComponents(DcDropdownActionItem)
+      .find((item) => item.props('label') === 'thread.actions.exportObsidian')!
+    const chooseAction = wrapper
+      .findAllComponents(DcDropdownActionItem)
+      .find((item) => item.props('label') === 'thread.actions.chooseObsidianVault')!
+
+    exportAction.vm.$emit('select')
+    await flushPromises()
+    expect(stores.session.exportSessionToObsidian).toHaveBeenLastCalledWith('session-1', {
+      chooseVault: false
+    })
+    expect(notifyRenderer).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'success',
+        code: 'chat.session.exportedToObsidian',
+        title: 'thread.export.obsidianSuccess'
+      })
+    )
+
+    notifyRenderer.mockClear()
+    stores.session.exportSessionToObsidian.mockResolvedValueOnce({ status: 'canceled' })
+    chooseAction.vm.$emit('select')
+    await flushPromises()
+    expect(stores.session.exportSessionToObsidian).toHaveBeenLastCalledWith('session-1', {
+      chooseVault: true
+    })
+    expect(notifyRenderer).not.toHaveBeenCalled()
+
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    stores.session.exportSessionToObsidian.mockRejectedValueOnce(new Error('Permission denied'))
+    exportAction.vm.$emit('select')
+    await flushPromises()
+    expect(notifyRenderer).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'error',
+        code: 'chat.session.exportFailed',
+        title: 'thread.export.obsidianFailed',
+        description: 'Permission denied'
+      })
+    )
+    consoleError.mockRestore()
+    wrapper.unmount()
   })
 })

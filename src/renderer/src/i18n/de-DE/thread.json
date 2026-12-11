@@ -9,7 +9,9 @@
     "export": "Exportieren",
     "exportText": "Nur Text",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Unterhaltung verschieben"
+    "moveConversation": "Unterhaltung verschieben",
+    "exportObsidian": "Nach Obsidian exportieren",
+    "chooseObsidianVault": "Obsidian-Vault auswählen..."
   },
   "export": {
     "failed": "Export fehlgeschlagen",
@@ -22,7 +24,10 @@
     "nowledgeMemSuccessDesc": "Chat erfolgreich im Nowledge-mem-Format exportiert",
     "success": "Export erfolgreich",
     "nowledgeMemSuccess": "Erfolgreich nach Nowledge-mem exportiert ",
-    "successDesc": "Chat erfolgreich exportiert"
+    "successDesc": "Chat erfolgreich exportiert",
+    "obsidianSuccess": "Nach Obsidian exportiert",
+    "obsidianSuccessDesc": "{filename} in {vault} gespeichert",
+    "obsidianFailed": "Obsidian-Export fehlgeschlagen"
   },
   "message": {
     "toolbar": {

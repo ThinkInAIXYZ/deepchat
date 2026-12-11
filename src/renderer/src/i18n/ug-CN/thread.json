@@ -9,7 +9,9 @@
     "moveConversation": "سۆھبەتنى يۆتكەش",
     "export": "چىقىرىش",
     "exportText": "ساپ تېكىست",
-    "exportNowledgeMem": "Nowledge-mem"
+    "exportNowledgeMem": "Nowledge-mem",
+    "exportObsidian": "Obsidian غا چىقىرىش",
+    "chooseObsidianVault": "Obsidian ئامبىرىنى تاللاش..."
   },
   "toolbar": {
     "save": "ساقلاش",
@@ -43,6 +45,9 @@
     "nowledgeMemSubmitSuccess": "Nowledge-mem غا يوللاندى",
     "nowledgeMemSubmitSuccessDesc": "سۆھبەت nowledge-mem غا مۇۋەپپەقىيەتلىك يوللاندى",
     "nowledgeMemSubmitFailed": "Nowledge-mem غا يوللىيالمىدى",
-    "nowledgeMemSubmitFailedDesc": "سۆھبەتنى nowledge-mem غا يوللىيالمىدى"
+    "nowledgeMemSubmitFailedDesc": "سۆھبەتنى nowledge-mem غا يوللىيالمىدى",
+    "obsidianSuccess": "Obsidian غا چىقىرىلدى",
+    "obsidianSuccessDesc": "{filename} ھۆججىتى {vault} غا ساقلاندى",
+    "obsidianFailed": "Obsidian غا چىقىرىش مەغلۇپ بولدى"
   }
 }
