@@ -1023,8 +1023,169 @@ for (const [before, after] of [
     throw new Error('Native input queue deleted-input seam changed')
   inputQueueExpected = inputQueueExpected.replace(before, after)
 }
+const inputQueueWithDeletion = inputQueueExpected
+const replaceHeldTailBefore = `    /// Withdraws an input by its \`input_id\` and replies with this queue's`
+for (const [before, after] of [
+  [
+    '    AgentError, Dispatcher, InputSnapshot, Names, Registrations, Result, StateCell, Timeline,',
+    `    AgentError, BranchLifecycle, BranchPhase, Dispatcher, InputSnapshot, Names, Registrations,
+    Result, StateCell, Timeline,`
+  ],
+  [
+    '    timeline: Arc<Timeline>,',
+    `    timeline: Arc<Timeline>,
+    dispatcher: Arc<Dispatcher>,
+    branch_phase: Arc<BranchLifecycle>,`
+  ],
+  [
+    '    dispatcher: Key<Dispatcher>,',
+    '    dispatcher: Key<Dispatcher>,\n    branch_phase: Key<BranchLifecycle>,'
+  ],
+  [
+    '            dispatcher: names.key()?,',
+    '            dispatcher: names.key()?,\n            branch_phase: names.key()?,'
+  ],
+  [
+    '        vec![self.timeline.erase(), self.dispatcher.erase()]',
+    `        vec![
+            self.timeline.erase(),
+            self.dispatcher.erase(),
+            self.branch_phase.erase(),
+        ]`
+  ],
+  [
+    '                timeline,',
+    `                timeline,
+                dispatcher: dispatcher.clone(),
+                branch_phase: ctx.require_at(&self.branch_phase)?,`
+  ],
+  [
+    replaceHeldTailBefore,
+    `    /// Replaces the last held queue input in one timeline batch. The host must
+    /// check the submission and source row, then wait for dispatch through the
+    /// same committed head before calling. A conflict writes nothing.
+    pub fn replace_held_tail(
+        &self,
+        expected_head: u64,
+        input_id: &str,
+        deletion_id: &str,
+        replacement: InputMessageData,
+    ) -> Result<Option<Arc<AgentEvent>>> {
+        replacement
+            .validate()
+            .map_err(|reason| AgentError::InvalidInput(reason.into()))?;
+        if input_id.is_empty()
+            || deletion_id.is_empty()
+            || input_id == deletion_id
+            || replacement.effective_mode() != InputMode::Queue
+            || replacement.handover.is_some()
+            || !replacement.blocks.is_empty()
+            || replacement
+                .submission_id
+                .as_ref()
+                .is_none_or(|id| id.is_empty())
+            || !matches!(
+                replacement.user.as_ref().map(|user| user.content.as_slice()),
+                Some([ContentBlock::Text { text }]) if !text.trim().is_empty()
+            )
+        {
+            return Err(AgentError::InvalidInput(
+                "invalid held queue replacement".into(),
+            ));
+        }
+        let first_sequence = expected_head
+            .checked_add(1)
+            .ok_or_else(|| AgentError::InvalidInput("invalid queue head".into()))?;
+        // Do not wait on the dispatcher or publication while holding this lock.
+        // A release can change state before its input/applied is written, so
+        // only the queue's own held status can decide, not the event history.
+        let state = self.state.lock().unwrap();
+        if let Some(error) = self.dispatcher.failure() {
+            return Err(error);
+        }
+        if self.lifecycle.is_cancelled() || self.branch_phase.phase() != BranchPhase::Active {
+            return Err(AgentError::Closed("InputQueue".into()));
+        }
+        let held_tail = state.entries.iter().rev().find(|entry| {
+            matches!(
+                entry.kind,
+                EntryKind::Input {
+                    mode: InputMode::Queue,
+                    released: false,
+                }
+            )
+        });
+        if self.dispatcher.sequence() != expected_head
+            || self.timeline.committed() != expected_head
+            // Never use an edit to start execution during a stop transition.
+            || (state.turn.is_none() && !state.starting)
+            || held_tail.is_none_or(|entry| entry.id != input_id)
+        {
+            return Ok(None);
+        }
+        let deletion = EventKind::InputDeleted(InputDeletedData {
+            input_id: input_id.to_owned(),
+        });
+        let replacement = EventKind::InputMessage(replacement);
+        let mut moved = false;
+        let committed = self.timeline.append_batch_registered(
+            vec![
+                EventDraft::new(deletion.clone()).with_id(deletion_id),
+                EventDraft::new(replacement.clone()),
+            ],
+            |events| {
+                let [deleted, added] = events else {
+                    return Err(AgentError::fault("InputQueue", "invalid queue edit batch"));
+                };
+                // Runs inside the timeline commit lock before allocating any
+                // sequence or handing facts to storage. This covers release or
+                // ingress outside the desktop lane, including pending writes.
+                if deleted.sequence != first_sequence {
+                    moved = true;
+                    return Err(AgentError::InvalidInput("queue head changed".into()));
+                }
+                if let Some(error) = self.dispatcher.failure() {
+                    return Err(error);
+                }
+                if self.lifecycle.is_cancelled() || self.branch_phase.phase() != BranchPhase::Active
+                {
+                    return Err(AgentError::Closed("InputQueue".into()));
+                }
+                if deleted.id != deletion_id
+                    || deleted.parent_call_id.is_some()
+                    || deleted.kind != deletion
+                    || added.id == input_id
+                    || added.id == deletion_id
+                    || added.parent_call_id.is_some()
+                    || added.kind != replacement
+                {
+                    return Err(AgentError::InvalidInput(
+                        "queue edit changed before commit".into(),
+                    ));
+                }
+                Ok(())
+            },
+        );
+        if moved {
+            return Ok(None);
+        }
+        Ok(Some(
+            committed?.pop().expect("queue replacement ends the batch"),
+        ))
+    }
+${replaceHeldTailBefore}`
+  ]
+]) {
+  if (inputQueueExpected.split(before).length !== 2)
+    throw new Error('Native held tail replacement seam changed')
+  inputQueueExpected = inputQueueExpected.replace(before, after)
+}
 const inputQueueCurrent = await readFile(path.join(directory, inputQueueFile), 'utf8')
-if (inputQueueCurrent !== inputQueueOriginal && inputQueueCurrent !== inputQueueExpected)
+if (
+  inputQueueCurrent !== inputQueueOriginal &&
+  inputQueueCurrent !== inputQueueWithDeletion &&
+  inputQueueCurrent !== inputQueueExpected
+)
   throw new Error('Pinned native input queue has unexpected changes')
 if (inputQueueCurrent !== inputQueueExpected)
   await writeFile(path.join(directory, inputQueueFile), inputQueueExpected)
