@@ -2,14 +2,17 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Each Agent has an independent first-message draft in the locked native profile.
+/// Keeps text drafts in separate Agent and conversation namespaces in the locked profile.
 struct NewAgentDrafts {
+  enum Key {
+    case agent(String), session(String)
+  }
   static let maximumBytes = 256 * 1024  // Desktop Submit's text limit.
   let profile: URL
 
-  func read(agentID: String) throws -> String {
+  func read(_ key: Key) throws -> String {
     try withProfile { directory in
-      let file = openat(directory, Self.name(agentID), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+      let file = openat(directory, Self.name(key), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
       if file < 0, errno == ENOENT { return "" }
       guard file >= 0 else { throw DraftError.unavailable }
       defer { Darwin.close(file) }
@@ -29,10 +32,10 @@ struct NewAgentDrafts {
     }
   }
 
-  func write(_ text: String, agentID: String) throws {
+  func write(_ text: String, for key: Key) throws {
     guard text.utf8.count <= Self.maximumBytes else { throw DraftError.tooLong }
     try withProfile { directory in
-      let name = Self.name(agentID)
+      let name = Self.name(key)
       var info = stat()
       if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
         guard Self.isPrivateFile(info) else { throw DraftError.unavailable }
@@ -74,8 +77,13 @@ struct NewAgentDrafts {
       && info.st_mode & (S_IRWXG | S_IRWXO) == 0
   }
 
-  private static func name(_ agentID: String) -> String {
-    "new-agent-draft-" + SHA256.hash(data: Data(agentID.utf8)).map { String(format: "%02x", $0) }.joined()
+  private static func name(_ key: Key) -> String {
+    let (prefix, id): (String, String)
+    switch key {
+    case .agent(let idValue): (prefix, id) = ("new-agent-draft-", idValue)
+    case .session(let idValue): (prefix, id) = ("chat-draft-", idValue)
+    }
+    return prefix + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 
   enum DraftError: LocalizedError {
@@ -84,7 +92,7 @@ struct NewAgentDrafts {
     var errorDescription: String? {
       switch self {
       case .unavailable:
-        return NSLocalizedString("The Agent draft could not be saved or restored locally.", comment: "")
+        return NSLocalizedString("The draft could not be saved or restored locally.", comment: "")
       case .tooLong:
         return NSLocalizedString("The message is too long. Shorten it to save or send this draft.", comment: "")
       }

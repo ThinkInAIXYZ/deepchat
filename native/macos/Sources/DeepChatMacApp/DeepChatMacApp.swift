@@ -488,10 +488,19 @@ private struct ChatWindow: View {
           if readingImageForChat == session.id {
             ProgressView("Preparing image…").controlSize(.small)
           }
-          ChatComposer(text: $store.draft,
+          if let draftError = store.draftError, !isLoading {
+            Text(verbatim: draftError)
+              .font(.caption).foregroundStyle(.secondary)
+              .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
+              .padding(.horizontal, 26)
+          }
+          ChatComposer(text: Binding(
+              get: { store.historySessionID == session.id ? store.draft : "" },
+              set: { store.updateDraft($0, sessionID: session.id) }
+            ),
             placeholder: session.isArchived ? "This chat is archived" : "Message DeepChat",
             state: composerState(session, isLoading: isLoading), workspaceName: workspace,
-            allowsEditing: !session.isArchived, hasAttachment: store.draftImage != nil,
+            allowsEditing: !isLoading && !session.isArchived, hasAttachment: store.draftImage != nil,
             allowsSend: store.canSend && readingImageForChat != session.id,
             onAttach: store.canAttachImage && readingImageForChat == nil ? {
               chooseChatImage(sessionID: session.id)

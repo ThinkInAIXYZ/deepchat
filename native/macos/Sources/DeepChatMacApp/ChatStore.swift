@@ -9,7 +9,8 @@ final class ChatStore: ObservableObject {
   @Published var historyAgentID: String?
   @Published private(set) var providers: [ChatProvider] = []
   @Published var selectedSessionID: String?
-  @Published var draft = ""
+  @Published private(set) var draft = ""
+  @Published private var draftErrors: [String: String] = [:]
   @Published private var draftImages: [String: ChatImageAttachment] = [:]
   @Published private var newChatDrafts: [String: String] = [:]
   @Published private var newChatDraftErrors: [String: String] = [:]
@@ -68,7 +69,7 @@ final class ChatStore: ObservableObject {
   private func saveNewChatDraft(_ text: String, for id: String) {
     newChatDrafts[id] = text
     do {
-      try NewAgentDrafts(profile: LocalHost.profileURL()).write(text, agentID: id)
+      try NewAgentDrafts(profile: LocalHost.profileURL()).write(text, for: .agent(id))
       newChatDraftErrors[id] = nil
     } catch {
       newChatDraftErrors[id] = Self.describe(text.utf8.count > NewAgentDrafts.maximumBytes
@@ -79,7 +80,7 @@ final class ChatStore: ObservableObject {
   private func setSelectedAgent(_ id: String?) {
     if let id, newChatDrafts[id] == nil {
       do {
-        newChatDrafts[id] = try NewAgentDrafts(profile: LocalHost.profileURL()).read(agentID: id)
+        newChatDrafts[id] = try NewAgentDrafts(profile: LocalHost.profileURL()).read(.agent(id))
       } catch {
         newChatDraftErrors[id] = Self.describe(NewAgentDrafts.DraftError.unavailable)
       }
@@ -103,6 +104,27 @@ final class ChatStore: ObservableObject {
   func selectSession(_ session: ChatSession) {
     selectedSessionID = session.id
   }
+  var draftError: String? { selectedSessionID.flatMap { draftErrors[$0] } }
+  private var draftIsTooLong: Bool { draft.utf8.count > NewAgentDrafts.maximumBytes }
+
+  func updateDraft(_ text: String, sessionID: String) {
+    guard ready, !busy, selectedSessionID == sessionID, historySessionID == sessionID,
+      selectedSession?.isArchived == false, text != draft else { return }
+    saveDraft(text, for: sessionID)
+  }
+
+  private func saveDraft(_ text: String, for id: String) {
+    drafts[id] = text
+    if historySessionID == id { draft = text }
+    do {
+      try NewAgentDrafts(profile: LocalHost.profileURL()).write(text, for: .session(id))
+      draftErrors[id] = nil
+    } catch {
+      draftErrors[id] = Self.describe(text.utf8.count > NewAgentDrafts.maximumBytes
+        ? NewAgentDrafts.DraftError.tooLong : NewAgentDrafts.DraftError.unavailable)
+    }
+  }
+
   var draftImage: ChatImageAttachment? { selectedSessionID.flatMap { draftImages[$0] } }
 
   var canAttachImage: Bool {
@@ -120,13 +142,13 @@ final class ChatStore: ObservableObject {
   }
 
   var canSend: Bool {
-    ready && !busy && !loadingHistory && !generating && selectedSession?.isArchived == false
+    ready && !busy && !loadingHistory && !generating && !draftIsTooLong && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && selectedSessionID != nil
       && (draftImage != nil ? canAttachImage : !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   var canQueueText: Bool {
-    ready && !busy && !loadingHistory && generating && selectedSession?.isArchived == false
+    ready && !busy && !loadingHistory && generating && !draftIsTooLong && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && queuedInputs != nil && draftImage == nil
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -139,11 +161,7 @@ final class ChatStore: ObservableObject {
     defer { busy = false }
     do {
       try await host.withClient { client, _ in try client.queueText(sessionId: id, text: text) }
-      if historySessionID == id {
-        if draft == text { draft = "" }
-      } else if drafts[id] == text {
-        drafts[id] = nil
-      }
+      if (drafts[id] ?? "") == text { saveDraft("", for: id) }
     } catch {
       // The admission may already be durable. Keep the draft and let the watch refresh.
       self.error = Self.describe(error)
@@ -318,6 +336,8 @@ final class ChatStore: ObservableObject {
     defer { busy = false }
     try await host.withClient { client, _ in try client.deleteSession(sessionId: id) }
     sessions.removeAll { $0.id == id }
+    saveDraft("", for: id)
+    if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
     drafts[id] = nil
     draftImages[id] = nil
     pendingSends[id] = nil
@@ -379,11 +399,7 @@ final class ChatStore: ObservableObject {
       }
       if draftImages[id] == attachment { draftImages[id] = nil }
       recordAcceptedSend(id, baseline: baseline)
-      if historySessionID == id {
-        if draft == text { draft = "" }
-      } else if drafts[id] == text {
-        drafts[id] = nil
-      }
+      if (drafts[id] ?? "") == text { saveDraft("", for: id) }
     } catch {
       self.error = Self.describe(error)
     }
@@ -429,10 +445,15 @@ final class ChatStore: ObservableObject {
   /// selecting another session cancels the old watcher and loads its own history.
   func watch(_ id: String?) async {
     guard !Task.isCancelled, selectedSessionID == id else { return }
-    if historySessionID != id {
-      if let previous = historySessionID { drafts[previous] = draft }
-      draft = id.flatMap { drafts[$0] } ?? ""
+    if let id, ready, drafts[id] == nil {
+      do {
+        drafts[id] = try NewAgentDrafts(profile: LocalHost.profileURL()).read(.session(id))
+        draftErrors[id] = nil
+      } catch {
+        draftErrors[id] = Self.describe(NewAgentDrafts.DraftError.unavailable)
+      }
     }
+    draft = id.flatMap { drafts[$0] } ?? ""
     historySessionID = id
     messages = []
     tools = []
