@@ -599,4 +599,34 @@ describe('AgentSessionExportService', () => {
       await fs.promises.rm(tempVault, { recursive: true, force: true })
     }
   })
+
+  it('still reports exported when persisting the Obsidian vault setting fails after creating the note', async () => {
+    const tempVault = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'deepchat-obsidian-seterr-'))
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { service, settings } = createFixture({
+        title: 'Settings Write Failure',
+        selectDirectory: vi.fn().mockResolvedValue({ canceled: false, filePaths: [tempVault] })
+      })
+      settings.set.mockImplementation(() => {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      })
+
+      const result = await service.exportToObsidian('session-1')
+
+      expect(result).toEqual({
+        status: 'exported',
+        filename: 'Settings Write Failure.md',
+        filePath: path.join(tempVault, 'Settings Write Failure.md'),
+        vaultPath: tempVault
+      })
+      expect(
+        await fs.promises.readFile(path.join(tempVault, 'Settings Write Failure.md'), 'utf8')
+      ).toContain('assistant result')
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      warnSpy.mockRestore()
+      await fs.promises.rm(tempVault, { recursive: true, force: true })
+    }
+  })
 })

@@ -112,7 +112,11 @@ export class AgentSessionExportService {
       baseName,
       exported.content
     )
-    this.dependencies.settings?.set(OBSIDIAN_VAULT_PATH_SETTING_KEY, vaultPath)
+    try {
+      this.dependencies.settings?.set(OBSIDIAN_VAULT_PATH_SETTING_KEY, vaultPath)
+    } catch (error) {
+      console.warn('[AgentSessionExporter] Failed to persist Obsidian vault path setting:', error)
+    }
     return {
       status: 'exported',
       filename,
