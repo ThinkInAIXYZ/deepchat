@@ -1126,14 +1126,14 @@ function managedTreesForCustomPath(
 
 // Resolves `target` the way realpath does: path components are taken one at a
 // time, a symlink's target is put back in front of the rest as raw components,
-// and `..` steps back from the part already resolved. Returns the full path as
-// it stood before each symlink was followed, each directory that `..` leaves,
-// and the result. Missing components are kept as written; resolution stops
-// after 40 links, as a symlink loop would.
+// and `..` steps back from the part already resolved. Returns every entry the
+// resolution passes through, symlinks included, ending with the resolved path.
+// Missing components are kept as written; resolution stops after 40 links, as
+// a symlink loop would.
 function pathsAlongSymlinks(target: string): string[] {
   const split = (value: string): string[] =>
     value.split(path.sep === '\\' ? /[\\/]/ : '/').filter(Boolean)
-  const paths = [path.resolve(target)]
+  const paths: string[] = []
   let current = process.cwd()
   let remaining = split(target)
   if (path.isAbsolute(target)) {
@@ -1146,13 +1146,11 @@ function pathsAlongSymlinks(target: string): string[] {
     remaining = rest
     if (part === '.') continue
     if (part === '..') {
-      // The directory being left is still part of the path, e.g. a version
-      // entry in toolchains/node/v22.14.0/../v20.19.0.
-      paths.push(current)
       current = path.dirname(current)
       continue
     }
     const next = path.join(current, part)
+    paths.push(next)
     let link: string
     try {
       link = readlinkSync(next)
@@ -1161,14 +1159,12 @@ function pathsAlongSymlinks(target: string): string[] {
       continue
     }
     if (++links > 40) return paths
-    paths.push(path.join(next, ...remaining))
     if (path.isAbsolute(link)) {
       current = path.parse(link).root
       link = link.slice(current.length)
     }
     remaining = [...split(link), ...remaining]
   }
-  paths.push(current)
   return paths
 }
 

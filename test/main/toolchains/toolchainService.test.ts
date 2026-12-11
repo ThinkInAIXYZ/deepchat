@@ -397,4 +397,24 @@ describe('ToolchainService', () => {
     expect(existsSync(passedThrough)).toBe(true)
     expect(existsSync(customPath)).toBe(true)
   })
+
+  it.skipIf(process.platform === 'win32')('keeps a version link followed by ..', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(path.join(nodeRoot, 'v20.19.0'))
+    mkdirSync(path.join(nodeRoot, 'v20.19.0', 'subdir'))
+    const alias = path.join(nodeRoot, 'v21-alias')
+    symlinkSync('v20.19.0/subdir', alias)
+    const external = path.join(userDataDir, 'external')
+    mkdirSync(external)
+    symlinkSync('../toolchains/node/v21-alias/../bin/node', path.join(external, 'custom-node'))
+    const customPath = path.join(external, 'custom-node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(alias)).toBe(true)
+    expect(existsSync(customPath)).toBe(true)
+  })
 })
