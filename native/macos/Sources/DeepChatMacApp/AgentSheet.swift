@@ -9,6 +9,8 @@ struct AgentSheet: View {
   @State private var name = ""
   @State private var summary = ""
   @State private var instructions = ""
+  @State private var defaultModel: ChatModel?
+  @State private var savedDefaultModel: ChatModel?
   @State private var saving = false
   @State private var error: String?
 
@@ -94,6 +96,22 @@ struct AgentSheet: View {
     VStack(alignment: .leading, spacing: 8) {
       TextField("Agent Name", text: $name)
       TextField("Description (optional)", text: $summary)
+      if case .edit = editing {
+        Picker("Chat Model", selection: $defaultModel) {
+          Text("Use App Default").tag(nil as ChatModel?)
+          if let savedDefaultModel, !store.providers.contains(where: {
+            $0.id == savedDefaultModel.providerId && $0.modelId == savedDefaultModel.modelId
+          }) {
+            Text("\(savedDefaultModel.modelId) (Unavailable)").tag(Optional(savedDefaultModel))
+          }
+          ForEach(store.providers, id: \.rowID) { provider in
+            Text(verbatim: "\(provider.name) — \(provider.modelId)")
+              .tag(Optional(ChatModel(providerId: provider.id, modelId: provider.modelId)))
+          }
+        }
+        Text("New chats with this Agent start with this model. Existing chats keep their model.")
+          .foregroundStyle(.secondary).font(.caption)
+      }
       Text("Instructions").font(.subheadline.weight(.medium))
       TextEditor(text: $instructions)
         .font(.body)
@@ -111,6 +129,8 @@ struct AgentSheet: View {
       name = profile.agent.name
       summary = profile.agent.description
       instructions = profile.systemPrompt
+      savedDefaultModel = profile.agent.defaultModel
+      defaultModel = savedDefaultModel
       editing = .edit(id)
     }
   }
@@ -127,7 +147,8 @@ struct AgentSheet: View {
         try await store.createAgent(name: name, description: summary, systemPrompt: instructions)
         dismiss()
       case .edit(let id):
-        try await store.updateAgent(id, name: name, description: summary, systemPrompt: instructions)
+        try await store.updateAgent(id, name: name, description: summary, systemPrompt: instructions,
+          defaultModel: defaultModel)
         self.editing = nil
       }
     }

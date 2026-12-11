@@ -210,9 +210,24 @@ func selectsAndRestoresNativeAgents() throws {
   }
   try checkPrompt(client, sessionId: session.id, expected: "Agent alpha recognized")
   #expect(try client.agentProfile(agentId: first.id).systemPrompt == "native-agent-alpha")
+  let preferredProvider = try client.saveProvider(ChatProviderDraft(name: "Preferred fixture",
+    baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "preferred-fixture"))
+  let preferred = ChatModel(providerId: preferredProvider.id, modelId: preferredProvider.modelId)
+  #expect(throws: HostLauncherError("Choose an available default chat model.")) {
+    try client.updateAgent(agentId: first.id, name: "Not saved", description: "Revised fixture",
+      systemPrompt: "not-saved", defaultModel: ChatModel(providerId: model.providerId, modelId: preferred.modelId))
+  }
+  #expect(try client.agentProfile(agentId: first.id).agent == first)
+  #expect(throws: HostLauncherError("The default agent cannot be changed.")) {
+    try client.updateAgent(agentId: builtin.id, name: "Not saved", description: "",
+      systemPrompt: "not-saved", defaultModel: preferred)
+  }
+  let withPreset = try client.updateAgent(agentId: first.id, name: first.name, description: first.description,
+    systemPrompt: "native-agent-alpha", defaultModel: preferred)
+  #expect(withPreset.defaultModel == preferred)
   let updated = try client.updateAgent(agentId: first.id, name: "Updated indexer", description: "Revised fixture",
     systemPrompt: "native-agent-beta")
-  #expect(updated.id == first.id && updated.name == "Updated indexer")
+  #expect(updated.id == first.id && updated.name == "Updated indexer" && updated.defaultModel == preferred)
   #expect(throws: HostLauncherError("The default agent cannot be changed.")) {
     try client.setAgentEnabled(agentId: builtin.id, enabled: false)
   }
@@ -237,14 +252,20 @@ func selectsAndRestoresNativeAgents() throws {
     try restored.createSession(cwd: directory.path, model: model, agentId: first.id)
   }
   let restoredSessions = try restored.sessions()
-  #expect(restoredSessions.first { $0.id == session.id }?.agentId == first.id)
+  let restoredSession = restoredSessions.first { $0.id == session.id }
+  #expect(restoredSession?.agentId == first.id && restoredSession?.model == model)
   #expect(restoredSessions.first { $0.id == other.id }?.agentId == second.id)
   #expect(restoredSessions.first { $0.id == defaultSession.id }?.agentId == builtin.id)
   try checkPrompt(restored, sessionId: session.id, expected: "Agent alpha recognized")
   try checkPrompt(restored, sessionId: other.id, expected: "Agent beta recognized")
   #expect(try restored.setAgentEnabled(agentId: first.id, enabled: true) == updated)
   let newSession = try restored.createSession(cwd: directory.path, model: model, agentId: first.id)
+  #expect(newSession.model == model)
   try checkPrompt(restored, sessionId: newSession.id, expected: "Agent beta recognized")
+  let reset = try restored.updateAgent(agentId: first.id, name: updated.name, description: updated.description,
+    systemPrompt: "native-agent-beta", defaultModel: nil)
+  #expect(reset.defaultModel == nil)
+  #expect(try restored.agentProfile(agentId: first.id).agent == reset)
 
   let settings = directory.appendingPathComponent("profile/native-agent-settings.json")
   let attributes = try FileManager.default.attributesOfItem(atPath: settings.path)

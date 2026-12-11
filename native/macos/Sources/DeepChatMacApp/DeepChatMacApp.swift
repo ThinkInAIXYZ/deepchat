@@ -96,7 +96,7 @@ private struct ChatWindow: View {
   @ObservedObject var store: ChatStore
   @State private var showsProviders = false
   @State private var showsAgents = false
-  @State private var newChatModel = ""
+  @State private var newChatModel: ChatModel?
   @State private var newChatWorkspace: URL?
   @State private var newChatAllowsQuestions = false
   @State private var answeringQuestion: ChatPendingQuestion?
@@ -160,6 +160,7 @@ private struct ChatWindow: View {
         showsConversationSearch = false
       }
     }
+    .onChange(of: store.selectedAgentID) { _ in newChatModel = nil }
     .onChange(of: store.selectedSessionID) { _ in
       showsFind = false
       answeringQuestion = nil
@@ -331,12 +332,16 @@ private struct ChatWindow: View {
 
   private func beginNewChat() {
     guard store.ready, !store.busy, store.selectedAgent != nil else { return }
+    newChatModel = nil
     if store.selectedSessionID != nil { newChatAllowsQuestions = false }
     store.selectedSessionID = nil
   }
 
+  private var preferredNewChatModel: ChatModel? { newChatModel ?? store.selectedAgent?.defaultModel }
+
   private var selectedProvider: ChatProvider? {
-    store.providers.first(where: { $0.rowID == newChatModel }) ?? store.providers.first
+    guard let model = preferredNewChatModel else { return store.providers.first }
+    return store.providers.first { $0.id == model.providerId && $0.modelId == model.modelId }
   }
 
   private var newChatPage: some View {
@@ -395,7 +400,10 @@ private struct ChatWindow: View {
           .help(newChatWorkspace?.path ?? NSLocalizedString("Choose a workspace", comment: ""))
           Menu {
             Picker("Agent", selection: Binding(
-              get: { store.selectedAgentID ?? "" }, set: { store.selectAgent($0) }
+              get: { store.selectedAgentID ?? "" }, set: { id in
+                if id != store.selectedAgentID { newChatModel = nil }
+                store.selectAgent(id)
+              }
             )) {
               ForEach(store.agents.filter(\.isEnabled)) { agent in
                 Text(verbatim: agent.displayName).tag(agent.id)
@@ -416,6 +424,10 @@ private struct ChatWindow: View {
         .font(.caption)
         .menuStyle(.borderlessButton)
         .disabled(store.busy)
+        if let model = preferredNewChatModel, selectedProvider == nil {
+          Text("\(model.modelId) is unavailable. Choose a model before sending.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
         if let error = store.newChatDraftError {
           Text(verbatim: error).font(.caption).foregroundStyle(.secondary)
         }
@@ -473,10 +485,13 @@ private struct ChatWindow: View {
   private var newChatModelMenu: some View {
     Menu {
       Picker("Model", selection: Binding(
-        get: { selectedProvider?.rowID ?? "" }, set: { newChatModel = $0 }
+        get: { selectedProvider.map { ChatModel(providerId: $0.id, modelId: $0.modelId) } },
+        set: { newChatModel = $0 }
       )) {
+        if selectedProvider == nil { Text("Choose a Model").tag(nil as ChatModel?) }
         ForEach(store.providers, id: \.rowID) { provider in
-          Text(verbatim: "\(provider.name) — \(provider.modelId)").tag(provider.rowID)
+          Text(verbatim: "\(provider.name) — \(provider.modelId)")
+            .tag(Optional(ChatModel(providerId: provider.id, modelId: provider.modelId)))
         }
       }
       Button("Manage Model Providers…") { showsProviders = true }
@@ -493,10 +508,10 @@ private struct ChatWindow: View {
   }
 
   private func sendNewChat() {
-    guard let provider = selectedProvider else { return }
+    guard let provider = selectedProvider, let agentID = store.selectedAgentID else { return }
     let workspace = newChatWorkspace
     let allowsQuestions = newChatAllowsQuestions
-    Task { await store.createSession(provider: provider, workspace: workspace,
+    Task { await store.createSession(provider: provider, agentID: agentID, workspace: workspace,
       allowsQuestions: allowsQuestions) }
   }
 

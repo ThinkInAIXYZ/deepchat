@@ -120,6 +120,13 @@ pub enum ChatAction {
         name: String,
         description: String,
         system_prompt: String,
+        // An omitted field preserves the existing preset; an explicit null clears it.
+        #[serde(
+            default,
+            deserialize_with = "present_model",
+            skip_serializing_if = "Option::is_none"
+        )]
+        default_model: Option<Option<ChatModel>>,
     },
     SetAgentEnabled {
         agent_id: String,
@@ -260,6 +267,12 @@ impl ChatAction {
 pub struct ChatModel {
     pub provider_id: String,
     pub model_id: String,
+}
+
+fn present_model<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<ChatModel>>, D::Error> {
+    Option::<ChatModel>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]

@@ -1,4 +1,5 @@
 //! Desktop-only profile overrides. Dim still owns the Agent and its Sessions.
+use crate::desktop_protocol::ChatModel;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -16,6 +17,8 @@ const UNAVAILABLE: &str = "Could not access the native agent settings.";
 pub(crate) struct AgentSettings {
     pub(crate) disabled: bool,
     pub(crate) profile: Option<AgentProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_model: Option<ChatModel>,
 }
 
 #[derive(Deserialize, Serialize)]

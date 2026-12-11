@@ -263,9 +263,16 @@ final class ChatStore: ObservableObject {
     return try await host.withClient { client, _ in try client.agentProfile(agentId: id) }
   }
 
-  func updateAgent(_ id: String, name: String, description: String, systemPrompt: String) async throws {
+  func updateAgent(_ id: String, name: String, description: String, systemPrompt: String,
+    defaultModel: ChatModel?
+  ) async throws {
+    let previous = agents.first(where: { $0.id == id })?.defaultModel
     try await changeAgent { client in
-      try client.updateAgent(agentId: id, name: name, description: description, systemPrompt: systemPrompt)
+      if previous == defaultModel {
+        return try client.updateAgent(agentId: id, name: name, description: description, systemPrompt: systemPrompt)
+      }
+      return try client.updateAgent(agentId: id, name: name, description: description,
+        systemPrompt: systemPrompt, defaultModel: defaultModel)
     }
   }
 
@@ -285,10 +292,13 @@ final class ChatStore: ObservableObject {
     if selectedAgent == nil { setSelectedAgent(agents.first(where: \.isEnabled)?.id) }
   }
 
-  func createSession(provider: ChatProvider, workspace selectedWorkspace: URL?, allowsQuestions: Bool) async {
+  func createSession(provider: ChatProvider, agentID: String, workspace selectedWorkspace: URL?,
+    allowsQuestions: Bool
+  ) async {
     let text = newChatDraft
     let attachment = newChatAttachment
-    guard ready, !busy, selectedSessionID == nil, !newChatDraftIsTooLong,
+    guard ready, !busy, selectedSessionID == nil, selectedAgentID == agentID, providers.contains(provider),
+      !newChatDraftIsTooLong,
       attachment.map({ $0.image == nil || provider.supportsImageInput })
         ?? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       let agent = selectedAgent else { return }

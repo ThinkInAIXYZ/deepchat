@@ -7,13 +7,19 @@ enum ChatOperation: String, Codable {
   case queueText, removeQueuedInput, contextUsage, submissionReceipt
 }
 
+public enum ChatAgentDefaultModelUpdate: Equatable, Sendable {
+  case preserve
+  case replace(ChatModel?)
+}
+
 public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertible {
   case listProviders
   case saveProvider(ChatProviderDraft)
   case listAgents
   case agentProfile(agentId: String)
   case createAgent(name: String, description: String, systemPrompt: String)
-  case updateAgent(agentId: String, name: String, description: String, systemPrompt: String)
+  case updateAgent(agentId: String, name: String, description: String, systemPrompt: String,
+    defaultModel: ChatAgentDefaultModelUpdate = .preserve)
   case setAgentEnabled(agentId: String, enabled: Bool)
   case listSessions
   case createSession(cwd: String, model: ChatModel?, agentId: String? = nil, allowsQuestions: Bool = false)
@@ -67,7 +73,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
-    case submissionId
+    case submissionId, defaultModel
   }
 
   public init(from decoder: Decoder) throws {
@@ -82,7 +88,9 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
         agentId: try wire.decode(String.self, forKey: .agentId),
         name: try wire.decode(String.self, forKey: .name),
         description: try wire.decode(String.self, forKey: .description),
-        systemPrompt: try wire.decode(String.self, forKey: .systemPrompt))
+        systemPrompt: try wire.decode(String.self, forKey: .systemPrompt),
+        defaultModel: wire.contains(.defaultModel)
+          ? .replace(try wire.decodeIfPresent(ChatModel.self, forKey: .defaultModel)) : .preserve)
     case .setAgentEnabled:
       self = .setAgentEnabled(
         agentId: try wire.decode(String.self, forKey: .agentId),
@@ -191,11 +199,12 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encodeIfPresent(draft.contextWindow, forKey: .contextWindow)
     case .agentProfile(let agentId):
       try wire.encode(agentId, forKey: .agentId)
-    case .updateAgent(let agentId, let name, let description, let systemPrompt):
+    case .updateAgent(let agentId, let name, let description, let systemPrompt, let defaultModel):
       try wire.encode(agentId, forKey: .agentId)
       try wire.encode(name, forKey: .name)
       try wire.encode(description, forKey: .description)
       try wire.encode(systemPrompt, forKey: .systemPrompt)
+      if case .replace(let model) = defaultModel { try wire.encode(model, forKey: .defaultModel) }
     case .setAgentEnabled(let agentId, let enabled):
       try wire.encode(agentId, forKey: .agentId)
       try wire.encode(enabled, forKey: .enabled)

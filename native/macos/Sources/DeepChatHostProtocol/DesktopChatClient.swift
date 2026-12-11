@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ChatModel: Codable, Equatable, Sendable {
+public struct ChatModel: Codable, Hashable, Sendable {
   public let providerId: String
   public let modelId: String
 
@@ -51,6 +51,7 @@ public struct ChatAgent: Codable, Equatable, Identifiable, Sendable {
   public let description: String
   public let isDefault: Bool
   public let isEnabled: Bool
+  public let defaultModel: ChatModel?
 }
 
 public struct ChatAgentProfile: Codable, Equatable, Sendable, CustomDebugStringConvertible {
@@ -234,9 +235,25 @@ public final class DesktopChatClient {
   public func updateAgent(
     agentId: String, name: String, description: String, systemPrompt: String
   ) throws -> ChatAgent {
+    try updateAgent(agentId: agentId, name: name, description: description, systemPrompt: systemPrompt,
+      modelUpdate: .preserve)
+  }
+
+  /// Replace the Agent's New Chat preset, or clear it with nil; existing sessions are unchanged.
+  public func updateAgent(
+    agentId: String, name: String, description: String, systemPrompt: String, defaultModel: ChatModel?
+  ) throws -> ChatAgent {
+    try updateAgent(agentId: agentId, name: name, description: description, systemPrompt: systemPrompt,
+      modelUpdate: .replace(defaultModel))
+  }
+
+  private func updateAgent(
+    agentId: String, name: String, description: String, systemPrompt: String, modelUpdate: ChatAgentDefaultModelUpdate
+  ) throws -> ChatAgent {
     guard case .updateAgent(let agent) = try call(.updateAgent(
-      agentId: agentId, name: name, description: description, systemPrompt: systemPrompt)),
+      agentId: agentId, name: name, description: description, systemPrompt: systemPrompt, defaultModel: modelUpdate)),
       agent.id == agentId, !agent.isDefault else { throw unexpected() }
+    if case .replace(let model) = modelUpdate, agent.defaultModel != model { throw unexpected() }
     return agent
   }
 

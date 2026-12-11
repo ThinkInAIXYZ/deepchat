@@ -7,7 +7,8 @@ mod desktop_chat_retry;
 use crate::desktop_agent_settings::{self, AgentProfile};
 use crate::{
     desktop_protocol::{
-        ChatAction, ChatDocumentAttachment, ChatImageAttachment, ChatImageFormat, MAX_FRAME_BYTES,
+        ChatAction, ChatDocumentAttachment, ChatImageAttachment, ChatImageFormat, ChatModel,
+        MAX_FRAME_BYTES,
     },
     inputs::{DeepChatInputMetadata, has_busy_timeline_activity},
 };
@@ -143,10 +144,25 @@ impl Chat {
                 name,
                 description,
                 system_prompt,
+                default_model,
             } => {
                 let profile = AgentProfile::validated(&name, &description, &system_prompt)?;
                 let _mutation = self.chat_mutations.lock().await;
-                self.change_agent(&agent_id, |settings| settings.profile = Some(profile))
+                if let Some(Some(model)) = &default_model {
+                    if agent_id == self.index.default_agent_id() {
+                        return Err("The default agent cannot be changed.");
+                    }
+                    if !self.is_public_agent(&agent_id) {
+                        return Err("Choose an available agent.");
+                    }
+                    self.check_agent_default_model(model, cancel).await?;
+                }
+                self.change_agent(&agent_id, |settings| {
+                    settings.profile = Some(profile);
+                    if let Some(model) = default_model {
+                        settings.default_model = model;
+                    }
+                })
             }
             ChatAction::SetAgentEnabled { agent_id, enabled } => {
                 let _mutation = self.chat_mutations.lock().await;
@@ -603,16 +619,13 @@ impl Chat {
             agents
                 .into_iter()
                 .map(|agent| {
-                    let enabled = agent.default
-                        || !settings
-                            .get(&agent.agent_id)
-                            .is_some_and(|options| options.disabled);
+                    let options = settings.get(&agent.agent_id).filter(|_| !agent.default);
                     agent_row(
                         &agent.agent_id,
                         &agent.name,
                         &agent.description,
                         agent.default,
-                        enabled,
+                        options,
                     )
                 })
                 .collect(),
@@ -647,7 +660,7 @@ impl Chat {
         let options = settings.entry(id.to_owned()).or_default();
         change(options);
         let (agent, _) = effective_agent(id, &host.profile, host.default, Some(options));
-        if !options.disabled && options.profile.is_none() {
+        if !options.disabled && options.profile.is_none() && options.default_model.is_none() {
             settings.remove(id);
         }
         desktop_agent_settings::save(&self.agent_settings, &settings)?;
@@ -674,8 +687,31 @@ impl Chat {
             &profile.name,
             &profile.description,
             false,
-            true,
+            None,
         ))
+    }
+
+    async fn check_agent_default_model(
+        &self,
+        model: &ChatModel,
+        cancel: &CancellationToken,
+    ) -> Result<(), &'static str> {
+        let view = self
+            .providers
+            .management(Some(model.provider_id.clone()), cancel)
+            .await
+            .map_err(provider_error)?;
+        if view
+            .providers
+            .iter()
+            .filter(|provider| provider.provider_id == model.provider_id)
+            .flat_map(provider_rows)
+            .any(|row| row["modelId"].as_str() == Some(model.model_id.as_str()))
+        {
+            Ok(())
+        } else {
+            Err("Choose an available default chat model.")
+        }
     }
 
     fn is_public_agent(&self, id: &str) -> bool {
@@ -1784,19 +1820,26 @@ fn effective_agent<'a>(
         None => (&profile.name, &profile.description, &profile.system_prompt),
     };
     (
-        agent_row(
-            id,
-            name,
-            description,
-            is_default,
-            !settings.is_some_and(|options| options.disabled),
-        ),
+        agent_row(id, name, description, is_default, settings),
         prompt,
     )
 }
 
-fn agent_row(id: &str, name: &str, description: &str, is_default: bool, is_enabled: bool) -> Value {
-    json!({ "id": id, "name": name, "description": description, "isDefault": is_default, "isEnabled": is_enabled })
+fn agent_row(
+    id: &str,
+    name: &str,
+    description: &str,
+    is_default: bool,
+    settings: Option<&desktop_agent_settings::AgentSettings>,
+) -> Value {
+    let mut row = json!({
+        "id": id, "name": name, "description": description, "isDefault": is_default,
+        "isEnabled": !settings.is_some_and(|options| options.disabled),
+    });
+    if let Some(model) = settings.and_then(|options| options.default_model.as_ref()) {
+        row["defaultModel"] = model_row(&model.provider_id, &model.model_id);
+    }
+    row
 }
 
 fn session_row(
