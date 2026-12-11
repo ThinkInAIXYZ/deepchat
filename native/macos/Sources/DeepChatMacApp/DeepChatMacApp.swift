@@ -110,6 +110,7 @@ private struct ChatWindow: View {
   @State private var deleting: ChatSession?
   @State private var showsConversationSearch = false
   @State private var showsFind = false
+  @State private var showsWorkspaceFiles = false
 
   var body: some View {
     HSplitView {
@@ -127,6 +128,21 @@ private struct ChatWindow: View {
       }
       .frame(minWidth: 475, idealWidth: 770)
       .background(ChatPalette.canvas)
+      if store.ready, showsWorkspaceFiles, let id = workspaceContextID {
+        let target = store.selectedSessionID.map(AttachmentTarget.session)
+          ?? store.selectedAgentID.map(AttachmentTarget.agent)
+        WorkspaceFilesView(contextID: id, suggestedDirectory: suggestedWorkspaceDirectory,
+          canAttach: readingAttachment == nil && (store.selectedSessionID == nil
+            ? selectedProvider != nil && !store.busy && store.newChatAttachment == nil
+            : store.canAttachDocument && store.draftAttachment == nil),
+          onAttach: { contextID, attachment in
+            guard showsWorkspaceFiles, workspaceContextID == contextID, let target,
+              isCurrentAttachmentTarget(target), readingAttachment == nil else { return }
+            setAttachment(attachment, target: target)
+          }, onClose: { showsWorkspaceFiles = false })
+          .id(id)
+          .frame(minWidth: 220, idealWidth: 270, maxWidth: 340)
+      }
     }
     .focusedSceneValue(\.chatWindowActions, ChatWindowActions(
       newChat: store.ready && !store.busy ? beginNewChat : nil,
@@ -399,6 +415,33 @@ private struct ChatWindow: View {
     }
     .padding(.horizontal, 24)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .overlay(alignment: .topTrailing) {
+      workspaceToggle.padding(.top, 10).padding(.trailing, 14)
+    }
+  }
+
+  private var workspaceContextID: String? {
+    if let session = store.selectedSession { return "session:\(session.id)" }
+    return store.selectedAgentID.map { "new:\($0):\(newChatWorkspace?.path ?? "")" }
+  }
+
+  private var suggestedWorkspaceDirectory: URL? {
+    guard let session = store.selectedSession else { return newChatWorkspace }
+    let privateWorkspace = (try? LocalHost.profileURL())?.appendingPathComponent("workspace").path
+    guard !session.cwd.isEmpty, session.cwd != privateWorkspace else { return nil }
+    return URL(fileURLWithPath: session.cwd, isDirectory: true)
+  }
+
+  private var workspaceToggle: some View {
+    Button {
+      showsWorkspaceFiles.toggle()
+    } label: {
+      Label(showsWorkspaceFiles ? "Hide Workspace Files" : "Show Workspace Files",
+        systemImage: "sidebar.right").labelStyle(.iconOnly)
+    }
+    .buttonStyle(.borderless)
+    .help(showsWorkspaceFiles ? "Hide Workspace Files" : "Show Workspace Files")
+    .disabled(workspaceContextID == nil)
   }
 
   @ViewBuilder private var newChatMark: some View {
@@ -543,6 +586,7 @@ private struct ChatWindow: View {
           }
           .menuStyle(.borderlessButton)
           .help("Chat Actions")
+          workspaceToggle
         }
       }
       Divider()
