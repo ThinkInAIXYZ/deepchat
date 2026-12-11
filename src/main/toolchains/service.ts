@@ -1097,8 +1097,8 @@ function publicSelection(selection: ToolchainSelection): ToolchainSelection {
 }
 
 // The managed version entries a custom path uses: every entry it passes
-// through while its symlinks are resolved, as each of them may be a symlink
-// that the saved path needs.
+// through while it is resolved, since each of them may be a symlink the saved
+// path needs.
 function managedTreesForCustomPath(
   userDataDir: string,
   kind: ToolchainKind,
@@ -1112,30 +1112,52 @@ function managedTreesForCustomPath(
     if (realKindRoot !== kindRoot) roots.push(realKindRoot)
   } catch {}
   const trees = new Set<string>()
-  const pending = [path.resolve(selection.customPath)]
-  try {
-    pending.push(realpathSync(selection.customPath))
-  } catch {}
-  const visited = new Set<string>()
-  while (pending.length > 0 && visited.size < 64) {
-    const current = pending.pop()
-    if (current === undefined || visited.has(current)) continue
-    visited.add(current)
+  for (const candidate of pathsAlongSymlinks(selection.customPath)) {
     for (const root of roots) {
-      const relative = path.relative(root, current)
+      const relative = path.relative(root, candidate)
       if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
-      const [version, ...rest] = relative.split(path.sep)
       try {
-        trees.add(managedKindRoot(userDataDir, kind, version))
-        // The version entry is itself a symlink: follow it with the rest of the path.
-        pending.push(path.resolve(root, readlinkSync(path.join(root, version)), ...rest))
+        trees.add(managedKindRoot(userDataDir, kind, relative.split(path.sep)[0]))
       } catch {}
     }
-    try {
-      pending.push(path.resolve(path.dirname(current), readlinkSync(current)))
-    } catch {}
   }
   return [...trees]
+}
+
+// Resolves `target` one path component at a time, like realpath, and returns
+// the full path as it stood before each symlink was followed, then the result.
+// Missing components are kept as written; resolution stops after 40 links, as
+// a symlink loop would.
+function pathsAlongSymlinks(target: string): string[] {
+  const absolute = path.resolve(target)
+  const paths = [absolute]
+  let current = path.parse(absolute).root
+  let remaining = path.relative(current, absolute).split(path.sep).filter(Boolean)
+  let links = 0
+  while (remaining.length > 0) {
+    const [part, ...rest] = remaining
+    remaining = rest
+    if (part === '.') continue
+    if (part === '..') {
+      current = path.dirname(current)
+      continue
+    }
+    const next = path.join(current, part)
+    let link: string
+    try {
+      link = readlinkSync(next)
+    } catch {
+      current = next
+      continue
+    }
+    if (++links > 40) return paths
+    paths.push(path.join(next, ...remaining))
+    const linked = path.resolve(current, link)
+    current = path.parse(linked).root
+    remaining = [...path.relative(current, linked).split(path.sep).filter(Boolean), ...remaining]
+  }
+  paths.push(current)
+  return paths
 }
 
 function isRetryableInspectFailure(result: ReturnType<typeof spawnSync>): boolean {

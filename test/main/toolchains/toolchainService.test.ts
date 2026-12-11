@@ -336,4 +336,23 @@ describe('ToolchainService', () => {
     expect(existsSync(alias)).toBe(true)
     expect(existsSync(customLink)).toBe(true)
   })
+
+  it.skipIf(process.platform === 'win32')('keeps an alias behind a directory link', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    const target = path.join(nodeRoot, 'v20.19.0')
+    const alias = path.join(nodeRoot, 'v22.14.0')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(target)
+    symlinkSync(target, alias)
+    const customDir = path.join(userDataDir, 'custom-node-dir')
+    symlinkSync(alias, customDir)
+    const customPath = path.join(customDir, 'bin', 'node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(alias)).toBe(true)
+    expect(existsSync(customPath)).toBe(true)
+  })
 })
