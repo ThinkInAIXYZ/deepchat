@@ -71,6 +71,7 @@ pub(crate) fn read_token() -> Option<Token> {
 pub(crate) struct Launch {
     pub path: PathBuf,
     pub runtime_socket: PathBuf,
+    pub product_home: PathBuf,
     pub token: Arc<Token>,
 }
 
@@ -120,6 +121,9 @@ impl DynPlugin for RuntimeListener {
             };
             let chat = Chat {
                 runtime_socket: launch.runtime_socket.clone(),
+                archives: launch.product_home.join("native-preview-archives"),
+                agent_settings: launch.product_home.join("native-agent-settings.json"),
+                chat_mutations: Arc::new(tokio::sync::Mutex::new(())),
                 providers: ctx.require::<ProviderService>()?,
                 index: ctx.require::<AgentIndex>()?,
                 store,

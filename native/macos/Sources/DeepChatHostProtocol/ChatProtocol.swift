@@ -1,41 +1,81 @@
 import Foundation
 
 enum ChatOperation: String, Codable {
-  case listProviders, saveProvider, listSessions, createSession, history, submit, stop
+  case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
+  case listSessions, createSession, renameSession, setSessionArchived
+  case setSessionModel, deleteSession, history, submit, stop, respondToQuestion
 }
 
 public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertible {
   case listProviders
   case saveProvider(ChatProviderDraft)
+  case listAgents
+  case agentProfile(agentId: String)
+  case createAgent(name: String, description: String, systemPrompt: String)
+  case updateAgent(agentId: String, name: String, description: String, systemPrompt: String)
+  case setAgentEnabled(agentId: String, enabled: Bool)
   case listSessions
-  case createSession(cwd: String, model: ChatModel?)
+  case createSession(cwd: String, model: ChatModel?, agentId: String? = nil, allowsQuestions: Bool = false)
+  case renameSession(sessionId: String, title: String)
+  case setSessionArchived(sessionId: String, archived: Bool)
+  case setSessionModel(sessionId: String, model: ChatModel)
+  case deleteSession(sessionId: String)
   case history(sessionId: String, branchId: String, after: UInt64)
   case submit(sessionId: String, branchId: String, text: String)
   case stop(sessionId: String, branchId: String)
+  case respondToQuestion(sessionId: String, requestId: String, callId: String, answers: [ChatQuestionAnswer]?)
 
   var kind: ChatOperation {
     switch self {
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
+    case .listAgents: return .listAgents
+    case .agentProfile: return .agentProfile
+    case .createAgent: return .createAgent
+    case .updateAgent: return .updateAgent
+    case .setAgentEnabled: return .setAgentEnabled
     case .listSessions: return .listSessions
     case .createSession: return .createSession
+    case .renameSession: return .renameSession
+    case .setSessionArchived: return .setSessionArchived
+    case .setSessionModel: return .setSessionModel
+    case .deleteSession: return .deleteSession
     case .history: return .history
     case .submit: return .submit
     case .stop: return .stop
+    case .respondToQuestion: return .respondToQuestion
     }
   }
 
   public var debugDescription: String { "ChatAction(\(kind.rawValue))" }
 
   private enum Key: String, CodingKey {
-    case type, id, name, baseUrl, modelId, apiKey, cwd, model, sessionId, branchId, after, text
+    case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
+    case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
   }
 
   public init(from decoder: Decoder) throws {
     let wire = try decoder.container(keyedBy: Key.self)
     switch try wire.decode(ChatOperation.self, forKey: .type) {
     case .listProviders: self = .listProviders
+    case .listAgents: self = .listAgents
     case .listSessions: self = .listSessions
+    case .agentProfile: self = .agentProfile(agentId: try wire.decode(String.self, forKey: .agentId))
+    case .updateAgent:
+      self = .updateAgent(
+        agentId: try wire.decode(String.self, forKey: .agentId),
+        name: try wire.decode(String.self, forKey: .name),
+        description: try wire.decode(String.self, forKey: .description),
+        systemPrompt: try wire.decode(String.self, forKey: .systemPrompt))
+    case .setAgentEnabled:
+      self = .setAgentEnabled(
+        agentId: try wire.decode(String.self, forKey: .agentId),
+        enabled: try wire.decode(Bool.self, forKey: .enabled))
+    case .createAgent:
+      self = .createAgent(
+        name: try wire.decode(String.self, forKey: .name),
+        description: try wire.decode(String.self, forKey: .description),
+        systemPrompt: try wire.decode(String.self, forKey: .systemPrompt))
     case .saveProvider:
       self = .saveProvider(ChatProviderDraft(
         id: try wire.decodeIfPresent(String.self, forKey: .id),
@@ -46,7 +86,23 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .createSession:
       self = .createSession(
         cwd: try wire.decode(String.self, forKey: .cwd),
-        model: try wire.decodeIfPresent(ChatModel.self, forKey: .model))
+        model: try wire.decodeIfPresent(ChatModel.self, forKey: .model),
+        agentId: try wire.decodeIfPresent(String.self, forKey: .agentId),
+        allowsQuestions: try wire.decodeIfPresent(Bool.self, forKey: .allowsQuestions) ?? false)
+    case .renameSession:
+      self = .renameSession(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        title: try wire.decode(String.self, forKey: .title))
+    case .setSessionArchived:
+      self = .setSessionArchived(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        archived: try wire.decode(Bool.self, forKey: .archived))
+    case .setSessionModel:
+      self = .setSessionModel(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        model: try wire.decode(ChatModel.self, forKey: .model))
+    case .deleteSession:
+      self = .deleteSession(sessionId: try wire.decode(String.self, forKey: .sessionId))
     case .history:
       self = .history(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -61,6 +117,12 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .stop(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId))
+    case .respondToQuestion:
+      self = .respondToQuestion(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        requestId: try wire.decode(String.self, forKey: .requestId),
+        callId: try wire.decode(String.self, forKey: .callId),
+        answers: try wire.decodeIfPresent([ChatQuestionAnswer].self, forKey: .answers))
     }
   }
 
@@ -68,16 +130,43 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     var wire = encoder.container(keyedBy: Key.self)
     try wire.encode(kind, forKey: .type)
     switch self {
-    case .listProviders, .listSessions: break
+    case .listProviders, .listAgents, .listSessions: break
     case .saveProvider(let draft):
       try wire.encodeIfPresent(draft.id, forKey: .id)
       try wire.encode(draft.name, forKey: .name)
       try wire.encode(draft.baseURL, forKey: .baseUrl)
       try wire.encode(draft.modelId, forKey: .modelId)
       try wire.encodeIfPresent(draft.apiKey, forKey: .apiKey)
-    case .createSession(let cwd, let model):
+    case .agentProfile(let agentId):
+      try wire.encode(agentId, forKey: .agentId)
+    case .updateAgent(let agentId, let name, let description, let systemPrompt):
+      try wire.encode(agentId, forKey: .agentId)
+      try wire.encode(name, forKey: .name)
+      try wire.encode(description, forKey: .description)
+      try wire.encode(systemPrompt, forKey: .systemPrompt)
+    case .setAgentEnabled(let agentId, let enabled):
+      try wire.encode(agentId, forKey: .agentId)
+      try wire.encode(enabled, forKey: .enabled)
+    case .createAgent(let name, let description, let systemPrompt):
+      try wire.encode(name, forKey: .name)
+      try wire.encode(description, forKey: .description)
+      try wire.encode(systemPrompt, forKey: .systemPrompt)
+    case .createSession(let cwd, let model, let agentId, let allowsQuestions):
       try wire.encode(cwd, forKey: .cwd)
       try wire.encodeIfPresent(model, forKey: .model)
+      try wire.encodeIfPresent(agentId, forKey: .agentId)
+      if allowsQuestions { try wire.encode(true, forKey: .allowsQuestions) }
+    case .renameSession(let sessionId, let title):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(title, forKey: .title)
+    case .setSessionArchived(let sessionId, let archived):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(archived, forKey: .archived)
+    case .setSessionModel(let sessionId, let model):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(model, forKey: .model)
+    case .deleteSession(let sessionId):
+      try wire.encode(sessionId, forKey: .sessionId)
     case .history(let sessionId, let branchId, let after):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -89,6 +178,11 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .stop(let sessionId, let branchId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
+    case .respondToQuestion(let sessionId, let requestId, let callId, let answers):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(requestId, forKey: .requestId)
+      try wire.encode(callId, forKey: .callId)
+      try wire.encodeIfPresent(answers, forKey: .answers)
     }
   }
 }
@@ -96,21 +190,41 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
 public enum ChatResult: Equatable, Sendable {
   case listProviders([ChatProvider])
   case saveProvider(ChatProvider)
+  case listAgents([ChatAgent])
+  case agentProfile(ChatAgentProfile)
+  case createAgent(ChatAgent)
+  case updateAgent(ChatAgent)
+  case setAgentEnabled(ChatAgent)
   case listSessions([ChatSession])
   case createSession(ChatSession)
+  case renameSession(ChatSession)
+  case setSessionArchived(ChatSession)
+  case setSessionModel(ChatSession)
+  case deleteSession
   case history(ChatHistory)
   case submit
   case stop
+  case respondToQuestion
 
   var kind: ChatOperation {
     switch self {
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
+    case .listAgents: return .listAgents
+    case .agentProfile: return .agentProfile
+    case .createAgent: return .createAgent
+    case .updateAgent: return .updateAgent
+    case .setAgentEnabled: return .setAgentEnabled
     case .listSessions: return .listSessions
     case .createSession: return .createSession
+    case .renameSession: return .renameSession
+    case .setSessionArchived: return .setSessionArchived
+    case .setSessionModel: return .setSessionModel
+    case .deleteSession: return .deleteSession
     case .history: return .history
     case .submit: return .submit
     case .stop: return .stop
+    case .respondToQuestion: return .respondToQuestion
     }
   }
 
@@ -119,14 +233,27 @@ public enum ChatResult: Equatable, Sendable {
     switch kind {
     case .listProviders: self = .listProviders(try value.decode([ChatProvider].self))
     case .saveProvider: self = .saveProvider(try value.decode(ChatProvider.self))
+    case .listAgents: self = .listAgents(try value.decode([ChatAgent].self))
+    case .agentProfile: self = .agentProfile(try value.decode(ChatAgentProfile.self))
+    case .createAgent: self = .createAgent(try value.decode(ChatAgent.self))
+    case .updateAgent: self = .updateAgent(try value.decode(ChatAgent.self))
+    case .setAgentEnabled: self = .setAgentEnabled(try value.decode(ChatAgent.self))
     case .listSessions: self = .listSessions(try value.decode([ChatSession].self))
     case .createSession: self = .createSession(try value.decode(ChatSession.self))
+    case .renameSession: self = .renameSession(try value.decode(ChatSession.self))
+    case .setSessionArchived: self = .setSessionArchived(try value.decode(ChatSession.self))
+    case .setSessionModel: self = .setSessionModel(try value.decode(ChatSession.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
-    case .submit, .stop:
+    case .deleteSession, .submit, .stop, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
       }
-      self = kind == .submit ? .submit : .stop
+      switch kind {
+      case .deleteSession: self = .deleteSession
+      case .submit: self = .submit
+      case .respondToQuestion: self = .respondToQuestion
+      default: self = .stop
+      }
     }
   }
 
@@ -135,10 +262,16 @@ public enum ChatResult: Equatable, Sendable {
     switch self {
     case .listProviders(let providers): try value.encode(providers)
     case .saveProvider(let provider): try value.encode(provider)
+    case .listAgents(let agents): try value.encode(agents)
+    case .agentProfile(let profile): try value.encode(profile)
+    case .createAgent(let agent), .updateAgent(let agent), .setAgentEnabled(let agent):
+      try value.encode(agent)
     case .listSessions(let sessions): try value.encode(sessions)
-    case .createSession(let session): try value.encode(session)
+    case .createSession(let session), .renameSession(let session), .setSessionArchived(let session),
+      .setSessionModel(let session):
+      try value.encode(session)
     case .history(let history): try value.encode(history)
-    case .submit, .stop: try value.encodeNil()
+    case .deleteSession, .submit, .stop, .respondToQuestion: try value.encodeNil()
     }
   }
 }

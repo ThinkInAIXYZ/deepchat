@@ -118,7 +118,9 @@ struct IsBusy {
     branch_id: String,
 }
 
-async fn has_busy_timeline_activity(metadata: &DeepChatInputMetadata) -> Result<bool, RpcError> {
+pub(crate) async fn has_busy_timeline_activity(
+    metadata: &DeepChatInputMetadata,
+) -> Result<bool, RpcError> {
     let active_turn = crate::facts::and(vec![
         crate::facts::equal("kind", json!("turn/start")),
         json!({"op":"not","condition":{"op":"exists","condition":crate::facts::and(vec![

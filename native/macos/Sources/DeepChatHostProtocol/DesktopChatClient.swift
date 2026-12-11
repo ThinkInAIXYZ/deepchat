@@ -36,10 +36,29 @@ public struct ChatProviderDraft: Equatable, Sendable, CustomDebugStringConvertib
   public var debugDescription: String { "ChatProviderDraft(<redacted>)" }
 }
 
+public struct ChatAgent: Codable, Equatable, Identifiable, Sendable {
+  public let id: String
+  public let name: String
+  public let description: String
+  public let isDefault: Bool
+  public let isEnabled: Bool
+}
+
+public struct ChatAgentProfile: Codable, Equatable, Sendable, CustomDebugStringConvertible {
+  public let agent: ChatAgent
+  public let systemPrompt: String
+
+  public var debugDescription: String { "ChatAgentProfile(<redacted>)" }
+}
+
 public struct ChatSession: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let title: String
   public let cwd: String
+  public let isArchived: Bool
+  public let model: ChatModel?
+  public let agentId: String?
+  public let allowsQuestions: Bool?
 }
 
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
@@ -49,6 +68,51 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public let sequence: UInt64
 }
 
+public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
+  public enum Kind: String, Codable, Sendable { case requested, running, succeeded, failed }
+
+  public let id: String
+  public let sequence: UInt64
+  public let requestId: String
+  public let callId: String
+  public let kind: Kind
+  public let name: String?
+}
+
+public struct ChatPendingQuestion: Codable, Equatable, Identifiable, Sendable {
+  public let id: String
+  public let requestId: String
+  public let callId: String
+  public let questions: [ChatQuestion]
+}
+
+public struct ChatQuestion: Codable, Equatable, Identifiable, Sendable {
+  public let id: String
+  public let question: String
+  public let header: String?
+  public let options: [ChatQuestionOption]
+  public let multiSelect: Bool
+  public let allowCustom: Bool
+}
+
+public struct ChatQuestionOption: Codable, Equatable, Identifiable, Sendable {
+  public let label: String
+  public let description: String?
+  public var id: String { label }
+}
+
+public struct ChatQuestionAnswer: Codable, Equatable, Sendable {
+  public let questionId: String
+  public let selected: [String]
+  public let custom: String?
+
+  public init(questionId: String, selected: [String], custom: String? = nil) {
+    self.questionId = questionId
+    self.selected = selected
+    self.custom = custom
+  }
+}
+
 public struct ChatHistory: Codable, Equatable, Sendable {
   public let messages: [ChatMessage]
   public let through: UInt64
@@ -56,6 +120,9 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public let isRunning: Bool
   public let failure: String?
   public let liveText: String?
+  public let toolActivity: [ChatToolActivity]?
+  public let toolActivityTruncated: Bool?
+  public let pendingQuestions: [ChatPendingQuestion]?
 }
 
 /// Scoped operations; the client never connects to app-server's internal endpoint.
@@ -78,16 +145,76 @@ public final class DesktopChatClient {
     return provider
   }
 
+  public func agents() throws -> [ChatAgent] {
+    guard case .listAgents(let agents) = try call(.listAgents) else { throw unexpected() }
+    return agents
+  }
+
+  public func agentProfile(agentId: String) throws -> ChatAgentProfile {
+    guard case .agentProfile(let profile) = try call(.agentProfile(agentId: agentId)),
+      profile.agent.id == agentId else { throw unexpected() }
+    return profile
+  }
+
+  public func createAgent(name: String, description: String, systemPrompt: String) throws -> ChatAgent {
+    guard case .createAgent(let agent) = try call(.createAgent(
+      name: name, description: description, systemPrompt: systemPrompt)), !agent.isDefault, agent.isEnabled
+    else { throw unexpected() }
+    return agent
+  }
+
+  public func updateAgent(
+    agentId: String, name: String, description: String, systemPrompt: String
+  ) throws -> ChatAgent {
+    guard case .updateAgent(let agent) = try call(.updateAgent(
+      agentId: agentId, name: name, description: description, systemPrompt: systemPrompt)),
+      agent.id == agentId, !agent.isDefault else { throw unexpected() }
+    return agent
+  }
+
+  public func setAgentEnabled(agentId: String, enabled: Bool) throws -> ChatAgent {
+    guard case .setAgentEnabled(let agent) = try call(.setAgentEnabled(agentId: agentId, enabled: enabled)),
+      agent.id == agentId, !agent.isDefault, agent.isEnabled == enabled else { throw unexpected() }
+    return agent
+  }
+
   public func sessions() throws -> [ChatSession] {
     guard case .listSessions(let sessions) = try call(.listSessions) else { throw unexpected() }
     return sessions
   }
 
-  public func createSession(cwd: String, model: ChatModel? = nil) throws -> ChatSession {
-    guard case .createSession(let session) = try call(.createSession(cwd: cwd, model: model)) else {
+  public func createSession(
+    cwd: String, model: ChatModel? = nil, agentId: String? = nil, allowsQuestions: Bool = false
+  ) throws -> ChatSession {
+    guard case .createSession(let session) = try call(.createSession(
+      cwd: cwd, model: model, agentId: agentId, allowsQuestions: allowsQuestions)),
+      (agentId == nil || session.agentId == agentId),
+      (session.allowsQuestions ?? false) == allowsQuestions else {
       throw unexpected()
     }
     return session
+  }
+
+  public func renameSession(sessionId: String, title: String) throws -> ChatSession {
+    guard case .renameSession(let session) = try call(.renameSession(sessionId: sessionId, title: title)),
+      session.id == sessionId else { throw unexpected() }
+    return session
+  }
+
+  public func setSessionArchived(sessionId: String, archived: Bool) throws -> ChatSession {
+    guard case .setSessionArchived(let session) = try call(.setSessionArchived(sessionId: sessionId, archived: archived)),
+      session.id == sessionId, session.isArchived == archived else { throw unexpected() }
+    return session
+  }
+
+  public func setSessionModel(sessionId: String, model: ChatModel) throws -> ChatSession {
+    guard case .setSessionModel(let session) = try call(.setSessionModel(sessionId: sessionId, model: model)),
+      session.id == sessionId, session.model == model, !session.isArchived else { throw unexpected() }
+    return session
+  }
+
+  public func deleteSession(sessionId: String) throws {
+    guard case .deleteSession = try call(.deleteSession(sessionId: sessionId)) else { throw unexpected() }
   }
 
   public func history(sessionId: String, branchId: String = "main", after: UInt64 = 0) throws -> ChatHistory {
@@ -95,7 +222,9 @@ public final class DesktopChatClient {
       throw unexpected()
     }
     guard page.through >= after, !page.hasMore || page.through > after,
-      page.messages.allSatisfy({ $0.sequence > after && $0.sequence <= page.through })
+      page.messages.allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
+      (page.toolActivity ?? []).allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
+      !page.hasMore || (page.pendingQuestions ?? []).isEmpty
     else { throw unexpected() }
     return page
   }
@@ -108,6 +237,16 @@ public final class DesktopChatClient {
 
   public func stop(sessionId: String, branchId: String = "main") throws {
     guard case .stop = try call(.stop(sessionId: sessionId, branchId: branchId)) else { throw unexpected() }
+  }
+
+  /// Pass nil answers to decline without sending an answer to the model.
+  public func respondToQuestion(
+    sessionId: String, requestId: String, callId: String, answers: [ChatQuestionAnswer]?
+  ) throws {
+    guard case .respondToQuestion = try call(.respondToQuestion(
+      sessionId: sessionId, requestId: requestId, callId: callId, answers: answers)) else {
+      throw unexpected()
+    }
   }
 
   // A failed or timed-out mutation may already have committed. Never replay it implicitly.

@@ -1,19 +1,31 @@
 //! Native chat actions. The UI cannot supply an App Server method or wire payload.
-use crate::desktop_protocol::{ChatAction, MAX_FRAME_BYTES};
+use crate::desktop_agent_settings::{self, AgentProfile};
+use crate::{
+    desktop_protocol::{ChatAction, MAX_FRAME_BYTES},
+    inputs::{DeepChatInputMetadata, has_busy_timeline_activity},
+};
 use dim_agent_runtime::{
-    InputSnapshot, ModelProgress, QueryFilter, QueryOperand, QueryOrder, QueryOrderKey,
-    QueryOutput, QueryPage, QueryPick, QuerySelect, QuerySpec, SessionConfig, TimelineKey,
-    TimelineQueryDirection, TimelineReadScope, TimelineReadSegment, TimelineStore,
+    CollaborationRole, InputSnapshot, ModelProgress, PermissionPolicy, QueryFilter, QueryOperand,
+    QueryOrder, QueryOrderKey, QueryOutput, QueryPage, QueryPick, QuerySelect, QuerySpec,
+    SessionConfig, TimelineKey, TimelineQueryDirection, TimelineReadScope, TimelineReadSegment,
+    TimelineStore,
 };
 use dim_agent_types::{CatalogCapabilities, ContentBlock, EventKind, MessagePart, TurnOutcome};
 use dim_app_server::{
     AgentIndex,
     model_catalog::{ModelEntry, ModelStatus},
     provider::{CreateProvider, ManagementProvider, ProviderError, ProviderPatch, ProviderService},
-    storage::SessionStore,
+    storage::{MetadataError, SessionStore, Title, TitleSource},
 };
 use serde_json::{Value, json};
-use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fs, io,
+    num::NonZeroU64,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -21,9 +33,11 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const PAGE_SIZE: u64 = 64;
+const QUESTION_TOOL: &str = "ask_user";
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 const UNAVAILABLE: &str = "The chat service is not available. Try again or restart the host.";
+const ARCHIVES_UNAVAILABLE: &str = "Could not access archived conversations.";
 const GENERATION_FAILED: &str =
     "The model did not complete its response. Check the provider configuration and try again.";
 type ChatResult = Result<Value, &'static str>;
@@ -31,6 +45,9 @@ type ChatResult = Result<Value, &'static str>;
 #[derive(Clone)]
 pub(crate) struct Chat {
     pub(crate) runtime_socket: PathBuf,
+    pub(crate) archives: PathBuf,
+    pub(crate) agent_settings: PathBuf,
+    pub(crate) chat_mutations: Arc<tokio::sync::Mutex<()>>,
     pub(crate) providers: Arc<ProviderService>,
     pub(crate) index: Arc<AgentIndex>,
     pub(crate) store: Arc<SessionStore>,
@@ -74,17 +91,59 @@ impl Chat {
                 self.save_provider(id, name, base_url, model_id, api_key, cancel)
                     .await
             }
+            ChatAction::ListAgents => self.agents(),
+            ChatAction::AgentProfile { agent_id } => self.agent_profile(&agent_id),
+            ChatAction::CreateAgent {
+                name,
+                description,
+                system_prompt,
+            } => self.create_agent(&name, &description, &system_prompt).await,
+            ChatAction::UpdateAgent {
+                agent_id,
+                name,
+                description,
+                system_prompt,
+            } => {
+                let profile = AgentProfile::validated(&name, &description, &system_prompt)?;
+                let _mutation = self.chat_mutations.lock().await;
+                self.change_agent(&agent_id, |settings| settings.profile = Some(profile))
+            }
+            ChatAction::SetAgentEnabled { agent_id, enabled } => {
+                let _mutation = self.chat_mutations.lock().await;
+                self.change_agent(&agent_id, |settings| settings.disabled = !enabled)
+            }
             ChatAction::ListSessions => self.sessions().await,
-            ChatAction::CreateSession { cwd, model } => {
+            ChatAction::CreateSession {
+                cwd,
+                model,
+                agent_id,
+                allows_questions,
+            } => {
                 if cwd.is_empty() {
                     return Err("Choose a workspace folder first.");
                 }
+                let _mutation = self.chat_mutations.lock().await;
+                let agent_id = agent_id.as_deref().unwrap_or(self.index.default_agent_id());
+                if !self.is_public_agent(agent_id) {
+                    return Err("Choose an available agent.");
+                }
+                let settings = desktop_agent_settings::load(&self.agent_settings)?;
+                let options = settings
+                    .get(agent_id)
+                    .filter(|_| agent_id != self.index.default_agent_id());
+                if options.is_some_and(|options| options.disabled) {
+                    return Err("This agent is disabled for new conversations.");
+                }
                 let mut params = json!({
                     "cwd": cwd,
-                    "tools": [],
-                    "interactive": false,
+                    "agentId": agent_id,
+                    "tools": if allows_questions { vec![QUESTION_TOOL] } else { vec![] },
+                    "interactive": allows_questions,
                     "permissionPolicy": { "preset": "read-only" },
                 });
+                if let Some(profile) = options.and_then(|options| options.profile.as_ref()) {
+                    params["systemPrompt"] = json!(profile.system_prompt);
+                }
                 if let Some(model) = model {
                     params["model"] =
                         json!({ "provider": model.provider_id, "modelId": model.model_id });
@@ -99,7 +158,176 @@ impl Chat {
                     .session(id)
                     .map(|(_, session)| session.config().cwd.clone())
                     .unwrap_or(cwd);
-                Ok(json!({ "id": id, "title": "New Chat", "cwd": cwd }))
+                Ok(session_row(
+                    id,
+                    None,
+                    &cwd,
+                    false,
+                    session_model(&reply["model"]),
+                    agent_id,
+                    allows_questions,
+                ))
+            }
+            ChatAction::RenameSession { session_id, title } => {
+                let trimmed = title.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+                if trimmed.is_empty()
+                    || trimmed.chars().count() > 80
+                    || title
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err("Enter a one-line title of 1 to 80 characters.");
+                }
+                let _mutation = self.chat_mutations.lock().await;
+                let config = self.chat_config(&session_id).await?;
+                let agent_id = self.session_agent(&session_id).await?;
+                let archived = self.is_archived(&session_id)?;
+                let model = self
+                    .effective_model(
+                        &session_id,
+                        model_row(&config.model.provider_id, &config.model.model_id),
+                    )
+                    .await?;
+                let title = Title {
+                    text: trimmed.into(),
+                    source: TitleSource::Manual,
+                };
+                for _ in 0..4 {
+                    let metadata = self
+                        .store
+                        .metadata(&session_id)
+                        .await
+                        .map_err(|_| UNAVAILABLE)?;
+                    match self
+                        .store
+                        .set_title(&session_id, metadata.revision, Some(title.clone()))
+                        .await
+                    {
+                        Ok(_) => {
+                            return Ok(session_row(
+                                &session_id,
+                                Some(trimmed),
+                                &config.cwd,
+                                archived,
+                                model,
+                                &agent_id,
+                                config.interactive,
+                            ));
+                        }
+                        Err(MetadataError::Conflict) => continue,
+                        Err(_) => return Err(UNAVAILABLE),
+                    }
+                }
+                Err("The conversation title changed. Refresh and try again.")
+            }
+            ChatAction::SetSessionArchived {
+                session_id,
+                archived,
+            } => {
+                let _mutation = self.chat_mutations.lock().await;
+                let config = self.chat_config(&session_id).await?;
+                let agent_id = self.session_agent(&session_id).await?;
+                if archived && self.is_running(&session_id, "main").await? {
+                    return Err("Stop the response before archiving this conversation.");
+                }
+                let title = self
+                    .store
+                    .metadata(&session_id)
+                    .await
+                    .map_err(|_| UNAVAILABLE)?
+                    .title;
+                let model = self
+                    .effective_model(
+                        &session_id,
+                        model_row(&config.model.provider_id, &config.model.model_id),
+                    )
+                    .await?;
+                self.set_archived(&session_id, archived)?;
+                Ok(session_row(
+                    &session_id,
+                    title.as_ref().map(|title| title.text.as_str()),
+                    &config.cwd,
+                    archived,
+                    model,
+                    &agent_id,
+                    config.interactive,
+                ))
+            }
+            ChatAction::SetSessionModel { session_id, model } => {
+                let _mutation = self.chat_mutations.lock().await;
+                let config = self.chat_config(&session_id).await?;
+                let agent_id = self.session_agent(&session_id).await?;
+                if self.is_archived(&session_id)? {
+                    return Err("Restore this conversation before changing its model.");
+                }
+                if self.is_running(&session_id, "main").await? {
+                    return Err("Stop the response before changing its model.");
+                }
+                let provider = self
+                    .providers
+                    .management(Some(model.provider_id.clone()), cancel)
+                    .await
+                    .map_err(provider_error)?;
+                if !provider.providers.iter().any(|provider| {
+                    provider.provider_id == model.provider_id
+                        && provider_rows(provider)
+                            .iter()
+                            .any(|row| row["modelId"].as_str() == Some(&model.model_id))
+                }) {
+                    return Err("Select a model available in desktop settings.");
+                }
+                let title = self
+                    .store
+                    .metadata(&session_id)
+                    .await
+                    .map_err(|_| UNAVAILABLE)?
+                    .title;
+                let reply = Runtime::connect(&self.runtime_socket)
+                    .await?
+                    .call(
+                        Method::UpdateModel,
+                        json!({
+                            "sessionId": session_id,
+                            "branchId": "main",
+                            "providerId": model.provider_id,
+                            "modelId": model.model_id,
+                        }),
+                    )
+                    .await?;
+                Ok(session_row(
+                    &session_id,
+                    title.as_ref().map(|title| title.text.as_str()),
+                    &config.cwd,
+                    false,
+                    session_model(&reply["model"]),
+                    &agent_id,
+                    config.interactive,
+                ))
+            }
+            ChatAction::DeleteSession { session_id } => {
+                let _mutation = self.chat_mutations.lock().await;
+                let present = self.stored_chat_config(&session_id).await?.is_some();
+                let archived = self.is_archived(&session_id)?;
+                if present {
+                    if self.is_running(&session_id, "main").await? {
+                        return Err("Stop the response before deleting this conversation.");
+                    }
+                    let reply = Runtime::connect(&self.runtime_socket)
+                        .await?
+                        .call(
+                            Method::Delete,
+                            json!({ "sessionId": session_id, "requireInactive": true }),
+                        )
+                        .await?;
+                    if reply["deleted"].as_bool().is_none() {
+                        return Err(Method::Delete.failure());
+                    }
+                }
+                if archived {
+                    self.set_archived(&session_id, false)
+                        .map_err(|_| "The conversation was deleted, but its archive marker could not be removed. Refresh and try again.")?;
+                }
+                Ok(Value::Null)
             }
             ChatAction::History {
                 session_id,
@@ -115,16 +343,10 @@ impl Chat {
                 if text.trim().is_empty() || text.len() > 256 * 1024 {
                     return Err("Enter a non-empty message under 256 KB.");
                 }
-                let config = self
-                    .store
-                    .session_config_text(&session_id)
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
-                let config: SessionConfig =
-                    serde_json::from_str(&config.ok_or("Conversation not found.")?)
-                        .map_err(|_| "This conversation cannot be used for text chat.")?;
-                if !config.tools.as_ref().is_some_and(Vec::is_empty) || config.interactive {
-                    return Err("This conversation is not configured for tool-free text chat.");
+                let _mutation = self.chat_mutations.lock().await;
+                self.chat_config(&session_id).await?;
+                if self.is_archived(&session_id)? {
+                    return Err("Restore this conversation before sending a message.");
                 }
                 let submission_id =
                     uuid::Uuid::parse_str(request_id).unwrap_or_else(|_| uuid::Uuid::new_v4());
@@ -147,6 +369,7 @@ impl Chat {
                 branch_id,
             } => {
                 check_main(&session_id, &branch_id)?;
+                self.chat_config(&session_id).await?;
                 Runtime::connect(&self.runtime_socket)
                     .await?
                     .call(
@@ -158,7 +381,172 @@ impl Chat {
                     .await?;
                 Ok(Value::Null)
             }
+            ChatAction::RespondToQuestion {
+                session_id,
+                request_id,
+                call_id,
+                answers,
+            } => {
+                self.respond_to_question(&session_id, &request_id, &call_id, answers)
+                    .await
+            }
         }
+    }
+
+    async fn respond_to_question(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        call_id: &str,
+        answers: Option<Vec<crate::desktop_protocol::ChatQuestionAnswer>>,
+    ) -> ChatResult {
+        if !valid_activity_field(request_id) || !valid_activity_field(call_id) {
+            return Err("Select a pending question.");
+        }
+        let _mutation = self.chat_mutations.lock().await;
+        let config = self.chat_config(session_id).await?;
+        if !config.interactive || self.is_archived(session_id)? {
+            return Err("This conversation does not accept answers.");
+        }
+        let mut params = json!({
+            "sessionId": session_id, "branchId": "main", "requestId": request_id, "callId": call_id,
+        });
+        if let Some(answers) = answers {
+            if !(1..=4).contains(&answers.len())
+                || answers.iter().any(|answer| {
+                    !valid_activity_field(&answer.question_id)
+                        || answer.selected.len() > 6
+                        || answer.selected.iter().any(|label| label.len() > 1024)
+                        || answer
+                            .custom
+                            .as_ref()
+                            .is_some_and(|text| text.len() > 4096 || text.contains('\0'))
+                })
+            {
+                return Err("The answer is invalid or too long.");
+            }
+            params["answers"] = json!(answers);
+        } else {
+            params["declined"] = json!(true);
+        }
+        Runtime::connect(&self.runtime_socket)
+            .await?
+            .call(Method::RespondToQuestion, params)
+            .await?;
+        Ok(Value::Null)
+    }
+
+    fn agents(&self) -> ChatResult {
+        let settings = desktop_agent_settings::load(&self.agent_settings)?;
+        let mut agents = self.index.list();
+        for agent in &mut agents {
+            if let Some(profile) = (!agent.default)
+                .then(|| settings.get(&agent.agent_id))
+                .flatten()
+                .and_then(|options| options.profile.as_ref())
+            {
+                agent.name.clone_from(&profile.name);
+                agent.description.clone_from(&profile.description);
+            }
+        }
+        agents.sort_by(|a, b| {
+            b.default
+                .cmp(&a.default)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.agent_id.cmp(&b.agent_id))
+        });
+        Ok(Value::Array(
+            agents
+                .into_iter()
+                .map(|agent| {
+                    let enabled = agent.default
+                        || !settings
+                            .get(&agent.agent_id)
+                            .is_some_and(|options| options.disabled);
+                    agent_row(
+                        &agent.agent_id,
+                        &agent.name,
+                        &agent.description,
+                        agent.default,
+                        enabled,
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    fn agent_profile(&self, id: &str) -> ChatResult {
+        let host = self
+            .index
+            .host(Some(id))
+            .filter(|host| host.owner.is_none())
+            .ok_or("Choose an available agent.")?;
+        let settings = desktop_agent_settings::load(&self.agent_settings)?;
+        let (agent, prompt) = effective_agent(id, &host.profile, host.default, settings.get(id));
+        Ok(json!({ "agent": agent, "systemPrompt": prompt }))
+    }
+
+    fn change_agent(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut desktop_agent_settings::AgentSettings),
+    ) -> ChatResult {
+        let host = self
+            .index
+            .host(Some(id))
+            .filter(|host| host.owner.is_none())
+            .ok_or("Choose an available agent.")?;
+        if host.default {
+            return Err("The default agent cannot be changed.");
+        }
+        let mut settings = desktop_agent_settings::load(&self.agent_settings)?;
+        let options = settings.entry(id.to_owned()).or_default();
+        change(options);
+        let (agent, _) = effective_agent(id, &host.profile, host.default, Some(options));
+        if !options.disabled && options.profile.is_none() {
+            settings.remove(id);
+        }
+        desktop_agent_settings::save(&self.agent_settings, &settings)?;
+        Ok(agent)
+    }
+
+    async fn create_agent(&self, name: &str, description: &str, system_prompt: &str) -> ChatResult {
+        let profile = AgentProfile::validated(name, description, system_prompt)?;
+        let reply = Runtime::connect(&self.runtime_socket)
+            .await?
+            .call(
+                Method::CreateAgent,
+                json!({ "profile": {
+                    "name": profile.name,
+                    "description": profile.description,
+                    "systemPrompt": profile.system_prompt,
+                    "tools": [],
+                } }),
+            )
+            .await?;
+        let id = reply["agentId"].as_str().ok_or(UNAVAILABLE)?;
+        Ok(agent_row(
+            id,
+            &profile.name,
+            &profile.description,
+            false,
+            true,
+        ))
+    }
+
+    fn is_public_agent(&self, id: &str) -> bool {
+        self.index
+            .host(Some(id))
+            .is_some_and(|host| host.owner.is_none())
+    }
+
+    async fn session_agent(&self, id: &str) -> Result<String, &'static str> {
+        self.store
+            .owner(id)
+            .await
+            .map_err(|_| UNAVAILABLE)?
+            .filter(|id| self.is_public_agent(id))
+            .ok_or("Conversation not found.")
     }
 
     async fn sessions(&self) -> ChatResult {
@@ -169,9 +557,28 @@ impl Chat {
             let result = rpc.call(Method::Catalog, params.clone()).await?;
             let rows = result["sessions"].as_array().ok_or(UNAVAILABLE)?;
             for row in rows {
+                let agent_id = row["agentId"].as_str().ok_or(UNAVAILABLE)?;
+                if !self.is_public_agent(agent_id) {
+                    continue;
+                }
                 let id = row["sessionId"].as_str().ok_or(UNAVAILABLE)?;
+                let Some(config) = self.recorded_chat_config(id).await? else {
+                    continue;
+                };
+                if !supported_chat(&config) {
+                    continue;
+                }
                 let cwd = row["cwd"].as_str().ok_or(UNAVAILABLE)?;
-                sessions.push(json!({ "id": id, "title": row["title"].as_str().filter(|title| !title.is_empty()).unwrap_or("New Chat"), "cwd": cwd }));
+                sessions.push(session_row(
+                    id,
+                    row["title"].as_str(),
+                    cwd,
+                    self.is_archived(id)?,
+                    self.effective_model(id, session_model(&row["model"]))
+                        .await?,
+                    agent_id,
+                    config.interactive,
+                ));
             }
             match result["nextCursor"].as_str() {
                 Some(cursor) if params["cursor"].as_str() != Some(cursor) => {
@@ -183,21 +590,179 @@ impl Chat {
         }
     }
 
+    async fn effective_model(&self, id: &str, initial: Value) -> ChatResult {
+        // Catalog and SessionConfig describe the creation model. Dim records the
+        // adopted selection on main, independently of whether the session is loaded.
+        let store = self.store.timeline_store();
+        let key = TimelineKey {
+            session_id: id.into(),
+            branch_id: "main".into(),
+        };
+        let through = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        if through == 0 {
+            return Ok(initial);
+        }
+        let scope = TimelineReadScope {
+            key,
+            through,
+            segments: vec![TimelineReadSegment {
+                branch_id: "main".into(),
+                from: 1,
+                through,
+                stored_through: through,
+                tail: vec![],
+            }],
+        };
+        let query = QuerySpec {
+            filter: Some(QueryFilter::In {
+                value: QueryOperand::Field {
+                    path: "kind".into(),
+                },
+                values: vec![json!("context/configured")],
+            }),
+            select: QuerySelect::Events,
+            group_by: vec![],
+            pick: Some(QueryPick::Last),
+            order_by: vec![],
+        };
+        let page = QueryPage {
+            limit: NonZeroU64::MIN,
+            after: None,
+        };
+        let result = store
+            .query(&scope, &query, Some(&page))
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let QueryOutput::Events { events } = result.result else {
+            return Err(UNAVAILABLE);
+        };
+        Ok(match events.first().map(|event| &event.event.kind) {
+            Some(EventKind::ContextConfigured(data)) => {
+                model_row(&data.settings.provider_id, &data.settings.model_id)
+            }
+            _ => initial,
+        })
+    }
+
+    async fn chat_config(&self, id: &str) -> Result<SessionConfig, &'static str> {
+        self.stored_chat_config(id)
+            .await?
+            .ok_or("Conversation not found.")
+    }
+
+    async fn stored_chat_config(&self, id: &str) -> Result<Option<SessionConfig>, &'static str> {
+        let config = self.recorded_chat_config(id).await?;
+        if config
+            .as_ref()
+            .is_some_and(|config| !supported_chat(config))
+        {
+            return Err("This conversation has unsupported tools or permissions.");
+        }
+        Ok(config)
+    }
+
+    async fn recorded_chat_config(&self, id: &str) -> Result<Option<SessionConfig>, &'static str> {
+        if archive_id(id).is_none() {
+            return Err("Conversation not found.");
+        }
+        let Some(config) = self
+            .store
+            .session_config_text(id)
+            .await
+            .map_err(|_| UNAVAILABLE)?
+        else {
+            return Ok(None);
+        };
+        self.session_agent(id).await?;
+        let config: SessionConfig = serde_json::from_str(&config)
+            .map_err(|_| "This conversation cannot be used for text chat.")?;
+        Ok(Some(config))
+    }
+
+    fn archives_exist(&self) -> Result<bool, &'static str> {
+        match fs::symlink_metadata(&self.archives) {
+            Ok(metadata) if metadata.is_dir() && metadata.mode() & 0o077 == 0 => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            _ => Err(ARCHIVES_UNAVAILABLE),
+        }
+    }
+
+    fn is_archived(&self, id: &str) -> Result<bool, &'static str> {
+        let Some(id) = archive_id(id) else {
+            return Ok(false);
+        };
+        if !self.archives_exist()? {
+            return Ok(false);
+        }
+        match fs::symlink_metadata(self.archives.join(id)) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == 0 => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            _ => Err(ARCHIVES_UNAVAILABLE),
+        }
+    }
+
+    fn set_archived(&self, id: &str, archived: bool) -> Result<(), &'static str> {
+        let id = archive_id(id).ok_or("Conversation not found.")?;
+        if self.is_archived(&id)? == archived {
+            return Ok(());
+        }
+        if archived {
+            if !self.archives_exist()? {
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&self.archives)
+                    .map_err(|_| ARCHIVES_UNAVAILABLE)?;
+            }
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(self.archives.join(&id))
+                .map_err(|_| ARCHIVES_UNAVAILABLE)?;
+        } else {
+            fs::remove_file(self.archives.join(&id)).map_err(|_| ARCHIVES_UNAVAILABLE)?;
+        }
+        Ok(())
+    }
+
+    async fn is_running(&self, session_id: &str, branch_id: &str) -> Result<bool, &'static str> {
+        let Some((_, session)) = self.index.session(session_id) else {
+            return Ok(false);
+        };
+        let running = || {
+            session
+                .state(branch_id)
+                .is_ok_and(|state| state.running || state.stopping)
+        };
+        if running() {
+            return Ok(true);
+        }
+        if !session
+            .get::<InputSnapshot>(branch_id)
+            .ok()
+            .flatten()
+            .is_some_and(|input| input.queued > 0)
+        {
+            return Ok(running());
+        }
+        // Dim counts context-only Append inputs, even though they cannot start a turn.
+        let metadata = session
+            .service::<DeepChatInputMetadata>(branch_id)
+            .map_err(|_| UNAVAILABLE)?;
+        let busy = has_busy_timeline_activity(&metadata)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(busy || running())
+    }
+
     async fn history(&self, session_id: String, branch_id: String, after: u64) -> ChatResult {
         check_main(&session_id, &branch_id)?;
-        let running = || {
-            self.index.session(&session_id).is_some_and(|(_, session)| {
-                session
-                    .state(&branch_id)
-                    .is_ok_and(|state| state.running || state.stopping)
-                    || session
-                        .get::<InputSnapshot>(&branch_id)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|input| input.queued > 0)
-            })
-        };
-        let initially_running = running();
+        let config = self.chat_config(&session_id).await?;
+        let initially_running = self.index.session(&session_id).is_some_and(|(_, session)| {
+            session
+                .state(&branch_id)
+                .is_ok_and(|state| state.running || state.stopping)
+        });
         let progress = self
             .index
             .session(&session_id)
@@ -216,6 +781,7 @@ impl Chat {
         }
         let through = head.min(after.saturating_add(PAGE_SIZE));
         let mut messages = Vec::new();
+        let mut activity = ToolActivityPage::default();
         let mut failure = None;
         if through > after {
             let scope = TimelineReadScope {
@@ -237,6 +803,10 @@ impl Chat {
                     values: [
                         "input/message",
                         "step/model-output-end",
+                        "step/tool-call",
+                        "step/tool-start",
+                        "step/tool-completed",
+                        "step/tool-result",
                         "turn/start",
                         "turn/end",
                     ]
@@ -271,6 +841,7 @@ impl Chat {
                 if event.parent_call_id.is_some() {
                     continue;
                 }
+                activity.append(&event.kind, row.position.sequence);
                 let (role, text) = match &event.kind {
                     EventKind::InputMessage(input) => {
                         let Some(user) = &input.user else { continue };
@@ -316,11 +887,65 @@ impl Chat {
             },
             _ => String::new(),
         };
+        let can_prompt = || {
+            self.index.session(&session_id).is_some_and(|(_, session)| {
+                session
+                    .state(&branch_id)
+                    .is_ok_and(|state| state.running && !state.stopping)
+            })
+        };
+        let mut questions = Vec::new();
+        if config.interactive && through == head && !self.is_archived(&session_id)? && can_prompt()
+        {
+            questions = self
+                .pending_questions(&session_id, &branch_id, through)
+                .await?;
+            // The question RPC is a projection at a cutoff, not a waiter. Do not
+            // present that cutoff's questions if the branch advanced meanwhile.
+            if !questions.is_empty()
+                && (!can_prompt() || store.head(&key).await.map_err(|_| UNAVAILABLE)? != through)
+            {
+                questions.clear();
+            }
+        }
+        let running = initially_running || self.is_running(&session_id, &branch_id).await?;
         Ok(json!({
             "messages": messages, "through": through, "hasMore": through < head,
-            "isRunning": initially_running || running(), "failure": failure,
+            "isRunning": running, "failure": failure,
             "liveText": (!live_text.is_empty()).then_some(live_text),
+            "toolActivity": activity.rows, "toolActivityTruncated": activity.truncated,
+            "pendingQuestions": questions,
         }))
+    }
+
+    async fn pending_questions(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        through: u64,
+    ) -> Result<Vec<Value>, &'static str> {
+        let pending = Runtime::connect(&self.runtime_socket)
+            .await?
+            .call(
+                Method::PendingQuestions,
+                json!({"sessionId": session_id, "branchId": branch_id, "through": through}),
+            )
+            .await?;
+        let batches = pending["batches"].as_array().ok_or(UNAVAILABLE)?;
+        Ok(batches.iter().flat_map(|batch| {
+            let request_id = batch["requestId"].as_str().filter(|id| valid_activity_field(id));
+            let event_id = batch["eventId"].as_str().filter(|id| valid_activity_field(id));
+            batch["calls"].as_array().into_iter().flatten().enumerate().filter_map(move |(index, call)| {
+                if call["name"].as_str() != Some(QUESTION_TOOL) {
+                    return None;
+                }
+                let call_id = call["id"].as_str().filter(|id| valid_activity_field(id))?;
+                Some(json!({
+                    "id": format!("{}:{index}", event_id?), "requestId": request_id?,
+                    "callId": call_id, "questions": question_rows(&call["input"]).unwrap_or_default(),
+                }))
+            })
+        }).take(16).collect())
     }
 
     async fn save_provider(
@@ -462,11 +1087,229 @@ impl Chat {
     }
 }
 
+// Archive stores presence only, not titles, transcripts, or user-controlled paths.
+fn archive_id(id: &str) -> Option<String> {
+    uuid::Uuid::parse_str(id).ok().map(|id| id.to_string())
+}
+
+fn effective_agent<'a>(
+    id: &str,
+    profile: &'a dim_agent_types::AgentProfile,
+    is_default: bool,
+    settings: Option<&'a desktop_agent_settings::AgentSettings>,
+) -> (Value, &'a str) {
+    let settings = settings.filter(|_| !is_default);
+    let (name, description, prompt) = match settings.and_then(|options| options.profile.as_ref()) {
+        Some(profile) => (&profile.name, &profile.description, &profile.system_prompt),
+        None => (&profile.name, &profile.description, &profile.system_prompt),
+    };
+    (
+        agent_row(
+            id,
+            name,
+            description,
+            is_default,
+            !settings.is_some_and(|options| options.disabled),
+        ),
+        prompt,
+    )
+}
+
+fn agent_row(id: &str, name: &str, description: &str, is_default: bool, is_enabled: bool) -> Value {
+    json!({ "id": id, "name": name, "description": description, "isDefault": is_default, "isEnabled": is_enabled })
+}
+
+fn session_row(
+    id: &str,
+    title: Option<&str>,
+    cwd: &str,
+    archived: bool,
+    model: Value,
+    agent_id: &str,
+    allows_questions: bool,
+) -> Value {
+    json!({
+        "id": id,
+        "title": title.filter(|title| !title.is_empty()).unwrap_or("New Chat"),
+        "cwd": cwd,
+        "isArchived": archived,
+        "model": model,
+        "agentId": agent_id,
+        "allowsQuestions": allows_questions,
+    })
+}
+
+fn model_row(provider_id: &str, model_id: &str) -> Value {
+    json!({ "providerId": provider_id, "modelId": model_id })
+}
+
+fn session_model(value: &Value) -> Value {
+    match (value["providerId"].as_str(), value["modelId"].as_str()) {
+        (Some(provider_id), Some(model_id)) => model_row(provider_id, model_id),
+        _ => Value::Null,
+    }
+}
+
 fn check_main(session_id: &str, branch_id: &str) -> Result<(), &'static str> {
     if session_id.is_empty() || session_id.len() > 128 || branch_id != "main" {
         return Err("Select the main branch of a conversation.");
     }
     Ok(())
+}
+
+fn supported_chat(config: &SessionConfig) -> bool {
+    let tools_match = match config.tools.as_deref() {
+        Some([]) => !config.interactive,
+        Some([tool]) => config.interactive && tool == QUESTION_TOOL,
+        _ => false,
+    };
+    tools_match
+        && config.collaboration_role == CollaborationRole::Leader
+        && config.permission_policy == PermissionPolicy::default()
+}
+
+fn question_rows(input: &Value) -> Option<Vec<Value>> {
+    fn text(value: &Value, bytes: usize) -> Option<&str> {
+        value
+            .as_str()
+            .filter(|text| !text.trim().is_empty() && text.len() <= bytes && !text.contains('\0'))
+    }
+    fn optional_text(value: &Value, bytes: usize) -> Option<Option<&str>> {
+        match value {
+            Value::Null => Some(None),
+            _ => text(value, bytes).map(Some),
+        }
+    }
+    let questions = input["questions"].as_array()?;
+    if !(1..=4).contains(&questions.len()) {
+        return None;
+    }
+    let mut ids = std::collections::HashSet::new();
+    let projected = questions.iter().enumerate().map(|(index, question)| {
+        let id = optional_text(&question["id"], 256)?.map(str::to_owned)
+            .unwrap_or_else(|| (index + 1).to_string());
+        let question_text = text(&question["question"], 4096)?;
+        let header = optional_text(&question["header"], 160)?;
+        let options = question["options"].as_array()?;
+        if !valid_activity_field(&id) || !ids.insert(id.clone()) || !(2..=6).contains(&options.len()) {
+            return None;
+        }
+        let mut labels = std::collections::HashSet::new();
+        let options = options.iter().map(|option| {
+            let label = text(&option["label"], 1024)?;
+            if !labels.insert(label) {
+                return None;
+            }
+            Some(json!({ "label": label, "description": optional_text(&option["description"], 1024)? }))
+        }).collect::<Option<Vec<_>>>()?;
+        Some(json!({
+            "id": id, "question": question_text, "header": header, "options": options,
+            "multiSelect": question["multiSelect"].as_bool().unwrap_or(false),
+            "allowCustom": question["allowCustom"].as_bool().unwrap_or(true),
+        }))
+    }).collect::<Option<Vec<_>>>()?;
+    // Bound the encoded question body as a whole, including control escapes,
+    // so 16 pending cards fit alongside the maximum-size history page.
+    (serde_json::to_vec(&projected).ok()?.len() <= 16 * 1024).then_some(projected)
+}
+
+/// A page may include batched tool events. Bound expansion independently of the
+/// sequence window and never transport model-supplied inputs or tool payloads.
+#[derive(Default)]
+struct ToolActivityPage {
+    rows: Vec<Value>,
+    truncated: bool,
+}
+
+fn valid_activity_field(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+impl ToolActivityPage {
+    fn append(&mut self, event: &EventKind, sequence: u64) {
+        let outcome = |result: &dim_agent_types::ToolResult| {
+            if result.is_error == Some(true) {
+                "failed"
+            } else {
+                "succeeded"
+            }
+        };
+        match event {
+            EventKind::ToolCall(event) => {
+                for (index, call) in event.calls.iter().enumerate() {
+                    if !self.push(
+                        sequence,
+                        index,
+                        &event.request_id,
+                        &call.id,
+                        "requested",
+                        Some(&call.name),
+                    ) {
+                        break;
+                    }
+                }
+            }
+            EventKind::ToolStart(event) => {
+                self.push(
+                    sequence,
+                    0,
+                    &event.request_id,
+                    &event.call_id,
+                    "running",
+                    None,
+                );
+            }
+            EventKind::ToolCompleted(event) => {
+                self.push(
+                    sequence,
+                    0,
+                    &event.request_id,
+                    &event.call_id,
+                    outcome(&event.result),
+                    None,
+                );
+            }
+            EventKind::ToolResult(event) => {
+                for (index, result) in event.results.iter().enumerate() {
+                    if !self.push(
+                        sequence,
+                        index,
+                        &event.request_id,
+                        &result.call_id,
+                        outcome(&result.result),
+                        None,
+                    ) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn push(
+        &mut self,
+        sequence: u64,
+        index: usize,
+        request: &str,
+        call: &str,
+        kind: &str,
+        name: Option<&str>,
+    ) -> bool {
+        if self.rows.len() == 256 {
+            self.truncated = true;
+            return false;
+        }
+        if !valid_activity_field(request) || !valid_activity_field(call) {
+            self.truncated = true;
+            return true;
+        }
+        self.rows.push(json!({
+            "id": format!("{sequence}:{index}"), "sequence": sequence, "requestId": request,
+            "callId": call, "kind": kind, "name": name.filter(|value| valid_activity_field(value)),
+        }));
+        true
+    }
 }
 
 fn bounded_text<'a>(parts: impl Iterator<Item = &'a str>) -> String {
@@ -685,9 +1528,14 @@ fn provider_error(error: ProviderError) -> &'static str {
 enum Method {
     Hello,
     Catalog,
+    CreateAgent,
     Create,
+    UpdateModel,
+    Delete,
     Submit,
     Stop,
+    PendingQuestions,
+    RespondToQuestion,
 }
 
 impl Method {
@@ -695,20 +1543,37 @@ impl Method {
         match self {
             Self::Hello => "hello",
             Self::Catalog => "session.catalog",
+            Self::CreateAgent => "agent.create",
             Self::Create => "session.create",
+            Self::UpdateModel => "session.model.update",
+            Self::Delete => "session.delete",
             Self::Submit => "session.submit",
             Self::Stop => "session.stop",
+            Self::PendingQuestions => "session.question.pending",
+            Self::RespondToQuestion => "session.question.respond",
         }
     }
     fn failure(self) -> &'static str {
         match self {
+            Self::CreateAgent => {
+                "Could not create the agent. Refresh the agent list before trying again."
+            }
             Self::Create => {
                 "Could not create the conversation. Check the workspace folder and selected model."
+            }
+            Self::UpdateModel => {
+                "Could not change the model. Refresh the conversation and check the selected model."
+            }
+            Self::Delete => {
+                "Could not delete the conversation. It may still be in use; refresh before trying again."
             }
             Self::Submit => {
                 "Could not confirm the message. Refresh the conversation before trying again."
             }
             Self::Stop => "Could not stop the conversation. It may have already ended.",
+            Self::RespondToQuestion => {
+                "Could not answer the question. It may no longer be pending; refresh before trying again."
+            }
             _ => UNAVAILABLE,
         }
     }

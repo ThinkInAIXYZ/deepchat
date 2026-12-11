@@ -40,8 +40,15 @@ func sendsStopsAndReopensNativeChat() throws {
       id: provider.id, name: provider.name, baseURL: "http://127.0.0.1:1/v1",
       modelId: provider.modelId))
   }
-  let session = try client.createSession(cwd: directory.path,
-    model: ChatModel(providerId: provider.id, modelId: provider.modelId))
+  let alternateProvider = try client.saveProvider(ChatProviderDraft(
+    name: "Alternate fixture", baseURL: provider.baseURL, modelId: "alternate"))
+  let original = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  let alternate = ChatModel(providerId: alternateProvider.id, modelId: alternateProvider.modelId)
+  let session = try client.createSession(cwd: directory.path, model: original)
+  #expect(session.model == original)
+  let renamed = try client.renameSession(sessionId: session.id, title: "Offline conversation")
+  #expect(renamed.title == "Offline conversation")
+  #expect(!renamed.isArchived)
   let initial = try client.history(sessionId: session.id)
   #expect(!initial.isRunning)
   try client.submit(sessionId: session.id, text: "Hello from Swift")
@@ -58,8 +65,22 @@ func sendsStopsAndReopensNativeChat() throws {
   try client.submit(sessionId: session.id, text: "Wait for cancellation")
   try #require(fixture.waitForPendingRequest())
   _ = try awaitHistory(client, sessionId: session.id, after: reply.through) { $0.isRunning }
+  #expect(throws: HostLauncherError("Stop the response before archiving this conversation.")) {
+    try client.setSessionArchived(sessionId: session.id, archived: true)
+  }
+  #expect(throws: HostLauncherError("Stop the response before changing its model.")) {
+    try client.setSessionModel(sessionId: session.id, model: alternate)
+  }
+  #expect(throws: HostLauncherError("Stop the response before deleting this conversation.")) {
+    try client.deleteSession(sessionId: session.id)
+  }
   try client.stop(sessionId: session.id)
   _ = try awaitHistory(client, sessionId: session.id, after: reply.through) { !$0.isRunning }
+  #expect(throws: HostLauncherError("Select a model available in desktop settings.")) {
+    try client.setSessionModel(sessionId: session.id, model: ChatModel(providerId: provider.id, modelId: "unknown"))
+  }
+  #expect(try client.setSessionModel(sessionId: session.id, model: alternate).model == alternate)
+  #expect(try client.sessions().first { $0.id == session.id }?.model == alternate)
 
   let failedSession = try client.createSession(cwd: directory.path,
     model: ChatModel(providerId: provider.id, modelId: provider.modelId))
@@ -68,6 +89,13 @@ func sendsStopsAndReopensNativeChat() throws {
     $0.failure != nil && !$0.isRunning
   }
   #expect(failure.failure?.contains("fixture-private-error-detail") == false)
+  #expect(try client.setSessionArchived(sessionId: session.id, archived: true).isArchived)
+  #expect(throws: HostLauncherError("Restore this conversation before changing its model.")) {
+    try client.setSessionModel(sessionId: session.id, model: original)
+  }
+  #expect(throws: HostLauncherError.self) {
+    try client.submit(sessionId: session.id, text: "Cannot send to an archived chat")
+  }
   requests.close()
   launcher.stop()
 
@@ -76,12 +104,241 @@ func sendsStopsAndReopensNativeChat() throws {
   defer { reopened.stop() }
   try reopened.start(timeout: 15).close()
   let restored = DesktopChatClient(launcher: reopened)
-  #expect(try restored.sessions().contains { $0.id == session.id })
+  let restoredSession = try #require(restored.sessions().first { $0.id == session.id })
+  #expect(restoredSession.title == "Offline conversation")
+  #expect(restoredSession.isArchived)
+  #expect(restoredSession.model == alternate)
   #expect(try restored.providers().contains(provider))
   let restoredHistory = try restored.history(sessionId: session.id)
   #expect(restoredHistory.messages.contains { $0.role == "assistant" && $0.text == "Hello from the fixture" })
   #expect(restoredHistory.messages.contains { $0.role == "user" && $0.text == "Wait for cancellation" })
   #expect(!restoredHistory.isRunning)
+  #expect(!restoredHistory.messages.contains { $0.text == "Cannot send to an archived chat" })
+  let unarchived = try restored.setSessionArchived(sessionId: session.id, archived: false)
+  #expect(!unarchived.isArchived)
+  #expect(unarchived.model == alternate)
+  try restored.submit(sessionId: session.id, text: "Continue after switching models")
+  _ = try awaitHistory(restored, sessionId: session.id, after: restoredHistory.through) {
+    $0.isRunning && $0.liveText == "Hello from the alternate fixture"
+  }
+  fixture.finishFirstReply()
+  _ = try awaitHistory(restored, sessionId: session.id, after: restoredHistory.through) {
+    $0.messages.contains { $0.role == "assistant" && $0.text == "Hello from the alternate fixture" }
+      && !$0.isRunning
+  }
+  #expect(try restored.setSessionArchived(sessionId: session.id, archived: true).isArchived)
+  let archiveMarker = directory.appendingPathComponent("profile/native-preview-archives/\(session.id.lowercased())")
+  #expect(FileManager.default.fileExists(atPath: archiveMarker.path))
+  try restored.deleteSession(sessionId: session.id)
+  #expect(!FileManager.default.fileExists(atPath: archiveMarker.path))
+  #expect(try restored.sessions().map(\.id) == [failedSession.id])
+  #expect(throws: HostLauncherError.self) {
+    try restored.history(sessionId: session.id)
+  }
+  // An explicit retry is safe if the host has already removed the conversation.
+  try restored.deleteSession(sessionId: session.id)
+  reopened.stop()
+
+  let afterDeletion = HostLauncher(binaryPath: try #require(hostPath), socketPath: desktopPath,
+    appServerArguments: arguments)
+  defer { afterDeletion.stop() }
+  try afterDeletion.start(timeout: 15).close()
+  #expect(try DesktopChatClient(launcher: afterDeletion).sessions().map(\.id) == [failedSession.id])
+}
+
+@Test(.enabled(if: hostPath != nil))
+func selectsAndRestoresNativeAgents() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-agent-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let fixture = try LocalChatModel()
+  let desktopPath = directory.appendingPathComponent("desktop.sock").path
+  let arguments = [
+    "--unix", directory.appendingPathComponent("runtime.sock").path,
+    "--home", directory.appendingPathComponent("state").path,
+    "--product-home", directory.appendingPathComponent("profile").path,
+  ]
+  let launcher = HostLauncher(binaryPath: try #require(hostPath), socketPath: desktopPath,
+    appServerArguments: arguments)
+  defer { launcher.stop() }
+  try launcher.start(timeout: 15).close()
+  let client = DesktopChatClient(launcher: launcher)
+  let builtin = try #require(client.agents().first { $0.isDefault })
+  let first = try client.createAgent(name: "Workspace indexer", description: "Local fixture",
+    systemPrompt: "native-agent-alpha")
+  let second = try client.createAgent(name: "Workspace reviewer", description: "Local fixture",
+    systemPrompt: "native-agent-beta")
+  #expect(Set(try client.agents().map(\.id)) == [builtin.id, first.id, second.id])
+  #expect(!first.isDefault && !second.isDefault)
+  let provider = try client.saveProvider(ChatProviderDraft(name: "Agent fixture",
+    baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture"))
+  let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  #expect(throws: HostLauncherError("Choose an available agent.")) {
+    try client.createSession(cwd: directory.path, model: model, agentId: UUID().uuidString)
+  }
+  #expect(try client.sessions().isEmpty)
+  let defaultSession = try client.createSession(cwd: directory.path, model: model)
+  #expect(defaultSession.agentId == builtin.id)
+  let session = try client.createSession(cwd: directory.path, model: model, agentId: first.id)
+  #expect(try client.renameSession(sessionId: session.id, title: "Agent-owned conversation").agentId == first.id)
+  let other = try client.createSession(cwd: directory.path, model: model, agentId: second.id)
+
+  func checkPrompt(_ client: DesktopChatClient, sessionId: String, expected: String) throws {
+    let initial = try client.history(sessionId: sessionId).through
+    try client.submit(sessionId: sessionId, text: "Verify native agent prompt")
+    _ = try awaitHistory(client, sessionId: sessionId, after: initial) { $0.liveText == expected }
+    fixture.finishFirstReply()
+    _ = try awaitHistory(client, sessionId: sessionId, after: initial) {
+      !$0.isRunning && $0.messages.contains { $0.role == "assistant" && $0.text == expected }
+    }
+  }
+  try checkPrompt(client, sessionId: session.id, expected: "Agent alpha recognized")
+  #expect(try client.agentProfile(agentId: first.id).systemPrompt == "native-agent-alpha")
+  let updated = try client.updateAgent(agentId: first.id, name: "Updated indexer", description: "Revised fixture",
+    systemPrompt: "native-agent-beta")
+  #expect(updated.id == first.id && updated.name == "Updated indexer")
+  #expect(throws: HostLauncherError("The default agent cannot be changed.")) {
+    try client.setAgentEnabled(agentId: builtin.id, enabled: false)
+  }
+  let disabled = try client.setAgentEnabled(agentId: first.id, enabled: false)
+  #expect(!disabled.isEnabled)
+  #expect(throws: HostLauncherError("This agent is disabled for new conversations.")) {
+    try client.createSession(cwd: directory.path, model: model, agentId: first.id)
+  }
+  launcher.stop()
+
+  let reopened = HostLauncher(binaryPath: try #require(hostPath), socketPath: desktopPath,
+    appServerArguments: arguments)
+  defer { reopened.stop() }
+  try reopened.start(timeout: 15).close()
+  let restored = DesktopChatClient(launcher: reopened)
+  #expect(try restored.agents().contains(disabled))
+  #expect(try restored.agents().contains(second))
+  let restoredProfile = try restored.agentProfile(agentId: first.id)
+  #expect(restoredProfile.agent == disabled)
+  #expect(restoredProfile.systemPrompt == "native-agent-beta")
+  #expect(throws: HostLauncherError("This agent is disabled for new conversations.")) {
+    try restored.createSession(cwd: directory.path, model: model, agentId: first.id)
+  }
+  let restoredSessions = try restored.sessions()
+  #expect(restoredSessions.first { $0.id == session.id }?.agentId == first.id)
+  #expect(restoredSessions.first { $0.id == other.id }?.agentId == second.id)
+  #expect(restoredSessions.first { $0.id == defaultSession.id }?.agentId == builtin.id)
+  try checkPrompt(restored, sessionId: session.id, expected: "Agent alpha recognized")
+  try checkPrompt(restored, sessionId: other.id, expected: "Agent beta recognized")
+  #expect(try restored.setAgentEnabled(agentId: first.id, enabled: true) == updated)
+  let newSession = try restored.createSession(cwd: directory.path, model: model, agentId: first.id)
+  try checkPrompt(restored, sessionId: newSession.id, expected: "Agent beta recognized")
+
+  let settings = directory.appendingPathComponent("profile/native-agent-settings.json")
+  let attributes = try FileManager.default.attributesOfItem(atPath: settings.path)
+  #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+  let existing = try Data(contentsOf: settings)
+  let saved = directory.appendingPathComponent("settings-copy.json")
+  try FileManager.default.moveItem(at: settings, to: saved)
+  try FileManager.default.createSymbolicLink(at: settings, withDestinationURL: saved)
+  let unavailable = HostLauncherError("Could not access the native agent settings.")
+  #expect(throws: unavailable) { try restored.agents() }
+  #expect(throws: unavailable) { try restored.setAgentEnabled(agentId: first.id, enabled: false) }
+  #expect(try Data(contentsOf: saved) == existing)
+
+  try FileManager.default.removeItem(at: settings)
+  try FileManager.default.moveItem(at: saved, to: settings)
+  let corrupt = Data("invalid settings".utf8)
+  try corrupt.write(to: settings)
+  #expect(throws: unavailable) { try restored.createSession(cwd: directory.path, model: model, agentId: first.id) }
+  #expect(throws: unavailable) { try restored.setAgentEnabled(agentId: first.id, enabled: false) }
+  #expect(try Data(contentsOf: settings) == corrupt)
+  #expect(try restored.sessions().contains { $0.id == session.id && $0.agentId == first.id })
+}
+
+@Test(.enabled(if: hostPath != nil))
+func answersAndStopsNativeAgentQuestions() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-question-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let fixture = try LocalChatModel()
+  let desktopPath = directory.appendingPathComponent("desktop.sock").path
+  let arguments = [
+    "--unix", directory.appendingPathComponent("runtime.sock").path,
+    "--home", directory.appendingPathComponent("state").path,
+    "--product-home", directory.appendingPathComponent("profile").path,
+  ]
+  let launcher = HostLauncher(binaryPath: try #require(hostPath), socketPath: desktopPath,
+    appServerArguments: arguments)
+  defer { launcher.stop() }
+  try launcher.start(timeout: 15).close()
+  let client = DesktopChatClient(launcher: launcher)
+  let provider = try client.saveProvider(ChatProviderDraft(name: "Question fixture",
+    baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture"))
+  let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  let plain = try client.createSession(cwd: directory.path, model: model)
+  let session = try client.createSession(cwd: directory.path, model: model, allowsQuestions: true)
+  #expect(plain.allowsQuestions == false)
+  #expect(session.allowsQuestions == true)
+  try client.submit(sessionId: plain.id, text: "Verify question tool set")
+  _ = try awaitHistory(client, sessionId: plain.id, after: 0) {
+    !$0.isRunning && $0.messages.contains { $0.text == "No tools declared" }
+  }
+
+  func prompt(_ client: DesktopChatClient, after: UInt64) throws -> ChatPendingQuestion {
+    try client.submit(sessionId: session.id, text: "Verify native question")
+    let history = try awaitHistory(client, sessionId: session.id, after: after) {
+      $0.isRunning && $0.pendingQuestions?.count == 1
+    }
+    let pending = try #require(history.pendingQuestions?.first)
+    #expect(pending.questions.map(\.id) == ["1"])
+    #expect(pending.questions.first?.options.map(\.label) == ["Alpha", "Beta"])
+    #expect(history.toolActivity?.contains { $0.name == "ask_user" && $0.kind == .requested } == true)
+    return pending
+  }
+
+  let first = try prompt(client, after: 0)
+  let answer = ChatQuestionAnswer(questionId: "1", selected: ["Beta"])
+  #expect(throws: HostLauncherError.self) {
+    try client.respondToQuestion(sessionId: plain.id, requestId: first.requestId,
+      callId: first.callId, answers: [answer])
+  }
+  try client.respondToQuestion(sessionId: session.id, requestId: first.requestId,
+    callId: first.callId, answers: [answer])
+  let answered = try awaitHistory(client, sessionId: session.id, after: 0) {
+    !$0.isRunning && $0.messages.contains { $0.text == "Received Beta" }
+  }
+  #expect(answered.pendingQuestions?.isEmpty == true)
+  #expect(answered.toolActivity?.contains { $0.callId == first.callId && $0.kind == .succeeded } == true)
+  #expect(throws: HostLauncherError.self) {
+    try client.respondToQuestion(sessionId: session.id, requestId: first.requestId,
+      callId: first.callId, answers: [answer])
+  }
+
+  let second = try prompt(client, after: answered.through)
+  try client.respondToQuestion(sessionId: session.id, requestId: second.requestId,
+    callId: second.callId, answers: nil)
+  let declined = try awaitHistory(client, sessionId: session.id, after: answered.through) {
+    !$0.isRunning && $0.messages.contains { $0.text == "Received decline" }
+  }
+  let third = try prompt(client, after: declined.through)
+  try client.stop(sessionId: session.id)
+  _ = try awaitHistory(client, sessionId: session.id, after: declined.through) {
+    !$0.isRunning && $0.pendingQuestions?.isEmpty == true
+  }
+  launcher.stop()
+
+  let reopened = HostLauncher(binaryPath: try #require(hostPath), socketPath: desktopPath,
+    appServerArguments: arguments)
+  defer { reopened.stop() }
+  try reopened.start(timeout: 15).close()
+  let restored = DesktopChatClient(launcher: reopened)
+  #expect(try restored.sessions().first { $0.id == session.id }?.allowsQuestions == true)
+  let history = try restored.history(sessionId: session.id)
+  #expect(history.toolActivity?.contains { $0.callId == first.callId && $0.kind == .succeeded } == true)
+  #expect(history.pendingQuestions?.isEmpty == true)
+  #expect(throws: HostLauncherError.self) {
+    try restored.respondToQuestion(sessionId: session.id, requestId: third.requestId,
+      callId: third.callId, answers: [answer])
+  }
 }
 
 private func awaitHistory(
@@ -145,6 +402,20 @@ private final class LocalChatModel: @unchecked Sendable {
     }
   }
 
+  private func finishFixture(_ connection: NWConnection, delta: [String: Any], reason: String) {
+    func chunk(_ delta: [String: Any], _ reason: String?) -> String {
+      let payload: [String: Any] = ["id": "fixture", "object": "chat.completion.chunk", "created": 0,
+        "model": "fixture", "choices": [["index": 0, "delta": delta, "finish_reason": reason as Any? ?? NSNull()]]]
+      let bytes = try! JSONSerialization.data(withJSONObject: payload)
+      return "data: \(String(decoding: bytes, as: UTF8.self))\n\n"
+    }
+    var delta = delta
+    delta["role"] = "assistant"
+    let message = chunk(delta, nil) + chunk([:], reason) + "data: [DONE]\n\n"
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(message.utf8.count)\r\nConnection: close\r\n\r\n"
+    connection.send(content: Data((head + message).utf8), completion: .contentProcessed { _ in connection.cancel() })
+  }
+
   private func receive(_ connection: NWConnection, buffered: Data) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, done, error in
       guard let self, error == nil, buffered.count < 512 * 1024 else { connection.cancel(); return }
@@ -156,25 +427,73 @@ private final class LocalChatModel: @unchecked Sendable {
         let length = Int(lengthHeader.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
         length >= 0, bytes.count - split.upperBound >= length
       {
-        let body = String(decoding: bytes[split.upperBound...], as: UTF8.self)
-        if body.contains("Wait for cancellation") {
+        let body = Data(bytes[split.upperBound..<split.upperBound + length])
+        let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        let messages = request?["messages"] as? [[String: Any]]
+        let currentUser = messages?.last { $0["role"] as? String == "user" }
+        let userContent = (currentUser?["content"] as? String)
+          ?? (currentUser?["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+        if userContent == "Verify question tool set" || userContent == "Verify native question" {
+          let tools = (request?["tools"] as? [[String: Any]] ?? []).compactMap {
+            ($0["function"] as? [String: Any])?["name"] as? String
+          }
+          let toolResult = messages?.last.flatMap { message -> String? in
+            guard message["role"] as? String == "tool" else { return nil }
+            return (message["content"] as? String)
+              ?? (message["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+          }
+          if userContent == "Verify question tool set" {
+            self.finishFixture(connection, delta: ["content": tools.isEmpty ? "No tools declared" : "Unexpected tools"],
+              reason: "stop")
+          } else if let toolResult {
+            self.finishFixture(connection, delta: ["content": toolResult.contains("Beta")
+              ? "Received Beta" : toolResult.lowercased().contains("declin") ? "Received decline" : "Unexpected result"],
+              reason: "stop")
+          } else if tools == ["ask_user"] {
+            let question = #"{"questions":[{"question":"Choose an option","options":[{"label":"Alpha"},{"label":"Beta"}]}]}"#
+            self.finishFixture(connection, delta: ["tool_calls": [["index": 0, "id": "question-call",
+              "type": "function", "function": ["name": "ask_user", "arguments": question]]]], reason: "tool_calls")
+          } else {
+            self.finishFixture(connection, delta: ["content": "Unexpected tools"], reason: "stop")
+          }
+          return
+        }
+        if userContent?.contains("Wait for cancellation") == true {
           self.pending.append(connection)
           self.pendingRequest.signal()
           return
         }
-        if body.contains("Force a model error") {
+        if userContent?.contains("Force a model error") == true {
           let message = #"{"error":{"message":"fixture-private-error-detail"}}"#
           let response = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: \(message.utf8.count)\r\nConnection: close\r\n\r\n" + message
           connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
           return
         }
+        let model = request?["model"] as? String == "alternate" ? "alternate" : "fixture"
+        let reply: String
+        if userContent == "Verify native agent prompt" {
+          let systemContent = messages?.filter { $0["role"] as? String == "system" }.map { message in
+            (message["content"] as? String)
+              ?? (message["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+              ?? ""
+          }.joined(separator: "\n") ?? ""
+          if systemContent.contains("native-agent-alpha") {
+            reply = "Agent alpha recognized"
+          } else if systemContent.contains("native-agent-beta") {
+            reply = "Agent beta recognized"
+          } else {
+            reply = "Agent prompt missing"
+          }
+        } else {
+          reply = model == "alternate" ? "Hello from the alternate fixture" : "Hello from the fixture"
+        }
         let delta = """
-          data: {"id":"fixture","object":"chat.completion.chunk","created":0,"model":"fixture","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello from the fixture"},"finish_reason":null}]}
+          data: {"id":"fixture","object":"chat.completion.chunk","created":0,"model":"\(model)","choices":[{"index":0,"delta":{"role":"assistant","content":"\(reply)"},"finish_reason":null}]}
 
 
           """
         let ending = """
-          data: {"id":"fixture","object":"chat.completion.chunk","created":0,"model":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+          data: {"id":"fixture","object":"chat.completion.chunk","created":0,"model":"\(model)","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
           data: [DONE]
 

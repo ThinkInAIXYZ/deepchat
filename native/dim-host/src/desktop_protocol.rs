@@ -104,10 +104,47 @@ pub enum ChatAction {
         model_id: String,
         api_key: Option<String>,
     },
+    ListAgents,
+    AgentProfile {
+        agent_id: String,
+    },
+    CreateAgent {
+        name: String,
+        description: String,
+        system_prompt: String,
+    },
+    UpdateAgent {
+        agent_id: String,
+        name: String,
+        description: String,
+        system_prompt: String,
+    },
+    SetAgentEnabled {
+        agent_id: String,
+        enabled: bool,
+    },
     ListSessions,
     CreateSession {
         cwd: String,
         model: Option<ChatModel>,
+        agent_id: Option<String>,
+        #[serde(default)]
+        allows_questions: bool,
+    },
+    RenameSession {
+        session_id: String,
+        title: String,
+    },
+    SetSessionArchived {
+        session_id: String,
+        archived: bool,
+    },
+    SetSessionModel {
+        session_id: String,
+        model: ChatModel,
+    },
+    DeleteSession {
+        session_id: String,
     },
     History {
         session_id: String,
@@ -123,6 +160,12 @@ pub enum ChatAction {
         session_id: String,
         branch_id: String,
     },
+    RespondToQuestion {
+        session_id: String,
+        request_id: String,
+        call_id: String,
+        answers: Option<Vec<ChatQuestionAnswer>>,
+    },
 }
 
 impl std::fmt::Debug for ChatAction {
@@ -136,11 +179,21 @@ impl ChatAction {
         match self {
             Self::ListProviders => ChatResultKind::ListProviders,
             Self::SaveProvider { .. } => ChatResultKind::SaveProvider,
+            Self::ListAgents => ChatResultKind::ListAgents,
+            Self::AgentProfile { .. } => ChatResultKind::AgentProfile,
+            Self::CreateAgent { .. } => ChatResultKind::CreateAgent,
+            Self::UpdateAgent { .. } => ChatResultKind::UpdateAgent,
+            Self::SetAgentEnabled { .. } => ChatResultKind::SetAgentEnabled,
             Self::ListSessions => ChatResultKind::ListSessions,
             Self::CreateSession { .. } => ChatResultKind::CreateSession,
+            Self::RenameSession { .. } => ChatResultKind::RenameSession,
+            Self::SetSessionArchived { .. } => ChatResultKind::SetSessionArchived,
+            Self::SetSessionModel { .. } => ChatResultKind::SetSessionModel,
+            Self::DeleteSession { .. } => ChatResultKind::DeleteSession,
             Self::History { .. } => ChatResultKind::History,
             Self::Submit { .. } => ChatResultKind::Submit,
             Self::Stop { .. } => ChatResultKind::Stop,
+            Self::RespondToQuestion { .. } => ChatResultKind::RespondToQuestion,
         }
     }
 }
@@ -152,16 +205,35 @@ pub struct ChatModel {
     pub model_id: String,
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatQuestionAnswer {
+    pub question_id: String,
+    pub selected: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatResultKind {
     ListProviders,
     SaveProvider,
+    ListAgents,
+    AgentProfile,
+    CreateAgent,
+    UpdateAgent,
+    SetAgentEnabled,
     ListSessions,
     CreateSession,
+    RenameSession,
+    SetSessionArchived,
+    SetSessionModel,
+    DeleteSession,
     History,
     Submit,
     Stop,
+    RespondToQuestion,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

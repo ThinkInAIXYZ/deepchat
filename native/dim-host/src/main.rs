@@ -11,6 +11,8 @@ mod child_mcp;
 mod context;
 mod decisions;
 #[cfg(unix)]
+mod desktop_agent_settings;
+#[cfg(unix)]
 mod desktop_chat;
 mod desktop_events;
 #[cfg(unix)]
@@ -157,12 +159,15 @@ fn main() {
         let unix_path = unix_paths
             .next()
             .and_then(|(index, _)| forwarded.get(index + 1));
+        let mut product_homes = forwarded
+            .windows(2)
+            .filter(|pair| pair[0] == "--product-home");
+        let product_home = product_homes.next().map(|pair| &pair[1]);
         if gateway.is_some()
             || !unix_path.is_some_and(|socket| socket.starts_with('/') && socket != &path)
             || unix_paths.next().is_some()
-            || !forwarded.windows(2).any(|pair| {
-                pair[0] == "--product-home" && !pair[1].is_empty() && !pair[1].starts_with('-')
-            })
+            || !product_home.is_some_and(|home| !home.is_empty() && !home.starts_with('-'))
+            || product_homes.next().is_some()
             || forwarded.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
@@ -189,6 +194,7 @@ fn main() {
         let _ = desktop_server::LAUNCH.set(desktop_server::Launch {
             path: path.into(),
             runtime_socket: unix_path.expect("validated private runtime socket").into(),
+            product_home: product_home.expect("validated desktop product home").into(),
             token: std::sync::Arc::new(token),
         });
         forwarded.extend(["--no-ws".into(), "--deepchat-parent-stdin".into()]);
