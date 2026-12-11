@@ -110,8 +110,13 @@ public struct ConversationMessageRow: View {
               .background(
                 ChatPalette.mutedSurface, in: RoundedRectangle(cornerRadius: ChatMetrics.bubbleRadius)
               )
-          } else {
+          } else if state == .streaming {
             selectableText
+          } else {
+            AssistantMarkdown(source: text)
+              .equatable()
+              .font(.body)
+              .foregroundStyle(ChatPalette.text)
           }
         }
         status

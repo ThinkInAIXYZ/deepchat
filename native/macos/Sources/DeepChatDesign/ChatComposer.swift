@@ -282,6 +282,10 @@ private struct ComposerEditor: NSViewRepresentable {
     editor.stop = stop
   }
 
+  static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    (scroll.documentView as? EditorView)?.stop = nil
+  }
+
   final class Coordinator: NSObject, NSTextViewDelegate {
     var parent: ComposerEditor
 
@@ -295,8 +299,34 @@ private struct ComposerEditor: NSViewRepresentable {
 
   private final class EditorView: NSTextView {
     var send: (() -> Void)?
-    var stop: (() -> Void)?
+    var stop: (() -> Void)? {
+      didSet { updateStopMonitor() }
+    }
     var focusChanged: ((Bool) -> Void)?
+    private var stopMonitor: Any?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      updateStopMonitor()
+    }
+
+    private func updateStopMonitor() {
+      if stop == nil || window == nil {
+        if let stopMonitor { NSEvent.removeMonitor(stopMonitor) }
+        stopMonitor = nil
+      } else if stopMonitor == nil {
+        // SwiftUI can consume Escape before it reaches NSTextView.keyDown.
+        // Observe only this app's events, and only handle Escape for this focused editor.
+        stopMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+          guard let self, let window = self.window, NSApp.keyWindow === window,
+            window.firstResponder === self, event.keyCode == 53,
+            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+            !self.hasMarkedText(), let stop = self.stop else { return event }
+          stop()
+          return nil
+        }
+      }
+    }
 
     override func becomeFirstResponder() -> Bool {
       let accepted = super.becomeFirstResponder()
@@ -312,15 +342,10 @@ private struct ComposerEditor: NSViewRepresentable {
 
     override func keyDown(with event: NSEvent) {
       let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-      if !hasMarkedText() {
-        if (event.keyCode == 36 || event.keyCode == 76), modifiers == .command, let send {
-          send()
-          return
-        }
-        if event.keyCode == 53, modifiers.isEmpty, let stop {
-          stop()
-          return
-        }
+      if (event.keyCode == 36 || event.keyCode == 76), modifiers == .command,
+        !hasMarkedText(), let send {
+        send()
+        return
       }
       super.keyDown(with: event)
     }

@@ -180,7 +180,24 @@ private struct GalleryWindow: View {
   private var assistantText: String {
     switch example {
     case .chat:
-      return "Here’s the handoff for the next prototype:\n\n• Keep conversations grouped by workspace.\n• Let macOS handle selection and keyboard focus.\n• Keep the model visible beside Send.\n\nReview the empty and error states before connecting it to the live app."
+      return """
+        ### Handoff for the next prototype
+
+        - Keep conversations grouped by **workspace**.
+        - Let macOS handle selection and keyboard focus.
+        - Keep the model visible beside Send.
+
+        > Review empty and error states before connecting the live app.
+
+        | Surface | Status |
+        | :--- | :--- |
+        | Sidebar | In review |
+        | Composer | Ready |
+
+        ```swift
+        let model = "Preview Model"
+        ```
+        """
     case .stream, .stopped:
       return "I’d start with the sidebar and composer. These are the two surfaces people touch in every conversation."
     case .failure, .empty: return ""

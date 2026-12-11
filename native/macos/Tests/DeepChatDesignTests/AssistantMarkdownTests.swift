@@ -1,0 +1,55 @@
+import Foundation
+import Testing
+
+@testable import DeepChatDesign
+
+@Test func assistantMarkdownKeepsUntrustedContentInert() throws {
+  let document = try #require(AssistantMarkdownDocument("""
+    [web](https://example.com/docs) [local](file:///tmp/private) [relative](other.md)
+    [scheme](javascript:alert%281%29) [credential](https://name:pass@example.com)
+    ![remote image](https://example.com/pixel) ![local image](file:///tmp/private) ![](https://example.com/pixel)
+
+    <div>literal HTML</div>
+    """))
+  let texts = document.blocks.compactMap { block -> AttributedString? in
+    guard case .text(let text, _) = block.content else { return nil }
+    return text
+  }
+  #expect(texts.flatMap { $0.runs.compactMap(\.link) } == [URL(string: "https://example.com/docs")!])
+  #expect(texts.allSatisfy { $0.runs.allSatisfy { $0.imageURL == nil } })
+  let visible = texts.map { String($0.characters) }.joined(separator: "\n")
+  #expect(visible.contains("remote image"))
+  #expect(visible.contains("local image"))
+  #expect(!visible.contains("\u{FFFC}"))
+  #expect(visible.contains("<div>literal HTML</div>"))
+}
+
+@Test func assistantMarkdownPreservesCodeAndTableContent() throws {
+  let document = try #require(AssistantMarkdownDocument("""
+    ```swift
+    let markup = "**literal**"
+
+      // indent stays
+    ```
+
+    | Name | Count | Comment |
+    | :--- | ---: | :--- |
+    | | 2 | **ok** |
+    | | | |
+    | Done | 3 | |
+    """))
+  try #require(document.blocks.count == 2)
+  guard case .code(let source, let language) = document.blocks[0].content,
+    case .table(let table) = document.blocks[1].content else {
+    Issue.record("Expected a code block and a table")
+    return
+  }
+  #expect(language == "swift")
+  #expect(source == "let markup = \"**literal**\"\n\n  // indent stays")
+  try #require(table.rows.count == 4)
+  #expect(table.rows[1].cells[0] == nil)
+  #expect(table.rows[1].cells[1].map { String($0.characters) } == "2")
+  #expect(table.rows[1].cells[2].map { String($0.characters) } == "ok")
+  #expect(table.rows[2].cells.isEmpty)
+  #expect(table.rows[3].cells[0].map { String($0.characters) } == "Done")
+}
