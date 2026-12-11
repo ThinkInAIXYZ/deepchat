@@ -262,7 +262,16 @@ async fn handle_connection(
                     session_id,
                     branch_id,
                 };
-                match events.subscribe(&key, after_sequence).await {
+                let subscription = async {
+                    // Apply the same scope check as History before exposing a cursor or watch.
+                    let chat = chat.as_ref().ok_or("Desktop conversation unavailable")?;
+                    chat.authorize_subscription(&key.session_id, &key.branch_id)
+                        .await
+                        .map_err(|_| "Desktop conversation unavailable")?;
+                    events.subscribe(&key, after_sequence).await
+                }
+                .await;
+                match subscription {
                     Ok((watch, head)) => {
                         return stream_events(
                             stream,
@@ -320,9 +329,6 @@ impl RuntimeEvents {
         key: &TimelineKey,
         after: u64,
     ) -> Result<(EventWatch, u64), &'static str> {
-        if key.session_id.is_empty() || key.branch_id.is_empty() {
-            return Err("Subscription requires a session and branch");
-        }
         // Register before reading the durable head so a commit racing the read is not lost.
         let watch = self
             .registry
@@ -616,24 +622,26 @@ mod tests {
             append(&*store, &key, 1, head).await;
             let registry = Arc::new(WatchRegistry::default());
             let events = RuntimeEvents { registry: registry.clone(), store: store.clone() };
+            assert!(matches!(
+                events.subscribe(&key, head + 1).await,
+                Err("Desktop event cursor is ahead of the branch")
+            ));
+            let (watch, start_head) = events.subscribe(&key, 0).await.unwrap();
+            assert_eq!(start_head, head);
             let (mut client, server) = UnixStream::pair().unwrap();
-            let token = "ab".repeat(32);
-            let parsed = Token::parse(format!("{token}\n").as_bytes()).unwrap();
-            let task = tokio::spawn(async move { handle_connection(server, &parsed, Some(events), None).await });
-            send(&mut client, &Request::Handshake(HandshakeRequest {
-                protocol_version: PROTOCOL_VERSION, product_version: "test".into(), nonce: "nonce".into(),
-                capability_scope: vec!["events.subscribe".into()], token,
-            })).await;
-            let Response::Handshake(handshake) = receive(&mut client).await else { panic!("handshake rejected") };
-            assert!(handshake.capabilities.iter().any(|value| value == "events.subscribe"));
-            for after_sequence in [head + 1, 0] {
-                send(&mut client, &Request::Subscribe {
-                    request_id: "subscribe".into(), session_id: key.session_id.clone(), branch_id: key.branch_id.clone(), after_sequence,
-                }).await;
-                if after_sequence > head {
-                    assert!(matches!(receive::<Response>(&mut client).await, Response::Error { code: ErrorCode::InvalidRequest, .. }));
-                }
-            }
+            let watch_key = key.clone();
+            let task = tokio::spawn(async move {
+                stream_events(
+                    server,
+                    &*events.store,
+                    watch_key,
+                    watch,
+                    "subscribe".into(),
+                    0,
+                    start_head,
+                )
+                .await
+            });
             let Response::Subscribed { subscription_id, next_sequence, .. } = receive(&mut client).await else { panic!("subscription rejected") };
             assert_eq!(next_sequence, 1);
             assert_eq!(receive::<Response>(&mut client).await, Response::Gap { subscription_id: subscription_id.clone(), from_sequence: 1, to_sequence: 1 });

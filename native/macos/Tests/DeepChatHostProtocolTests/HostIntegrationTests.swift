@@ -70,11 +70,21 @@ func launcherCanStartAppServerWithEvents() throws {
   let requests = try launcher.start(timeout: 10)
   let handshake = try launcher.handshake(requests, productVersion: "test")
   #expect(handshake.capabilities.contains("events.subscribe"))
-  do {
-    _ = try launcher.subscribe(sessionId: UUID().uuidString, branchId: "main", afterSequence: 0)
-    Issue.record("Unexpected subscription for a nonexistent branch")
-  } catch HostSubscriptionError.rejected(let code, _) {
-    #expect(code == .invalidRequest)
+  let fixture = try LocalChatModel()
+  let client = DesktopChatClient(launcher: launcher)
+  let provider = try client.saveProvider(ChatProviderDraft(
+    name: "Subscription fixture", baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture"))
+  let chat = try client.createSession(cwd: directory.path,
+    model: ChatModel(providerId: provider.id, modelId: provider.modelId))
+  let subscription = try launcher.subscribe(sessionId: chat.id, branchId: "main", afterSequence: 0)
+  subscription.close()
+  let unavailable = HostSubscriptionError.rejected(
+    code: .invalidRequest, message: "Desktop conversation unavailable")
+  #expect(throws: unavailable) {
+    try launcher.subscribe(sessionId: chat.id, branchId: "child", afterSequence: 0)
+  }
+  #expect(throws: unavailable) {
+    try launcher.subscribe(sessionId: UUID().uuidString, branchId: "main", afterSequence: 0)
   }
   #expect(try requests.send(.ping(requestId: "still-open")) == .pong(requestId: "still-open"))
 }

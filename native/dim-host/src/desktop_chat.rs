@@ -990,6 +990,15 @@ impl Chat {
         Ok(())
     }
 
+    pub(crate) async fn authorize_subscription(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+    ) -> Result<(), &'static str> {
+        check_main(session_id, branch_id)?;
+        self.chat_config(session_id).await.map(|_| ())
+    }
+
     async fn chat_config(&self, id: &str) -> Result<SessionConfig, &'static str> {
         self.stored_chat_config(id)
             .await?
