@@ -14,6 +14,8 @@ mod decisions;
 mod desktop_agent_settings;
 #[cfg(unix)]
 mod desktop_chat;
+#[cfg(unix)]
+mod desktop_compaction;
 mod desktop_events;
 #[cfg(unix)]
 mod desktop_protocol;
@@ -93,9 +95,12 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
     let _desktop_events = desktop_events::install(builder);
     #[cfg(unix)]
     if desktop_server::LAUNCH.get().is_some() {
+        let compactions = std::sync::Arc::new(desktop_compaction::Compactions::default());
+        desktop_compaction::install(builder, compactions.clone());
         builder.plugin(move |_| {
             Ok(Box::new(desktop_server::RuntimeListener(
                 _desktop_events.clone(),
+                compactions.clone(),
             )))
         });
     }

@@ -327,7 +327,7 @@ private struct ChatWindow: View {
   private func sidebarRow(_ session: ChatSession) -> ChatSidebar.Row {
     let current = store.historySessionID == session.id && store.selectedSessionID == session.id
     return .init(id: session.id, title: session.displayTitle,
-      status: current && store.generating ? .working : current && store.failure != nil ? .failed : .idle)
+      status: current && (store.generating || store.compacting) ? .working : current && store.failure != nil ? .failed : .idle)
   }
 
   private func beginNewChat() {
@@ -365,7 +365,7 @@ private struct ChatWindow: View {
           modelMenu: AnyView(newChatModelMenu), focusOnAppear: true, returnSends: true,
           allowsEditing: !store.busy && draftAgentID != nil,
           hasAttachment: store.newChatAttachment != nil,
-          allowsSend: !store.busy && selectedProvider != nil && !store.newChatDraftIsTooLong
+          allowsSend: !store.busy && selectedProvider != nil && !store.newChatDraftIsTooLong && !store.newChatIsCompaction
             && (store.newChatAttachment?.image == nil || selectedProvider?.supportsImageInput == true)
             && draftAgentID.map { readingAttachment != .agent($0) } == true,
           attachmentShelf: draftAgentID.map { id in
@@ -430,6 +430,9 @@ private struct ChatWindow: View {
         if let model = preferredNewChatModel, selectedProvider == nil {
           Text("\(model.modelId) is unavailable. Choose a model before sending.")
             .font(.caption).foregroundStyle(.secondary)
+        }
+        if store.newChatIsCompaction {
+          Text("Use /compact in an existing conversation.").font(.caption).foregroundStyle(.secondary)
         }
         if let error = store.newChatDraftError {
           Text(verbatim: error).font(.caption).foregroundStyle(.secondary)
@@ -549,7 +552,7 @@ private struct ChatWindow: View {
 
   private func canChangeSession(_ session: ChatSession) -> Bool {
     store.ready && !store.busy && (store.historySessionID != session.id
-      || (!store.generating && !store.submitting))
+      || (!store.generating && !store.submitting && !store.compacting))
   }
 
   private func modelMenu(_ session: ChatSession) -> some View {
@@ -661,6 +664,12 @@ private struct ChatWindow: View {
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
           }
+          if !isLoading {
+            compactionNotice
+              .font(.caption).foregroundStyle(.secondary)
+              .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
+              .padding(.horizontal, 26)
+          }
           if let draftError = store.draftError, !isLoading {
             Text(verbatim: draftError)
               .font(.caption).foregroundStyle(.secondary)
@@ -708,13 +717,32 @@ private struct ChatWindow: View {
             .padding(.horizontal, 26)
             .frame(maxWidth: .infinity)
           if !isLoading, let usage = store.contextUsage {
-            ContextUsageIndicator(usage: usage, isUpdating: store.generating)
+            ContextUsageIndicator(usage: usage, isUpdating: store.generating || store.compacting)
               .frame(maxWidth: ChatMetrics.contentWidth, alignment: .trailing)
               .padding(.horizontal, 30)
               .frame(maxWidth: .infinity)
           }
         }
         .padding(.bottom, 18)
+      }
+    }
+  }
+
+  @ViewBuilder private var compactionNotice: some View {
+    if store.compacting {
+      ProgressView("Compacting context…").controlSize(.small)
+    } else if store.draftIsCompaction, store.draftAttachment != nil {
+      Text("Remove the attachment before using /compact.")
+    } else if store.draftIsCompaction, store.compactionBlockedByWork {
+      Text("Wait for the current response and queued messages before using /compact.")
+    } else {
+      switch store.compactionStatus {
+      case .completed: Text("Context compacted.")
+      case .skipped: Text("There is no context to compact yet.")
+      case .failed: Text("Could not compact context.")
+      case .cancelled: Text("Context compaction stopped.")
+      case .unknown: Text("The result of context compaction could not be confirmed.")
+      case .pending, nil: EmptyView()
       }
     }
   }
@@ -836,7 +864,7 @@ private struct ChatWindow: View {
 
   private func composerState(_ session: ChatSession, isLoading: Bool) -> ChatComposer.State {
     if isLoading { return .disabled }
-    if store.generating { return .streaming }
+    if store.generating || store.compacting { return .streaming }
     if session.isArchived { return .disabled }
     return store.submitting ? .sending : .ready
   }

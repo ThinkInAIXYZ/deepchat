@@ -4,7 +4,11 @@ enum ChatOperation: String, Codable {
   case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
   case setSessionModel, deleteSession, forkForResend, forkForRetry, history, submit, stop, respondToQuestion
-  case queueText, removeQueuedInput, contextUsage, submissionReceipt
+  case queueText, removeQueuedInput, contextUsage, submissionReceipt, beginCompaction, compactionStatus
+}
+
+public enum ChatCompactionStatus: String, Codable, Equatable, Sendable {
+  case pending, completed, skipped, failed, cancelled, unknown
 }
 
 public enum ChatAgentDefaultModelUpdate: Equatable, Sendable {
@@ -31,6 +35,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case forkForRetry(sessionId: String, assistantMessageId: String, expectedHead: UInt64)
   case history(sessionId: String, branchId: String, after: UInt64)
   case contextUsage(sessionId: String, branchId: String)
+  case beginCompaction(sessionId: String, branchId: String)
+  case compactionStatus(sessionId: String, branchId: String, sequence: UInt64)
   case submissionReceipt(sessionId: String, branchId: String, submissionID: UUID)
   case submit(sessionId: String, branchId: String, text: String,
     attachment: ChatImageAttachment? = nil, document: ChatDocumentAttachment? = nil)
@@ -58,6 +64,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .forkForRetry: return .forkForRetry
     case .history: return .history
     case .contextUsage: return .contextUsage
+    case .beginCompaction: return .beginCompaction
+    case .compactionStatus: return .compactionStatus
     case .submissionReceipt: return .submissionReceipt
     case .submit: return .submit
     case .queueText: return .queueText
@@ -73,7 +81,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
-    case submissionId, defaultModel
+    case submissionId, defaultModel, sequence
   }
 
   public init(from decoder: Decoder) throws {
@@ -148,6 +156,13 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .contextUsage(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId))
+    case .beginCompaction:
+      self = .beginCompaction(sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId))
+    case .compactionStatus:
+      self = .compactionStatus(sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId),
+        sequence: try wire.decode(UInt64.self, forKey: .sequence))
     case .submissionReceipt:
       let rawID = try wire.decode(String.self, forKey: .submissionId)
       guard let id = UUID(uuidString: rawID), id.uuidString.lowercased() == rawID else {
@@ -240,9 +255,13 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
       try wire.encode(after, forKey: .after)
-    case .contextUsage(let sessionId, let branchId):
+    case .contextUsage(let sessionId, let branchId), .beginCompaction(let sessionId, let branchId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
+    case .compactionStatus(let sessionId, let branchId, let sequence):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(branchId, forKey: .branchId)
+      try wire.encode(sequence, forKey: .sequence)
     case .submissionReceipt(let sessionId, let branchId, let submissionID):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -289,6 +308,8 @@ public enum ChatResult: Equatable, Sendable {
   case forkForRetry(ChatResendDraft)
   case history(ChatHistory)
   case contextUsage(ChatContextUsage?)
+  case beginCompaction(UInt64)
+  case compactionStatus(ChatCompactionStatus)
   case submissionReceipt(ChatSubmissionReceipt?)
   case submit
   case queueText
@@ -315,6 +336,8 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForRetry: return .forkForRetry
     case .history: return .history
     case .contextUsage: return .contextUsage
+    case .beginCompaction: return .beginCompaction
+    case .compactionStatus: return .compactionStatus
     case .submissionReceipt: return .submissionReceipt
     case .submit: return .submit
     case .queueText: return .queueText
@@ -346,6 +369,10 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForRetry: self = .forkForRetry(try value.decode(ChatResendDraft.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
     case .contextUsage: self = .contextUsage(value.decodeNil() ? nil : try value.decode(ChatContextUsage.self))
+    case .beginCompaction:
+      self = .beginCompaction(try decoder.container(keyedBy: ReceiptKey.self).decode(UInt64.self, forKey: .sequence))
+    case .compactionStatus:
+      self = .compactionStatus(try decoder.container(keyedBy: ReceiptKey.self).decode(ChatCompactionStatus.self, forKey: .status))
     case .submissionReceipt:
       let receipt = try decoder.container(keyedBy: ReceiptKey.self)
       switch try receipt.decode(ReceiptStatus.self, forKey: .status) {
@@ -386,6 +413,12 @@ public enum ChatResult: Equatable, Sendable {
     case .history(let history): try value.encode(history)
     case .contextUsage(let usage):
       if let usage { try value.encode(usage) } else { try value.encodeNil() }
+    case .beginCompaction(let sequence):
+      var wire = encoder.container(keyedBy: ReceiptKey.self)
+      try wire.encode(sequence, forKey: .sequence)
+    case .compactionStatus(let status):
+      var wire = encoder.container(keyedBy: ReceiptKey.self)
+      try wire.encode(status, forKey: .status)
     case .submissionReceipt(let receipt):
       var wire = encoder.container(keyedBy: ReceiptKey.self)
       try wire.encode(receipt == nil ? ReceiptStatus.unknown : .accepted, forKey: .status)

@@ -5,6 +5,7 @@ mod desktop_chat_queue;
 mod desktop_chat_retry;
 
 use crate::desktop_agent_settings::{self, AgentProfile};
+use crate::desktop_compaction::{self, Compactions};
 use crate::{
     desktop_protocol::{
         ChatAction, ChatDocumentAttachment, ChatImageAttachment, ChatImageFormat, ChatModel,
@@ -63,6 +64,9 @@ const IMAGE_CONTEXT_REQUIRED: &str = "Set a model context window large enough fo
 const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 const CONTEXT_USAGE_TIMEOUT: Duration = Duration::from_millis(750);
 const SUBMISSION_RECEIPT_TIMEOUT: Duration = Duration::from_millis(750);
+const COMPACTION_BEGIN_TIMEOUT: Duration = Duration::from_secs(4);
+const COMPACTION_STATUS_TIMEOUT: Duration = Duration::from_millis(750);
+const UNCONFIRMED_COMPACTION: &str = "Could not confirm that context compaction started.";
 const UNAVAILABLE: &str = "The chat service is not available. Try again or restart the host.";
 const ARCHIVES_UNAVAILABLE: &str = "Could not access archived conversations.";
 const GENERATION_FAILED: &str =
@@ -75,6 +79,7 @@ pub(crate) struct Chat {
     pub(crate) archives: PathBuf,
     pub(crate) agent_settings: PathBuf,
     pub(crate) chat_mutations: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) compactions: Arc<Compactions>,
     pub(crate) providers: Arc<ProviderService>,
     pub(crate) index: Arc<AgentIndex>,
     pub(crate) store: Arc<SessionStore>,
@@ -283,6 +288,9 @@ impl Chat {
                 let _mutation = self.chat_mutations.lock().await;
                 let config = self.chat_config(&session_id).await?;
                 let agent_id = self.session_agent(&session_id).await?;
+                if archived {
+                    self.compactions.check_idle(&session_id)?;
+                }
                 if archived && self.is_running(&session_id, "main").await? {
                     return Err("Stop the response before archiving this conversation.");
                 }
@@ -316,6 +324,7 @@ impl Chat {
                 if self.is_archived(&session_id)? {
                     return Err("Restore this conversation before changing its model.");
                 }
+                self.compactions.check_idle(&session_id)?;
                 if self.is_running(&session_id, "main").await? {
                     return Err("Stop the response before changing its model.");
                 }
@@ -365,6 +374,7 @@ impl Chat {
                 let present = self.stored_chat_config(&session_id).await?.is_some();
                 let archived = self.is_archived(&session_id)?;
                 if present {
+                    self.compactions.check_idle(&session_id)?;
                     if self.is_running(&session_id, "main").await? {
                         return Err("Stop the response before deleting this conversation.");
                     }
@@ -431,6 +441,25 @@ impl Chat {
             )
             .await
             .unwrap_or(Err("Checking the send receipt timed out.")),
+            ChatAction::BeginCompaction {
+                session_id,
+                branch_id,
+            } => tokio::time::timeout(
+                COMPACTION_BEGIN_TIMEOUT,
+                self.begin_compaction(&session_id, &branch_id),
+            )
+            .await
+            .unwrap_or(Err(UNCONFIRMED_COMPACTION)),
+            ChatAction::CompactionStatus {
+                session_id,
+                branch_id,
+                sequence,
+            } => tokio::time::timeout(
+                COMPACTION_STATUS_TIMEOUT,
+                self.compaction_status(&session_id, &branch_id, sequence),
+            )
+            .await
+            .unwrap_or(Err("Checking context compaction timed out.")),
             ChatAction::Submit {
                 session_id,
                 branch_id,
@@ -439,6 +468,9 @@ impl Chat {
                 document,
             } => {
                 check_main(&session_id, &branch_id)?;
+                if text.trim() == "/compact" {
+                    return Err("Use /compact on its own to compact an existing conversation.");
+                }
                 if attachment.is_some() && document.is_some() {
                     return Err("Send one attachment at a time.");
                 }
@@ -454,6 +486,7 @@ impl Chat {
                 let document = document.map(document_text).transpose()?;
                 let _mutation = self.chat_mutations.lock().await;
                 let config = self.chat_config(&session_id).await?;
+                self.compactions.check_idle(&session_id)?;
                 if self.is_archived(&session_id)? {
                     return Err("Restore this conversation before sending a message.");
                 }
@@ -790,6 +823,7 @@ impl Chat {
         }
         let _mutation = self.chat_mutations.lock().await;
         let config = self.chat_config(session_id).await?;
+        self.compactions.check_idle(session_id)?;
         let agent_id = self.session_agent(session_id).await?;
         if self.is_archived(session_id)? {
             return Err("Restore this conversation before opening a new draft.");
@@ -1318,6 +1352,74 @@ impl Chat {
         Ok(busy || running())
     }
 
+    async fn begin_compaction(&self, session_id: &str, branch_id: &str) -> ChatResult {
+        check_main(session_id, branch_id)?;
+        let _mutation = self.chat_mutations.lock().await;
+        self.chat_config(session_id).await?;
+        if self.is_archived(session_id)? {
+            return Err("Restore this conversation before compacting its context.");
+        }
+        let reservation = self.compactions.reserve(session_id)?;
+        let result = Runtime::connect(&self.runtime_socket)
+            .await?
+            .call(
+                Method::BeginCompaction,
+                json!({
+                    "sessionId": session_id, "branchId": branch_id, "ticket": reservation.ticket(),
+                }),
+            )
+            .await?;
+        let sequence = result["sequence"]
+            .as_u64()
+            .filter(|seq| *seq > 0)
+            .ok_or(UNCONFIRMED_COMPACTION)?;
+        Ok(json!({"sequence": sequence}))
+    }
+
+    async fn compaction_status(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        sequence: u64,
+    ) -> ChatResult {
+        check_main(session_id, branch_id)?;
+        self.chat_config(session_id).await?;
+        let store = self.store.timeline_store();
+        let key = TimelineKey {
+            session_id: session_id.into(),
+            branch_id: branch_id.into(),
+        };
+        // If the watcher clears the slot before this read, the terminal
+        // result it observed must fall within the head captured below.
+        let pending = self.compactions.sequence(session_id, u64::MAX) == Some(sequence);
+        let head = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        if sequence == 0 || sequence > head {
+            return Ok(json!({"status": "unknown"}));
+        }
+        let scope = main_prefix(&key, head);
+        let command = store
+            .query(&scope, &desktop_compaction::command_query(sequence), None)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if !matches!(command.result, QueryOutput::Exists { exists: true }) {
+            return Ok(json!({"status": "unknown"}));
+        }
+        let result = store
+            .query(
+                &scope,
+                &desktop_compaction::terminal_query(sequence),
+                Some(&desktop_compaction::page()),
+            )
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let status = desktop_compaction::terminal_status(result.result).unwrap_or(if pending {
+            "pending"
+        } else {
+            "unknown"
+        });
+        Ok(json!({"status": status}))
+    }
+
     async fn context_usage(
         &self,
         session_id: &str,
@@ -1555,12 +1657,16 @@ impl Chat {
             None
         };
         let running = initially_running || self.is_running(&session_id, &branch_id).await?;
+        let compaction_sequence = (through == head)
+            .then(|| self.compactions.sequence(&session_id, through))
+            .flatten();
         Ok(json!({
             "messages": messages, "through": through, "hasMore": through < head,
             "isRunning": running, "failure": failure,
             "liveText": (!live_text.is_empty()).then_some(live_text),
             "toolActivity": activity.rows, "toolActivityTruncated": activity.truncated,
             "pendingQuestions": questions, "queuedInputs": queued_inputs,
+            "compactionSequence": compaction_sequence,
         }))
     }
 
@@ -2374,6 +2480,7 @@ enum Method {
     IsBusy,
     Fork,
     SubmissionReceipt,
+    BeginCompaction,
     Submit,
     SubmitProductInput,
     SubmitDocumentInput,
@@ -2395,6 +2502,7 @@ impl Method {
             Self::IsBusy => "session.deepchat_inputs.is_busy",
             Self::Fork => "session.fork",
             Self::SubmissionReceipt => "deepchat.native_storage.lookup",
+            Self::BeginCompaction => desktop_compaction::METHOD,
             Self::Submit => "session.submit",
             Self::SubmitProductInput | Self::SubmitDocumentInput => {
                 "session.deepchat_inputs.submit"
@@ -2425,6 +2533,7 @@ impl Method {
             Self::Submit | Self::SubmitProductInput | Self::SubmitDocumentInput => {
                 "Could not confirm the message. Refresh the conversation before trying again."
             }
+            Self::BeginCompaction => UNCONFIRMED_COMPACTION,
             Self::RemoveQueuedInput => {
                 "Could not confirm removal. Refresh the conversation before trying again."
             }
@@ -2497,6 +2606,11 @@ impl Runtime {
                 if reply["id"].as_u64() == Some(id) {
                     if reply["error"]["data"]["appError"] == "session_busy" {
                         match method {
+                            Method::BeginCompaction => {
+                                return Err(
+                                    "Wait for the response and any queued messages to finish before compacting context.",
+                                );
+                            }
                             Method::SubmitProductInput => {
                                 return Err(
                                     "Wait for the current response to finish before sending an image.",

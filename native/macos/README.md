@@ -75,6 +75,10 @@ Message**. The queued list is separate from the transcript. Removing a waiting i
 the current reply. When available, the estimated context usage appears below the composer and
 updates after replies.
 
+In an idle conversation, send `/compact` on its own to summarize earlier context without adding
+another chat message. Wait for any queued messages first. Use **Stop** to interrupt compaction.
+If the app cannot confirm the command started, it keeps the draft and does not resend it.
+
 If an existing conversation loses the acknowledgment for an ordinary text send, the app keeps
 that draft and checks whether the host received it. **Check Status** checks again without sending.
 If status remains unknown, review the conversation before choosing **Unlock Draft…**; unlocking

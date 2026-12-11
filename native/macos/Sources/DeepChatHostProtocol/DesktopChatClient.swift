@@ -171,6 +171,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public let pendingQuestions: [ChatPendingQuestion]?
   /// Nil for partial pages or hosts without a queue projection; empty when no text is queued.
   public var queuedInputs: [ChatQueuedInput]? = nil
+  /// A published manual command that is still active, only on the tail page.
+  public var compactionSequence: UInt64? = nil
 }
 
 public struct ChatContextUsage: Codable, Equatable, Sendable {
@@ -335,7 +337,8 @@ public final class DesktopChatClient {
     guard page.through >= after, !page.hasMore || page.through > after,
       page.messages.allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
       (page.toolActivity ?? []).allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
-      !page.hasMore || ((page.pendingQuestions ?? []).isEmpty && page.queuedInputs == nil),
+      !page.hasMore || ((page.pendingQuestions ?? []).isEmpty && page.queuedInputs == nil && page.compactionSequence == nil),
+      page.compactionSequence.map({ $0 > 0 && $0 <= page.through }) ?? true,
       (page.queuedInputs ?? []).allSatisfy({ $0.sequence <= page.through })
     else { throw unexpected() }
     return page
@@ -347,6 +350,24 @@ public final class DesktopChatClient {
       .contextUsage(sessionId: sessionId, branchId: branchId), timeBudget: 1),
       usage?.contextWindow != 0 else { throw unexpected() }
     return usage
+  }
+
+  /// Returns the durable command position without waiting for the model to compact the context.
+  public func beginCompaction(sessionId: String, branchId: String = "main") throws -> UInt64 {
+    guard case .beginCompaction(let sequence) = try call(
+      .beginCompaction(sessionId: sessionId, branchId: branchId), timeBudget: 5), sequence > 0
+    else { throw unexpected() }
+    return sequence
+  }
+
+  /// Reads the status of a specific command without resuming a cold conversation.
+  public func compactionStatus(sessionId: String, branchId: String = "main", sequence: UInt64) throws
+    -> ChatCompactionStatus
+  {
+    guard case .compactionStatus(let status) = try call(
+      .compactionStatus(sessionId: sessionId, branchId: branchId, sequence: sequence), timeBudget: 1)
+    else { throw unexpected() }
+    return status
   }
 
   /// A missing receipt only means the input was not found at the current durable head.
@@ -442,6 +463,9 @@ public final class DesktopChatClient {
     } catch {
       // A write or read error can occur after the host received the request.
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
+      if action.kind == .beginCompaction {
+        throw HostLauncherError("Could not confirm that context compaction started.")
+      }
       throw error
     }
     switch response {
@@ -451,6 +475,9 @@ public final class DesktopChatClient {
       throw HostLauncherError(message)
     default:
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
+      if action.kind == .beginCompaction {
+        throw HostLauncherError("Could not confirm that context compaction started.")
+      }
       throw unexpected()
     }
   }

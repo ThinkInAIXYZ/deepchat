@@ -10,11 +10,15 @@ const QUEUE_CHANGED: &str = "This queued message already started or was removed.
 impl Chat {
     pub(super) async fn queue_text(&self, session_id: &str, text: String) -> ChatResult {
         check_main(session_id, "main")?;
+        if text.trim() == "/compact" {
+            return Err("Use /compact on its own to compact an existing conversation.");
+        }
         if text.len() > 256 * 1024 || text.trim().is_empty() {
             return Err("Enter a non-empty message under 256 KB.");
         }
         let _mutation = self.chat_mutations.lock().await;
         self.chat_config(session_id).await?;
+        self.compactions.check_idle(session_id)?;
         if self.is_archived(session_id)? {
             return Err("Restore this conversation before queuing a message.");
         }
@@ -52,6 +56,7 @@ impl Chat {
         }
         let _mutation = self.chat_mutations.lock().await;
         self.chat_config(session_id).await?;
+        self.compactions.check_idle(session_id)?;
         if self.is_archived(session_id)? {
             return Err("Restore this conversation before changing the queue.");
         }

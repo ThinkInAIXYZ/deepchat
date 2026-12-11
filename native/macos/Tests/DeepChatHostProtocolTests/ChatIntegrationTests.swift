@@ -575,6 +575,74 @@ func looksUpDurableReceiptAfterLosingSubmitReply() throws {
   }
 }
 
+@Test(.enabled(if: hostPath != nil))
+func stopsManualCompactionWithoutAddingOrReplayingInput() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-compact-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let fixture = try LocalChatModel(holdSummaries: true)
+  let launcher = HostLauncher(binaryPath: try #require(hostPath),
+    socketPath: directory.appendingPathComponent("desktop.sock").path,
+    appServerArguments: [
+      "--unix", directory.appendingPathComponent("runtime.sock").path,
+      "--home", directory.appendingPathComponent("state").path,
+      "--product-home", directory.appendingPathComponent("profile").path,
+    ])
+  defer { launcher.stop() }
+  try launcher.start(timeout: 15).close()
+  let client = DesktopChatClient(launcher: launcher)
+  let provider = try client.saveProvider(ChatProviderDraft(name: "Compaction fixture",
+    baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture", contextWindow: 32_768))
+  let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  let session = try client.createSession(cwd: directory.path, model: model)
+  let turns = ["Retain this first exchange in the transcript", "Answer a second question"]
+  for text in turns {
+    let baseline = try client.history(sessionId: session.id).through
+    try client.submit(sessionId: session.id, text: text)
+    _ = try awaitHistory(client, sessionId: session.id, after: baseline) { $0.liveText != nil }
+    fixture.finishFirstReply()
+    _ = try awaitHistory(client, sessionId: session.id, after: baseline) {
+      !$0.isRunning && $0.messages.contains { $0.role == "assistant" }
+    }
+  }
+  launcher.stop()
+  try launcher.start(timeout: 15).close()
+  #expect(try client.contextUsage(sessionId: session.id) == nil)
+  #expect(throws: HostLauncherError.self) {
+    try client.submit(sessionId: session.id, text: " /compact\n")
+  }
+  let before = try client.history(sessionId: session.id)
+  let sequence = try client.beginCompaction(sessionId: session.id)
+  #expect(sequence > before.through)
+  try #require(fixture.waitForPendingRequest())
+  let active = try client.history(sessionId: session.id, after: before.through)
+  #expect(!active.isRunning)
+  #expect(active.compactionSequence == sequence)
+  #expect(active.messages.isEmpty)
+  #expect(try client.compactionStatus(sessionId: session.id, sequence: sequence) == .pending)
+  let turnSequence = try #require(before.messages.last?.sequence)
+  #expect(try client.compactionStatus(sessionId: session.id, sequence: turnSequence) == .unknown)
+  #expect(throws: HostLauncherError.self) {
+    try client.submit(sessionId: session.id, text: "Do not admit while compacting")
+  }
+  try client.stop(sessionId: session.id)
+  let settled = try awaitHistory(client, sessionId: session.id, after: before.through) {
+    $0.compactionSequence == nil
+  }
+  #expect(settled.messages.isEmpty)
+  #expect(try client.compactionStatus(sessionId: session.id, sequence: sequence) == .cancelled)
+
+  launcher.stop()
+  try launcher.start(timeout: 15).close()
+  #expect(try client.compactionStatus(sessionId: session.id, sequence: sequence) == .cancelled)
+  #expect(try client.contextUsage(sessionId: session.id) == nil)
+  let restored = try client.history(sessionId: session.id)
+  #expect(restored.messages == before.messages)
+  #expect(restored.compactionSequence == nil)
+  #expect(!fixture.waitForPendingRequest(timeout: 0))
+}
+
 func awaitHistory(
   _ client: DesktopChatClient, sessionId: String, after: UInt64,
   until condition: (ChatHistory) -> Bool
@@ -593,6 +661,7 @@ func awaitHistory(
 final class LocalChatModel: @unchecked Sendable {
   private let expectedImage: ChatImageAttachment?
   private let expectedDocument: String?
+  private let holdSummaries: Bool
   var port: UInt16 { listener.port!.rawValue } // Established during initialization.
   private let listener: NWListener
   private let queue = DispatchQueue(label: "chat-test-model")
@@ -600,9 +669,10 @@ final class LocalChatModel: @unchecked Sendable {
   private var pending: [NWConnection] = []
   private var finishReply: (() -> Void)?
 
-  init(expectedImage: ChatImageAttachment? = nil, expectedDocument: String? = nil) throws {
+  init(expectedImage: ChatImageAttachment? = nil, expectedDocument: String? = nil, holdSummaries: Bool = false) throws {
     self.expectedImage = expectedImage
     self.expectedDocument = expectedDocument
+    self.holdSummaries = holdSummaries
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: parameters)
@@ -753,7 +823,9 @@ final class LocalChatModel: @unchecked Sendable {
           }
           return
         }
-        if userContent?.contains("Wait for cancellation") == true {
+        if userContent?.contains("Wait for cancellation") == true
+          || (self.holdSummaries && userContent?.hasSuffix("\n</transcript>") == true)
+        {
           self.pending.append(connection)
           self.pendingRequest.signal()
           return

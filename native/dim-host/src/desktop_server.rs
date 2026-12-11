@@ -1,4 +1,5 @@
 use crate::desktop_chat::Chat;
+use crate::desktop_compaction::Compactions;
 use crate::desktop_events::{EventWatch, WatchRegistry, event_notice};
 use crate::desktop_protocol::{self, ErrorCode, Request, Response, Session, Token};
 use dim_agent_runtime::{
@@ -77,7 +78,7 @@ pub(crate) struct Launch {
 
 pub(crate) static LAUNCH: OnceLock<Launch> = OnceLock::new();
 
-pub(crate) struct RuntimeListener(pub Arc<WatchRegistry>);
+pub(crate) struct RuntimeListener(pub Arc<WatchRegistry>, pub Arc<Compactions>);
 
 impl DynPlugin for RuntimeListener {
     fn name(&self) -> &str {
@@ -124,6 +125,7 @@ impl DynPlugin for RuntimeListener {
                 archives: launch.product_home.join("native-preview-archives"),
                 agent_settings: launch.product_home.join("native-agent-settings.json"),
                 chat_mutations: Arc::new(tokio::sync::Mutex::new(())),
+                compactions: self.1.clone(),
                 providers: ctx.require::<ProviderService>()?,
                 index: ctx.require::<AgentIndex>()?,
                 store,

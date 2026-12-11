@@ -21,6 +21,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var questions: [ChatPendingQuestion] = []
   @Published private(set) var queuedInputs: [ChatQueuedInput]?
   @Published private(set) var contextUsage: ChatContextUsage?
+  @Published private var compactions: [String: Compaction] = [:]
   private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
   @Published private(set) var ready = false
   @Published private(set) var busy = false
@@ -73,6 +74,7 @@ final class ChatStore: ObservableObject {
 
   var newChatDraftError: String? { selectedAgentID.flatMap { newChatDraftErrors[$0] } }
   var newChatDraftIsTooLong: Bool { newChatDraft.utf8.count > NewAgentDrafts.maximumBytes }
+  var newChatIsCompaction: Bool { Self.isCompactionCommand(newChatDraft) }
 
   func updateNewChatDraft(_ text: String) {
     guard ready, !busy, let id = selectedAgentID, text != newChatDraft else { return }
@@ -145,9 +147,23 @@ final class ChatStore: ObservableObject {
 
   var draftAttachment: ChatAttachmentDraft? { selectedSessionID.flatMap { draftAttachments[$0] } }
 
+  private struct Compaction: Equatable {
+    let sequence: UInt64
+    var status: ChatCompactionStatus = .pending
+  }
+
+  static func isCompactionCommand(_ text: String) -> Bool {
+    text.trimmingCharacters(in: .whitespacesAndNewlines) == "/compact"
+  }
+
+  var compactionStatus: ChatCompactionStatus? { selectedSessionID.flatMap { compactions[$0]?.status } }
+  var compacting: Bool { compactionStatus == .pending }
+  var draftIsCompaction: Bool { Self.isCompactionCommand(draft) }
+  var compactionBlockedByWork: Bool { generating || queuedInputs?.isEmpty == false }
+
   var canAttachDocument: Bool {
-    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && !generating && selectedSession?.isArchived == false
-      && historySessionID == selectedSessionID && selectedSession?.model != nil
+    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && !generating && !compacting
+      && selectedSession?.isArchived == false && historySessionID == selectedSessionID && selectedSession?.model != nil
   }
 
   var canAttachImage: Bool { canAttachDocument && currentModelSupportsImages }
@@ -167,14 +183,19 @@ final class ChatStore: ObservableObject {
   }
 
   var canSend: Bool {
-    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && !generating && !draftIsTooLong && selectedSession?.isArchived == false
-      && historySessionID == selectedSessionID && selectedSessionID != nil
-      && (draftAttachment.map { $0.image == nil ? canAttachDocument : canAttachImage }
-        ?? !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    guard ready, !busy, !hasUnconfirmedSubmission, !loadingHistory, !generating, !compacting, !draftIsTooLong,
+      selectedSession?.isArchived == false, historySessionID == selectedSessionID, selectedSessionID != nil
+    else { return false }
+    if draftIsCompaction {
+      return draftAttachment == nil && !compactionBlockedByWork
+    }
+    return draftAttachment.map { $0.image == nil ? canAttachDocument : canAttachImage }
+      ?? !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   var canQueueText: Bool {
-    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && generating && !draftIsTooLong && selectedSession?.isArchived == false
+    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && generating && !compacting
+      && !draftIsTooLong && !draftIsCompaction && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && queuedInputs != nil && draftAttachment == nil
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -298,7 +319,7 @@ final class ChatStore: ObservableObject {
     let text = newChatDraft
     let attachment = newChatAttachment
     guard ready, !busy, selectedSessionID == nil, selectedAgentID == agentID, providers.contains(provider),
-      !newChatDraftIsTooLong,
+      !newChatDraftIsTooLong, !newChatIsCompaction,
       attachment.map({ $0.image == nil || provider.supportsImageInput })
         ?? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       let agent = selectedAgent else { return }
@@ -332,7 +353,7 @@ final class ChatStore: ObservableObject {
   }
 
   var canForkForResend: Bool {
-    guard ready, !busy, !loadingHistory, !generating, queuedInputs?.isEmpty != false, cursor != 0,
+    guard ready, !busy, !loadingHistory, !generating, !compacting, queuedInputs?.isEmpty != false, cursor != 0,
       let session = selectedSession, historySessionID == session.id, !session.isArchived
     else { return false }
     return agents.contains { $0.id == owner(of: session) && $0.isEnabled }
@@ -402,6 +423,7 @@ final class ChatStore: ObservableObject {
     drafts[id] = nil
     draftAttachments[id] = nil
     pendingSends[id] = nil
+    compactions[id] = nil
     if historySessionID == id {
       historySessionID = nil
       draft = ""
@@ -444,6 +466,11 @@ final class ChatStore: ObservableObject {
   func send() async {
     guard canSend, let id = selectedSessionID else { return }
     let text = draft
+    if draftIsCompaction {
+      await beginCompaction(sessionID: id, text: text)
+      return
+    }
+    compactions[id] = nil
     let attachment = draftAttachment
     let baseline = cursor
     busy = true
@@ -491,6 +518,26 @@ final class ChatStore: ObservableObject {
       catch { self.error = Self.describe(error) }
     } else if (drafts[id] ?? "") == text {
       saveDraft("", for: id)
+    }
+  }
+
+  private func beginCompaction(sessionID id: String, text: String) async {
+    busy = true
+    submitting = true
+    error = nil
+    compactions[id] = nil
+    defer {
+      submitting = false
+      busy = false
+    }
+    do {
+      let sequence = try await host.withClient { client, _ in try client.beginCompaction(sessionId: id) }
+      compactions[id] = Compaction(sequence: sequence)
+      if (drafts[id] ?? "") == text { saveDraft("", for: id) }
+    } catch {
+      // No receipt: leave the command in the draft. Observing an active command later
+      // lets the user stop it but does not prove this request was accepted.
+      if selectedSessionID == id { self.error = Self.describe(error) }
     }
   }
 
@@ -559,7 +606,7 @@ final class ChatStore: ObservableObject {
 
   func stop() async {
     guard ready, !busy, historySessionID == selectedSessionID,
-      let id = selectedSessionID, generating
+      let id = selectedSessionID, generating || compacting
     else { return }
     busy = true
     error = nil
@@ -663,6 +710,20 @@ final class ChatStore: ObservableObject {
         }
         generating = page.isRunning || pendingSends[id] != nil
         if !page.hasMore {
+          if let sequence = page.compactionSequence {
+            if sequence > (compactions[id]?.sequence ?? 0) { compactions[id] = Compaction(sequence: sequence) }
+            measuredRevision = nil
+          } else if let current = compactions[id], current.status == .pending {
+            let status = try? await host.withClient { client, _ in
+              try client.compactionStatus(sessionId: id, sequence: current.sequence)
+            }
+            try Task.checkCancellation()
+            guard ready, selectedSessionID == id else { return }
+            if let status, compactions[id] == current {
+              compactions[id]?.status = status
+              measuredRevision = nil
+            }
+          }
           loadingHistory = false
           if !checkedReceipt, !busy, !checkingReceipt {
             checkedReceipt = true
@@ -675,7 +736,7 @@ final class ChatStore: ObservableObject {
           // Statistics may advance the event cursor themselves. Only remeasure when
           // visible content, the model, or the running state changes.
           let revision = UsageRevision(model: selectedSession?.model,
-            lastMessageID: messages.last?.id, isRunning: generating)
+            lastMessageID: messages.last?.id, isRunning: generating || compacting)
           if measuredRevision?.model != revision.model { contextUsage = nil }
           if revision != measuredRevision, !busy {
             measuredRevision = revision
@@ -685,14 +746,14 @@ final class ChatStore: ObservableObject {
               let usage = try? await host.withClient { client, _ in try client.contextUsage(sessionId: id) }
               try Task.checkCancellation()
               guard ready, selectedSessionID == id else { return }
-              if selectedSession?.model == revision.model, !generating {
+              if selectedSession?.model == revision.model, !generating, !compacting {
                 contextUsage = usage
               } else {
                 measuredRevision = nil
               }
             }
           }
-          try await Task.sleep(nanoseconds: generating ? 220_000_000 : 1_200_000_000)
+          try await Task.sleep(nanoseconds: generating || compacting ? 220_000_000 : 1_200_000_000)
         }
       }
     } catch is CancellationError {

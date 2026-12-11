@@ -179,6 +179,15 @@ pub enum ChatAction {
         branch_id: String,
         submission_id: String,
     },
+    BeginCompaction {
+        session_id: String,
+        branch_id: String,
+    },
+    CompactionStatus {
+        session_id: String,
+        branch_id: String,
+        sequence: u64,
+    },
     Submit {
         session_id: String,
         branch_id: String,
@@ -253,6 +262,8 @@ impl ChatAction {
             Self::History { .. } => ChatResultKind::History,
             Self::ContextUsage { .. } => ChatResultKind::ContextUsage,
             Self::SubmissionReceipt { .. } => ChatResultKind::SubmissionReceipt,
+            Self::BeginCompaction { .. } => ChatResultKind::BeginCompaction,
+            Self::CompactionStatus { .. } => ChatResultKind::CompactionStatus,
             Self::Submit { .. } => ChatResultKind::Submit,
             Self::QueueText { .. } => ChatResultKind::QueueText,
             Self::RemoveQueuedInput { .. } => ChatResultKind::RemoveQueuedInput,
@@ -305,6 +316,8 @@ pub enum ChatResultKind {
     History,
     ContextUsage,
     SubmissionReceipt,
+    BeginCompaction,
+    CompactionStatus,
     Submit,
     QueueText,
     RemoveQueuedInput,
