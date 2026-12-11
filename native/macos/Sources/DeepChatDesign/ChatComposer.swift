@@ -20,6 +20,7 @@ public struct ChatComposer: View {
   private let hasAttachment: Bool
   private let allowsSend: Bool
   private let onAttach: (() -> Void)?
+  private let onQueue: (() -> Void)?
   private let onChooseModel: (() -> Void)?
   private let onChooseWorkspace: (() -> Void)?
   private let onSend: () -> Void
@@ -35,6 +36,7 @@ public struct ChatComposer: View {
     hasAttachment: Bool = false,
     allowsSend: Bool = true,
     onAttach: (() -> Void)? = nil,
+    onQueue: (() -> Void)? = nil,
     onChooseModel: (() -> Void)? = nil,
     onChooseWorkspace: (() -> Void)? = nil,
     onSend: @escaping () -> Void,
@@ -49,6 +51,7 @@ public struct ChatComposer: View {
     self.hasAttachment = hasAttachment
     self.allowsSend = allowsSend
     self.onAttach = onAttach
+    self.onQueue = onQueue
     self.onChooseModel = onChooseModel
     self.onChooseWorkspace = onChooseWorkspace
     self.onSend = onSend
@@ -101,6 +104,11 @@ public struct ChatComposer: View {
         Spacer(minLength: 4)
         if let modelName {
           context(modelName, icon: "cpu", help: "Model", action: onChooseModel)
+        }
+        if let onQueue, state == .streaming {
+          Button("Queue Message", action: onQueue)
+            .buttonStyle(.borderless)
+            .help("Send this text after the current reply")
         }
         ZStack { primaryAction }
         .frame(width: 30, height: 30)

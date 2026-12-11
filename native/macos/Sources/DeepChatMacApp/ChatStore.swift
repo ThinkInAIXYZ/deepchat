@@ -17,6 +17,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var tools: [AgentToolRow] = []
   @Published private(set) var toolActivityTruncated = false
   @Published private(set) var questions: [ChatPendingQuestion] = []
+  @Published private(set) var queuedInputs: [ChatQueuedInput]?
   private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
   @Published private(set) var ready = false
   @Published private(set) var busy = false
@@ -49,6 +50,7 @@ final class ChatStore: ObservableObject {
     liveText = nil
     pendingSends.removeAll()
     questions = []
+    queuedInputs = nil
     error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
   }
 
@@ -121,6 +123,48 @@ final class ChatStore: ObservableObject {
     ready && !busy && !loadingHistory && !generating && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && selectedSessionID != nil
       && (draftImage != nil ? canAttachImage : !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+  }
+
+  var canQueueText: Bool {
+    ready && !busy && !loadingHistory && generating && selectedSession?.isArchived == false
+      && historySessionID == selectedSessionID && queuedInputs != nil && draftImage == nil
+      && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  func queueText() async {
+    guard canQueueText, let id = selectedSessionID else { return }
+    let text = draft
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      try await host.withClient { client, _ in try client.queueText(sessionId: id, text: text) }
+      if historySessionID == id {
+        if draft == text { draft = "" }
+      } else if drafts[id] == text {
+        drafts[id] = nil
+      }
+    } catch {
+      // The admission may already be durable. Keep the draft and let the watch refresh.
+      self.error = Self.describe(error)
+    }
+  }
+
+  func removeQueuedInput(_ inputID: String, sessionID: String) async {
+    guard ready, !busy, selectedSessionID == sessionID, historySessionID == sessionID,
+      selectedSession?.isArchived == false,
+      queuedInputs?.contains(where: { $0.id == inputID && $0.isRemovable }) == true
+    else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      try await host.withClient { client, _ in
+        try client.removeQueuedInput(sessionId: sessionID, inputId: inputID)
+      }
+    } catch {
+      self.error = Self.describe(error)
+    }
   }
 
   func open() async {
@@ -221,7 +265,7 @@ final class ChatStore: ObservableObject {
   }
 
   var canForkForResend: Bool {
-    guard ready, !busy, !loadingHistory, !generating, cursor != 0,
+    guard ready, !busy, !loadingHistory, !generating, queuedInputs?.isEmpty != false, cursor != 0,
       let session = selectedSession, historySessionID == session.id, !session.isArchived
     else { return false }
     return agents.contains { $0.id == owner(of: session) && $0.isEnabled }
@@ -395,6 +439,7 @@ final class ChatStore: ObservableObject {
     toolRows.removeAll()
     toolActivityTruncated = false
     questions = []
+    queuedInputs = nil
     cursor = 0
     failure = nil
     liveText = nil
@@ -431,6 +476,7 @@ final class ChatStore: ObservableObject {
         liveText = page.hasMore ? nil : page.liveText
         let currentQuestions = page.hasMore ? [] : (page.pendingQuestions ?? [])
         if currentQuestions != questions { questions = currentQuestions }
+        if !page.hasMore, page.queuedInputs != queuedInputs { queuedInputs = page.queuedInputs }
         if let pending = pendingSends[id],
           page.isRunning || page.failure != nil
             || page.messages.contains(where: { $0.role == "assistant" && $0.sequence > pending.baseline })
@@ -449,6 +495,7 @@ final class ChatStore: ObservableObject {
     } catch {
       guard !Task.isCancelled, selectedSessionID == id else { return }
       questions = []
+      queuedInputs = nil
       self.error = Self.describe(error)
       ready = false
     }

@@ -151,7 +151,7 @@ struct ChatTranscriptView: View {
 
   private func messageRow(_ message: ChatMessage, highlighted: Bool) -> some View {
     let hasImages = (message.imageCount ?? 0) > 0
-    let canEdit = message.role == "user" && !hasImages
+    let canEdit = message.role == "user" && !hasImages && message.canForkForResend != false
     return VStack(alignment: .trailing, spacing: 4) {
       ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text)
       if hasImages {
