@@ -318,4 +318,22 @@ describe('ToolchainService', () => {
 
     expect(existsSync(customPath)).toBe(true)
   })
+
+  it.skipIf(process.platform === 'win32')('keeps the alias an external link goes through', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    const target = path.join(nodeRoot, 'v20.19.0')
+    const alias = path.join(nodeRoot, 'v22.14.0')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(target)
+    symlinkSync(target, alias)
+    const customLink = path.join(userDataDir, 'custom-node')
+    symlinkSync(path.join(alias, 'bin', 'node'), customLink)
+
+    service.setSource('node', { source: 'custom', customPath: customLink })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(alias)).toBe(true)
+    expect(existsSync(customLink)).toBe(true)
+  })
 })

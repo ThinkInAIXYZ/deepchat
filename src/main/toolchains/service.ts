@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import logger from '@shared/logger'
 import type {
@@ -1096,29 +1096,45 @@ function publicSelection(selection: ToolchainSelection): ToolchainSelection {
   return rest
 }
 
-// The managed version entries a custom path uses: the one it names, which may
-// itself be a symlink, and the one it resolves to.
+// The managed version entries a custom path uses: every entry it passes
+// through while its symlinks are resolved, as each of them may be a symlink
+// that the saved path needs.
 function managedTreesForCustomPath(
   userDataDir: string,
   kind: ToolchainKind,
   selection: ToolchainSelection | undefined
 ): string[] {
   if (selection?.source !== 'custom' || !selection.customPath) return []
+  const kindRoot = path.resolve(path.join(managedRootDir(userDataDir), kind))
+  const roots = [kindRoot]
+  try {
+    const realKindRoot = realpathSync(kindRoot)
+    if (realKindRoot !== kindRoot) roots.push(realKindRoot)
+  } catch {}
   const trees = new Set<string>()
-  const keepVersionOf = (kindRoot: string, target: string): void => {
-    const relative = path.relative(kindRoot, target)
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
-    const version = relative.split(path.sep)[0]
-    if (!version) return
+  const pending = [path.resolve(selection.customPath)]
+  try {
+    pending.push(realpathSync(selection.customPath))
+  } catch {}
+  const visited = new Set<string>()
+  while (pending.length > 0 && visited.size < 64) {
+    const current = pending.pop()
+    if (current === undefined || visited.has(current)) continue
+    visited.add(current)
+    for (const root of roots) {
+      const relative = path.relative(root, current)
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
+      const [version, ...rest] = relative.split(path.sep)
+      try {
+        trees.add(managedKindRoot(userDataDir, kind, version))
+        // The version entry is itself a symlink: follow it with the rest of the path.
+        pending.push(path.resolve(root, readlinkSync(path.join(root, version)), ...rest))
+      } catch {}
+    }
     try {
-      trees.add(managedKindRoot(userDataDir, kind, version))
+      pending.push(path.resolve(path.dirname(current), readlinkSync(current)))
     } catch {}
   }
-  const kindRoot = path.resolve(path.join(managedRootDir(userDataDir), kind))
-  keepVersionOf(kindRoot, path.resolve(selection.customPath))
-  try {
-    keepVersionOf(realpathSync(kindRoot), realpathSync(selection.customPath))
-  } catch {}
   return [...trees]
 }
 
