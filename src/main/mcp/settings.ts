@@ -446,6 +446,17 @@ const DEFAULT_MCP_SERVERS = {
       customHeaders: {
         'User-Agent': 'deepchat-mcp'
       }
+    },
+    tinyfish: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'TinyFish MCP: web search (search), page content from any URL rendered in a real browser (fetch_content), and web agents that click, fill forms and extract data on live sites (run_web_automation), plus browser sessions, monitors and deep research. Sign in with your TinyFish account in the browser (OAuth); no API key needed. To use an API key instead, add the header X-API-Key: YOUR_TINYFISH_API_KEY (keys at https://agent.tinyfish.ai/api-keys). Search and fetch have a free tier; web agent runs are billed to your TinyFish account. Docs: https://docs.tinyfish.ai/mcp-integration',
+      icons: '🐟',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://agent.tinyfish.ai/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
