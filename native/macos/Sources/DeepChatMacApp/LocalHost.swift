@@ -9,6 +9,18 @@ final class LocalHost: @unchecked Sendable {
   private var socketDirectory: URL?
   private var workspace: URL?
   private var profileLock: Int32 = -1
+  private var generation: UUID?
+  private var exitObserver: (@Sendable () -> Void)?
+
+  func observeExit(_ observer: @escaping @Sendable () -> Void) {
+    queue.async { self.exitObserver = observer }
+  }
+
+  func isRunning() async -> Bool {
+    await withCheckedContinuation { continuation in
+      queue.async { continuation.resume(returning: self.launcher?.isRunning == true) }
+    }
+  }
 
   func start() async throws {
     try await onQueue { try self.startIfNeeded() }
@@ -42,20 +54,23 @@ final class LocalHost: @unchecked Sendable {
 
   private func startIfNeeded() throws {
     if launcher?.isRunning == true { return }
-    stop()
-    let binary = try Self.binaryURL()
-    let profile = try Self.profileURL()
-    try Self.privateDirectory(profile)
-    let lock = Darwin.open(
-      profile.appendingPathComponent("app.lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
-      S_IRUSR | S_IWUSR)
-    guard lock >= 0 else { throw LocalHostError.profileUnavailable }
-    guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-      Darwin.close(lock)
-      throw LocalHostError.profileInUse
-    }
-    profileLock = lock
+    stopHost()
+    let heldProfileLock = profileLock >= 0
     do {
+      let binary = try Self.binaryURL()
+      let profile = try Self.profileURL()
+      try Self.privateDirectory(profile)
+      if profileLock < 0 {
+        let lock = Darwin.open(
+          profile.appendingPathComponent("app.lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
+          S_IRUSR | S_IWUSR)
+        guard lock >= 0 else { throw LocalHostError.profileUnavailable }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+          Darwin.close(lock)
+          throw LocalHostError.profileInUse
+        }
+        profileLock = lock
+      }
       let state = profile.appendingPathComponent("state", isDirectory: true)
       let product = profile.appendingPathComponent("profile", isDirectory: true)
       let workspace = profile.appendingPathComponent("workspace", isDirectory: true)
@@ -77,26 +92,43 @@ final class LocalHost: @unchecked Sendable {
         ])
       self.launcher = launcher
       self.workspace = workspace
-      let connection = try launcher.start(timeout: 15)
+      let generation = UUID()
+      self.generation = generation
+      let connection = try launcher.start(timeout: 15) { [weak self] in
+        self?.queue.async { [weak self] in self?.hostExited(generation) }
+      }
       defer { connection.close() }
       _ = try launcher.handshake(connection)
     } catch {
-      stop()
+      if heldProfileLock { stopHost() } else { stop() }
       throw error
     }
   }
 
-  private func stop() {
+  private func hostExited(_ generation: UUID) {
+    guard self.generation == generation else { return }
+    // Keep the profile lock until app shutdown; another preview must not acquire it
+    // between the crash and the user's reconnect. Never replay a chat request.
+    stopHost()
+    exitObserver?()
+  }
+
+  private func stopHost() {
+    generation = nil
     launcher?.stop()
     launcher = nil
     workspace = nil
     if let socketDirectory { try? FileManager.default.removeItem(at: socketDirectory) }
     socketDirectory = nil
+  }
+
+  private func stop() {
+    stopHost()
     if profileLock >= 0 { Darwin.close(profileLock) }
     profileLock = -1
   }
 
-  private static func profileURL() throws -> URL {
+  static func profileURL() throws -> URL {
     #if DEBUG
       if let path = ProcessInfo.processInfo.environment["DEEPCHAT_NATIVE_TEST_PROFILE"] {
         guard path.hasPrefix("/") else { throw LocalHostError.invalidTestProfile }

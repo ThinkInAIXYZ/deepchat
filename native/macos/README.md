@@ -56,6 +56,18 @@ host="$PWD/native/dim-host/target/debug/deepchat-dim-host"
 DEEPCHAT_DIM_HOST="$host" swift run --package-path native/macos DeepChatMac
 ```
 
+## Agent smoke check
+
+Open the Agent selector at the top of the sidebar to create or select an Agent. In **New Chat**,
+confirm the Agent, model and workspace. The new conversation belongs to that Agent; filtering the
+sidebar by **History Agent** does not change the conversation that is open or the Agent selected for
+new chats. Edits to an Agent's instructions apply to new conversations. Disabling an Agent blocks
+new conversations without removing or changing existing ones.
+
+In **New Chat**, opt in to **Allow Agent to Ask Questions** to let the Agent pause for structured
+input. The timeline shows tool status. When prompted, use **Review Question…** to answer or decline,
+or stop generation to cancel the request. This mode does not enable file, shell, or network tools.
+
 ## Text chat smoke check
 
 1. Open **Model Providers** and add a custom OpenAI-compatible provider with its base URL, model ID,
@@ -63,3 +75,12 @@ DEEPCHAT_DIM_HOST="$host" swift run --package-path native/macos DeepChatMac
 2. Create a **New Chat**, send a short prompt, and verify the user message and assistant reply.
 3. Send a longer prompt, stop generation, and verify that the chat can send again.
 4. Quit, reopen the app, and select the conversation to verify that history was retained.
+
+To exercise the real host without opening the preview profile, run:
+
+```sh
+DEEPCHAT_DIM_HOST="$PWD/native/dim-host/target/debug/deepchat-dim-host" \
+  swift test --package-path native/macos
+```
+
+The integration test uses a temporary profile and a local fixture model, not a real account.

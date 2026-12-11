@@ -1,22 +1,68 @@
 import AppKit
+import DeepChatDesign
 import DeepChatHostProtocol
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct DeepChatMacApp: App {
   @NSApplicationDelegateAdaptor private var delegate: PreviewDelegate
   @StateObject private var store = ChatStore()
+  @State private var showsImportedTranscripts = false
 
   var body: some Scene {
     WindowGroup("DeepChat Native Preview") {
       ChatWindow(store: store)
-        .frame(minWidth: 670, minHeight: 440)
+        .frame(minWidth: 700, minHeight: 460)
+        .sheet(isPresented: $showsImportedTranscripts) {
+          ImportedTranscriptsSheet(profile: Result { try LocalHost.profileURL() })
+        }
         .task {
           delegate.host = store.host
           await store.open()
         }
     }
-    .commands { CommandGroup(replacing: .newItem) {} }
+    .commands {
+      CommandGroup(replacing: .newItem) {
+        Button("Imported Transcripts…") { showsImportedTranscripts = true }
+      }
+      ChatCommands()
+    }
+  }
+}
+
+private struct ChatWindowActions {
+  let newChat: (() -> Void)?
+  let search: (() -> Void)?
+  let find: (() -> Void)?
+}
+
+private struct ChatWindowActionsKey: FocusedValueKey {
+  typealias Value = ChatWindowActions
+}
+
+private extension FocusedValues {
+  var chatWindowActions: ChatWindowActions? {
+    get { self[ChatWindowActionsKey.self] }
+    set { self[ChatWindowActionsKey.self] = newValue }
+  }
+}
+
+private struct ChatCommands: Commands {
+  @FocusedValue(\.chatWindowActions) private var actions
+
+  var body: some Commands {
+    CommandMenu("Chat") {
+      Button("New Chat") { actions?.newChat?() }
+        .keyboardShortcut("n")
+        .disabled(actions?.newChat == nil)
+      Button("Search Conversations") { actions?.search?() }
+        .keyboardShortcut("k")
+        .disabled(actions?.search == nil)
+      Button("Find in Conversation") { actions?.find?() }
+        .keyboardShortcut("f")
+        .disabled(actions?.find == nil)
+    }
   }
 }
 
@@ -42,11 +88,21 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
 private struct ChatWindow: View {
   @ObservedObject var store: ChatStore
   @State private var showsProviders = false
+  @State private var showsAgents = false
+  @State private var showsNewChat = false
+  @State private var newChatModel = ""
   @State private var newChatWorkspace: URL?
+  @State private var newChatAllowsQuestions = false
+  @State private var answeringQuestion: ChatPendingQuestion?
+  @State private var renaming: ChatSession?
+  @State private var newTitle = ""
+  @State private var deleting: ChatSession?
+  @State private var showsConversationSearch = false
+  @State private var showsFind = false
 
   var body: some View {
-    NavigationView {
-      sidebar.frame(minWidth: 200, idealWidth: 225)
+    HSplitView {
+      sidebar.frame(minWidth: 202, idealWidth: ChatMetrics.sidebarWidth, maxWidth: 260)
       VStack(spacing: 0) {
         if let error = store.error { errorBanner(error) }
         if !store.ready {
@@ -59,68 +115,280 @@ private struct ChatWindow: View {
             icon: "bubble.left.and.bubble.right")
         }
       }
-      .frame(minWidth: 460)
+      .frame(minWidth: 475, idealWidth: 770)
+      .background(ChatPalette.canvas)
     }
+    .focusedSceneValue(\.chatWindowActions, ChatWindowActions(
+      newChat: store.ready && !store.busy ? beginNewChat : nil,
+      search: store.ready ? { showsConversationSearch = true } : nil,
+      find: canFind ? { showsFind = true } : nil))
     .task(id: WatchIdentity(session: store.selectedSessionID, revision: store.watchVersion, ready: store.ready)) {
       await store.watch(store.selectedSessionID)
     }
     .sheet(isPresented: $showsProviders) { ProviderSheet(store: store) }
+    .sheet(isPresented: $showsAgents) { AgentSheet(store: store) }
+    .sheet(isPresented: $showsNewChat) { newChatSheet }
+    .sheet(isPresented: $showsConversationSearch) {
+      ConversationSearchSheet(sessions: store.sessions) { session in
+        store.selectSession(session)
+        showsConversationSearch = false
+      }
+    }
+    .onChange(of: store.selectedSessionID) { _ in
+      showsFind = false
+      answeringQuestion = nil
+    }
+    .onChange(of: store.questions) { questions in
+      if let pending = answeringQuestion, !questions.contains(where: { $0.id == pending.id }) {
+        answeringQuestion = nil
+      }
+    }
+    .sheet(item: $answeringQuestion) { pending in
+      if let sessionID = store.selectedSessionID {
+        AgentQuestionSheet(pending: pending) { answers in
+          try await store.answerQuestion(sessionID: sessionID, pending: pending, answers: answers)
+        }
+      }
+    }
+    .alert("Delete Chat?", isPresented: Binding(
+      get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+    ), presenting: deleting) { session in
+      Button("Cancel", role: .cancel) {}
+      Button("Delete Chat", role: .destructive) {
+        Task {
+          do { try await store.deleteSession(session.id) }
+          catch { store.error = ChatStore.describe(error) }
+        }
+      }
+    } message: { session in
+      Text("“\(session.displayTitle)” and its messages will be permanently deleted.")
+    }
+    .sheet(item: $renaming) { session in
+      VStack(alignment: .leading, spacing: 16) {
+        Text("Rename Chat").font(.headline)
+        TextField("Chat Name", text: $newTitle)
+        HStack {
+          Spacer()
+          Button("Cancel") { renaming = nil }.keyboardShortcut(.cancelAction)
+          Button("Save") {
+            let title = newTitle
+            renaming = nil
+            Task {
+              do { try await store.renameSession(session.id, title: title) }
+              catch { store.error = ChatStore.describe(error) }
+            }
+          }
+          .keyboardShortcut(.defaultAction)
+          .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+      .padding(20)
+      .frame(width: 360)
+    }
+  }
+
+  private var canFind: Bool {
+    store.ready && store.historySessionID == store.selectedSessionID
+      && !store.loadingHistory && !store.messages.isEmpty
   }
 
   private var sidebar: some View {
     VStack(spacing: 0) {
-      List(selection: $store.selectedSessionID) {
-        ForEach(store.sessions, id: \.id) { session in
-          Label(session.title.isEmpty ? NSLocalizedString("New chat", comment: "") : session.title,
-            systemImage: "bubble.left")
-            .lineLimit(1)
-            .tag(session.id)
+      ChatSidebar(agent: store.selectedAgent?.displayName ?? "DeepChat", groups: sidebarGroups,
+        selection: Binding(
+          get: { store.visibleSessions.contains(where: { $0.id == store.selectedSessionID })
+            ? store.selectedSessionID : nil },
+          set: { if let id = $0 { store.selectedSessionID = id } }
+        ),
+        onNewChat: beginNewChat,
+        onSearch: store.ready ? { showsConversationSearch = true } : nil,
+        onSettings: store.ready ? { showsProviders = true } : nil,
+        onAgent: store.ready ? { showsAgents = true } : nil,
+        canCreate: store.ready && !store.busy && store.selectedAgent != nil,
+        rowActions: { id in AnyView(actionsForRow(id)) })
+      if store.ready && store.agents.count > 1 {
+        Picker("History Agent", selection: $store.historyAgentID) {
+          Text("All Agents").tag(nil as String?)
+          ForEach(store.agents) { Text(verbatim: $0.displayName).tag(Optional($0.id)) }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(ChatPalette.canvas)
+      }
+    }
+  }
+
+  private var sidebarGroups: [ChatSidebar.Group] {
+    let active = store.visibleSessions.filter { !$0.isArchived }
+    let archived = store.visibleSessions.filter(\.isArchived)
+    var groups: [ChatSidebar.Group] = []
+    let byWorkspace = Dictionary(grouping: active, by: \.cwd)
+    for path in byWorkspace.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+      guard let sessions = byWorkspace[path] else { continue }
+      let title = path.isEmpty ? NSLocalizedString("Chats", comment: "") : workspaceName(path)
+      groups.append(.init(id: "workspace:\(path)", title: title,
+        icon: path.isEmpty ? nil : "folder", rows: sessions.map(sidebarRow)))
+    }
+    if !archived.isEmpty {
+      groups.append(.init(id: "archived", title: NSLocalizedString("Archived", comment: ""),
+        icon: "archivebox", rows: archived.map(sidebarRow)))
+    }
+    return groups
+  }
+
+  private func sidebarRow(_ session: ChatSession) -> ChatSidebar.Row {
+    let current = store.historySessionID == session.id && store.selectedSessionID == session.id
+    return .init(id: session.id, title: session.displayTitle,
+      status: current && store.generating ? .working : current && store.failure != nil ? .failed : .idle)
+  }
+
+  private func beginNewChat() {
+    guard store.ready, !store.busy, store.selectedAgent != nil else { return }
+    guard !store.providers.isEmpty else { showsProviders = true; return }
+    newChatAllowsQuestions = false
+    showsNewChat = true
+  }
+
+  private var selectedProvider: ChatProvider? {
+    store.providers.first(where: { $0.rowID == newChatModel }) ?? store.providers.first
+  }
+
+  private var newChatSheet: some View {
+    let draftAgentID = store.selectedAgentID
+    return VStack(alignment: .leading, spacing: 14) {
+      Text("New Chat").font(.headline)
+      Picker("Agent", selection: Binding(
+        get: { store.selectedAgentID ?? "" }, set: { store.selectAgent($0) }
+      )) {
+        ForEach(store.agents.filter(\.isEnabled)) { agent in
+          Text(verbatim: agent.displayName).tag(agent.id)
         }
       }
-      .listStyle(.sidebar)
-      Divider()
+      Picker("Model", selection: Binding(
+        get: { selectedProvider?.rowID ?? "" }, set: { newChatModel = $0 }
+      )) {
+        ForEach(store.providers, id: \.rowID) { provider in
+          Text(verbatim: "\(provider.name) — \(provider.modelId)").tag(provider.rowID)
+        }
+      }
       HStack {
+        Text("Workspace")
+        Spacer()
         Menu {
-          ForEach(store.providers, id: \.rowID) { provider in
-            Button("\(provider.name) — \(provider.modelId)") {
-              let workspace = newChatWorkspace
-              Task { await store.createSession(provider: provider, workspace: workspace) }
-            }
+          Button("Choose Folder…", action: chooseWorkspace)
+          Button("Use Private Workspace") { newChatWorkspace = nil }
+            .disabled(newChatWorkspace == nil)
+        } label: {
+          Text(verbatim: newChatWorkspace?.lastPathComponent
+            ?? NSLocalizedString("Private Workspace", comment: ""))
+        }
+        .lineLimit(1)
+        .help(newChatWorkspace?.path ?? NSLocalizedString("Workspace for new chats", comment: ""))
+        .accessibilityLabel("Workspace for new chats")
+      }
+      Toggle("Allow Agent to Ask Questions", isOn: $newChatAllowsQuestions)
+        .help("The Agent can pause to ask for your input. This does not grant file or network access.")
+      VStack(alignment: .leading, spacing: 6) {
+        Text("Message (optional)").font(.subheadline.weight(.medium))
+        TextEditor(text: Binding(
+          get: { store.selectedAgentID == draftAgentID ? store.newChatDraft : "" },
+          set: { if store.selectedAgentID == draftAgentID { store.updateNewChatDraft($0) } }
+        ))
+        .id(draftAgentID)
+        .font(.body)
+        .frame(minHeight: 72, idealHeight: 104)
+        .border(.separator)
+        .accessibilityLabel("New Chat Message")
+        .disabled(store.busy)
+        if let error = store.newChatDraftError {
+          Text(verbatim: error).font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      HStack {
+        Spacer()
+        Button("Cancel") { showsNewChat = false }.keyboardShortcut(.cancelAction)
+        Button(store.newChatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          ? "Create Chat" : "Create and Send") {
+          guard let provider = selectedProvider else { return }
+          let workspace = newChatWorkspace
+          let allowsQuestions = newChatAllowsQuestions
+          showsNewChat = false
+          Task { await store.createSession(provider: provider, workspace: workspace,
+            allowsQuestions: allowsQuestions) }
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(!store.ready || store.busy || selectedProvider == nil || store.newChatDraftIsTooLong)
+      }
+    }
+    .padding(20)
+    .frame(width: 460)
+  }
+
+  @ViewBuilder private func actionsForRow(_ id: String) -> some View {
+    if let session = store.sessions.first(where: { $0.id == id }) { sessionActions(session) }
+  }
+
+  @ViewBuilder private func sessionActions(_ session: ChatSession) -> some View {
+    if store.selectedSessionID == session.id {
+      Button("Find in Conversation") { showsFind = true }
+        .disabled(!canFind)
+      Button("Export Transcript…") { exportTranscript(session) }
+        .disabled(store.historySessionID != session.id || store.loadingHistory || store.messages.isEmpty)
+      Divider()
+    }
+    Button("Rename…") {
+      newTitle = session.title
+      renaming = session
+    }
+    .disabled(!store.ready || store.busy)
+    Button(session.isArchived ? "Restore Chat" : "Archive Chat") {
+      Task {
+        do { try await store.setSessionArchived(session.id, archived: !session.isArchived) }
+        catch { store.error = ChatStore.describe(error) }
+      }
+    }
+    .disabled(!canChangeSession(session))
+    Divider()
+    Button("Delete Chat…", role: .destructive) { deleting = session }
+      .disabled(!canChangeSession(session))
+  }
+
+  private func canChangeSession(_ session: ChatSession) -> Bool {
+    store.ready && !store.busy && (store.historySessionID != session.id
+      || (!store.generating && !store.submitting))
+  }
+
+  private func modelMenu(_ session: ChatSession) -> some View {
+    let current = session.model
+    let provider = store.providers.first {
+      $0.id == current?.providerId && $0.modelId == current?.modelId
+    }
+    return Menu {
+      ForEach(store.providers, id: \.rowID) { provider in
+        let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
+        Button {
+          Task {
+            do { try await store.setSessionModel(session.id, model: model) }
+            catch { store.error = ChatStore.describe(error) }
           }
         } label: {
-          Label("New Chat", systemImage: "plus")
-        }
-        .disabled(!store.ready || store.busy || store.providers.isEmpty)
-        Spacer()
-        Button { showsProviders = true } label: {
-          Image(systemName: "gearshape")
-        }
-        .help("Model Providers")
-        .accessibilityLabel("Model Providers")
-        .disabled(!store.ready)
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 8)
-      Menu {
-        Button("Choose Folder…", action: chooseWorkspace)
-        Button("Use Private Workspace") { newChatWorkspace = nil }
-          .disabled(newChatWorkspace == nil)
-      } label: {
-        Label {
-          if let newChatWorkspace {
-            Text(verbatim: newChatWorkspace.lastPathComponent)
+          if current == model {
+            Label("\(provider.name) — \(provider.modelId)", systemImage: "checkmark")
           } else {
-            Text("Private Workspace")
+            Text("\(provider.name) — \(provider.modelId)")
           }
-        } icon: { Image(systemName: "folder") }
-        .lineLimit(1)
+        }
+        .disabled(current == model)
       }
-      .help(newChatWorkspace?.path ?? NSLocalizedString("Workspace for new chats", comment: ""))
-      .accessibilityLabel("Workspace for new chats")
-      .disabled(!store.ready || store.busy)
-      .padding(.horizontal, 12)
-      .padding(.bottom, 10)
+    } label: {
+      Text(verbatim: provider?.modelId ?? current?.modelId ?? NSLocalizedString("Model", comment: ""))
+        .lineLimit(1)
+        .frame(maxWidth: 160)
     }
+    .disabled(session.isArchived || !canChangeSession(session) || store.providers.isEmpty
+      || store.loadingHistory || store.historySessionID != session.id)
+    .accessibilityLabel("Chat Model")
+    .help(provider?.name ?? NSLocalizedString("Choose a model for this chat", comment: ""))
   }
 
   private func chooseWorkspace() {
@@ -135,92 +403,105 @@ private struct ChatWindow: View {
   }
 
   private func chat(_ session: ChatSession) -> some View {
-    VStack(spacing: 0) {
-      HStack {
-        VStack(alignment: .leading, spacing: 3) {
-          Text(session.title.isEmpty ? NSLocalizedString("New chat", comment: "") : session.title)
-            .font(.headline).lineLimit(1)
-          if !session.cwd.isEmpty {
-            Label {
-              Text(verbatim: (session.cwd as NSString).abbreviatingWithTildeInPath)
-            } icon: { Image(systemName: "folder") }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(session.cwd)
+    let workspace = session.cwd.isEmpty ? nil : workspaceName(session.cwd)
+    let agent = store.agents.first { $0.id == store.owner(of: session) }
+    let isLoading = store.loadingHistory || store.historySessionID != session.id
+    return VStack(spacing: 0) {
+      ConversationHeader(title: session.displayTitle, workspace: workspace,
+        workspaceHelp: session.cwd.isEmpty ? nil : (session.cwd as NSString).abbreviatingWithTildeInPath) {
+        HStack(spacing: 10) {
+          if let agent {
+            Text(verbatim: agent.displayName).font(.caption).foregroundStyle(.secondary)
+              .lineLimit(1).help("Agent for this conversation")
           }
-        }
-        Spacer()
-        if store.generating {
-          ProgressView().controlSize(.small)
-            .accessibilityLabel("Generating response")
-        }
-      }
-      .padding(12)
-      Divider()
-      if store.loadingHistory || store.historySessionID != session.id {
-        ProgressView("Loading chat…").frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if store.messages.isEmpty && store.failure == nil && store.liveText == nil {
-        emptyState("Send a message", icon: "bubble.left")
-      } else {
-        ScrollViewReader { scroll in
-          ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
-              ForEach(store.messages, id: \.id) { message in
-                messageRow(message.role == "user" ? "You" : "Assistant", message.text)
-              }
-              if let live = store.liveText, !live.isEmpty { messageRow("Assistant", live) }
-              if let failure = store.failure {
-                Text(verbatim: failure).foregroundStyle(.secondary).textSelection(.enabled)
-              }
-              Color.clear.frame(height: 1).id(TranscriptAnchor.bottom)
-            }
-            .padding(18)
+          modelMenu(session)
+          Menu { sessionActions(session) } label: {
+            Label("Chat Actions", systemImage: "ellipsis").labelStyle(.iconOnly)
           }
-          .onAppear { scroll.scrollTo(TranscriptAnchor.bottom, anchor: .bottom) }
-          // Only jump on new turns/chunks while generating, not background refresh of an idle chat.
-          .onChange(of: store.messages.last?.id) { _ in
-            scroll.scrollTo(TranscriptAnchor.bottom, anchor: .bottom)
-          }
-          .onChange(of: store.liveText) { _ in
-            scroll.scrollTo(TranscriptAnchor.bottom, anchor: .bottom)
-          }
+          .menuStyle(.borderlessButton)
+          .help("Chat Actions")
         }
       }
       Divider()
-      HStack(alignment: .bottom, spacing: 12) {
-        TextEditor(text: $store.draft)
-          .font(.body)
-          .accessibilityLabel("Message")
-          .frame(height: 64)
-          .padding(5)
-          .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
-          .disabled(store.loadingHistory || store.historySessionID != session.id)
-        if store.generating && store.historySessionID == session.id {
-          Button { Task { await store.stop() } } label: {
-            Label("Stop", systemImage: "stop.fill")
+      ZStack {
+        if isLoading {
+          ProgressView("Loading chat…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if store.messages.isEmpty && store.tools.isEmpty && store.failure == nil && !store.generating {
+          if session.isArchived {
+            emptyState("This chat is archived", icon: "archivebox")
+          } else {
+            emptyState("Send a message", icon: "bubble.left")
           }
-          .disabled(store.busy)
-          .keyboardShortcut(.escape, modifiers: [])
         } else {
-          Button { Task { await store.send() } } label: {
-            Label("Send", systemImage: "arrow.up")
-          }
-          .buttonStyle(.borderedProminent)
-          .keyboardShortcut(.return, modifiers: .command)
-          .disabled(!store.canSend)
+          ChatTranscriptView(messages: store.messages, tools: store.tools,
+            toolActivityTruncated: store.toolActivityTruncated, liveText: store.liveText,
+            generating: store.generating, failure: store.failure, showsFind: $showsFind)
+            .id(session.id)
         }
       }
-      .padding(12)
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        VStack(spacing: 8) {
+          if let pending = store.questions.first, !isLoading {
+            HStack {
+              Label("Agent is waiting for input", systemImage: "questionmark.bubble")
+              Spacer()
+              Button("Review Question…") { answeringQuestion = pending }
+                .disabled(store.busy)
+            }
+            .font(.subheadline)
+            .padding(10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: ChatMetrics.contentWidth)
+            .padding(.horizontal, 26)
+          }
+          ChatComposer(text: $store.draft,
+            placeholder: session.isArchived ? "This chat is archived" : "Message DeepChat",
+            state: composerState(session, isLoading: isLoading), workspaceName: workspace,
+            allowsEditing: !session.isArchived,
+            onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } })
+            .id(session.id)
+            .disabled(store.busy)
+            .frame(maxWidth: ChatMetrics.contentWidth)
+            .padding(.horizontal, 26)
+            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity)
+        }
+      }
     }
   }
 
-  private func messageRow(_ role: LocalizedStringKey, _ text: String) -> some View {
-    VStack(alignment: .leading, spacing: 5) {
-      Text(role).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-      Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+  private func workspaceName(_ path: String) -> String {
+    let name = URL(fileURLWithPath: path).lastPathComponent
+    return name.isEmpty ? path : name
+  }
+
+  private func exportTranscript(_ session: ChatSession) {
+    guard store.historySessionID == session.id, !store.loadingHistory else { return }
+    let messages = store.messages
+    let panel = NSSavePanel()
+    panel.title = NSLocalizedString("Export Transcript", comment: "")
+    panel.nameFieldStringValue = "DeepChat Transcript.txt"
+    panel.allowedContentTypes = [.plainText]
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    let sections = messages.map { message in
+      let author = message.role == "user"
+        ? NSLocalizedString("You", comment: "Transcript author")
+        : NSLocalizedString("Assistant", comment: "Transcript author")
+      return "\(author)\n\(message.text)"
     }
+    do {
+      try ([session.displayTitle] + sections).joined(separator: "\n\n")
+        .write(to: url, atomically: true, encoding: .utf8)
+    } catch {
+      store.error = NSLocalizedString("Couldn’t save the transcript to the chosen location.", comment: "")
+    }
+  }
+
+  private func composerState(_ session: ChatSession, isLoading: Bool) -> ChatComposer.State {
+    if isLoading { return .disabled }
+    if store.generating { return .streaming }
+    if session.isArchived { return .disabled }
+    return store.submitting ? .sending : .ready
   }
 
   private func emptyState(_ title: LocalizedStringKey, icon: String) -> some View {
@@ -256,5 +537,3 @@ private struct WatchIdentity: Equatable {
   let revision: Int
   let ready: Bool
 }
-
-private enum TranscriptAnchor: Hashable { case bottom }

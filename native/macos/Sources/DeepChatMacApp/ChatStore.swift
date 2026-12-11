@@ -4,12 +4,22 @@ import Foundation
 @MainActor
 final class ChatStore: ObservableObject {
   @Published private(set) var sessions: [ChatSession] = []
+  @Published private(set) var agents: [ChatAgent] = []
+  @Published private(set) var selectedAgentID: String?
+  @Published var historyAgentID: String?
   @Published private(set) var providers: [ChatProvider] = []
   @Published var selectedSessionID: String?
   @Published var draft = ""
+  @Published private var newChatDrafts: [String: String] = [:]
+  @Published private var newChatDraftErrors: [String: String] = [:]
   @Published private(set) var messages: [ChatMessage] = []
+  @Published private(set) var tools: [AgentToolRow] = []
+  @Published private(set) var toolActivityTruncated = false
+  @Published private(set) var questions: [ChatPendingQuestion] = []
+  private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
   @Published private(set) var ready = false
   @Published private(set) var busy = false
+  @Published private(set) var submitting = false
   @Published private(set) var loadingHistory = true
   @Published private(set) var generating = false
   @Published private(set) var watchVersion = 0
@@ -23,9 +33,76 @@ final class ChatStore: ObservableObject {
   private var cursor: UInt64 = 0
   private var drafts: [String: String] = [:]
 
+  init() {
+    host.observeExit { [weak self] in
+      Task { @MainActor in
+        guard let self, !(await self.host.isRunning()) else { return }
+        self.hostExited()
+      }
+    }
+  }
+
+  private func hostExited() {
+    ready = false
+    generating = false
+    liveText = nil
+    pendingSends.removeAll()
+    questions = []
+    error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
+  }
+
   var selectedSession: ChatSession? { sessions.first { $0.id == selectedSessionID } }
+  var selectedAgent: ChatAgent? { agents.first { $0.id == selectedAgentID && $0.isEnabled } }
+  var newChatDraft: String { selectedAgentID.flatMap { newChatDrafts[$0] } ?? "" }
+  var newChatDraftError: String? { selectedAgentID.flatMap { newChatDraftErrors[$0] } }
+  var newChatDraftIsTooLong: Bool { newChatDraft.utf8.count > NewAgentDrafts.maximumBytes }
+
+  func updateNewChatDraft(_ text: String) {
+    guard ready, !busy, let id = selectedAgentID, text != newChatDraft else { return }
+    saveNewChatDraft(text, for: id)
+  }
+
+  private func saveNewChatDraft(_ text: String, for id: String) {
+    newChatDrafts[id] = text
+    do {
+      try NewAgentDrafts(profile: LocalHost.profileURL()).write(text, agentID: id)
+      newChatDraftErrors[id] = nil
+    } catch {
+      newChatDraftErrors[id] = Self.describe(text.utf8.count > NewAgentDrafts.maximumBytes
+        ? NewAgentDrafts.DraftError.tooLong : NewAgentDrafts.DraftError.unavailable)
+    }
+  }
+
+  private func setSelectedAgent(_ id: String?) {
+    if let id, newChatDrafts[id] == nil {
+      do {
+        newChatDrafts[id] = try NewAgentDrafts(profile: LocalHost.profileURL()).read(agentID: id)
+      } catch {
+        newChatDraftErrors[id] = Self.describe(NewAgentDrafts.DraftError.unavailable)
+      }
+    }
+    selectedAgentID = id
+  }
+  var visibleSessions: [ChatSession] {
+    guard let historyAgentID else { return sessions }
+    return sessions.filter { owner(of: $0) == historyAgentID }
+  }
+
+  func owner(of session: ChatSession) -> String? {
+    session.agentId ?? agents.first(where: \.isDefault)?.id
+  }
+
+  func selectAgent(_ id: String) {
+    guard agents.contains(where: { $0.id == id && $0.isEnabled }), id != selectedAgentID else { return }
+    setSelectedAgent(id)
+  }
+
+  func selectSession(_ session: ChatSession) {
+    selectedSessionID = session.id
+  }
   var canSend: Bool {
-    ready && !busy && !loadingHistory && !generating && historySessionID == selectedSessionID
+    ready && !busy && !loadingHistory && !generating && selectedSession?.isArchived == false
+      && historySessionID == selectedSessionID
       && selectedSessionID != nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
@@ -36,13 +113,18 @@ final class ChatStore: ObservableObject {
     defer { busy = false }
     do {
       try await host.start()
-      let (sessions, providers) = try await host.withClient { client, _ in
-        (try client.sessions(), try client.providers())
+      let (agents, sessions, providers) = try await host.withClient { client, _ in
+        (try client.agents(), try client.sessions(), try client.providers())
       }
+      self.agents = agents
       self.sessions = sessions
       self.providers = providers
-      if !sessions.contains(where: { $0.id == selectedSessionID }) {
-        selectedSessionID = sessions.first?.id
+      if selectedAgent == nil {
+        setSelectedAgent(agents.first(where: { $0.isDefault && $0.isEnabled })?.id
+          ?? agents.first(where: \.isEnabled)?.id)
+      }
+      if selectedSession == nil {
+        selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id
       }
       ready = true
       watchVersion += 1
@@ -57,21 +139,107 @@ final class ChatStore: ObservableObject {
     await open()
   }
 
-  func createSession(provider: ChatProvider, workspace selectedWorkspace: URL?) async {
-    guard ready, !busy else { return }
+  func createAgent(name: String, description: String, systemPrompt: String) async throws {
+    guard ready, !busy else { throw AgentCreationError.unavailable }
+    busy = true
+    defer { busy = false }
+    let agent = try await host.withClient { client, _ in
+      try client.createAgent(name: name, description: description, systemPrompt: systemPrompt)
+    }
+    if !agents.contains(where: { $0.id == agent.id }) { agents.append(agent) }
+    selectAgent(agent.id)
+  }
+
+  func agentProfile(_ id: String) async throws -> ChatAgentProfile {
+    guard ready, !busy else { throw AgentCreationError.unavailable }
+    return try await host.withClient { client, _ in try client.agentProfile(agentId: id) }
+  }
+
+  func updateAgent(_ id: String, name: String, description: String, systemPrompt: String) async throws {
+    try await changeAgent { client in
+      try client.updateAgent(agentId: id, name: name, description: description, systemPrompt: systemPrompt)
+    }
+  }
+
+  func setAgentEnabled(_ id: String, enabled: Bool) async throws {
+    try await changeAgent { client in try client.setAgentEnabled(agentId: id, enabled: enabled) }
+  }
+
+  private func changeAgent(
+    _ operation: @escaping @Sendable (DesktopChatClient) throws -> ChatAgent
+  ) async throws {
+    guard ready, !busy else { throw AgentCreationError.unavailable }
+    busy = true
+    defer { busy = false }
+    let updated = try await host.withClient { client, _ in try operation(client) }
+    if let index = agents.firstIndex(where: { $0.id == updated.id }) { agents[index] = updated }
+    if selectedAgent == nil { setSelectedAgent(agents.first(where: \.isEnabled)?.id) }
+  }
+
+  func createSession(provider: ChatProvider, workspace selectedWorkspace: URL?, allowsQuestions: Bool) async {
+    guard ready, !busy, !newChatDraftIsTooLong, let agent = selectedAgent else { return }
+    let text = newChatDraft
     busy = true
     error = nil
     defer { busy = false }
     do {
       let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
       let session = try await host.withClient { client, workspace in
-        try client.createSession(cwd: selectedWorkspace?.path ?? workspace, model: model)
+        try client.createSession(cwd: selectedWorkspace?.path ?? workspace, model: model,
+          agentId: agent.id, allowsQuestions: allowsQuestions)
       }
       sessions.insert(session, at: 0)
-      selectedSessionID = session.id
+      defer { selectSession(session) }
+      if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        try await host.withClient { client, _ in try client.submit(sessionId: session.id, text: text) }
+        recordAcceptedSend(session.id, baseline: 0)
+        saveNewChatDraft("", for: agent.id)
+        self.error = newChatDraftErrors[agent.id]
+      }
     } catch {
+      // Keep the draft on rejection or a lost acknowledgment. An already-created chat stays
+      // visible, so a user can check its history before deciding whether to send again.
       self.error = Self.describe(error)
     }
+  }
+
+  func renameSession(_ id: String, title: String) async throws {
+    try await updateSession(id) { try $0.renameSession(sessionId: id, title: title) }
+  }
+
+  func setSessionArchived(_ id: String, archived: Bool) async throws {
+    try await updateSession(id) { try $0.setSessionArchived(sessionId: id, archived: archived) }
+  }
+
+  func setSessionModel(_ id: String, model: ChatModel) async throws {
+    try await updateSession(id) { try $0.setSessionModel(sessionId: id, model: model) }
+  }
+
+  func deleteSession(_ id: String) async throws {
+    guard ready, !busy else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    try await host.withClient { client, _ in try client.deleteSession(sessionId: id) }
+    sessions.removeAll { $0.id == id }
+    drafts[id] = nil
+    pendingSends[id] = nil
+    if historySessionID == id {
+      historySessionID = nil
+      draft = ""
+    }
+    if selectedSessionID == id { selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id }
+  }
+
+  private func updateSession(
+    _ id: String, operation: @escaping @Sendable (DesktopChatClient) throws -> ChatSession
+  ) async throws {
+    guard ready, !busy else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    let updated = try await host.withClient { client, _ in try operation(client) }
+    if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = updated }
   }
 
   func saveProvider(_ draft: ChatProviderDraft) async throws {
@@ -91,15 +259,17 @@ final class ChatStore: ObservableObject {
     let text = draft
     let baseline = cursor
     busy = true
+    submitting = true
     error = nil
     failure = nil
-    defer { busy = false }
+    defer {
+      submitting = false
+      busy = false
+    }
     do {
       try await host.withClient { client, _ in try client.submit(sessionId: id, text: text) }
-      // A submit acknowledgment can precede the runtime registering a running turn.
-      pendingSends[id] = (baseline, ProcessInfo.processInfo.systemUptime + 10)
+      recordAcceptedSend(id, baseline: baseline)
       if historySessionID == id {
-        generating = true
         if draft == text { draft = "" }
       } else if drafts[id] == text {
         drafts[id] = nil
@@ -107,6 +277,12 @@ final class ChatStore: ObservableObject {
     } catch {
       self.error = Self.describe(error)
     }
+  }
+
+  private func recordAcceptedSend(_ id: String, baseline: UInt64) {
+    // A submit acknowledgment can precede the runtime registering a running turn.
+    pendingSends[id] = (baseline, ProcessInfo.processInfo.systemUptime + 10)
+    if historySessionID == id { generating = true }
   }
 
   func stop() async {
@@ -124,6 +300,21 @@ final class ChatStore: ObservableObject {
     }
   }
 
+  func answerQuestion(sessionID: String, pending: ChatPendingQuestion,
+    answers: [ChatQuestionAnswer]?) async throws
+  {
+    guard ready, !busy, selectedSessionID == sessionID, historySessionID == sessionID,
+      questions.contains(where: { $0.id == pending.id })
+    else { throw AgentCreationError.questionUnavailable }
+    busy = true
+    defer { busy = false }
+    try await host.withClient { client, _ in
+      try client.respondToQuestion(sessionId: sessionID, requestId: pending.requestId,
+        callId: pending.callId, answers: answers)
+    }
+    if historySessionID == sessionID { questions.removeAll { $0.id == pending.id } }
+  }
+
   /// History is durable, paged and authoritative. Poll faster during generation;
   /// selecting another session cancels the old watcher and loads its own history.
   func watch(_ id: String?) async {
@@ -134,6 +325,10 @@ final class ChatStore: ObservableObject {
     }
     historySessionID = id
     messages = []
+    tools = []
+    toolRows.removeAll()
+    toolActivityTruncated = false
+    questions = []
     cursor = 0
     failure = nil
     liveText = nil
@@ -155,9 +350,21 @@ final class ChatStore: ObservableObject {
             $0.sequence == $1.sequence ? $0.id < $1.id : $0.sequence < $1.sequence
           }
         }
+        if let activity = page.toolActivity, !activity.isEmpty {
+          for event in activity {
+            let key = AgentToolRow.ID(request: event.requestId, call: event.callId)
+            var row = toolRows[key] ?? AgentToolRow(id: key, sequence: event.sequence)
+            row.apply(event)
+            toolRows[key] = row
+          }
+          tools = toolRows.values.sorted(by: AgentToolRow.precedes)
+        }
+        if page.toolActivityTruncated == true { toolActivityTruncated = true }
         cursor = page.through
         if let pageFailure = page.failure { failure = pageFailure }
         liveText = page.hasMore ? nil : page.liveText
+        let currentQuestions = page.hasMore ? [] : (page.pendingQuestions ?? [])
+        if currentQuestions != questions { questions = currentQuestions }
         if let pending = pendingSends[id],
           page.isRunning || page.failure != nil
             || page.messages.contains(where: { $0.role == "assistant" && $0.sequence > pending.baseline })
@@ -175,8 +382,21 @@ final class ChatStore: ObservableObject {
       // Switching sessions or reconnecting cancels the old watcher.
     } catch {
       guard !Task.isCancelled, selectedSessionID == id else { return }
+      questions = []
       self.error = Self.describe(error)
       ready = false
+    }
+  }
+
+  private enum AgentCreationError: LocalizedError {
+    case unavailable, questionUnavailable
+    var errorDescription: String? {
+      switch self {
+      case .unavailable:
+        return NSLocalizedString("Connect to the host and wait for the current operation before managing agents.", comment: "")
+      case .questionUnavailable:
+        return NSLocalizedString("This question is no longer available. Check the conversation for the current request.", comment: "")
+      }
     }
   }
 

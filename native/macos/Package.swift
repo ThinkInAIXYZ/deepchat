@@ -15,7 +15,9 @@ let package = Package(
     .target(name: "DeepChatHostProtocol"),
     .target(name: "DeepChatDesign"),
     .executableTarget(name: "DeepChatDesignGallery", dependencies: ["DeepChatDesign"]),
-    .executableTarget(name: "DeepChatMacApp", dependencies: ["DeepChatHostProtocol"]),
+    .executableTarget(name: "DeepChatMacApp", dependencies: ["DeepChatDesign", "DeepChatHostProtocol"]),
+    .testTarget(name: "DeepChatDesignTests", dependencies: ["DeepChatDesign"]),
     .testTarget(name: "DeepChatHostProtocolTests", dependencies: ["DeepChatHostProtocol"]),
+    .testTarget(name: "DeepChatMacAppTests", dependencies: ["DeepChatMacApp"]),
   ]
 )

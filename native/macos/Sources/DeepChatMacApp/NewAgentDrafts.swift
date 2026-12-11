@@ -1,0 +1,93 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+/// Each Agent has an independent first-message draft in the locked native profile.
+struct NewAgentDrafts {
+  static let maximumBytes = 256 * 1024  // Desktop Submit's text limit.
+  let profile: URL
+
+  func read(agentID: String) throws -> String {
+    try withProfile { directory in
+      let file = openat(directory, Self.name(agentID), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+      if file < 0, errno == ENOENT { return "" }
+      guard file >= 0 else { throw DraftError.unavailable }
+      defer { Darwin.close(file) }
+      var info = stat()
+      guard fstat(file, &info) == 0, Self.isPrivateFile(info), info.st_size <= Self.maximumBytes
+      else { throw DraftError.unavailable }
+      let handle = FileHandle(fileDescriptor: file, closeOnDealloc: false)
+      var data = Data()
+      while data.count <= Self.maximumBytes {
+        guard let next = try handle.read(upToCount: Self.maximumBytes + 1 - data.count), !next.isEmpty
+        else { break }
+        data.append(next)
+      }
+      guard data.count <= Self.maximumBytes, let text = String(data: data, encoding: .utf8)
+      else { throw DraftError.unavailable }
+      return text
+    }
+  }
+
+  func write(_ text: String, agentID: String) throws {
+    guard text.utf8.count <= Self.maximumBytes else { throw DraftError.tooLong }
+    try withProfile { directory in
+      let name = Self.name(agentID)
+      var info = stat()
+      if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+        guard Self.isPrivateFile(info) else { throw DraftError.unavailable }
+      } else if errno != ENOENT {
+        throw DraftError.unavailable
+      }
+      if text.isEmpty {
+        guard unlinkat(directory, name, 0) == 0 || errno == ENOENT else { throw DraftError.unavailable }
+        return
+      }
+      let temporary = ".new-agent-draft-writing"
+      // Clean up a leftover from a prior crash; the native profile lock serializes writers.
+      guard unlinkat(directory, temporary, 0) == 0 || errno == ENOENT else { throw DraftError.unavailable }
+      let output = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+        mode_t(S_IRUSR | S_IWUSR))
+      guard output >= 0 else { throw DraftError.unavailable }
+      defer {
+        Darwin.close(output)
+        unlinkat(directory, temporary, 0)
+      }
+      try FileHandle(fileDescriptor: output, closeOnDealloc: false).write(contentsOf: Data(text.utf8))
+      guard renameat(directory, temporary, directory, name) == 0 else { throw DraftError.unavailable }
+    }
+  }
+
+  private func withProfile<T>(_ operation: (Int32) throws -> T) throws -> T {
+    let directory = Darwin.open(profile.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+    guard directory >= 0 else { throw DraftError.unavailable }
+    defer { Darwin.close(directory) }
+    var info = stat()
+    guard fstat(directory, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+      info.st_uid == geteuid(), info.st_mode & (S_IRWXG | S_IRWXO) == 0
+    else { throw DraftError.unavailable }
+    return try operation(directory)
+  }
+
+  private static func isPrivateFile(_ info: stat) -> Bool {
+    info.st_mode & S_IFMT == S_IFREG && info.st_uid == geteuid() && info.st_nlink == 1
+      && info.st_mode & (S_IRWXG | S_IRWXO) == 0
+  }
+
+  private static func name(_ agentID: String) -> String {
+    "new-agent-draft-" + SHA256.hash(data: Data(agentID.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+
+  enum DraftError: LocalizedError {
+    case unavailable, tooLong
+
+    var errorDescription: String? {
+      switch self {
+      case .unavailable:
+        return NSLocalizedString("The Agent draft could not be saved or restored locally.", comment: "")
+      case .tooLong:
+        return NSLocalizedString("The message is too long. Shorten it to save or send this draft.", comment: "")
+      }
+    }
+  }
+}

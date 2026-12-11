@@ -1,5 +1,7 @@
+import AppKit
 import DeepChatHostProtocol
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProviderSheet: View {
   @ObservedObject var store: ChatStore
@@ -11,6 +13,10 @@ struct ProviderSheet: View {
   @State private var apiKey = ""
   @State private var error: String?
   @State private var saving = false
+  @State private var readingBackup = false
+  @State private var candidates: [ProviderBackupCandidate] = []
+  @State private var candidateID: String?
+  @State private var pendingCandidate: ProviderBackupCandidate?
 
   var body: some View {
     let selectedProvider = store.providers.first { $0.rowID == providerRowID }
@@ -18,6 +24,25 @@ struct ProviderSheet: View {
       Text("Model Providers").font(.title2.weight(.semibold))
       Text("Connect an OpenAI-compatible endpoint and choose the model for new chats.")
         .foregroundStyle(.secondary)
+      HStack {
+        Button("Preview Configuration Backup…", action: chooseBackup)
+          .disabled(saving || readingBackup)
+        if readingBackup { ProgressView().controlSize(.small) }
+      }
+      if !candidates.isEmpty {
+        Picker("Backup Provider and Model", selection: $candidateID) {
+          Text("Choose a model").tag(String?.none)
+          ForEach(candidates) { candidate in
+            Text("\(candidate.name) — \(candidate.modelId)").tag(Optional(candidate.id))
+          }
+        }
+        if let candidate = candidates.first(where: { $0.id == candidateID }) {
+          Text(verbatim: candidate.baseURL).font(.caption).textSelection(.enabled)
+          Button("Use Selected Configuration") { applyCandidate(candidate) }.disabled(saving)
+        }
+        Text("API keys are not imported. Review the endpoint and enter a key if required before saving.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
       Form {
         Picker("Provider and Model", selection: $providerRowID) {
           Text("Add a provider").tag(String?.none)
@@ -26,6 +51,11 @@ struct ProviderSheet: View {
           }
         }
         .onChange(of: providerRowID) { id in
+          if let pendingCandidate {
+            self.pendingCandidate = nil
+            fill(pendingCandidate)
+            return
+          }
           let provider = store.providers.first { $0.rowID == id }
           name = provider?.name ?? ""
           baseURL = provider?.baseURL ?? "https://api.openai.com/v1"
@@ -56,6 +86,58 @@ struct ProviderSheet: View {
     .frame(width: 480)
     .interactiveDismissDisabled(saving)
     .onDisappear { apiKey = "" }
+  }
+
+  private func chooseBackup() {
+    let panel = NSOpenPanel()
+    panel.title = NSLocalizedString("Choose a Closed, Unencrypted DeepChat Configuration Backup", comment: "")
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    if let sqlite = UTType(filenameExtension: "db") { panel.allowedContentTypes = [sqlite] }
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    error = nil
+    candidates = []
+    candidateID = nil
+    readingBackup = true
+    Task {
+      defer { readingBackup = false }
+      do {
+        candidates = try await Task.detached(priority: .userInitiated) {
+          try ProviderBackup.read(from: url)
+        }.value
+        candidateID = candidates.first?.id
+        if candidates.isEmpty {
+          error = NSLocalizedString("No supported enabled models were found in this backup.", comment: "")
+        }
+      } catch {
+        self.error = ChatStore.describe(error)
+      }
+    }
+  }
+
+  private func applyCandidate(_ candidate: ProviderBackupCandidate) {
+    let endpoint = candidate.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    if store.providers.contains(where: {
+      $0.modelId == candidate.modelId
+        && $0.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == endpoint
+    }) {
+      error = NSLocalizedString("This endpoint and model are already configured. Select the existing provider to edit it.", comment: "")
+      return
+    }
+    if providerRowID == nil {
+      fill(candidate)
+    } else {
+      pendingCandidate = candidate
+      providerRowID = nil
+    }
+  }
+
+  private func fill(_ candidate: ProviderBackupCandidate) {
+    name = candidate.name
+    baseURL = candidate.baseURL
+    modelID = candidate.modelId
+    apiKey = ""
+    error = nil
   }
 
   private func save() async {
