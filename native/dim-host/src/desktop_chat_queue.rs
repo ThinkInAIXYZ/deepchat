@@ -4,7 +4,7 @@ use dim_agent_runtime::{QueryComparison, QueryEvent};
 use std::collections::HashMap;
 
 const SUBMISSION_PREFIX: &str = "native-queue:";
-const CAPACITY: u64 = 10;
+pub(super) const CAPACITY: u64 = 10;
 const QUEUE_CHANGED: &str = "This queued message already started or was removed.";
 
 impl Chat {

@@ -23,6 +23,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var approvals: [ChatPendingApproval] = []
   private var approvalRevision: UInt64 = 0
   @Published private(set) var queuedInputs: [ChatQueuedInput]?
+  @Published private(set) var queueCapacity: Int?
   @Published private(set) var contextUsage: ChatContextUsage?
   @Published private var compactions: [String: Compaction] = [:]
   private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
@@ -62,6 +63,7 @@ final class ChatStore: ObservableObject {
     questions = []
     approvals = []
     queuedInputs = nil
+    queueCapacity = nil
     contextUsage = nil
     error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
   }
@@ -201,6 +203,7 @@ final class ChatStore: ObservableObject {
     ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && generating && !compacting
       && !draftIsTooLong && !draftIsCompaction && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && queuedInputs != nil && draftAttachment == nil
+      && (queueCapacity.map { (queuedInputs?.count ?? 0) < $0 } ?? true)
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
@@ -716,6 +719,7 @@ final class ChatStore: ObservableObject {
     questions = []
     approvals = []
     queuedInputs = nil
+    queueCapacity = nil
     contextUsage = nil
     cursor = 0
     failure = nil
@@ -764,7 +768,10 @@ final class ChatStore: ObservableObject {
           let currentApprovals = page.isRunning ? (page.pendingApprovals ?? []) : []
           if currentApprovals != approvals { approvals = currentApprovals }
         }
-        if !page.hasMore, page.queuedInputs != queuedInputs { queuedInputs = page.queuedInputs }
+        if !page.hasMore {
+          if page.queuedInputs != queuedInputs { queuedInputs = page.queuedInputs }
+          if page.queueCapacity != queueCapacity { queueCapacity = page.queueCapacity }
+        }
         if let pending = pendingSends[id],
           page.isRunning || page.failure != nil
             || page.messages.contains(where: { $0.role == "assistant" && $0.sequence > pending.baseline })
@@ -827,6 +834,7 @@ final class ChatStore: ObservableObject {
       questions = []
       approvals = []
       queuedInputs = nil
+      queueCapacity = nil
       contextUsage = nil
       self.error = Self.describe(error)
       ready = false

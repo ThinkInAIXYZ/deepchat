@@ -667,7 +667,8 @@ private struct ChatWindow: View {
             .padding(.horizontal, 26)
           }
           if let inputs = store.queuedInputs, !inputs.isEmpty, !isLoading {
-            ChatQueueView(inputs: inputs, canRemove: !store.busy && !session.isArchived) { inputID in
+            ChatQueueView(inputs: inputs, capacity: store.queueCapacity,
+              canRemove: !store.busy && !session.isArchived) { inputID in
               Task { await store.removeQueuedInput(inputID, sessionID: session.id) }
             }
             .frame(maxWidth: ChatMetrics.contentWidth)

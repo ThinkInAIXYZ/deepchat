@@ -1726,6 +1726,7 @@ impl Chat {
             "toolActivity": activity.rows, "toolActivityTruncated": activity.truncated,
             "pendingQuestions": questions, "pendingApprovals": pending_approvals,
             "queuedInputs": queued_inputs,
+            "queueCapacity": queued_inputs.as_ref().map(|_| desktop_chat_queue::CAPACITY),
             "compactionSequence": compaction_sequence,
         }))
     }

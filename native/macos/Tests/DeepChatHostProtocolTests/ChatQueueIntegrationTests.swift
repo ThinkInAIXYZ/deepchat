@@ -43,13 +43,27 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
   }
   let queue = try #require(parked.queuedInputs)
   #expect(queue.map(\.text) == [discarded, kept])
+  let capacity = try #require(parked.queueCapacity)
+  try #require(capacity == 10)
   #expect(queue.allSatisfy { $0.isRemovable })
   #expect(!parked.messages.contains { $0.text == discarded || $0.text == kept })
   #expect(throws: HostLauncherError.self) {
     try client.removeQueuedInput(sessionId: other.id, inputId: queue[0].id)
   }
-  try client.removeQueuedInput(sessionId: session.id, inputId: queue[0].id)
-  let remaining = try waitForQueueHistory(client, sessionId: session.id, after: parked.through) {
+  for index in queue.count..<capacity {
+    try client.queueText(sessionId: session.id, text: "Extra queued text \(index)")
+  }
+  let full = try waitForQueueHistory(client, sessionId: session.id, after: parked.through) {
+    $0.queuedInputs?.count == capacity
+  }
+  #expect(full.queueCapacity == capacity)
+  #expect(throws: HostLauncherError.self) {
+    try client.queueText(sessionId: session.id, text: "Not admitted")
+  }
+  for item in try #require(full.queuedInputs) where item.id != queue[1].id {
+    try client.removeQueuedInput(sessionId: session.id, inputId: item.id)
+  }
+  let remaining = try waitForQueueHistory(client, sessionId: session.id, after: full.through) {
     $0.queuedInputs?.map(\.id) == [queue[1].id]
   }
   #expect(remaining.isRunning && remaining.liveText == "Hello from the fixture")
@@ -83,9 +97,11 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
     messages += page.messages
     if !page.hasMore {
       #expect(page.queuedInputs?.isEmpty == true)
+      #expect(page.queueCapacity == capacity)
       break
     }
     #expect(page.queuedInputs == nil)
+    #expect(page.queueCapacity == nil)
   }
   #expect(messages.filter { $0.role == "user" }.map(\.text) == ["Hold the first response", kept])
   #expect(messages.filter { $0.role == "assistant" }.map(\.text) == ["Hello from the fixture", "Agent prompt missing"])

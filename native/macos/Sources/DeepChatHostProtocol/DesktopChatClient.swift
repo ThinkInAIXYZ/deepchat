@@ -177,6 +177,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public var pendingApprovals: [ChatPendingApproval]? = nil
   /// Nil for partial pages or hosts without a queue projection; empty when no text is queued.
   public var queuedInputs: [ChatQueuedInput]? = nil
+  /// Admission limit from the same tail snapshot as queuedInputs.
+  public var queueCapacity: Int? = nil
   /// A published manual command that is still active, only on the tail page.
   public var compactionSequence: UInt64? = nil
 }
@@ -348,6 +350,7 @@ public final class DesktopChatClient {
       (page.toolActivity ?? []).allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
       !page.hasMore || ((page.pendingQuestions ?? []).isEmpty && page.queuedInputs == nil && page.compactionSequence == nil),
       page.compactionSequence.map({ $0 > 0 && $0 <= page.through }) ?? true,
+      page.queueCapacity.map({ $0 > 0 && !page.hasMore && page.queuedInputs != nil }) ?? true,
       (page.queuedInputs ?? []).allSatisfy({ $0.sequence <= page.through })
     else { throw unexpected() }
     return page
