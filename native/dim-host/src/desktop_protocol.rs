@@ -164,6 +164,14 @@ pub enum ChatAction {
         text: String,
         attachment: Option<ChatImageAttachment>,
     },
+    QueueText {
+        session_id: String,
+        text: String,
+    },
+    RemoveQueuedInput {
+        session_id: String,
+        input_id: String,
+    },
     Stop {
         session_id: String,
         branch_id: String,
@@ -215,6 +223,8 @@ impl ChatAction {
             Self::ForkForResend { .. } => ChatResultKind::ForkForResend,
             Self::History { .. } => ChatResultKind::History,
             Self::Submit { .. } => ChatResultKind::Submit,
+            Self::QueueText { .. } => ChatResultKind::QueueText,
+            Self::RemoveQueuedInput { .. } => ChatResultKind::RemoveQueuedInput,
             Self::Stop { .. } => ChatResultKind::Stop,
             Self::RespondToQuestion { .. } => ChatResultKind::RespondToQuestion,
         }
@@ -256,6 +266,8 @@ pub enum ChatResultKind {
     ForkForResend,
     History,
     Submit,
+    QueueText,
+    RemoveQueuedInput,
     Stop,
     RespondToQuestion,
 }

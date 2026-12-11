@@ -1,4 +1,7 @@
 //! Native chat actions. The UI cannot supply an App Server method or wire payload.
+#[path = "desktop_chat_queue.rs"]
+mod desktop_chat_queue;
+
 use crate::desktop_agent_settings::{self, AgentProfile};
 use crate::{
     desktop_protocol::{ChatAction, ChatImageAttachment, ChatImageFormat, MAX_FRAME_BYTES},
@@ -403,7 +406,7 @@ impl Chat {
                         ..Default::default()
                     };
                     (
-                        Method::SubmitImage,
+                        Method::SubmitProductInput,
                         json!({
                             "sessionId": session_id, "branchId": branch_id,
                             "input": input, "requireIdle": true,
@@ -424,6 +427,11 @@ impl Chat {
                     .await?;
                 Ok(Value::Null)
             }
+            ChatAction::QueueText { session_id, text } => self.queue_text(&session_id, text).await,
+            ChatAction::RemoveQueuedInput {
+                session_id,
+                input_id,
+            } => self.remove_queued_input(&session_id, &input_id).await,
             ChatAction::Stop {
                 session_id,
                 branch_id,
@@ -712,6 +720,7 @@ impl Chat {
             return Err(NOT_TEXT);
         };
         if row.event.parent_call_id.is_some()
+            || desktop_chat_queue::is_queued_input(input)
             || input.effective_mode() != InputMode::Queue
             || input.handover.is_some()
             || !input.blocks.is_empty()
@@ -1139,6 +1148,7 @@ impl Chat {
                     },
                     values: [
                         "input/message",
+                        "input/consumed",
                         "step/model-output-end",
                         "step/tool-call",
                         "step/tool-start",
@@ -1173,6 +1183,17 @@ impl Chat {
             if result.next.is_some() {
                 return Err(UNAVAILABLE);
             }
+            let ids = events
+                .iter()
+                .filter_map(|row| match &row.event.kind {
+                    EventKind::InputConsumed(data) if row.event.parent_call_id.is_none() => {
+                        Some(json!(data.input_id))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut consumed =
+                desktop_chat_queue::consumed_inputs(&*store, &key, through, ids).await?;
             for row in events {
                 let event = &row.event;
                 if event.parent_call_id.is_some() {
@@ -1180,7 +1201,17 @@ impl Chat {
                 }
                 activity.append(&event.kind, row.position.sequence);
                 let (role, text, image_count) = match &event.kind {
+                    EventKind::InputConsumed(data) => {
+                        if let Some(text) = consumed.remove(&data.input_id) {
+                            messages.push(json!({"id":data.input_id,"role":"user","text":text,
+                                "sequence":row.position.sequence,"canForkForResend":false}));
+                        }
+                        continue;
+                    }
                     EventKind::InputMessage(input) => {
+                        if desktop_chat_queue::is_queued_input(input) {
+                            continue;
+                        }
                         let Some(user) = &input.user else { continue };
                         (
                             "user",
@@ -1254,13 +1285,18 @@ impl Chat {
                 questions.clear();
             }
         }
+        let queued_inputs = if through == head {
+            Some(desktop_chat_queue::queued_inputs(&*store, &key, through).await?)
+        } else {
+            None
+        };
         let running = initially_running || self.is_running(&session_id, &branch_id).await?;
         Ok(json!({
             "messages": messages, "through": through, "hasMore": through < head,
             "isRunning": running, "failure": failure,
             "liveText": (!live_text.is_empty()).then_some(live_text),
             "toolActivity": activity.rows, "toolActivityTruncated": activity.truncated,
-            "pendingQuestions": questions,
+            "pendingQuestions": questions, "queuedInputs": queued_inputs,
         }))
     }
 
@@ -2035,7 +2071,8 @@ enum Method {
     IsBusy,
     Fork,
     Submit,
-    SubmitImage,
+    SubmitProductInput,
+    RemoveQueuedInput,
     Stop,
     PendingQuestions,
     RespondToQuestion,
@@ -2053,7 +2090,8 @@ impl Method {
             Self::IsBusy => "session.deepchat_inputs.is_busy",
             Self::Fork => "session.fork",
             Self::Submit => "session.submit",
-            Self::SubmitImage => "session.deepchat_inputs.submit",
+            Self::SubmitProductInput => "session.deepchat_inputs.submit",
+            Self::RemoveQueuedInput => "session.deepchat_queue.mutate",
             Self::Stop => "session.stop",
             Self::PendingQuestions => "session.question.pending",
             Self::RespondToQuestion => "session.question.respond",
@@ -2076,8 +2114,11 @@ impl Method {
             Self::Fork => {
                 "Could not confirm a new draft conversation. Refresh the conversation list before trying again."
             }
-            Self::Submit | Self::SubmitImage => {
+            Self::Submit | Self::SubmitProductInput => {
                 "Could not confirm the message. Refresh the conversation before trying again."
+            }
+            Self::RemoveQueuedInput => {
+                "Could not confirm removal. Refresh the conversation before trying again."
             }
             Self::Stop => "Could not stop the conversation. It may have already ended.",
             Self::RespondToQuestion => {
@@ -2146,7 +2187,7 @@ impl Runtime {
             if done {
                 let reply: Value = serde_json::from_slice(&line).map_err(|_| UNAVAILABLE)?;
                 if reply["id"].as_u64() == Some(id) {
-                    if matches!(method, Method::SubmitImage)
+                    if matches!(method, Method::SubmitProductInput)
                         && reply["error"]["data"]["appError"] == "session_busy"
                     {
                         return Err(

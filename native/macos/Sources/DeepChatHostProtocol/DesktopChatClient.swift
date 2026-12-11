@@ -100,6 +100,7 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public let text: String
   public let sequence: UInt64
   public let imageCount: Int?
+  public var canForkForResend: Bool? = nil
 }
 
 public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
@@ -157,6 +158,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public let toolActivity: [ChatToolActivity]?
   public let toolActivityTruncated: Bool?
   public let pendingQuestions: [ChatPendingQuestion]?
+  /// Nil for partial pages or hosts without a queue projection; empty when no text is queued.
+  public var queuedInputs: [ChatQueuedInput]? = nil
 }
 
 /// Scoped operations; the client never connects to app-server's internal endpoint.
@@ -271,7 +274,8 @@ public final class DesktopChatClient {
     guard page.through >= after, !page.hasMore || page.through > after,
       page.messages.allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
       (page.toolActivity ?? []).allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
-      !page.hasMore || (page.pendingQuestions ?? []).isEmpty
+      !page.hasMore || ((page.pendingQuestions ?? []).isEmpty && page.queuedInputs == nil),
+      (page.queuedInputs ?? []).allSatisfy({ $0.sequence <= page.through })
     else { throw unexpected() }
     return page
   }
@@ -283,6 +287,16 @@ public final class DesktopChatClient {
       throw HostLauncherError("Choose a JPEG or PNG image no larger than 1 MiB.")
     }
     guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text, attachment: attachment)) else {
+      throw unexpected()
+    }
+  }
+
+  public func queueText(sessionId: String, text: String) throws {
+    guard case .queueText = try call(.queueText(sessionId: sessionId, text: text)) else { throw unexpected() }
+  }
+
+  public func removeQueuedInput(sessionId: String, inputId: String) throws {
+    guard case .removeQueuedInput = try call(.removeQueuedInput(sessionId: sessionId, inputId: inputId)) else {
       throw unexpected()
     }
   }
