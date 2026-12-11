@@ -115,6 +115,7 @@ private struct ChatWindow: View {
   @State private var releasingDraftFor: String?
   @State private var showsConversationSearch = false
   @State private var showsFind = false
+  @State private var findFocusRequest: UInt64 = 0
   @State private var showsWorkspaceFiles = false
 
   var body: some View {
@@ -152,7 +153,7 @@ private struct ChatWindow: View {
     .focusedSceneValue(\.chatWindowActions, ChatWindowActions(
       newChat: store.ready && !store.busy ? { beginNewChat() } : nil,
       search: store.ready ? { showsConversationSearch = true } : nil,
-      find: canFind ? { showsFind = true } : nil))
+      find: canFind ? { openFind() } : nil))
     .task(id: WatchIdentity(session: store.selectedSessionID, revision: store.watchVersion, ready: store.ready)) {
       await store.watch(store.selectedSessionID)
     }
@@ -531,9 +532,15 @@ private struct ChatWindow: View {
     if let session = store.sessions.first(where: { $0.id == id }) { sessionActions(session) }
   }
 
+  private func openFind() {
+    guard canFind else { return }
+    findFocusRequest &+= 1
+    showsFind = true
+  }
+
   @ViewBuilder private func sessionActions(_ session: ChatSession) -> some View {
     if store.selectedSessionID == session.id {
-      Button("Find in Conversation") { showsFind = true }
+      Button("Find in Conversation") { openFind() }
         .disabled(!canFind)
       Button("Export Transcript…") { exportTranscript(session) }
         .disabled(store.historySessionID != session.id || store.loadingHistory || store.messages.isEmpty)
@@ -644,7 +651,7 @@ private struct ChatWindow: View {
               guard let head = store.forkHead else { return }
               forkingMessage = ForkMessage(sessionID: session.id, messageID: message.id,
                 retry: message.role == "assistant", expectedHead: head)
-            } : nil, showsFind: $showsFind)
+            } : nil, showsFind: $showsFind, findFocusRequest: findFocusRequest)
             .id(session.id)
         }
       }

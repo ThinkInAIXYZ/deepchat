@@ -12,10 +12,11 @@ struct ChatTranscriptView: View {
   let failure: String?
   let onFork: ((ChatMessage) -> Void)?
   @Binding var showsFind: Bool
+  let findFocusRequest: UInt64
 
   @State private var query = ""
   @State private var matchIndex = 0
-  @FocusState private var findFocused: Bool
+  @State private var findFocus = ChatFindField.Focus()
   @State private var followsLatest = true
   @State private var lastPosition: ScrollPosition?
 
@@ -196,9 +197,9 @@ struct ChatTranscriptView: View {
 
   private func findBar(_ count: Int, move: @escaping (Int) -> Void) -> some View {
     HStack(spacing: 10) {
-      TextField("Find in conversation", text: $query)
-        .focused($findFocused)
-        .onSubmit { move(1) }
+      ChatFindField(text: $query, focusRequest: findFocusRequest, focus: findFocus,
+        move: move, close: closeFind)
+        .frame(minWidth: 90, maxWidth: .infinity, minHeight: 22, maxHeight: 22)
       if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         Text(count == 0 ? "No matches" : "\(min(matchIndex + 1, count)) of \(count)")
           .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -208,15 +209,17 @@ struct ChatTranscriptView: View {
         .accessibilityLabel("Previous matching message").disabled(count == 0)
       Button { move(1) } label: { Image(systemName: "chevron.down") }
         .accessibilityLabel("Next matching message").disabled(count == 0)
-      Button("Done") { showsFind = false; query = "" }
-        .keyboardShortcut(.cancelAction)
+      Button("Done", action: closeFind)
     }
     .padding(.horizontal, 18)
     .padding(.vertical, 8)
-    .onAppear {
-      followsLatest = false
-      findFocused = true
-    }
+    .onAppear { followsLatest = false }
+  }
+
+  private func closeFind() {
+    findFocus.restore()
+    showsFind = false
+    query = ""
   }
 
   private func scrollToLatest(_ proxy: ScrollViewProxy) {
