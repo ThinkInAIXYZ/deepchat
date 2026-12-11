@@ -10,7 +10,9 @@ use dim_agent_runtime::{
     SessionConfig, TimelineKey, TimelineQueryDirection, TimelineReadScope, TimelineReadSegment,
     TimelineStore,
 };
-use dim_agent_types::{CatalogCapabilities, ContentBlock, EventKind, MessagePart, TurnOutcome};
+use dim_agent_types::{
+    CatalogCapabilities, ContentBlock, EventKind, InputMode, MessagePart, TurnOutcome,
+};
 use dim_app_server::{
     AgentIndex,
     model_catalog::{ModelEntry, ModelStatus},
@@ -57,7 +59,8 @@ impl Chat {
     pub(crate) async fn execute(&self, request_id: &str, action: ChatAction) -> ChatResult {
         let cancel = CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
-        tokio::time::timeout(ACTION_TIMEOUT, self.action(request_id, action, &cancel))
+        let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
+        tokio::time::timeout_at(deadline, self.action(request_id, action, &cancel, deadline))
             .await
             .unwrap_or(Err(
                 "The chat request timed out. Refresh before trying again.",
@@ -69,6 +72,7 @@ impl Chat {
         request_id: &str,
         action: ChatAction,
         cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
     ) -> ChatResult {
         match action {
             ChatAction::ListProviders => {
@@ -328,6 +332,14 @@ impl Chat {
                         .map_err(|_| "The conversation was deleted, but its archive marker could not be removed. Refresh and try again.")?;
                 }
                 Ok(Value::Null)
+            }
+            ChatAction::ForkForResend {
+                session_id,
+                message_id,
+                expected_head,
+            } => {
+                self.fork_for_resend(&session_id, &message_id, expected_head, deadline)
+                    .await
             }
             ChatAction::History {
                 session_id,
@@ -590,29 +602,166 @@ impl Chat {
         }
     }
 
-    async fn effective_model(&self, id: &str, initial: Value) -> ChatResult {
-        // Catalog and SessionConfig describe the creation model. Dim records the
-        // adopted selection on main, independently of whether the session is loaded.
+    async fn fork_for_resend(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        expected_head: u64,
+        deadline: tokio::time::Instant,
+    ) -> ChatResult {
+        const STALE: &str = "The conversation has changed. Refresh it before opening a new draft.";
+        const NOT_TEXT: &str = "Select a plain-text message sent by you.";
+        check_main(session_id, "main")?;
+        if !valid_activity_field(message_id) || expected_head == 0 {
+            return Err(NOT_TEXT);
+        }
+        let _mutation = self.chat_mutations.lock().await;
+        let config = self.chat_config(session_id).await?;
+        let agent_id = self.session_agent(session_id).await?;
+        if self.is_archived(session_id)? {
+            return Err("Restore this conversation before opening a new draft.");
+        }
+        if desktop_agent_settings::load(&self.agent_settings)?
+            .get(&agent_id)
+            .is_some_and(|options| options.disabled)
+            && agent_id != self.index.default_agent_id()
+        {
+            return Err("This agent is disabled for new conversations.");
+        }
         let store = self.store.timeline_store();
+        let key = TimelineKey {
+            session_id: session_id.into(),
+            branch_id: "main".into(),
+        };
+        if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
+            return Err(STALE);
+        }
+        let query = QuerySpec {
+            filter: Some(QueryFilter::In {
+                value: QueryOperand::Field { path: "id".into() },
+                values: vec![json!(message_id)],
+            }),
+            select: QuerySelect::Events,
+            group_by: vec![],
+            pick: None,
+            order_by: vec![],
+        };
+        let page = QueryPage {
+            limit: NonZeroU64::MIN,
+            after: None,
+        };
+        let result = store
+            .query(&main_prefix(&key, expected_head), &query, Some(&page))
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let QueryOutput::Events { events } = result.result else {
+            return Err(UNAVAILABLE);
+        };
+        let [row] = events.as_slice() else {
+            return Err(NOT_TEXT);
+        };
+        let EventKind::InputMessage(input) = &row.event.kind else {
+            return Err(NOT_TEXT);
+        };
+        if row.event.parent_call_id.is_some()
+            || input.effective_mode() != InputMode::Queue
+            || input.handover.is_some()
+            || !input.blocks.is_empty()
+        {
+            return Err(NOT_TEXT);
+        }
+        let Some([ContentBlock::Text { text }]) =
+            input.user.as_ref().map(|user| user.content.as_slice())
+        else {
+            return Err(NOT_TEXT);
+        };
+        if text.trim().is_empty() || text.len() > 256 * 1024 {
+            return Err(NOT_TEXT);
+        }
+        let at = row.position.sequence.checked_sub(1).ok_or(NOT_TEXT)?;
+        store
+            .batch_end(&key, at)
+            .await
+            .map_err(|_| "Cannot open a draft before a message inside an atomic batch.")?;
+        let initial = model_row(&config.model.provider_id, &config.model.model_id);
+        let model = self
+            .model_through(&key, expected_head, initial.clone())
+            .await?;
+        let historical_model = self.model_through(&key, at, initial).await?;
+        let mut runtime = Runtime::connect(&self.runtime_socket).await?;
+        let busy = runtime
+            .call(
+                Method::IsBusy,
+                json!({ "sessionId": session_id, "branchId": "main" }),
+            )
+            .await?;
+        if busy["busy"].as_bool().ok_or(UNAVAILABLE)? {
+            return Err(
+                "Wait for the response and any queued messages to finish before opening a new draft.",
+            );
+        }
+        // Desktop mutations share this lane. Check again after the live probe,
+        // which can restore the source. Dim validates the fixed cut as a rest point.
+        if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
+            return Err(STALE);
+        }
+        let fork = runtime
+            .call(Method::Fork, json!({ "sessionId": session_id, "at": at }))
+            .await?;
+        let id = fork["sessionId"].as_str().ok_or(UNAVAILABLE)?;
+        if id == session_id || archive_id(id).is_none() {
+            return Err(UNAVAILABLE);
+        }
+        let (model_preserved, fork_model) = if model == historical_model {
+            (true, model)
+        } else {
+            // The fork already exists. Never hide its id or retry after an
+            // unconfirmed model change. Return the draft without starting a turn.
+            let adopted = tokio::time::timeout_at(
+                deadline - Duration::from_millis(250),
+                runtime.call(
+                    Method::UpdateModel,
+                    json!({
+                        "sessionId": id, "branchId": "main",
+                        "providerId": model["providerId"], "modelId": model["modelId"],
+                    }),
+                ),
+            )
+            .await;
+            match adopted {
+                Ok(Ok(reply)) if session_model(&reply["model"]) == model => (true, model),
+                _ => (false, Value::Null),
+            }
+        };
+        Ok(json!({
+            "session": session_row(id, None, &config.cwd, false, fork_model, &agent_id, config.interactive),
+            "text": text,
+            "modelPreserved": model_preserved,
+        }))
+    }
+
+    async fn effective_model(&self, id: &str, initial: Value) -> ChatResult {
         let key = TimelineKey {
             session_id: id.into(),
             branch_id: "main".into(),
         };
-        let through = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        let through = self
+            .store
+            .timeline_store()
+            .head(&key)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        self.model_through(&key, through, initial).await
+    }
+
+    async fn model_through(&self, key: &TimelineKey, through: u64, initial: Value) -> ChatResult {
+        // SessionConfig describes the creation model. Dim records adopted
+        // selections on main, independently of whether the session is loaded.
         if through == 0 {
             return Ok(initial);
         }
-        let scope = TimelineReadScope {
-            key,
-            through,
-            segments: vec![TimelineReadSegment {
-                branch_id: "main".into(),
-                from: 1,
-                through,
-                stored_through: through,
-                tail: vec![],
-            }],
-        };
+        let store = self.store.timeline_store();
+        let scope = main_prefix(key, through);
         let query = QuerySpec {
             filter: Some(QueryFilter::In {
                 value: QueryOperand::Field {
@@ -1150,6 +1299,20 @@ fn session_model(value: &Value) -> Value {
     }
 }
 
+fn main_prefix(key: &TimelineKey, through: u64) -> TimelineReadScope {
+    TimelineReadScope {
+        key: key.clone(),
+        through,
+        segments: vec![TimelineReadSegment {
+            branch_id: key.branch_id.clone(),
+            from: 1,
+            through,
+            stored_through: through,
+            tail: vec![],
+        }],
+    }
+}
+
 fn check_main(session_id: &str, branch_id: &str) -> Result<(), &'static str> {
     if session_id.is_empty() || session_id.len() > 128 || branch_id != "main" {
         return Err("Select the main branch of a conversation.");
@@ -1532,6 +1695,8 @@ enum Method {
     Create,
     UpdateModel,
     Delete,
+    IsBusy,
+    Fork,
     Submit,
     Stop,
     PendingQuestions,
@@ -1547,6 +1712,8 @@ impl Method {
             Self::Create => "session.create",
             Self::UpdateModel => "session.model.update",
             Self::Delete => "session.delete",
+            Self::IsBusy => "session.deepchat_inputs.is_busy",
+            Self::Fork => "session.fork",
             Self::Submit => "session.submit",
             Self::Stop => "session.stop",
             Self::PendingQuestions => "session.question.pending",
@@ -1566,6 +1733,9 @@ impl Method {
             }
             Self::Delete => {
                 "Could not delete the conversation. It may still be in use; refresh before trying again."
+            }
+            Self::Fork => {
+                "Could not confirm a new draft conversation. Refresh the conversation list before trying again."
             }
             Self::Submit => {
                 "Could not confirm the message. Refresh the conversation before trying again."

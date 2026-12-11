@@ -341,6 +341,98 @@ func answersAndStopsNativeAgentQuestions() throws {
   }
 }
 
+@Test(.enabled(if: hostPath != nil))
+func forksResendDraftWithoutChangingSource() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-fork-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let fixture = try LocalChatModel()
+  let desktopPath = directory.appendingPathComponent("desktop.sock").path
+  let arguments = [
+    "--unix", directory.appendingPathComponent("runtime.sock").path,
+    "--home", directory.appendingPathComponent("state").path,
+    "--product-home", directory.appendingPathComponent("profile").path,
+  ]
+  let launcher = HostLauncher(binaryPath: try #require(hostPath), socketPath: desktopPath,
+    appServerArguments: arguments)
+  defer { launcher.stop() }
+  try launcher.start(timeout: 15).close()
+  let client = DesktopChatClient(launcher: launcher)
+  let agent = try client.createAgent(name: "Fork fixture", description: "Local fixture",
+    systemPrompt: "native-agent-alpha")
+  let endpoint = "http://127.0.0.1:\(fixture.port)/v1"
+  let provider = try client.saveProvider(ChatProviderDraft(name: "Original", baseURL: endpoint, modelId: "fixture"))
+  let other = try client.saveProvider(ChatProviderDraft(name: "Alternate", baseURL: endpoint, modelId: "alternate"))
+  let original = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  let alternate = ChatModel(providerId: other.id, modelId: other.modelId)
+  let source = try client.createSession(cwd: directory.path, model: original, agentId: agent.id, allowsQuestions: true)
+
+  try client.submit(sessionId: source.id, text: "Retain this earlier message")
+  let running = try awaitHistory(client, sessionId: source.id, after: 0) { $0.isRunning && $0.liveText != nil }
+  let user = try #require(running.messages.first { $0.role == "user" })
+  #expect(throws: HostLauncherError(
+    "Wait for the response and any queued messages to finish before opening a new draft.")) {
+    try client.forkForResend(sessionId: source.id, messageId: user.id, expectedHead: running.through)
+  }
+  fixture.finishFirstReply()
+  let prefix = try awaitHistory(client, sessionId: source.id, after: 0) {
+    !$0.isRunning && $0.messages.contains { $0.role == "assistant" }
+  }
+  let originalText = "Replace this message.\nSecond line with Unicode: 🐱"
+  try client.submit(sessionId: source.id, text: originalText)
+  _ = try awaitHistory(client, sessionId: source.id, after: prefix.through) { $0.liveText != nil }
+  fixture.finishFirstReply()
+  let second = try awaitHistory(client, sessionId: source.id, after: prefix.through) {
+    !$0.isRunning && $0.messages.contains { $0.role == "assistant" }
+  }
+  let target = try #require(second.messages.first { $0.role == "user" })
+  let assistant = try #require(second.messages.first { $0.role == "assistant" })
+  _ = try client.setSessionModel(sessionId: source.id, model: alternate)
+  let beforeFork = try client.history(sessionId: source.id, after: second.through)
+  #expect(throws: HostLauncherError("The conversation has changed. Refresh it before opening a new draft.")) {
+    try client.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: second.through)
+  }
+  #expect(throws: HostLauncherError("Select a plain-text message sent by you.")) {
+    try client.forkForResend(sessionId: source.id, messageId: assistant.id, expectedHead: beforeFork.through)
+  }
+  _ = try client.setSessionArchived(sessionId: source.id, archived: true)
+  #expect(throws: HostLauncherError("Restore this conversation before opening a new draft.")) {
+    try client.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: beforeFork.through)
+  }
+  _ = try client.setSessionArchived(sessionId: source.id, archived: false)
+  _ = try client.setAgentEnabled(agentId: agent.id, enabled: false)
+  #expect(throws: HostLauncherError("This agent is disabled for new conversations.")) {
+    try client.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: beforeFork.through)
+  }
+  _ = try client.setAgentEnabled(agentId: agent.id, enabled: true)
+  _ = try client.updateAgent(agentId: agent.id, name: agent.name, description: agent.description,
+    systemPrompt: "native-agent-beta")
+  #expect(try client.sessions().map(\.id) == [source.id])
+  let readyHead = try client.history(sessionId: source.id, after: second.through).through
+  let draft = try client.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: readyHead)
+  #expect(draft.session.id != source.id)
+  #expect(draft.session.cwd == source.cwd && draft.session.agentId == agent.id)
+  #expect(draft.session.allowsQuestions == true)
+  #expect(draft.modelPreserved && draft.session.model == alternate)
+  #expect(draft.text == originalText)
+  let inherited = try client.history(sessionId: draft.session.id)
+  #expect(!inherited.isRunning && inherited.messages == prefix.messages)
+  #expect(try client.history(sessionId: source.id, after: prefix.through).messages == second.messages)
+
+  launcher.stop()
+  let reopened = HostLauncher(binaryPath: try #require(hostPath), socketPath: desktopPath,
+    appServerArguments: arguments)
+  defer { reopened.stop() }
+  try reopened.start(timeout: 15).close()
+  let restored = DesktopChatClient(launcher: reopened)
+  #expect(try restored.sessions().first { $0.id == draft.session.id }?.model == alternate)
+  try restored.submit(sessionId: draft.session.id, text: "Verify edited fork")
+  _ = try awaitHistory(restored, sessionId: draft.session.id, after: inherited.through) {
+    !$0.isRunning && $0.messages.contains { $0.role == "assistant" && $0.text == "Fork context verified" }
+  }
+}
+
 private func awaitHistory(
   _ client: DesktopChatClient, sessionId: String, after: UInt64,
   until condition: (ChatHistory) -> Bool
@@ -433,6 +525,25 @@ private final class LocalChatModel: @unchecked Sendable {
         let currentUser = messages?.last { $0["role"] as? String == "user" }
         let userContent = (currentUser?["content"] as? String)
           ?? (currentUser?["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+        if userContent == "Verify edited fork" {
+          let inputs = messages?.filter { $0["role"] as? String == "user" }.map { message in
+            (message["content"] as? String)
+              ?? (message["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined() ?? ""
+          }
+          let tools = (request?["tools"] as? [[String: Any]] ?? []).compactMap {
+            ($0["function"] as? [String: Any])?["name"] as? String
+          }
+          let errors = [
+            inputs?.contains(where: { $0.contains("Retain this earlier message") }) == true ? nil : "prefix",
+            inputs?.contains(where: { $0.contains("Replace this message") }) == false ? nil : "discarded input",
+            request?["model"] as? String == "alternate" ? nil : "model",
+            String(decoding: body, as: UTF8.self).contains("native-agent-alpha") ? nil : "prompt",
+            tools == ["ask_user"] ? nil : "tools",
+          ].compactMap { $0 }.joined(separator: ", ")
+          self.finishFixture(connection, delta: ["content": errors.isEmpty ? "Fork context verified" : "Fork mismatch: \(errors)"],
+            reason: "stop")
+          return
+        }
         if userContent == "Verify question tool set" || userContent == "Verify native question" {
           let tools = (request?["tools"] as? [[String: Any]] ?? []).compactMap {
             ($0["function"] as? [String: Any])?["name"] as? String

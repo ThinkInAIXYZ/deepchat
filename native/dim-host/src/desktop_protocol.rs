@@ -146,6 +146,11 @@ pub enum ChatAction {
     DeleteSession {
         session_id: String,
     },
+    ForkForResend {
+        session_id: String,
+        message_id: String,
+        expected_head: u64,
+    },
     History {
         session_id: String,
         branch_id: String,
@@ -190,6 +195,7 @@ impl ChatAction {
             Self::SetSessionArchived { .. } => ChatResultKind::SetSessionArchived,
             Self::SetSessionModel { .. } => ChatResultKind::SetSessionModel,
             Self::DeleteSession { .. } => ChatResultKind::DeleteSession,
+            Self::ForkForResend { .. } => ChatResultKind::ForkForResend,
             Self::History { .. } => ChatResultKind::History,
             Self::Submit { .. } => ChatResultKind::Submit,
             Self::Stop { .. } => ChatResultKind::Stop,
@@ -230,6 +236,7 @@ pub enum ChatResultKind {
     SetSessionArchived,
     SetSessionModel,
     DeleteSession,
+    ForkForResend,
     History,
     Submit,
     Stop,

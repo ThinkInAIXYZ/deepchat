@@ -61,6 +61,15 @@ public struct ChatSession: Codable, Equatable, Identifiable, Sendable {
   public let allowsQuestions: Bool?
 }
 
+public struct ChatResendDraft: Codable, Equatable, Sendable, CustomDebugStringConvertible {
+  public let session: ChatSession
+  public let text: String
+  /// False when the fork exists but re-adopting the source model could not be confirmed.
+  public let modelPreserved: Bool
+
+  public var debugDescription: String { "ChatResendDraft(<redacted>)" }
+}
+
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let role: String
@@ -215,6 +224,19 @@ public final class DesktopChatClient {
 
   public func deleteSession(sessionId: String) throws {
     guard case .deleteSession = try call(.deleteSession(sessionId: sessionId)) else { throw unexpected() }
+  }
+
+  /// Creates a separate chat before the selected user message, without sending it.
+  /// This is not idempotent. If confirmation is lost, refresh the session list rather than retrying.
+  public func forkForResend(
+    sessionId: String, messageId: String, expectedHead: UInt64
+  ) throws -> ChatResendDraft {
+    guard case .forkForResend(let draft) = try call(.forkForResend(
+      sessionId: sessionId, messageId: messageId, expectedHead: expectedHead)),
+      draft.session.id != sessionId, !draft.session.isArchived,
+      !draft.text.isEmpty, draft.text.utf8.count <= 256 * 1024
+    else { throw unexpected() }
+    return draft
   }
 
   public func history(sessionId: String, branchId: String = "main", after: UInt64 = 0) throws -> ChatHistory {
