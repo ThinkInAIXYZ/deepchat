@@ -566,8 +566,6 @@ private struct ChatWindow: View {
     if store.selectedSessionID == session.id {
       Button("Find in Conversation") { openFind() }
         .disabled(!canFind)
-      Button("Export Transcript…") { exportTranscript(session) }
-        .disabled(store.historySessionID != session.id || store.loadingHistory || store.messages.isEmpty)
       Divider()
     }
     Button("Rename…") {
@@ -649,12 +647,13 @@ private struct ChatWindow: View {
               .lineLimit(1).help("Agent for this conversation")
           }
           modelMenu(session)
+          workspaceToggle
+          transcriptExportMenu(session)
           Menu { sessionActions(session) } label: {
             Label("Chat Actions", systemImage: "ellipsis").labelStyle(.iconOnly)
           }
           .menuStyle(.borderlessButton)
           .help("Chat Actions")
-          workspaceToggle
         }
       }
       Divider()
@@ -968,22 +967,54 @@ private struct ChatWindow: View {
     return name.isEmpty ? path : name
   }
 
-  private func exportTranscript(_ session: ChatSession) {
-    guard store.historySessionID == session.id, !store.loadingHistory else { return }
+  private enum TranscriptFormat: String {
+    case markdown = "md"
+    case text = "txt"
+
+    var contentType: UTType {
+      switch self {
+      case .markdown: return UTType(filenameExtension: rawValue, conformingTo: .text) ?? .plainText
+      case .text: return .plainText
+      }
+    }
+  }
+
+  private func canExportTranscript(_ session: ChatSession) -> Bool {
+    store.historySessionID == session.id && !store.loadingHistory && !store.messages.isEmpty
+  }
+
+  private func transcriptExportMenu(_ session: ChatSession) -> some View {
+    Menu {
+      Button("Markdown (.md)") { exportTranscript(session, as: .markdown) }
+      Button("Plain Text (.txt)") { exportTranscript(session, as: .text) }
+    } label: {
+      Label("Share Conversation", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+    }
+    .menuStyle(.borderlessButton)
+    .help("Export Transcript")
+    .disabled(!canExportTranscript(session))
+  }
+
+  private func exportTranscript(_ session: ChatSession, as format: TranscriptFormat) {
+    guard canExportTranscript(session) else { return }
     let messages = store.messages
     let panel = NSSavePanel()
     panel.title = NSLocalizedString("Export Transcript", comment: "")
-    panel.nameFieldStringValue = "DeepChat Transcript.txt"
-    panel.allowedContentTypes = [.plainText]
+    panel.nameFieldStringValue = "DeepChat Transcript.\(format.rawValue)"
+    panel.allowedContentTypes = [format.contentType]
     guard panel.runModal() == .OK, let url = panel.url else { return }
     let sections = messages.map { message in
       let author = message.role == "user"
         ? NSLocalizedString("You", comment: "Transcript author")
         : NSLocalizedString("Assistant", comment: "Transcript author")
+      if format == .markdown { return "## \(author)\n\n\(message.text)" }
       return "\(author)\n\(message.text)"
     }
+    let title = format == .markdown
+      ? "# \(session.displayTitle.split(whereSeparator: \.isNewline).joined(separator: " "))"
+      : session.displayTitle
     do {
-      try ([session.displayTitle] + sections).joined(separator: "\n\n")
+      try ([title] + sections).joined(separator: "\n\n")
         .write(to: url, atomically: true, encoding: .utf8)
     } catch {
       store.error = NSLocalizedString("Couldn’t save the transcript to the chosen location.", comment: "")
