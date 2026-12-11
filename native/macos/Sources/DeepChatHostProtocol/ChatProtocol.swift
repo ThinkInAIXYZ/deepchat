@@ -4,7 +4,7 @@ enum ChatOperation: String, Codable {
   case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
   case setSessionModel, deleteSession, forkForResend, forkForRetry, history, submit, stop, respondToQuestion
-  case queueText, removeQueuedInput, contextUsage
+  case queueText, removeQueuedInput, contextUsage, submissionReceipt
 }
 
 public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertible {
@@ -25,6 +25,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case forkForRetry(sessionId: String, assistantMessageId: String, expectedHead: UInt64)
   case history(sessionId: String, branchId: String, after: UInt64)
   case contextUsage(sessionId: String, branchId: String)
+  case submissionReceipt(sessionId: String, branchId: String, submissionID: UUID)
   case submit(sessionId: String, branchId: String, text: String,
     attachment: ChatImageAttachment? = nil, document: ChatDocumentAttachment? = nil)
   case queueText(sessionId: String, text: String)
@@ -51,6 +52,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .forkForRetry: return .forkForRetry
     case .history: return .history
     case .contextUsage: return .contextUsage
+    case .submissionReceipt: return .submissionReceipt
     case .submit: return .submit
     case .queueText: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
@@ -65,6 +67,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
+    case submissionId
   }
 
   public init(from decoder: Decoder) throws {
@@ -137,6 +140,14 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .contextUsage(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId))
+    case .submissionReceipt:
+      let rawID = try wire.decode(String.self, forKey: .submissionId)
+      guard let id = UUID(uuidString: rawID), id.uuidString.lowercased() == rawID else {
+        throw DecodingError.dataCorruptedError(forKey: .submissionId, in: wire,
+          debugDescription: "Invalid submission identity")
+      }
+      self = .submissionReceipt(sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId), submissionID: id)
     case .submit:
       self = .submit(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -223,6 +234,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .contextUsage(let sessionId, let branchId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
+    case .submissionReceipt(let sessionId, let branchId, let submissionID):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(branchId, forKey: .branchId)
+      try wire.encode(submissionID.uuidString.lowercased(), forKey: .submissionId)
     case .submit(let sessionId, let branchId, let text, let attachment, let document):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -265,6 +280,7 @@ public enum ChatResult: Equatable, Sendable {
   case forkForRetry(ChatResendDraft)
   case history(ChatHistory)
   case contextUsage(ChatContextUsage?)
+  case submissionReceipt(ChatSubmissionReceipt?)
   case submit
   case queueText
   case removeQueuedInput
@@ -290,6 +306,7 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForRetry: return .forkForRetry
     case .history: return .history
     case .contextUsage: return .contextUsage
+    case .submissionReceipt: return .submissionReceipt
     case .submit: return .submit
     case .queueText: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
@@ -297,6 +314,9 @@ public enum ChatResult: Equatable, Sendable {
     case .respondToQuestion: return .respondToQuestion
     }
   }
+
+  private enum ReceiptKey: String, CodingKey { case status, inputId, sequence }
+  private enum ReceiptStatus: String, Codable { case accepted, unknown }
 
   init(kind: ChatOperation, from decoder: Decoder) throws {
     let value = try decoder.singleValueContainer()
@@ -317,6 +337,14 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForRetry: self = .forkForRetry(try value.decode(ChatResendDraft.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
     case .contextUsage: self = .contextUsage(value.decodeNil() ? nil : try value.decode(ChatContextUsage.self))
+    case .submissionReceipt:
+      let receipt = try decoder.container(keyedBy: ReceiptKey.self)
+      switch try receipt.decode(ReceiptStatus.self, forKey: .status) {
+      case .unknown: self = .submissionReceipt(nil)
+      case .accepted:
+        self = .submissionReceipt(ChatSubmissionReceipt(inputId: try receipt.decode(String.self, forKey: .inputId),
+          sequence: try receipt.decode(UInt64.self, forKey: .sequence)))
+      }
     case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
@@ -349,6 +377,13 @@ public enum ChatResult: Equatable, Sendable {
     case .history(let history): try value.encode(history)
     case .contextUsage(let usage):
       if let usage { try value.encode(usage) } else { try value.encodeNil() }
+    case .submissionReceipt(let receipt):
+      var wire = encoder.container(keyedBy: ReceiptKey.self)
+      try wire.encode(receipt == nil ? ReceiptStatus.unknown : .accepted, forKey: .status)
+      if let receipt {
+        try wire.encode(receipt.inputId, forKey: .inputId)
+        try wire.encode(receipt.sequence, forKey: .sequence)
+      }
     case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion: try value.encodeNil()
     }
   }

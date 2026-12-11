@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Testing
 
@@ -91,52 +90,22 @@ func sendsExplicitDocumentSnapshotsWithoutExposingTheirContentsInDesktopProjecti
 private func checkDocumentWireProjection(
   _ launcher: HostLauncher, sessionId: String, attachment: ChatMessage, sentinel: String
 ) throws {
-  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-  try #require(fd >= 0)
-  let socketFile = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-  var timeout = timeval(tv_sec: 5, tv_usec: 0)
-  try #require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
-  var address = sockaddr_un()
-  address.sun_family = sa_family_t(AF_UNIX)
-  let path = Array(launcher.socketPath.utf8)
-  try #require(path.count < MemoryLayout.size(ofValue: address.sun_path))
-  withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
-  let connected = withUnsafePointer(to: &address) {
-    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-      Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-    }
-  }
-  try #require(connected == 0)
-  func readExactly(_ count: Int) throws -> Data {
-    var data = Data()
-    while data.count < count {
-      let part = try #require(try socketFile.read(upToCount: count - data.count))
-      try #require(!part.isEmpty)
-      data.append(part)
-    }
-    return data
-  }
+  let socket = try RawDesktopPeer(launcher, capabilities: ["chat", "events.subscribe"])
   func receive() throws -> [String: Any] {
-    let header = try readExactly(4)
-    let length = header.reduce(0) { ($0 << 8) | Int($1) }
-    try #require(length <= HostProtocol.maxFrameBytes)
-    let frame = try readExactly(length)
+    let frame = try socket.receive()
     let wire = String(decoding: frame, as: UTF8.self)
     #expect(!wire.contains(sentinel))
     #expect(!wire.contains("attached_text"))
     return try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])
   }
-  try socketFile.write(contentsOf: FrameCodec.encode(HostRequest.handshake(HandshakeRequest(
-    productVersion: "test", nonce: UUID().uuidString, capabilityScope: ["chat", "events.subscribe"], token: launcher.token))))
-  #expect(try receive()["kind"] as? String == "handshake")
-  try socketFile.write(contentsOf: FrameCodec.encode(HostRequest.chat(requestId: "history",
-    action: .history(sessionId: sessionId, branchId: "main", after: attachment.sequence - 1))))
+  try socket.send(.chat(requestId: "history",
+    action: .history(sessionId: sessionId, branchId: "main", after: attachment.sequence - 1)))
   let history = try receive()
   let result = try #require(history["result"] as? [String: Any])
   let messages = try #require(result["messages"] as? [[String: Any]])
   #expect(messages.contains { $0["id"] as? String == attachment.id && $0["documentCount"] as? Int == 1 })
-  try socketFile.write(contentsOf: FrameCodec.encode(HostRequest.subscribe(requestId: "subscribe",
-    sessionId: sessionId, branchId: "main", afterSequence: attachment.sequence - 1)))
+  try socket.send(.subscribe(requestId: "subscribe",
+    sessionId: sessionId, branchId: "main", afterSequence: attachment.sequence - 1))
   #expect(try receive()["kind"] as? String == "subscribed")
   let event = try receive()
   #expect(event["kind"] as? String == "event")

@@ -61,6 +61,7 @@ const DEFAULT_MAX_OUTPUT: u64 = 2048;
 const IMAGE_CONTEXT_REQUIRED: &str = "Set a model context window large enough for image input.";
 const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 const CONTEXT_USAGE_TIMEOUT: Duration = Duration::from_millis(750);
+const SUBMISSION_RECEIPT_TIMEOUT: Duration = Duration::from_millis(750);
 const UNAVAILABLE: &str = "The chat service is not available. Try again or restart the host.";
 const ARCHIVES_UNAVAILABLE: &str = "Could not access archived conversations.";
 const GENERATION_FAILED: &str =
@@ -404,6 +405,16 @@ impl Chat {
             )
             .await
             .unwrap_or(Err("The context estimate timed out.")),
+            ChatAction::SubmissionReceipt {
+                session_id,
+                branch_id,
+                submission_id,
+            } => tokio::time::timeout(
+                SUBMISSION_RECEIPT_TIMEOUT,
+                self.submission_receipt(&session_id, &branch_id, &submission_id),
+            )
+            .await
+            .unwrap_or(Err("Checking the send receipt timed out.")),
             ChatAction::Submit {
                 session_id,
                 branch_id,
@@ -1111,6 +1122,44 @@ impl Chat {
             return Err("Shorten the caption or choose a model with a larger context window.");
         }
         Ok(())
+    }
+
+    async fn submission_receipt(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        submission_id: &str,
+    ) -> ChatResult {
+        check_main(session_id, branch_id)?;
+        let canonical =
+            uuid::Uuid::parse_str(submission_id).is_ok_and(|id| id.to_string() == submission_id);
+        if !canonical {
+            return Err("Invalid submission identity.");
+        }
+        self.chat_config(session_id).await?;
+        // This reads a fixed durable branch head without acquiring or restoring the session.
+        let receipt = Runtime::connect(&self.runtime_socket)
+            .await?
+            .call(
+                Method::SubmissionReceipt,
+                json!({ "sessionId": session_id, "branchId": branch_id, "submissionId": submission_id }),
+            )
+            .await?;
+        match receipt["status"].as_str() {
+            Some("unknown") => Ok(json!({ "status": "unknown" })),
+            Some("accepted") => {
+                let input_id = receipt["inputId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or(UNAVAILABLE)?;
+                let sequence = receipt["sequence"]
+                    .as_u64()
+                    .filter(|sequence| *sequence > 0)
+                    .ok_or(UNAVAILABLE)?;
+                Ok(json!({ "status": "accepted", "inputId": input_id, "sequence": sequence }))
+            }
+            _ => Err(UNAVAILABLE),
+        }
     }
 
     pub(crate) async fn authorize_subscription(
@@ -2281,6 +2330,7 @@ enum Method {
     Delete,
     IsBusy,
     Fork,
+    SubmissionReceipt,
     Submit,
     SubmitProductInput,
     SubmitDocumentInput,
@@ -2301,6 +2351,7 @@ impl Method {
             Self::Delete => "session.delete",
             Self::IsBusy => "session.deepchat_inputs.is_busy",
             Self::Fork => "session.fork",
+            Self::SubmissionReceipt => "deepchat.native_storage.lookup",
             Self::Submit => "session.submit",
             Self::SubmitProductInput | Self::SubmitDocumentInput => {
                 "session.deepchat_inputs.submit"

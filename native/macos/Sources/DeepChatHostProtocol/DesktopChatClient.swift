@@ -179,6 +179,20 @@ public struct ChatContextUsage: Codable, Equatable, Sendable {
   public let contextWindow: UInt64
 }
 
+/// A durable admission receipt, not confirmation that a model started or replied.
+public struct ChatSubmissionReceipt: Equatable, Sendable {
+  public let inputId: String
+  public let sequence: UInt64
+}
+
+/// A tracked submission may have reached the host. Check its receipt; do not replay it.
+public struct ChatSubmissionOutcomeUnknown: LocalizedError, Sendable {
+  public var errorDescription: String? {
+    NSLocalizedString("Could not confirm that the message was sent. Check its send receipt before sending again.",
+      comment: "")
+  }
+}
+
 /// Scoped operations; the client never connects to app-server's internal endpoint.
 public final class DesktopChatClient {
   private let launcher: HostLauncher
@@ -318,10 +332,29 @@ public final class DesktopChatClient {
     return usage
   }
 
+  /// A missing receipt only means the input was not found at the current durable head.
+  public func submissionReceipt(sessionId: String, branchId: String = "main", submissionID: UUID) throws
+    -> ChatSubmissionReceipt?
+  {
+    guard case .submissionReceipt(let receipt) = try call(
+      .submissionReceipt(sessionId: sessionId, branchId: branchId, submissionID: submissionID), timeBudget: 1),
+      receipt?.inputId.isEmpty != true, receipt?.sequence != 0 else { throw unexpected() }
+    return receipt
+  }
+
+  /// Supply a fresh submission ID for tracked plain text. Use the ID only to check its receipt.
   public func submit(
     sessionId: String, branchId: String = "main", text: String, attachment: ChatImageAttachment? = nil,
-    document: ChatDocumentAttachment? = nil
+    document: ChatDocumentAttachment? = nil, submissionID: UUID? = nil
   ) throws {
+    if submissionID != nil {
+      guard attachment == nil, document == nil else {
+        throw HostLauncherError("A send receipt is only supported for plain text.")
+      }
+      guard text.utf8.count <= 256 * 1024, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw HostLauncherError("Enter a non-empty message under 256 KB.")
+      }
+    }
     if attachment != nil, document != nil {
       throw HostLauncherError("Send one attachment at a time.")
     }
@@ -334,7 +367,8 @@ public final class DesktopChatClient {
       throw HostLauncherError("Choose a non-empty UTF-8 text document no larger than 8 KiB.")
     }
     guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text,
-      attachment: attachment, document: document)) else {
+      attachment: attachment, document: document), submissionID: submissionID) else {
+      if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
       throw unexpected()
     }
   }
@@ -364,14 +398,16 @@ public final class DesktopChatClient {
   }
 
   // A failed or timed-out mutation may already have committed. Never replay it implicitly.
-  private func call(_ action: ChatAction, timeBudget: TimeInterval? = nil) throws -> ChatResult {
+  private func call(_ action: ChatAction, timeBudget: TimeInterval? = nil, submissionID: UUID? = nil) throws
+    -> ChatResult
+  {
     guard launcher.isRunning else { throw HostLauncherError("Host is not running") }
     let start = DispatchTime.now().uptimeNanoseconds
     func remaining() throws -> TimeInterval {
       guard let timeBudget else { return timeout }
       let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
       let remaining = min(timeout, timeBudget) - elapsed
-      guard remaining > 0 else { throw HostLauncherError("The context estimate timed out.") }
+      guard remaining > 0 else { throw HostConnectionError.timedOut }
       return remaining
     }
     let connection = try HostConnection(socketPath: launcher.socketPath, connectTimeout: remaining())
@@ -380,11 +416,25 @@ public final class DesktopChatClient {
     guard handshake.capabilities.contains("chat") else {
       throw HostLauncherError("This host does not support desktop chat")
     }
-    let requestId = UUID().uuidString.lowercased()
-    switch try connection.send(.chat(requestId: requestId, action: action), timeout: remaining()) {
+    // The host uses the Submit envelope UUID as the Dim submission identity.
+    let requestId = (submissionID ?? UUID()).uuidString.lowercased()
+    let replyTimeout = try remaining()
+    let response: HostResponse
+    do {
+      response = try connection.send(.chat(requestId: requestId, action: action), timeout: replyTimeout)
+    } catch {
+      // A write or read error can occur after the host received the request.
+      if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
+      throw error
+    }
+    switch response {
     case .chatResult(let id, let result) where id == requestId: return result
-    case .error(_, let message): throw HostLauncherError(message)
-    default: throw unexpected()
+    case .error(let code, let message):
+      if submissionID != nil, code == .chatFailed { throw ChatSubmissionOutcomeUnknown() }
+      throw HostLauncherError(message)
+    default:
+      if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
+      throw unexpected()
     }
   }
 

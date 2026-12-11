@@ -167,6 +167,11 @@ pub enum ChatAction {
         session_id: String,
         branch_id: String,
     },
+    SubmissionReceipt {
+        session_id: String,
+        branch_id: String,
+        submission_id: String,
+    },
     Submit {
         session_id: String,
         branch_id: String,
@@ -240,6 +245,7 @@ impl ChatAction {
             Self::ForkForRetry { .. } => ChatResultKind::ForkForRetry,
             Self::History { .. } => ChatResultKind::History,
             Self::ContextUsage { .. } => ChatResultKind::ContextUsage,
+            Self::SubmissionReceipt { .. } => ChatResultKind::SubmissionReceipt,
             Self::Submit { .. } => ChatResultKind::Submit,
             Self::QueueText { .. } => ChatResultKind::QueueText,
             Self::RemoveQueuedInput { .. } => ChatResultKind::RemoveQueuedInput,
@@ -285,6 +291,7 @@ pub enum ChatResultKind {
     ForkForRetry,
     History,
     ContextUsage,
+    SubmissionReceipt,
     Submit,
     QueueText,
     RemoveQueuedInput,

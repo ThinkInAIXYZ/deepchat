@@ -51,7 +51,9 @@ func sendsStopsAndReopensNativeChat() throws {
   #expect(!renamed.isArchived)
   let initial = try client.history(sessionId: session.id)
   #expect(!initial.isRunning)
-  try client.submit(sessionId: session.id, text: "Hello from Swift")
+  let tracked = UUID()
+  try client.submit(sessionId: session.id, text: "Hello from Swift", submissionID: tracked)
+  #expect(try client.submissionReceipt(sessionId: session.id, submissionID: tracked) != nil)
   _ = try awaitHistory(client, sessionId: session.id, after: initial.through) {
     $0.isRunning && $0.liveText == "Hello from the fixture"
   }
@@ -478,6 +480,80 @@ func withCurrentFixtureHead<T>(
   throw staleDraftHead
 }
 
+@Test(.enabled(if: hostPath != nil))
+func looksUpDurableReceiptAfterLosingSubmitReply() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-receipt-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let fixture = try LocalChatModel()
+  let launcher = HostLauncher(binaryPath: try #require(hostPath),
+    socketPath: directory.appendingPathComponent("desktop.sock").path,
+    appServerArguments: [
+      "--unix", directory.appendingPathComponent("runtime.sock").path,
+      "--home", directory.appendingPathComponent("state").path,
+      "--product-home", directory.appendingPathComponent("profile").path,
+    ])
+  defer { launcher.stop() }
+  try launcher.start(timeout: 15).close()
+  let client = DesktopChatClient(launcher: launcher)
+  let provider = try client.saveProvider(ChatProviderDraft(name: "Receipt fixture",
+    baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture"))
+  let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  let session = try client.createSession(cwd: directory.path, model: model)
+  let other = try client.createSession(cwd: directory.path, model: model)
+  let submissionID = UUID()
+  let sentinel = "Wait for cancellation: lost-reply-\(UUID().uuidString)"
+  do {
+    let lostReply = try RawDesktopPeer(launcher, capabilities: ["chat"])
+    try lostReply.send(.chat(requestId: submissionID.uuidString.lowercased(), action: .submit(
+      sessionId: session.id, branchId: "main", text: sentinel)))
+    try lostReply.close()
+  }
+  try #require(fixture.waitForPendingRequest())
+  let receipt = try #require(try client.submissionReceipt(sessionId: session.id, submissionID: submissionID))
+  #expect(try client.submissionReceipt(sessionId: other.id, submissionID: submissionID) == nil)
+  #expect(try client.submissionReceipt(sessionId: session.id, submissionID: UUID()) == nil)
+  #expect(throws: HostLauncherError("Select the main branch of a conversation.")) {
+    try client.submissionReceipt(sessionId: session.id, branchId: "child", submissionID: submissionID)
+  }
+  #expect(throws: HostLauncherError("Conversation not found.")) {
+    try client.submissionReceipt(sessionId: UUID().uuidString, submissionID: submissionID)
+  }
+  do {
+    let peer = try RawDesktopPeer(launcher, capabilities: ["chat"])
+    try peer.send(.chat(requestId: "verify-receipt", action: .submissionReceipt(
+      sessionId: session.id, branchId: "main", submissionID: submissionID)))
+    let payload = try peer.receive()
+    #expect(!String(decoding: payload, as: UTF8.self).contains(sentinel))
+    let response = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+    let result = try #require(response["result"] as? [String: Any])
+    #expect(Set(result.keys) == Set(["status", "inputId", "sequence"]))
+    #expect(result["status"] as? String == "accepted")
+  }
+  try client.stop(sessionId: session.id)
+  let settled = try awaitHistory(client, sessionId: session.id, after: 0) { !$0.isRunning }
+  let messages = settled.messages.filter { $0.role == "user" }
+  #expect(messages.count == 1)
+  #expect(messages.first?.text == sentinel)
+  #expect(messages.first?.id == receipt.inputId)
+  #expect(messages.first?.sequence == receipt.sequence)
+  #expect(try client.setSessionArchived(sessionId: session.id, archived: true).isArchived)
+
+  launcher.stop()
+  try launcher.start(timeout: 15).close()
+  let cold = try client.history(sessionId: session.id)
+  #expect(try client.contextUsage(sessionId: session.id) == nil)
+  #expect(try client.submissionReceipt(sessionId: session.id, submissionID: submissionID) == receipt)
+  #expect(try client.contextUsage(sessionId: session.id) == nil)
+  #expect(try client.history(sessionId: session.id, after: cold.through).through == cold.through)
+  #expect(!fixture.waitForPendingRequest(timeout: 0))
+  try client.deleteSession(sessionId: session.id)
+  #expect(throws: HostLauncherError("Conversation not found.")) {
+    try client.submissionReceipt(sessionId: session.id, submissionID: submissionID)
+  }
+}
+
 func awaitHistory(
   _ client: DesktopChatClient, sessionId: String, after: UInt64,
   until condition: (ChatHistory) -> Bool
@@ -534,7 +610,9 @@ final class LocalChatModel: @unchecked Sendable {
     pending.forEach { $0.cancel() }
   }
 
-  func waitForPendingRequest() -> Bool { pendingRequest.wait(timeout: .now() + 8) == .success }
+  func waitForPendingRequest(timeout: TimeInterval = 8) -> Bool {
+    pendingRequest.wait(timeout: .now() + timeout) == .success
+  }
 
   func finishFirstReply() {
     queue.sync {
