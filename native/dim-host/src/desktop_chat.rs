@@ -688,6 +688,7 @@ impl Chat {
             .model_through(&key, expected_head, initial.clone())
             .await?;
         let historical_model = self.model_through(&key, at, initial).await?;
+        let was_cold = self.index.session(session_id).is_none();
         let mut runtime = Runtime::connect(&self.runtime_socket).await?;
         let busy = runtime
             .call(
@@ -700,10 +701,63 @@ impl Chat {
                 "Wait for the response and any queued messages to finish before opening a new draft.",
             );
         }
-        // Desktop mutations share this lane. Check again after the live probe,
-        // which can restore the source. Dim validates the fixed cut as a rest point.
-        if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
-            return Err(STALE);
+        // The live busy probe can reopen a cold source. Restoring Dim emits
+        // a resume marker and may re-adopt context sources with context-only
+        // append inputs. None of those events are copied to the fixed cut.
+        let mut live_head = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        while live_head != expected_head {
+            const MAX_RESUME_EVENTS: u64 = 8;
+            let count = live_head.saturating_sub(expected_head);
+            if !was_cold || !(1..=MAX_RESUME_EVENTS).contains(&count) {
+                return Err(STALE);
+            }
+            let scope = TimelineReadScope {
+                key: key.clone(),
+                through: live_head,
+                segments: vec![TimelineReadSegment {
+                    branch_id: "main".into(),
+                    from: expected_head + 1,
+                    through: live_head,
+                    stored_through: live_head,
+                    tail: vec![],
+                }],
+            };
+            let result = store
+                .query(
+                    &scope,
+                    &QuerySpec {
+                        filter: None,
+                        ..query.clone()
+                    },
+                    Some(&QueryPage {
+                        limit: NonZeroU64::new(MAX_RESUME_EVENTS).unwrap(),
+                        after: None,
+                    }),
+                )
+                .await
+                .map_err(|_| UNAVAILABLE)?;
+            let QueryOutput::Events { events } = result.result else {
+                return Err(UNAVAILABLE);
+            };
+            let resume_only = events.len() as u64 == count
+                && matches!(&events[0].event.kind, EventKind::BranchResume(_))
+                && events[1..].iter().all(|event| {
+                    matches!(&event.event.kind,
+                    EventKind::InputMessage(input)
+                        if input.effective_mode() == InputMode::Append && input.user.is_none()
+                            && input.submission_id.is_none() && input.handover.is_none())
+                });
+            if !resume_only {
+                return Err(STALE);
+            }
+            let latest = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+            if latest == live_head {
+                break;
+            }
+            if latest < live_head {
+                return Err(STALE);
+            }
+            live_head = latest;
         }
         let fork = runtime
             .call(Method::Fork, json!({ "sessionId": session_id, "at": at }))

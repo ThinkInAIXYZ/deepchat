@@ -427,6 +427,10 @@ func forksResendDraftWithoutChangingSource() throws {
   try reopened.start(timeout: 15).close()
   let restored = DesktopChatClient(launcher: reopened)
   #expect(try restored.sessions().first { $0.id == draft.session.id }?.model == alternate)
+  let coldHead = try restored.history(sessionId: source.id, after: prefix.through).through
+  let coldDraft = try restored.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: coldHead)
+  #expect(coldDraft.text == originalText && coldDraft.session.id != draft.session.id)
+  #expect(try restored.history(sessionId: source.id, after: prefix.through).messages == second.messages)
   try restored.submit(sessionId: draft.session.id, text: "Verify edited fork")
   _ = try awaitHistory(restored, sessionId: draft.session.id, after: inherited.through) {
     !$0.isRunning && $0.messages.contains { $0.role == "assistant" && $0.text == "Fork context verified" }
