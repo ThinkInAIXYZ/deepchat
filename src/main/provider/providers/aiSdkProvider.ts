@@ -398,6 +398,14 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
       }
 
+      // The airub catalog also lists image, video and embedding models.
+      if (
+        this.provider.id === 'airub' &&
+        /image|banana|video|veo|vidu|kling|pixverse|embed/i.test(model.id)
+      ) {
+        continue
+      }
+
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||

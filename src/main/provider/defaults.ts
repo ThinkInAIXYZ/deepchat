@@ -6,6 +6,7 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
 
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
+export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -791,6 +792,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://www.ruapi.ai/register?lng=en&utm_source=deepchat',
       docs: 'https://docs.ruapi.ai/en?utm_source=deepchat',
       models: 'https://www.ruapi.ai/pricing?lng=en&utm_source=deepchat'
+    }
+  },
+  {
+    id: 'airub',
+    name: 'airub',
+    baseUrl: AIRUB_BASE_URL,
+    websites: {
+      official: 'https://airub.ru',
+      apiKey: 'https://airub.ru/cabinet/keys',
+      docs: 'https://airub.ru/docs',
+      models: 'https://airub.ru/models'
     }
   },
   {

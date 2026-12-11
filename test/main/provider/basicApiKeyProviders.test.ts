@@ -1596,6 +1596,57 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['', 'https://api.airub.ru/v1/models'],
+    ['https://proxy.test/airub/v1/', 'https://proxy.test/airub/v1/models']
+  ])('resolves the key-gated airub chat catalog for %j', async (baseUrl, expectedUrl) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'airub')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'gpt-5.5', object: 'model', owned_by: 'openai' },
+          { id: 'claude-sonnet-5-5', object: 'model', owned_by: 'anthropic' },
+          { id: 'gemini-4-argon', object: 'model', owned_by: 'google' },
+          { id: 'grok-4.7', object: 'model', owned_by: 'xai' },
+          { id: 'gpt-image-2', object: 'model', owned_by: 'openai' },
+          { id: 'gemini-3-pro-image', object: 'model', owned_by: 'google' },
+          { id: 'gemini-nano-banana-2.1', object: 'model', owned_by: 'google' },
+          { id: 'kling-video', object: 'model', owned_by: 'kling' },
+          { id: 'veo_3_1', object: 'model', owned_by: 'google' },
+          { id: 'viduq3-pro', object: 'model', owned_by: 'vidu' },
+          { id: 'text-embedding-3-small', object: 'model', owned_by: 'openai' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'gpt-5.5', providerId: 'airub' }),
+      expect.objectContaining({ id: 'claude-sonnet-5-5', providerId: 'airub' }),
+      expect.objectContaining({ id: 'gemini-4-argon', providerId: 'airub' }),
+      expect.objectContaining({ id: 'grok-4.7', providerId: 'airub' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()
