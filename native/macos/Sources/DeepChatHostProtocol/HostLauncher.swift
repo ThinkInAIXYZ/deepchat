@@ -54,6 +54,9 @@ public final class HostLauncher {
       process.arguments = ["desktop-server", "--socket", socketPath]
     }
     process.standardInput = stdinPipe
+    // Upstream diagnostics can quote provider responses. The desktop API returns redacted errors.
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
     // A host that exits before reading the token must not kill the app with SIGPIPE.
     _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
     do {

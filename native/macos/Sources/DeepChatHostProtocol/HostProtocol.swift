@@ -58,6 +58,7 @@ public enum HostErrorCode: String, Codable, Sendable {
   case invalidRequest = "invalid_request"
   case unsupportedVersion = "unsupported_version"
   case unauthorized
+  case chatFailed = "chat_failed"
 }
 
 public enum HostRequest: Equatable, Sendable {
@@ -66,6 +67,7 @@ public enum HostRequest: Equatable, Sendable {
   case cancel(cancellationId: String)
   case subscribe(requestId: String, sessionId: String, branchId: String, afterSequence: UInt64)
   case unsubscribe(requestId: String, subscriptionId: String)
+  case chat(requestId: String, action: ChatAction)
 }
 
 public enum HostResponse: Equatable, Sendable {
@@ -76,6 +78,7 @@ public enum HostResponse: Equatable, Sendable {
   case unsubscribed(requestId: String, subscriptionId: String)
   case event(subscriptionId: String, sequence: UInt64, event: AnyCodableValue)
   case gap(subscriptionId: String, fromSequence: UInt64, toSequence: UInt64)
+  case chatResult(requestId: String, result: ChatResult)
   case error(code: HostErrorCode, message: String)
 }
 
@@ -114,7 +117,7 @@ public enum AnyCodableValue: Codable, Equatable, Sendable {
 extension HostRequest: Codable {
   private enum CodingKeys: String, CodingKey {
     case kind, requestId, cancellationId, sessionId, branchId, afterSequence,
-      subscriptionId, nextSequence, sequence, fromSequence, toSequence, event, code, message
+      subscriptionId, nextSequence, sequence, fromSequence, toSequence, event, code, message, action, resultKind, result
   }
 
   public init(from decoder: Decoder) throws {
@@ -134,6 +137,10 @@ extension HostRequest: Codable {
       self = .unsubscribe(
         requestId: try container.decode(String.self, forKey: .requestId),
         subscriptionId: try container.decode(String.self, forKey: .subscriptionId))
+    case "chat":
+      self = .chat(
+        requestId: try container.decode(String.self, forKey: .requestId),
+        action: try container.decode(ChatAction.self, forKey: .action))
     case let kind:
       throw DecodingError.dataCorruptedError(
         forKey: .kind, in: container, debugDescription: "Unknown request kind \(kind)")
@@ -162,6 +169,10 @@ extension HostRequest: Codable {
       try container.encode("unsubscribe", forKey: .kind)
       try container.encode(requestId, forKey: .requestId)
       try container.encode(subscriptionId, forKey: .subscriptionId)
+    case .chat(let requestId, let action):
+      try container.encode("chat", forKey: .kind)
+      try container.encode(requestId, forKey: .requestId)
+      try container.encode(action, forKey: .action)
     }
   }
 }
@@ -169,7 +180,7 @@ extension HostRequest: Codable {
 extension HostResponse: Codable {
   private enum CodingKeys: String, CodingKey {
     case kind, requestId, cancellationId, sessionId, branchId, afterSequence,
-      subscriptionId, nextSequence, sequence, fromSequence, toSequence, event, code, message
+      subscriptionId, nextSequence, sequence, fromSequence, toSequence, event, code, message, action, resultKind, result
   }
 
   public init(from decoder: Decoder) throws {
@@ -198,6 +209,12 @@ extension HostResponse: Codable {
         subscriptionId: try container.decode(String.self, forKey: .subscriptionId),
         fromSequence: try container.decode(UInt64.self, forKey: .fromSequence),
         toSequence: try container.decode(UInt64.self, forKey: .toSequence))
+    case "chatResult":
+      self = .chatResult(
+        requestId: try container.decode(String.self, forKey: .requestId),
+        result: try ChatResult(
+          kind: container.decode(ChatOperation.self, forKey: .resultKind),
+          from: container.superDecoder(forKey: .result)))
     case "error":
       self = .error(
         code: try container.decode(HostErrorCode.self, forKey: .code),
@@ -239,6 +256,11 @@ extension HostResponse: Codable {
       try container.encode(subscriptionId, forKey: .subscriptionId)
       try container.encode(fromSequence, forKey: .fromSequence)
       try container.encode(toSequence, forKey: .toSequence)
+    case .chatResult(let requestId, let result):
+      try container.encode("chatResult", forKey: .kind)
+      try container.encode(requestId, forKey: .requestId)
+      try container.encode(result.kind, forKey: .resultKind)
+      try result.encode(to: container.superEncoder(forKey: .result))
     case .error(let code, let message):
       try container.encode("error", forKey: .kind)
       try container.encode(code, forKey: .code)
