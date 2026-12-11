@@ -75,6 +75,7 @@ import morseIcon from '@/assets/llm-icons/morse.svg?url'
 import impactRelayIcon from '@/assets/llm-icons/impact-relay.svg?url'
 import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
 import ruapiIcon from '@/assets/llm-icons/ruapi.png?url'
+import airubIcon from '@/assets/llm-icons/airub.svg?url'
 import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
 import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
 import bf16Icon from '@/assets/llm-icons/bf16.svg?url'
@@ -262,6 +263,7 @@ export const modelIcons = {
   'impact-relay': impactRelayIcon,
   brocoding: brocodingIcon,
   ruapi: ruapiIcon,
+  airub: airubIcon,
   amuxai: amuxaiIcon,
   inferencenet: inferencenetIcon,
   bf16: bf16Icon,

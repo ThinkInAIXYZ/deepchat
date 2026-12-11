@@ -124,6 +124,14 @@ it.each([
     'https://proxy.test/ru/v1',
     'fixture'
   ],
+  ['airub', 'openai-completions', ' ', 'https://api.airub.ru/v1', 'fixture'],
+  [
+    'airub',
+    'openai-completions',
+    'https://proxy.test/airub/v1/',
+    'https://proxy.test/airub/v1',
+    'fixture'
+  ],
   ['amuxai', 'openai-completions', '', 'https://gateway.amux.ai/v1', 'fixture'],
   ['amuxai', 'openai-completions', '   ', 'https://gateway.amux.ai/v1', 'fixture'],
   [
