@@ -85,6 +85,11 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+private struct ForkMessage {
+  let sessionID: String
+  let messageID: String
+}
+
 private struct ChatWindow: View {
   @ObservedObject var store: ChatStore
   @State private var showsProviders = false
@@ -94,6 +99,8 @@ private struct ChatWindow: View {
   @State private var newChatWorkspace: URL?
   @State private var newChatAllowsQuestions = false
   @State private var answeringQuestion: ChatPendingQuestion?
+  @State private var forkingMessage: ForkMessage?
+  @State private var readingImageForChat: String?
   @State private var renaming: ChatSession?
   @State private var newTitle = ""
   @State private var deleting: ChatSession?
@@ -137,6 +144,7 @@ private struct ChatWindow: View {
     .onChange(of: store.selectedSessionID) { _ in
       showsFind = false
       answeringQuestion = nil
+      forkingMessage = nil
     }
     .onChange(of: store.questions) { questions in
       if let pending = answeringQuestion, !questions.contains(where: { $0.id == pending.id }) {
@@ -149,6 +157,16 @@ private struct ChatWindow: View {
           try await store.answerQuestion(sessionID: sessionID, pending: pending, answers: answers)
         }
       }
+    }
+    .confirmationDialog("Edit in a New Chat?", isPresented: Binding(
+      get: { forkingMessage != nil }, set: { if !$0 { forkingMessage = nil } }
+    ), titleVisibility: .visible, presenting: forkingMessage) { target in
+      Button("Create Draft") {
+        Task { await store.forkForResend(sessionID: target.sessionID, messageID: target.messageID) }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text("The new chat keeps the earlier messages and opens with an editable draft. The original chat is not changed.")
     }
     .alert("Delete Chat?", isPresented: Binding(
       get: { deleting != nil }, set: { if !$0 { deleting = nil } }
@@ -378,7 +396,7 @@ private struct ChatWindow: View {
             Text("\(provider.name) — \(provider.modelId)")
           }
         }
-        .disabled(current == model)
+        .disabled(current == model && !provider.supportsImageInput)
       }
     } label: {
       Text(verbatim: provider?.modelId ?? current?.modelId ?? NSLocalizedString("Model", comment: ""))
@@ -435,7 +453,10 @@ private struct ChatWindow: View {
         } else {
           ChatTranscriptView(messages: store.messages, tools: store.tools,
             toolActivityTruncated: store.toolActivityTruncated, liveText: store.liveText,
-            generating: store.generating, failure: store.failure, showsFind: $showsFind)
+            generating: store.generating, failure: store.failure,
+            onForkForResend: store.canForkForResend ? { messageID in
+              forkingMessage = ForkMessage(sessionID: session.id, messageID: messageID)
+            } : nil, showsFind: $showsFind)
             .id(session.id)
         }
       }
@@ -454,10 +475,20 @@ private struct ChatWindow: View {
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
           }
+          if let image = store.draftImage, !isLoading {
+            imageDraft(image, sessionID: session.id)
+          }
+          if readingImageForChat == session.id {
+            ProgressView("Preparing image…").controlSize(.small)
+          }
           ChatComposer(text: $store.draft,
             placeholder: session.isArchived ? "This chat is archived" : "Message DeepChat",
             state: composerState(session, isLoading: isLoading), workspaceName: workspace,
-            allowsEditing: !session.isArchived,
+            allowsEditing: !session.isArchived, hasAttachment: store.draftImage != nil,
+            allowsSend: store.canSend && readingImageForChat != session.id,
+            onAttach: store.canAttachImage && readingImageForChat == nil ? {
+              chooseChatImage(sessionID: session.id)
+            } : nil,
             onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } })
             .id(session.id)
             .disabled(store.busy)
@@ -466,6 +497,54 @@ private struct ChatWindow: View {
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
+      }
+    }
+  }
+
+  private func imageDraft(_ image: ChatImageAttachment, sessionID: String) -> some View {
+    HStack(spacing: 8) {
+      if let preview = NSImage(data: image.data) {
+        Image(nsImage: preview).resizable().scaledToFit()
+          .frame(width: 28, height: 28).accessibilityHidden(true)
+      }
+      Text("Image attached")
+      Button {
+        store.setDraftImage(nil, sessionID: sessionID)
+      } label: {
+        Label("Remove image", systemImage: "xmark").labelStyle(.iconOnly)
+      }
+      .buttonStyle(.borderless)
+      .disabled(store.busy || readingImageForChat == sessionID)
+      if !store.canAttachImage && !store.generating && !store.busy {
+        Text("Select a model that supports images or remove the attachment.")
+          .foregroundStyle(.secondary)
+      }
+    }
+    .font(.caption)
+    .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
+    .padding(.horizontal, 26)
+  }
+
+  private func chooseChatImage(sessionID: String) {
+    guard store.selectedSessionID == sessionID, store.canAttachImage, readingImageForChat == nil else { return }
+    let panel = NSOpenPanel()
+    panel.title = NSLocalizedString("Attach a JPEG or PNG Image", comment: "")
+    panel.allowedContentTypes = [.jpeg, .png]
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    panel.resolvesAliases = false
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    readingImageForChat = sessionID
+    Task {
+      defer { readingImageForChat = nil }
+      do {
+        let image = try await Task.detached(priority: .userInitiated) {
+          try SelectedChatImage.load(from: url)
+        }.value
+        let format = image.mediaType == "image/png" ? ChatImageAttachment.Format.png : .jpeg
+        store.setDraftImage(ChatImageAttachment(data: image.data, format: format), sessionID: sessionID)
+      } catch {
+        if store.selectedSessionID == sessionID { store.error = ChatStore.describe(error) }
       }
     }
   }

@@ -17,6 +17,8 @@ public struct ChatComposer: View {
   private let modelName: String?
   private let workspaceName: String?
   private let allowsEditing: Bool
+  private let hasAttachment: Bool
+  private let allowsSend: Bool
   private let onAttach: (() -> Void)?
   private let onChooseModel: (() -> Void)?
   private let onChooseWorkspace: (() -> Void)?
@@ -30,6 +32,8 @@ public struct ChatComposer: View {
     modelName: String? = nil,
     workspaceName: String? = nil,
     allowsEditing: Bool = true,
+    hasAttachment: Bool = false,
+    allowsSend: Bool = true,
     onAttach: (() -> Void)? = nil,
     onChooseModel: (() -> Void)? = nil,
     onChooseWorkspace: (() -> Void)? = nil,
@@ -42,6 +46,8 @@ public struct ChatComposer: View {
     self.modelName = modelName
     self.workspaceName = workspaceName
     self.allowsEditing = allowsEditing
+    self.hasAttachment = hasAttachment
+    self.allowsSend = allowsSend
     self.onAttach = onAttach
     self.onChooseModel = onChooseModel
     self.onChooseWorkspace = onChooseWorkspace
@@ -51,7 +57,8 @@ public struct ChatComposer: View {
 
   private var editable: Bool { isEnabled && allowsEditing && (state == .ready || state == .streaming) }
   private var canSend: Bool {
-    editable && state == .ready && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    editable && state == .ready && allowsSend
+      && (hasAttachment || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   public var body: some View {

@@ -10,6 +10,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var providers: [ChatProvider] = []
   @Published var selectedSessionID: String?
   @Published var draft = ""
+  @Published private var draftImages: [String: ChatImageAttachment] = [:]
   @Published private var newChatDrafts: [String: String] = [:]
   @Published private var newChatDraftErrors: [String: String] = [:]
   @Published private(set) var messages: [ChatMessage] = []
@@ -100,10 +101,26 @@ final class ChatStore: ObservableObject {
   func selectSession(_ session: ChatSession) {
     selectedSessionID = session.id
   }
+  var draftImage: ChatImageAttachment? { selectedSessionID.flatMap { draftImages[$0] } }
+
+  var canAttachImage: Bool {
+    guard ready, !busy, !loadingHistory, !generating, let session = selectedSession,
+      historySessionID == session.id, !session.isArchived, let model = session.model
+    else { return false }
+    return providers.contains {
+      $0.id == model.providerId && $0.modelId == model.modelId && $0.supportsImageInput
+    }
+  }
+
+  func setDraftImage(_ image: ChatImageAttachment?, sessionID: String) {
+    guard selectedSessionID == sessionID, !busy, image == nil || canAttachImage else { return }
+    draftImages[sessionID] = image
+  }
+
   var canSend: Bool {
     ready && !busy && !loadingHistory && !generating && selectedSession?.isArchived == false
-      && historySessionID == selectedSessionID
-      && selectedSessionID != nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && historySessionID == selectedSessionID && selectedSessionID != nil
+      && (draftImage != nil ? canAttachImage : !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   func open() async {
@@ -203,6 +220,41 @@ final class ChatStore: ObservableObject {
     }
   }
 
+  var canForkForResend: Bool {
+    guard ready, !busy, !loadingHistory, !generating, cursor != 0,
+      let session = selectedSession, historySessionID == session.id, !session.isArchived
+    else { return false }
+    return agents.contains { $0.id == owner(of: session) && $0.isEnabled }
+  }
+
+  func forkForResend(sessionID: String, messageID: String) async {
+    guard canForkForResend, selectedSessionID == sessionID,
+      messages.contains(where: { $0.id == messageID && $0.role == "user" })
+    else { return }
+    let expectedHead = cursor
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      let fork = try await host.withClient { client, _ in
+        try client.forkForResend(sessionId: sessionID, messageId: messageID, expectedHead: expectedHead)
+      }
+      sessions.removeAll { $0.id == fork.session.id }
+      sessions.insert(fork.session, at: 0)
+      drafts[fork.session.id] = fork.text
+      selectSession(fork.session)
+      if !fork.modelPreserved {
+        error = NSLocalizedString("The chat was created, but its model could not be confirmed. Check the model before sending.", comment: "")
+      }
+    } catch {
+      // Fork creation is not idempotent; refresh if its acknowledgment was lost, never retry it.
+      if let refreshed = try? await host.withClient({ client, _ in try client.sessions() }) {
+        sessions = refreshed
+      }
+      self.error = Self.describe(error)
+    }
+  }
+
   func renameSession(_ id: String, title: String) async throws {
     try await updateSession(id) { try $0.renameSession(sessionId: id, title: title) }
   }
@@ -223,6 +275,7 @@ final class ChatStore: ObservableObject {
     try await host.withClient { client, _ in try client.deleteSession(sessionId: id) }
     sessions.removeAll { $0.id == id }
     drafts[id] = nil
+    draftImages[id] = nil
     pendingSends[id] = nil
     if historySessionID == id {
       historySessionID = nil
@@ -243,7 +296,16 @@ final class ChatStore: ObservableObject {
   }
 
   func saveProvider(_ draft: ChatProviderDraft) async throws {
-    let provider = try await host.withClient { client, _ in try client.saveProvider(draft) }
+    let provider: ChatProvider
+    do {
+      provider = try await host.withClient { client, _ in try client.saveProvider(draft) }
+    } catch {
+      // Connection details may already have been saved before a model edit fails.
+      if let refreshed = try? await host.withClient({ client, _ in try client.providers() }) {
+        providers = refreshed
+      }
+      throw error
+    }
     // The write can succeed even if a follow-up read fails. Don't make the sheet
     // offer to retry a completed creation in that case.
     if let refreshed = try? await host.withClient({ client, _ in try client.providers() }) {
@@ -257,6 +319,7 @@ final class ChatStore: ObservableObject {
   func send() async {
     guard canSend, let id = selectedSessionID else { return }
     let text = draft
+    let attachment = draftImage
     let baseline = cursor
     busy = true
     submitting = true
@@ -267,7 +330,10 @@ final class ChatStore: ObservableObject {
       busy = false
     }
     do {
-      try await host.withClient { client, _ in try client.submit(sessionId: id, text: text) }
+      try await host.withClient { client, _ in
+        try client.submit(sessionId: id, text: text, attachment: attachment)
+      }
+      if draftImages[id] == attachment { draftImages[id] = nil }
       recordAcceptedSend(id, baseline: baseline)
       if historySessionID == id {
         if draft == text { draft = "" }

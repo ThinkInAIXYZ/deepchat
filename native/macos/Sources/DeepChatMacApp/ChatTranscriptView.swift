@@ -10,6 +10,7 @@ struct ChatTranscriptView: View {
   let liveText: String?
   let generating: Bool
   let failure: String?
+  let onForkForResend: ((String) -> Void)?
   @Binding var showsFind: Bool
 
   @State private var query = ""
@@ -149,7 +150,23 @@ struct ChatTranscriptView: View {
   }
 
   private func messageRow(_ message: ChatMessage, highlighted: Bool) -> some View {
-    ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text)
+    let hasImages = (message.imageCount ?? 0) > 0
+    let canEdit = message.role == "user" && !hasImages
+    return VStack(alignment: .trailing, spacing: 4) {
+      ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text)
+      if hasImages {
+        Label("Image attachment", systemImage: "photo")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      if canEdit, let onForkForResend {
+        Button { onForkForResend(message.id) } label: {
+          Label("Edit in New Chat…", systemImage: "square.and.pencil").labelStyle(.iconOnly)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .help("Edit in New Chat…")
+      }
+    }
       .background {
         if highlighted {
           RoundedRectangle(cornerRadius: 8).fill(ChatPalette.selection.opacity(0.6))
@@ -159,6 +176,9 @@ struct ChatTranscriptView: View {
         Button("Copy Message") {
           NSPasteboard.general.clearContents()
           NSPasteboard.general.setString(message.text, forType: .string)
+        }
+        if canEdit, let onForkForResend {
+          Button("Edit in New Chat…") { onForkForResend(message.id) }
         }
       }
       .id(message.id)

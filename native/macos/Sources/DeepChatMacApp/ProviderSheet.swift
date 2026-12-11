@@ -11,6 +11,8 @@ struct ProviderSheet: View {
   @State private var baseURL = "https://api.openai.com/v1"
   @State private var modelID = ""
   @State private var apiKey = ""
+  @State private var supportsImageInput = false
+  @State private var contextWindow = ""
   @State private var error: String?
   @State private var saving = false
   @State private var readingBackup = false
@@ -60,6 +62,8 @@ struct ProviderSheet: View {
           name = provider?.name ?? ""
           baseURL = provider?.baseURL ?? "https://api.openai.com/v1"
           modelID = provider?.modelId ?? ""
+          supportsImageInput = provider?.supportsImageInput ?? false
+          contextWindow = provider?.contextWindow.map(String.init) ?? ""
           apiKey = ""
           error = nil
         }
@@ -67,6 +71,10 @@ struct ProviderSheet: View {
         TextField("Base URL", text: $baseURL)
           .help("Use HTTPS for remote providers and the API base path, such as /v1.")
         TextField("Model ID", text: $modelID)
+        Toggle("Model Supports Image Input", isOn: $supportsImageInput)
+          .help("Enable only if this endpoint and model accept images. Existing chats may need to select the model again.")
+        TextField("Model Context Window", text: $contextWindow, prompt: Text("Tokens"))
+          .help("Use the context window supported by your model. Image input requires sufficient context; reselect the model in an existing chat after changing this setting.")
         SecureField(
           "API Key", text: $apiKey,
           prompt: selectedProvider == nil ? nil : Text("Leave blank to keep the key at the same endpoint"))
@@ -136,6 +144,8 @@ struct ProviderSheet: View {
     name = candidate.name
     baseURL = candidate.baseURL
     modelID = candidate.modelId
+    supportsImageInput = false
+    contextWindow = ""
     apiKey = ""
     error = nil
   }
@@ -154,6 +164,12 @@ struct ProviderSheet: View {
       error = NSLocalizedString("Enter an HTTPS API base URL or a local HTTP endpoint, without credentials, query parameters or a fragment.", comment: "")
       return
     }
+    let windowText = contextWindow.trimmingCharacters(in: .whitespacesAndNewlines)
+    let tokens = UInt64(windowText)
+    guard windowText.isEmpty || (tokens ?? 0) > 0 else {
+      error = NSLocalizedString("Enter the model context window as a positive whole number of tokens.", comment: "")
+      return
+    }
     let previous = store.providers.first { $0.rowID == providerRowID }
     if let previous, previous.baseURL != url, apiKey.isEmpty {
       error = NSLocalizedString("Enter an API key for the new endpoint, or add it as a separate provider.", comment: "")
@@ -164,7 +180,9 @@ struct ProviderSheet: View {
     defer { saving = false }
     do {
       try await store.saveProvider(ChatProviderDraft(
-        id: previous?.id, name: label, baseURL: url, modelId: model, apiKey: apiKey.isEmpty ? nil : apiKey))
+        id: previous?.id, name: label, baseURL: url, modelId: model,
+        apiKey: apiKey.isEmpty ? nil : apiKey, supportsImageInput: supportsImageInput,
+        contextWindow: tokens))
       apiKey = ""
       dismiss()
     } catch {
