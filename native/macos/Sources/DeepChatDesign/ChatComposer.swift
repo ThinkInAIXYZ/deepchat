@@ -15,6 +15,9 @@ public struct ChatComposer: View {
   private let placeholder: LocalizedStringKey
   private let state: State
   private let modelName: String?
+  private let modelMenu: AnyView?
+  private let focusOnAppear: Bool
+  private let returnSends: Bool
   private let workspaceName: String?
   private let allowsEditing: Bool
   private let hasAttachment: Bool
@@ -31,6 +34,9 @@ public struct ChatComposer: View {
     placeholder: LocalizedStringKey = "Message DeepChat",
     state: State = .ready,
     modelName: String? = nil,
+    modelMenu: AnyView? = nil,
+    focusOnAppear: Bool = false,
+    returnSends: Bool = false,
     workspaceName: String? = nil,
     allowsEditing: Bool = true,
     hasAttachment: Bool = false,
@@ -46,6 +52,9 @@ public struct ChatComposer: View {
     self.placeholder = placeholder
     self.state = state
     self.modelName = modelName
+    self.modelMenu = modelMenu
+    self.focusOnAppear = focusOnAppear
+    self.returnSends = returnSends
     self.workspaceName = workspaceName
     self.allowsEditing = allowsEditing
     self.hasAttachment = hasAttachment
@@ -72,6 +81,7 @@ public struct ChatComposer: View {
       ZStack(alignment: .topLeading) {
         ComposerEditor(
           text: $text, focused: $editorFocused, editable: editable,
+          focusOnAppear: focusOnAppear, returnSends: returnSends,
           send: canSend ? onSend : nil, stop: isEnabled && state == .streaming ? onStop : nil
         )
         if text.isEmpty {
@@ -102,7 +112,9 @@ public struct ChatComposer: View {
           context(workspaceName, icon: "folder", help: "Workspace", action: onChooseWorkspace)
         }
         Spacer(minLength: 4)
-        if let modelName {
+        if let modelMenu {
+          modelMenu
+        } else if let modelName {
           context(modelName, icon: "cpu", help: "Model", action: onChooseModel)
         }
         if let onQueue, state == .streaming {
@@ -193,7 +205,7 @@ public struct ChatComposer: View {
         )
       }
       .buttonStyle(ComposerPrimaryStyle())
-      .help("Send message (⌘↩ in editor)")
+      .help(returnSends ? Text("Send message (Return in editor)") : Text("Send message (⌘↩ in editor)"))
       .accessibilityLabel("Send message")
       .disabled(!canSend)
       .transition(actionTransition)
@@ -260,6 +272,8 @@ private struct ComposerEditor: NSViewRepresentable {
   @Binding var text: String
   @Binding var focused: Bool
   var editable: Bool
+  var focusOnAppear: Bool
+  var returnSends: Bool
   var send: (() -> Void)?
   var stop: (() -> Void)?
 
@@ -268,6 +282,7 @@ private struct ComposerEditor: NSViewRepresentable {
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = EditorView.scrollableTextView()
     guard let editor = scroll.documentView as? EditorView else { return scroll }
+    editor.focusOnMoveToWindow = focusOnAppear
     editor.isRichText = false
     editor.importsGraphics = false
     editor.allowsUndo = true
@@ -295,6 +310,7 @@ private struct ComposerEditor: NSViewRepresentable {
     if editor.string != text, !editor.hasMarkedText() { editor.string = text }
     editor.send = send
     editor.stop = stop
+    editor.returnSends = returnSends
   }
 
   static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
@@ -318,11 +334,20 @@ private struct ComposerEditor: NSViewRepresentable {
       didSet { updateStopMonitor() }
     }
     var focusChanged: ((Bool) -> Void)?
+    var focusOnMoveToWindow = false
+    var returnSends = false
     private var stopMonitor: Any?
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       updateStopMonitor()
+      if focusOnMoveToWindow, window != nil {
+        focusOnMoveToWindow = false
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.isEditable else { return }
+          self.window?.makeFirstResponder(self)
+        }
+      }
     }
 
     private func updateStopMonitor() {
@@ -357,10 +382,15 @@ private struct ComposerEditor: NSViewRepresentable {
 
     override func keyDown(with event: NSEvent) {
       let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-      if (event.keyCode == 36 || event.keyCode == 76), modifiers == .command,
-        !hasMarkedText(), let send {
-        send()
-        return
+      if (event.keyCode == 36 || event.keyCode == 76), !hasMarkedText() {
+        if returnSends && modifiers.isEmpty {
+          send?()
+          return
+        }
+        if modifiers == .command, let send {
+          send()
+          return
+        }
       }
       super.keyDown(with: event)
     }

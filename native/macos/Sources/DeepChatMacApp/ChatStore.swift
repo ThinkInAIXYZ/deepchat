@@ -202,7 +202,7 @@ final class ChatStore: ObservableObject {
         setSelectedAgent(agents.first(where: { $0.isDefault && $0.isEnabled })?.id
           ?? agents.first(where: \.isEnabled)?.id)
       }
-      if selectedSession == nil {
+      if selectedSession == nil, watchVersion == 0 || selectedSessionID != nil {
         selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id
       }
       ready = true
@@ -256,11 +256,17 @@ final class ChatStore: ObservableObject {
   }
 
   func createSession(provider: ChatProvider, workspace selectedWorkspace: URL?, allowsQuestions: Bool) async {
-    guard ready, !busy, !newChatDraftIsTooLong, let agent = selectedAgent else { return }
     let text = newChatDraft
+    guard ready, !busy, selectedSessionID == nil, !newChatDraftIsTooLong,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let agent = selectedAgent else { return }
     busy = true
+    submitting = true
     error = nil
-    defer { busy = false }
+    defer {
+      submitting = false
+      busy = false
+    }
     do {
       let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
       let session = try await host.withClient { client, workspace in
@@ -268,13 +274,11 @@ final class ChatStore: ObservableObject {
           agentId: agent.id, allowsQuestions: allowsQuestions)
       }
       sessions.insert(session, at: 0)
-      defer { selectSession(session) }
-      if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        try await host.withClient { client, _ in try client.submit(sessionId: session.id, text: text) }
-        recordAcceptedSend(session.id, baseline: 0)
-        saveNewChatDraft("", for: agent.id)
-        self.error = newChatDraftErrors[agent.id]
-      }
+      defer { if selectedSessionID == nil { selectSession(session) } }
+      try await host.withClient { client, _ in try client.submit(sessionId: session.id, text: text) }
+      recordAcceptedSend(session.id, baseline: 0)
+      saveNewChatDraft("", for: agent.id)
+      self.error = newChatDraftErrors[agent.id]
     } catch {
       // Keep the draft on rejection or a lost acknowledgment. An already-created chat stays
       // visible, so a user can check its history before deciding whether to send again.

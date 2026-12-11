@@ -96,7 +96,6 @@ private struct ChatWindow: View {
   @ObservedObject var store: ChatStore
   @State private var showsProviders = false
   @State private var showsAgents = false
-  @State private var showsNewChat = false
   @State private var newChatModel = ""
   @State private var newChatWorkspace: URL?
   @State private var newChatAllowsQuestions = false
@@ -120,8 +119,7 @@ private struct ChatWindow: View {
         } else if let session = store.selectedSession {
           chat(session)
         } else {
-          emptyState(store.providers.isEmpty ? "Add a model provider to get started" : "Start a new chat",
-            icon: "bubble.left.and.bubble.right")
+          newChatPage
         }
       }
       .frame(minWidth: 475, idealWidth: 770)
@@ -136,7 +134,6 @@ private struct ChatWindow: View {
     }
     .sheet(isPresented: $showsProviders) { ProviderSheet(store: store) }
     .sheet(isPresented: $showsAgents) { AgentSheet(store: store) }
-    .sheet(isPresented: $showsNewChat) { newChatSheet }
     .sheet(isPresented: $showsConversationSearch) {
       ConversationSearchSheet(sessions: store.sessions) { session in
         store.selectSession(session)
@@ -271,26 +268,105 @@ private struct ChatWindow: View {
 
   private func beginNewChat() {
     guard store.ready, !store.busy, store.selectedAgent != nil else { return }
-    guard !store.providers.isEmpty else { showsProviders = true; return }
-    newChatAllowsQuestions = false
-    showsNewChat = true
+    if store.selectedSessionID != nil { newChatAllowsQuestions = false }
+    store.selectedSessionID = nil
   }
 
   private var selectedProvider: ChatProvider? {
     store.providers.first(where: { $0.rowID == newChatModel }) ?? store.providers.first
   }
 
-  private var newChatSheet: some View {
+  private var newChatPage: some View {
     let draftAgentID = store.selectedAgentID
-    return VStack(alignment: .leading, spacing: 14) {
-      Text("New Chat").font(.headline)
-      Picker("Agent", selection: Binding(
-        get: { store.selectedAgentID ?? "" }, set: { store.selectAgent($0) }
-      )) {
-        ForEach(store.agents.filter(\.isEnabled)) { agent in
-          Text(verbatim: agent.displayName).tag(agent.id)
+    return VStack(spacing: 0) {
+      Spacer(minLength: 18)
+      newChatMark
+        .frame(width: 36, height: 36)
+        .accessibilityHidden(true)
+        .padding(.bottom, 14)
+      Text("Build and explore")
+        .font(.title.weight(.semibold))
+        .accessibilityAddTraits(.isHeader)
+        .padding(.bottom, 22)
+      VStack(alignment: .leading, spacing: 8) {
+        ChatComposer(text: Binding(
+            get: { store.selectedAgentID == draftAgentID ? store.newChatDraft : "" },
+            set: { if store.selectedAgentID == draftAgentID { store.updateNewChatDraft($0) } }
+          ),
+          state: store.submitting ? .sending : .ready,
+          modelMenu: AnyView(newChatModelMenu), focusOnAppear: true, returnSends: true,
+          allowsEditing: !store.busy && draftAgentID != nil,
+          allowsSend: !store.busy && selectedProvider != nil && !store.newChatDraftIsTooLong,
+          onSend: sendNewChat)
+          .id(draftAgentID)
+        HStack(spacing: 8) {
+          Menu {
+            Button("Use Private Workspace") { newChatWorkspace = nil }
+            Divider()
+            ForEach(recentWorkspaces, id: \.self) { path in
+              Button(workspaceName(path)) { newChatWorkspace = URL(fileURLWithPath: path) }
+                .help(path)
+            }
+            Button("Choose Folder…", action: chooseWorkspace)
+          } label: {
+            Label(newChatWorkspace.map { workspaceName($0.path) }
+              ?? NSLocalizedString("Private Workspace", comment: ""), systemImage: "folder")
+              .lineLimit(1)
+          }
+          .accessibilityLabel("Workspace for new chats")
+          .help(newChatWorkspace?.path ?? NSLocalizedString("Choose a workspace", comment: ""))
+          Menu {
+            Picker("Agent", selection: Binding(
+              get: { store.selectedAgentID ?? "" }, set: { store.selectAgent($0) }
+            )) {
+              ForEach(store.agents.filter(\.isEnabled)) { agent in
+                Text(verbatim: agent.displayName).tag(agent.id)
+              }
+            }
+          } label: {
+            Label(store.selectedAgent?.displayName ?? "DeepChat", systemImage: "sparkle").lineLimit(1)
+          }
+          .accessibilityLabel("Agent for new chats")
+          Menu {
+            Toggle("Allow Agent to Ask Questions", isOn: $newChatAllowsQuestions)
+          } label: {
+            Label("Options", systemImage: "ellipsis").labelStyle(.iconOnly)
+          }
+          .accessibilityLabel("New chat options")
+          .help("Agent options for this chat")
+        }
+        .font(.caption)
+        .menuStyle(.borderlessButton)
+        .disabled(store.busy)
+        if let error = store.newChatDraftError {
+          Text(verbatim: error).font(.caption).foregroundStyle(.secondary)
         }
       }
+      .frame(maxWidth: ChatMetrics.contentWidth)
+      Spacer(minLength: 40)
+    }
+    .padding(.horizontal, 24)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  @ViewBuilder private var newChatMark: some View {
+    if let url = Bundle.main.url(forResource: "chat-logo", withExtension: "png"),
+      let logo = NSImage(contentsOf: url) {
+      Image(nsImage: logo).resizable().scaledToFit()
+    } else {
+      Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 26))
+    }
+  }
+
+  private var recentWorkspaces: [String] {
+    let privateWorkspace = (try? LocalHost.profileURL())?.appendingPathComponent("workspace").path
+    var seen: Set<String> = []
+    return Array(store.sessions.lazy.map(\.cwd)
+      .filter { !$0.isEmpty && $0 != privateWorkspace && seen.insert($0).inserted }.prefix(8))
+  }
+
+  private var newChatModelMenu: some View {
+    Menu {
       Picker("Model", selection: Binding(
         get: { selectedProvider?.rowID ?? "" }, set: { newChatModel = $0 }
       )) {
@@ -298,57 +374,25 @@ private struct ChatWindow: View {
           Text(verbatim: "\(provider.name) — \(provider.modelId)").tag(provider.rowID)
         }
       }
-      HStack {
-        Text("Workspace")
-        Spacer()
-        Menu {
-          Button("Choose Folder…", action: chooseWorkspace)
-          Button("Use Private Workspace") { newChatWorkspace = nil }
-            .disabled(newChatWorkspace == nil)
-        } label: {
-          Text(verbatim: newChatWorkspace?.lastPathComponent
-            ?? NSLocalizedString("Private Workspace", comment: ""))
-        }
+      Button("Manage Model Providers…") { showsProviders = true }
+    } label: {
+      Text(verbatim: selectedProvider?.modelId ?? NSLocalizedString("Choose a Model", comment: ""))
         .lineLimit(1)
-        .help(newChatWorkspace?.path ?? NSLocalizedString("Workspace for new chats", comment: ""))
-        .accessibilityLabel("Workspace for new chats")
-      }
-      Toggle("Allow Agent to Ask Questions", isOn: $newChatAllowsQuestions)
-        .help("The Agent can pause to ask for your input. This does not grant file or network access.")
-      VStack(alignment: .leading, spacing: 6) {
-        Text("Message (optional)").font(.subheadline.weight(.medium))
-        TextEditor(text: Binding(
-          get: { store.selectedAgentID == draftAgentID ? store.newChatDraft : "" },
-          set: { if store.selectedAgentID == draftAgentID { store.updateNewChatDraft($0) } }
-        ))
-        .id(draftAgentID)
-        .font(.body)
-        .frame(minHeight: 72, idealHeight: 104)
-        .border(.separator)
-        .accessibilityLabel("New Chat Message")
-        .disabled(store.busy)
-        if let error = store.newChatDraftError {
-          Text(verbatim: error).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      HStack {
-        Spacer()
-        Button("Cancel") { showsNewChat = false }.keyboardShortcut(.cancelAction)
-        Button(store.newChatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          ? "Create Chat" : "Create and Send") {
-          guard let provider = selectedProvider else { return }
-          let workspace = newChatWorkspace
-          let allowsQuestions = newChatAllowsQuestions
-          showsNewChat = false
-          Task { await store.createSession(provider: provider, workspace: workspace,
-            allowsQuestions: allowsQuestions) }
-        }
-        .keyboardShortcut(.defaultAction)
-        .disabled(!store.ready || store.busy || selectedProvider == nil || store.newChatDraftIsTooLong)
-      }
+        .frame(maxWidth: 160)
     }
-    .padding(20)
-    .frame(width: 460)
+    .font(.caption)
+    .menuStyle(.borderlessButton)
+    .fixedSize(horizontal: true, vertical: false)
+    .accessibilityLabel("Model for new chats")
+    .disabled(store.busy)
+  }
+
+  private func sendNewChat() {
+    guard let provider = selectedProvider else { return }
+    let workspace = newChatWorkspace
+    let allowsQuestions = newChatAllowsQuestions
+    Task { await store.createSession(provider: provider, workspace: workspace,
+      allowsQuestions: allowsQuestions) }
   }
 
   @ViewBuilder private func actionsForRow(_ id: String) -> some View {

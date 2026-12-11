@@ -41,6 +41,8 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/R
 install -m 755 "$swift_bin_dir/DeepChatMac" "$bundle/Contents/MacOS/DeepChatMac"
 install -m 755 "$host_dir/deepchat-dim-host" "$bundle/Contents/Helpers/deepchat-dim-host"
 cp -R "$host_dir/licenses" "$bundle/Contents/Resources/"
+sips -Z 144 "$repo_dir/src/renderer/src/assets/logo-dark.png" \
+  --out "$bundle/Contents/Resources/chat-logo.png" >/dev/null
 for notice in LICENSE NOTICE DEEPCHAT-NATIVE-NOTICE.txt; do
   cp "$host_dir/$notice" "$bundle/Contents/Resources/"
 done
