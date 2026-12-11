@@ -1,5 +1,4 @@
 import CoreGraphics
-import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -14,7 +13,14 @@ struct SelectedChatImage: Sendable {
   let mediaType: String
 
   static func load(from url: URL) throws -> SelectedChatImage {
-    let bytes = try read(from: url)
+    let bytes: Data
+    do {
+      bytes = try SelectedAttachmentFile.read(url, maximumBytes: maxSourceBytes)
+    } catch SelectedAttachmentFile.ReadError.tooLarge {
+      throw SelectionError.tooLarge
+    } catch {
+      throw SelectionError.unreadableFile
+    }
     let type: UTType
     let mediaType: String
     if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -65,38 +71,6 @@ struct SelectedChatImage: Sendable {
       }
     }
     throw SelectionError.tooLarge
-  }
-
-  private static func read(from url: URL) throws -> Data {
-    guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost" else {
-      throw SelectionError.unreadableFile
-    }
-    let scoped = url.startAccessingSecurityScopedResource()
-    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-    guard descriptor >= 0 else { throw SelectionError.unreadableFile }
-    defer { Darwin.close(descriptor) }
-    var info = stat()
-    var fileSystem = statfs()
-    guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-      fstatfs(descriptor, &fileSystem) == 0, fileSystem.f_flags & UInt32(MNT_LOCAL) != 0
-    else { throw SelectionError.unreadableFile }
-    guard info.st_size <= maxSourceBytes else { throw SelectionError.tooLarge }
-
-    // Bound the descriptor read too: a file can grow after fstat.
-    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-    var bytes = Data()
-    do {
-      while bytes.count <= maxSourceBytes,
-        let chunk = try file.read(upToCount: min(64 * 1024, maxSourceBytes + 1 - bytes.count)),
-        !chunk.isEmpty {
-        bytes.append(chunk)
-      }
-    } catch {
-      throw SelectionError.unreadableFile
-    }
-    guard bytes.count <= maxSourceBytes else { throw SelectionError.tooLarge }
-    return bytes
   }
 
   private static func encode(_ image: CGImage, width: Int, height: Int, as type: UTType) throws -> Data {

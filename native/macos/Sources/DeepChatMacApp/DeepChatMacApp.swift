@@ -101,7 +101,10 @@ private struct ChatWindow: View {
   @State private var newChatAllowsQuestions = false
   @State private var answeringQuestion: ChatPendingQuestion?
   @State private var forkingMessage: ForkMessage?
-  @State private var readingImageForChat: String?
+  private enum AttachmentTarget: Equatable {
+    case agent(String), session(String)
+  }
+  @State private var readingAttachment: AttachmentTarget?
   @State private var renaming: ChatSession?
   @State private var newTitle = ""
   @State private var deleting: ChatSession?
@@ -330,8 +333,23 @@ private struct ChatWindow: View {
           state: store.submitting ? .sending : .ready,
           modelMenu: AnyView(newChatModelMenu), focusOnAppear: true, returnSends: true,
           allowsEditing: !store.busy && draftAgentID != nil,
-          allowsSend: !store.busy && selectedProvider != nil && !store.newChatDraftIsTooLong,
-          onSend: sendNewChat)
+          hasAttachment: store.newChatAttachment != nil,
+          allowsSend: !store.busy && selectedProvider != nil && !store.newChatDraftIsTooLong
+            && (store.newChatAttachment?.image == nil || selectedProvider?.supportsImageInput == true)
+            && draftAgentID.map { readingAttachment != .agent($0) } == true,
+          attachmentShelf: draftAgentID.map { id in
+            AnyView(attachmentShelf(store.newChatAttachment, target: .agent(id),
+              supportsImages: selectedProvider?.supportsImageInput == true) {
+                store.setNewChatAttachment(nil, agentID: id)
+              })
+          },
+          allowsAttachment: readingAttachment == nil && selectedProvider != nil
+            && draftAgentID != nil && store.newChatAttachment == nil,
+          onAttach: {
+            if let id = draftAgentID {
+              chooseAttachment(.agent(id), supportsImages: selectedProvider?.supportsImageInput == true)
+            }
+          }, onSend: sendNewChat)
           .id(draftAgentID)
         HStack(spacing: 8) {
           Menu {
@@ -571,12 +589,6 @@ private struct ChatWindow: View {
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
           }
-          if let image = store.draftImage, !isLoading {
-            imageDraft(image, sessionID: session.id)
-          }
-          if readingImageForChat == session.id {
-            ProgressView("Preparing image…").controlSize(.small)
-          }
           if let draftError = store.draftError, !isLoading {
             Text(verbatim: draftError)
               .font(.caption).foregroundStyle(.secondary)
@@ -588,12 +600,15 @@ private struct ChatWindow: View {
               set: { store.updateDraft($0, sessionID: session.id) }
             ),
             placeholder: session.isArchived ? "This chat is archived" : "Message DeepChat",
-            state: composerState(session, isLoading: isLoading), workspaceName: workspace,
-            allowsEditing: !isLoading && !session.isArchived, hasAttachment: store.draftImage != nil,
-            allowsSend: store.canSend && readingImageForChat != session.id,
-            onAttach: store.canAttachImage && readingImageForChat == nil ? {
-              chooseChatImage(sessionID: session.id)
-            } : nil,
+            state: composerState(session, isLoading: isLoading), returnSends: true, workspaceName: workspace,
+            allowsEditing: !isLoading && !session.isArchived, hasAttachment: store.draftAttachment != nil,
+            allowsSend: store.canSend && readingAttachment != .session(session.id),
+            attachmentShelf: isLoading ? nil : AnyView(attachmentShelf(store.draftAttachment,
+              target: .session(session.id), supportsImages: store.currentModelSupportsImages) {
+                store.setDraftAttachment(nil, sessionID: session.id)
+              }),
+            allowsAttachment: store.canAttachDocument && readingAttachment == nil && store.draftAttachment == nil,
+            onAttach: { chooseAttachment(.session(session.id), supportsImages: store.currentModelSupportsImages) },
             onQueue: store.canQueueText ? { Task { await store.queueText() } } : nil,
             onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } })
             .id(session.id)
@@ -607,51 +622,64 @@ private struct ChatWindow: View {
     }
   }
 
-  private func imageDraft(_ image: ChatImageAttachment, sessionID: String) -> some View {
-    HStack(spacing: 8) {
-      if let preview = NSImage(data: image.data) {
-        Image(nsImage: preview).resizable().scaledToFit()
-          .frame(width: 28, height: 28).accessibilityHidden(true)
-      }
-      Text("Image attached")
-      Button {
-        store.setDraftImage(nil, sessionID: sessionID)
-      } label: {
-        Label("Remove image", systemImage: "xmark").labelStyle(.iconOnly)
-      }
-      .buttonStyle(.borderless)
-      .disabled(store.busy || readingImageForChat == sessionID)
-      if !store.canAttachImage && !store.generating && !store.busy {
-        Text("Select a model that supports images or remove the attachment.")
-          .foregroundStyle(.secondary)
-      }
+  @ViewBuilder private func attachmentShelf(_ attachment: ChatAttachmentDraft?, target: AttachmentTarget,
+    supportsImages: Bool, remove: @escaping () -> Void
+  ) -> some View {
+    if readingAttachment == target {
+      ProgressView("Preparing attachment…").controlSize(.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    } else if let attachment {
+      AttachmentDraftRow(attachment: attachment, supportsImages: supportsImages,
+        busy: store.busy, remove: remove)
+        .id(attachment.name)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .font(.caption)
-    .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
-    .padding(.horizontal, 26)
   }
 
-  private func chooseChatImage(sessionID: String) {
-    guard store.selectedSessionID == sessionID, store.canAttachImage, readingImageForChat == nil else { return }
+  private func chooseAttachment(_ target: AttachmentTarget, supportsImages: Bool) {
+    guard readingAttachment == nil, isCurrentAttachmentTarget(target) else { return }
     let panel = NSOpenPanel()
-    panel.title = NSLocalizedString("Attach a JPEG or PNG Image", comment: "")
-    panel.allowedContentTypes = [.jpeg, .png]
+    panel.title = NSLocalizedString("Attach File", comment: "Chat attachment picker")
+    let textTypes: [UTType] = [.plainText] + (UTType(filenameExtension: "md").map { [$0] } ?? [])
+    panel.allowedContentTypes = textTypes + (supportsImages ? [.jpeg, .png] : [])
+    panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
     panel.resolvesAliases = false
-    guard panel.runModal() == .OK, let url = panel.url else { return }
-    readingImageForChat = sessionID
+    guard panel.runModal() == .OK, let url = panel.url,
+      isCurrentAttachmentTarget(target), readingAttachment == nil else { return }
+    let image = supportsImages && ["jpg", "jpeg", "png"].contains(url.pathExtension.lowercased())
+    readingAttachment = target
     Task {
-      defer { readingImageForChat = nil }
+      defer { readingAttachment = nil }
       do {
-        let image = try await Task.detached(priority: .userInitiated) {
-          try SelectedChatImage.load(from: url)
+        let attachment = try await Task.detached(priority: .userInitiated) {
+          try image ? ChatAttachmentDraft.loadImage(url) : ChatAttachmentDraft.loadDocument(url)
         }.value
-        let format = image.mediaType == "image/png" ? ChatImageAttachment.Format.png : .jpeg
-        store.setDraftImage(ChatImageAttachment(data: image.data, format: format), sessionID: sessionID)
+        guard isCurrentAttachmentTarget(target) else { return }
+        setAttachment(attachment, target: target)
       } catch {
-        if store.selectedSessionID == sessionID { store.error = ChatStore.describe(error) }
+        if isCurrentAttachmentTarget(target) { store.error = ChatStore.describe(error) }
       }
+    }
+  }
+
+  private func setAttachment(_ attachment: ChatAttachmentDraft, target: AttachmentTarget) {
+    switch target {
+    case .agent(let id):
+      guard store.newChatAttachment == nil, selectedProvider != nil,
+        attachment.image == nil || selectedProvider?.supportsImageInput == true else { return }
+      store.setNewChatAttachment(attachment, agentID: id)
+    case .session(let id):
+      guard store.draftAttachment == nil else { return }
+      store.setDraftAttachment(attachment, sessionID: id)
+    }
+  }
+
+  private func isCurrentAttachmentTarget(_ target: AttachmentTarget) -> Bool {
+    switch target {
+    case .agent(let id): return store.selectedSessionID == nil && store.selectedAgentID == id
+    case .session(let id): return store.selectedSessionID == id
     }
   }
 

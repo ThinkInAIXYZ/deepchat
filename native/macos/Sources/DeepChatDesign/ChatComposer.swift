@@ -22,6 +22,8 @@ public struct ChatComposer: View {
   private let allowsEditing: Bool
   private let hasAttachment: Bool
   private let allowsSend: Bool
+  private let attachmentShelf: AnyView?
+  private let allowsAttachment: Bool
   private let onAttach: (() -> Void)?
   private let onQueue: (() -> Void)?
   private let onChooseModel: (() -> Void)?
@@ -41,6 +43,8 @@ public struct ChatComposer: View {
     allowsEditing: Bool = true,
     hasAttachment: Bool = false,
     allowsSend: Bool = true,
+    attachmentShelf: AnyView? = nil,
+    allowsAttachment: Bool = true,
     onAttach: (() -> Void)? = nil,
     onQueue: (() -> Void)? = nil,
     onChooseModel: (() -> Void)? = nil,
@@ -59,6 +63,8 @@ public struct ChatComposer: View {
     self.allowsEditing = allowsEditing
     self.hasAttachment = hasAttachment
     self.allowsSend = allowsSend
+    self.attachmentShelf = attachmentShelf
+    self.allowsAttachment = allowsAttachment
     self.onAttach = onAttach
     self.onQueue = onQueue
     self.onChooseModel = onChooseModel
@@ -82,7 +88,9 @@ public struct ChatComposer: View {
         ComposerEditor(
           text: $text, focused: $editorFocused, editable: editable,
           focusOnAppear: focusOnAppear, returnSends: returnSends,
-          send: canSend ? onSend : nil, stop: isEnabled && state == .streaming ? onStop : nil
+          send: canSend ? onSend : nil,
+          queue: editable && state == .streaming ? onQueue : nil,
+          stop: isEnabled && state == .streaming ? onStop : nil
         )
         if text.isEmpty {
           Text(placeholder)
@@ -96,6 +104,8 @@ public struct ChatComposer: View {
       .padding(.horizontal, 14)
       .padding(.top, 11)
 
+      if let attachmentShelf { attachmentShelf.padding(.horizontal, 14) }
+
       HStack(spacing: 5) {
         if let onAttach {
           Button(action: onAttach) {
@@ -106,21 +116,21 @@ public struct ChatComposer: View {
           .buttonStyle(ComposerToolStyle())
           .help("Add attachment")
           .accessibilityLabel("Add attachment")
-          .disabled(!editable)
+          .disabled(!editable || !allowsAttachment)
         }
         if let workspaceName {
           context(workspaceName, icon: "folder", help: "Workspace", action: onChooseWorkspace)
         }
-        Spacer(minLength: 4)
         if let modelMenu {
           modelMenu
         } else if let modelName {
           context(modelName, icon: "cpu", help: "Model", action: onChooseModel)
         }
+        Spacer(minLength: 4)
         if let onQueue, state == .streaming {
           Button("Queue Message", action: onQueue)
             .buttonStyle(.borderless)
-            .help("Send this text after the current reply")
+            .help("Send this text after the current reply (Tab in editor)")
         }
         ZStack { primaryAction }
         .frame(width: 30, height: 30)
@@ -275,6 +285,7 @@ private struct ComposerEditor: NSViewRepresentable {
   var focusOnAppear: Bool
   var returnSends: Bool
   var send: (() -> Void)?
+  var queue: (() -> Void)?
   var stop: (() -> Void)?
 
   func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -309,6 +320,7 @@ private struct ComposerEditor: NSViewRepresentable {
     editor.isEditable = editable
     if editor.string != text, !editor.hasMarkedText() { editor.string = text }
     editor.send = send
+    editor.queue = queue
     editor.stop = stop
     editor.returnSends = returnSends
   }
@@ -330,6 +342,7 @@ private struct ComposerEditor: NSViewRepresentable {
 
   private final class EditorView: NSTextView {
     var send: (() -> Void)?
+    var queue: (() -> Void)?
     var stop: (() -> Void)? {
       didSet { updateStopMonitor() }
     }
@@ -382,6 +395,10 @@ private struct ComposerEditor: NSViewRepresentable {
 
     override func keyDown(with event: NSEvent) {
       let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      if event.keyCode == 48, modifiers.isEmpty, !hasMarkedText(), let queue {
+        queue()
+        return
+      }
       if (event.keyCode == 36 || event.keyCode == 76), !hasMarkedText() {
         if returnSends && modifiers.isEmpty {
           send?()

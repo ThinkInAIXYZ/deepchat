@@ -151,13 +151,20 @@ struct ChatTranscriptView: View {
 
   private func messageRow(_ message: ChatMessage, highlighted: Bool) -> some View {
     let hasImages = (message.imageCount ?? 0) > 0
-    let canEdit = message.role == "user" && !hasImages && message.canForkForResend != false
+    let hasDocuments = (message.documentCount ?? 0) > 0
+    let canEdit = message.role == "user" && !hasImages && !hasDocuments && message.canForkForResend != false
     let canRetry = message.role == "assistant" && !message.text.isEmpty
     let action: LocalizedStringKey = canRetry ? "Retry in New Chat…" : "Edit in New Chat…"
     return VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
-      ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text)
+      if !message.text.isEmpty || (!hasImages && !hasDocuments) {
+        ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text)
+      }
       if hasImages {
         Label("Image attachment", systemImage: "photo")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      if hasDocuments {
+        Label("Text file attachment", systemImage: "doc.text")
           .font(.caption).foregroundStyle(.secondary)
       }
       if canEdit || canRetry, let onFork {

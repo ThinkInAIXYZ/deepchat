@@ -11,7 +11,8 @@ final class ChatStore: ObservableObject {
   @Published var selectedSessionID: String?
   @Published private(set) var draft = ""
   @Published private var draftErrors: [String: String] = [:]
-  @Published private var draftImages: [String: ChatImageAttachment] = [:]
+  @Published private var draftAttachments: [String: ChatAttachmentDraft] = [:]
+  @Published private var newChatAttachments: [String: ChatAttachmentDraft] = [:]
   @Published private var newChatDrafts: [String: String] = [:]
   @Published private var newChatDraftErrors: [String: String] = [:]
   @Published private(set) var messages: [ChatMessage] = []
@@ -58,6 +59,13 @@ final class ChatStore: ObservableObject {
   var selectedSession: ChatSession? { sessions.first { $0.id == selectedSessionID } }
   var selectedAgent: ChatAgent? { agents.first { $0.id == selectedAgentID && $0.isEnabled } }
   var newChatDraft: String { selectedAgentID.flatMap { newChatDrafts[$0] } ?? "" }
+  var newChatAttachment: ChatAttachmentDraft? { selectedAgentID.flatMap { newChatAttachments[$0] } }
+
+  func setNewChatAttachment(_ attachment: ChatAttachmentDraft?, agentID: String) {
+    guard ready, !busy, selectedSessionID == nil, selectedAgentID == agentID else { return }
+    newChatAttachments[agentID] = attachment
+  }
+
   var newChatDraftError: String? { selectedAgentID.flatMap { newChatDraftErrors[$0] } }
   var newChatDraftIsTooLong: Bool { newChatDraft.utf8.count > NewAgentDrafts.maximumBytes }
 
@@ -125,31 +133,39 @@ final class ChatStore: ObservableObject {
     }
   }
 
-  var draftImage: ChatImageAttachment? { selectedSessionID.flatMap { draftImages[$0] } }
+  var draftAttachment: ChatAttachmentDraft? { selectedSessionID.flatMap { draftAttachments[$0] } }
 
-  var canAttachImage: Bool {
-    guard ready, !busy, !loadingHistory, !generating, let session = selectedSession,
-      historySessionID == session.id, !session.isArchived, let model = session.model
-    else { return false }
+  var canAttachDocument: Bool {
+    ready && !busy && !loadingHistory && !generating && selectedSession?.isArchived == false
+      && historySessionID == selectedSessionID && selectedSession?.model != nil
+  }
+
+  var canAttachImage: Bool { canAttachDocument && currentModelSupportsImages }
+
+  var currentModelSupportsImages: Bool {
+    guard let model = selectedSession?.model else { return false }
     return providers.contains {
       $0.id == model.providerId && $0.modelId == model.modelId && $0.supportsImageInput
     }
   }
 
-  func setDraftImage(_ image: ChatImageAttachment?, sessionID: String) {
-    guard selectedSessionID == sessionID, !busy, image == nil || canAttachImage else { return }
-    draftImages[sessionID] = image
+  func setDraftAttachment(_ attachment: ChatAttachmentDraft?, sessionID: String) {
+    guard selectedSessionID == sessionID, !busy,
+      attachment == nil || (canAttachDocument && (attachment?.image == nil || canAttachImage))
+    else { return }
+    draftAttachments[sessionID] = attachment
   }
 
   var canSend: Bool {
     ready && !busy && !loadingHistory && !generating && !draftIsTooLong && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && selectedSessionID != nil
-      && (draftImage != nil ? canAttachImage : !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      && (draftAttachment.map { $0.image == nil ? canAttachDocument : canAttachImage }
+        ?? !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   var canQueueText: Bool {
     ready && !busy && !loadingHistory && generating && !draftIsTooLong && selectedSession?.isArchived == false
-      && historySessionID == selectedSessionID && queuedInputs != nil && draftImage == nil
+      && historySessionID == selectedSessionID && queuedInputs != nil && draftAttachment == nil
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
@@ -261,8 +277,10 @@ final class ChatStore: ObservableObject {
 
   func createSession(provider: ChatProvider, workspace selectedWorkspace: URL?, allowsQuestions: Bool) async {
     let text = newChatDraft
+    let attachment = newChatAttachment
     guard ready, !busy, selectedSessionID == nil, !newChatDraftIsTooLong,
-      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      attachment.map({ $0.image == nil || provider.supportsImageInput })
+        ?? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       let agent = selectedAgent else { return }
     busy = true
     submitting = true
@@ -279,8 +297,11 @@ final class ChatStore: ObservableObject {
       }
       sessions.insert(session, at: 0)
       defer { if selectedSessionID == nil { selectSession(session) } }
-      try await host.withClient { client, _ in try client.submit(sessionId: session.id, text: text) }
+      try await host.withClient { client, _ in
+        try client.submit(sessionId: session.id, text: text, attachment: attachment?.image, document: attachment?.document)
+      }
       recordAcceptedSend(session.id, baseline: 0)
+      newChatAttachments[agent.id] = nil
       saveNewChatDraft("", for: agent.id)
       self.error = newChatDraftErrors[agent.id]
     } catch {
@@ -358,7 +379,7 @@ final class ChatStore: ObservableObject {
     saveDraft("", for: id)
     if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
     drafts[id] = nil
-    draftImages[id] = nil
+    draftAttachments[id] = nil
     pendingSends[id] = nil
     if historySessionID == id {
       historySessionID = nil
@@ -402,7 +423,7 @@ final class ChatStore: ObservableObject {
   func send() async {
     guard canSend, let id = selectedSessionID else { return }
     let text = draft
-    let attachment = draftImage
+    let attachment = draftAttachment
     let baseline = cursor
     busy = true
     submitting = true
@@ -414,9 +435,9 @@ final class ChatStore: ObservableObject {
     }
     do {
       try await host.withClient { client, _ in
-        try client.submit(sessionId: id, text: text, attachment: attachment)
+        try client.submit(sessionId: id, text: text, attachment: attachment?.image, document: attachment?.document)
       }
-      if draftImages[id] == attachment { draftImages[id] = nil }
+      if draftAttachments[id] == attachment { draftAttachments[id] = nil }
       recordAcceptedSend(id, baseline: baseline)
       if (drafts[id] ?? "") == text { saveDraft("", for: id) }
     } catch {
