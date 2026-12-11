@@ -185,7 +185,8 @@ struct ChatTranscriptView: View {
     let hasAttachment = hasImages || hasDocuments || hasSkill
     let canEdit = message.role == "user" && !hasAttachment && message.canForkForResend != false
     let canRetry = message.role == "assistant" && !message.text.isEmpty
-    let action: LocalizedStringKey = canRetry ? "Retry in New Chat…" : "Edit in New Chat…"
+    let forkTitle: LocalizedStringKey = canRetry ? "Retry in New Chat…" : "Edit in New Chat…"
+    let forkAction: (() -> Void)? = canEdit || canRetry ? onFork.map { fork in { fork(message) } } : nil
     return VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
       if !message.text.isEmpty || !hasAttachment {
         ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text,
@@ -203,24 +204,13 @@ struct ChatTranscriptView: View {
         Label("Skill attached", systemImage: "sparkle")
           .font(.caption).foregroundStyle(.secondary)
       }
-      if canEdit || canRetry, let onFork {
-        Button { onFork(message) } label: {
-          Label(action, systemImage: canRetry ? "arrow.clockwise" : "square.and.pencil")
-            .labelStyle(.iconOnly)
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .help(action)
+      if !message.text.isEmpty || forkAction != nil {
+        MessageToolbar(text: message.text, isAssistant: message.role == "assistant", onFork: forkAction)
       }
     }
     .contextMenu {
-      Button("Copy Message") {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(message.text, forType: .string)
-      }
-      if canEdit || canRetry, let onFork {
-        Button(action) { onFork(message) }
-      }
+      if !message.text.isEmpty { Button("Copy Message") { _ = copyMessageText(message.text) } }
+      if let forkAction { Button(forkTitle, action: forkAction) }
     }
     .id(message.id)
   }
@@ -263,4 +253,53 @@ struct ChatTranscriptView: View {
   private func scrollToLatest(_ proxy: ScrollViewProxy) {
     if followsLatest, !showsFind { proxy.scrollTo(Anchor.bottom, anchor: .bottom) }
   }
+}
+
+private struct MessageToolbar: View {
+  let text: String
+  let isAssistant: Bool
+  let onFork: (() -> Void)?
+  @State private var copied = false
+
+  var body: some View {
+    HStack(spacing: 12) {
+      if !isAssistant { forkButton }
+      if !text.isEmpty {
+        let title: LocalizedStringKey = copied ? "Copied" : "Copy Message"
+        Button {
+          if copyMessageText(text) { copied = true }
+        } label: {
+          Label(title, systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly)
+        }
+        .help(title)
+        .task(id: copied) {
+          if copied {
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            if !Task.isCancelled { copied = false }
+          }
+        }
+      }
+      if isAssistant { forkButton }
+    }
+    .buttonStyle(.borderless)
+    .foregroundStyle(.secondary)
+    .font(.callout)
+  }
+
+  @ViewBuilder private var forkButton: some View {
+    if let onFork {
+      let title: LocalizedStringKey = isAssistant ? "Retry in New Chat…" : "Edit in New Chat…"
+      Button(action: onFork) {
+        Label(title, systemImage: isAssistant ? "arrow.clockwise" : "square.and.pencil")
+          .labelStyle(.iconOnly)
+      }
+      .help(title)
+    }
+  }
+}
+
+@MainActor private func copyMessageText(_ text: String) -> Bool {
+  let pasteboard = NSPasteboard.general
+  pasteboard.clearContents()
+  return pasteboard.setString(text, forType: .string)
 }
