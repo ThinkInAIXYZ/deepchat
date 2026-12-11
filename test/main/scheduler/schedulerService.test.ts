@@ -807,6 +807,13 @@ describeIfSqlite('Cron Jobs persistence and service', () => {
         })
       )
 
+      agentSettings.resolveDeepChatAgentConfig.mockResolvedValue({ systemPrompt: 'changed' })
+      const listed = await service.list()
+
+      expect(listed.jobs.find((entry) => entry.id === job.id)?.agentSnapshot?.config).toEqual({
+        systemPrompt: 'system'
+      })
+
       agents[0].enabled = false
       const response = await service.list()
 
