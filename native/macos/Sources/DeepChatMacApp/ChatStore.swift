@@ -544,6 +544,37 @@ final class ChatStore: ObservableObject {
     }
   }
 
+  func branchFromReply(sessionID: String, messageID: String, expectedHead: UInt64) async {
+    guard selectedSessionID == sessionID else { return }
+    guard forkHead == expectedHead,
+      messages.contains(where: { $0.id == messageID && $0.role == "assistant" && $0.canBranchFromReply == true })
+    else {
+      error = NSLocalizedString("The conversation has changed. Open the action again using the latest history.", comment: "")
+      return
+    }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      let branch = try await host.withClient { client, _ in
+        try client.branchFromReply(sessionId: sessionID, assistantMessageId: messageID,
+          expectedHead: expectedHead)
+      }
+      sessions.removeAll { $0.id == branch.session.id }
+      sessions.insert(branch.session, at: 0)
+      if selectedSessionID == sessionID { selectSession(branch.session) }
+      if !branch.modelPreserved {
+        error = NSLocalizedString("The chat was created, but its model could not be confirmed. Check the model before sending.", comment: "")
+      }
+    } catch {
+      // A lost acknowledgment may leave a new chat. Refresh, but never replay the action.
+      if let refreshed = try? await host.withClient({ client, _ in try client.sessions() }) {
+        sessions = refreshed
+      }
+      self.error = Self.describe(error)
+    }
+  }
+
   func renameSession(_ id: String, title: String) async throws {
     try await updateSession(id) { try $0.renameSession(sessionId: id, title: title) }
   }

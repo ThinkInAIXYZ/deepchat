@@ -5,7 +5,7 @@ import Testing
 private let retryHostPath = ProcessInfo.processInfo.environment["DEEPCHAT_DIM_HOST"]
 
 @Test(.enabled(if: retryHostPath != nil))
-func retriesAnEarlierCompletedReplyInAnIndependentDraft() throws {
+func branchesAndRetriesAnEarlierCompletedReplyIndependently() throws {
   let directory = URL(fileURLWithPath: "/tmp/dc-retry-\(UUID().uuidString.prefix(8))")
   try FileManager.default.createDirectory(
     at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -56,7 +56,29 @@ func retriesAnEarlierCompletedReplyInAnIndependentDraft() throws {
       try client.forkForRetry(sessionId: other.id, assistantMessageId: answer.id, expectedHead: head)
     }
   }
+  let staleBranch = HostLauncherError("The conversation has changed. Refresh it before branching.")
+  #expect(answer.canBranchFromReply == true)
+  #expect(throws: staleBranch) {
+    try client.branchFromReply(sessionId: source.id, assistantMessageId: answer.id, expectedHead: target.through)
+  }
+  #expect(throws: notRetryable) {
+    try withCurrentFixtureHead(client, sessionId: source.id, after: suffix.through, staleError: staleBranch) { head in
+      try client.branchFromReply(sessionId: source.id, assistantMessageId: targetInput.id, expectedHead: head)
+    }
+  }
   #expect(try Set(client.sessions().map(\.id)) == [source.id, other.id])
+  let calls = fixture.modelCallCount
+  try #require(calls > 0)
+  let branch = try withCurrentFixtureHead(client, sessionId: source.id, after: suffix.through, staleError: staleBranch) { head in
+    try client.branchFromReply(sessionId: source.id, assistantMessageId: answer.id, expectedHead: head)
+  }
+  #expect(branch.modelPreserved && branch.session.model == model && branch.session.cwd == source.cwd)
+  #expect(branch.session.agentId == source.agentId)
+  let branchedHistory = try client.history(sessionId: branch.session.id)
+  #expect(!branchedHistory.isRunning && !branchedHistory.hasMore)
+  #expect(branchedHistory.messages == prefix.messages + target.messages)
+  #expect(try client.history(sessionId: source.id, after: prefix.through).messages == target.messages + suffix.messages)
+  #expect(fixture.modelCallCount == calls)
 
   let draft = try withCurrentFixtureHead(client, sessionId: source.id, after: suffix.through) { head in
     try client.forkForRetry(sessionId: source.id, assistantMessageId: answer.id, expectedHead: head)
@@ -89,5 +111,11 @@ func retriesAnEarlierCompletedReplyInAnIndependentDraft() throws {
       try client.forkForRetry(sessionId: source.id, assistantMessageId: queuedAnswer.id, expectedHead: head)
     }
   }
-  #expect(try Set(client.sessions().map(\.id)) == [source.id, other.id, draft.session.id])
+  let sessions = [source.id, other.id, branch.session.id, draft.session.id]
+  #expect(try Set(client.sessions().map(\.id)) == Set(sessions))
+
+  launcher.stop()
+  try launcher.start(timeout: 15).close()
+  #expect(try Set(client.sessions().map(\.id)) == Set(sessions))
+  #expect(try client.history(sessionId: branch.session.id).messages == branchedHistory.messages)
 }

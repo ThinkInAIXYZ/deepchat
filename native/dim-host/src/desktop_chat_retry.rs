@@ -1,7 +1,7 @@
 //! Correlate a completed reply with one unambiguous original input.
 use super::*;
 use dim_agent_runtime::QueryEvent;
-use dim_agent_types::{FinishReason, ModelOutputOutcome};
+use dim_agent_types::{AgentEvent, FinishReason, ModelOutputOutcome};
 
 pub(super) const NOT_RETRYABLE: &str =
     "Select a completed reply to a single plain-text message that you sent.";
@@ -39,26 +39,31 @@ pub(super) async fn event_by_id(
     }
 }
 
-pub(super) async fn reply_input(
+pub(super) fn completed_reply(event: &AgentEvent) -> bool {
+    event.parent_call_id.is_none()
+        && matches!(
+            &event.kind,
+            EventKind::ModelOutputEnd(output) if matches!(
+                output.outcome,
+                ModelOutputOutcome::Completed {
+                    finish_reason: FinishReason::EndTurn | FinishReason::StopSequence,
+                }
+            )
+        )
+}
+
+pub(super) async fn reply_turn(
     store: &dyn TimelineStore,
     key: &TimelineKey,
     head: u64,
     reply: &QueryEvent,
-) -> Result<QueryEvent, &'static str> {
+    plain_turn: bool,
+) -> Result<(QueryEvent, u64), &'static str> {
     let EventKind::ModelOutputEnd(output) = &reply.event.kind else {
         return Err(NOT_RETRYABLE);
     };
     let sequence = reply.position.sequence;
-    if reply.event.parent_call_id.is_some()
-        || !matches!(
-            output.outcome,
-            ModelOutputOutcome::Completed {
-                finish_reason: FinishReason::EndTurn | FinishReason::StopSequence,
-            }
-        )
-        || sequence <= 1
-        || sequence >= head
-    {
+    if !completed_reply(&reply.event) || sequence <= 1 || sequence >= head {
         return Err(NOT_RETRYABLE);
     }
 
@@ -94,16 +99,23 @@ pub(super) async fn reply_input(
     // Consumption has no turn ID, so inspect the entire bounded top-level turn.
     // A second input (including steering), a later model request, or a truncated
     // result makes the origin ambiguous. Never infer it from transcript order.
+    let mut kinds = vec!["input/consumed", "step/model-start", "step/model-output-end"];
+    if plain_turn {
+        kinds.extend([
+            "step/tool-use-start",
+            "step/tool-use",
+            "step/tool-call",
+            "step/tool-start",
+            "step/tool-completed",
+            "step/tool-result",
+        ]);
+    }
     let events = top_level_events(
         store,
         key,
         start.position.sequence + 1,
         end.position.sequence - 1,
-        &[
-            "input/consumed",
-            "step/model-start",
-            "step/model-output-end",
-        ],
+        &kinds,
         None,
     )
     .await?;
@@ -120,6 +132,7 @@ pub(super) async fn reply_input(
             EventKind::ModelStart(model)
                 if input_id.is_some()
                     && request_id.is_none()
+                    && (!plain_turn || last_output.is_none())
                     && model.turn_id == output.turn_id =>
             {
                 request_id = Some(model.request_id.as_str());
@@ -147,9 +160,10 @@ pub(super) async fn reply_input(
     {
         return Err(NOT_RETRYABLE);
     }
-    event_by_id(store, key, consumed_at - 1, input_id)
+    let input = event_by_id(store, key, consumed_at - 1, input_id)
         .await?
-        .ok_or(NOT_RETRYABLE)
+        .ok_or(NOT_RETRYABLE)?;
+    Ok((input, end.position.sequence))
 }
 
 async fn top_level_events(

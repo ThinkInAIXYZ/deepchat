@@ -101,6 +101,10 @@ do not use this check.
 For eligible text messages, **Edit in New Chat…** keeps the earlier history and puts the selected
 prompt in a draft. **Retry in New Chat…** starts from the original prompt for an eligible completed
 reply. Neither action changes the original chat or sends anything without an explicit **Send**.
+**Branch to New Chat** instead keeps history through an eligible completed reply and opens a new
+conversation with an empty composer. The first version supports replies to a single plain-text
+message without tool calls. The original chat and its draft stay intact, and the new chat does
+not send anything. If the result is uncertain, check the conversation list before trying again.
 
 If the model accepts images, enable **Model Supports Image Input** in **Model Providers** and enter
 its actual **Model Context Window**. Reselect the model in an existing chat to adopt those settings.

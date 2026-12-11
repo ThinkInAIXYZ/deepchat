@@ -11,6 +11,7 @@ struct ChatTranscriptView: View {
   let generating: Bool
   let failure: String?
   let onFork: ((ChatMessage) -> Void)?
+  let onBranch: ((ChatMessage) -> Void)?
   @Binding var showsFind: Bool
   let findFocusRequest: UInt64
 
@@ -187,6 +188,8 @@ struct ChatTranscriptView: View {
     let canRetry = message.role == "assistant" && !message.text.isEmpty
     let forkTitle: LocalizedStringKey = canRetry ? "Retry in New Chat…" : "Edit in New Chat…"
     let forkAction: (() -> Void)? = canEdit || canRetry ? onFork.map { fork in { fork(message) } } : nil
+    let branchAction: (() -> Void)? = canRetry && message.canBranchFromReply == true
+      ? onBranch.map { branch in { branch(message) } } : nil
     return VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
       if !message.text.isEmpty || !hasAttachment {
         ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text,
@@ -205,12 +208,14 @@ struct ChatTranscriptView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       if !message.text.isEmpty || forkAction != nil {
-        MessageToolbar(text: message.text, isAssistant: message.role == "assistant", onFork: forkAction)
+        MessageToolbar(text: message.text, isAssistant: message.role == "assistant",
+          onFork: forkAction, onBranch: branchAction)
       }
     }
     .contextMenu {
       if !message.text.isEmpty { Button("Copy Message") { _ = copyMessageText(message.text) } }
       if let forkAction { Button(forkTitle, action: forkAction) }
+      if let branchAction { Button("Branch to New Chat", action: branchAction) }
     }
     .id(message.id)
   }
@@ -259,6 +264,7 @@ private struct MessageToolbar: View {
   let text: String
   let isAssistant: Bool
   let onFork: (() -> Void)?
+  let onBranch: (() -> Void)?
   @State private var copied = false
 
   var body: some View {
@@ -280,6 +286,12 @@ private struct MessageToolbar: View {
         }
       }
       if isAssistant { forkButton }
+      if let onBranch {
+        Button(action: onBranch) {
+          Label("Branch to New Chat", systemImage: "arrow.triangle.branch").labelStyle(.iconOnly)
+        }
+        .help("Branch to New Chat")
+      }
     }
     .buttonStyle(.borderless)
     .foregroundStyle(.secondary)

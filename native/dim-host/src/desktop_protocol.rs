@@ -165,6 +165,11 @@ pub enum ChatAction {
         assistant_message_id: String,
         expected_head: u64,
     },
+    BranchFromReply {
+        session_id: String,
+        message_id: String,
+        expected_head: u64,
+    },
     History {
         session_id: String,
         branch_id: String,
@@ -286,6 +291,7 @@ impl ChatAction {
             Self::DeleteSession { .. } => ChatResultKind::DeleteSession,
             Self::ForkForResend { .. } => ChatResultKind::ForkForResend,
             Self::ForkForRetry { .. } => ChatResultKind::ForkForRetry,
+            Self::BranchFromReply { .. } => ChatResultKind::BranchFromReply,
             Self::History { .. } => ChatResultKind::History,
             Self::ContextUsage { .. } => ChatResultKind::ContextUsage,
             Self::SubmissionReceipt { .. } => ChatResultKind::SubmissionReceipt,
@@ -343,6 +349,7 @@ pub enum ChatResultKind {
     DeleteSession,
     ForkForResend,
     ForkForRetry,
+    BranchFromReply,
     History,
     ContextUsage,
     SubmissionReceipt,

@@ -407,20 +407,40 @@ impl Chat {
                 message_id,
                 expected_head,
             } => {
-                self.fork_draft(&session_id, &message_id, expected_head, deadline, false)
-                    .await
+                self.fork_conversation(
+                    &session_id,
+                    &message_id,
+                    expected_head,
+                    deadline,
+                    ForkIntent::Edit,
+                )
+                .await
             }
             ChatAction::ForkForRetry {
                 session_id,
                 assistant_message_id,
                 expected_head,
             } => {
-                self.fork_draft(
+                self.fork_conversation(
                     &session_id,
                     &assistant_message_id,
                     expected_head,
                     deadline,
-                    true,
+                    ForkIntent::Retry,
+                )
+                .await
+            }
+            ChatAction::BranchFromReply {
+                session_id,
+                message_id,
+                expected_head,
+            } => {
+                self.fork_conversation(
+                    &session_id,
+                    &message_id,
+                    expected_head,
+                    deadline,
+                    ForkIntent::Branch,
                 )
                 .await
             }
@@ -510,6 +530,18 @@ impl Chat {
                 let submission_id = uuid::Uuid::parse_str(request_id)
                     .unwrap_or_else(|_| uuid::Uuid::new_v4())
                     .to_string();
+                if text_attachment.is_none() {
+                    let key = TimelineKey {
+                        session_id: session_id.clone(),
+                        branch_id: branch_id.clone(),
+                    };
+                    crate::desktop_receipts::reject_inherited_submission(
+                        &*self.store.timeline_store(),
+                        &key,
+                        &submission_id,
+                    )
+                    .await?;
+                }
                 let (method, params) = if let Some((kind, wrapped)) = text_attachment {
                     self.require_text_attachment_context(
                         &session_id,
@@ -877,19 +909,24 @@ impl Chat {
         }
     }
 
-    async fn fork_draft(
+    async fn fork_conversation(
         &self,
         session_id: &str,
         message_id: &str,
         expected_head: u64,
         deadline: tokio::time::Instant,
-        from_reply: bool,
+        intent: ForkIntent,
     ) -> ChatResult {
-        const STALE: &str = "The conversation has changed. Refresh it before opening a new draft.";
-        let ineligible = if from_reply {
-            desktop_chat_retry::NOT_RETRYABLE
+        let branch = intent == ForkIntent::Branch;
+        let stale = if branch {
+            "The conversation has changed. Refresh it before branching."
         } else {
+            "The conversation has changed. Refresh it before opening a new draft."
+        };
+        let ineligible = if intent == ForkIntent::Edit {
             "Select a plain-text message sent by you."
+        } else {
+            desktop_chat_retry::NOT_RETRYABLE
         };
         check_main(session_id, "main")?;
         if !valid_activity_field(message_id) || expected_head == 0 {
@@ -900,7 +937,11 @@ impl Chat {
         self.compactions.check_idle(session_id)?;
         let agent_id = self.session_agent(session_id).await?;
         if self.is_archived(session_id)? {
-            return Err("Restore this conversation before opening a new draft.");
+            return Err(if branch {
+                "Restore this conversation before branching."
+            } else {
+                "Restore this conversation before opening a new draft."
+            });
         }
         if desktop_agent_settings::load(&self.agent_settings)?
             .get(&agent_id)
@@ -915,15 +956,15 @@ impl Chat {
             branch_id: "main".into(),
         };
         if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
-            return Err(STALE);
+            return Err(stale);
         }
         let selected = desktop_chat_retry::event_by_id(&*store, &key, expected_head, message_id)
             .await?
             .ok_or(ineligible)?;
-        let row = if from_reply {
-            desktop_chat_retry::reply_input(&*store, &key, expected_head, &selected).await?
+        let (row, turn_end) = if intent == ForkIntent::Edit {
+            (selected, 0)
         } else {
-            selected
+            desktop_chat_retry::reply_turn(&*store, &key, expected_head, &selected, branch).await?
         };
         let EventKind::InputMessage(input) = &row.event.kind else {
             return Err(ineligible);
@@ -944,11 +985,25 @@ impl Chat {
         if text.trim().is_empty() || text.len() > 256 * 1024 {
             return Err(ineligible);
         }
-        let at = row.position.sequence.checked_sub(1).ok_or(ineligible)?;
-        store
-            .batch_end(&key, at)
-            .await
-            .map_err(|_| "Cannot open a draft before a message inside an atomic batch.")?;
+        let at = if branch {
+            // A settled model output may still precede work in the same turn.
+            // Inherit the successful TurnEnd's whole batch, never the output alone.
+            let at = store
+                .batch_end_at(&key, turn_end)
+                .await
+                .map_err(|_| UNAVAILABLE)?;
+            if at < turn_end || at > expected_head {
+                return Err(stale);
+            }
+            at
+        } else {
+            let at = row.position.sequence.checked_sub(1).ok_or(ineligible)?;
+            store
+                .batch_end(&key, at)
+                .await
+                .map_err(|_| "Cannot open a draft before a message inside an atomic batch.")?;
+            at
+        };
         let initial = model_row(&config.model.provider_id, &config.model.model_id);
         let model = self
             .model_through(&key, expected_head, initial.clone())
@@ -963,9 +1018,11 @@ impl Chat {
             )
             .await?;
         if busy["busy"].as_bool().ok_or(UNAVAILABLE)? {
-            return Err(
-                "Wait for the response and any queued messages to finish before opening a new draft.",
-            );
+            return Err(if branch {
+                "Wait for the response and any queued messages to finish before branching."
+            } else {
+                "Wait for the response and any queued messages to finish before opening a new draft."
+            });
         }
         // The live busy probe can reopen a cold source. Restoring Dim emits
         // a resume marker and may re-adopt context sources with context-only
@@ -975,7 +1032,7 @@ impl Chat {
             const MAX_RESUME_EVENTS: u64 = 8;
             let count = live_head.saturating_sub(expected_head);
             if !was_cold || !(1..=MAX_RESUME_EVENTS).contains(&count) {
-                return Err(STALE);
+                return Err(stale);
             }
             let scope = TimelineReadScope {
                 key: key.clone(),
@@ -1035,29 +1092,34 @@ impl Chat {
                         }
                 });
             if !resume_only {
-                return Err(STALE);
+                return Err(stale);
             }
             let latest = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
             if latest == live_head {
                 break;
             }
             if latest < live_head {
-                return Err(STALE);
+                return Err(stale);
             }
             live_head = latest;
         }
         let fork = runtime
             .call(Method::Fork, json!({ "sessionId": session_id, "at": at }))
-            .await?;
-        let id = fork["sessionId"].as_str().ok_or(UNAVAILABLE)?;
-        if id == session_id || archive_id(id).is_none() {
-            return Err(UNAVAILABLE);
-        }
+            .await
+            .map_err(|error| if branch { UNCONFIRMED_BRANCH } else { error })?;
+        let id = fork["sessionId"]
+            .as_str()
+            .filter(|id| *id != session_id && archive_id(id).is_some())
+            .ok_or(if branch {
+                UNCONFIRMED_BRANCH
+            } else {
+                UNAVAILABLE
+            })?;
         let (model_preserved, fork_model) = if model == historical_model {
             (true, model)
         } else {
             // The fork already exists. Never hide its id or retry after an
-            // unconfirmed model change. Return the draft without starting a turn.
+            // unconfirmed model change. Return the fork without starting a turn.
             let adopted = tokio::time::timeout_at(
                 deadline - Duration::from_millis(250),
                 runtime.call(
@@ -1074,11 +1136,14 @@ impl Chat {
                 _ => (false, Value::Null),
             }
         };
-        Ok(json!({
+        let mut result = json!({
             "session": session_row(id, None, &config.cwd, false, fork_model, &agent_id, config.interactive),
-            "text": text,
             "modelPreserved": model_preserved,
-        }))
+        });
+        if !branch {
+            result["text"] = json!(text);
+        }
+        Ok(result)
     }
 
     async fn effective_model(&self, id: &str, initial: Value) -> ChatResult {
@@ -1299,28 +1364,12 @@ impl Chat {
         };
         self.chat_config(session_id).await?;
         // This reads a fixed durable branch head without acquiring or restoring the session.
-        let receipt = Runtime::connect(&self.runtime_socket)
-            .await?
-            .call(
-                Method::SubmissionReceipt,
-                json!({ "sessionId": session_id, "branchId": branch_id, "submissionId": submission_id }),
-            )
-            .await?;
-        match receipt["status"].as_str() {
-            Some("unknown") => Ok(json!({ "status": "unknown" })),
-            Some("accepted") => {
-                let input_id = receipt["inputId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .ok_or(UNAVAILABLE)?;
-                let sequence = receipt["sequence"]
-                    .as_u64()
-                    .filter(|sequence| *sequence > 0)
-                    .ok_or(UNAVAILABLE)?;
-                Ok(json!({ "status": "accepted", "inputId": input_id, "sequence": sequence }))
-            }
-            _ => Err(UNAVAILABLE),
-        }
+        let key = TimelineKey {
+            session_id: session_id.into(),
+            branch_id: branch_id.into(),
+        };
+        crate::desktop_receipts::submission_receipt(&*self.store.timeline_store(), &key, &submission_id)
+            .await
     }
 
     pub(crate) async fn authorize_subscription(
@@ -1708,6 +1757,10 @@ impl Chat {
                     let mut message = json!({ "id": event.id, "role": role, "text": text, "sequence": row.position.sequence });
                     if image_count > 0 {
                         message["imageCount"] = json!(image_count);
+                    }
+                    if desktop_chat_retry::completed_reply(event) {
+                        // Presentation hint only; the action rechecks the whole turn and the cut.
+                        message["canBranchFromReply"] = json!(true);
                     }
                     if let Some(kind) = text_attachment {
                         let count = match kind {
@@ -2776,6 +2829,16 @@ fn provider_error(error: ProviderError) -> &'static str {
     }
 }
 
+const UNCONFIRMED_BRANCH: &str =
+    "Could not confirm a new branch. Refresh the conversation list before branching again.";
+
+#[derive(PartialEq, Eq)]
+enum ForkIntent {
+    Edit,
+    Retry,
+    Branch,
+}
+
 #[derive(Clone, Copy)]
 enum Method {
     Hello,
@@ -2786,7 +2849,6 @@ enum Method {
     Delete,
     IsBusy,
     Fork,
-    SubmissionReceipt,
     BeginCompaction,
     Submit,
     SubmitProductInput,
@@ -2808,7 +2870,6 @@ impl Method {
             Self::Delete => "session.delete",
             Self::IsBusy => "session.deepchat_inputs.is_busy",
             Self::Fork => "session.fork",
-            Self::SubmissionReceipt => "deepchat.native_storage.lookup",
             Self::BeginCompaction => desktop_compaction::METHOD,
             Self::Submit => "session.submit",
             Self::SubmitProductInput | Self::SubmitTextAttachment(_) => {

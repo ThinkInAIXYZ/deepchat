@@ -674,6 +674,10 @@ private struct ChatWindow: View {
               guard let head = store.forkHead else { return }
               forkingMessage = ForkMessage(sessionID: session.id, messageID: message.id,
                 retry: message.role == "assistant", expectedHead: head)
+            } : nil, onBranch: store.forkHead != nil ? { message in
+              guard let head = store.forkHead else { return }
+              Task { await store.branchFromReply(sessionID: session.id, messageID: message.id,
+                expectedHead: head) }
             } : nil, showsFind: $showsFind, findFocusRequest: findFocusRequest)
             .id(session.id)
         }

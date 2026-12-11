@@ -69,6 +69,9 @@ impl Chat {
             )
             .await?;
             if let [row] = existing.as_slice() {
+                if row.position.sequence <= crate::desktop_receipts::fork_boundary(&*store, &key, head).await? {
+                    return reject("This operation belongs to the original conversation. Use a new operation ID.");
+                }
                 return if matches!(&row.event.kind, EventKind::InputMessage(input) if submitted_text(input) == Some(text.as_str()))
                 {
                     Ok(Value::Null)
@@ -169,8 +172,8 @@ impl Chat {
         let head = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
         // Repeated requests can be confirmed even after the replacement was consumed,
         // the conversation was archived, or the runtime unloaded it.
-        if let Some(pair) = operation.read(&*store, &key, head).await? {
-            return Ok(status_for_edit(&pair, input_id, &text));
+        if let Some(receipt) = operation.read(&*store, &key, head).await? {
+            return Ok(receipt.status(input_id, &text));
         }
         if self.is_archived(session_id)? || self.compactions.check_idle(session_id).is_err() {
             return conflicted();
@@ -202,8 +205,8 @@ impl Chat {
             crate::facts::published(&metadata.timeline, committed)
                 .await
                 .map_err(|_| UNAVAILABLE)?;
-            if let Some(pair) = operation.read(&*store, &key, committed).await? {
-                return Ok(status_for_edit(&pair, input_id, &text));
+            if let Some(receipt) = operation.read(&*store, &key, committed).await? {
+                return Ok(receipt.status(input_id, &text));
             }
         }
         crate::inputs::ensure_active(&metadata)
@@ -292,7 +295,7 @@ impl Chat {
         let applied = operation
             .read(&*store, &key, head)
             .await?
-            .is_some_and(|(source, _)| source == input_id);
+            .is_some_and(|receipt| matches!(receipt, EditReceipt::Local { source, .. } if source == input_id));
         Ok(json!({"status": if applied { "applied" } else { "unknown" }}))
     }
 }
@@ -325,7 +328,7 @@ impl EditIdentity {
         store: &dyn TimelineStore,
         key: &TimelineKey,
         through: u64,
-    ) -> Result<Option<(String, String)>, &'static str> {
+    ) -> Result<Option<EditReceipt>, &'static str> {
         if through == 0 {
             return Ok(None);
         }
@@ -345,7 +348,10 @@ impl EditIdentity {
         match rows.as_slice() {
             [] => Ok(None),
             [deleted, replacement] => {
-                let pair = self.pair(&deleted.event, &replacement.event)?;
+                if replacement.position.sequence <= crate::desktop_receipts::fork_boundary(store, key, through).await? {
+                    return Ok(Some(EditReceipt::Inherited));
+                }
+                let (source, text) = self.pair(&deleted.event, &replacement.event)?;
                 let start = deleted.event.sequence;
                 let end = replacement.event.sequence;
                 store
@@ -359,7 +365,7 @@ impl EditIdentity {
                 if batch.len() != 2 || batch.iter().any(|row| row.batch_end != end) {
                     return Err(UNAVAILABLE);
                 }
-                Ok(Some(pair))
+                Ok(Some(EditReceipt::Local { source, text }))
             }
             _ => Err(UNAVAILABLE),
         }
@@ -392,8 +398,17 @@ impl EditIdentity {
     }
 }
 
-fn status_for_edit(pair: &(String, String), input_id: &str, text: &str) -> Value {
-    json!({"status":if pair.0 == input_id && pair.1 == text { "applied" } else { "conflicted" }})
+#[derive(Debug, PartialEq, Eq)]
+enum EditReceipt {
+    Local { source: String, text: String },
+    Inherited,
+}
+
+impl EditReceipt {
+    fn status(&self, input_id: &str, text: &str) -> Value {
+        let matches = matches!(self, Self::Local { source, text: saved } if source == input_id && saved == text);
+        json!({"status": if matches { "applied" } else { "conflicted" }})
+    }
 }
 
 fn main_key(session_id: &str) -> TimelineKey {
@@ -642,19 +657,10 @@ mod tests {
             };
             if atomic {
                 append(vec![record(&deleted, 2), record(&replacement, 2)]);
-                let pair = operation.read(&store, &key, 2).await.unwrap().unwrap();
-                assert_eq!(
-                    status_for_edit(&pair, "old", "revised")["status"],
-                    "applied"
-                );
-                assert_eq!(
-                    status_for_edit(&pair, "another", "revised")["status"],
-                    "conflicted"
-                );
-                assert_eq!(
-                    status_for_edit(&pair, "old", "different")["status"],
-                    "conflicted"
-                );
+                let receipt = operation.read(&store, &key, 2).await.unwrap().unwrap();
+                assert_eq!(receipt.status("old", "revised")["status"], "applied");
+                assert_eq!(receipt.status("another", "revised")["status"], "conflicted");
+                assert_eq!(receipt.status("old", "different")["status"], "conflicted");
             } else {
                 append(vec![record(&deleted, 1)]);
                 assert!(operation.read(&store, &key, 1).await.is_err());

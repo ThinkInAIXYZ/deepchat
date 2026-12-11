@@ -3,7 +3,7 @@ import Foundation
 enum ChatOperation: String, Codable {
   case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
-  case setSessionModel, deleteSession, forkForResend, forkForRetry, history, submit, stop, respondToQuestion
+  case setSessionModel, deleteSession, forkForResend, forkForRetry, branchFromReply, history, submit, stop, respondToQuestion
   case queueText, removeQueuedInput, editQueuedText, queuedEditStatus
   case contextUsage, submissionReceipt, beginCompaction, compactionStatus, denyApproval
 }
@@ -34,6 +34,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case deleteSession(sessionId: String)
   case forkForResend(sessionId: String, messageId: String, expectedHead: UInt64)
   case forkForRetry(sessionId: String, assistantMessageId: String, expectedHead: UInt64)
+  case branchFromReply(sessionId: String, messageId: String, expectedHead: UInt64)
   case history(sessionId: String, branchId: String, after: UInt64)
   case contextUsage(sessionId: String, branchId: String)
   case beginCompaction(sessionId: String, branchId: String)
@@ -67,6 +68,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .deleteSession: return .deleteSession
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
+    case .branchFromReply: return .branchFromReply
     case .history: return .history
     case .contextUsage: return .contextUsage
     case .beginCompaction: return .beginCompaction
@@ -154,6 +156,11 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .forkForRetry(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         assistantMessageId: try wire.decode(String.self, forKey: .assistantMessageId),
+        expectedHead: try wire.decode(UInt64.self, forKey: .expectedHead))
+    case .branchFromReply:
+      self = .branchFromReply(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        messageId: try wire.decode(String.self, forKey: .messageId),
         expectedHead: try wire.decode(UInt64.self, forKey: .expectedHead))
     case .history:
       self = .history(
@@ -272,7 +279,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(model, forKey: .model)
     case .deleteSession(let sessionId):
       try wire.encode(sessionId, forKey: .sessionId)
-    case .forkForResend(let sessionId, let messageId, let expectedHead):
+    case .forkForResend(let sessionId, let messageId, let expectedHead),
+      .branchFromReply(let sessionId, let messageId, let expectedHead):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(messageId, forKey: .messageId)
       try wire.encode(expectedHead, forKey: .expectedHead)
@@ -350,6 +358,7 @@ public enum ChatResult: Equatable, Sendable {
   case deleteSession
   case forkForResend(ChatResendDraft)
   case forkForRetry(ChatResendDraft)
+  case branchFromReply(ChatBranchedSession)
   case history(ChatHistory)
   case contextUsage(ChatContextUsage?)
   case beginCompaction(UInt64)
@@ -382,6 +391,7 @@ public enum ChatResult: Equatable, Sendable {
     case .deleteSession: return .deleteSession
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
+    case .branchFromReply: return .branchFromReply
     case .history: return .history
     case .contextUsage: return .contextUsage
     case .beginCompaction: return .beginCompaction
@@ -418,6 +428,7 @@ public enum ChatResult: Equatable, Sendable {
     case .setSessionModel: self = .setSessionModel(try value.decode(ChatSession.self))
     case .forkForResend: self = .forkForResend(try value.decode(ChatResendDraft.self))
     case .forkForRetry: self = .forkForRetry(try value.decode(ChatResendDraft.self))
+    case .branchFromReply: self = .branchFromReply(try value.decode(ChatBranchedSession.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
     case .contextUsage: self = .contextUsage(value.decodeNil() ? nil : try value.decode(ChatContextUsage.self))
     case .beginCompaction:
@@ -482,6 +493,7 @@ public enum ChatResult: Equatable, Sendable {
       .setSessionModel(let session):
       try value.encode(session)
     case .forkForResend(let draft), .forkForRetry(let draft): try value.encode(draft)
+    case .branchFromReply(let branch): try value.encode(branch)
     case .history(let history): try value.encode(history)
     case .contextUsage(let usage):
       if let usage { try value.encode(usage) } else { try value.encodeNil() }

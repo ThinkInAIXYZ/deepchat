@@ -20,6 +20,8 @@ mod desktop_events;
 #[cfg(unix)]
 mod desktop_protocol;
 #[cfg(unix)]
+mod desktop_receipts;
+#[cfg(unix)]
 mod desktop_server;
 mod embeddings;
 mod facts;

@@ -30,7 +30,8 @@ func editsOnlyHeldQueueTailAndRecoversReceipt() throws {
   let other = try client.createSession(cwd: directory.path, model: model)
   let start = try client.history(sessionId: session.id).through
 
-  try client.submit(sessionId: session.id, text: "Hold the first response")
+  let plainSubmissionID = UUID()
+  try client.submit(sessionId: session.id, text: "Hold the first response", submissionID: plainSubmissionID)
   _ = try waitForQueueHistory(client, sessionId: session.id, after: start) {
     $0.isRunning && $0.liveText == "Hello from the fixture"
   }
@@ -142,9 +143,19 @@ func editsOnlyHeldQueueTailAndRecoversReceipt() throws {
   #expect(try client.editQueuedText(sessionId: session.id, inputId: revised.id, text: "Already taken",
     operationID: UUID()) == .conflicted)
   fixture.finishFirstReply()
-  _ = try waitForQueueHistory(client, sessionId: session.id, after: next.through) {
+  let completedEdit = try waitForQueueHistory(client, sessionId: session.id, after: next.through) {
     !$0.isRunning && $0.messages.contains { $0.text == "Agent prompt missing" }
   }
+  let forkText = "Fork before this message"
+  try client.submit(sessionId: session.id, text: forkText)
+  _ = try waitForQueueHistory(client, sessionId: session.id, after: completedEdit.through) {
+    $0.isRunning && $0.liveText != nil
+  }
+  fixture.finishFirstReply()
+  let afterForkTarget = try waitForQueueHistory(client, sessionId: session.id, after: completedEdit.through) {
+    !$0.isRunning && $0.messages.contains { $0.role == "assistant" }
+  }
+  let forkTarget = try #require(afterForkTarget.messages.first { $0.role == "user" })
   launcher.stop()
 
   let reopened = HostLauncher(binaryPath: binary, socketPath: socketPath, appServerArguments: arguments)
@@ -156,24 +167,53 @@ func editsOnlyHeldQueueTailAndRecoversReceipt() throws {
   #expect(try restored.queuedEditStatus(sessionId: session.id, inputId: tail.id, operationID: operationID) == .applied)
   #expect(try restored.queuedEditStatus(sessionId: session.id, inputId: tail.id, operationID: losingID) == .unknown)
   #expect(try restored.contextUsage(sessionId: session.id) == nil)
+  let (messages, sourceTail) = try queueTranscript(restored, sessionId: session.id)
+  #expect(sourceTail.queuedInputs?.isEmpty == true)
+  #expect(sourceTail.queueCapacity == capacity)
+  #expect(sourceTail.queueEditingSupported == true)
+  #expect(messages.filter { $0.role == "user" }.map(\.text) == ["Hold the first response", replacement, forkText])
+  #expect(messages.filter { $0.role == "assistant" }.map(\.text) ==
+    ["Hello from the fixture", "Agent prompt missing", "Hello from the fixture"])
+
+  // The fork keeps the history of both completed turns, but not their operation identities.
+  let child = try withCurrentFixtureHead(restored, sessionId: session.id, after: sourceTail.through) { head in
+    try restored.forkForResend(sessionId: session.id, messageId: forkTarget.id, expectedHead: head).session
+  }
+  let (inherited, childTail) = try queueTranscript(restored, sessionId: child.id)
+  #expect(inherited == Array(messages.dropLast(2)))
+  #expect(!childTail.isRunning && childTail.queuedInputs?.isEmpty == true)
+  #expect(try restored.submissionReceipt(sessionId: session.id, submissionID: plainSubmissionID)?.inputId == messages.first?.id)
+  #expect(try restored.submissionReceipt(sessionId: child.id, submissionID: plainSubmissionID) == nil)
+  #expect(try restored.submissionReceipt(sessionId: child.id, submissionID: submissionID, queued: true) == nil)
+  #expect(try restored.queuedEditStatus(sessionId: child.id, inputId: tail.id, operationID: operationID) == .unknown)
+  #expect(throws: HostLauncherError.self) {
+    try restored.queueText(sessionId: child.id, text: kept, submissionID: submissionID)
+  }
+  #expect(throws: ChatSubmissionOutcomeUnknown.self) {
+    try restored.submit(sessionId: child.id, text: "Hold the first response", submissionID: plainSubmissionID)
+  }
+  #expect(try restored.editQueuedText(sessionId: child.id, inputId: tail.id, text: replacement,
+    operationID: operationID) == .conflicted)
+  let childAfterAttempts = try restored.history(sessionId: child.id, after: childTail.through)
+  #expect(!childAfterAttempts.hasMore && !childAfterAttempts.isRunning && childAfterAttempts.messages.isEmpty)
+  #expect(childAfterAttempts.queuedInputs?.isEmpty == true)
+}
+
+private func queueTranscript(
+  _ client: DesktopChatClient, sessionId: String
+) throws -> ([ChatMessage], ChatHistory) {
   var cursor: UInt64 = 0
   var messages: [ChatMessage] = []
   for _ in 0..<10 {
-    let page = try restored.history(sessionId: session.id, after: cursor)
+    let page = try client.history(sessionId: sessionId, after: cursor)
     cursor = page.through
     messages += page.messages
-    if !page.hasMore {
-      #expect(page.queuedInputs?.isEmpty == true)
-      #expect(page.queueCapacity == capacity)
-      #expect(page.queueEditingSupported == true)
-      break
-    }
+    if !page.hasMore { return (messages, page) }
     #expect(page.queuedInputs == nil)
     #expect(page.queueCapacity == nil)
     #expect(page.queueEditingSupported == nil)
   }
-  #expect(messages.filter { $0.role == "user" }.map(\.text) == ["Hold the first response", replacement])
-  #expect(messages.filter { $0.role == "assistant" }.map(\.text) == ["Hello from the fixture", "Agent prompt missing"])
+  throw HostLauncherError("Queue fixture transcript exceeded its page budget")
 }
 
 private func waitForQueueHistory(

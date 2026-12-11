@@ -80,6 +80,12 @@ public struct ChatResendDraft: Codable, Equatable, Sendable, CustomDebugStringCo
   public var debugDescription: String { "ChatResendDraft(<redacted>)" }
 }
 
+public struct ChatBranchedSession: Codable, Equatable, Sendable {
+  public let session: ChatSession
+  /// False when the fork exists but re-adopting the source model could not be confirmed.
+  public let modelPreserved: Bool
+}
+
 public struct ChatImageAttachment: Codable, Equatable, Sendable, CustomDebugStringConvertible {
   public enum Format: String, Codable, Sendable { case jpeg, png }
 
@@ -123,6 +129,8 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public var documentCount: Int? = nil
   public var skillCount: Int? = nil
   public var canForkForResend: Bool? = nil
+  /// A hint for completed assistant replies; the host rechecks the entire turn before forking.
+  public var canBranchFromReply: Bool? = nil
 }
 
 public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
@@ -209,6 +217,13 @@ public struct ChatContextUsage: Codable, Equatable, Sendable {
 public struct ChatSubmissionReceipt: Equatable, Sendable {
   public let inputId: String
   public let sequence: UInt64
+}
+
+/// A conversation may have been created. Refresh the session list rather than replaying the request.
+public struct ChatBranchOutcomeUnknown: LocalizedError, Sendable {
+  public var errorDescription: String? {
+    NSLocalizedString("Could not confirm the new chat. Check the conversation list before branching again.", comment: "")
+  }
 }
 
 /// A tracked submission may have reached the host. Check its receipt; do not replay it.
@@ -368,6 +383,18 @@ public final class DesktopChatClient {
     return draft
   }
 
+  /// Creates a separate conversation through the selected completed reply without sending a message.
+  /// This is not idempotent. If confirmation is lost, refresh the session list rather than retrying.
+  public func branchFromReply(
+    sessionId: String, assistantMessageId: String, expectedHead: UInt64
+  ) throws -> ChatBranchedSession {
+    guard case .branchFromReply(let branch) = try call(.branchFromReply(
+      sessionId: sessionId, messageId: assistantMessageId, expectedHead: expectedHead)),
+      !branch.session.id.isEmpty, branch.session.id != sessionId, !branch.session.isArchived
+    else { throw ChatBranchOutcomeUnknown() }
+    return branch
+  }
+
   public func history(sessionId: String, branchId: String = "main", after: UInt64 = 0) throws -> ChatHistory {
     guard case .history(let page) = try call(.history(sessionId: sessionId, branchId: branchId, after: after)) else {
       throw unexpected()
@@ -377,7 +404,8 @@ public final class DesktopChatClient {
     guard page.through >= after, !page.hasMore || page.through > after,
       approvals.count <= 16, Set(approvals.map(\.id)).count == approvals.count,
       approvals.isEmpty || (!page.hasMore && page.isRunning),
-      page.messages.allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
+      page.messages.allSatisfy({ $0.sequence > after && $0.sequence <= page.through
+        && ($0.canBranchFromReply != true || ($0.role == "assistant" && !$0.text.isEmpty)) }),
       (page.toolActivity ?? []).allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
       !page.hasMore || ((page.pendingQuestions ?? []).isEmpty && page.queuedInputs == nil && page.compactionSequence == nil),
       page.compactionSequence.map({ $0 > 0 && $0 <= page.through }) ?? true,
@@ -552,6 +580,7 @@ public final class DesktopChatClient {
     let sendsSkill: Bool
     if case .submit(_, _, _, _, _, let skill) = action { sendsSkill = skill != nil }
     else { sendsSkill = false }
+    let branchesChat = action.kind == .branchFromReply
     let editsQueue = action.kind == .editQueuedText
     let tracksSubmission = requestID != nil && (action.kind == .submit || action.kind == .queueText)
     // The host derives the durable identity from the tracked request's envelope UUID.
@@ -563,6 +592,7 @@ public final class DesktopChatClient {
     } catch {
       // A write or read error can occur after the host received the request.
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
+      if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
@@ -579,6 +609,7 @@ public final class DesktopChatClient {
       throw HostLauncherError(message)
     default:
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
+      if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {

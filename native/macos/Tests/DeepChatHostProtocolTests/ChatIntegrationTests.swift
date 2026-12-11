@@ -485,7 +485,7 @@ let staleDraftHead = HostLauncherError("The conversation has changed. Refresh it
 /// Refresh only after a confirmed pre-fork rejection, and only if the transcript is unchanged.
 func withCurrentFixtureHead<T>(
   _ client: DesktopChatClient, sessionId: String, after originalHead: UInt64,
-  _ check: (UInt64) throws -> T
+  staleError: HostLauncherError = staleDraftHead, _ check: (UInt64) throws -> T
 ) throws -> T {
   var head = originalHead
   for attempt in 0..<5 {
@@ -495,11 +495,11 @@ func withCurrentFixtureHead<T>(
     head = latest.through
     do {
       return try check(head)
-    } catch let error as HostLauncherError where error == staleDraftHead {
+    } catch let error as HostLauncherError where error == staleError {
       continue
     }
   }
-  throw staleDraftHead
+  throw staleError
 }
 
 @Test(.enabled(if: hostPath != nil))
@@ -812,7 +812,9 @@ final class LocalChatModel: @unchecked Sendable {
   private let offersApprovalTool: Bool
   private let inspectRequest: (@Sendable (Data) -> String?)?
   private var approvalCalls = 0
+  private var modelCalls = 0
   var approvalToolCallCount: Int { queue.sync { approvalCalls } }
+  var modelCallCount: Int { queue.sync { modelCalls } }
   var port: UInt16 { listener.port!.rawValue } // Established during initialization.
   private let listener: NWListener
   private let queue = DispatchQueue(label: "chat-test-model")
@@ -926,6 +928,9 @@ final class LocalChatModel: @unchecked Sendable {
         if self.offersApprovalTool, headers.hasPrefix("POST /mcp "), let request {
           self.respondToFixtureMCP(connection, request: request)
           return
+        }
+        if headers.hasPrefix("POST /v1/chat/completions ") {
+          self.modelCalls += 1
         }
         if let reply = self.inspectRequest?(body) {
           self.finishFixture(connection, delta: ["content": reply], reason: "stop")
