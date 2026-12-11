@@ -82,6 +82,86 @@ pub enum Request {
         request_id: String,
         subscription_id: String,
     },
+    Chat {
+        request_id: String,
+        action: ChatAction,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ChatAction {
+    ListProviders,
+    SaveProvider {
+        id: Option<String>,
+        name: String,
+        base_url: String,
+        model_id: String,
+        api_key: Option<String>,
+    },
+    ListSessions,
+    CreateSession {
+        cwd: String,
+        model: Option<ChatModel>,
+    },
+    History {
+        session_id: String,
+        branch_id: String,
+        after: u64,
+    },
+    Submit {
+        session_id: String,
+        branch_id: String,
+        text: String,
+    },
+    Stop {
+        session_id: String,
+        branch_id: String,
+    },
+}
+
+impl std::fmt::Debug for ChatAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.result_kind().fmt(f)
+    }
+}
+
+impl ChatAction {
+    pub fn result_kind(&self) -> ChatResultKind {
+        match self {
+            Self::ListProviders => ChatResultKind::ListProviders,
+            Self::SaveProvider { .. } => ChatResultKind::SaveProvider,
+            Self::ListSessions => ChatResultKind::ListSessions,
+            Self::CreateSession { .. } => ChatResultKind::CreateSession,
+            Self::History { .. } => ChatResultKind::History,
+            Self::Submit { .. } => ChatResultKind::Submit,
+            Self::Stop { .. } => ChatResultKind::Stop,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatModel {
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatResultKind {
+    ListProviders,
+    SaveProvider,
+    ListSessions,
+    CreateSession,
+    History,
+    Submit,
+    Stop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -117,6 +197,11 @@ pub enum Response {
         from_sequence: u64,
         to_sequence: u64,
     },
+    ChatResult {
+        request_id: String,
+        result_kind: ChatResultKind,
+        result: serde_json::Value,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -130,6 +215,7 @@ pub enum ErrorCode {
     InvalidRequest,
     UnsupportedVersion,
     Unauthorized,
+    ChatFailed,
 }
 
 pub fn encode<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
@@ -200,6 +286,10 @@ impl<'a> Session<'a> {
         self.authenticated && self.events_enabled
     }
 
+    pub fn can_chat(&self) -> bool {
+        self.authenticated && self.events_enabled
+    }
+
     /// Returns the response and whether the connection must close after sending it.
     pub fn dispatch(&mut self, request: Request) -> (Response, bool) {
         match request {
@@ -215,6 +305,13 @@ impl<'a> Session<'a> {
             _ if !self.authenticated => (unauthorized(), true),
             Request::Ping { request_id } => (Response::Pong { request_id }, false),
             Request::Cancel { cancellation_id } => (Response::Accepted { cancellation_id }, false),
+            Request::Chat { .. } => (
+                Response::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message: "Desktop chat is not connected to the runtime".into(),
+                },
+                false,
+            ),
             Request::Subscribe { .. } | Request::Unsubscribe { .. } => (
                 Response::Error {
                     code: ErrorCode::InvalidRequest,
@@ -248,7 +345,11 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
     }
     let mut capabilities = vec!["ping".into(), "cancel".into()];
     if events_enabled {
-        capabilities.extend(["events.subscribe".into(), "events.unsubscribe".into()]);
+        capabilities.extend([
+            "events.subscribe".into(),
+            "events.unsubscribe".into(),
+            "chat".into(),
+        ]);
     }
     Response::Handshake(HandshakeResponse {
         protocol_version: PROTOCOL_VERSION,

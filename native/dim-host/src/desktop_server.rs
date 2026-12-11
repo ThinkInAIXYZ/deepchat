@@ -1,10 +1,11 @@
+use crate::desktop_chat::Chat;
 use crate::desktop_events::{EventWatch, WatchRegistry, event_notice};
 use crate::desktop_protocol::{self, ErrorCode, Request, Response, Session, Token};
 use dim_agent_runtime::{
     QueryOrder, QueryOrderKey, QueryOutput, QueryPage, QuerySelect, QuerySpec, QueryValue,
     TimelineKey, TimelineQueryDirection, TimelineReadScope, TimelineReadSegment, TimelineStore,
 };
-use dim_app_server::storage::SessionStore;
+use dim_app_server::{AgentIndex, provider::ProviderService, storage::SessionStore};
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, TypeKey};
 use std::{
     io::{self, Read},
@@ -69,6 +70,7 @@ pub(crate) fn read_token() -> Option<Token> {
 
 pub(crate) struct Launch {
     pub path: PathBuf,
+    pub runtime_socket: PathBuf,
     pub token: Arc<Token>,
 }
 
@@ -82,13 +84,17 @@ impl DynPlugin for RuntimeListener {
     }
 
     fn injects(&self) -> Vec<TypeKey> {
-        vec![TypeKey::of::<SessionStore>()]
+        vec![
+            TypeKey::of::<SessionStore>(),
+            TypeKey::of::<ProviderService>(),
+            TypeKey::of::<AgentIndex>(),
+        ]
     }
 
     fn apply<'a>(&'a self, ctx: &'a rutis::Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
         Box::pin(async move {
             let launch = LAUNCH.get().expect("desktop listener launch configuration");
-            let store = ctx.require::<SessionStore>()?.timeline_store();
+            let store = ctx.require::<SessionStore>()?;
             let failure = |_: io::Error| {
                 rutis::Error::from(rutis::host::ErrorKind::PluginFailed(
                     "Could not open private desktop socket".into(),
@@ -103,17 +109,24 @@ impl DynPlugin for RuntimeListener {
             if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
                 return Err(failure(io::ErrorKind::PermissionDenied.into()));
             }
+            check_private_parent(&launch.runtime_socket).map_err(failure)?;
             let (listener, file) = bind(&launch.path).map_err(failure)?;
             let shutdown = ctx.cancellation_token();
             let stop = shutdown.clone();
             let token = launch.token.clone();
             let events = RuntimeEvents {
                 registry: self.0.clone(),
+                store: store.timeline_store(),
+            };
+            let chat = Chat {
+                runtime_socket: launch.runtime_socket.clone(),
+                providers: ctx.require::<ProviderService>()?,
+                index: ctx.require::<AgentIndex>()?,
                 store,
             };
             let task = tokio::spawn(async move {
                 let _file = file;
-                accept_connections(listener, token, shutdown, Some(events)).await
+                accept_connections(listener, token, shutdown, Some(events), Some(chat)).await
             });
             ctx.effect(move || async move {
                 stop.cancel();
@@ -155,7 +168,7 @@ async fn serve_unix(
     shutdown: CancellationToken,
 ) -> io::Result<()> {
     let (listener, _file) = bind(socket_path.as_ref())?;
-    accept_connections(listener, token, shutdown, None).await
+    accept_connections(listener, token, shutdown, None, None).await
 }
 
 fn bind(socket_path: &Path) -> io::Result<(UnixListener, SocketFile)> {
@@ -186,11 +199,24 @@ fn bind(socket_path: &Path) -> io::Result<(UnixListener, SocketFile)> {
     Ok((listener, file))
 }
 
+fn check_private_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|_| path.is_absolute())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let metadata = std::fs::symlink_metadata(parent)?;
+    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 async fn accept_connections(
     listener: UnixListener,
     token: Arc<Token>,
     shutdown: CancellationToken,
     events: Option<RuntimeEvents>,
+    chat: Option<Chat>,
 ) -> io::Result<()> {
     let mut connections = JoinSet::new();
     loop {
@@ -201,7 +227,8 @@ async fn accept_connections(
                 let (stream, _) = accepted?;
                 let token = token.clone();
                 let events = events.clone();
-                connections.spawn(async move { let _ = handle_connection(stream, &token, events).await; });
+                let chat = chat.clone();
+                connections.spawn(async move { let _ = handle_connection(stream, &token, events, chat).await; });
             }
         }
     }
@@ -213,6 +240,7 @@ async fn handle_connection(
     mut stream: UnixStream,
     token: &Token,
     events: Option<RuntimeEvents>,
+    chat: Option<Chat>,
 ) -> io::Result<()> {
     let mut session = Session::new(token, events.is_some());
     let first = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut stream)).await??;
@@ -245,6 +273,21 @@ async fn handle_connection(
                     }
                     Err(message) => (invalid_request(message), false),
                 }
+            }
+            Request::Chat { request_id, action } if session.can_chat() && chat.is_some() => {
+                let result_kind = action.result_kind();
+                let response = match chat.as_ref().unwrap().execute(&request_id, action).await {
+                    Ok(result) => Response::ChatResult {
+                        request_id,
+                        result_kind,
+                        result,
+                    },
+                    Err(message) => Response::Error {
+                        code: ErrorCode::ChatFailed,
+                        message: message.into(),
+                    },
+                };
+                (response, false)
             }
             other => session.dispatch(other),
         };
@@ -572,7 +615,7 @@ mod tests {
             let (mut client, server) = UnixStream::pair().unwrap();
             let token = "ab".repeat(32);
             let parsed = Token::parse(format!("{token}\n").as_bytes()).unwrap();
-            let task = tokio::spawn(async move { handle_connection(server, &parsed, Some(events)).await });
+            let task = tokio::spawn(async move { handle_connection(server, &parsed, Some(events), None).await });
             send(&mut client, &Request::Handshake(HandshakeRequest {
                 protocol_version: PROTOCOL_VERSION, product_version: "test".into(), nonce: "nonce".into(),
                 capability_scope: vec!["events.subscribe".into()], token,

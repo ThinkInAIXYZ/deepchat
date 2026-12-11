@@ -10,6 +10,8 @@ mod archive_transfer;
 mod child_mcp;
 mod context;
 mod decisions;
+#[cfg(unix)]
+mod desktop_chat;
 mod desktop_events;
 #[cfg(unix)]
 mod desktop_protocol;
@@ -186,6 +188,7 @@ fn main() {
         };
         let _ = desktop_server::LAUNCH.set(desktop_server::Launch {
             path: path.into(),
+            runtime_socket: unix_path.expect("validated private runtime socket").into(),
             token: std::sync::Arc::new(token),
         });
         forwarded.extend(["--no-ws".into(), "--deepchat-parent-stdin".into()]);
