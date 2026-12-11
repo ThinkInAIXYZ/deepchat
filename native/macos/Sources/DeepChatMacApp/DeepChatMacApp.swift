@@ -108,7 +108,14 @@ private struct ChatWindow: View {
   private enum AttachmentTarget: Equatable {
     case agent(String), session(String)
   }
+  private struct SkillReview: Identifiable {
+    let id = UUID()
+    let target: AttachmentTarget
+    let commandDraft: String
+    let attachment: ChatAttachmentDraft
+  }
   @State private var readingAttachment: AttachmentTarget?
+  @State private var skillReview: SkillReview?
   @State private var renaming: ChatSession?
   @State private var newTitle = ""
   @State private var deleting: ChatSession?
@@ -159,17 +166,22 @@ private struct ChatWindow: View {
     }
     .sheet(isPresented: $showsProviders) { ProviderSheet(store: store) }
     .sheet(isPresented: $showsAgents) { AgentSheet(store: store) }
+    .sheet(item: $skillReview) { review in reviewSkill(review) }
     .sheet(isPresented: $showsConversationSearch) {
       ConversationSearchSheet(sessions: store.sessions) { session in
         store.selectSession(session)
         showsConversationSearch = false
       }
     }
-    .onChange(of: store.selectedAgentID) { _ in newChatModel = nil }
+    .onChange(of: store.selectedAgentID) { _ in
+      newChatModel = nil
+      if let review = skillReview, !isCurrentAttachmentTarget(review.target) { skillReview = nil }
+    }
     .onChange(of: store.selectedSessionID) { _ in
       showsFind = false
       forkingMessage = nil
       releasingDraftFor = nil
+      skillReview = nil
     }
     .confirmationDialog(forkingMessage?.retry == true ? Text("Retry in a New Chat?") : Text("Edit in a New Chat?"), isPresented: Binding(
       get: { forkingMessage != nil }, set: { if !$0 { forkingMessage = nil } }
@@ -353,6 +365,7 @@ private struct ChatWindow: View {
 
   private var newChatPage: some View {
     let draftAgentID = store.selectedAgentID
+    let skillSuggestion = draftAgentID.flatMap { skillSuggestionAction(.agent($0)) }
     return VStack(spacing: 0) {
       Spacer(minLength: 18)
       newChatMark
@@ -364,6 +377,7 @@ private struct ChatWindow: View {
         .accessibilityAddTraits(.isHeader)
         .padding(.bottom, 22)
       VStack(alignment: .leading, spacing: 8) {
+        skillSuggestionRow(skillSuggestion)
         ChatComposer(text: Binding(
             get: { store.selectedAgentID == draftAgentID ? store.newChatDraft : "" },
             set: { if store.selectedAgentID == draftAgentID { store.updateNewChatDraft($0) } }
@@ -372,7 +386,8 @@ private struct ChatWindow: View {
           modelMenu: AnyView(newChatModelMenu), focusOnAppear: true, returnSends: true,
           allowsEditing: !store.busy && draftAgentID != nil,
           hasAttachment: store.newChatAttachment != nil,
-          allowsSend: !store.busy && selectedProvider != nil && !store.newChatDraftIsTooLong && !store.newChatIsCompaction
+          allowsSend: !store.busy && selectedProvider != nil && !store.newChatDraftIsTooLong
+            && !store.newChatIsCompaction && !store.newChatIsSkillCommand
             && (store.newChatAttachment?.image == nil || selectedProvider?.supportsImageInput == true)
             && draftAgentID.map { readingAttachment != .agent($0) } == true,
           attachmentShelf: draftAgentID.map { id in
@@ -387,7 +402,7 @@ private struct ChatWindow: View {
             if let id = draftAgentID {
               chooseAttachment(.agent(id), supportsImages: selectedProvider?.supportsImageInput == true)
             }
-          }, onSend: sendNewChat, onDropFile: { url in
+          }, onAcceptSuggestion: skillSuggestion, onSend: sendNewChat, onDropFile: { url in
             guard let id = draftAgentID else { return false }
             return prepareAttachment(url, target: .agent(id))
           })
@@ -710,6 +725,10 @@ private struct ChatWindow: View {
             .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
             .padding(.horizontal, 26)
           }
+          let skillSuggestion = isLoading ? nil : skillSuggestionAction(.session(session.id))
+          skillSuggestionRow(skillSuggestion)
+            .frame(maxWidth: ChatMetrics.contentWidth)
+            .padding(.horizontal, 26)
           ChatComposer(text: Binding(
               get: { store.historySessionID == session.id ? store.draft : "" },
               set: { store.updateDraft($0, sessionID: session.id) }
@@ -727,6 +746,7 @@ private struct ChatWindow: View {
             onAttach: { chooseAttachment(.session(session.id), supportsImages: store.currentModelSupportsImages) },
             queuesWhileStreaming: store.generating && !store.compacting,
             onQueue: store.canQueueText ? { Task { await store.queueText() } } : nil,
+            onAcceptSuggestion: skillSuggestion,
             onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } },
             onDropFile: { prepareAttachment($0, target: .session(session.id)) })
             .id(session.id)
@@ -777,6 +797,85 @@ private struct ChatWindow: View {
         .id(attachment.name)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+  }
+
+  private func skillSuggestionAction(_ target: AttachmentTarget) -> (() -> Void)? {
+    guard readingAttachment == nil, canPrepareAttachment(target), skillCommandDraft(target) != nil else { return nil }
+    return { chooseSkill(target) }
+  }
+
+  @ViewBuilder private func skillSuggestionRow(_ action: (() -> Void)?) -> some View {
+    if let action {
+      Button(action: action) {
+        Label("Attach Skill…", systemImage: "sparkle")
+      }
+      .help("Choose a local SKILL.md to review (Return in editor)")
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private func skillCommandDraft(_ target: AttachmentTarget) -> String? {
+    switch target {
+    case .agent: return store.newChatIsSkillCommand ? store.newChatDraft : nil
+    case .session: return store.draftIsSkillCommand ? store.draft : nil
+    }
+  }
+
+  private func chooseSkill(_ target: AttachmentTarget) {
+    guard readingAttachment == nil, canPrepareAttachment(target),
+      let commandDraft = skillCommandDraft(target) else { return }
+    let panel = NSOpenPanel()
+    panel.title = NSLocalizedString("Choose a Skill", comment: "Skill snapshot picker")
+    panel.allowedContentTypes = [.plainText] + (UTType(filenameExtension: "md").map { [$0] } ?? [])
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    panel.resolvesAliases = false
+    guard panel.runModal() == .OK, let url = panel.url,
+      readingAttachment == nil, canPrepareAttachment(target), skillCommandDraft(target) == commandDraft else { return }
+    store.error = nil
+    readingAttachment = target
+    Task {
+      defer { readingAttachment = nil }
+      do {
+        let attachment = try await Task.detached(priority: .userInitiated) {
+          try ChatAttachmentDraft.loadSkill(url)
+        }.value
+        guard canPrepareAttachment(target), skillCommandDraft(target) == commandDraft else { return }
+        skillReview = SkillReview(target: target, commandDraft: commandDraft, attachment: attachment)
+      } catch {
+        if isCurrentAttachmentTarget(target) { store.error = ChatStore.describe(error) }
+      }
+    }
+  }
+
+  private func reviewSkill(_ review: SkillReview) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Review Skill").font(.headline)
+      Text("Sending will share this text with the selected model and keep it in the chat’s context. No tools or scripts are enabled.")
+      AttachmentTextPreview(text: review.attachment.textSnapshot ?? "")
+        .frame(height: 220)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+      HStack {
+        Spacer()
+        Button("Cancel") { skillReview = nil }.keyboardShortcut(.cancelAction)
+        Button("Attach Skill") {
+          guard canPrepareAttachment(review.target), skillCommandDraft(review.target) == review.commandDraft,
+            let caption = ChatAttachmentDraft.captionBeforeSkillCommand(review.commandDraft) else {
+            skillReview = nil
+            return
+          }
+          setAttachment(review.attachment, target: review.target)
+          switch review.target {
+          case .agent: store.updateNewChatDraft(caption)
+          case .session(let id): store.updateDraft(caption, sessionID: id)
+          }
+          skillReview = nil
+        }.keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(20)
+    .frame(width: 460)
   }
 
   private func chooseAttachment(_ target: AttachmentTarget, supportsImages: Bool) {

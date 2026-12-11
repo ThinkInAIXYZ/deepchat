@@ -196,6 +196,8 @@ pub enum ChatAction {
         text: String,
         attachment: Option<ChatImageAttachment>,
         document: Option<ChatDocumentAttachment>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skill: Option<ChatSkillAttachment>,
     },
     QueueText {
         session_id: String,
@@ -234,6 +236,12 @@ pub struct ChatImageAttachment {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatDocumentAttachment {
+    pub text: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSkillAttachment {
     pub text: String,
 }
 
@@ -604,13 +612,15 @@ mod tests {
         ] {
             assert!(submit("attachment", invalid).is_err());
         }
-        assert!(submit("document", serde_json::json!({"text":"Synthetic document"})).is_ok());
-        for invalid in [
-            serde_json::json!({"path":"/tmp/private.txt"}),
-            serde_json::json!({"text":"Synthetic document", "url":"file:///tmp/private.txt"}),
-            serde_json::json!({"text":"Synthetic document", "name":"private.txt"}),
-        ] {
-            assert!(submit("document", invalid).is_err());
+        for kind in ["document", "skill"] {
+            assert!(submit(kind, serde_json::json!({"text":"Synthetic snapshot"})).is_ok());
+            for invalid in [
+                serde_json::json!({"path":"/tmp/private.txt"}),
+                serde_json::json!({"text":"Synthetic snapshot", "url":"file:///tmp/private.txt"}),
+                serde_json::json!({"text":"Synthetic snapshot", "name":"private.txt"}),
+            ] {
+                assert!(submit(kind, invalid).is_err());
+            }
         }
     }
 

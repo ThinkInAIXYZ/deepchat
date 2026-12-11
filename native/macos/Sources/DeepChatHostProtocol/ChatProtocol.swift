@@ -39,7 +39,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case compactionStatus(sessionId: String, branchId: String, sequence: UInt64)
   case submissionReceipt(sessionId: String, branchId: String, submissionID: UUID, queued: Bool = false)
   case submit(sessionId: String, branchId: String, text: String,
-    attachment: ChatImageAttachment? = nil, document: ChatDocumentAttachment? = nil)
+    attachment: ChatImageAttachment? = nil, document: ChatDocumentAttachment? = nil,
+    skill: ChatSkillAttachment? = nil)
   case queueText(sessionId: String, text: String, tracked: Bool = false)
   case removeQueuedInput(sessionId: String, inputId: String)
   case stop(sessionId: String, branchId: String)
@@ -83,7 +84,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
-    case submissionId, defaultModel, sequence, approvalId, queued, tracked
+    case submissionId, defaultModel, sequence, approvalId, queued, tracked, skill
   }
 
   public init(from decoder: Decoder) throws {
@@ -180,7 +181,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
         branchId: try wire.decode(String.self, forKey: .branchId),
         text: try wire.decode(String.self, forKey: .text),
         attachment: try wire.decodeIfPresent(ChatImageAttachment.self, forKey: .attachment),
-        document: try wire.decodeIfPresent(ChatDocumentAttachment.self, forKey: .document))
+        document: try wire.decodeIfPresent(ChatDocumentAttachment.self, forKey: .document),
+        skill: try wire.decodeIfPresent(ChatSkillAttachment.self, forKey: .skill))
     case .queueText:
       self = .queueText(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -275,12 +277,13 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(branchId, forKey: .branchId)
       try wire.encode(submissionID.uuidString.lowercased(), forKey: .submissionId)
       if queued { try wire.encode(true, forKey: .queued) }
-    case .submit(let sessionId, let branchId, let text, let attachment, let document):
+    case .submit(let sessionId, let branchId, let text, let attachment, let document, let skill):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
       try wire.encode(text, forKey: .text)
       try wire.encodeIfPresent(attachment, forKey: .attachment)
       try wire.encodeIfPresent(document, forKey: .document)
+      try wire.encodeIfPresent(skill, forKey: .skill)
     case .queueText(let sessionId, let text, let tracked):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(text, forKey: .text)

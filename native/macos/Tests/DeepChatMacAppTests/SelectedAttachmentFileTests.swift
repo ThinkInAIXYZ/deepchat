@@ -36,3 +36,26 @@ import Testing
   try #require(mkfifo(fifo.path, 0o600) == 0)
   #expect(throws: ChatAttachmentDraft.DocumentError.unreadable) { try ChatAttachmentDraft.loadDocument(fifo) }
 }
+
+@Test func selectedSkillUsesOnlyTheReviewedSnapshot() throws {
+  let fs = FileManager.default
+  let directory = fs.temporaryDirectory.appendingPathComponent("dc-skill-\(UUID().uuidString)")
+  try fs.createDirectory(at: directory, withIntermediateDirectories: false)
+  defer { try? fs.removeItem(at: directory) }
+  let url = directory.appendingPathComponent("SKILL.md")
+  let text = "# Selected skill\nSee ./unselected.sh"
+  try Data(text.utf8).write(to: url)
+  let selected = try ChatAttachmentDraft.loadSkill(url)
+  try Data("Updated after review".utf8).write(to: url, options: .atomic)
+  #expect(selected.skill?.text == text)
+  #expect(selected.document == nil)
+  let renamed = directory.appendingPathComponent("notes.md")
+  try fs.moveItem(at: url, to: renamed)
+  #expect(throws: ChatAttachmentDraft.DocumentError.notSkill) { try ChatAttachmentDraft.loadSkill(renamed) }
+  try fs.createSymbolicLink(at: url, withDestinationURL: renamed)
+  #expect(throws: ChatAttachmentDraft.DocumentError.unreadable) { try ChatAttachmentDraft.loadSkill(url) }
+
+  #expect(ChatAttachmentDraft.captionBeforeSkillCommand("/skill") == "")
+  #expect(ChatAttachmentDraft.captionBeforeSkillCommand("User prompt\r\n  /skill") == "User prompt")
+  #expect(ChatAttachmentDraft.captionBeforeSkillCommand("Explain /skill") == nil)
+}

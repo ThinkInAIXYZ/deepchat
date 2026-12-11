@@ -181,11 +181,13 @@ struct ChatTranscriptView: View {
     activeMatch: ConversationSearchText.Match?) -> some View {
     let hasImages = (message.imageCount ?? 0) > 0
     let hasDocuments = (message.documentCount ?? 0) > 0
-    let canEdit = message.role == "user" && !hasImages && !hasDocuments && message.canForkForResend != false
+    let hasSkill = (message.skillCount ?? 0) > 0
+    let hasAttachment = hasImages || hasDocuments || hasSkill
+    let canEdit = message.role == "user" && !hasAttachment && message.canForkForResend != false
     let canRetry = message.role == "assistant" && !message.text.isEmpty
     let action: LocalizedStringKey = canRetry ? "Retry in New Chat…" : "Edit in New Chat…"
     return VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
-      if !message.text.isEmpty || (!hasImages && !hasDocuments) {
+      if !message.text.isEmpty || !hasAttachment {
         ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text,
           searchMatches: matches, activeMatch: activeMatch)
       }
@@ -195,6 +197,10 @@ struct ChatTranscriptView: View {
       }
       if hasDocuments {
         Label("Text file attachment", systemImage: "doc.text")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      if hasSkill {
+        Label("Skill attached", systemImage: "sparkle")
           .font(.caption).foregroundStyle(.secondary)
       }
       if canEdit || canRetry, let onFork {

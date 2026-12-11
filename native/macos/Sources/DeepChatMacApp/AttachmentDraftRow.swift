@@ -25,7 +25,7 @@ struct AttachmentDraftRow: View {
               Image(nsImage: image).resizable().scaledToFit().frame(width: 28, height: 28)
                 .accessibilityHidden(true)
             } else {
-              Image(systemName: attachment.image == nil ? "doc.text" : "photo").accessibilityHidden(true)
+              Image(systemName: attachment.skill != nil ? "sparkle" : "doc.text").accessibilityHidden(true)
             }
             Text(verbatim: name).lineLimit(1).truncationMode(.middle)
           }
@@ -40,13 +40,8 @@ struct AttachmentDraftRow: View {
               .frame(maxWidth: 420, maxHeight: 320)
               .accessibilityLabel(Text(verbatim: name))
               .padding(12)
-          } else if let document = attachment.document {
-            ScrollView {
-              Text(verbatim: document.text).font(.system(.body, design: .monospaced))
-                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-            }
-            .frame(width: 360, height: 220)
+          } else if let text = attachment.textSnapshot {
+            AttachmentTextPreview(text: text).frame(width: 360, height: 220)
           }
         }
         Button(action: remove) {
@@ -55,7 +50,10 @@ struct AttachmentDraftRow: View {
         .buttonStyle(.borderless)
         .disabled(busy)
       }
-      if attachment.document != nil {
+      if attachment.skill != nil {
+        Text("Sending shares this copy with the model and keeps it in the chat’s context. No tools are enabled.")
+          .foregroundStyle(.secondary)
+      } else if attachment.document != nil {
         Text("Sending shares a copy with the model and keeps it in the chat’s context.")
           .foregroundStyle(.secondary)
       } else if !supportsImages {
@@ -64,5 +62,17 @@ struct AttachmentDraftRow: View {
       }
     }
     .font(.caption)
+  }
+}
+
+struct AttachmentTextPreview: View {
+  let text: String
+
+  var body: some View {
+    ScrollView {
+      Text(verbatim: text).font(.system(.body, design: .monospaced))
+        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+    }
   }
 }

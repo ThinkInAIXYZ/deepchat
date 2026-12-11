@@ -29,6 +29,7 @@ public struct ChatComposer: View {
   private let onQueue: (() -> Void)?
   private let onChooseModel: (() -> Void)?
   private let onChooseWorkspace: (() -> Void)?
+  private let onAcceptSuggestion: (() -> Void)?
   private let onSend: () -> Void
   private let onStop: () -> Void
   private let onDropFile: ((URL) -> Bool)?
@@ -52,6 +53,7 @@ public struct ChatComposer: View {
     onQueue: (() -> Void)? = nil,
     onChooseModel: (() -> Void)? = nil,
     onChooseWorkspace: (() -> Void)? = nil,
+    onAcceptSuggestion: (() -> Void)? = nil,
     onSend: @escaping () -> Void,
     onStop: @escaping () -> Void = {},
     onDropFile: ((URL) -> Bool)? = nil
@@ -74,6 +76,7 @@ public struct ChatComposer: View {
     self.onQueue = onQueue
     self.onChooseModel = onChooseModel
     self.onChooseWorkspace = onChooseWorkspace
+    self.onAcceptSuggestion = onAcceptSuggestion
     self.onSend = onSend
     self.onStop = onStop
     self.onDropFile = onDropFile
@@ -96,7 +99,8 @@ public struct ChatComposer: View {
         ComposerEditor(
           text: $text, focused: $editorFocused, editable: editable,
           focusOnAppear: focusOnAppear, returnSends: returnSends,
-          send: showsQueueAction ? queueAction : (canSend ? onSend : nil),
+          send: editable && onAcceptSuggestion != nil ? onAcceptSuggestion
+            : (showsQueueAction ? queueAction : (canSend ? onSend : nil)),
           queue: queueAction,
           stop: isEnabled && state == .streaming ? onStop : nil,
           dropFile: editable && allowsAttachment ? onDropFile : nil

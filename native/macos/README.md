@@ -106,6 +106,15 @@ copy. Remove it before choosing a replacement. You can send it with or without a
 Sending shares the contents with the model and keeps them in the conversation's context. The
 native transcript shows an attachment indicator, not the original content.
 
+In **New Chat** or an idle chat, type `/` or `/skill` on the last line of the composer and choose
+**Attach Skill…**. Select a local `SKILL.md` (UTF-8, up to 8 KiB), review the text, and confirm.
+This replaces only the command line with a removable attachment. Sending shares the reviewed
+copy with the model and keeps it in the conversation's context. This does not discover or install
+skills, run scripts, open referenced files, or grant tools. A skill cannot be sent with another
+attachment or queued while a reply is running. An unsent skill snapshot is not saved when you
+quit. The transcript only shows **Skill attached**. If sending could not be confirmed, check the
+conversation before sending again; the app does not retry it.
+
 Use **Show Workspace Files** to open the right sidebar and explicitly choose a local directory
 to browse. Expand folders and preview a text file, then choose **Attach Text to Draft** if you
 want to send a snapshot. Choosing a folder to browse does not grant the model file access.

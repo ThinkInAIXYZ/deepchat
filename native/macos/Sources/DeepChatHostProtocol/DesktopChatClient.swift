@@ -104,6 +104,16 @@ public struct ChatDocumentAttachment: Codable, Equatable, Sendable, CustomDebugS
   public var debugDescription: String { "ChatDocumentAttachment(<redacted>)" }
 }
 
+/// User-selected skill text. No filename, path, resources, or tool permissions cross the wire.
+public struct ChatSkillAttachment: Codable, Equatable, Sendable, CustomDebugStringConvertible {
+  public static let maximumBytes = 8 * 1024
+  public let text: String
+
+  public init(text: String) { self.text = text }
+
+  public var debugDescription: String { "ChatSkillAttachment(<redacted>)" }
+}
+
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let role: String
@@ -111,6 +121,7 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public let sequence: UInt64
   public let imageCount: Int?
   public var documentCount: Int? = nil
+  public var skillCount: Int? = nil
   public var canForkForResend: Bool? = nil
 }
 
@@ -202,6 +213,14 @@ public struct ChatSubmissionReceipt: Equatable, Sendable {
 public struct ChatSubmissionOutcomeUnknown: LocalizedError, Sendable {
   public var errorDescription: String? {
     NSLocalizedString("Could not confirm that the message was accepted. Check its status before sending again.",
+      comment: "")
+  }
+}
+
+/// A skill submission may have reached the host, but does not support receipt lookup.
+public struct ChatSkillSubmissionOutcomeUnknown: LocalizedError, Sendable {
+  public var errorDescription: String? {
+    NSLocalizedString("Could not confirm that the message with the skill was accepted. Review the conversation before sending again.",
       comment: "")
   }
 }
@@ -398,17 +417,17 @@ public final class DesktopChatClient {
   /// Supply a fresh submission ID for tracked plain text. Use the ID only to check its receipt.
   public func submit(
     sessionId: String, branchId: String = "main", text: String, attachment: ChatImageAttachment? = nil,
-    document: ChatDocumentAttachment? = nil, submissionID: UUID? = nil
+    document: ChatDocumentAttachment? = nil, skill: ChatSkillAttachment? = nil, submissionID: UUID? = nil
   ) throws {
     if submissionID != nil {
-      guard attachment == nil, document == nil else {
+      guard attachment == nil, document == nil, skill == nil else {
         throw HostLauncherError("A send receipt is only supported for plain text.")
       }
       guard text.utf8.count <= 256 * 1024, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         throw HostLauncherError("Enter a non-empty message under 256 KB.")
       }
     }
-    if attachment != nil, document != nil {
+    if (attachment != nil && document != nil) || (skill != nil && (attachment != nil || document != nil)) {
       throw HostLauncherError("Send one attachment at a time.")
     }
     if let attachment, attachment.data.isEmpty || attachment.data.count > ChatImageAttachment.maximumBytes {
@@ -419,8 +438,14 @@ public final class DesktopChatClient {
     {
       throw HostLauncherError("Choose a non-empty UTF-8 text document no larger than 8 KiB.")
     }
+    if let skill, skill.text.utf8.count > ChatSkillAttachment.maximumBytes
+      || skill.text.utf8.contains(0) || skill.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      throw HostLauncherError("Choose a non-empty UTF-8 skill no larger than 8 KiB.")
+    }
     guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text,
-      attachment: attachment, document: document), submissionID: submissionID) else {
+      attachment: attachment, document: document, skill: skill), submissionID: submissionID) else {
+      if skill != nil { throw ChatSkillSubmissionOutcomeUnknown() }
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
       throw unexpected()
     }
@@ -483,6 +508,9 @@ public final class DesktopChatClient {
     guard handshake.capabilities.contains("chat") else {
       throw HostLauncherError("This host does not support desktop chat")
     }
+    let sendsSkill: Bool
+    if case .submit(_, _, _, _, _, let skill) = action { sendsSkill = skill != nil }
+    else { sendsSkill = false }
     // The host derives the submission identity from the tracked request's envelope UUID.
     let requestId = (submissionID ?? UUID()).uuidString.lowercased()
     let replyTimeout = try remaining()
@@ -491,6 +519,7 @@ public final class DesktopChatClient {
       response = try connection.send(.chat(requestId: requestId, action: action), timeout: replyTimeout)
     } catch {
       // A write or read error can occur after the host received the request.
+      if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
         throw HostLauncherError("Could not confirm that context compaction started.")
@@ -500,9 +529,11 @@ public final class DesktopChatClient {
     switch response {
     case .chatResult(let id, let result) where id == requestId: return result
     case .error(let code, let message):
+      if sendsSkill, code == .chatFailed { throw ChatSkillSubmissionOutcomeUnknown() }
       if submissionID != nil, code == .chatFailed { throw ChatSubmissionOutcomeUnknown() }
       throw HostLauncherError(message)
     default:
+      if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
         throw HostLauncherError("Could not confirm that context compaction started.")

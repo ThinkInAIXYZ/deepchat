@@ -83,6 +83,9 @@ final class ChatStore: ObservableObject {
   var newChatDraftError: String? { selectedAgentID.flatMap { newChatDraftErrors[$0] } }
   var newChatDraftIsTooLong: Bool { newChatDraft.utf8.count > NewAgentDrafts.maximumBytes }
   var newChatIsCompaction: Bool { Self.isCompactionCommand(newChatDraft) }
+  var newChatIsSkillCommand: Bool {
+    newChatAttachment == nil && ChatAttachmentDraft.captionBeforeSkillCommand(newChatDraft) != nil
+  }
 
   func updateNewChatDraft(_ text: String) {
     guard ready, !busy, let id = selectedAgentID, text != newChatDraft else { return }
@@ -167,6 +170,9 @@ final class ChatStore: ObservableObject {
   var compactionStatus: ChatCompactionStatus? { selectedSessionID.flatMap { compactions[$0]?.status } }
   var compacting: Bool { compactionStatus == .pending }
   var draftIsCompaction: Bool { Self.isCompactionCommand(draft) }
+  var draftIsSkillCommand: Bool {
+    draftAttachment == nil && ChatAttachmentDraft.captionBeforeSkillCommand(draft) != nil
+  }
   var compactionBlockedByWork: Bool { generating || queuedInputs?.isEmpty == false }
 
   var canAttachDocument: Bool {
@@ -191,7 +197,8 @@ final class ChatStore: ObservableObject {
   }
 
   var canSend: Bool {
-    guard ready, !busy, !hasUnconfirmedSubmission, !loadingHistory, !generating, !compacting, !draftIsTooLong,
+    guard ready, !busy, !hasUnconfirmedSubmission, !loadingHistory, !generating, !compacting,
+      !draftIsTooLong, !draftIsSkillCommand,
       selectedSession?.isArchived == false, historySessionID == selectedSessionID, selectedSessionID != nil
     else { return false }
     if draftIsCompaction {
@@ -203,7 +210,8 @@ final class ChatStore: ObservableObject {
 
   var canQueueText: Bool {
     ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && generating && !compacting
-      && questions.isEmpty && approvals.isEmpty && !draftIsTooLong && !draftIsCompaction && selectedSession?.isArchived == false
+      && questions.isEmpty && approvals.isEmpty && !draftIsTooLong && !draftIsCompaction && !draftIsSkillCommand
+      && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && queuedInputs != nil && draftAttachment == nil
       && (queueCapacity.map { (queuedInputs?.count ?? 0) < $0 } ?? true)
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -332,7 +340,7 @@ final class ChatStore: ObservableObject {
     let text = newChatDraft
     let attachment = newChatAttachment
     guard ready, !busy, selectedSessionID == nil, selectedAgentID == agentID, providers.contains(provider),
-      !newChatDraftIsTooLong, !newChatIsCompaction,
+      !newChatDraftIsTooLong, !newChatIsCompaction, !newChatIsSkillCommand,
       attachment.map({ $0.image == nil || provider.supportsImageInput })
         ?? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       let agent = selectedAgent else { return }
@@ -361,16 +369,37 @@ final class ChatStore: ObservableObject {
         await submitTrackedText(text, sessionID: session.id, baseline: 0, movingDraftFrom: agent.id)
         return
       }
+      if attachment?.skill != nil {
+        // Once creation returns an exact ID, keep the selected skill with that
+        // conversation, including when the first submission cannot be confirmed.
+        if !text.isEmpty {
+          let files = try NewAgentDrafts(profile: LocalHost.profileURL())
+          try files.write(text, for: .agent(agent.id))
+          try files.moveToNewSession(agentID: agent.id, sessionID: session.id)
+        }
+        drafts[session.id] = text
+        draftAttachments[session.id] = attachment
+        newChatAttachments[agent.id] = nil
+        newChatDrafts[agent.id] = ""
+        newChatDraftErrors[agent.id] = nil
+      }
       try await host.withClient { client, _ in
-        try client.submit(sessionId: session.id, text: text, attachment: attachment?.image, document: attachment?.document)
+        try client.submit(sessionId: session.id, text: text, attachment: attachment?.image,
+          document: attachment?.document, skill: attachment?.skill)
       }
       recordAcceptedSend(session.id, baseline: 0)
-      newChatAttachments[agent.id] = nil
-      saveNewChatDraft("", for: agent.id)
-      self.error = newChatDraftErrors[agent.id]
+      if attachment?.skill != nil {
+        draftAttachments[session.id] = nil
+        saveDraft("", for: session.id)
+        error = draftErrors[session.id]
+      } else {
+        newChatAttachments[agent.id] = nil
+        saveNewChatDraft("", for: agent.id)
+        error = newChatDraftErrors[agent.id]
+      }
     } catch {
-      // A creation or local draft-transfer failure cannot send plain text.
-      // Attachment sends retain their existing draft on failure.
+      // If creation or the local transfer fails, nothing is sent. A confirmed
+      // new session owns the skill draft before any submission happens.
       self.error = Self.describe(error)
     }
   }
@@ -510,7 +539,8 @@ final class ChatStore: ObservableObject {
     }
     do {
       try await host.withClient { client, _ in
-        try client.submit(sessionId: id, text: text, attachment: attachment.image, document: attachment.document)
+        try client.submit(sessionId: id, text: text, attachment: attachment.image,
+          document: attachment.document, skill: attachment.skill)
       }
     } catch {
       self.error = Self.describe(error)
