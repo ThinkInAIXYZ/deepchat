@@ -203,7 +203,7 @@ final class ChatStore: ObservableObject {
 
   var canQueueText: Bool {
     ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && generating && !compacting
-      && !draftIsTooLong && !draftIsCompaction && selectedSession?.isArchived == false
+      && questions.isEmpty && approvals.isEmpty && !draftIsTooLong && !draftIsCompaction && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && queuedInputs != nil && draftAttachment == nil
       && (queueCapacity.map { (queuedInputs?.count ?? 0) < $0 } ?? true)
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

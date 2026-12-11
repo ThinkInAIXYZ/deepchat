@@ -725,6 +725,7 @@ private struct ChatWindow: View {
               }),
             allowsAttachment: store.canAttachDocument && readingAttachment == nil && store.draftAttachment == nil,
             onAttach: { chooseAttachment(.session(session.id), supportsImages: store.currentModelSupportsImages) },
+            queuesWhileStreaming: store.generating && !store.compacting,
             onQueue: store.canQueueText ? { Task { await store.queueText() } } : nil,
             onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } },
             onDropFile: { prepareAttachment($0, target: .session(session.id)) })

@@ -76,10 +76,10 @@ If a tool waits for permission, the panel above the composer shows the current r
 to decline that request, or **Stop** to interrupt the turn. This preview does not grant permission
 from the panel or replay approvals from history.
 
-While a reply is generating, type a follow-up and press Tab in the editor or choose **Queue
-Message**. The queued list is separate from the transcript. Removing a waiting item does not stop
-the current reply. When available, the estimated context usage appears below the composer and
-updates after replies.
+While a reply is generating, type a follow-up and press Return or Tab in the editor, or choose
+**Queue Message**. The stop button remains available beside it. The queued list is separate from
+the transcript. Removing a waiting item does not stop the current reply. When available, the
+estimated context usage appears below the composer and updates after replies.
 
 In an idle conversation, send `/compact` on its own to summarize earlier context without adding
 another chat message. Wait for any queued messages first. Use **Stop** to interrupt compaction.

@@ -25,6 +25,7 @@ public struct ChatComposer: View {
   private let attachmentShelf: AnyView?
   private let allowsAttachment: Bool
   private let onAttach: (() -> Void)?
+  private let queuesWhileStreaming: Bool
   private let onQueue: (() -> Void)?
   private let onChooseModel: (() -> Void)?
   private let onChooseWorkspace: (() -> Void)?
@@ -47,6 +48,7 @@ public struct ChatComposer: View {
     attachmentShelf: AnyView? = nil,
     allowsAttachment: Bool = true,
     onAttach: (() -> Void)? = nil,
+    queuesWhileStreaming: Bool = false,
     onQueue: (() -> Void)? = nil,
     onChooseModel: (() -> Void)? = nil,
     onChooseWorkspace: (() -> Void)? = nil,
@@ -68,6 +70,7 @@ public struct ChatComposer: View {
     self.attachmentShelf = attachmentShelf
     self.allowsAttachment = allowsAttachment
     self.onAttach = onAttach
+    self.queuesWhileStreaming = queuesWhileStreaming
     self.onQueue = onQueue
     self.onChooseModel = onChooseModel
     self.onChooseWorkspace = onChooseWorkspace
@@ -76,11 +79,13 @@ public struct ChatComposer: View {
     self.onDropFile = onDropFile
   }
 
-  private var editable: Bool { isEnabled && allowsEditing && (state == .ready || state == .streaming) }
-  private var canSend: Bool {
-    editable && state == .ready && allowsSend
-      && (hasAttachment || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+  private var hasInput: Bool {
+    hasAttachment || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
+  private var editable: Bool { isEnabled && allowsEditing && (state == .ready || state == .streaming) }
+  private var canSend: Bool { editable && state == .ready && allowsSend && hasInput }
+  private var showsQueueAction: Bool { state == .streaming && queuesWhileStreaming && hasInput }
+  private var queueAction: (() -> Void)? { editable && showsQueueAction ? onQueue : nil }
 
   public var body: some View {
     let shape = RoundedRectangle(
@@ -91,8 +96,8 @@ public struct ChatComposer: View {
         ComposerEditor(
           text: $text, focused: $editorFocused, editable: editable,
           focusOnAppear: focusOnAppear, returnSends: returnSends,
-          send: canSend ? onSend : nil,
-          queue: editable && state == .streaming ? onQueue : nil,
+          send: showsQueueAction ? queueAction : (canSend ? onSend : nil),
+          queue: queueAction,
           stop: isEnabled && state == .streaming ? onStop : nil,
           dropFile: editable && allowsAttachment ? onDropFile : nil
         )
@@ -131,11 +136,7 @@ public struct ChatComposer: View {
           context(modelName, icon: "cpu", help: "Model", action: onChooseModel)
         }
         Spacer(minLength: 4)
-        if let onQueue, state == .streaming {
-          Button("Queue Message", action: onQueue)
-            .buttonStyle(.borderless)
-            .help("Send this text after the current reply (Tab in editor)")
-        }
+        if showsQueueAction { stopButton }
         ZStack { primaryAction }
         .frame(width: 30, height: 30)
         .animation(usesGlass && !reduceMotion ? ChatMotion.transition : nil, value: state)
@@ -203,14 +204,19 @@ public struct ChatComposer: View {
         .accessibilityLabel("Sending message")
         .transition(actionTransition)
     case .streaming:
-      Button(action: onStop) {
-        symbol("stop.fill", tint: ChatPalette.text, fill: ChatPalette.mutedSurface)
-          .overlay(primaryShape.strokeBorder(ChatPalette.separator).allowsHitTesting(false))
+      if showsQueueAction {
+        Button { queueAction?() } label: {
+          symbol("text.badge.plus", tint: queueAction != nil ? ChatPalette.onAction : ChatPalette.secondaryText,
+            fill: queueAction != nil ? ChatPalette.action : ChatPalette.mutedSurface)
+        }
+        .buttonStyle(ComposerPrimaryStyle())
+        .help("Queue message (Return or Tab in editor)")
+        .accessibilityLabel("Queue message")
+        .disabled(queueAction == nil)
+        .transition(actionTransition)
+      } else {
+        stopButton.transition(actionTransition)
       }
-      .buttonStyle(ComposerPrimaryStyle())
-      .help("Stop generation (Esc in editor)")
-      .accessibilityLabel("Stop generation")
-      .transition(actionTransition)
     case .ready, .disabled:
       Button(action: onSend) {
         symbol(
@@ -224,6 +230,16 @@ public struct ChatComposer: View {
       .disabled(!canSend)
       .transition(actionTransition)
     }
+  }
+
+  private var stopButton: some View {
+    Button(action: onStop) {
+      symbol("stop.fill", tint: ChatPalette.text, fill: ChatPalette.mutedSurface)
+        .overlay(primaryShape.strokeBorder(ChatPalette.separator).allowsHitTesting(false))
+    }
+    .buttonStyle(ComposerPrimaryStyle())
+    .help("Stop generation (Esc in editor)")
+    .accessibilityLabel("Stop generation")
   }
 
   private var primaryShape: RoundedRectangle {
