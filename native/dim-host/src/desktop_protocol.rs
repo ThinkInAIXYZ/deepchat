@@ -103,6 +103,8 @@ pub enum ChatAction {
         base_url: String,
         model_id: String,
         api_key: Option<String>,
+        supports_image_input: Option<bool>,
+        context_window: Option<u64>,
     },
     ListAgents,
     AgentProfile {
@@ -160,6 +162,7 @@ pub enum ChatAction {
         session_id: String,
         branch_id: String,
         text: String,
+        attachment: Option<ChatImageAttachment>,
     },
     Stop {
         session_id: String,
@@ -171,6 +174,20 @@ pub enum ChatAction {
         call_id: String,
         answers: Option<Vec<ChatQuestionAnswer>>,
     },
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImageAttachment {
+    pub format: ChatImageFormat,
+    pub data: String,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatImageFormat {
+    Jpeg,
+    Png,
 }
 
 impl std::fmt::Debug for ChatAction {
@@ -486,6 +503,25 @@ mod tests {
             to_sequence: 47,
         };
         assert_eq!(round_trip(&gap), gap);
+    }
+
+    #[test]
+    fn accepts_only_flat_inline_image_attachments() {
+        let submit = |attachment| {
+            serde_json::from_value::<ChatAction>(serde_json::json!({
+                "type": "submit", "sessionId": "s1", "branchId": "main", "text": "",
+                "attachment": attachment,
+            }))
+        };
+        assert!(submit(serde_json::json!({"format":"png", "data":"aW1hZ2U="})).is_ok());
+        for invalid in [
+            serde_json::json!({"format":"png", "path":"/tmp/fixture.png"}),
+            serde_json::json!({"format":"png", "data":"aW1hZ2U=", "url":"https://example.test/fixture.png"}),
+            serde_json::json!({"format":"webp", "data":"aW1hZ2U="}),
+            serde_json::json!([{"format":"png", "data":"aW1hZ2U="}]),
+        ] {
+            assert!(submit(invalid).is_err());
+        }
     }
 
     #[test]

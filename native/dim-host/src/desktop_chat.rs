@@ -1,9 +1,11 @@
 //! Native chat actions. The UI cannot supply an App Server method or wire payload.
 use crate::desktop_agent_settings::{self, AgentProfile};
 use crate::{
-    desktop_protocol::{ChatAction, MAX_FRAME_BYTES},
+    desktop_protocol::{ChatAction, ChatImageAttachment, ChatImageFormat, MAX_FRAME_BYTES},
     inputs::{DeepChatInputMetadata, has_busy_timeline_activity},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use dim_agent_capabilities::context_model::{adopted_config, output_allowance};
 use dim_agent_runtime::{
     CollaborationRole, InputSnapshot, ModelProgress, PermissionPolicy, QueryFilter, QueryOperand,
     QueryOrder, QueryOrderKey, QueryOutput, QueryPage, QueryPick, QuerySelect, QuerySpec,
@@ -11,11 +13,12 @@ use dim_agent_runtime::{
     TimelineStore,
 };
 use dim_agent_types::{
-    CatalogCapabilities, ContentBlock, EventKind, InputMode, MessagePart, TurnOutcome,
+    CatalogCapabilities, ContentBlock, EventKind, ImageSource, ImageSourceType, InputMessageData,
+    InputMode, MessagePart, ModelConfiguration, TurnOutcome, UserInput,
 };
 use dim_app_server::{
     AgentIndex,
-    model_catalog::{ModelEntry, ModelStatus},
+    model_catalog::{ModelEdit, ModelEntry, ModelStatus},
     provider::{CreateProvider, ManagementProvider, ProviderError, ProviderPatch, ProviderService},
     storage::{MetadataError, SessionStore, Title, TitleSource},
 };
@@ -37,6 +40,10 @@ use tokio_util::sync::CancellationToken;
 const PAGE_SIZE: u64 = 64;
 const QUESTION_TOOL: &str = "ask_user";
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
+const MAX_IMAGE_BYTES: usize = 1024 * 1024;
+const DEFAULT_CONTEXT_WINDOW: u64 = 8192;
+const DEFAULT_MAX_OUTPUT: u64 = 2048;
+const IMAGE_CONTEXT_REQUIRED: &str = "Set a model context window large enough for image input.";
 const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 const UNAVAILABLE: &str = "The chat service is not available. Try again or restart the host.";
 const ARCHIVES_UNAVAILABLE: &str = "Could not access archived conversations.";
@@ -91,9 +98,21 @@ impl Chat {
                 base_url,
                 model_id,
                 api_key,
+                supports_image_input,
+                context_window,
             } => {
-                self.save_provider(id, name, base_url, model_id, api_key, cancel)
-                    .await
+                let _mutation = self.chat_mutations.lock().await;
+                self.save_provider(
+                    id,
+                    name,
+                    base_url,
+                    model_id,
+                    api_key,
+                    supports_image_input,
+                    context_window,
+                    cancel,
+                )
+                .await
             }
             ChatAction::ListAgents => self.agents(),
             ChatAction::AgentProfile { agent_id } => self.agent_profile(&agent_id),
@@ -350,29 +369,58 @@ impl Chat {
                 session_id,
                 branch_id,
                 text,
+                attachment,
             } => {
                 check_main(&session_id, &branch_id)?;
-                if text.trim().is_empty() || text.len() > 256 * 1024 {
-                    return Err("Enter a non-empty message under 256 KB.");
+                if text.len() > 256 * 1024 || (attachment.is_none() && text.trim().is_empty()) {
+                    return Err(if attachment.is_some() {
+                        "Enter a caption under 256 KB."
+                    } else {
+                        "Enter a non-empty message under 256 KB."
+                    });
                 }
+                let image = attachment.map(image_block).transpose()?;
                 let _mutation = self.chat_mutations.lock().await;
-                self.chat_config(&session_id).await?;
+                let config = self.chat_config(&session_id).await?;
                 if self.is_archived(&session_id)? {
                     return Err("Restore this conversation before sending a message.");
                 }
-                let submission_id =
-                    uuid::Uuid::parse_str(request_id).unwrap_or_else(|_| uuid::Uuid::new_v4());
-                Runtime::connect(&self.runtime_socket)
-                    .await?
-                    .call(
-                        Method::Submit,
+                let submission_id = uuid::Uuid::parse_str(request_id)
+                    .unwrap_or_else(|_| uuid::Uuid::new_v4())
+                    .to_string();
+                let (method, params) = if let Some(image) = image {
+                    self.require_vision(&session_id, &config, &text, cancel)
+                        .await?;
+                    let mut content = Vec::with_capacity(2);
+                    if !text.trim().is_empty() {
+                        content.push(ContentBlock::Text { text });
+                    }
+                    content.push(image);
+                    let input = InputMessageData {
+                        submission_id: Some(submission_id),
+                        user: Some(UserInput { content }),
+                        mode: Some(InputMode::Queue),
+                        ..Default::default()
+                    };
+                    (
+                        Method::SubmitImage,
                         json!({
-                            "sessionId": session_id,
-                            "branchId": branch_id,
-                            "submissionId": submission_id.to_string(),
-                            "text": text,
+                            "sessionId": session_id, "branchId": branch_id,
+                            "input": input, "requireIdle": true,
                         }),
                     )
+                } else {
+                    (
+                        Method::Submit,
+                        json!({
+                            "sessionId": session_id, "branchId": branch_id,
+                            "submissionId": submission_id, "text": text,
+                        }),
+                    )
+                };
+                Runtime::connect(&self.runtime_socket)
+                    .await?
+                    .call(method, params)
                     .await?;
                 Ok(Value::Null)
             }
@@ -809,10 +857,23 @@ impl Chat {
     }
 
     async fn model_through(&self, key: &TimelineKey, through: u64, initial: Value) -> ChatResult {
+        Ok(self
+            .adopted_model_through(key, through)
+            .await?
+            .map_or(initial, |model| {
+                model_row(&model.provider_id, &model.model_id)
+            }))
+    }
+
+    async fn adopted_model_through(
+        &self,
+        key: &TimelineKey,
+        through: u64,
+    ) -> Result<Option<Box<ModelConfiguration>>, &'static str> {
         // SessionConfig describes the creation model. Dim records adopted
         // selections on main, independently of whether the session is loaded.
         if through == 0 {
-            return Ok(initial);
+            return Ok(None);
         }
         let store = self.store.timeline_store();
         let scope = main_prefix(key, through);
@@ -840,11 +901,84 @@ impl Chat {
             return Err(UNAVAILABLE);
         };
         Ok(match events.first().map(|event| &event.event.kind) {
-            Some(EventKind::ContextConfigured(data)) => {
-                model_row(&data.settings.provider_id, &data.settings.model_id)
-            }
-            _ => initial,
+            Some(EventKind::ContextConfigured(data)) => Some(data.settings.clone()),
+            _ => None,
         })
+    }
+
+    async fn require_vision(
+        &self,
+        id: &str,
+        config: &SessionConfig,
+        caption: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), &'static str> {
+        let key = TimelineKey {
+            session_id: id.into(),
+            branch_id: "main".into(),
+        };
+        let through = self
+            .store
+            .timeline_store()
+            .head(&key)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let adopted = self.adopted_model_through(&key, through).await?;
+        let (provider_id, model_id, snapshot, model_config) = match adopted.as_deref() {
+            Some(model) => (
+                &model.provider_id,
+                &model.model_id,
+                model.capability_snapshot.as_ref(),
+                model.config.as_ref(),
+            ),
+            None => (
+                &config.model.provider_id,
+                &config.model.model_id,
+                config.model.capability_snapshot.as_ref(),
+                config.model.config.as_ref(),
+            ),
+        };
+        let catalog = self
+            .providers
+            .management(Some(provider_id.clone()), cancel)
+            .await
+            .map_err(provider_error)?;
+        let current = catalog
+            .providers
+            .iter()
+            .find(|provider| {
+                provider.provider_id == *provider_id
+                    && editable_provider(provider)
+                    && provider.enabled == Some(true)
+            })
+            .and_then(|provider| {
+                provider.models.iter().flatten().find(|model| {
+                    model.model.model_id == *model_id
+                        && model.enabled
+                        && model.unavailable_reason.is_none()
+                        && model.model.capabilities.vision
+                })
+            })
+            .ok_or("Choose a model in desktop settings that supports image input.")?;
+        let current = &current.model.capabilities;
+        let snapshot = snapshot
+            .filter(|snapshot| {
+                snapshot.capabilities.vision
+                    && Some(snapshot.capabilities.context_window) == current.context_window
+                    && Some(snapshot.capabilities.max_output_tokens) == current.max_output_tokens
+            })
+            .ok_or("Select the model again in this conversation to enable image input.")?;
+        let output = adopted_config(Some(snapshot), model_config)
+            .and_then(|config| config.max_tokens)
+            .ok_or(UNAVAILABLE)?;
+        let window = snapshot.capabilities.context_window;
+        if !image_fits(window, output, "") {
+            return Err(IMAGE_CONTEXT_REQUIRED);
+        }
+        if !image_fits(window, output, caption) {
+            return Err("Shorten the caption or choose a model with a larger context window.");
+        }
+        Ok(())
     }
 
     async fn chat_config(&self, id: &str) -> Result<SessionConfig, &'static str> {
@@ -1045,7 +1179,7 @@ impl Chat {
                     continue;
                 }
                 activity.append(&event.kind, row.position.sequence);
-                let (role, text) = match &event.kind {
+                let (role, text, image_count) = match &event.kind {
                     EventKind::InputMessage(input) => {
                         let Some(user) = &input.user else { continue };
                         (
@@ -1054,6 +1188,10 @@ impl Chat {
                                 ContentBlock::Text { text } => Some(text.as_str()),
                                 _ => None,
                             })),
+                            user.content
+                                .iter()
+                                .filter(|part| matches!(part, ContentBlock::Image { .. }))
+                                .count(),
                         )
                     }
                     EventKind::ModelOutputEnd(output) => (
@@ -1066,6 +1204,7 @@ impl Chat {
                             None,
                         )
                         .await?,
+                        0,
                     ),
                     EventKind::TurnStart(_) => {
                         failure = None;
@@ -1078,8 +1217,12 @@ impl Chat {
                     }
                     _ => continue,
                 };
-                if !text.is_empty() {
-                    messages.push(json!({ "id": event.id, "role": role, "text": text, "sequence": row.position.sequence }));
+                if !text.is_empty() || image_count > 0 {
+                    let mut message = json!({ "id": event.id, "role": role, "text": text, "sequence": row.position.sequence });
+                    if image_count > 0 {
+                        message["imageCount"] = json!(image_count);
+                    }
+                    messages.push(message);
                 }
             }
         }
@@ -1158,6 +1301,8 @@ impl Chat {
         base_url: String,
         model_id: String,
         api_key: Option<String>,
+        supports_image_input: Option<bool>,
+        context_window: Option<u64>,
         cancel: &CancellationToken,
     ) -> ChatResult {
         let name = name.trim();
@@ -1165,6 +1310,13 @@ impl Chat {
         if name.is_empty() || name.len() > 256 || model_id.is_empty() || model_id.len() > 512 {
             return Err("Enter a provider name and a model ID.");
         }
+        let context_window = context_window
+            .map(|window| {
+                NonZeroU64::new(window)
+                    .filter(|window| window.get() <= dim_agent_types::JS_MAX_SAFE_INTEGER)
+                    .ok_or("Enter a valid model context window in tokens.")
+            })
+            .transpose()?;
         let base_url = base_url.trim().trim_end_matches('/');
         let url = url::Url::parse(base_url).map_err(|_| "Enter a valid HTTP or HTTPS base URL.")?;
         if base_url.len() > 2048
@@ -1205,12 +1357,21 @@ impl Chat {
                 .find(|provider| editable_provider(provider) && provider.provider_id == id)
                 .ok_or("This provider cannot be edited by native chat.")?;
             let current_connection = current.connection.as_ref().ok_or(UNAVAILABLE)?;
-            if !current
+            let current_model = current
                 .models
-                .as_ref()
-                .is_some_and(|models| models.iter().any(|model| model.model.model_id == model_id))
-            {
-                return Err("Add a new provider to configure a different model ID.");
+                .iter()
+                .flatten()
+                .find(|model| model.model.model_id == model_id)
+                .ok_or("Add a new provider to configure a different model ID.")?;
+            let caps = &current_model.model.capabilities;
+            let vision_edit = supports_image_input.filter(|value| *value != caps.vision);
+            let window_edit =
+                context_window.filter(|window| Some(window.get()) != caps.context_window);
+            if supports_image_input.unwrap_or(caps.vision) {
+                check_image_context(
+                    context_window.map(NonZeroU64::get).or(caps.context_window),
+                    caps.max_output_tokens,
+                )?;
             }
             if current_connection.credential_configured {
                 if current_connection.base_url.trim_end_matches('/') != base_url
@@ -1237,15 +1398,61 @@ impl Chat {
             if let Some(value) = api_key {
                 patch["credential"] = json!({ "action": "set", "value": value });
             }
-            if patch.as_object().is_some_and(|map| map.is_empty()) {
-                current
-            } else {
+            let changed_connection = patch.as_object().is_some_and(|map| !map.is_empty());
+            let current = if changed_connection {
                 let patch: ProviderPatch =
                     serde_json::from_value(patch).map_err(|_| "Invalid provider configuration.")?;
                 self.providers
-                    .update(id, current.version.ok_or(UNAVAILABLE)?, patch, cancel)
+                    .update(
+                        id.clone(),
+                        current.version.ok_or(UNAVAILABLE)?,
+                        patch,
+                        cancel,
+                    )
                     .await
                     .map_err(provider_error)?
+            } else {
+                current
+            };
+            if vision_edit.is_some() || window_edit.is_some() {
+                let partial = "Provider details were saved, but model settings could not be confirmed. Refresh settings before trying again.";
+                let version = current.version.ok_or(if changed_connection {
+                    partial
+                } else {
+                    UNAVAILABLE
+                })?;
+                self.providers
+                    .update_model_config(
+                        id.clone(),
+                        version,
+                        model_id.into(),
+                        Some(ModelEdit {
+                            vision: vision_edit,
+                            context_window: window_edit,
+                            ..Default::default()
+                        }),
+                        cancel,
+                    )
+                    .await
+                    .map_err(|error| {
+                        if changed_connection {
+                            partial
+                        } else {
+                            provider_error(error)
+                        }
+                    })?;
+                let refresh =
+                    "Could not confirm model settings. Refresh settings before trying again.";
+                self.providers
+                    .management(Some(id.clone()), cancel)
+                    .await
+                    .map_err(|_| refresh)?
+                    .providers
+                    .into_iter()
+                    .find(|provider| editable_provider(provider) && provider.provider_id == id)
+                    .ok_or(refresh)?
+            } else {
+                current
             }
         } else {
             let id = uuid::Uuid::new_v4().to_string();
@@ -1258,10 +1465,16 @@ impl Chat {
             if let Some(value) = api_key {
                 connection["credential"] = json!({ "action": "set", "value": value });
             }
+            let window = context_window.map_or(DEFAULT_CONTEXT_WINDOW, NonZeroU64::get);
+            let vision = supports_image_input.unwrap_or(false);
+            if vision {
+                check_image_context(Some(window), Some(DEFAULT_MAX_OUTPUT))?;
+            }
             let capabilities = CatalogCapabilities {
                 tool_calling: false,
                 structured_output: false,
-                ..CatalogCapabilities::with_limits(8192, 2048)
+                vision,
+                ..CatalogCapabilities::with_limits(window, DEFAULT_MAX_OUTPUT)
             };
             let model = ModelEntry {
                 model_id: model_id.into(),
@@ -1365,6 +1578,74 @@ fn main_prefix(key: &TimelineKey, through: u64) -> TimelineReadScope {
             tail: vec![],
         }],
     }
+}
+
+fn image_fits(window: u64, output: f64, caption: &str) -> bool {
+    // Dim's compaction lets pinned input use 10% of the model input budget.
+    // Desktop admits one queued input into an idle turn. Its image (1600 estimated
+    // tokens) and caption must fit together for compaction to keep it intact.
+    let caption_tokens = if caption.trim().is_empty() {
+        0.
+    } else {
+        let part = MessagePart::Text {
+            text: caption.to_owned(),
+            provider_metadata: None,
+            start_time: None,
+            end_time: None,
+        };
+        serde_json::to_vec(&part).map_or(f64::INFINITY, |bytes| bytes.len() as f64 / 4.)
+    };
+    1600. + caption_tokens <= (window as f64 - output) * 0.1
+}
+
+fn check_image_context(window: Option<u64>, max_output: Option<u64>) -> Result<(), &'static str> {
+    match window.zip(max_output) {
+        Some((window, max_output))
+            if image_fits(window, output_allowance(window, max_output) as f64, "") =>
+        {
+            Ok(())
+        }
+        _ => Err(IMAGE_CONTEXT_REQUIRED),
+    }
+}
+
+fn image_block(attachment: ChatImageAttachment) -> Result<ContentBlock, &'static str> {
+    const INVALID_IMAGE: &str = "Choose a JPEG or PNG image no larger than 1 MiB.";
+    // Bound the decoded allocation before checking the base64 and file signature.
+    if attachment.data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Err(INVALID_IMAGE);
+    }
+    let bytes = STANDARD
+        .decode(&attachment.data)
+        .map_err(|_| INVALID_IMAGE)?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(INVALID_IMAGE);
+    }
+    let media_type = match attachment.format {
+        ChatImageFormat::Jpeg
+            if bytes.len() > 5
+                && bytes.starts_with(&[0xff, 0xd8, 0xff])
+                && bytes.ends_with(&[0xff, 0xd9]) =>
+        {
+            "image/jpeg"
+        }
+        ChatImageFormat::Png
+            if bytes.len() >= 45
+                && bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
+                && bytes.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82") =>
+        {
+            "image/png"
+        }
+        _ => return Err(INVALID_IMAGE),
+    };
+    Ok(ContentBlock::Image {
+        source: ImageSource {
+            source_type: ImageSourceType::Base64,
+            media_type: media_type.into(),
+            data: Some(attachment.data),
+            url: None,
+        },
+    })
 }
 
 fn check_main(session_id: &str, branch_id: &str) -> Result<(), &'static str> {
@@ -1724,6 +2005,8 @@ fn provider_rows(provider: &ManagementProvider) -> Vec<Value> {
             json!({
                 "id": provider.provider_id, "name": provider.display_name,
                 "baseURL": base_url, "modelId": model.model.model_id,
+                "supportsImageInput": model.model.capabilities.vision,
+                "contextWindow": model.model.capabilities.context_window,
             })
         })
         .collect()
@@ -1752,6 +2035,7 @@ enum Method {
     IsBusy,
     Fork,
     Submit,
+    SubmitImage,
     Stop,
     PendingQuestions,
     RespondToQuestion,
@@ -1769,6 +2053,7 @@ impl Method {
             Self::IsBusy => "session.deepchat_inputs.is_busy",
             Self::Fork => "session.fork",
             Self::Submit => "session.submit",
+            Self::SubmitImage => "session.deepchat_inputs.submit",
             Self::Stop => "session.stop",
             Self::PendingQuestions => "session.question.pending",
             Self::RespondToQuestion => "session.question.respond",
@@ -1791,7 +2076,7 @@ impl Method {
             Self::Fork => {
                 "Could not confirm a new draft conversation. Refresh the conversation list before trying again."
             }
-            Self::Submit => {
+            Self::Submit | Self::SubmitImage => {
                 "Could not confirm the message. Refresh the conversation before trying again."
             }
             Self::Stop => "Could not stop the conversation. It may have already ended.",
@@ -1861,6 +2146,13 @@ impl Runtime {
             if done {
                 let reply: Value = serde_json::from_slice(&line).map_err(|_| UNAVAILABLE)?;
                 if reply["id"].as_u64() == Some(id) {
+                    if matches!(method, Method::SubmitImage)
+                        && reply["error"]["data"]["appError"] == "session_busy"
+                    {
+                        return Err(
+                            "Wait for the current response to finish before sending an image.",
+                        );
+                    }
                     return reply.get("result").cloned().ok_or_else(|| method.failure());
                 }
                 if reply.get("method").and_then(Value::as_str).is_none() {

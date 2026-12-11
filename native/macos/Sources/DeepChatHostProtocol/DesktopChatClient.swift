@@ -15,6 +15,8 @@ public struct ChatProvider: Codable, Equatable, Sendable {
   public let name: String
   public let baseURL: String
   public let modelId: String
+  public let supportsImageInput: Bool
+  public let contextWindow: UInt64?
   public var rowID: String { "\(id)/\(modelId)" }
 }
 
@@ -24,13 +26,20 @@ public struct ChatProviderDraft: Equatable, Sendable, CustomDebugStringConvertib
   public let baseURL: String
   public let modelId: String
   public let apiKey: String?
+  public let supportsImageInput: Bool?
+  public let contextWindow: UInt64?
 
-  public init(id: String? = nil, name: String, baseURL: String, modelId: String, apiKey: String? = nil) {
+  public init(
+    id: String? = nil, name: String, baseURL: String, modelId: String, apiKey: String? = nil,
+    supportsImageInput: Bool? = nil, contextWindow: UInt64? = nil
+  ) {
     self.id = id
     self.name = name
     self.baseURL = baseURL
     self.modelId = modelId
     self.apiKey = apiKey
+    self.supportsImageInput = supportsImageInput
+    self.contextWindow = contextWindow
   }
 
   public var debugDescription: String { "ChatProviderDraft(<redacted>)" }
@@ -70,11 +79,27 @@ public struct ChatResendDraft: Codable, Equatable, Sendable, CustomDebugStringCo
   public var debugDescription: String { "ChatResendDraft(<redacted>)" }
 }
 
+public struct ChatImageAttachment: Codable, Equatable, Sendable, CustomDebugStringConvertible {
+  public enum Format: String, Codable, Sendable { case jpeg, png }
+
+  public static let maximumBytes = 1024 * 1024
+  public let data: Data
+  public let format: Format
+
+  public init(data: Data, format: Format) {
+    self.data = data
+    self.format = format
+  }
+
+  public var debugDescription: String { "ChatImageAttachment(<redacted>)" }
+}
+
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let role: String
   public let text: String
   public let sequence: UInt64
+  public let imageCount: Int?
 }
 
 public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
@@ -251,8 +276,13 @@ public final class DesktopChatClient {
     return page
   }
 
-  public func submit(sessionId: String, branchId: String = "main", text: String) throws {
-    guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text)) else {
+  public func submit(
+    sessionId: String, branchId: String = "main", text: String, attachment: ChatImageAttachment? = nil
+  ) throws {
+    if let attachment, attachment.data.isEmpty || attachment.data.count > ChatImageAttachment.maximumBytes {
+      throw HostLauncherError("Choose a JPEG or PNG image no larger than 1 MiB.")
+    }
+    guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text, attachment: attachment)) else {
       throw unexpected()
     }
   }

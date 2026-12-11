@@ -437,7 +437,7 @@ func forksResendDraftWithoutChangingSource() throws {
   }
 }
 
-private func awaitHistory(
+func awaitHistory(
   _ client: DesktopChatClient, sessionId: String, after: UInt64,
   until condition: (ChatHistory) -> Bool
 ) throws -> ChatHistory {
@@ -452,7 +452,8 @@ private func awaitHistory(
 }
 
 /// An offline OpenAI-compatible endpoint, bound to loopback on an OS-assigned port.
-private final class LocalChatModel: @unchecked Sendable {
+final class LocalChatModel: @unchecked Sendable {
+  private let expectedImage: ChatImageAttachment?
   var port: UInt16 { listener.port!.rawValue } // Established during initialization.
   private let listener: NWListener
   private let queue = DispatchQueue(label: "chat-test-model")
@@ -460,7 +461,8 @@ private final class LocalChatModel: @unchecked Sendable {
   private var pending: [NWConnection] = []
   private var finishReply: (() -> Void)?
 
-  init() throws {
+  init(expectedImage: ChatImageAttachment? = nil) throws {
+    self.expectedImage = expectedImage
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: parameters)
@@ -529,6 +531,26 @@ private final class LocalChatModel: @unchecked Sendable {
         let currentUser = messages?.last { $0["role"] as? String == "user" }
         let userContent = (currentUser?["content"] as? String)
           ?? (currentUser?["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+        if let image = self.expectedImage, request?["model"] as? String == "image-fixture",
+          userContent != "Wait for cancellation" {
+          let latestUser = messages?.last { message in
+            guard message["role"] as? String == "user" else { return false }
+            return (message["content"] as? String)?.hasPrefix("<dim-") != true
+          }
+          let parts = latestUser?["content"] as? [[String: Any]] ?? []
+          let urls = parts.compactMap { ($0["image_url"] as? [String: Any])?["url"] as? String }
+          let expected = "data:image/\(image.format.rawValue);base64,\(image.data.base64EncodedString())"
+          let caption = parts.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+          let reply: String
+          switch (urls == [expected], caption) {
+          case (true, []): reply = "Image verified"
+          case (true, ["Image caption"]): reply = "Captioned image verified"
+          case (true, ["Image after restart"]): reply = "Reopened image verified"
+          default: reply = "Image mismatch"
+          }
+          self.finishFixture(connection, delta: ["content": reply], reason: "stop")
+          return
+        }
         if userContent == "Verify edited fork" {
           let inputs = messages?.filter { $0["role"] as? String == "user" }.map { message in
             (message["content"] as? String)
