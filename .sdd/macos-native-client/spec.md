@@ -34,6 +34,10 @@ Swift App 是 macOS 桌面事实拥有者，负责窗口、菜单、生命周期
 
 协议采用 Swift App 与 Rust desktop host 之间的本机 Unix domain socket 长连接，使用长度前缀的二进制 envelope 承载 versioned JSON/MessagePack payload。Rust host 启动时由 Swift 生成一次性随机 capability token，通过受保护的 stdin/启动参数传入；连接握手校验 protocol version、product version、host build digest、nonce 和 capability scope。每个请求带 request id、deadline 和 cancellation id；事件带 monotonic sequence，断线后由 Swift 按最后序号恢复或重新建立投影。大文件不进入 envelope，只传递由 host 创建并校验的临时文件引用。错误分为 transport、protocol、authorization、validation、provider、storage、cancelled 和 internal 类别，禁止返回凭证、原始响应和本机敏感路径。关闭顺序为 stop accepting、cancel active work、flush durable state、acknowledge shutdown、等待进程退出；超时或崩溃由 Swift 标记为可恢复失败并重新启动。协议契约放在 Rust/Swift 共享生成源中，并通过兼容性版本规则演进。当前 Rust host 的 Unix socket gateway、token 帧和受界限 JSON framing 可作为迁移参考，但不是最终公共协议。
 
+事件原型以单个分支的已持久化 timeline sequence 为游标，不重编号，也不包含继承分支的历史。订阅使用独立的已认证连接；`afterSequence` 为最后确认的序号（0 表示从头），首个响应给出下一序号，且必须先于任何通知；超前游标拒绝。回放与实时投递使用同一轻量元数据投影，不读取或发送消息正文、工具结果或凭证。分支观察器仅推进高水位，不等待 socket 写入。回放保留最新 4096 条；超过窗口时先发送闭区间 gap，再从窗口内继续，客户端可据此重建投影。取消订阅、断线或宿主退出都释放连接的订阅。未连接 runtime 的探针不宣告事件能力。
+
+原型以显式启动选项在同一个 app-server 产品 profile 进程中装载 desktop listener；其认证 token 不与 Electron gateway 混用。当前 app-server 仍需要一个独立的、私有目录内的 Unix listener，原型禁止开启 WebSocket；该内部入口不是 Swift 产品协议，正式替代走 desktop listener。
+
 ### JavaScript、插件与浏览器能力
 
 macOS 版本不保留 Node/Electron 主进程。browser overlay 使用 WKWebView，并继续通过独立来源、权限确认和受控 host bridge 隔离网页内容；不把 WKWebView 当作主应用权限边界。插件优先采用 rutis/dim plugin 方案，以 Rust plugin capability、版本握手、权限和生命周期作为事实边界。CLI/local-control 优先由 Rust 原生 control plane 提供；仍需执行 JavaScript 的兼容入口再评估 `rquickjs`、`moejs` 或受控独立 runtime。若直接提供原生转发层，必须保持现有本机调用者校验、能力范围、批准关联、文件边界和退出清理语义。

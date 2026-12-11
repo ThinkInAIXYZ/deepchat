@@ -64,16 +64,16 @@
   - 已实现 handshake、ping、cancel（目前只回执）；Rust 单测与 Swift↔Rust 端到端测试通过。
 - [x] Swift 客户端探针：`native/macos` Swift Package（`DeepChatHostProtocol`），含帧编解码、token 生成、阻塞式 Unix socket 客户端（关闭 SIGPIPE）。
 - [x] 事件帧合同：Swift/Rust 已实现 `subscribe`、`unsubscribe`、`event`、`gap`，sequence 使用 `u64`/`UInt64`，事件 payload 支持任意 JSON；standalone host 在尚未接 runtime 时返回明确错误。
-- [ ] 原型补齐：将事件订阅连接到 `desktop_events` runtime registry，并实现 sequence 回放、gap 和连接断开清理。
-- [ ] 请求级取消语义、build digest 校验。
-- [ ] 将 desktop-server 接入 app-server 进程（当前为独立子命令，未连接 dim runtime）。
+- [x] 在同一 app-server 进程中接入认证事件监听；已用 SQLite 验证回放窗口、gap 和取消，并用独立宿主进程验证历史、实时和断线续订。保留独立探针和 Electron 启动路径。
+- [ ] 请求级取消语义、build digest 校验，以及去除原型对内部 app-server listener 的依赖。
 - [ ] 在真实 Electron profile 副本上验证数据库、safeStorage、native profile 和 provider migration。
-- [x] 已验证 Rust host 启动超时/早退、协议不兼容、cancel 回执、stdin 关闭优雅退出，以及 Swift 静默 socket 对端 deadline。
+- [x] 已验证 Rust host 早退、协议不兼容、stdin 关闭优雅退出，以及 Swift 静默 socket 对端超时。
+- [ ] 补齐宿主启动超时、强制终止和进程崩溃后恢复的验收。
 - 完成条件：原型证明关键风险可解决，再进入正式实现；否则回到对应设计切片。
 
 ### 8. 分阶段实现
 
-- [x] 先实现 Rust desktop host 稳定协议和 Swift 宿主生命周期。
+- [ ] 将 desktop host 协议和 Swift 宿主生命周期从原型推进到可发布实现。
 - [ ] 再实现数据访问投影、provider/auth、会话和普通聊天。
 - [ ] 逐项迁移 agent/ACP、MCP、media、OCR、computer use、workspace、memory、plugins/skills、sync/backup、CLI 和 overlay。
 - [ ] 最后切换 macOS 发布产物并停止 Electron macOS 发布。
