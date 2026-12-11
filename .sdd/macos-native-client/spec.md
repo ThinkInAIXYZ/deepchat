@@ -62,6 +62,10 @@ Swift 与 Electron 使用同一 bundle ID、版本号和发布渠道。允许引
 
 功能兼容以行为契约为准，而不是 Vue 组件复刻。必须保持凭证不泄露、会话归属、流式输出、取消、恢复、历史分页、文件边界、批准状态、同步恢复和辅助功能语义。
 
+先交付可独立验收的文字聊天闭环：原生窗口使用独立开发 profile，在不读取 Electron 用户数据的情况下配置自定义 OpenAI 兼容模型、新建/重开会话、发送与停止、读取持久化角色文本和失败状态，重启后可恢复。Swift 只调用已认证的白名单 desktop 操作，宿主复用 app-server 的产品语义，不暴露通用 RPC 或凭证读取。历史游标应用于持久化投影，不从元数据事件还原正文。此闭环不代表已经兼容旧 profile、完整 provider 库或 agent 工具交互。
+
+配置迁移先在独立预览中验证最小闭环：用户通过系统文件选择器显式选取闭合的明文 `agent.db` 副本；导入器只读验证格式，在写入前预览支持的已启用 OpenAI-compatible provider、模型与 endpoint。用户确认所选行并按需重填 API key，通过已有配置写入边界保存；不从源库读取或导入凭证，不扫描默认目录。源文件和 sidecar 不得改变；不支持的版本、加密或非完整副本明确拒绝。重复选择只更新预览，不自动覆盖配置；此阶段不导入历史或恢复第三方登录。
+
 ## macOS 基线
 
 最低 macOS 跟随当前 Electron 主版本：`electron` 43.8.3 的官方 README 写明支持 macOS Monterey (12) 及以上，因此 Swift 客户端的部署目标为 macOS 12。SwiftUI/AppKit、Sparkle、Rust host 和 computer-use 权限 API 必须在 macOS 12 上可用，或提供运行时降级。发布形态为 universal binary（Intel + Apple Silicon）。

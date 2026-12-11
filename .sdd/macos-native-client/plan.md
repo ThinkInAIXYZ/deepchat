@@ -4,7 +4,7 @@
 
 ## 目标与边界
 
-从现有 `dev` 基线规划并实现 macOS Swift/SwiftUI 客户端，使其替代 macOS Electron 壳，Linux/Windows 继续使用 Electron。当前处于第 7 节协议原型阶段。
+从现有 `dev` 基线规划并实现 macOS Swift/SwiftUI 客户端，使其替代 macOS Electron 壳，Linux/Windows 继续使用 Electron。已通过独立开发版的原生文字聊天验收，正在推进第 8 节的可用性与迁移切片；尚未达到 macOS Electron 替代验收。
 
 ## 实施切片
 
@@ -74,7 +74,10 @@
 ### 8. 分阶段实现
 
 - [ ] 将 desktop host 协议和 Swift 宿主生命周期从原型推进到可发布实现。
-- [ ] 再实现数据访问投影、provider/auth、会话和普通聊天。
+- [x] 独立预览 profile 的 OpenAI-compatible 原生文字聊天：配置模型、选择工作区、新建会话、发送、流式回复、停止、脱敏失败、退出后恢复。
+  - Apple Silicon 签名开发 `.app` 用隔离本地模型验证配置、新建、发送、停止、退出清理及重启恢复；真实 Rust 宿主集成测试覆盖流式输出与脱敏失败。未打开 Electron 用户数据。
+- [ ] 补齐会话重命名、可逆归档，以及宿主异常退出与重连。
+- [ ] 先用用户显式选择的闭合明文配置备份验证配置迁移，仅预览支持的启用模型与 endpoint，不导入或自动解密密钥；之后另验历史、加密备份及凭证。
 - [ ] 逐项迁移 agent/ACP、MCP、media、OCR、computer use、workspace、memory、plugins/skills、sync/backup、CLI 和 overlay。
 - [ ] 最后切换 macOS 发布产物并停止 Electron macOS 发布。
 - 完成条件：功能矩阵全部通过真实 macOS 验收，Electron→Swift migration 和 Sparkle 更新闭环完成。
@@ -84,7 +87,7 @@
 - Rust：`rustup run 1.98.1 cargo test --manifest-path native/dim-host/Cargo.toml --bin deepchat-dim-host desktop_`（默认 stable 为 1.95 时低于 crate 要求的 1.98）。
 - Swift：先 `rustup run 1.98.1 cargo build --manifest-path native/dim-host/Cargo.toml`，再在 `native/macos` 下执行 `swift build --build-tests`，然后 `DEEPCHAT_DIM_HOST=<path>/native/dim-host/target/debug/deepchat-dim-host swift test`。
   - 当前验证环境为 Xcode 27.2（`/Applications/Xcode.app/Contents/Developer`），测试使用 Swift Testing；仅 Command Line Tools 环境仍可能需要先 build 再 `--skip-build`。
-  - 正式 App target、签名、公证和 CI 仍需在完整 Xcode/macOS runner 上完成。
+  - 开发 `.app` 用 `sh native/macos/build-dev-app.sh` 生成；正式 bundle identity、Developer ID 签名、公证和 CI 尚未接入。
 
 ## 依赖
 
