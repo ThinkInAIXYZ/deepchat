@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync
 } from 'node:fs'
 import os from 'node:os'
@@ -286,5 +287,134 @@ describe('ToolchainService', () => {
     service.gcUnreachableTrees()
     expect(existsSync(previous)).toBe(true)
     expect(existsSync(pin)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a managed version a custom symlink uses', () => {
+    const { service, userDataDir } = createService()
+    const pin = path.join(userDataDir, 'toolchains', 'node', NODE_PIN)
+    const previous = path.join(userDataDir, 'toolchains', 'node', 'v22.14.0')
+    const customLink = path.join(userDataDir, 'custom-node')
+    seedNodeTree(pin)
+    seedNodeTree(previous)
+    symlinkSync(path.join(previous, 'bin', 'node'), customLink)
+
+    service.setSource('node', { source: 'custom', customPath: customLink })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(previous)).toBe(true)
+    expect(existsSync(customLink)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a managed entry that is a symlink', () => {
+    const { service, userDataDir } = createService()
+    const pin = path.join(userDataDir, 'toolchains', 'node', NODE_PIN)
+    const alias = path.join(userDataDir, 'toolchains', 'node', 'v22.14.0')
+    seedNodeTree(pin)
+    symlinkSync(pin, alias)
+    const customPath = path.join(alias, 'bin', 'node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(customPath)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps the alias an external link goes through', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    const target = path.join(nodeRoot, 'v20.19.0')
+    const alias = path.join(nodeRoot, 'v22.14.0')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(target)
+    symlinkSync(target, alias)
+    const customLink = path.join(userDataDir, 'custom-node')
+    symlinkSync(path.join(alias, 'bin', 'node'), customLink)
+
+    service.setSource('node', { source: 'custom', customPath: customLink })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(alias)).toBe(true)
+    expect(existsSync(customLink)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps an alias behind a directory link', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    const target = path.join(nodeRoot, 'v20.19.0')
+    const alias = path.join(nodeRoot, 'v22.14.0')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(target)
+    symlinkSync(target, alias)
+    const customDir = path.join(userDataDir, 'custom-node-dir')
+    symlinkSync(alias, customDir)
+    const customPath = path.join(customDir, 'bin', 'node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(alias)).toBe(true)
+    expect(existsSync(customPath)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a version reached through a link and ..', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    const target = path.join(nodeRoot, 'v20.19.0')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(target)
+    const external = path.join(userDataDir, 'external')
+    mkdirSync(external)
+    // Written as raw link targets: `..` applies after `pivot` is resolved.
+    symlinkSync('../toolchains/node/v20.19.0/bin', path.join(external, 'pivot'))
+    symlinkSync('pivot/../bin/node', path.join(external, 'custom-node'))
+    const customPath = path.join(external, 'custom-node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(target)).toBe(true)
+    expect(existsSync(customPath)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a version a link passes through with ..', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    const passedThrough = path.join(nodeRoot, 'v22.14.0')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(passedThrough)
+    seedNodeTree(path.join(nodeRoot, 'v20.19.0'))
+    const external = path.join(userDataDir, 'external')
+    mkdirSync(external)
+    symlinkSync(
+      '../toolchains/node/v22.14.0/../v20.19.0/bin/node',
+      path.join(external, 'custom-node')
+    )
+    const customPath = path.join(external, 'custom-node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(passedThrough)).toBe(true)
+    expect(existsSync(customPath)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a version link followed by ..', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(path.join(nodeRoot, 'v20.19.0'))
+    mkdirSync(path.join(nodeRoot, 'v20.19.0', 'subdir'))
+    const alias = path.join(nodeRoot, 'v21-alias')
+    symlinkSync('v20.19.0/subdir', alias)
+    const external = path.join(userDataDir, 'external')
+    mkdirSync(external)
+    symlinkSync('../toolchains/node/v21-alias/../bin/node', path.join(external, 'custom-node'))
+    const customPath = path.join(external, 'custom-node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(alias)).toBe(true)
+    expect(existsSync(customPath)).toBe(true)
   })
 })

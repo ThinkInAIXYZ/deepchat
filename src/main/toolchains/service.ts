@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import logger from '@shared/logger'
 import type {
@@ -157,8 +157,7 @@ export class ToolchainService {
       if (selection?.source === 'managed' && selection.version) {
         roots.push(managedKindRoot(this.options.userDataDir, kind, selection.version))
       }
-      const customTree = managedTreeForCustomPath(this.options.userDataDir, kind, selection)
-      if (customTree) roots.push(customTree)
+      roots.push(...managedTreesForCustomPath(this.options.userDataDir, kind, selection))
       return roots
     })
     gcUnreachableToolchainTrees(this.options.userDataDir, keep, {
@@ -1097,22 +1096,76 @@ function publicSelection(selection: ToolchainSelection): ToolchainSelection {
   return rest
 }
 
-function managedTreeForCustomPath(
+// The managed version entries a custom path uses: every entry it passes
+// through while it is resolved, since each of them may be a symlink the saved
+// path needs.
+function managedTreesForCustomPath(
   userDataDir: string,
   kind: ToolchainKind,
   selection: ToolchainSelection | undefined
-): string | null {
-  if (selection?.source !== 'custom' || !selection.customPath) return null
+): string[] {
+  if (selection?.source !== 'custom' || !selection.customPath) return []
   const kindRoot = path.resolve(path.join(managedRootDir(userDataDir), kind))
-  const relative = path.relative(kindRoot, path.resolve(selection.customPath))
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
-  const version = relative.split(path.sep)[0]
-  if (!version) return null
+  const roots = [kindRoot]
   try {
-    return managedKindRoot(userDataDir, kind, version)
-  } catch {
-    return null
+    const realKindRoot = realpathSync(kindRoot)
+    if (realKindRoot !== kindRoot) roots.push(realKindRoot)
+  } catch {}
+  const trees = new Set<string>()
+  for (const candidate of pathsAlongSymlinks(selection.customPath)) {
+    for (const root of roots) {
+      const relative = path.relative(root, candidate)
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
+      try {
+        trees.add(managedKindRoot(userDataDir, kind, relative.split(path.sep)[0]))
+      } catch {}
+    }
   }
+  return [...trees]
+}
+
+// Resolves `target` the way realpath does: path components are taken one at a
+// time, a symlink's target is put back in front of the rest as raw components,
+// and `..` steps back from the part already resolved. Returns every entry the
+// resolution passes through, symlinks included, ending with the resolved path.
+// Missing components are kept as written; resolution stops after 40 links, as
+// a symlink loop would.
+function pathsAlongSymlinks(target: string): string[] {
+  const split = (value: string): string[] =>
+    value.split(path.sep === '\\' ? /[\\/]/ : '/').filter(Boolean)
+  const paths: string[] = []
+  let current = process.cwd()
+  let remaining = split(target)
+  if (path.isAbsolute(target)) {
+    current = path.parse(target).root
+    remaining = split(target.slice(current.length))
+  }
+  let links = 0
+  while (remaining.length > 0) {
+    const [part, ...rest] = remaining
+    remaining = rest
+    if (part === '.') continue
+    if (part === '..') {
+      current = path.dirname(current)
+      continue
+    }
+    const next = path.join(current, part)
+    paths.push(next)
+    let link: string
+    try {
+      link = readlinkSync(next)
+    } catch {
+      current = next
+      continue
+    }
+    if (++links > 40) return paths
+    if (path.isAbsolute(link)) {
+      current = path.parse(link).root
+      link = link.slice(current.length)
+    }
+    remaining = [...split(link), ...remaining]
+  }
+  return paths
 }
 
 function isRetryableInspectFailure(result: ReturnType<typeof spawnSync>): boolean {
