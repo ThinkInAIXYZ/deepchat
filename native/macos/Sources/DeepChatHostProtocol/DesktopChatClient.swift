@@ -125,6 +125,11 @@ public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
   public let name: String?
 }
 
+public struct ChatPendingApproval: Codable, Equatable, Identifiable, Sendable {
+  public let id: String
+  public let toolName: String
+}
+
 public struct ChatPendingQuestion: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let requestId: String
@@ -169,6 +174,7 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public let toolActivity: [ChatToolActivity]?
   public let toolActivityTruncated: Bool?
   public let pendingQuestions: [ChatPendingQuestion]?
+  public var pendingApprovals: [ChatPendingApproval]? = nil
   /// Nil for partial pages or hosts without a queue projection; empty when no text is queued.
   public var queuedInputs: [ChatQueuedInput]? = nil
   /// A published manual command that is still active, only on the tail page.
@@ -334,7 +340,10 @@ public final class DesktopChatClient {
     guard case .history(let page) = try call(.history(sessionId: sessionId, branchId: branchId, after: after)) else {
       throw unexpected()
     }
+    let approvals = page.pendingApprovals ?? []
     guard page.through >= after, !page.hasMore || page.through > after,
+      approvals.count <= 16, Set(approvals.map(\.id)).count == approvals.count,
+      approvals.isEmpty || (!page.hasMore && page.isRunning),
       page.messages.allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
       (page.toolActivity ?? []).allSatisfy({ $0.sequence > after && $0.sequence <= page.through }),
       !page.hasMore || ((page.pendingQuestions ?? []).isEmpty && page.queuedInputs == nil && page.compactionSequence == nil),
@@ -423,6 +432,13 @@ public final class DesktopChatClient {
 
   public func stop(sessionId: String, branchId: String = "main") throws {
     guard case .stop = try call(.stop(sessionId: sessionId, branchId: branchId)) else { throw unexpected() }
+  }
+
+  /// Decline one live tool request in this conversation. Does not change tool policy.
+  public func denyApproval(sessionId: String, branchId: String = "main", approvalId: String) throws {
+    guard case .denyApproval = try call(
+      .denyApproval(sessionId: sessionId, branchId: branchId, approvalId: approvalId), timeBudget: 3)
+    else { throw unexpected() }
   }
 
   /// Pass nil answers to decline without sending an answer to the model.

@@ -644,6 +644,14 @@ private struct ChatWindow: View {
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 8) {
+          if let approval = store.approvals.first, !isLoading, !session.isArchived {
+            ToolApprovalDock(toolName: approval.toolName, canDeny: !store.busy) {
+              Task { await store.denyApproval(sessionID: session.id, approvalID: approval.id) }
+            }
+            .id(approval.id)
+            .frame(maxWidth: ChatMetrics.contentWidth)
+            .padding(.horizontal, 26)
+          }
           if let pending = store.questions.first, !isLoading {
             HStack {
               Label("Agent is waiting for input", systemImage: "questionmark.bubble")

@@ -213,6 +213,11 @@ pub enum ChatAction {
         call_id: String,
         answers: Option<Vec<ChatQuestionAnswer>>,
     },
+    DenyApproval {
+        session_id: String,
+        branch_id: String,
+        approval_id: String,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -269,6 +274,7 @@ impl ChatAction {
             Self::RemoveQueuedInput { .. } => ChatResultKind::RemoveQueuedInput,
             Self::Stop { .. } => ChatResultKind::Stop,
             Self::RespondToQuestion { .. } => ChatResultKind::RespondToQuestion,
+            Self::DenyApproval { .. } => ChatResultKind::DenyApproval,
         }
     }
 }
@@ -323,6 +329,7 @@ pub enum ChatResultKind {
     RemoveQueuedInput,
     Stop,
     RespondToQuestion,
+    DenyApproval,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

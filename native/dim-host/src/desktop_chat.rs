@@ -15,19 +15,21 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dim_agent_capabilities::{
+    agent_loop::AgentLoop,
+    approval::Approval,
     context_model::{adopted_config, output_allowance},
     context_preparation::{ContextOpError, ContextPreparation},
 };
 use dim_agent_runtime::{
-    CollaborationRole, InputSnapshot, ModelProgress, PermissionPolicy, QueryFilter, QueryOperand,
-    QueryOrder, QueryOrderKey, QueryOutput, QueryPage, QueryPick, QuerySelect, QuerySpec,
-    SessionConfig, TimelineKey, TimelineQueryDirection, TimelineReadScope, TimelineReadSegment,
-    TimelineStore,
+    CollaborationRole, InputSnapshot, LoopPhase, LoopState, ModelProgress, PermissionPolicy,
+    QueryFilter, QueryOperand, QueryOrder, QueryOrderKey, QueryOutput, QueryPage, QueryPick,
+    QuerySelect, QuerySpec, QueryValue, SessionConfig, TimelineKey, TimelineQueryDirection,
+    TimelineReadScope, TimelineReadSegment, TimelineStore,
 };
 use dim_agent_types::{
-    CatalogCapabilities, ContentBlock, EventKind, ImageSource, ImageSourceType, InputBlock,
-    InputMessageData, InputMode, Message, MessagePart, ModelConfiguration, Role, TurnOutcome,
-    UserInput,
+    ApprovalDecision, BranchSource, CatalogCapabilities, ContentBlock, EventKind, ImageSource,
+    ImageSourceType, InputBlock, InputMessageData, InputMode, Message, MessagePart,
+    ModelConfiguration, Role, TurnOutcome, UserInput,
 };
 use dim_app_server::{
     AgentIndex,
@@ -62,6 +64,11 @@ const DEFAULT_CONTEXT_WINDOW: u64 = 8192;
 const DEFAULT_MAX_OUTPUT: u64 = 2048;
 const IMAGE_CONTEXT_REQUIRED: &str = "Set a model context window large enough for image input.";
 const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
+const APPROVAL_READ_TIMEOUT: Duration = Duration::from_millis(750);
+const APPROVAL_DENY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_PENDING_APPROVALS: usize = 16;
+const APPROVAL_NOT_PENDING: &str = "This tool request is no longer pending.";
+const APPROVAL_DENIAL_UNCONFIRMED: &str = "Could not confirm that the tool request was denied.";
 const CONTEXT_USAGE_TIMEOUT: Duration = Duration::from_millis(750);
 const SUBMISSION_RECEIPT_TIMEOUT: Duration = Duration::from_millis(750);
 const COMPACTION_BEGIN_TIMEOUT: Duration = Duration::from_secs(4);
@@ -583,6 +590,16 @@ impl Chat {
                 self.respond_to_question(&session_id, &request_id, &call_id, answers)
                     .await
             }
+            ChatAction::DenyApproval {
+                session_id,
+                branch_id,
+                approval_id,
+            } => tokio::time::timeout(
+                APPROVAL_DENY_TIMEOUT,
+                self.deny_approval(&session_id, &branch_id, &approval_id),
+            )
+            .await
+            .unwrap_or(Err(APPROVAL_DENIAL_UNCONFIRMED)),
         }
     }
 
@@ -626,6 +643,34 @@ impl Chat {
             .await?
             .call(Method::RespondToQuestion, params)
             .await?;
+        Ok(Value::Null)
+    }
+
+    async fn deny_approval(&self, session_id: &str, branch_id: &str, id: &str) -> ChatResult {
+        check_main(session_id, branch_id)?;
+        if !is_runtime_approval_id(id) {
+            return Err(APPROVAL_NOT_PENDING);
+        }
+        // Serialize with desktop archive/delete and competing answers. Stop
+        // stays independent, and Approval rejects an interrupted tool batch.
+        let _mutation = self.chat_mutations.lock().await;
+        self.chat_config(session_id).await?;
+        let key = TimelineKey {
+            session_id: session_id.into(),
+            branch_id: branch_id.into(),
+        };
+        let store = self.store.timeline_store();
+        let through = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        let Some((approval, _)) = self
+            .approval_snapshot(&*store, &key, through, Some(id))
+            .await?
+        else {
+            return Err(APPROVAL_NOT_PENDING);
+        };
+        approval
+            .respond(id, ApprovalDecision::Deny)
+            .await
+            .map_err(|_| APPROVAL_DENIAL_UNCONFIRMED)?;
         Ok(Value::Null)
     }
 
@@ -1657,6 +1702,20 @@ impl Chat {
             None
         };
         let running = initially_running || self.is_running(&session_id, &branch_id).await?;
+        let pending_approvals = if through == head && running {
+            tokio::time::timeout(
+                APPROVAL_READ_TIMEOUT,
+                self.approval_snapshot(&*store, &key, through, None),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .map(|(_, approvals)| approvals)
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let compaction_sequence = (through == head)
             .then(|| self.compactions.sequence(&session_id, through))
             .flatten();
@@ -1665,9 +1724,161 @@ impl Chat {
             "isRunning": running, "failure": failure,
             "liveText": (!live_text.is_empty()).then_some(live_text),
             "toolActivity": activity.rows, "toolActivityTruncated": activity.truncated,
-            "pendingQuestions": questions, "queuedInputs": queued_inputs,
+            "pendingQuestions": questions, "pendingApprovals": pending_approvals,
+            "queuedInputs": queued_inputs,
             "compactionSequence": compaction_sequence,
         }))
+    }
+
+    /// Gets the waiting service from a loaded, public, supported main branch.
+    /// Unlike command RPCs, this never acquires or restores a session.
+    fn live_approval(&self, key: &TimelineKey, through: u64) -> Option<(Arc<Approval>, String)> {
+        let (owner, session) = self.index.session(&key.session_id)?;
+        if owner.owner.is_some() || !supported_chat(session.config()) {
+            return None;
+        }
+        let status = session.state(&key.branch_id).ok()?;
+        if !status.running || status.stopping || status.closed || status.failure.is_some() {
+            return None;
+        }
+        let publication = session.publication(&key.branch_id).ok()?;
+        if publication.sequence() != through
+            || publication.has_pending()
+            || publication.failure().is_some()
+        {
+            return None;
+        }
+        let turn = session.service::<AgentLoop>(&key.branch_id).ok()?.state();
+        if turn.phase != LoopPhase::Running {
+            return None;
+        }
+        Some((
+            session.service::<Approval>(&key.branch_id).ok()?,
+            turn.turn_id?,
+        ))
+    }
+
+    async fn approval_snapshot(
+        &self,
+        store: &dyn TimelineStore,
+        key: &TimelineKey,
+        through: u64,
+        only_id: Option<&str>,
+    ) -> Result<Option<(Arc<Approval>, Vec<Value>)>, &'static str> {
+        if through == 0 || self.is_archived(&key.session_id)? {
+            return Ok(None);
+        }
+        let Some((approval, turn)) = self.live_approval(key, through) else {
+            return Ok(None);
+        };
+        let mut ids = Vec::new();
+        // replay holds the Approval lock: copy only bounded, trusted IDs. Do
+        // not clone the input, reason, or any other request fields.
+        approval.replay(|request| {
+            let id = &request.approval_id;
+            if ids.len() < MAX_PENDING_APPROVALS
+                && only_id.is_none_or(|only_id| id == only_id)
+                && is_runtime_approval_id(id)
+                && matches!(&request.source, BranchSource::Tool { turn_id, .. } if turn_id == &turn)
+            {
+                ids.push(json!(id));
+            }
+        });
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let field = |path: &str| QueryOperand::Field { path: path.into() };
+        // The live service can register a request before the flush. Conversely,
+        // a published terminal response may not have been dispatched yet.
+        // Select only identities whose latest fact at this cutoff is a request.
+        let reply = store
+            .query(
+                &main_prefix(key, through),
+                &QuerySpec {
+                    filter: Some(QueryFilter::And {
+                        conditions: vec![
+                            QueryFilter::In {
+                                value: field("kind"),
+                                values: [
+                                    "approval/request",
+                                    "approval/respond",
+                                    "approval/cancelled",
+                                ]
+                                .into_iter()
+                                .map(Value::from)
+                                .collect(),
+                            },
+                            QueryFilter::In {
+                                value: field("data.approval_id"),
+                                values: ids,
+                            },
+                        ],
+                    }),
+                    select: QuerySelect::Fields {
+                        fields: vec![
+                            "kind".into(),
+                            "data.approval_id".into(),
+                            "parent_call_id".into(),
+                        ],
+                    },
+                    group_by: vec!["data.approval_id".into()],
+                    pick: Some(QueryPick::Last),
+                    order_by: vec![],
+                },
+                Some(&QueryPage {
+                    limit: NonZeroU64::new(MAX_PENDING_APPROVALS as u64).unwrap(),
+                    after: None,
+                }),
+            )
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let QueryOutput::Rows { rows } = reply.result else {
+            return Err(UNAVAILABLE);
+        };
+        if reply.next.is_some() {
+            return Err(UNAVAILABLE);
+        }
+        let published = rows
+            .iter()
+            .filter_map(|row| match row.values.as_slice() {
+                [
+                    QueryValue::Value {
+                        value: Value::String(kind),
+                    },
+                    QueryValue::Value {
+                        value: Value::String(id),
+                    },
+                    QueryValue::Missing,
+                ] if kind == "approval/request" => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        // Recheck the same service and fixed head after I/O, then read live
+        // again: no resolved or cancelled request should be revived by history.
+        if self.is_archived(&key.session_id)?
+            || self
+                .live_approval(key, through)
+                .is_none_or(|(live, live_turn)| !Arc::ptr_eq(&live, &approval) || live_turn != turn)
+        {
+            return Ok(None);
+        }
+        let mut pending = Vec::new();
+        approval.replay(|request| {
+            if published.contains(&&request.approval_id) {
+                let name = request.call.name.as_str();
+                let name = if !name.is_empty()
+                    && name.len() <= 128
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    }) {
+                    name
+                } else {
+                    "Unknown tool"
+                };
+                pending.push(json!({"id": request.approval_id, "toolName": name}));
+            }
+        });
+        Ok((!pending.is_empty()).then_some((approval, pending)))
     }
 
     async fn pending_questions(
@@ -2162,6 +2373,17 @@ fn question_rows(input: &Value) -> Option<Vec<Value>> {
 struct ToolActivityPage {
     rows: Vec<Value>,
     truncated: bool,
+}
+
+fn is_runtime_approval_id(id: &str) -> bool {
+    id.len() == 36
+        && uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+            uuid.get_version_num() == 4
+                && uuid
+                    .hyphenated()
+                    .encode_lower(&mut uuid::Uuid::encode_buffer())
+                    == id
+        })
 }
 
 fn valid_activity_field(value: &str) -> bool {

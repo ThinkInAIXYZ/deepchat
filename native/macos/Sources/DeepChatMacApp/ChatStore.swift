@@ -19,6 +19,8 @@ final class ChatStore: ObservableObject {
   @Published private(set) var tools: [AgentToolRow] = []
   @Published private(set) var toolActivityTruncated = false
   @Published private(set) var questions: [ChatPendingQuestion] = []
+  @Published private(set) var approvals: [ChatPendingApproval] = []
+  private var approvalRevision: UInt64 = 0
   @Published private(set) var queuedInputs: [ChatQueuedInput]?
   @Published private(set) var contextUsage: ChatContextUsage?
   @Published private var compactions: [String: Compaction] = [:]
@@ -57,6 +59,7 @@ final class ChatStore: ObservableObject {
     liveText = nil
     pendingSends.removeAll()
     questions = []
+    approvals = []
     queuedInputs = nil
     contextUsage = nil
     error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
@@ -614,8 +617,28 @@ final class ChatStore: ObservableObject {
     do {
       try await host.withClient { client, _ in try client.stop(sessionId: id) }
       pendingSends[id] = nil
+      approvalRevision &+= 1
+      if historySessionID == id { approvals = [] }
     } catch {
       self.error = Self.describe(error)
+    }
+  }
+
+  func denyApproval(sessionID: String, approvalID: String) async {
+    guard ready, !busy, generating, selectedSessionID == sessionID, historySessionID == sessionID,
+      selectedSession?.isArchived == false, approvals.contains(where: { $0.id == approvalID })
+    else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      try await host.withClient { client, _ in
+        try client.denyApproval(sessionId: sessionID, approvalId: approvalID)
+      }
+      approvalRevision &+= 1
+      if historySessionID == sessionID { approvals.removeAll { $0.id == approvalID } }
+    } catch {
+      if selectedSessionID == sessionID { self.error = Self.describe(error) }
     }
   }
 
@@ -659,6 +682,7 @@ final class ChatStore: ObservableObject {
     toolRows.removeAll()
     toolActivityTruncated = false
     questions = []
+    approvals = []
     queuedInputs = nil
     contextUsage = nil
     cursor = 0
@@ -673,6 +697,7 @@ final class ChatStore: ObservableObject {
     do {
       while !Task.isCancelled && selectedSessionID == id {
         let after = cursor
+        let approvalSnapshot = approvalRevision
         let page = try await host.withClient { client, _ in
           try client.history(sessionId: id, after: after)
         }
@@ -700,6 +725,10 @@ final class ChatStore: ObservableObject {
         liveText = page.hasMore ? nil : page.liveText
         let currentQuestions = page.hasMore ? [] : (page.pendingQuestions ?? [])
         if currentQuestions != questions { questions = currentQuestions }
+        if approvalSnapshot == approvalRevision {
+          let currentApprovals = page.isRunning ? (page.pendingApprovals ?? []) : []
+          if currentApprovals != approvals { approvals = currentApprovals }
+        }
         if !page.hasMore, page.queuedInputs != queuedInputs { queuedInputs = page.queuedInputs }
         if let pending = pendingSends[id],
           page.isRunning || page.failure != nil
@@ -761,6 +790,7 @@ final class ChatStore: ObservableObject {
     } catch {
       guard !Task.isCancelled, selectedSessionID == id else { return }
       questions = []
+      approvals = []
       queuedInputs = nil
       contextUsage = nil
       self.error = Self.describe(error)

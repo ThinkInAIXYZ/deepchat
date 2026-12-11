@@ -70,6 +70,10 @@ In **New Chat**, open **Options** and turn on **Allow Agent to Ask Questions** t
 input. The timeline shows tool status. When prompted, use **Review Question…** to answer or decline,
 or stop generation to cancel the request. This mode does not enable file, shell, or network tools.
 
+If a tool waits for permission, the panel above the composer shows the current request. Use **Deny**
+to decline that request, or **Stop** to interrupt the turn. This preview does not grant permission
+from the panel or replay approvals from history.
+
 While a reply is generating, type a follow-up and press Tab in the editor or choose **Queue
 Message**. The queued list is separate from the transcript. Removing a waiting item does not stop
 the current reply. When available, the estimated context usage appears below the composer and

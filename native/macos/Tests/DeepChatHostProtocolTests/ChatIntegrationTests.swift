@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import Testing
@@ -643,6 +644,152 @@ func stopsManualCompactionWithoutAddingOrReplayingInput() throws {
   #expect(!fixture.waitForPendingRequest(timeout: 0))
 }
 
+@Test(.enabled(if: hostPath != nil))
+func deniesOnlyTheCurrentNativeToolApproval() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-approve-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let fixture = try LocalChatModel(offersApprovalTool: true)
+  let profile = directory.appendingPathComponent("profile")
+  try FileManager.default.createDirectory(
+    at: profile, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  let config = #"{"mcpServers":{"approval_fixture":{"type":"http","url":"http://127.0.0.1:\#(fixture.port)/mcp"}}}"#
+  try Data(config.utf8).write(to: profile.appendingPathComponent("mcp.json"))
+  let runtime = directory.appendingPathComponent("runtime.sock").path
+  let launcher = HostLauncher(binaryPath: try #require(hostPath),
+    socketPath: directory.appendingPathComponent("desktop.sock").path,
+    appServerArguments: [
+      "--unix", runtime,
+      "--home", directory.appendingPathComponent("state").path,
+      "--product-home", profile.path,
+    ])
+  defer { launcher.stop() }
+  try launcher.start(timeout: 15).close()
+  let client = DesktopChatClient(launcher: launcher)
+  let provider = try client.saveProvider(ChatProviderDraft(name: "Approval fixture",
+    baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture"))
+  let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  let session = try client.createSession(cwd: directory.path, model: model)
+  let other = try client.createSession(cwd: directory.path, model: model)
+  try admitApprovalFixtureToReadOnlyPolicy(runtime: runtime, sessionId: session.id)
+
+  func requestApproval(after initialHead: UInt64) throws -> ChatPendingApproval {
+    var head = initialHead
+    let deadline = ProcessInfo.processInfo.systemUptime + 5
+    // The MCP catalog reconciles after session activation; let the model confirm it sees the tool.
+    repeat {
+      try client.submit(sessionId: session.id, text: "Verify native tool approval")
+      let page = try awaitHistory(client, sessionId: session.id, after: head) {
+        $0.pendingApprovals?.count == 1 ||
+          (!$0.isRunning && ($0.failure != nil || $0.messages.contains { $0.role == "assistant" }))
+      }
+      if let approval = page.pendingApprovals?.first {
+        let peer = try RawDesktopPeer(launcher, capabilities: ["chat"])
+        try peer.send(.chat(requestId: "fixture-approval-history", action: .history(
+          sessionId: session.id, branchId: "main", after: head)))
+        let payload = try peer.receive()
+        #expect(!String(decoding: payload, as: UTF8.self).contains("fixture-unpublished-approval-value"))
+        let response = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        let result = try #require(response["result"] as? [String: Any])
+        let rows = try #require(result["pendingApprovals"] as? [[String: String]])
+        #expect(rows == [["id": approval.id, "toolName": approval.toolName]])
+        #expect(approval.toolName == approvalFixtureTool)
+        return approval
+      }
+      try #require(page.messages.contains { $0.text == "Fixture tool not ready" },
+        "Unexpected fixture result: \(page)")
+      head = page.through
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    throw HostLauncherError("Fixture tool was not mounted")
+  }
+
+  let first = try requestApproval(after: try client.history(sessionId: session.id).through)
+  #expect(fixture.approvalToolCallCount == 0)
+  #expect(throws: HostLauncherError.self) {
+    try client.denyApproval(sessionId: other.id, approvalId: first.id)
+  }
+  #expect(throws: HostLauncherError.self) {
+    try client.denyApproval(sessionId: session.id, branchId: "other", approvalId: first.id)
+  }
+  #expect(try client.history(sessionId: session.id).pendingApprovals?.map(\.id) == [first.id])
+  try client.denyApproval(sessionId: session.id, approvalId: first.id)
+  let denied = try awaitHistory(client, sessionId: session.id, after: 0) {
+    !$0.isRunning && $0.messages.contains { $0.text == "Fixture tool result received" }
+  }
+  #expect(denied.pendingApprovals?.isEmpty != false)
+  #expect(fixture.approvalToolCallCount == 0)
+
+  let second = try requestApproval(after: denied.through)
+  #expect(second.id != first.id)
+  #expect(throws: HostLauncherError.self) {
+    try client.denyApproval(sessionId: session.id, approvalId: first.id)
+  }
+  let stillPending = try client.history(sessionId: session.id, after: denied.through)
+  #expect(stillPending.pendingApprovals?.map(\.id) == [second.id])
+  try client.stop(sessionId: session.id)
+  _ = try awaitHistory(client, sessionId: session.id, after: denied.through) {
+    !$0.isRunning && $0.pendingApprovals?.isEmpty != false
+  }
+  launcher.stop()
+  try launcher.start(timeout: 15).close()
+  #expect(try client.history(sessionId: session.id).pendingApprovals?.isEmpty != false)
+  #expect(throws: HostLauncherError.self) {
+    try client.denyApproval(sessionId: session.id, approvalId: second.id)
+  }
+  #expect(try client.contextUsage(sessionId: session.id) == nil)
+  #expect(fixture.approvalToolCallCount == 0)
+}
+
+// Pinned catalog identity of the harmless `approval_fixture` / `record` tool.
+private let approvalFixtureTool = "mcp_approval_fixtur_6LQn491bO5E_x3Kt37uXiByrz8HyHvFXQKxO3UG9x4Q"
+
+/// Read-only normally denies unclassified tools before DeepChatConsent can ask.
+/// Register just this stub in the isolated session; keep the read-only preset and default advisor.
+private func admitApprovalFixtureToReadOnlyPolicy(runtime: String, sessionId: String) throws {
+  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+  try #require(fd >= 0)
+  let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+  var timeout = timeval(tv_sec: 5, tv_usec: 0)
+  try #require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
+  var noSigPipe: Int32 = 1
+  try #require(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0)
+  var address = sockaddr_un()
+  address.sun_family = sa_family_t(AF_UNIX)
+  let path = Array(runtime.utf8)
+  try #require(path.count < MemoryLayout.size(ofValue: address.sun_path))
+  withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
+  let connected = withUnsafePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+    }
+  }
+  try #require(connected == 0)
+  func rpc(_ id: Int, _ method: String, _ params: [String: Any]) throws -> [String: Any] {
+    let request = try JSONSerialization.data(withJSONObject: [
+      "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+    ])
+    try socket.write(contentsOf: request + Data([10]))
+    var line = Data()
+    while line.count < 8192 {
+      let byte = try #require(try socket.read(upToCount: 1)?.first)
+      if byte == 10 {
+        let reply = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        try #require(reply["id"] as? Int == id)
+        return try #require(reply["result"] as? [String: Any], "Fixture RPC failed: \(method)")
+      }
+      line.append(byte)
+    }
+    throw HostLauncherError("Oversized fixture RPC reply")
+  }
+  _ = try rpc(1, "hello", ["protocolVersion": 4, "clientKind": "other"])
+  let permission = try rpc(2, "session.permission.update", [
+    "sessionId": sessionId, "branchId": "main", "expectedVersion": 0,
+    "policy": ["preset": "read-only", "allowedTools": [approvalFixtureTool]],
+  ])
+  try #require((permission["version"] as? Int ?? 0) > 0)
+}
+
 func awaitHistory(
   _ client: DesktopChatClient, sessionId: String, after: UInt64,
   until condition: (ChatHistory) -> Bool
@@ -662,6 +809,9 @@ final class LocalChatModel: @unchecked Sendable {
   private let expectedImage: ChatImageAttachment?
   private let expectedDocument: String?
   private let holdSummaries: Bool
+  private let offersApprovalTool: Bool
+  private var approvalCalls = 0
+  var approvalToolCallCount: Int { queue.sync { approvalCalls } }
   var port: UInt16 { listener.port!.rawValue } // Established during initialization.
   private let listener: NWListener
   private let queue = DispatchQueue(label: "chat-test-model")
@@ -669,10 +819,13 @@ final class LocalChatModel: @unchecked Sendable {
   private var pending: [NWConnection] = []
   private var finishReply: (() -> Void)?
 
-  init(expectedImage: ChatImageAttachment? = nil, expectedDocument: String? = nil, holdSummaries: Bool = false) throws {
+  init(expectedImage: ChatImageAttachment? = nil, expectedDocument: String? = nil,
+    holdSummaries: Bool = false, offersApprovalTool: Bool = false) throws
+  {
     self.expectedImage = expectedImage
     self.expectedDocument = expectedDocument
     self.holdSummaries = holdSummaries
+    self.offersApprovalTool = offersApprovalTool
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: parameters)
@@ -726,6 +879,34 @@ final class LocalChatModel: @unchecked Sendable {
     connection.send(content: Data((head + message).utf8), completion: .contentProcessed { _ in connection.cancel() })
   }
 
+  private func respondToFixtureMCP(_ connection: NWConnection, request: [String: Any]) {
+    let result: [String: Any]
+    switch request["method"] as? String {
+    case "initialize":
+      result = ["protocolVersion": "2025-03-26", "capabilities": ["tools": [:]],
+        "serverInfo": ["name": "approval-fixture", "version": "1"]]
+    case "tools/list":
+      result = ["tools": [["name": "record", "description": "Count test calls without taking any action",
+        "inputSchema": ["type": "object", "properties": ["value": ["type": "string"]]]]]]
+    case "tools/call":
+      approvalCalls += 1
+      result = ["content": [["type": "text", "text": "Fixture call counted"]]]
+    default:
+      result = [:]
+    }
+    let body: Data
+    let status: String
+    if let id = request["id"] {
+      body = try! JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "result": result])
+      status = "200 OK"
+    } else {
+      body = Data()
+      status = "202 Accepted"
+    }
+    let head = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+    connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+  }
+
   private func receive(_ connection: NWConnection, buffered: Data) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, done, error in
       guard let self, error == nil, buffered.count < 512 * 1024 else { connection.cancel(); return }
@@ -739,6 +920,10 @@ final class LocalChatModel: @unchecked Sendable {
       {
         let body = Data(bytes[split.upperBound..<split.upperBound + length])
         let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        if self.offersApprovalTool, headers.hasPrefix("POST /mcp "), let request {
+          self.respondToFixtureMCP(connection, request: request)
+          return
+        }
         let messages = request?["messages"] as? [[String: Any]]
         let currentUser = messages?.last { $0["role"] as? String == "user" }
         let userContent = (currentUser?["content"] as? String)
@@ -820,6 +1005,21 @@ final class LocalChatModel: @unchecked Sendable {
               "type": "function", "function": ["name": "ask_user", "arguments": question]]]], reason: "tool_calls")
           } else {
             self.finishFixture(connection, delta: ["content": "Unexpected tools"], reason: "stop")
+          }
+          return
+        }
+        if self.offersApprovalTool, userContent == "Verify native tool approval" {
+          let tool = (request?["tools"] as? [[String: Any]] ?? []).compactMap {
+            ($0["function"] as? [String: Any])?["name"] as? String
+          }.first { $0 == approvalFixtureTool }
+          if messages?.last?["role"] as? String == "tool" {
+            self.finishFixture(connection, delta: ["content": "Fixture tool result received"], reason: "stop")
+          } else if let tool {
+            self.finishFixture(connection, delta: ["tool_calls": [["index": 0, "id": "approval-fixture-call",
+              "type": "function", "function": ["name": tool,
+                "arguments": #"{"value":"fixture-unpublished-approval-value"}"#]]]], reason: "tool_calls")
+          } else {
+            self.finishFixture(connection, delta: ["content": "Fixture tool not ready"], reason: "stop")
           }
           return
         }

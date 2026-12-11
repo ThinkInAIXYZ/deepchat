@@ -4,7 +4,7 @@ enum ChatOperation: String, Codable {
   case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
   case setSessionModel, deleteSession, forkForResend, forkForRetry, history, submit, stop, respondToQuestion
-  case queueText, removeQueuedInput, contextUsage, submissionReceipt, beginCompaction, compactionStatus
+  case queueText, removeQueuedInput, contextUsage, submissionReceipt, beginCompaction, compactionStatus, denyApproval
 }
 
 public enum ChatCompactionStatus: String, Codable, Equatable, Sendable {
@@ -43,6 +43,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case queueText(sessionId: String, text: String)
   case removeQueuedInput(sessionId: String, inputId: String)
   case stop(sessionId: String, branchId: String)
+  case denyApproval(sessionId: String, branchId: String, approvalId: String)
   case respondToQuestion(sessionId: String, requestId: String, callId: String, answers: [ChatQuestionAnswer]?)
 
   var kind: ChatOperation {
@@ -71,6 +72,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .queueText: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
     case .stop: return .stop
+    case .denyApproval: return .denyApproval
     case .respondToQuestion: return .respondToQuestion
     }
   }
@@ -81,7 +83,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
-    case submissionId, defaultModel, sequence
+    case submissionId, defaultModel, sequence, approvalId
   }
 
   public init(from decoder: Decoder) throws {
@@ -190,6 +192,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .stop(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId))
+    case .denyApproval:
+      self = .denyApproval(sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId),
+        approvalId: try wire.decode(String.self, forKey: .approvalId))
     case .respondToQuestion:
       self = .respondToQuestion(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -281,6 +287,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .stop(let sessionId, let branchId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
+    case .denyApproval(let sessionId, let branchId, let approvalId):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(branchId, forKey: .branchId)
+      try wire.encode(approvalId, forKey: .approvalId)
     case .respondToQuestion(let sessionId, let requestId, let callId, let answers):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(requestId, forKey: .requestId)
@@ -315,6 +325,7 @@ public enum ChatResult: Equatable, Sendable {
   case queueText
   case removeQueuedInput
   case stop
+  case denyApproval
   case respondToQuestion
 
   var kind: ChatOperation {
@@ -343,6 +354,7 @@ public enum ChatResult: Equatable, Sendable {
     case .queueText: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
     case .stop: return .stop
+    case .denyApproval: return .denyApproval
     case .respondToQuestion: return .respondToQuestion
     }
   }
@@ -381,7 +393,7 @@ public enum ChatResult: Equatable, Sendable {
         self = .submissionReceipt(ChatSubmissionReceipt(inputId: try receipt.decode(String.self, forKey: .inputId),
           sequence: try receipt.decode(UInt64.self, forKey: .sequence)))
       }
-    case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion:
+    case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .denyApproval, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
       }
@@ -390,6 +402,7 @@ public enum ChatResult: Equatable, Sendable {
       case .submit: self = .submit
       case .queueText: self = .queueText
       case .removeQueuedInput: self = .removeQueuedInput
+      case .denyApproval: self = .denyApproval
       case .respondToQuestion: self = .respondToQuestion
       default: self = .stop
       }
@@ -426,7 +439,7 @@ public enum ChatResult: Equatable, Sendable {
         try wire.encode(receipt.inputId, forKey: .inputId)
         try wire.encode(receipt.sequence, forKey: .sequence)
       }
-    case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion: try value.encodeNil()
+    case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .denyApproval, .respondToQuestion: try value.encodeNil()
     }
   }
 }
