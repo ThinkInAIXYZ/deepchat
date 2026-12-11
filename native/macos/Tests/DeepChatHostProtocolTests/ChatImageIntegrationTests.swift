@@ -85,7 +85,9 @@ func sendsOnlyExplicitImagesToAdoptedVisionModel() throws {
   #expect(second.messages.contains { $0.role == "user" && $0.text == "Image caption" && $0.imageCount == 1 })
   let message = try #require(second.messages.first { $0.imageCount == 1 })
   #expect(throws: HostLauncherError("Select a plain-text message sent by you.")) {
-    try client.forkForResend(sessionId: session.id, messageId: message.id, expectedHead: second.through)
+    try withCurrentFixtureHead(client, sessionId: session.id, after: second.through) { head in
+      try client.forkForResend(sessionId: session.id, messageId: message.id, expectedHead: head)
+    }
   }
 
   connection.close()

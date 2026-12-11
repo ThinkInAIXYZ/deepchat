@@ -373,7 +373,9 @@ func forksResendDraftWithoutChangingSource() throws {
   let user = try #require(running.messages.first { $0.role == "user" })
   #expect(throws: HostLauncherError(
     "Wait for the response and any queued messages to finish before opening a new draft.")) {
-    try client.forkForResend(sessionId: source.id, messageId: user.id, expectedHead: running.through)
+    try withCurrentFixtureHead(client, sessionId: source.id, after: running.through) { head in
+      try client.forkForResend(sessionId: source.id, messageId: user.id, expectedHead: head)
+    }
   }
   fixture.finishFirstReply()
   let prefix = try awaitHistory(client, sessionId: source.id, after: 0) {
@@ -390,11 +392,13 @@ func forksResendDraftWithoutChangingSource() throws {
   let assistant = try #require(second.messages.first { $0.role == "assistant" })
   _ = try client.setSessionModel(sessionId: source.id, model: alternate)
   let beforeFork = try client.history(sessionId: source.id, after: second.through)
-  #expect(throws: HostLauncherError("The conversation has changed. Refresh it before opening a new draft.")) {
+  #expect(throws: staleDraftHead) {
     try client.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: second.through)
   }
   #expect(throws: HostLauncherError("Select a plain-text message sent by you.")) {
-    try client.forkForResend(sessionId: source.id, messageId: assistant.id, expectedHead: beforeFork.through)
+    try withCurrentFixtureHead(client, sessionId: source.id, after: beforeFork.through) { head in
+      try client.forkForResend(sessionId: source.id, messageId: assistant.id, expectedHead: head)
+    }
   }
   _ = try client.setSessionArchived(sessionId: source.id, archived: true)
   #expect(throws: HostLauncherError("Restore this conversation before opening a new draft.")) {
@@ -409,8 +413,9 @@ func forksResendDraftWithoutChangingSource() throws {
   _ = try client.updateAgent(agentId: agent.id, name: agent.name, description: agent.description,
     systemPrompt: "native-agent-beta")
   #expect(try client.sessions().map(\.id) == [source.id])
-  let readyHead = try client.history(sessionId: source.id, after: second.through).through
-  let draft = try client.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: readyHead)
+  let draft = try withCurrentFixtureHead(client, sessionId: source.id, after: beforeFork.through) { head in
+    try client.forkForResend(sessionId: source.id, messageId: target.id, expectedHead: head)
+  }
   #expect(draft.session.id != source.id)
   #expect(draft.session.cwd == source.cwd && draft.session.agentId == agent.id)
   #expect(draft.session.allowsQuestions == true)
@@ -435,6 +440,29 @@ func forksResendDraftWithoutChangingSource() throws {
   _ = try awaitHistory(restored, sessionId: draft.session.id, after: inherited.through) {
     !$0.isRunning && $0.messages.contains { $0.role == "assistant" && $0.text == "Fork context verified" }
   }
+}
+
+let staleDraftHead = HostLauncherError("The conversation has changed. Refresh it before opening a new draft.")
+
+/// Dim can publish context accounting after an otherwise complete fixture turn.
+/// Refresh only after a confirmed pre-fork rejection, and only if the transcript is unchanged.
+func withCurrentFixtureHead<T>(
+  _ client: DesktopChatClient, sessionId: String, after originalHead: UInt64,
+  _ check: (UInt64) throws -> T
+) throws -> T {
+  var head = originalHead
+  for attempt in 0..<5 {
+    let latest = try client.history(sessionId: sessionId, after: head)
+    try #require(!latest.hasMore && latest.messages.isEmpty)
+    try #require(attempt == 0 || latest.through > head)
+    head = latest.through
+    do {
+      return try check(head)
+    } catch let error as HostLauncherError where error == staleDraftHead {
+      continue
+    }
+  }
+  throw staleDraftHead
 }
 
 func awaitHistory(

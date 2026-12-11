@@ -10,7 +10,7 @@ struct ChatTranscriptView: View {
   let liveText: String?
   let generating: Bool
   let failure: String?
-  let onForkForResend: ((String) -> Void)?
+  let onFork: ((ChatMessage) -> Void)?
   @Binding var showsFind: Bool
 
   @State private var query = ""
@@ -152,19 +152,22 @@ struct ChatTranscriptView: View {
   private func messageRow(_ message: ChatMessage, highlighted: Bool) -> some View {
     let hasImages = (message.imageCount ?? 0) > 0
     let canEdit = message.role == "user" && !hasImages && message.canForkForResend != false
-    return VStack(alignment: .trailing, spacing: 4) {
+    let canRetry = message.role == "assistant" && !message.text.isEmpty
+    let action: LocalizedStringKey = canRetry ? "Retry in New Chat…" : "Edit in New Chat…"
+    return VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
       ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text)
       if hasImages {
         Label("Image attachment", systemImage: "photo")
           .font(.caption).foregroundStyle(.secondary)
       }
-      if canEdit, let onForkForResend {
-        Button { onForkForResend(message.id) } label: {
-          Label("Edit in New Chat…", systemImage: "square.and.pencil").labelStyle(.iconOnly)
+      if canEdit || canRetry, let onFork {
+        Button { onFork(message) } label: {
+          Label(action, systemImage: canRetry ? "arrow.clockwise" : "square.and.pencil")
+            .labelStyle(.iconOnly)
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.secondary)
-        .help("Edit in New Chat…")
+        .help(action)
       }
     }
       .background {
@@ -177,8 +180,8 @@ struct ChatTranscriptView: View {
           NSPasteboard.general.clearContents()
           NSPasteboard.general.setString(message.text, forType: .string)
         }
-        if canEdit, let onForkForResend {
-          Button("Edit in New Chat…") { onForkForResend(message.id) }
+        if canEdit || canRetry, let onFork {
+          Button(action) { onFork(message) }
         }
       }
       .id(message.id)

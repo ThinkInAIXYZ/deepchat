@@ -1,6 +1,8 @@
 //! Native chat actions. The UI cannot supply an App Server method or wire payload.
 #[path = "desktop_chat_queue.rs"]
 mod desktop_chat_queue;
+#[path = "desktop_chat_retry.rs"]
+mod desktop_chat_retry;
 
 use crate::desktop_agent_settings::{self, AgentProfile};
 use crate::{
@@ -360,8 +362,22 @@ impl Chat {
                 message_id,
                 expected_head,
             } => {
-                self.fork_for_resend(&session_id, &message_id, expected_head, deadline)
+                self.fork_draft(&session_id, &message_id, expected_head, deadline, false)
                     .await
+            }
+            ChatAction::ForkForRetry {
+                session_id,
+                assistant_message_id,
+                expected_head,
+            } => {
+                self.fork_draft(
+                    &session_id,
+                    &assistant_message_id,
+                    expected_head,
+                    deadline,
+                    true,
+                )
+                .await
             }
             ChatAction::History {
                 session_id,
@@ -658,18 +674,23 @@ impl Chat {
         }
     }
 
-    async fn fork_for_resend(
+    async fn fork_draft(
         &self,
         session_id: &str,
         message_id: &str,
         expected_head: u64,
         deadline: tokio::time::Instant,
+        from_reply: bool,
     ) -> ChatResult {
         const STALE: &str = "The conversation has changed. Refresh it before opening a new draft.";
-        const NOT_TEXT: &str = "Select a plain-text message sent by you.";
+        let ineligible = if from_reply {
+            desktop_chat_retry::NOT_RETRYABLE
+        } else {
+            "Select a plain-text message sent by you."
+        };
         check_main(session_id, "main")?;
         if !valid_activity_field(message_id) || expected_head == 0 {
-            return Err(NOT_TEXT);
+            return Err(ineligible);
         }
         let _mutation = self.chat_mutations.lock().await;
         let config = self.chat_config(session_id).await?;
@@ -692,32 +713,16 @@ impl Chat {
         if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
             return Err(STALE);
         }
-        let query = QuerySpec {
-            filter: Some(QueryFilter::In {
-                value: QueryOperand::Field { path: "id".into() },
-                values: vec![json!(message_id)],
-            }),
-            select: QuerySelect::Events,
-            group_by: vec![],
-            pick: None,
-            order_by: vec![],
-        };
-        let page = QueryPage {
-            limit: NonZeroU64::MIN,
-            after: None,
-        };
-        let result = store
-            .query(&main_prefix(&key, expected_head), &query, Some(&page))
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        let QueryOutput::Events { events } = result.result else {
-            return Err(UNAVAILABLE);
-        };
-        let [row] = events.as_slice() else {
-            return Err(NOT_TEXT);
+        let selected = desktop_chat_retry::event_by_id(&*store, &key, expected_head, message_id)
+            .await?
+            .ok_or(ineligible)?;
+        let row = if from_reply {
+            desktop_chat_retry::reply_input(&*store, &key, expected_head, &selected).await?
+        } else {
+            selected
         };
         let EventKind::InputMessage(input) = &row.event.kind else {
-            return Err(NOT_TEXT);
+            return Err(ineligible);
         };
         if row.event.parent_call_id.is_some()
             || desktop_chat_queue::is_queued_input(input)
@@ -725,17 +730,17 @@ impl Chat {
             || input.handover.is_some()
             || !input.blocks.is_empty()
         {
-            return Err(NOT_TEXT);
+            return Err(ineligible);
         }
         let Some([ContentBlock::Text { text }]) =
             input.user.as_ref().map(|user| user.content.as_slice())
         else {
-            return Err(NOT_TEXT);
+            return Err(ineligible);
         };
         if text.trim().is_empty() || text.len() > 256 * 1024 {
-            return Err(NOT_TEXT);
+            return Err(ineligible);
         }
-        let at = row.position.sequence.checked_sub(1).ok_or(NOT_TEXT)?;
+        let at = row.position.sequence.checked_sub(1).ok_or(ineligible)?;
         store
             .batch_end(&key, at)
             .await
@@ -760,7 +765,7 @@ impl Chat {
         }
         // The live busy probe can reopen a cold source. Restoring Dim emits
         // a resume marker and may re-adopt context sources with context-only
-        // append inputs. None of those events are copied to the fixed cut.
+        // append inputs and their acknowledgements. None enter the fixed cut.
         let mut live_head = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
         while live_head != expected_head {
             const MAX_RESUME_EVENTS: u64 = 8;
@@ -784,7 +789,13 @@ impl Chat {
                     &scope,
                     &QuerySpec {
                         filter: None,
-                        ..query.clone()
+                        select: QuerySelect::Events,
+                        group_by: vec![],
+                        pick: None,
+                        order_by: vec![QueryOrder {
+                            key: QueryOrderKey::Position,
+                            direction: TimelineQueryDirection::Ascending,
+                        }],
                     },
                     Some(&QueryPage {
                         limit: NonZeroU64::new(MAX_RESUME_EVENTS).unwrap(),
@@ -796,13 +807,28 @@ impl Chat {
             let QueryOutput::Events { events } = result.result else {
                 return Err(UNAVAILABLE);
             };
+            let mut resumed_inputs = std::collections::HashSet::new();
             let resume_only = events.len() as u64 == count
+                && events[0].event.parent_call_id.is_none()
                 && matches!(&events[0].event.kind, EventKind::BranchResume(_))
-                && events[1..].iter().all(|event| {
-                    matches!(&event.event.kind,
-                    EventKind::InputMessage(input)
-                        if input.effective_mode() == InputMode::Append && input.user.is_none()
-                            && input.submission_id.is_none() && input.handover.is_none())
+                && events[1..].iter().all(|row| {
+                    row.event.parent_call_id.is_none()
+                        && match &row.event.kind {
+                            EventKind::InputMessage(input)
+                                if input.effective_mode() == InputMode::Append
+                                    && input.user.is_none()
+                                    && input.submission_id.is_none()
+                                    && input.handover.is_none() =>
+                            {
+                                resumed_inputs.insert(row.event.id.as_str())
+                            }
+                            EventKind::InputApplied(applied)
+                                if applied.mode == Some(InputMode::Append) =>
+                            {
+                                resumed_inputs.remove(applied.input_id.as_str())
+                            }
+                            _ => false,
+                        }
                 });
             if !resume_only {
                 return Err(STALE);

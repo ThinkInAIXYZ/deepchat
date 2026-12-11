@@ -153,6 +153,11 @@ pub enum ChatAction {
         message_id: String,
         expected_head: u64,
     },
+    ForkForRetry {
+        session_id: String,
+        assistant_message_id: String,
+        expected_head: u64,
+    },
     History {
         session_id: String,
         branch_id: String,
@@ -221,6 +226,7 @@ impl ChatAction {
             Self::SetSessionModel { .. } => ChatResultKind::SetSessionModel,
             Self::DeleteSession { .. } => ChatResultKind::DeleteSession,
             Self::ForkForResend { .. } => ChatResultKind::ForkForResend,
+            Self::ForkForRetry { .. } => ChatResultKind::ForkForRetry,
             Self::History { .. } => ChatResultKind::History,
             Self::Submit { .. } => ChatResultKind::Submit,
             Self::QueueText { .. } => ChatResultKind::QueueText,
@@ -264,6 +270,7 @@ pub enum ChatResultKind {
     SetSessionModel,
     DeleteSession,
     ForkForResend,
+    ForkForRetry,
     History,
     Submit,
     QueueText,

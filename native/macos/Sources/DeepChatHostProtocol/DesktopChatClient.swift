@@ -267,6 +267,19 @@ public final class DesktopChatClient {
     return draft
   }
 
+  /// Opens a separate draft with the original prompt for a completed reply, without sending it.
+  /// This is not idempotent. If confirmation is lost, refresh the session list rather than retrying.
+  public func forkForRetry(
+    sessionId: String, assistantMessageId: String, expectedHead: UInt64
+  ) throws -> ChatResendDraft {
+    guard case .forkForRetry(let draft) = try call(.forkForRetry(
+      sessionId: sessionId, assistantMessageId: assistantMessageId, expectedHead: expectedHead)),
+      draft.session.id != sessionId, !draft.session.isArchived,
+      !draft.text.isEmpty, draft.text.utf8.count <= 256 * 1024
+    else { throw unexpected() }
+    return draft
+  }
+
   public func history(sessionId: String, branchId: String = "main", after: UInt64 = 0) throws -> ChatHistory {
     guard case .history(let page) = try call(.history(sessionId: sessionId, branchId: branchId, after: after)) else {
       throw unexpected()

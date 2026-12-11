@@ -88,6 +88,8 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
 private struct ForkMessage {
   let sessionID: String
   let messageID: String
+  let retry: Bool
+  let expectedHead: UInt64
 }
 
 private struct ChatWindow: View {
@@ -158,15 +160,22 @@ private struct ChatWindow: View {
         }
       }
     }
-    .confirmationDialog("Edit in a New Chat?", isPresented: Binding(
+    .confirmationDialog(forkingMessage?.retry == true ? Text("Retry in a New Chat?") : Text("Edit in a New Chat?"), isPresented: Binding(
       get: { forkingMessage != nil }, set: { if !$0 { forkingMessage = nil } }
     ), titleVisibility: .visible, presenting: forkingMessage) { target in
       Button("Create Draft") {
-        Task { await store.forkForResend(sessionID: target.sessionID, messageID: target.messageID) }
+        Task {
+          await store.forkDraft(sessionID: target.sessionID, messageID: target.messageID,
+            retry: target.retry, expectedHead: target.expectedHead)
+        }
       }
       Button("Cancel", role: .cancel) {}
-    } message: { _ in
-      Text("The new chat keeps the earlier messages and opens with an editable draft. The original chat is not changed.")
+    } message: { target in
+      if target.retry {
+        Text("The new chat opens with the original prompt as a draft. Send it to get another reply. The original chat is not changed.")
+      } else {
+        Text("The new chat keeps the earlier messages and opens with an editable draft. The original chat is not changed.")
+      }
     }
     .alert("Delete Chat?", isPresented: Binding(
       get: { deleting != nil }, set: { if !$0 { deleting = nil } }
@@ -454,8 +463,10 @@ private struct ChatWindow: View {
           ChatTranscriptView(messages: store.messages, tools: store.tools,
             toolActivityTruncated: store.toolActivityTruncated, liveText: store.liveText,
             generating: store.generating, failure: store.failure,
-            onForkForResend: store.canForkForResend ? { messageID in
-              forkingMessage = ForkMessage(sessionID: session.id, messageID: messageID)
+            onFork: store.forkHead != nil ? { message in
+              guard let head = store.forkHead else { return }
+              forkingMessage = ForkMessage(sessionID: session.id, messageID: message.id,
+                retry: message.role == "assistant", expectedHead: head)
             } : nil, showsFind: $showsFind)
             .id(session.id)
         }

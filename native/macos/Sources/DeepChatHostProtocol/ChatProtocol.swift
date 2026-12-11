@@ -3,7 +3,7 @@ import Foundation
 enum ChatOperation: String, Codable {
   case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
-  case setSessionModel, deleteSession, forkForResend, history, submit, stop, respondToQuestion
+  case setSessionModel, deleteSession, forkForResend, forkForRetry, history, submit, stop, respondToQuestion
   case queueText, removeQueuedInput
 }
 
@@ -22,6 +22,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case setSessionModel(sessionId: String, model: ChatModel)
   case deleteSession(sessionId: String)
   case forkForResend(sessionId: String, messageId: String, expectedHead: UInt64)
+  case forkForRetry(sessionId: String, assistantMessageId: String, expectedHead: UInt64)
   case history(sessionId: String, branchId: String, after: UInt64)
   case submit(sessionId: String, branchId: String, text: String, attachment: ChatImageAttachment? = nil)
   case queueText(sessionId: String, text: String)
@@ -45,6 +46,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .setSessionModel: return .setSessionModel
     case .deleteSession: return .deleteSession
     case .forkForResend: return .forkForResend
+    case .forkForRetry: return .forkForRetry
     case .history: return .history
     case .submit: return .submit
     case .queueText: return .queueText
@@ -59,7 +61,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   private enum Key: String, CodingKey {
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
-    case messageId, expectedHead, supportsImageInput, contextWindow, attachment, inputId
+    case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, inputId
   }
 
   public init(from decoder: Decoder) throws {
@@ -117,6 +119,11 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .forkForResend(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         messageId: try wire.decode(String.self, forKey: .messageId),
+        expectedHead: try wire.decode(UInt64.self, forKey: .expectedHead))
+    case .forkForRetry:
+      self = .forkForRetry(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        assistantMessageId: try wire.decode(String.self, forKey: .assistantMessageId),
         expectedHead: try wire.decode(UInt64.self, forKey: .expectedHead))
     case .history:
       self = .history(
@@ -197,6 +204,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(messageId, forKey: .messageId)
       try wire.encode(expectedHead, forKey: .expectedHead)
+    case .forkForRetry(let sessionId, let assistantMessageId, let expectedHead):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(assistantMessageId, forKey: .assistantMessageId)
+      try wire.encode(expectedHead, forKey: .expectedHead)
     case .history(let sessionId, let branchId, let after):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -239,6 +250,7 @@ public enum ChatResult: Equatable, Sendable {
   case setSessionModel(ChatSession)
   case deleteSession
   case forkForResend(ChatResendDraft)
+  case forkForRetry(ChatResendDraft)
   case history(ChatHistory)
   case submit
   case queueText
@@ -262,6 +274,7 @@ public enum ChatResult: Equatable, Sendable {
     case .setSessionModel: return .setSessionModel
     case .deleteSession: return .deleteSession
     case .forkForResend: return .forkForResend
+    case .forkForRetry: return .forkForRetry
     case .history: return .history
     case .submit: return .submit
     case .queueText: return .queueText
@@ -287,6 +300,7 @@ public enum ChatResult: Equatable, Sendable {
     case .setSessionArchived: self = .setSessionArchived(try value.decode(ChatSession.self))
     case .setSessionModel: self = .setSessionModel(try value.decode(ChatSession.self))
     case .forkForResend: self = .forkForResend(try value.decode(ChatResendDraft.self))
+    case .forkForRetry: self = .forkForRetry(try value.decode(ChatResendDraft.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
     case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion:
       guard value.decodeNil() else {
@@ -316,7 +330,7 @@ public enum ChatResult: Equatable, Sendable {
     case .createSession(let session), .renameSession(let session), .setSessionArchived(let session),
       .setSessionModel(let session):
       try value.encode(session)
-    case .forkForResend(let draft): try value.encode(draft)
+    case .forkForResend(let draft), .forkForRetry(let draft): try value.encode(draft)
     case .history(let history): try value.encode(history)
     case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .respondToQuestion: try value.encodeNil()
     }

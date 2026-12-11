@@ -289,21 +289,32 @@ final class ChatStore: ObservableObject {
     return agents.contains { $0.id == owner(of: session) && $0.isEnabled }
   }
 
-  func forkForResend(sessionID: String, messageID: String) async {
-    guard canForkForResend, selectedSessionID == sessionID,
-      messages.contains(where: { $0.id == messageID && $0.role == "user" })
-    else { return }
-    let expectedHead = cursor
+  var forkHead: UInt64? { canForkForResend ? cursor : nil }
+
+  func forkDraft(sessionID: String, messageID: String, retry: Bool, expectedHead: UInt64) async {
+    let role = retry ? "assistant" : "user"
+    guard selectedSessionID == sessionID else { return }
+    guard forkHead == expectedHead,
+      messages.contains(where: { $0.id == messageID && $0.role == role })
+    else {
+      error = NSLocalizedString("The conversation has changed. Open the action again using the latest history.", comment: "")
+      return
+    }
     busy = true
     error = nil
     defer { busy = false }
     do {
       let fork = try await host.withClient { client, _ in
-        try client.forkForResend(sessionId: sessionID, messageId: messageID, expectedHead: expectedHead)
+        if retry {
+          return try client.forkForRetry(sessionId: sessionID, assistantMessageId: messageID,
+            expectedHead: expectedHead)
+        }
+        return try client.forkForResend(sessionId: sessionID, messageId: messageID,
+          expectedHead: expectedHead)
       }
       sessions.removeAll { $0.id == fork.session.id }
       sessions.insert(fork.session, at: 0)
-      drafts[fork.session.id] = fork.text
+      saveDraft(fork.text, for: fork.session.id)
       selectSession(fork.session)
       if !fork.modelPreserved {
         error = NSLocalizedString("The chat was created, but its model could not be confirmed. Check the model before sending.", comment: "")
