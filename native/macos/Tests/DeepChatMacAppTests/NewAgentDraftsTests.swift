@@ -53,6 +53,27 @@ import Testing
   }
 }
 
+@Test func movesFirstMessageWithoutOverwritingAnotherDraft() throws {
+  try withDraftTestProfile { profile in
+    let files = NewAgentDrafts(profile: profile)
+    let firstMessage = "  首条草稿 α\n"
+    try files.write(firstMessage, for: .agent("default"))
+    try files.write("Another conversation", for: .session("existing"))
+
+    #expect(throws: NewAgentDrafts.DraftError.unavailable) {
+      try files.moveToNewSession(agentID: "default", sessionID: "existing")
+    }
+    #expect(try files.read(.agent("default")).utf8.elementsEqual(firstMessage.utf8))
+    #expect(try files.read(.session("existing")) == "Another conversation")
+
+    try files.moveToNewSession(agentID: "default", sessionID: "created")
+    let reopened = NewAgentDrafts(profile: profile)
+    #expect(try reopened.read(.agent("default")) == "")
+    #expect(try reopened.read(.session("created")).utf8.elementsEqual(firstMessage.utf8))
+    #expect(try PendingChatSubmission.read(from: reopened, sessionID: "created") == nil)
+  }
+}
+
 @Test func restoresAnUnconfirmedSendAndOnlyClearsItsExactDraft() throws {
   try withDraftTestProfile { profile in
     let files = NewAgentDrafts(profile: profile)

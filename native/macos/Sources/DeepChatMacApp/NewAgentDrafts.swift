@@ -61,6 +61,19 @@ struct NewAgentDrafts {
     }
   }
 
+  /// Move only to a fresh conversation. On failure the Agent draft stays in place.
+  func moveToNewSession(agentID: String, sessionID: String) throws {
+    try withProfile { directory in
+      let source = Self.name(.agent(agentID))
+      let destination = Self.name(.session(sessionID))
+      var info = stat()
+      guard fstatat(directory, source, &info, AT_SYMLINK_NOFOLLOW) == 0,
+        Self.isPrivateFile(info), (1...Self.maximumBytes).contains(Int(info.st_size)),
+        renameatx_np(directory, source, directory, destination, UInt32(RENAME_EXCL)) == 0
+      else { throw DraftError.unavailable }
+    }
+  }
+
   private func withProfile<T>(_ operation: (Int32) throws -> T) throws -> T {
     let directory = Darwin.open(profile.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
     guard directory >= 0 else { throw DraftError.unavailable }

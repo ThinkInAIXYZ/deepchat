@@ -334,6 +334,12 @@ final class ChatStore: ObservableObject {
       busy = false
     }
     do {
+      // If creation never returns an exact session ID, no message is sent and
+      // the Agent's draft is still available, even after relaunch.
+      if attachment == nil {
+        try NewAgentDrafts(profile: LocalHost.profileURL()).write(text, for: .agent(agent.id))
+        newChatDraftErrors[agent.id] = nil
+      }
       let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
       let session = try await host.withClient { client, workspace in
         try client.createSession(cwd: selectedWorkspace?.path ?? workspace, model: model,
@@ -341,6 +347,10 @@ final class ChatStore: ObservableObject {
       }
       sessions.insert(session, at: 0)
       defer { if selectedSessionID == nil { selectSession(session) } }
+      if attachment == nil {
+        await sendTrackedText(text, sessionID: session.id, baseline: 0, movingDraftFrom: agent.id)
+        return
+      }
       try await host.withClient { client, _ in
         try client.submit(sessionId: session.id, text: text, attachment: attachment?.image, document: attachment?.document)
       }
@@ -349,8 +359,8 @@ final class ChatStore: ObservableObject {
       saveNewChatDraft("", for: agent.id)
       self.error = newChatDraftErrors[agent.id]
     } catch {
-      // Keep the draft on rejection or a lost acknowledgment. An already-created chat stays
-      // visible, so a user can check its history before deciding whether to send again.
+      // A creation or local draft-transfer failure cannot send plain text.
+      // Attachment sends retain their existing draft on failure.
       self.error = Self.describe(error)
     }
   }
@@ -484,44 +494,60 @@ final class ChatStore: ObservableObject {
       submitting = false
       busy = false
     }
-    let intent = attachment == nil ? PendingChatSubmission(id: UUID(), text: text) : nil
-    if let intent {
-      do {
-        let files = try NewAgentDrafts(profile: LocalHost.profileURL())
-        // The exact draft must survive before we put anything on the wire.
-        try files.write(text, for: .session(id))
-        try intent.write(to: files, sessionID: id)
-        draftErrors[id] = nil
-        pendingSubmissions[id] = intent
-      } catch {
-        self.error = Self.describe(error)
-        return
-      }
+    guard let attachment else {
+      await sendTrackedText(text, sessionID: id, baseline: baseline)
+      return
     }
     do {
       try await host.withClient { client, _ in
-        try client.submit(sessionId: id, text: text, attachment: attachment?.image,
-          document: attachment?.document, submissionID: intent?.id)
+        try client.submit(sessionId: id, text: text, attachment: attachment.image, document: attachment.document)
       }
-    } catch is ChatSubmissionOutcomeUnknown {
-      if let intent { await checkSubmission(intent, sessionID: id) }
-      return
     } catch {
-      if intent != nil {
-        do { try removeSubmission(for: id) }
-        catch { self.error = Self.describe(error); return }
-      }
       self.error = Self.describe(error)
       return
     }
     if draftAttachments[id] == attachment { draftAttachments[id] = nil }
     recordAcceptedSend(id, baseline: baseline)
-    if let intent {
-      do { try settleSubmission(intent, sessionID: id) }
-      catch { self.error = Self.describe(error) }
-    } else if (drafts[id] ?? "") == text {
-      saveDraft("", for: id)
+    if (drafts[id] ?? "") == text { saveDraft("", for: id) }
+  }
+
+  private func sendTrackedText(
+    _ text: String, sessionID id: String, baseline: UInt64, movingDraftFrom agentID: String? = nil
+  ) async {
+    let intent = PendingChatSubmission(id: UUID(), text: text)
+    do {
+      let files = try NewAgentDrafts(profile: LocalHost.profileURL())
+      // Preserve the exact draft and receipt key before putting anything on the wire.
+      if let agentID {
+        try files.moveToNewSession(agentID: agentID, sessionID: id)
+        drafts[id] = text
+        newChatDrafts[agentID] = ""
+      } else {
+        try files.write(text, for: .session(id))
+      }
+      draftErrors[id] = nil
+      try intent.write(to: files, sessionID: id)
+      pendingSubmissions[id] = intent
+    } catch {
+      self.error = Self.describe(error)
+      return
     }
+    do {
+      try await host.withClient { client, _ in
+        try client.submit(sessionId: id, text: text, submissionID: intent.id)
+      }
+    } catch is ChatSubmissionOutcomeUnknown {
+      await checkSubmission(intent, sessionID: id)
+      return
+    } catch {
+      do { try removeSubmission(for: id) }
+      catch { self.error = Self.describe(error); return }
+      self.error = Self.describe(error)
+      return
+    }
+    recordAcceptedSend(id, baseline: baseline)
+    do { try settleSubmission(intent, sessionID: id) }
+    catch { self.error = Self.describe(error) }
   }
 
   private func beginCompaction(sessionID id: String, text: String) async {
