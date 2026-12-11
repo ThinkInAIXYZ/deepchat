@@ -120,6 +120,7 @@ private struct ChatWindow: View {
   @State private var newTitle = ""
   @State private var deleting: ChatSession?
   @State private var releasingDraftFor: String?
+  @State private var discardingQueueEditFor: String?
   @State private var showsConversationSearch = false
   @State private var showsFind = false
   @State private var findFocusRequest: UInt64 = 0
@@ -220,6 +221,14 @@ private struct ChatWindow: View {
       Button("Cancel", role: .cancel) {}
     } message: { _ in
       Text("The original message may already have been received. Unlocking does not send it again. Check the conversation before sending.")
+    }
+    .confirmationDialog("Discard Saved Queue Edit?", isPresented: Binding(
+      get: { discardingQueueEditFor != nil }, set: { if !$0 { discardingQueueEditFor = nil } }
+    ), titleVisibility: .visible, presenting: discardingQueueEditFor) { id in
+      Button("Discard Saved Edit", role: .destructive) { store.discardQueuedEdit(sessionID: id) }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text("This only discards the local copy. It does not change the queue or undo an edit already accepted by the host.")
     }
     .sheet(item: $renaming) { session in
       VStack(alignment: .leading, spacing: 16) {
@@ -688,13 +697,15 @@ private struct ChatWindow: View {
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
           }
-          if let inputs = store.queuedInputs, !inputs.isEmpty, !isLoading {
-            ChatQueueView(inputs: inputs, capacity: store.queueCapacity,
-              canRemove: !store.busy && !session.isArchived) { inputID in
-              Task { await store.removeQueuedInput(inputID, sessionID: session.id) }
-            }
+          if !isLoading {
+            ChatQueueView(inputs: store.queuedInputs ?? [], capacity: store.queueCapacity,
+              canChange: store.canChangeQueuedInputs, editableInputID: store.editableQueuedInputID,
+              remove: { inputID in Task { await store.removeQueuedInput(inputID, sessionID: session.id) } },
+              save: { inputID, text in await store.editQueuedInput(inputID, text: text, sessionID: session.id) })
+            .id(session.id)
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
+            if store.pendingQueueEdit != nil || store.queueEditUnavailable { queuedEditNotice(session) }
           }
           if !isLoading {
             compactionNotice
@@ -977,6 +988,38 @@ private struct ChatWindow: View {
     } catch {
       store.error = NSLocalizedString("Couldn’t save the transcript to the chosen location.", comment: "")
     }
+  }
+
+  private func queuedEditNotice(_ session: ChatSession) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if let edit = store.pendingQueueEdit {
+        Label(store.queueEditConflicted ? "Queue changed. The edit was not applied." : "Queue edit not confirmed.",
+          systemImage: "exclamationmark.circle")
+        DisclosureGroup("Saved Edit") {
+          ScrollView {
+            Text(verbatim: edit.text)
+              .textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 80)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+      } else {
+        Label("The saved queue edit could not be read.", systemImage: "exclamationmark.circle")
+      }
+      HStack {
+        if store.canCheckQueuedEdit {
+          Button(store.checkingQueueEdit ? "Checking…" : "Check Edit Status") {
+            Task { await store.checkQueuedEdit(sessionID: session.id) }
+          }
+        }
+        Button("Discard Saved Edit…") { discardingQueueEditFor = session.id }
+      }
+      .disabled(store.busy || store.checkingQueueEdit)
+    }
+    .font(.caption)
+    .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
+    .padding(.horizontal, 26)
   }
 
   private func composerState(_ session: ChatSession, isLoading: Bool) -> ChatComposer.State {

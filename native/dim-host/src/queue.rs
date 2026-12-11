@@ -43,16 +43,26 @@ fn conflict() -> RpcError {
     )
 }
 pub(crate) const DESKTOP_TEXT_PREFIX: &str = "native-queue:";
+pub(crate) const DESKTOP_EDIT_PREFIX: &str = "native-queue-edit:";
 pub(crate) const DESKTOP_CAPACITY: u64 = 10;
 
+// The generic product submit method only admits original desktop text receipts.
 pub(crate) fn desktop_text(input: &InputMessageData) -> Option<&str> {
+    desktop_queue_text_with_prefix(input, DESKTOP_TEXT_PREFIX)
+}
+
+pub(crate) fn desktop_queued_text(input: &InputMessageData) -> Option<&str> {
+    desktop_text(input).or_else(|| desktop_queue_text_with_prefix(input, DESKTOP_EDIT_PREFIX))
+}
+
+fn desktop_queue_text_with_prefix<'a>(input: &'a InputMessageData, prefix: &str) -> Option<&'a str> {
     use dim_agent_types::ContentBlock;
 
     if input.effective_mode() != InputMode::Queue
         || input.handover.is_some()
         || !input.blocks.is_empty()
         || !input.submission_id.as_deref()
-            .and_then(|id| id.strip_prefix(DESKTOP_TEXT_PREFIX))
+            .and_then(|id| id.strip_prefix(prefix))
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
     {
         return None;
@@ -71,11 +81,13 @@ pub(crate) async fn pending(
 
 pub(crate) async fn check_desktop_capacity(metadata: &DeepChatInputMetadata) -> Result<(), RpcError> {
     let rows = pending_with(metadata, vec![
-        json!({"op":"prefix","value":field("data.submission_id"),"prefix":DESKTOP_TEXT_PREFIX}),
+        json!({"op":"or","conditions":([DESKTOP_TEXT_PREFIX, DESKTOP_EDIT_PREFIX].map(|prefix|
+            json!({"op":"prefix","value":field("data.submission_id"),"prefix":prefix})
+        ))}),
         json!({"op":"not","condition":{"op":"present","value":field("parent_call_id")}}),
     ]).await?;
     let count = rows.iter().filter(|event| {
-        matches!(&event.kind, EventKind::InputMessage(input) if desktop_text(input).is_some())
+        matches!(&event.kind, EventKind::InputMessage(input) if desktop_queued_text(input).is_some())
     }).count();
     if count as u64 >= DESKTOP_CAPACITY {
         return Err(RpcError::service("queue_full", "The conversation already has 10 queued messages"));

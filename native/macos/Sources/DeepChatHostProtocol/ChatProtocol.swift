@@ -4,7 +4,8 @@ enum ChatOperation: String, Codable {
   case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
   case setSessionModel, deleteSession, forkForResend, forkForRetry, history, submit, stop, respondToQuestion
-  case queueText, removeQueuedInput, contextUsage, submissionReceipt, beginCompaction, compactionStatus, denyApproval
+  case queueText, removeQueuedInput, editQueuedText, queuedEditStatus
+  case contextUsage, submissionReceipt, beginCompaction, compactionStatus, denyApproval
 }
 
 public enum ChatCompactionStatus: String, Codable, Equatable, Sendable {
@@ -43,6 +44,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     skill: ChatSkillAttachment? = nil)
   case queueText(sessionId: String, text: String, tracked: Bool = false)
   case removeQueuedInput(sessionId: String, inputId: String)
+  case editQueuedText(sessionId: String, inputId: String, text: String)
+  case queuedEditStatus(sessionId: String, inputId: String, operationID: UUID)
   case stop(sessionId: String, branchId: String)
   case denyApproval(sessionId: String, branchId: String, approvalId: String)
   case respondToQuestion(sessionId: String, requestId: String, callId: String, answers: [ChatQuestionAnswer]?)
@@ -72,6 +75,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .submit: return .submit
     case .queueText: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
+    case .editQueuedText: return .editQueuedText
+    case .queuedEditStatus: return .queuedEditStatus
     case .stop: return .stop
     case .denyApproval: return .denyApproval
     case .respondToQuestion: return .respondToQuestion
@@ -84,7 +89,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
-    case submissionId, defaultModel, sequence, approvalId, queued, tracked, skill
+    case submissionId, defaultModel, sequence, approvalId, queued, tracked, skill, operationId
   }
 
   public init(from decoder: Decoder) throws {
@@ -192,6 +197,20 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .removeQueuedInput(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         inputId: try wire.decode(String.self, forKey: .inputId))
+    case .editQueuedText:
+      self = .editQueuedText(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        inputId: try wire.decode(String.self, forKey: .inputId),
+        text: try wire.decode(String.self, forKey: .text))
+    case .queuedEditStatus:
+      let rawID = try wire.decode(String.self, forKey: .operationId)
+      guard let id = UUID(uuidString: rawID), id.uuidString.lowercased() == rawID else {
+        throw DecodingError.dataCorruptedError(forKey: .operationId, in: wire,
+          debugDescription: "Invalid queue edit identity")
+      }
+      self = .queuedEditStatus(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        inputId: try wire.decode(String.self, forKey: .inputId), operationID: id)
     case .stop:
       self = .stop(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -291,6 +310,14 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .removeQueuedInput(let sessionId, let inputId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(inputId, forKey: .inputId)
+    case .editQueuedText(let sessionId, let inputId, let text):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(inputId, forKey: .inputId)
+      try wire.encode(text, forKey: .text)
+    case .queuedEditStatus(let sessionId, let inputId, let operationID):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(inputId, forKey: .inputId)
+      try wire.encode(operationID.uuidString.lowercased(), forKey: .operationId)
     case .stop(let sessionId, let branchId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -332,6 +359,8 @@ public enum ChatResult: Equatable, Sendable {
   case queueText
   case queueTextRejected(String)
   case removeQueuedInput
+  case editQueuedText(ChatQueuedEditStatus)
+  case queuedEditStatus(ChatQueuedEditStatus)
   case stop
   case denyApproval
   case respondToQuestion
@@ -361,6 +390,8 @@ public enum ChatResult: Equatable, Sendable {
     case .submit: return .submit
     case .queueText, .queueTextRejected: return .queueText
     case .removeQueuedInput: return .removeQueuedInput
+    case .editQueuedText: return .editQueuedText
+    case .queuedEditStatus: return .queuedEditStatus
     case .stop: return .stop
     case .denyApproval: return .denyApproval
     case .respondToQuestion: return .respondToQuestion
@@ -415,6 +446,13 @@ public enum ChatResult: Equatable, Sendable {
         }
         self = .queueTextRejected(message)
       }
+    case .editQueuedText, .queuedEditStatus:
+      let reply = try decoder.container(keyedBy: ReceiptKey.self)
+      let status = try reply.decode(ChatQueuedEditStatus.self, forKey: .status)
+      if kind == .queuedEditStatus, status == .conflicted {
+        throw DecodingError.dataCorruptedError(forKey: .status, in: reply, debugDescription: "Invalid queue edit status")
+      }
+      self = kind == .editQueuedText ? .editQueuedText(status) : .queuedEditStatus(status)
     case .deleteSession, .submit, .removeQueuedInput, .stop, .denyApproval, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
@@ -460,6 +498,9 @@ public enum ChatResult: Equatable, Sendable {
         try wire.encode(receipt.inputId, forKey: .inputId)
         try wire.encode(receipt.sequence, forKey: .sequence)
       }
+    case .editQueuedText(let status), .queuedEditStatus(let status):
+      var wire = encoder.container(keyedBy: ReceiptKey.self)
+      try wire.encode(status, forKey: .status)
     case .queueTextRejected(let message):
       var wire = encoder.container(keyedBy: ReceiptKey.self)
       try wire.encode("rejected", forKey: .status)

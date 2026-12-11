@@ -104,6 +104,33 @@ func restoresAnUnconfirmedSubmissionAndOnlyClearsItsExactDraft(queued: Bool) thr
   }
 }
 
+@Test func restoresQueuedEditWithoutChangingTheComposerDraft() throws {
+  try withDraftTestProfile { profile in
+    let files = NewAgentDrafts(profile: profile)
+    let original = "  Edited queue line e\u{0301}\n"
+    let edit = PendingQueuedEdit(operationID: UUID(), inputID: "original-input", text: original)
+    try files.write("Different composer draft", for: .session("chat"))
+    try edit.write(to: files, sessionID: "chat")
+
+    let reopened = NewAgentDrafts(profile: profile)
+    let stored = try PendingQueuedEdit.read(from: reopened, sessionID: "chat")
+    let restored = try #require(stored)
+    #expect(restored.operationID == edit.operationID)
+    #expect(restored.inputID == "original-input")
+    #expect(restored.text.utf8.elementsEqual(original.utf8))
+    #expect(try PendingQueuedEdit.read(from: reopened, sessionID: "other") == nil)
+    #expect(restored.conflicted != true)
+    #expect(!PendingQueuedEdit.canEdit(to: "  /compact\n"))
+    var conflicted = restored
+    conflicted.markConflicted()
+    try conflicted.write(to: reopened, sessionID: "chat")
+    #expect(try PendingQueuedEdit.read(from: reopened, sessionID: "chat")?.conflicted == true)
+    try reopened.write("", for: .queuedEdit("chat"))
+    #expect(try PendingQueuedEdit.read(from: reopened, sessionID: "chat") == nil)
+    #expect(try reopened.read(.session("chat")) == "Different composer draft")
+  }
+}
+
 private func withDraftTestProfile(_ body: (URL) throws -> Void) throws {
   let profile = FileManager.default.temporaryDirectory
     .appendingPathComponent("new-agent-drafts-tests-\(UUID().uuidString)", isDirectory: true)

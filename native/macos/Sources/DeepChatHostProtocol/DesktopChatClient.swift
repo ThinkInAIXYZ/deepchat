@@ -192,6 +192,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public var queueCapacity: Int? = nil
   /// Hosts with this tail-page capability accept a durable receipt key on queue admission.
   public var queueReceiptsSupported: Bool? = nil
+  /// Hosts with this tail-page capability support atomic queue-tail replacement and cold status lookup.
+  public var queueEditingSupported: Bool? = nil
   /// A published manual command that is still active, only on the tail page.
   public var compactionSequence: UInt64? = nil
 }
@@ -214,6 +216,13 @@ public struct ChatSubmissionOutcomeUnknown: LocalizedError, Sendable {
   public var errorDescription: String? {
     NSLocalizedString("Could not confirm that the message was accepted. Check its status before sending again.",
       comment: "")
+  }
+}
+
+/// A queue edit may have reached the host. Check its status; do not replay it.
+public struct ChatQueuedEditOutcomeUnknown: LocalizedError, Sendable {
+  public var errorDescription: String? {
+    NSLocalizedString("Could not confirm the queue edit. Check its status before editing again.", comment: "")
   }
 }
 
@@ -364,6 +373,7 @@ public final class DesktopChatClient {
       throw unexpected()
     }
     let approvals = page.pendingApprovals ?? []
+    let queued = page.queuedInputs ?? []
     guard page.through >= after, !page.hasMore || page.through > after,
       approvals.count <= 16, Set(approvals.map(\.id)).count == approvals.count,
       approvals.isEmpty || (!page.hasMore && page.isRunning),
@@ -373,7 +383,13 @@ public final class DesktopChatClient {
       page.compactionSequence.map({ $0 > 0 && $0 <= page.through }) ?? true,
       page.queueCapacity.map({ $0 > 0 && !page.hasMore && page.queuedInputs != nil }) ?? true,
       page.queueReceiptsSupported != true || (!page.hasMore && page.queuedInputs != nil),
-      (page.queuedInputs ?? []).allSatisfy({ $0.sequence <= page.through })
+      page.queueEditingSupported != true || (!page.hasMore && page.queuedInputs != nil),
+      queued.allSatisfy({ $0.sequence <= page.through }),
+      !queued.dropLast().contains(where: { $0.isEditable == true }),
+      queued.last.map({ row in
+        row.isEditable != true || (page.queueEditingSupported == true && row.isRemovable
+          && !row.text.isEmpty && row.text.utf8.count <= ChatQueuedInput.maximumEditableTextBytes)
+      }) ?? true
     else { throw unexpected() }
     return page
   }
@@ -444,7 +460,7 @@ public final class DesktopChatClient {
       throw HostLauncherError("Choose a non-empty UTF-8 skill no larger than 8 KiB.")
     }
     guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text,
-      attachment: attachment, document: document, skill: skill), submissionID: submissionID) else {
+      attachment: attachment, document: document, skill: skill), requestID: submissionID) else {
       if skill != nil { throw ChatSkillSubmissionOutcomeUnknown() }
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
       throw unexpected()
@@ -453,13 +469,38 @@ public final class DesktopChatClient {
 
   /// Supply a fresh submission ID only when History advertises queue receipt support.
   public func queueText(sessionId: String, text: String, submissionID: UUID? = nil) throws {
-    switch try call(.queueText(sessionId: sessionId, text: text, tracked: submissionID != nil), submissionID: submissionID) {
+    switch try call(.queueText(sessionId: sessionId, text: text, tracked: submissionID != nil), requestID: submissionID) {
     case .queueText: return
     case .queueTextRejected(let message): throw HostLauncherError(message)
     default:
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
       throw unexpected()
     }
+  }
+
+  /// Supply a fresh ID only when History advertises queue editing. Do not resubmit after an uncertain result.
+  public func editQueuedText(sessionId: String, inputId: String, text: String, operationID: UUID) throws
+    -> ChatQueuedEditStatus
+  {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !inputId.isEmpty, inputId.utf8.count <= 128 else {
+      throw HostLauncherError("Invalid queued message identity.")
+    }
+    guard !trimmed.isEmpty, trimmed != "/compact", text.utf8.count <= ChatQueuedInput.maximumEditableTextBytes else {
+      throw HostLauncherError("Enter a non-empty queued message up to 32 KB, not a compaction command.")
+    }
+    guard case .editQueuedText(let status) = try call(
+      .editQueuedText(sessionId: sessionId, inputId: inputId, text: text), requestID: operationID)
+    else { throw ChatQueuedEditOutcomeUnknown() }
+    return status
+  }
+
+  /// Looks up only this replacement without loading a conversation or retrying the edit.
+  public func queuedEditStatus(sessionId: String, inputId: String, operationID: UUID) throws -> ChatQueuedEditStatus {
+    guard case .queuedEditStatus(let status) = try call(
+      .queuedEditStatus(sessionId: sessionId, inputId: inputId, operationID: operationID), timeBudget: 1)
+    else { throw unexpected() }
+    return status
   }
 
   public func removeQueuedInput(sessionId: String, inputId: String) throws {
@@ -490,7 +531,7 @@ public final class DesktopChatClient {
   }
 
   // A failed or timed-out mutation may already have committed. Never replay it implicitly.
-  private func call(_ action: ChatAction, timeBudget: TimeInterval? = nil, submissionID: UUID? = nil) throws
+  private func call(_ action: ChatAction, timeBudget: TimeInterval? = nil, requestID: UUID? = nil) throws
     -> ChatResult
   {
     guard launcher.isRunning else { throw HostLauncherError("Host is not running") }
@@ -511,8 +552,10 @@ public final class DesktopChatClient {
     let sendsSkill: Bool
     if case .submit(_, _, _, _, _, let skill) = action { sendsSkill = skill != nil }
     else { sendsSkill = false }
-    // The host derives the submission identity from the tracked request's envelope UUID.
-    let requestId = (submissionID ?? UUID()).uuidString.lowercased()
+    let editsQueue = action.kind == .editQueuedText
+    let tracksSubmission = requestID != nil && (action.kind == .submit || action.kind == .queueText)
+    // The host derives the durable identity from the tracked request's envelope UUID.
+    let requestId = (requestID ?? UUID()).uuidString.lowercased()
     let replyTimeout = try remaining()
     let response: HostResponse
     do {
@@ -520,7 +563,8 @@ public final class DesktopChatClient {
     } catch {
       // A write or read error can occur after the host received the request.
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
-      if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
+      if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
+      if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
         throw HostLauncherError("Could not confirm that context compaction started.")
       }
@@ -530,11 +574,13 @@ public final class DesktopChatClient {
     case .chatResult(let id, let result) where id == requestId: return result
     case .error(let code, let message):
       if sendsSkill, code == .chatFailed { throw ChatSkillSubmissionOutcomeUnknown() }
-      if submissionID != nil, code == .chatFailed { throw ChatSubmissionOutcomeUnknown() }
+      if editsQueue, code == .chatFailed { throw ChatQueuedEditOutcomeUnknown() }
+      if tracksSubmission, code == .chatFailed { throw ChatSubmissionOutcomeUnknown() }
       throw HostLauncherError(message)
     default:
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
-      if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
+      if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
+      if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
         throw HostLauncherError("Could not confirm that context compaction started.")
       }

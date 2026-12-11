@@ -78,8 +78,12 @@ from the panel or replay approvals from history.
 
 While a reply is generating, type a follow-up and press Return or Tab in the editor, or choose
 **Queue Message**. The stop button remains available beside it. The queued list is separate from
-the transcript. Removing a waiting item does not stop the current reply. When available, the
-estimated context usage appears below the composer and updates after replies.
+the transcript. Removing a waiting item does not stop the current reply. Use the pencil button
+on the last eligible waiting text message to edit it in place, then choose **Save** or **Cancel**.
+Once it starts, it can no longer be replaced. If the app cannot confirm the edit, it keeps a copy
+separate from the composer. **Check Edit Status** checks for the receipt without resending, and
+**Discard Saved Edit…** discards only the local copy. When available, estimated context usage
+appears below the composer and updates after replies.
 
 In an idle conversation, send `/compact` on its own to summarize earlier context without adding
 another chat message. Wait for any queued messages first. Use **Stop** to interrupt compaction.

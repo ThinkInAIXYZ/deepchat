@@ -25,6 +25,10 @@ final class ChatStore: ObservableObject {
   @Published private(set) var queuedInputs: [ChatQueuedInput]?
   @Published private(set) var queueCapacity: Int?
   private var queueReceiptsSupported = false
+  @Published private var queueEditingSupported = false
+  @Published private var pendingQueueEdits: [String: PendingQueuedEdit] = [:]
+  @Published private var unreadableQueueEdits: Set<String> = []
+  @Published private(set) var checkingQueueEdit = false
   @Published private(set) var contextUsage: ChatContextUsage?
   @Published private var compactions: [String: Compaction] = [:]
   private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
@@ -66,6 +70,7 @@ final class ChatStore: ObservableObject {
     queuedInputs = nil
     queueCapacity = nil
     queueReceiptsSupported = false
+    queueEditingSupported = false
     contextUsage = nil
     error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
   }
@@ -236,9 +241,98 @@ final class ChatStore: ObservableObject {
     }
   }
 
+  var pendingQueueEdit: PendingQueuedEdit? { selectedSessionID.flatMap { pendingQueueEdits[$0] } }
+  var queueEditUnavailable: Bool { selectedSessionID.map { unreadableQueueEdits.contains($0) } ?? false }
+  var queueEditConflicted: Bool { pendingQueueEdit?.conflicted == true }
+  var canCheckQueuedEdit: Bool { queueEditingSupported && pendingQueueEdit != nil && !queueEditConflicted }
+
+  var canChangeQueuedInputs: Bool {
+    ready && !busy && !loadingHistory && !compacting && selectedSession?.isArchived == false
+      && historySessionID == selectedSessionID && pendingQueueEdit == nil && !queueEditUnavailable
+  }
+
+  var editableQueuedInputID: String? {
+    guard canChangeQueuedInputs, generating, queueEditingSupported, let input = queuedInputs?.last,
+      input.isRemovable, input.isEditable == true, PendingQueuedEdit.canEdit(to: input.text) else { return nil }
+    return input.id
+  }
+
+  func editQueuedInput(_ inputID: String, text: String, sessionID: String) async -> Bool {
+    guard selectedSessionID == sessionID, editableQueuedInputID == inputID,
+      let old = queuedInputs?.last, !old.text.utf8.elementsEqual(text.utf8) else { return false }
+    let edit = PendingQueuedEdit(operationID: UUID(), inputID: inputID, text: text)
+    guard edit.isValid else { return false }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      try edit.write(to: NewAgentDrafts(profile: LocalHost.profileURL()), sessionID: sessionID)
+      pendingQueueEdits[sessionID] = edit
+    } catch {
+      self.error = Self.describe(error)
+      return false
+    }
+    do {
+      let status = try await host.withClient { client, _ in
+        try client.editQueuedText(sessionId: sessionID, inputId: inputID, text: text, operationID: edit.operationID)
+      }
+      switch status {
+      case .applied: try removePendingQueueEdit(sessionID)
+      case .conflicted:
+        var conflicted = edit
+        conflicted.markConflicted()
+        pendingQueueEdits[sessionID] = conflicted
+        try conflicted.write(to: NewAgentDrafts(profile: LocalHost.profileURL()), sessionID: sessionID)
+      case .unknown: break
+      }
+    } catch {
+      // Keep the exact edited text and operation key. Checking never resends it.
+      self.error = Self.describe(error)
+    }
+    return true
+  }
+
+  func checkQueuedEdit(sessionID: String) async {
+    guard ready, !busy, !checkingQueueEdit, selectedSessionID == sessionID, canCheckQueuedEdit,
+      let edit = pendingQueueEdits[sessionID]
+    else { return }
+    checkingQueueEdit = true
+    defer { checkingQueueEdit = false }
+    do {
+      let status = try await host.withClient { client, _ in
+        try client.queuedEditStatus(sessionId: sessionID, inputId: edit.inputID, operationID: edit.operationID)
+      }
+      if status == .applied, pendingQueueEdits[sessionID] == edit { try removePendingQueueEdit(sessionID) }
+    } catch {
+      if selectedSessionID == sessionID && !Task.isCancelled { self.error = Self.describe(error) }
+    }
+  }
+
+  func discardQueuedEdit(sessionID: String) {
+    guard ready, !busy, !checkingQueueEdit, selectedSessionID == sessionID,
+      pendingQueueEdit != nil || queueEditUnavailable else { return }
+    do { try removePendingQueueEdit(sessionID) }
+    catch { self.error = Self.describe(error) }
+  }
+
+  private func loadQueuedEdit(_ id: String) {
+    guard pendingQueueEdits[id] == nil else { return }
+    do {
+      pendingQueueEdits[id] = try PendingQueuedEdit.read(from: NewAgentDrafts(profile: LocalHost.profileURL()), sessionID: id)
+      unreadableQueueEdits.remove(id)
+    } catch {
+      unreadableQueueEdits.insert(id)
+    }
+  }
+
+  private func removePendingQueueEdit(_ id: String) throws {
+    try NewAgentDrafts(profile: LocalHost.profileURL()).write("", for: .queuedEdit(id))
+    pendingQueueEdits[id] = nil
+    unreadableQueueEdits.remove(id)
+  }
+
   func removeQueuedInput(_ inputID: String, sessionID: String) async {
-    guard ready, !busy, selectedSessionID == sessionID, historySessionID == sessionID,
-      selectedSession?.isArchived == false,
+    guard selectedSessionID == sessionID, canChangeQueuedInputs,
       queuedInputs?.contains(where: { $0.id == inputID && $0.isRemovable }) == true
     else { return }
     busy = true
@@ -472,6 +566,7 @@ final class ChatStore: ObservableObject {
     saveDraft("", for: id)
     if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
     do { try removeSubmission(for: id) } catch { self.error = Self.describe(error) }
+    do { try removePendingQueueEdit(id) } catch { self.error = Self.describe(error) }
     drafts[id] = nil
     draftAttachments[id] = nil
     pendingSends[id] = nil
@@ -762,6 +857,7 @@ final class ChatStore: ObservableObject {
     queuedInputs = nil
     queueCapacity = nil
     queueReceiptsSupported = false
+    queueEditingSupported = false
     contextUsage = nil
     cursor = 0
     failure = nil
@@ -770,7 +866,9 @@ final class ChatStore: ObservableObject {
     loadingHistory = id != nil
     guard let id, ready else { return }
     loadSubmission(for: id)
+    loadQueuedEdit(id)
     var checkedReceipt = false
+    var checkedQueueEdit = false
     var measuredRevision: UsageRevision?
     do {
       while !Task.isCancelled && selectedSessionID == id {
@@ -814,6 +912,9 @@ final class ChatStore: ObservableObject {
           if page.queuedInputs != queuedInputs { queuedInputs = page.queuedInputs }
           if page.queueCapacity != queueCapacity { queueCapacity = page.queueCapacity }
           queueReceiptsSupported = page.queueReceiptsSupported == true
+          if queueEditingSupported != (page.queueEditingSupported == true) {
+            queueEditingSupported = page.queueEditingSupported == true
+          }
         }
         if let pending = pendingSends[id],
           page.isRunning || page.failure != nil
@@ -843,6 +944,14 @@ final class ChatStore: ObservableObject {
             checkedReceipt = true
             if let intent = pendingSubmissions[id] {
               await checkSubmission(intent, sessionID: id)
+              try Task.checkCancellation()
+              guard ready, selectedSessionID == id else { return }
+            }
+          }
+          if !checkedQueueEdit, !busy, !checkingQueueEdit, queueEditingSupported {
+            checkedQueueEdit = true
+            if pendingQueueEdits[id] != nil {
+              await checkQueuedEdit(sessionID: id)
               try Task.checkCancellation()
               guard ready, selectedSessionID == id else { return }
             }

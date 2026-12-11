@@ -584,6 +584,15 @@ impl Chat {
                 session_id,
                 input_id,
             } => self.remove_queued_input(&session_id, &input_id).await,
+            ChatAction::EditQueuedText { session_id, input_id, text } => {
+                self.edit_queued_text(&session_id, &input_id, request_id, text, cancel).await
+            }
+            ChatAction::QueuedEditStatus { session_id, input_id, operation_id } => tokio::time::timeout(
+                SUBMISSION_RECEIPT_TIMEOUT,
+                self.queued_edit_status(&session_id, &input_id, &operation_id),
+            )
+            .await
+            .unwrap_or(Err("Checking the queue edit timed out.")),
             ChatAction::Stop {
                 session_id,
                 branch_id,
@@ -1763,7 +1772,7 @@ impl Chat {
         let compaction_sequence = (through == head)
             .then(|| self.compactions.sequence(&session_id, through))
             .flatten();
-        Ok(json!({
+        let mut page = json!({
             "messages": messages, "through": through, "hasMore": through < head,
             "isRunning": running, "failure": failure,
             "liveText": (!live_text.is_empty()).then_some(live_text),
@@ -1773,7 +1782,11 @@ impl Chat {
             "queueCapacity": queued_inputs.as_ref().map(|_| desktop_chat_queue::CAPACITY),
             "queueReceiptsSupported": queued_inputs.as_ref().map(|_| true),
             "compactionSequence": compaction_sequence,
-        }))
+        });
+        if queued_inputs.is_some() {
+            page["queueEditingSupported"] = json!(true);
+        }
+        Ok(page)
     }
 
     /// Gets the waiting service from a loaded, public, supported main branch.

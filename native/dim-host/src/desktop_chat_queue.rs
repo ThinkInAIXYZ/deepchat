@@ -1,10 +1,18 @@
 //! Desktop text queue. Pending and committed rows follow native input facts.
 use super::*;
-use dim_agent_runtime::{QueryComparison, QueryEvent};
-use std::collections::HashMap;
-
-use crate::queue::{DESKTOP_TEXT_PREFIX as SUBMISSION_PREFIX, desktop_text as queued_text};
 pub(super) use crate::queue::DESKTOP_CAPACITY as CAPACITY;
+use crate::queue::{
+    DESKTOP_EDIT_PREFIX as EDIT_PREFIX, DESKTOP_TEXT_PREFIX as SUBMISSION_PREFIX,
+    desktop_queued_text as queued_text, desktop_text as submitted_text,
+};
+use dim_agent_capabilities::{
+    input_queue::{InputQueue, SubmitCheckRequest, SubmitChecks, SubmitDecision, SubmitEntry},
+    timeline_tree::TreeCommands,
+};
+use dim_agent_runtime::{QueryComparison, QueryEvent};
+use dim_agent_types::AgentEvent;
+use std::collections::HashMap;
+use uuid::Uuid;
 const QUEUE_CHANGED: &str = "This queued message already started or was removed.";
 
 pub(super) fn submission_id(id: uuid::Uuid) -> String {
@@ -61,7 +69,8 @@ impl Chat {
             )
             .await?;
             if let [row] = existing.as_slice() {
-                return if matches!(&row.event.kind, EventKind::InputMessage(input) if queued_text(input) == Some(text.as_str())) {
+                return if matches!(&row.event.kind, EventKind::InputMessage(input) if submitted_text(input) == Some(text.as_str()))
+                {
                     Ok(Value::Null)
                 } else {
                     reject("Submission identity already belongs to a different queued message.")
@@ -138,6 +147,253 @@ impl Chat {
         }
         Ok(Value::Null)
     }
+
+    pub(super) async fn edit_queued_text(
+        &self,
+        session_id: &str,
+        input_id: &str,
+        request_id: &str,
+        text: String,
+        cancel: &CancellationToken,
+    ) -> ChatResult {
+        check_main(session_id, "main")?;
+        let operation = EditIdentity::new(input_id, request_id)?;
+        let conflicted = || Ok(json!({"status":"conflicted"}));
+        if !editable_text(&text) {
+            return conflicted();
+        }
+        let _mutation = self.chat_mutations.lock().await;
+        self.chat_config(session_id).await?;
+        let store = self.store.timeline_store();
+        let key = main_key(session_id);
+        let head = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        // Repeated requests can be confirmed even after the replacement was consumed,
+        // the conversation was archived, or the runtime unloaded it.
+        if let Some(pair) = operation.read(&*store, &key, head).await? {
+            return Ok(status_for_edit(&pair, input_id, &text));
+        }
+        if self.is_archived(session_id)? || self.compactions.check_idle(session_id).is_err() {
+            return conflicted();
+        }
+        let Some((owner, session)) = self.index.session(session_id) else {
+            return conflicted();
+        };
+        if owner.owner.is_some() || !supported_chat(session.config()) || session.is_closing() {
+            return conflicted();
+        }
+        let tree = session
+            .session_service::<TreeCommands>()
+            .map_err(|_| UNAVAILABLE)?;
+        let checks = session
+            .session_service::<SubmitChecks>()
+            .map_err(|_| UNAVAILABLE)?;
+        let branch = tree.get("main").map_err(|_| UNAVAILABLE)?;
+        let metadata = branch
+            .service::<DeepChatInputMetadata>()
+            .map_err(|_| UNAVAILABLE)?;
+        let _lane = metadata.lane.lock().await;
+        // The previous call may have committed but not published when the outer
+        // task timed out. Wait for the fixed tip, then confirm that exact operation.
+        let committed = metadata.timeline.committed();
+        if committed < head {
+            return Err(UNAVAILABLE);
+        }
+        if committed > head {
+            crate::facts::published(&metadata.timeline, committed)
+                .await
+                .map_err(|_| UNAVAILABLE)?;
+            if let Some(pair) = operation.read(&*store, &key, committed).await? {
+                return Ok(status_for_edit(&pair, input_id, &text));
+            }
+        }
+        crate::inputs::ensure_active(&metadata)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        crate::migration::check_ready(&metadata)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        // Never restore imported context for an edit or let an independently
+        // journaled queue edit interleave with this one.
+        if !crate::facts::events(&metadata.timeline, crate::facts::extension("history-begin"))
+            .await
+            .map_err(|_| UNAVAILABLE)?
+            .is_empty()
+        {
+            return conflicted();
+        }
+        crate::queue::recover(&tree, "main", &metadata)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let replacement = InputMessageData {
+            submission_id: Some(operation.submission_id),
+            user: Some(UserInput {
+                content: vec![ContentBlock::Text { text }],
+            }),
+            mode: Some(InputMode::Queue),
+            ..Default::default()
+        };
+        replacement.validate().map_err(|_| UNAVAILABLE)?;
+        let head = metadata.timeline.committed();
+        let agent_loop = branch.service::<AgentLoop>().map_err(|_| UNAVAILABLE)?;
+        agent_loop
+            .wait_dispatched(head)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let rows = queued_inputs(&*store, &key, head).await?;
+        if !rows.last().is_some_and(|row| {
+            row["id"].as_str() == Some(input_id) && row["isEditable"].as_bool() == Some(true)
+        }) || agent_loop.state().phase != LoopPhase::Running
+        {
+            return conflicted();
+        }
+        let decision = checks
+            .check(
+                &SubmitCheckRequest {
+                    entry: SubmitEntry::Submit,
+                    branch_id: "main".into(),
+                    user: replacement.user.clone(),
+                    mode: InputMode::Queue,
+                },
+                cancel,
+            )
+            .await;
+        if !matches!(decision, Ok(SubmitDecision::Proceed { blocks, warnings }) if blocks.is_empty() && warnings.is_empty())
+            || cancel.is_cancelled()
+            || branch.is_closing()
+            || session.is_closing()
+        {
+            return conflicted();
+        }
+        let queue = branch.service::<InputQueue>().map_err(|_| UNAVAILABLE)?;
+        let Some(written) = queue
+            .replace_held_tail(head, input_id, &operation.deletion_id, replacement)
+            .map_err(|_| UNAVAILABLE)?
+        else {
+            return conflicted();
+        };
+        crate::facts::published(&metadata.timeline, written.sequence)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(json!({"status":"applied"}))
+    }
+
+    pub(super) async fn queued_edit_status(
+        &self,
+        session_id: &str,
+        input_id: &str,
+        operation_id: &str,
+    ) -> ChatResult {
+        check_main(session_id, "main")?;
+        let operation = EditIdentity::new(input_id, operation_id)?;
+        self.chat_config(session_id).await?;
+        let store = self.store.timeline_store();
+        let key = main_key(session_id);
+        let head = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        let applied = operation
+            .read(&*store, &key, head)
+            .await?
+            .is_some_and(|(source, _)| source == input_id);
+        Ok(json!({"status": if applied { "applied" } else { "unknown" }}))
+    }
+}
+
+fn editable_text(text: &str) -> bool {
+    text.len() <= MAX_MESSAGE_BYTES && !text.trim().is_empty() && text.trim() != "/compact"
+}
+
+struct EditIdentity {
+    submission_id: String,
+    deletion_id: String,
+}
+
+impl EditIdentity {
+    fn new(input_id: &str, operation_id: &str) -> Result<Self, &'static str> {
+        let uuid = Uuid::parse_str(operation_id).map_err(|_| "Invalid queue edit identity.")?;
+        if uuid.to_string() != operation_id || input_id.is_empty() || input_id.len() > 128 {
+            return Err("Invalid queue edit identity.");
+        }
+        Ok(Self {
+            submission_id: format!("{EDIT_PREFIX}{uuid}"),
+            deletion_id: format!("native-queue-edit-delete:{uuid}"),
+        })
+    }
+
+    /// Read the durable pair only. A marker unaccompanied by its deletion is
+    /// never evidence of a successful replacement.
+    async fn read(
+        &self,
+        store: &dyn TimelineStore,
+        key: &TimelineKey,
+        through: u64,
+    ) -> Result<Option<(String, String)>, &'static str> {
+        if through == 0 {
+            return Ok(None);
+        }
+        let rows = query_rows(
+            store,
+            key,
+            through,
+            QueryFilter::Or {
+                conditions: vec![
+                    ids_filter("id", vec![json!(&self.deletion_id)]),
+                    ids_filter("data.submission_id", vec![json!(&self.submission_id)]),
+                ],
+            },
+            2,
+        )
+        .await?;
+        match rows.as_slice() {
+            [] => Ok(None),
+            [deleted, replacement] => {
+                let pair = self.pair(&deleted.event, &replacement.event)?;
+                let start = deleted.event.sequence;
+                let end = replacement.event.sequence;
+                store
+                    .batch_end(key, start.checked_sub(1).ok_or(UNAVAILABLE)?)
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+                let batch = store
+                    .read(key, start..=end)
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+                if batch.len() != 2 || batch.iter().any(|row| row.batch_end != end) {
+                    return Err(UNAVAILABLE);
+                }
+                Ok(Some(pair))
+            }
+            _ => Err(UNAVAILABLE),
+        }
+    }
+
+    fn pair(
+        &self,
+        deleted: &AgentEvent,
+        replacement: &AgentEvent,
+    ) -> Result<(String, String), &'static str> {
+        if deleted.id != self.deletion_id
+            || deleted.sequence.checked_add(1) != Some(replacement.sequence)
+            || deleted.parent_call_id.is_some()
+            || replacement.parent_call_id.is_some()
+        {
+            return Err(UNAVAILABLE);
+        }
+        let (EventKind::InputDeleted(deleted), EventKind::InputMessage(input)) =
+            (&deleted.kind, &replacement.kind)
+        else {
+            return Err(UNAVAILABLE);
+        };
+        if input.submission_id.as_deref() != Some(&self.submission_id) {
+            return Err(UNAVAILABLE);
+        }
+        let text = queued_text(input)
+            .filter(|text| editable_text(text))
+            .ok_or(UNAVAILABLE)?;
+        Ok((deleted.input_id.clone(), text.to_owned()))
+    }
+}
+
+fn status_for_edit(pair: &(String, String), input_id: &str, text: &str) -> Value {
+    json!({"status":if pair.0 == input_id && pair.1 == text { "applied" } else { "conflicted" }})
 }
 
 fn main_key(session_id: &str) -> TimelineKey {
@@ -173,9 +429,14 @@ fn marked_input() -> QueryFilter {
     QueryFilter::And {
         conditions: vec![
             kind_filter(&["input/message"]),
-            QueryFilter::Prefix {
-                value: field("data.submission_id"),
-                prefix: SUBMISSION_PREFIX.into(),
+            QueryFilter::Or {
+                conditions: [SUBMISSION_PREFIX, EDIT_PREFIX]
+                    .into_iter()
+                    .map(|prefix| QueryFilter::Prefix {
+                        value: field("data.submission_id"),
+                        prefix: prefix.into(),
+                    })
+                    .collect(),
             },
             QueryFilter::Not {
                 condition: Box::new(QueryFilter::Present {
@@ -276,11 +537,21 @@ pub(super) async fn queued_inputs(
             let EventKind::InputMessage(input) = &row.event.kind else {
                 return None;
             };
-            let text = bounded_text(std::iter::once(queued_text(input)?));
-            Some(
-                json!({"id":row.event.id,"sequence":row.position.sequence,"text":text,
-            "isRemovable":!applied.contains(row.event.id.as_str())}),
-            )
+            let raw = queued_text(input)?;
+            let removable = !applied.contains(row.event.id.as_str());
+            let mut result = json!({
+                "id":row.event.id,"sequence":row.position.sequence,
+                "text":bounded_text(std::iter::once(raw)),"isRemovable":removable,
+            });
+            if removable
+                && editable_text(raw)
+                && rows
+                    .last()
+                    .is_some_and(|last| last.event.id == row.event.id)
+            {
+                result["isEditable"] = json!(true);
+            }
+            Some(result)
         })
         .collect())
 }
@@ -310,4 +581,86 @@ pub(super) async fn consumed_inputs(
             Some((row.event.id.clone(), text))
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dim_agent_runtime::{MemoryTimelineStore, StoredEvent};
+    use dim_agent_types::InputDeletedData;
+
+    #[tokio::test]
+    async fn only_the_atomic_edit_batch_proves_a_replacement() {
+        let store = MemoryTimelineStore::default();
+        let operation = EditIdentity::new("old", &Uuid::new_v4().to_string()).unwrap();
+        let make = |id, sequence, kind| {
+            Arc::new(AgentEvent {
+                id,
+                sequence,
+                create_at: 1,
+                tags: None,
+                parent_call_id: None,
+                kind,
+            })
+        };
+        let deleted = make(
+            operation.deletion_id.clone(),
+            1,
+            EventKind::InputDeleted(InputDeletedData {
+                input_id: "old".into(),
+            }),
+        );
+        let replacement = make(
+            "new".into(),
+            2,
+            EventKind::InputMessage(InputMessageData {
+                submission_id: Some(operation.submission_id.clone()),
+                user: Some(UserInput {
+                    content: vec![ContentBlock::Text {
+                        text: "revised".into(),
+                    }],
+                }),
+                mode: Some(InputMode::Queue),
+                ..Default::default()
+            }),
+        );
+        for atomic in [false, true] {
+            let key = main_key(if atomic { "atomic" } else { "split" });
+            store
+                .create_session(&key.session_id, &SessionConfig::default())
+                .await
+                .unwrap();
+            let record = |event: &Arc<AgentEvent>, batch_end| StoredEvent {
+                event: event.clone(),
+                trace: None,
+                batch_end,
+            };
+            let append = |batch| {
+                store
+                    .append(key.clone(), batch, Box::new(|result| result.unwrap()))
+                    .unwrap()
+            };
+            if atomic {
+                append(vec![record(&deleted, 2), record(&replacement, 2)]);
+                let pair = operation.read(&store, &key, 2).await.unwrap().unwrap();
+                assert_eq!(
+                    status_for_edit(&pair, "old", "revised")["status"],
+                    "applied"
+                );
+                assert_eq!(
+                    status_for_edit(&pair, "another", "revised")["status"],
+                    "conflicted"
+                );
+                assert_eq!(
+                    status_for_edit(&pair, "old", "different")["status"],
+                    "conflicted"
+                );
+            } else {
+                append(vec![record(&deleted, 1)]);
+                assert!(operation.read(&store, &key, 1).await.is_err());
+                append(vec![record(&replacement, 2)]);
+                assert!(operation.read(&store, &key, 2).await.is_err());
+            }
+        }
+    }
 }

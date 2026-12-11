@@ -6,7 +6,7 @@ import Testing
 private let hostPath = ProcessInfo.processInfo.environment["DEEPCHAT_DIM_HOST"]
 
 @Test(.enabled(if: hostPath != nil))
-func removesParkedTextWithoutStoppingTheTurn() throws {
+func editsOnlyHeldQueueTailAndRecoversReceipt() throws {
   let directory = URL(fileURLWithPath: "/tmp/dc-queue-\(UUID().uuidString.prefix(8))")
   try FileManager.default.createDirectory(
     at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -24,7 +24,7 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
   try launcher.start(timeout: 15).close()
   let client = DesktopChatClient(launcher: launcher)
   let provider = try client.saveProvider(ChatProviderDraft(
-    name: "Queue fixture", baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture"))
+    name: "Queue fixture", baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture", contextWindow: 32_768))
   let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
   let session = try client.createSession(cwd: directory.path, model: model)
   let other = try client.createSession(cwd: directory.path, model: model)
@@ -35,7 +35,7 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
     $0.isRunning && $0.liveText == "Hello from the fixture"
   }
   let discarded = "Force a model error"
-  let kept = "Verify native agent prompt"
+  let kept = "Find this queued receipt"
   try client.queueText(sessionId: session.id, text: discarded)
   let submissionID = UUID()
   do {
@@ -79,11 +79,53 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
     try client.queueText(sessionId: session.id, text: "Not admitted", submissionID: rejected)
   }
   #expect(try client.submissionReceipt(sessionId: session.id, submissionID: rejected, queued: true) == nil)
-  for item in try #require(full.queuedInputs) where item.id != queue[1].id {
+  let fullQueue = try #require(full.queuedInputs)
+  let tail = try #require(fullQueue.last)
+  #expect(full.queueEditingSupported == true)
+  #expect(fullQueue.filter { $0.isEditable == true }.map(\.id) == [tail.id])
+  let rejectedEdit = UUID()
+  #expect(try client.editQueuedText(sessionId: session.id, inputId: queue[1].id,
+    text: "Cannot edit a non-tail item", operationID: rejectedEdit) == .conflicted)
+  #expect(try client.queuedEditStatus(sessionId: session.id, inputId: queue[1].id,
+    operationID: rejectedEdit) == .unknown)
+  let replacement = "Verify native agent prompt"
+  let attemptedIDs = [UUID(), UUID()]
+  do {
+    let peers = try attemptedIDs.map { _ in try RawDesktopPeer(launcher, capabilities: ["chat"]) }
+    let action = ChatAction.editQueuedText(sessionId: session.id, inputId: tail.id, text: replacement)
+    // Race edits for the same source while deliberately discarding both replies.
+    for (id, peer) in zip(attemptedIDs, peers) {
+      try peer.send(.chat(requestId: id.uuidString.lowercased(), action: action))
+    }
+    for peer in peers { try peer.close() }
+  }
+  let edited = try waitForQueueHistory(client, sessionId: session.id, after: full.through) {
+    $0.queuedInputs?.last?.text == replacement
+  }
+  let editedQueue = try #require(edited.queuedInputs)
+  let revised = try #require(editedQueue.last)
+  #expect(editedQueue.count == capacity)
+  #expect(editedQueue.dropLast().map(\.id) == fullQueue.dropLast().map(\.id))
+  #expect(revised.id != tail.id)
+  let applied = try attemptedIDs.filter {
+    try client.queuedEditStatus(sessionId: session.id, inputId: tail.id, operationID: $0) == .applied
+  }
+  try #require(applied.count == 1)
+  let operationID = applied[0]
+  let losingID = try #require(attemptedIDs.first { $0 != operationID })
+  #expect(try client.queuedEditStatus(sessionId: session.id, inputId: revised.id, operationID: operationID) == .unknown)
+  #expect(try client.queuedEditStatus(sessionId: other.id, inputId: tail.id, operationID: operationID) == .unknown)
+  #expect(try client.submissionReceipt(sessionId: session.id, submissionID: operationID, queued: true) == nil)
+  // A repeated envelope can acknowledge the exact batch, but cannot enqueue another edit or bind another source.
+  #expect(try client.editQueuedText(sessionId: session.id, inputId: tail.id, text: replacement,
+    operationID: operationID) == .applied)
+  #expect(try client.editQueuedText(sessionId: session.id, inputId: revised.id, text: "Do not replace again",
+    operationID: operationID) == .conflicted)
+  for item in editedQueue where item.id != revised.id {
     try client.removeQueuedInput(sessionId: session.id, inputId: item.id)
   }
-  let remaining = try waitForQueueHistory(client, sessionId: session.id, after: full.through) {
-    $0.queuedInputs?.map(\.id) == [queue[1].id]
+  let remaining = try waitForQueueHistory(client, sessionId: session.id, after: edited.through) {
+    $0.queuedInputs?.map(\.id) == [revised.id]
   }
   #expect(remaining.isRunning && remaining.liveText == "Hello from the fixture")
 
@@ -92,12 +134,13 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
     $0.isRunning && $0.liveText == "Agent prompt missing"
   }
   #expect(next.queuedInputs?.isEmpty == true)
-  #expect(next.messages.filter { $0.role == "user" }.map(\.id) == [queue[1].id])
-  #expect(next.messages.first { $0.id == queue[1].id }?.canForkForResend == false)
-  #expect(next.messages.first?.text == "Hello from the fixture")
+  #expect(next.messages.filter { $0.role == "user" }.map(\.id) == [revised.id])
+  #expect(next.messages.first { $0.id == revised.id }?.canForkForResend == false)
   #expect(throws: HostLauncherError.self) {
-    try client.removeQueuedInput(sessionId: session.id, inputId: queue[1].id)
+    try client.removeQueuedInput(sessionId: session.id, inputId: revised.id)
   }
+  #expect(try client.editQueuedText(sessionId: session.id, inputId: revised.id, text: "Already taken",
+    operationID: UUID()) == .conflicted)
   fixture.finishFirstReply()
   _ = try waitForQueueHistory(client, sessionId: session.id, after: next.through) {
     !$0.isRunning && $0.messages.contains { $0.text == "Agent prompt missing" }
@@ -109,6 +152,10 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
   try reopened.start(timeout: 15).close()
   let restored = DesktopChatClient(launcher: reopened)
   #expect(try restored.submissionReceipt(sessionId: session.id, submissionID: submissionID, queued: true) == receipt)
+  #expect(try restored.contextUsage(sessionId: session.id) == nil)
+  #expect(try restored.queuedEditStatus(sessionId: session.id, inputId: tail.id, operationID: operationID) == .applied)
+  #expect(try restored.queuedEditStatus(sessionId: session.id, inputId: tail.id, operationID: losingID) == .unknown)
+  #expect(try restored.contextUsage(sessionId: session.id) == nil)
   var cursor: UInt64 = 0
   var messages: [ChatMessage] = []
   for _ in 0..<10 {
@@ -118,12 +165,14 @@ func removesParkedTextWithoutStoppingTheTurn() throws {
     if !page.hasMore {
       #expect(page.queuedInputs?.isEmpty == true)
       #expect(page.queueCapacity == capacity)
+      #expect(page.queueEditingSupported == true)
       break
     }
     #expect(page.queuedInputs == nil)
     #expect(page.queueCapacity == nil)
+    #expect(page.queueEditingSupported == nil)
   }
-  #expect(messages.filter { $0.role == "user" }.map(\.text) == ["Hold the first response", kept])
+  #expect(messages.filter { $0.role == "user" }.map(\.text) == ["Hold the first response", replacement])
   #expect(messages.filter { $0.role == "assistant" }.map(\.text) == ["Hello from the fixture", "Agent prompt missing"])
 }
 
