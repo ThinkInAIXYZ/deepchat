@@ -134,6 +134,19 @@ private final class SilentUnixServer {
   defer { try? peer.close() }
   let stream = HostEventSubscription(id: "sub", nextSequence: 1, connection: connection)
 
-  DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { stream.close() }
-  #expect(throws: HostConnectionError.closed) { try stream.next(timeout: 1) }
+  // Start the closer on a dedicated thread so a blocked test runner or
+  // busy shared queue cannot defer the close until after the read deadline.
+  let closerReady = DispatchSemaphore(value: 0)
+  let reading = DispatchSemaphore(value: 0)
+  Thread.detachNewThread {
+    closerReady.signal()
+    reading.wait()
+    Thread.sleep(forTimeInterval: 0.05)
+    stream.close()
+  }
+  closerReady.wait()
+  #expect(throws: HostConnectionError.closed) {
+    reading.signal()
+    return try stream.next(timeout: 1)
+  }
 }
