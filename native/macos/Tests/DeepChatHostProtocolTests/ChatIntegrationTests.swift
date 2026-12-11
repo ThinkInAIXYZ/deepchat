@@ -43,6 +43,7 @@ func sendsStopsAndReopensNativeChat() throws {
   let session = try client.createSession(cwd: directory.path,
     model: ChatModel(providerId: provider.id, modelId: provider.modelId))
   let initial = try client.history(sessionId: session.id)
+  #expect(!initial.isRunning)
   try client.submit(sessionId: session.id, text: "Hello from Swift")
   _ = try awaitHistory(client, sessionId: session.id, after: initial.through) {
     $0.isRunning && $0.liveText == "Hello from the fixture"

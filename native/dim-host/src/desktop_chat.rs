@@ -1,7 +1,7 @@
 //! Native chat actions. The UI cannot supply an App Server method or wire payload.
 use crate::desktop_protocol::{ChatAction, MAX_FRAME_BYTES};
 use dim_agent_runtime::{
-    InUse, InputSnapshot, ModelProgress, QueryFilter, QueryOperand, QueryOrder, QueryOrderKey,
+    InputSnapshot, ModelProgress, QueryFilter, QueryOperand, QueryOrder, QueryOrderKey,
     QueryOutput, QueryPage, QueryPick, QuerySelect, QuerySpec, SessionConfig, TimelineKey,
     TimelineQueryDirection, TimelineReadScope, TimelineReadSegment, TimelineStore,
 };
@@ -187,10 +187,9 @@ impl Chat {
         check_main(&session_id, &branch_id)?;
         let running = || {
             self.index.session(&session_id).is_some_and(|(_, session)| {
-                session.in_use() == Some(InUse::Running)
-                    || session
-                        .state(&branch_id)
-                        .is_ok_and(|state| state.running || state.stopping)
+                session
+                    .state(&branch_id)
+                    .is_ok_and(|state| state.running || state.stopping)
                     || session
                         .get::<InputSnapshot>(&branch_id)
                         .ok()
