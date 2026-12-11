@@ -125,7 +125,7 @@ export class AgentSessionExportService {
     if (!chooseVault) {
       const rawSaved = this.dependencies.settings?.get<unknown>(OBSIDIAN_VAULT_PATH_SETTING_KEY)
       if (typeof rawSaved === 'string' && rawSaved.trim().length > 0) {
-        const resolvedSaved = path.resolve(rawSaved.trim())
+        const resolvedSaved = path.resolve(rawSaved)
         if (await isExistingDirectory(resolvedSaved)) {
           return resolvedSaved
         }
@@ -137,8 +137,8 @@ export class AgentSessionExportService {
     }
 
     const selection = await this.dependencies.selectDirectory()
-    const selected = selection.filePaths[0]?.trim()
-    if (selection.canceled || !selected) {
+    const selected = selection.filePaths[0]
+    if (selection.canceled || !selected || selected.trim().length === 0) {
       return null
     }
 

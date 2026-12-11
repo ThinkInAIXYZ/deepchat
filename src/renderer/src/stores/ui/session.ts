@@ -1038,13 +1038,7 @@ export const useSessionStore = defineStore('session', () => {
     | { status: 'canceled' }
     | { status: 'exported'; filename: string; filePath: string; vaultPath: string }
   > {
-    error.value = null
-    try {
-      return await sessionClient.exportSessionToObsidian(sessionId, options)
-    } catch (exportError) {
-      error.value = `Failed to export session to Obsidian: ${exportError}`
-      throw exportError
-    }
+    return await sessionClient.exportSessionToObsidian(sessionId, options)
   }
 
   async function setGroupMode(mode: GroupMode): Promise<void> {

@@ -549,20 +549,52 @@ describe('AgentSessionExportService', () => {
     }
   })
 
-  it('falls back to the timestamp export filename for reserved or empty Obsidian note titles', async () => {
+  it('falls back to the timestamp export filename for reserved or empty Obsidian note titles and bounds UTF-8 length', async () => {
     const tempVault = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'deepchat-obsidian-name-'))
     try {
-      const { service } = createFixture({
-        title: 'CON',
+      const reservedCases = ['CON', 'CON.notes', 'COM¹.draft']
+      for (const [index, title] of reservedCases.entries()) {
+        const { service } = createFixture({
+          title,
+          initialVaultPath: tempVault
+        })
+        const expectedFilename =
+          index === 0
+            ? 'export_deepchat_2026-07-13_01-02-03.md'
+            : `export_deepchat_2026-07-13_01-02-03 (${index + 1}).md`
+        const result = await service.exportToObsidian('session-1')
+        expect(result).toEqual({
+          status: 'exported',
+          filename: expectedFilename,
+          filePath: path.join(tempVault, expectedFilename),
+          vaultPath: tempVault
+        })
+      }
+
+      // Ordinary dotted titles remain intact.
+      const dotted = createFixture({
+        title: 'v1.2.0 Release Notes',
         initialVaultPath: tempVault
       })
-      const result = await service.exportToObsidian('session-1')
-      expect(result).toEqual({
+      const dottedResult = await dotted.service.exportToObsidian('session-1')
+      expect(dottedResult).toEqual({
         status: 'exported',
-        filename: 'export_deepchat_2026-07-13_01-02-03.md',
-        filePath: path.join(tempVault, 'export_deepchat_2026-07-13_01-02-03.md'),
+        filename: 'v1.2.0 Release Notes.md',
+        filePath: path.join(tempVault, 'v1.2.0 Release Notes.md'),
         vaultPath: tempVault
       })
+
+      // Long multi-byte CJK titles stay within safe filesystem UTF-8 byte limits.
+      const longCjk = createFixture({
+        title: '界'.repeat(90),
+        initialVaultPath: tempVault
+      })
+      const longResult = await longCjk.service.exportToObsidian('session-1')
+      expect(longResult.status).toBe('exported')
+      if (longResult.status === 'exported') {
+        expect(Buffer.byteLength(longResult.filename, 'utf8')).toBeLessThanOrEqual(203)
+        expect(longResult.filename.endsWith('.md')).toBe(true)
+      }
     } finally {
       await fs.promises.rm(tempVault, { recursive: true, force: true })
     }

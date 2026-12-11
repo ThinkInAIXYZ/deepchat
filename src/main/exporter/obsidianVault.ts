@@ -4,9 +4,9 @@ import path from 'node:path'
 
 export const OBSIDIAN_VAULT_PATH_SETTING_KEY = 'obsidianVaultPath'
 
-const MAX_NOTE_BASENAME_LENGTH = 120
+const MAX_NOTE_BASENAME_UTF8_BYTES = 200
 const MAX_COLLISION_ATTEMPTS = 1000
-const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9\u00b9\u00b2\u00b3])$/i
 // Strip characters disallowed across Windows/macOS/Linux filesystems and Obsidian links.
 const INVALID_FILENAME_CHARS_RE = /[<>:"/\\|?*]/g
 
@@ -17,6 +17,25 @@ function stripControlChars(value: string): string {
     result += code < 0x20 || code === 0x7f ? ' ' : value[index]
   }
   return result
+}
+
+function truncateUtf8ByCodePoints(value: string, maxBytes: number): string {
+  let bytes = 0
+  let result = ''
+  for (const char of value) {
+    const charBytes = Buffer.byteLength(char, 'utf8')
+    if (bytes + charBytes > maxBytes) {
+      break
+    }
+    result += char
+    bytes += charBytes
+  }
+  return result
+}
+
+function isWindowsReservedName(basename: string): boolean {
+  const firstSegment = basename.split('.')[0]?.trim() ?? ''
+  return WINDOWS_RESERVED_BASENAME_RE.test(firstSegment)
 }
 
 export async function isExistingDirectory(dirPath: string): Promise<boolean> {
@@ -41,8 +60,11 @@ export function sanitizeObsidianNoteName(
     .replace(/^\.+|\.+$/g, '')
     .trim()
 
-  const truncated = raw.slice(0, MAX_NOTE_BASENAME_LENGTH).replace(/[\s.]+$/g, '')
-  if (!truncated || WINDOWS_RESERVED_BASENAME_RE.test(truncated)) {
+  const truncated = truncateUtf8ByCodePoints(raw, MAX_NOTE_BASENAME_UTF8_BYTES).replace(
+    /[\s.]+$/g,
+    ''
+  )
+  if (!truncated || isWindowsReservedName(truncated)) {
     return fallbackBase
   }
   return truncated
