@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import logger from '@shared/logger'
 import type {
@@ -1103,12 +1103,12 @@ function managedTreeForCustomPath(
   selection: ToolchainSelection | undefined
 ): string | null {
   if (selection?.source !== 'custom' || !selection.customPath) return null
-  const kindRoot = path.resolve(path.join(managedRootDir(userDataDir), kind))
-  const relative = path.relative(kindRoot, path.resolve(selection.customPath))
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
-  const version = relative.split(path.sep)[0]
-  if (!version) return null
   try {
+    const kindRoot = realpathSync(path.resolve(path.join(managedRootDir(userDataDir), kind)))
+    const relative = path.relative(kindRoot, realpathSync(selection.customPath))
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
+    const version = relative.split(path.sep)[0]
+    if (!version) return null
     return managedKindRoot(userDataDir, kind, version)
   } catch {
     return null

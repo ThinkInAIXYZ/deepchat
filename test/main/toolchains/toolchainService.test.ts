@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync
 } from 'node:fs'
 import os from 'node:os'
@@ -286,5 +287,21 @@ describe('ToolchainService', () => {
     service.gcUnreachableTrees()
     expect(existsSync(previous)).toBe(true)
     expect(existsSync(pin)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a managed version a custom symlink uses', () => {
+    const { service, userDataDir } = createService()
+    const pin = path.join(userDataDir, 'toolchains', 'node', NODE_PIN)
+    const previous = path.join(userDataDir, 'toolchains', 'node', 'v22.14.0')
+    const customLink = path.join(userDataDir, 'custom-node')
+    seedNodeTree(pin)
+    seedNodeTree(previous)
+    symlinkSync(path.join(previous, 'bin', 'node'), customLink)
+
+    service.setSource('node', { source: 'custom', customPath: customLink })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(previous)).toBe(true)
+    expect(existsSync(customLink)).toBe(true)
   })
 })
