@@ -157,8 +157,7 @@ export class ToolchainService {
       if (selection?.source === 'managed' && selection.version) {
         roots.push(managedKindRoot(this.options.userDataDir, kind, selection.version))
       }
-      const customTree = managedTreeForCustomPath(this.options.userDataDir, kind, selection)
-      if (customTree) roots.push(customTree)
+      roots.push(...managedTreesForCustomPath(this.options.userDataDir, kind, selection))
       return roots
     })
     gcUnreachableToolchainTrees(this.options.userDataDir, keep, {
@@ -1097,22 +1096,30 @@ function publicSelection(selection: ToolchainSelection): ToolchainSelection {
   return rest
 }
 
-function managedTreeForCustomPath(
+// The managed version entries a custom path uses: the one it names, which may
+// itself be a symlink, and the one it resolves to.
+function managedTreesForCustomPath(
   userDataDir: string,
   kind: ToolchainKind,
   selection: ToolchainSelection | undefined
-): string | null {
-  if (selection?.source !== 'custom' || !selection.customPath) return null
-  try {
-    const kindRoot = realpathSync(path.resolve(path.join(managedRootDir(userDataDir), kind)))
-    const relative = path.relative(kindRoot, realpathSync(selection.customPath))
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
+): string[] {
+  if (selection?.source !== 'custom' || !selection.customPath) return []
+  const trees = new Set<string>()
+  const keepVersionOf = (kindRoot: string, target: string): void => {
+    const relative = path.relative(kindRoot, target)
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
     const version = relative.split(path.sep)[0]
-    if (!version) return null
-    return managedKindRoot(userDataDir, kind, version)
-  } catch {
-    return null
+    if (!version) return
+    try {
+      trees.add(managedKindRoot(userDataDir, kind, version))
+    } catch {}
   }
+  const kindRoot = path.resolve(path.join(managedRootDir(userDataDir), kind))
+  keepVersionOf(kindRoot, path.resolve(selection.customPath))
+  try {
+    keepVersionOf(realpathSync(kindRoot), realpathSync(selection.customPath))
+  } catch {}
+  return [...trees]
 }
 
 function isRetryableInspectFailure(result: ReturnType<typeof spawnSync>): boolean {

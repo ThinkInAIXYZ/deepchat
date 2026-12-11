@@ -304,4 +304,18 @@ describe('ToolchainService', () => {
     expect(existsSync(previous)).toBe(true)
     expect(existsSync(customLink)).toBe(true)
   })
+
+  it.skipIf(process.platform === 'win32')('keeps a managed entry that is a symlink', () => {
+    const { service, userDataDir } = createService()
+    const pin = path.join(userDataDir, 'toolchains', 'node', NODE_PIN)
+    const alias = path.join(userDataDir, 'toolchains', 'node', 'v22.14.0')
+    seedNodeTree(pin)
+    symlinkSync(pin, alias)
+    const customPath = path.join(alias, 'bin', 'node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(customPath)).toBe(true)
+  })
 })
