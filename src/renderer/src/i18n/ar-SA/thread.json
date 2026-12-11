@@ -9,7 +9,9 @@
     "moveConversation": "نقل المحادثة",
     "export": "تصدير",
     "exportText": "نص عادي",
-    "exportNowledgeMem": "Nowledge-mem"
+    "exportNowledgeMem": "Nowledge-mem",
+    "exportObsidian": "تصدير إلى Obsidian",
+    "chooseObsidianVault": "اختيار خزنة Obsidian..."
   },
   "toolbar": {
     "save": "حفظ",
@@ -43,6 +45,9 @@
     "nowledgeMemSubmitSuccess": "تم الإرسال إلى Nowledge-mem",
     "nowledgeMemSubmitSuccessDesc": "تم إرسال المحادثة إلى nowledge-mem بنجاح.",
     "nowledgeMemSubmitFailed": "تعذّر الإرسال إلى Nowledge-mem",
-    "nowledgeMemSubmitFailedDesc": "تعذّر إرسال المحادثة إلى nowledge-mem."
+    "nowledgeMemSubmitFailedDesc": "تعذّر إرسال المحادثة إلى nowledge-mem.",
+    "obsidianSuccess": "تم التصدير إلى Obsidian",
+    "obsidianSuccessDesc": "تم حفظ {filename} في {vault}",
+    "obsidianFailed": "فشل التصدير إلى Obsidian"
   }
 }

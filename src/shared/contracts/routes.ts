@@ -354,6 +354,7 @@ const DEEPCHAT_ROUTE_CATALOG_PART_4 = {
   [routes.sessionsGetCompactionSnapshotRoute.name]: routes.sessionsGetCompactionSnapshotRoute,
   [routes.sessionsGetContextOccupancyRoute.name]: routes.sessionsGetContextOccupancyRoute,
   [routes.sessionsExportRoute.name]: routes.sessionsExportRoute,
+  [routes.sessionsExportToObsidianRoute.name]: routes.sessionsExportToObsidianRoute,
   [routes.sessionsDeleteRoute.name]: routes.sessionsDeleteRoute,
   [routes.sessionsGetAgentTransferImpactRoute.name]: routes.sessionsGetAgentTransferImpactRoute,
   [routes.sessionsMoveAgentSessionsRoute.name]: routes.sessionsMoveAgentSessionsRoute,

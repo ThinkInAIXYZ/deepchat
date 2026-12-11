@@ -1,4 +1,6 @@
+import path from 'node:path'
 import type { NowledgeMemConnections } from '@/nowledgeMem'
+import type { SettingsStore } from '@/config/settingsStore'
 import type { NowledgeExportInput } from '@shared/types/nowledgeMemPlugin'
 import type { NowledgeMemThread } from '@shared/types/nowledgeMem'
 import { submitNowledgeThread } from './nowledgeMemClient'
@@ -23,11 +25,21 @@ import {
   type ConversationExportFormat
 } from './formats/conversationExporter'
 import {
+  OBSIDIAN_VAULT_PATH_SETTING_KEY,
+  isExistingDirectory,
+  sanitizeObsidianNoteName,
+  writeUniqueMarkdownNote
+} from './obsidianVault'
+import {
   isPdfAttachment,
   normalizeAttachmentRepresentationPreference,
   normalizeAttachmentResolvedRepresentation,
   normalizePdfEmbeddedTextCoverage
 } from '@shared/utils/attachmentRepresentation'
+
+export type ObsidianExportResult =
+  | { status: 'canceled' }
+  | { status: 'exported'; filename: string; filePath: string; vaultPath: string }
 
 export class AgentSessionExportService {
   constructor(
@@ -37,6 +49,8 @@ export class AgentSessionExportService {
       appSessionService: Pick<AppSessionService, 'get'>
       transcript: Pick<SessionTranscriptReadPort, 'getMessages'>
       providerSettings: Pick<ProviderSettingsPort, 'getModelConfig'>
+      settings?: Pick<SettingsStore, 'get' | 'set'>
+      selectDirectory?: () => Promise<{ canceled: boolean; filePaths: string[] }>
     }
   ) {}
 
@@ -77,6 +91,66 @@ export class AgentSessionExportService {
       filename: generateExportFilename(format, conversation),
       content: buildConversationExportContent(conversation, messages, format)
     }
+  }
+
+  async exportToObsidian(
+    sessionId: string,
+    options?: { chooseVault?: boolean }
+  ): Promise<ObsidianExportResult> {
+    const session = this.dependencies.appSessionService.get(sessionId)
+    if (!session) throw new Error(`Session not found: ${sessionId}`)
+
+    const exported = await this.export(sessionId, 'markdown')
+    const vaultPath = await this.resolveObsidianVaultPath(Boolean(options?.chooseVault))
+    if (!vaultPath) {
+      return { status: 'canceled' }
+    }
+
+    const baseName = sanitizeObsidianNoteName(session.title, exported.filename)
+    const { filename, filePath } = await writeUniqueMarkdownNote(
+      vaultPath,
+      baseName,
+      exported.content
+    )
+    try {
+      this.dependencies.settings?.set(OBSIDIAN_VAULT_PATH_SETTING_KEY, vaultPath)
+    } catch (error) {
+      console.warn('[AgentSessionExporter] Failed to persist Obsidian vault path setting:', error)
+    }
+    return {
+      status: 'exported',
+      filename,
+      filePath,
+      vaultPath
+    }
+  }
+
+  private async resolveObsidianVaultPath(chooseVault: boolean): Promise<string | null> {
+    if (!chooseVault) {
+      const rawSaved = this.dependencies.settings?.get<unknown>(OBSIDIAN_VAULT_PATH_SETTING_KEY)
+      if (typeof rawSaved === 'string' && rawSaved.trim().length > 0) {
+        const resolvedSaved = path.resolve(rawSaved)
+        if (await isExistingDirectory(resolvedSaved)) {
+          return resolvedSaved
+        }
+      }
+    }
+
+    if (!this.dependencies.selectDirectory) {
+      throw new Error('Obsidian vault selection is unavailable')
+    }
+
+    const selection = await this.dependencies.selectDirectory()
+    const selected = selection.filePaths[0]
+    if (selection.canceled || !selected || selected.trim().length === 0) {
+      return null
+    }
+
+    const resolvedSelected = path.resolve(selected)
+    if (!(await isExistingDirectory(resolvedSelected))) {
+      throw new Error('Selected Obsidian vault folder does not exist or is not a directory')
+    }
+    return resolvedSelected
   }
 
   private buildConversation(

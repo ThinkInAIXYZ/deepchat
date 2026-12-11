@@ -9,7 +9,9 @@
     "export": "Eksport",
     "exportText": "teks biasa",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Pindahkan Perbualan"
+    "moveConversation": "Pindahkan Perbualan",
+    "exportObsidian": "Eksport ke Obsidian",
+    "chooseObsidianVault": "Pilih Vault Obsidian..."
   },
   "export": {
     "failed": "Eksport gagal",
@@ -22,7 +24,10 @@
     "nowledgeMemSuccessDesc": "Sesi berjaya dieksport ke format Nowledge-mem",
     "success": "Eksport berjaya",
     "nowledgeMemSuccess": "Berjaya dieksport ke Nowledge-mem",
-    "successDesc": "Eksport sesi berjaya"
+    "successDesc": "Eksport sesi berjaya",
+    "obsidianSuccess": "Dieksport ke Obsidian",
+    "obsidianSuccessDesc": "Menyimpan {filename} ke {vault}",
+    "obsidianFailed": "Gagal mengeksport ke Obsidian"
   },
   "message": {
     "toolbar": {

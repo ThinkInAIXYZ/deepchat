@@ -9,7 +9,9 @@
     "export": "ייצוא",
     "exportText": "טקסט רגיל",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "העבר שיחה"
+    "moveConversation": "העבר שיחה",
+    "exportObsidian": "ייצוא ל-Obsidian",
+    "chooseObsidianVault": "בחר כספת Obsidian..."
   },
   "toolbar": {
     "save": "שמור",
@@ -43,6 +45,9 @@
     "nowledgeMemSubmitSuccess": "השליחה ל-Nowledge-mem הושלמה בהצלחה",
     "nowledgeMemSubmitSuccessDesc": "השיחה נשלחה בהצלחה ל-nowledge-mem",
     "nowledgeMemSubmitFailed": "השליחה ל-Nowledge-mem נכשלה",
-    "nowledgeMemSubmitFailedDesc": "נכשל בשליחת השיחה ל-nowledge-mem"
+    "nowledgeMemSubmitFailedDesc": "נכשל בשליחת השיחה ל-nowledge-mem",
+    "obsidianSuccess": "יוצא ל-Obsidian",
+    "obsidianSuccessDesc": "הקובץ {filename} נשמר ב-{vault}",
+    "obsidianFailed": "הייצוא ל-Obsidian נכשל"
   }
 }

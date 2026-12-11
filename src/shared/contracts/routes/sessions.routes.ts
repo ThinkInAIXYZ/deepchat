@@ -1013,6 +1013,25 @@ export const sessionsExportRoute = defineRouteContract({
   })
 })
 
+export const sessionsExportToObsidianRoute = defineRouteContract({
+  name: 'sessions.exportToObsidian',
+  input: z.object({
+    sessionId: EntityIdSchema,
+    chooseVault: z.boolean().optional()
+  }),
+  output: z.discriminatedUnion('status', [
+    z.object({
+      status: z.literal('canceled')
+    }),
+    z.object({
+      status: z.literal('exported'),
+      filename: z.string(),
+      filePath: z.string(),
+      vaultPath: z.string()
+    })
+  ])
+})
+
 export const sessionsDeleteRoute = defineRouteContract({
   name: 'sessions.delete',
   input: sessionIdPayloadSchema(),

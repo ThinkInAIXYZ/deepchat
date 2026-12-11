@@ -1031,6 +1031,16 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  async function exportSessionToObsidian(
+    sessionId: string,
+    options?: { chooseVault?: boolean }
+  ): Promise<
+    | { status: 'canceled' }
+    | { status: 'exported'; filename: string; filePath: string; vaultPath: string }
+  > {
+    return await sessionClient.exportSessionToObsidian(sessionId, options)
+  }
+
   async function setGroupMode(mode: GroupMode): Promise<void> {
     if (!hasLoadedGroupMode) {
       await ensureGroupModeLoaded()
@@ -1163,6 +1173,7 @@ export const useSessionStore = defineStore('session', () => {
     renameSession,
     toggleSessionPinned,
     exportSession,
+    exportSessionToObsidian,
     setSessionProjectDir,
     moveSessionToAgent,
     setGroupMode,

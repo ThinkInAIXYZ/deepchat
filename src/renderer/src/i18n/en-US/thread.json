@@ -9,7 +9,9 @@
     "moveConversation": "Move Conversation",
     "export": "Export",
     "exportText": "Plain Text",
-    "exportNowledgeMem": "Nowledge-mem"
+    "exportNowledgeMem": "Nowledge-mem",
+    "exportObsidian": "Export to Obsidian",
+    "chooseObsidianVault": "Choose Obsidian Vault..."
   },
   "toolbar": {
     "save": "Save",
@@ -43,6 +45,9 @@
     "nowledgeMemSubmitSuccess": "Nowledge-mem Submission Successful",
     "nowledgeMemSubmitSuccessDesc": "Conversation has been successfully submitted to nowledge-mem",
     "nowledgeMemSubmitFailed": "Nowledge-mem Submission Failed",
-    "nowledgeMemSubmitFailedDesc": "Failed to submit conversation to nowledge-mem"
+    "nowledgeMemSubmitFailedDesc": "Failed to submit conversation to nowledge-mem",
+    "obsidianSuccess": "Exported to Obsidian",
+    "obsidianSuccessDesc": "Saved {filename} to {vault}",
+    "obsidianFailed": "Obsidian export failed"
   }
 }

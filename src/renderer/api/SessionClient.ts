@@ -385,6 +385,13 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
     })
   }
 
+  async function exportSessionToObsidian(sessionId: string, options?: { chooseVault?: boolean }) {
+    return await bridge.invoke(routes.sessionsExportToObsidianRoute.name, {
+      sessionId,
+      ...(options?.chooseVault !== undefined ? { chooseVault: options.chooseVault } : {})
+    })
+  }
+
   async function deleteSession(sessionId: string) {
     await bridge.invoke(routes.sessionsDeleteRoute.name, { sessionId })
   }
@@ -676,6 +683,7 @@ export function createSessionClient(bridge: DeepchatBridge = getDeepchatBridge()
     getCompactionSnapshot,
     getContextOccupancy,
     exportSession,
+    exportSessionToObsidian,
     deleteSession,
     getAgentTransferImpact,
     moveAgentSessions,

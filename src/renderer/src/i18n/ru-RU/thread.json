@@ -9,7 +9,9 @@
     "export": "Экспорт",
     "exportText": "Простой текст",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Переместить беседу"
+    "moveConversation": "Переместить беседу",
+    "exportObsidian": "Экспорт в Obsidian",
+    "chooseObsidianVault": "Выбрать хранилище Obsidian..."
   },
   "toolbar": {
     "save": "Сохранить",
@@ -43,6 +45,9 @@
     "nowledgeMemSuccessDesc": "Сеанс успешно экспортирован в формат Nowledge-mem",
     "success": "Экспорт выполнен успешно",
     "nowledgeMemSuccess": "Успешно экспортировано в Nowledge-mem",
-    "successDesc": "Экспорт сеанса выполнен успешно"
+    "successDesc": "Экспорт сеанса выполнен успешно",
+    "obsidianSuccess": "Экспортировано в Obsidian",
+    "obsidianSuccessDesc": "Файл {filename} сохранён в {vault}",
+    "obsidianFailed": "Ошибка экспорта в Obsidian"
   }
 }

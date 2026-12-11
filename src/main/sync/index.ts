@@ -58,7 +58,8 @@ const MACHINE_LOCAL_APP_SETTINGS_KEYS = [
   'cloudSyncConfig',
   'cloudSyncSecret',
   'cloudSyncWebdavSecret',
-  'agentCommandShell'
+  'agentCommandShell',
+  'obsidianVaultPath'
 ] as const
 const KNOWN_IMPORT_ERRORS = new Set([
   'sync.error.noValidBackup',

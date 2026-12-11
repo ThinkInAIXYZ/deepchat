@@ -9,7 +9,9 @@
     "moveConversation": "སྤོ་བའི་གླེང་མོལ།",
     "export": "ཕྱིར་འདྲེན།",
     "exportText": "རྐྱང་པའི་ཡི་གེ",
-    "exportNowledgeMem": "Nowledge-mem"
+    "exportNowledgeMem": "Nowledge-mem",
+    "exportObsidian": "Obsidian ནང་ཕྱིར་འདྲེན",
+    "chooseObsidianVault": "Obsidian མཛོད་ཁང་འདེམས་པ..."
   },
   "export": {
     "failed": "ཕྱིར་འདྲེན་འཐུས་ཤོར་བྱུང་བ།",
@@ -22,7 +24,10 @@
     "nowledgeMemSuccessDesc": "གླེང་མོལ་ Nowledge-mem རྣམ་གཞག་ཏུ་ཕྱིར་འདྲེན་ལེགས་གྲུབ།",
     "success": "ཕྱིར་གཏོང་ལེགས་འགྲུབ་བྱུང་བ།",
     "nowledgeMemSuccess": "རྒྱལ་ཁའི་ངང་ཕྱིར་གཏོང་Nowledge-mem",
-    "successDesc": "གླེང་མོལ་ཕྱིར་འདྲེན་ལེགས་གྲུབ།"
+    "successDesc": "གླེང་མོལ་ཕྱིར་འདྲེན་ལེགས་གྲུབ།",
+    "obsidianSuccess": "Obsidian ནང་ཕྱིར་འདྲེན་བྱས་ཟིན",
+    "obsidianSuccessDesc": "{filename} དེ་ {vault} ནང་ཉར་ཟིན",
+    "obsidianFailed": "Obsidian ནང་ཕྱིར་འདྲེན་བྱེད་མ་ཐུབ"
   },
   "message": {
     "toolbar": {

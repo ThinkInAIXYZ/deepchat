@@ -9,7 +9,9 @@
     "export": "エクスポート",
     "exportText": "プレーンテキスト",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "会話を移動"
+    "moveConversation": "会話を移動",
+    "exportObsidian": "Obsidian にエクスポート",
+    "chooseObsidianVault": "Obsidian 保管庫を選択..."
   },
   "toolbar": {
     "save": "保存",
@@ -43,6 +45,9 @@
     "nowledgeMemSuccessDesc": "会話はNowledge-mem形式で正常にエクスポートされました。",
     "success": "エクスポート成功",
     "nowledgeMemSuccess": "Nowledge-memへのエクスポートに成功しました。",
-    "successDesc": "会話のエクスポートに成功しました"
+    "successDesc": "会話のエクスポートに成功しました",
+    "obsidianSuccess": "Obsidian にエクスポートしました",
+    "obsidianSuccessDesc": "{filename} を {vault} に保存しました",
+    "obsidianFailed": "Obsidian へのエクスポートに失敗しました"
   }
 }

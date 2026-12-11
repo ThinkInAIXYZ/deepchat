@@ -9,7 +9,9 @@
     "export": "導出",
     "exportText": "純文本",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "移動會話"
+    "moveConversation": "移動會話",
+    "exportObsidian": "匯出至 Obsidian",
+    "chooseObsidianVault": "選擇 Obsidian 倉庫..."
   },
   "toolbar": {
     "save": "保存",
@@ -43,6 +45,9 @@
     "nowledgeMemSuccessDesc": "會話成功導出為 Nowledge-mem 格式",
     "success": "導出成功",
     "nowledgeMemSuccess": "成功導出到 Nowledge-mem",
-    "successDesc": "會話導出成功"
+    "successDesc": "會話導出成功",
+    "obsidianSuccess": "已匯出至 Obsidian",
+    "obsidianSuccessDesc": "已將 {filename} 儲存至 {vault}",
+    "obsidianFailed": "匯出至 Obsidian 失敗"
   }
 }

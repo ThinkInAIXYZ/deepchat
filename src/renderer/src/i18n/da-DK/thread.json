@@ -9,7 +9,9 @@
     "export": "Eksporter",
     "exportText": "Ren tekst",
     "exportNowledgeMem": "Nowledge-mem",
-    "moveConversation": "Flyt samtale"
+    "moveConversation": "Flyt samtale",
+    "exportObsidian": "Eksporter til Obsidian",
+    "chooseObsidianVault": "Vælg Obsidian-boks..."
   },
   "toolbar": {
     "save": "Gem",
@@ -43,6 +45,9 @@
     "nowledgeMemSubmitSuccess": "Indsendt til Nowledge-mem",
     "nowledgeMemSubmitSuccessDesc": "Samtalen blev indsendt til Nowledge-mem",
     "nowledgeMemSubmitFailed": "Indsendelse til Nowledge-mem mislykkedes",
-    "nowledgeMemSubmitFailedDesc": "Det lykkedes ikke at indsende samtalen til Nowledge-mem"
+    "nowledgeMemSubmitFailedDesc": "Det lykkedes ikke at indsende samtalen til Nowledge-mem",
+    "obsidianSuccess": "Eksporteret til Obsidian",
+    "obsidianSuccessDesc": "Gemte {filename} i {vault}",
+    "obsidianFailed": "Eksport til Obsidian mislykkedes"
   }
 }

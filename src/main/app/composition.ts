@@ -2949,7 +2949,9 @@ export async function createMainProcessControl(dependencies: {
     agentManager: agentManager,
     appSessionService,
     transcript: sessionData.transcript,
-    providerSettings: providerSettings
+    providerSettings: providerSettings,
+    settings: dependencies.settingsStore,
+    selectDirectory: () => deviceService.selectDirectory()
   })
   sessionTranslation = new SessionTranslation({
     agentManager: agentManager,
