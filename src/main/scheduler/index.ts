@@ -468,10 +468,18 @@ export class SchedulerService {
   private async reconcileStoredSchedules(now: number): Promise<void> {
     for (const job of this.repository.listJobs()) {
       const state = await this.computeJobState(job, now, false)
+      const nextRunAt =
+        state.enabled &&
+        state.status === 'ready' &&
+        job.misfirePolicy === 'run_once' &&
+        job.nextRunAt !== null &&
+        job.nextRunAt <= now
+          ? job.nextRunAt
+          : state.nextRunAt
       if (
         job.enabled === state.enabled &&
         job.status === state.status &&
-        job.nextRunAt === state.nextRunAt &&
+        job.nextRunAt === nextRunAt &&
         job.scheduleError === state.scheduleError &&
         JSON.stringify(job.agentSnapshot) === JSON.stringify(state.agentSnapshot)
       ) {
@@ -480,7 +488,7 @@ export class SchedulerService {
       this.repository.updateJobComputedState(job.id, {
         enabled: state.enabled,
         status: state.status,
-        nextRunAt: state.nextRunAt,
+        nextRunAt,
         scheduleError: state.scheduleError,
         agentSnapshot: state.agentSnapshot,
         now

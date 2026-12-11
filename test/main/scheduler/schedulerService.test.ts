@@ -587,6 +587,61 @@ const baseStatus = (): CronJobsSchedulerStatus => ({
 })
 
 describeIfSqlite('Cron Jobs persistence and service', () => {
+  it('dispatches one overdue run_once catch-up after startup reconciliation', async () => {
+    const { db, sqlitePresenter } = createHarness()
+    const now = Date.parse('2026-07-03T10:00:00.000Z')
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    try {
+      const repository = new CronJobsRepositoryCtor(sqlitePresenter as never)
+      const overdueAt = Date.parse('2026-07-01T09:00:00.000Z')
+      const job = repository.upsertJob({
+        name: 'Overdue daily job',
+        enabled: true,
+        status: 'ready',
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        agentId: 'agent-1',
+        taskPrompt: 'Run the daily job',
+        nextRunAt: overdueAt,
+        misfirePolicy: 'run_once',
+        maxCatchUpRuns: 1,
+        now: overdueAt - 1_000
+      })
+      const status = baseStatus()
+      const schedulerManager = {
+        reconcile: vi.fn().mockResolvedValue(status),
+        restart: vi.fn().mockResolvedValue(status),
+        stop: vi.fn().mockResolvedValue(status),
+        getStatus: vi.fn(() => status)
+      }
+      const service = new SchedulerServiceCtor({
+        ...createRequiredSchedulerDeps(),
+        database: sqlitePresenter as never,
+        schedulerManager: schedulerManager as never
+      })
+      const scheduleService = new CronExpressionService()
+      const expectedCatchUp = scheduleService.reconcileDueRun(job, overdueAt, now)
+      expect(expectedCatchUp.scheduledAts).toEqual([overdueAt])
+
+      await service.reconcileScheduler('startup')
+
+      const afterStartup = repository.getJob(job.id)!
+      const hostCatchUp = scheduleService.reconcileDueRun(
+        afterStartup,
+        afterStartup.nextRunAt!,
+        now
+      )
+      expect(
+        hostCatchUp.scheduledAts,
+        `startup left nextRunAt=${afterStartup.nextRunAt}, so the host found no due run`
+      ).toEqual(expectedCatchUp.scheduledAts)
+    } finally {
+      db.close()
+      vi.useRealTimers()
+    }
+  })
+
   it('persists jobs, snapshots enabled rows, and cascades run deletion', () => {
     const { db, sqlitePresenter } = createHarness()
     try {
