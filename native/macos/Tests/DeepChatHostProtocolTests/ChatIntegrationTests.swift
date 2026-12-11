@@ -674,7 +674,7 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
   let other = try client.createSession(cwd: directory.path, model: model)
   try admitApprovalFixtureToReadOnlyPolicy(runtime: runtime, sessionId: session.id)
 
-  func requestApproval(after initialHead: UInt64) throws -> ChatPendingApproval {
+  func requestApproval(after initialHead: UInt64) throws -> (approval: ChatPendingApproval, head: UInt64) {
     var head = initialHead
     let deadline = ProcessInfo.processInfo.systemUptime + 5
     // The MCP catalog reconciles after session activation; let the model confirm it sees the tool.
@@ -695,7 +695,7 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
         let rows = try #require(result["pendingApprovals"] as? [[String: String]])
         #expect(rows == [["id": approval.id, "toolName": approval.toolName]])
         #expect(approval.toolName == approvalFixtureTool)
-        return approval
+        return (approval, page.through)
       }
       try #require(page.messages.contains { $0.text == "Fixture tool not ready" },
         "Unexpected fixture result: \(page)")
@@ -704,7 +704,7 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
     throw HostLauncherError("Fixture tool was not mounted")
   }
 
-  let first = try requestApproval(after: try client.history(sessionId: session.id).through)
+  let (first, firstHead) = try requestApproval(after: try client.history(sessionId: session.id).through)
   #expect(fixture.approvalToolCallCount == 0)
   #expect(throws: HostLauncherError.self) {
     try client.denyApproval(sessionId: other.id, approvalId: first.id)
@@ -712,28 +712,28 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
   #expect(throws: HostLauncherError.self) {
     try client.denyApproval(sessionId: session.id, branchId: "other", approvalId: first.id)
   }
-  #expect(try client.history(sessionId: session.id).pendingApprovals?.map(\.id) == [first.id])
   try client.denyApproval(sessionId: session.id, approvalId: first.id)
-  let denied = try awaitHistory(client, sessionId: session.id, after: 0) {
+  let denied = try awaitHistory(client, sessionId: session.id, after: firstHead) {
     !$0.isRunning && $0.messages.contains { $0.text == "Fixture tool result received" }
   }
   #expect(denied.pendingApprovals?.isEmpty != false)
   #expect(fixture.approvalToolCallCount == 0)
 
-  let second = try requestApproval(after: denied.through)
+  let (second, secondHead) = try requestApproval(after: denied.through)
   #expect(second.id != first.id)
   #expect(throws: HostLauncherError.self) {
     try client.denyApproval(sessionId: session.id, approvalId: first.id)
   }
-  let stillPending = try client.history(sessionId: session.id, after: denied.through)
+  let stillPending = try client.history(sessionId: session.id, after: secondHead)
   #expect(stillPending.pendingApprovals?.map(\.id) == [second.id])
   try client.stop(sessionId: session.id)
-  _ = try awaitHistory(client, sessionId: session.id, after: denied.through) {
+  let stopped = try awaitHistory(client, sessionId: session.id, after: secondHead) {
     !$0.isRunning && $0.pendingApprovals?.isEmpty != false
   }
   launcher.stop()
   try launcher.start(timeout: 15).close()
-  #expect(try client.history(sessionId: session.id).pendingApprovals?.isEmpty != false)
+  let cold = try client.history(sessionId: session.id, after: stopped.through)
+  #expect(!cold.hasMore && cold.pendingApprovals?.isEmpty == true)
   #expect(throws: HostLauncherError.self) {
     try client.denyApproval(sessionId: session.id, approvalId: second.id)
   }
