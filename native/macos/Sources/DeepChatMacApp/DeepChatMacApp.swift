@@ -85,6 +85,11 @@ private final class PreviewDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+private struct QuestionIdentity: Hashable {
+  let sessionID: String
+  let requestID: String
+}
+
 private struct ForkMessage {
   let sessionID: String
   let messageID: String
@@ -99,7 +104,6 @@ private struct ChatWindow: View {
   @State private var newChatModel: ChatModel?
   @State private var newChatWorkspace: URL?
   @State private var newChatAllowsQuestions = false
-  @State private var answeringQuestion: ChatPendingQuestion?
   @State private var forkingMessage: ForkMessage?
   private enum AttachmentTarget: Equatable {
     case agent(String), session(String)
@@ -163,21 +167,8 @@ private struct ChatWindow: View {
     .onChange(of: store.selectedAgentID) { _ in newChatModel = nil }
     .onChange(of: store.selectedSessionID) { _ in
       showsFind = false
-      answeringQuestion = nil
       forkingMessage = nil
       releasingDraftFor = nil
-    }
-    .onChange(of: store.questions) { questions in
-      if let pending = answeringQuestion, !questions.contains(where: { $0.id == pending.id }) {
-        answeringQuestion = nil
-      }
-    }
-    .sheet(item: $answeringQuestion) { pending in
-      if let sessionID = store.selectedSessionID {
-        AgentQuestionSheet(pending: pending) { answers in
-          try await store.answerQuestion(sessionID: sessionID, pending: pending, answers: answers)
-        }
-      }
     }
     .confirmationDialog(forkingMessage?.retry == true ? Text("Retry in a New Chat?") : Text("Edit in a New Chat?"), isPresented: Binding(
       get: { forkingMessage != nil }, set: { if !$0 { forkingMessage = nil } }
@@ -652,16 +643,11 @@ private struct ChatWindow: View {
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
           }
-          if let pending = store.questions.first, !isLoading {
-            HStack {
-              Label("Agent is waiting for input", systemImage: "questionmark.bubble")
-              Spacer()
-              Button("Review Question…") { answeringQuestion = pending }
-                .disabled(store.busy)
+          if let pending = store.questions.first, !isLoading, !session.isArchived {
+            AgentQuestionDock(pending: pending, canAnswer: !store.busy && store.generating) { answers in
+              try await store.answerQuestion(sessionID: session.id, pending: pending, answers: answers)
             }
-            .font(.subheadline)
-            .padding(10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .id(QuestionIdentity(sessionID: session.id, requestID: pending.id))
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
           }

@@ -67,8 +67,9 @@ inserts a line break. Edits to an Agent's instructions apply to new conversation
 Agent blocks new conversations without removing or changing existing ones.
 
 In **New Chat**, open **Options** and turn on **Allow Agent to Ask Questions** to let the Agent pause for structured
-input. The timeline shows tool status. When prompted, use **Review Question…** to answer or decline,
-or stop generation to cancel the request. This mode does not enable file, shell, or network tools.
+input. Questions open above the composer. Collapse the panel to continue looking through the
+conversation, then reopen it to finish the answers and choose **Confirm**. Use **Stop** to cancel the
+request. This mode does not enable file, shell, or network tools.
 
 If a tool waits for permission, the panel above the composer shows the current request. Use **Deny**
 to decline that request, or **Stop** to interrupt the turn. This preview does not grant permission

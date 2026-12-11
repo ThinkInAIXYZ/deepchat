@@ -19,6 +19,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var tools: [AgentToolRow] = []
   @Published private(set) var toolActivityTruncated = false
   @Published private(set) var questions: [ChatPendingQuestion] = []
+  private var questionRevision: UInt64 = 0
   @Published private(set) var approvals: [ChatPendingApproval] = []
   private var approvalRevision: UInt64 = 0
   @Published private(set) var queuedInputs: [ChatQueuedInput]?
@@ -644,7 +645,11 @@ final class ChatStore: ObservableObject {
       try await host.withClient { client, _ in try client.stop(sessionId: id) }
       pendingSends[id] = nil
       approvalRevision &+= 1
-      if historySessionID == id { approvals = [] }
+      questionRevision &+= 1
+      if historySessionID == id {
+        approvals = []
+        questions = []
+      }
     } catch {
       self.error = Self.describe(error)
     }
@@ -669,10 +674,10 @@ final class ChatStore: ObservableObject {
   }
 
   func answerQuestion(sessionID: String, pending: ChatPendingQuestion,
-    answers: [ChatQuestionAnswer]?) async throws
+    answers: [ChatQuestionAnswer]) async throws
   {
-    guard ready, !busy, selectedSessionID == sessionID, historySessionID == sessionID,
-      questions.contains(where: { $0.id == pending.id })
+    guard ready, !busy, generating, selectedSessionID == sessionID, historySessionID == sessionID,
+      selectedSession?.isArchived == false, questions.contains(pending)
     else { throw AgentCreationError.questionUnavailable }
     busy = true
     defer { busy = false }
@@ -680,6 +685,7 @@ final class ChatStore: ObservableObject {
       try client.respondToQuestion(sessionId: sessionID, requestId: pending.requestId,
         callId: pending.callId, answers: answers)
     }
+    questionRevision &+= 1
     if historySessionID == sessionID { questions.removeAll { $0.id == pending.id } }
   }
 
@@ -724,6 +730,7 @@ final class ChatStore: ObservableObject {
       while !Task.isCancelled && selectedSessionID == id {
         let after = cursor
         let approvalSnapshot = approvalRevision
+        let questionSnapshot = questionRevision
         let page = try await host.withClient { client, _ in
           try client.history(sessionId: id, after: after)
         }
@@ -749,8 +756,10 @@ final class ChatStore: ObservableObject {
         cursor = page.through
         if let pageFailure = page.failure { failure = pageFailure }
         liveText = page.hasMore ? nil : page.liveText
-        let currentQuestions = page.hasMore ? [] : (page.pendingQuestions ?? [])
-        if currentQuestions != questions { questions = currentQuestions }
+        if questionSnapshot == questionRevision {
+          let currentQuestions = page.hasMore || !page.isRunning ? [] : (page.pendingQuestions ?? [])
+          if currentQuestions != questions { questions = currentQuestions }
+        }
         if approvalSnapshot == approvalRevision {
           let currentApprovals = page.isRunning ? (page.pendingApprovals ?? []) : []
           if currentApprovals != approvals { approvals = currentApprovals }
