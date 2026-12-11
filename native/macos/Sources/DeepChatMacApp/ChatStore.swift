@@ -20,6 +20,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var toolActivityTruncated = false
   @Published private(set) var questions: [ChatPendingQuestion] = []
   @Published private(set) var queuedInputs: [ChatQueuedInput]?
+  @Published private(set) var contextUsage: ChatContextUsage?
   private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
   @Published private(set) var ready = false
   @Published private(set) var busy = false
@@ -53,6 +54,7 @@ final class ChatStore: ObservableObject {
     pendingSends.removeAll()
     questions = []
     queuedInputs = nil
+    contextUsage = nil
     error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
   }
 
@@ -481,6 +483,12 @@ final class ChatStore: ObservableObject {
     if historySessionID == sessionID { questions.removeAll { $0.id == pending.id } }
   }
 
+  private struct UsageRevision: Equatable {
+    let model: ChatModel?
+    let lastMessageID: String?
+    let isRunning: Bool
+  }
+
   /// History is durable, paged and authoritative. Poll faster during generation;
   /// selecting another session cancels the old watcher and loads its own history.
   func watch(_ id: String?) async {
@@ -501,12 +509,14 @@ final class ChatStore: ObservableObject {
     toolActivityTruncated = false
     questions = []
     queuedInputs = nil
+    contextUsage = nil
     cursor = 0
     failure = nil
     liveText = nil
     generating = id.flatMap { pendingSends[$0] } != nil
     loadingHistory = id != nil
     guard let id, ready else { return }
+    var measuredRevision: UsageRevision?
     do {
       while !Task.isCancelled && selectedSessionID == id {
         let after = cursor
@@ -546,8 +556,28 @@ final class ChatStore: ObservableObject {
           pendingSends[id] = nil
         }
         generating = page.isRunning || pendingSends[id] != nil
-        if !page.hasMore { loadingHistory = false }
         if !page.hasMore {
+          loadingHistory = false
+          // Statistics may advance the event cursor themselves. Only remeasure when
+          // visible content, the model, or the running state changes.
+          let revision = UsageRevision(model: selectedSession?.model,
+            lastMessageID: messages.last?.id, isRunning: generating)
+          if measuredRevision?.model != revision.model { contextUsage = nil }
+          if revision != measuredRevision, !busy {
+            measuredRevision = revision
+            // Don't delay a live stream for an estimate. A stats timeout is
+            // independent of the chat connection and is not a send failure.
+            if !revision.isRunning {
+              let usage = try? await host.withClient { client, _ in try client.contextUsage(sessionId: id) }
+              try Task.checkCancellation()
+              guard ready, selectedSessionID == id else { return }
+              if selectedSession?.model == revision.model, !generating {
+                contextUsage = usage
+              } else {
+                measuredRevision = nil
+              }
+            }
+          }
           try await Task.sleep(nanoseconds: generating ? 220_000_000 : 1_200_000_000)
         }
       }
@@ -557,6 +587,7 @@ final class ChatStore: ObservableObject {
       guard !Task.isCancelled, selectedSessionID == id else { return }
       questions = []
       queuedInputs = nil
+      contextUsage = nil
       self.error = Self.describe(error)
       ready = false
     }

@@ -615,9 +615,15 @@ private struct ChatWindow: View {
             .disabled(store.busy)
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
-            .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
+          if !isLoading, let usage = store.contextUsage {
+            ContextUsageIndicator(usage: usage, isUpdating: store.generating)
+              .frame(maxWidth: ChatMetrics.contentWidth, alignment: .trailing)
+              .padding(.horizontal, 30)
+              .frame(maxWidth: .infinity)
+          }
         }
+        .padding(.bottom, 18)
       }
     }
   }
