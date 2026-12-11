@@ -24,6 +24,23 @@ import Testing
   #expect(visible.contains("<div>literal HTML</div>"))
 }
 
+@Test func assistantMarkdownKeepsListContinuationsUnderItemText() throws {
+  let document = try #require(AssistantMarkdownDocument("""
+    9. Parent
+
+       Continued paragraph
+
+       - Nested item
+
+         Nested continuation
+
+    10. Next item
+    """))
+  #expect(document.blocks.map(\.marker) == ["9.", "9.", "•", "•", "10."])
+  #expect(document.blocks.map(\.showsMarker) == [true, false, true, false, true])
+  #expect(document.blocks.map(\.listIndent) == [0, 0, 1, 1, 0])
+}
+
 @Test func assistantMarkdownPreservesCodeAndTableContent() throws {
   let document = try #require(AssistantMarkdownDocument("""
     ```swift

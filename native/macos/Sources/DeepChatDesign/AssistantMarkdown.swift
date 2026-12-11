@@ -25,6 +25,7 @@ struct AssistantMarkdown: View, Equatable {
       if let marker = block.marker {
         Text(verbatim: marker)
           .foregroundStyle(ChatPalette.secondaryText)
+          .opacity(block.showsMarker ? 1 : 0)
           .accessibilityHidden(true)
       }
       blockContent(block)
@@ -146,6 +147,7 @@ struct AssistantMarkdownDocument {
     let content: Content
     let listIndent: Int
     let marker: String?
+    let showsMarker: Bool
     let quoted: Bool
   }
 
@@ -184,6 +186,7 @@ struct AssistantMarkdownDocument {
       var item: (identity: Int, ordinal: Int)?
       var ordered = false
       var quoted = false
+      // Presentation intents run from the innermost block to its ancestors.
       for component in group {
         switch component.kind {
         case .orderedList, .unorderedList:
@@ -197,9 +200,9 @@ struct AssistantMarkdownDocument {
           break
         }
       }
-      let marker = item.flatMap { item in
-        markedItems.insert(item.identity).inserted ? (ordered ? "\(item.ordinal)." : "•") : nil
-      }
+      // All blocks in an item share its marker width; only the first draws it.
+      let marker = item.map { ordered ? "\($0.ordinal)." : "•" }
+      let showsMarker = item.map { markedItems.insert($0.identity).inserted } ?? false
       let content: Block.Content
       if let table {
         content = .table(table)
@@ -215,7 +218,7 @@ struct AssistantMarkdownDocument {
         }
       }
       blocks.append(.init(content: content, listIndent: max(0, listDepth - 1),
-        marker: marker, quoted: quoted))
+        marker: marker, showsMarker: showsMarker, quoted: quoted))
     }
 
     for run in parsed.runs {
