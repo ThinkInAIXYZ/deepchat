@@ -355,4 +355,24 @@ describe('ToolchainService', () => {
     expect(existsSync(alias)).toBe(true)
     expect(existsSync(customPath)).toBe(true)
   })
+
+  it.skipIf(process.platform === 'win32')('keeps a version reached through a link and ..', () => {
+    const { service, userDataDir } = createService()
+    const nodeRoot = path.join(userDataDir, 'toolchains', 'node')
+    const target = path.join(nodeRoot, 'v20.19.0')
+    seedNodeTree(path.join(nodeRoot, NODE_PIN))
+    seedNodeTree(target)
+    const external = path.join(userDataDir, 'external')
+    mkdirSync(external)
+    // Written as raw link targets: `..` applies after `pivot` is resolved.
+    symlinkSync('../toolchains/node/v20.19.0/bin', path.join(external, 'pivot'))
+    symlinkSync('pivot/../bin/node', path.join(external, 'custom-node'))
+    const customPath = path.join(external, 'custom-node')
+
+    service.setSource('node', { source: 'custom', customPath })
+    service.gcUnreachableTrees()
+
+    expect(existsSync(target)).toBe(true)
+    expect(existsSync(customPath)).toBe(true)
+  })
 })

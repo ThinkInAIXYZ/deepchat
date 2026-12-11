@@ -1124,15 +1124,22 @@ function managedTreesForCustomPath(
   return [...trees]
 }
 
-// Resolves `target` one path component at a time, like realpath, and returns
-// the full path as it stood before each symlink was followed, then the result.
-// Missing components are kept as written; resolution stops after 40 links, as
-// a symlink loop would.
+// Resolves `target` the way realpath does: path components are taken one at a
+// time, a symlink's target is put back in front of the rest as raw components,
+// and `..` steps back from the part already resolved. Returns the full path as
+// it stood before each symlink was followed, then the result. Missing
+// components are kept as written; resolution stops after 40 links, as a
+// symlink loop would.
 function pathsAlongSymlinks(target: string): string[] {
-  const absolute = path.resolve(target)
-  const paths = [absolute]
-  let current = path.parse(absolute).root
-  let remaining = path.relative(current, absolute).split(path.sep).filter(Boolean)
+  const split = (value: string): string[] =>
+    value.split(path.sep === '\\' ? /[\\/]/ : '/').filter(Boolean)
+  const paths = [path.resolve(target)]
+  let current = process.cwd()
+  let remaining = split(target)
+  if (path.isAbsolute(target)) {
+    current = path.parse(target).root
+    remaining = split(target.slice(current.length))
+  }
   let links = 0
   while (remaining.length > 0) {
     const [part, ...rest] = remaining
@@ -1152,9 +1159,11 @@ function pathsAlongSymlinks(target: string): string[] {
     }
     if (++links > 40) return paths
     paths.push(path.join(next, ...remaining))
-    const linked = path.resolve(current, link)
-    current = path.parse(linked).root
-    remaining = [...path.relative(current, linked).split(path.sep).filter(Boolean), ...remaining]
+    if (path.isAbsolute(link)) {
+      current = path.parse(link).root
+      link = link.slice(current.length)
+    }
+    remaining = [...split(link), ...remaining]
   }
   paths.push(current)
   return paths
