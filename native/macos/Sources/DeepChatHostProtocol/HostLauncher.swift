@@ -32,11 +32,15 @@ public final class HostLauncher {
   }
 
   public var isRunning: Bool { process?.isRunning ?? false }
+  var processIdentifier: Int32? { process?.processIdentifier }
 
   /// Starts the host and waits until it accepts connections.
   /// Throws `HostLauncherError` if the path is taken, the host exits early, or the
   /// socket does not appear within `timeout`. A failed start leaves no child behind.
-  public func start(timeout: TimeInterval = 5.0) throws -> HostConnection {
+  /// `onExit` runs on a background thread, including on normal shutdown or startup failure.
+  public func start(
+    timeout: TimeInterval = 5.0, onExit: (@Sendable () -> Void)? = nil
+  ) throws -> HostConnection {
     guard process == nil else { throw HostLauncherError("Host is already running") }
     guard timeout.isFinite, timeout > 0 else { throw HostLauncherError("Invalid startup timeout") }
     guard socketPath.hasPrefix("/"), socketPath.utf8.count < 104 else {
@@ -54,6 +58,7 @@ public final class HostLauncher {
       process.arguments = ["desktop-server", "--socket", socketPath]
     }
     process.standardInput = stdinPipe
+    if let onExit { process.terminationHandler = { _ in onExit() } }
     // Upstream diagnostics can quote provider responses. The desktop API returns redacted errors.
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
@@ -85,9 +90,14 @@ public final class HostLauncher {
       let remaining = deadline - ProcessInfo.processInfo.systemUptime
       guard remaining > 0 else { break }
       do {
+        let identity = Self.socketIdentity(at: socketPath)
         let connection = try HostConnection(socketPath: socketPath, connectTimeout: remaining)
-        socketIdentity = Self.socketIdentity(at: socketPath)
-        return connection
+        if let identity, Self.socketIdentity(at: socketPath) == identity {
+          socketIdentity = identity
+          return connection
+        }
+        connection.close()
+        throw HostLauncherError("Desktop socket changed during startup")
       } catch {
         lastError = error
         Thread.sleep(forTimeInterval: min(0.02, max(0.001, remaining)))

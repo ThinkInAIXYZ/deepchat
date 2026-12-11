@@ -15,11 +15,16 @@ if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   exit 1
 fi
 
+minimum_macos=12.0
+sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+
 # Reuse DeepChat's pinned dim build, including its provenance checks.
 pnpm --dir "$repo_dir" run build:dim-host -- --dev >&2
 host_dir="$repo_dir/runtime/dim/native/darwin-$(node -p 'process.arch')"
-xcrun swift build --package-path "$macos_dir" --product DeepChatMac >&2
-swift_bin_dir=$(xcrun swift build --package-path "$macos_dir" --show-bin-path)
+# Some SwiftPM builds stamp the deployment target as the SDK, opting out of Tahoe styling.
+xcrun --sdk macosx swift build --package-path "$macos_dir" --product DeepChatMac \
+  -Xlinker -platform_version -Xlinker macos -Xlinker "$minimum_macos" -Xlinker "$sdk_version" >&2
+swift_bin_dir=$(xcrun --sdk macosx swift build --package-path "$macos_dir" --show-bin-path)
 app_arch=$(xcrun lipo -archs "$swift_bin_dir/DeepChatMac")
 host_arch=$(xcrun lipo -archs "$host_dir/deepchat-dim-host")
 if [ "$app_arch" != "$host_arch" ]; then
@@ -52,7 +57,7 @@ cat > "$bundle/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSMinimumSystemVersion</key><string>$minimum_macos</string>
 </dict>
 </plist>
 EOF
