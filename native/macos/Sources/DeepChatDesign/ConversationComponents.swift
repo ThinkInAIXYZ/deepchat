@@ -79,6 +79,8 @@ public struct ConversationMessageRow: View {
   private let timestamp: String?
   private let state: State
   private let symbol: String?
+  private let searchMatches: [ConversationSearchText.Match]
+  private let activeMatch: ConversationSearchText.Match?
 
   public init(
     role: Role,
@@ -86,7 +88,9 @@ public struct ConversationMessageRow: View {
     text: String,
     timestamp: String? = nil,
     state: State = .complete,
-    symbol: String? = nil
+    symbol: String? = nil,
+    searchMatches: [ConversationSearchText.Match] = [],
+    activeMatch: ConversationSearchText.Match? = nil
   ) {
     self.role = role
     self.name = name
@@ -94,6 +98,8 @@ public struct ConversationMessageRow: View {
     self.timestamp = timestamp
     self.state = state
     self.symbol = symbol
+    self.searchMatches = searchMatches
+    self.activeMatch = activeMatch
   }
 
   public var body: some View {
@@ -113,7 +119,7 @@ public struct ConversationMessageRow: View {
           } else if state == .streaming {
             selectableText
           } else {
-            AssistantMarkdown(source: text)
+            AssistantMarkdown(source: text, searchMatches: searchMatches, activeMatch: activeMatch)
               .equatable()
               .font(.body)
               .foregroundStyle(ChatPalette.text)
@@ -168,7 +174,9 @@ public struct ConversationMessageRow: View {
 
   private var selectableText: some View {
     // User and model output are content, not localization keys.
-    Text(verbatim: text)
+    let rendered = searchMatches.isEmpty ? Text(verbatim: text) : Text(ConversationSearchText.marked(
+      AttributedString(text), matches: searchMatches.filter { $0.part == .body }, active: activeMatch))
+    return rendered
       .font(.body)
       .foregroundStyle(ChatPalette.text)
       .lineSpacing(3)

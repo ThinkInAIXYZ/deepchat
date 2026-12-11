@@ -4,23 +4,28 @@ import SwiftUI
 /// Completed assistant text only. Streaming text keeps its literal form until the reply settles.
 struct AssistantMarkdown: View, Equatable {
   let source: String
+  let searchMatches: [ConversationSearchText.Match]
+  let activeMatch: ConversationSearchText.Match?
 
   var body: some View {
+    let matches = Dictionary(grouping: searchMatches, by: \.part)
     if let document = AssistantMarkdownDocument(source) {
       VStack(alignment: .leading, spacing: 11) {
         ForEach(document.blocks.indices, id: \.self) { index in
-          block(document.blocks[index])
+          block(document.blocks[index], index: index, matches: matches)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     } else {
-      Text(verbatim: source)
+      markedText(AttributedString(source), matches: matches[.body] ?? [])
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)
     }
   }
 
-  @ViewBuilder private func block(_ block: AssistantMarkdownDocument.Block) -> some View {
+  private typealias MatchParts = [ConversationSearchText.Part: [ConversationSearchText.Match]]
+
+  private func block(_ block: AssistantMarkdownDocument.Block, index: Int, matches: MatchParts) -> some View {
     HStack(alignment: .top, spacing: 8) {
       if let marker = block.marker {
         Text(verbatim: marker)
@@ -28,7 +33,7 @@ struct AssistantMarkdown: View, Equatable {
           .opacity(block.showsMarker ? 1 : 0)
           .accessibilityHidden(true)
       }
-      blockContent(block)
+      blockContent(block, index: index, matches: matches)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.leading, CGFloat(min(block.listIndent, 6)) * 16)
@@ -40,33 +45,41 @@ struct AssistantMarkdown: View, Equatable {
     }
   }
 
-  @ViewBuilder private func blockContent(_ block: AssistantMarkdownDocument.Block) -> some View {
+  @ViewBuilder private func blockContent(
+    _ block: AssistantMarkdownDocument.Block, index: Int, matches: MatchParts
+  ) -> some View {
     switch block.content {
     case .text(let text, let heading):
       if let heading {
-        selectable(text)
+        selectable(text, matches: matches[.block(index)] ?? [])
           .font(heading == 1 ? .title2.weight(.semibold) : .headline)
           .accessibilityAddTraits(.isHeader)
       } else {
-        selectable(text)
+        selectable(text, matches: matches[.block(index)] ?? [])
       }
     case .code(let code, let language):
-      codeBlock(code, language: language)
+      codeBlock(code, language: language, matches: matches[.block(index)] ?? [])
     case .table(let table):
-      tableBlock(table)
+      tableBlock(table, index: index, matches: matches)
     case .divider:
       Divider().accessibilityHidden(true)
     }
   }
 
-  private func selectable(_ text: AttributedString) -> some View {
-    Text(text)
+  private func markedText(_ text: AttributedString, matches: [ConversationSearchText.Match]) -> Text {
+    Text(ConversationSearchText.marked(text, matches: matches, active: activeMatch))
+  }
+
+  private func selectable(_ text: AttributedString, matches: [ConversationSearchText.Match]) -> some View {
+    markedText(text, matches: matches)
       .lineSpacing(3)
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
   }
 
-  private func codeBlock(_ code: String, language: String?) -> some View {
+  private func codeBlock(
+    _ code: String, language: String?, matches: [ConversationSearchText.Match]
+  ) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
         if let language, !language.isEmpty {
@@ -89,7 +102,7 @@ struct AssistantMarkdown: View, Equatable {
       .padding(.horizontal, 12)
       .padding(.vertical, 7)
       Divider()
-      Text(verbatim: code)
+      markedText(AttributedString(code), matches: matches)
         .font(.system(.callout, design: .monospaced))
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)
@@ -99,7 +112,7 @@ struct AssistantMarkdown: View, Equatable {
     .background(ChatPalette.mutedSurface, in: RoundedRectangle(cornerRadius: 8))
   }
 
-  private func tableBlock(_ table: AssistantMarkdownDocument.Table) -> some View {
+  private func tableBlock(_ table: AssistantMarkdownDocument.Table, index: Int, matches: MatchParts) -> some View {
     ScrollView(.horizontal) {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(table.rows.indices, id: \.self) { row in
@@ -107,7 +120,8 @@ struct AssistantMarkdown: View, Equatable {
           HStack(alignment: .top, spacing: 0) {
             ForEach(table.columns.indices, id: \.self) { column in
               let alignment = cellAlignment(table.columns[column].alignment)
-              selectable(table.rows[row].cells[column] ?? AttributedString())
+              selectable(table.rows[row].cells[column] ?? AttributedString(),
+                matches: matches[.cell(block: index, row: row, column: column)] ?? [])
                 .font(row == 0 ? .callout.weight(.semibold) : .callout)
                 .multilineTextAlignment(alignment.text)
                 .frame(width: 138, alignment: alignment.view)
@@ -135,9 +149,9 @@ struct AssistantMarkdown: View, Equatable {
 }
 
 /// Groups Foundation presentation intents without interpreting HTML or loading message-supplied resources.
-struct AssistantMarkdownDocument {
-  struct Block {
-    enum Content {
+struct AssistantMarkdownDocument: Sendable {
+  struct Block: Sendable {
+    enum Content: Sendable {
       case text(AttributedString, heading: Int?)
       case code(String, language: String?)
       case table(Table)
@@ -151,8 +165,8 @@ struct AssistantMarkdownDocument {
     let quoted: Bool
   }
 
-  struct Table {
-    struct Row {
+  struct Table: Sendable {
+    struct Row: Sendable {
       var cells: [Int: AttributedString] = [:]
     }
 

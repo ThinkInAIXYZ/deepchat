@@ -17,6 +17,8 @@ struct ChatTranscriptView: View {
   @State private var query = ""
   @State private var matchIndex = 0
   @State private var findFocus = ChatFindField.Focus()
+  @State private var findIndex = ChatFindIndex()
+  @State private var searchResult: ChatFindIndex.Result?
   @State private var followsLatest = true
   @State private var lastPosition: ScrollPosition?
 
@@ -61,22 +63,24 @@ struct ChatTranscriptView: View {
     return merged
   }
 
-  private var matches: [String] {
+  private var findRequest: ChatFindIndex.Request? {
     let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard showsFind, !phrase.isEmpty else { return [] }
-    return messages.compactMap { $0.text.localizedStandardContains(phrase) ? $0.id : nil }
+    guard showsFind, !phrase.isEmpty else { return nil }
+    return .init(query: phrase, messages: messages)
   }
 
   var body: some View {
     ScrollViewReader { proxy in
-      let results = matches
-      let active = results.isEmpty ? nil : results[min(matchIndex, results.count - 1)]
+      let request = findRequest
+      let result = request != nil && searchResult?.request == request ? searchResult : nil
+      let targets = result?.targets ?? []
+      let active = targets.isEmpty ? nil : targets[min(matchIndex, targets.count - 1)]
       VStack(spacing: 0) {
         if showsFind {
-          findBar(results.count) { step in
-            guard !results.isEmpty else { return }
-            matchIndex = (min(matchIndex, results.count - 1) + results.count + step) % results.count
-            proxy.scrollTo(results[matchIndex], anchor: .center)
+          findBar(result, searching: request != nil && result == nil) { step in
+            guard !targets.isEmpty else { return }
+            matchIndex = (min(matchIndex, targets.count - 1) + targets.count + step) % targets.count
+            proxy.scrollTo(targets[matchIndex].messageID, anchor: .center)
           }
           Divider()
         }
@@ -86,7 +90,8 @@ struct ChatTranscriptView: View {
               ForEach(entries) { entry in
                 switch entry {
                 case .message(let message):
-                  messageRow(message, highlighted: active == message.id)
+                  messageRow(message, matches: result?.byMessage[message.id] ?? [],
+                    activeMatch: active?.messageID == message.id ? active?.match : nil)
                 case .tool(let tool):
                   AgentToolStatusView(tool: tool, generating: generating)
                 }
@@ -143,14 +148,36 @@ struct ChatTranscriptView: View {
       .onChange(of: tools.last?.id) { _ in scrollToLatest(proxy) }
       .onChange(of: liveText) { _ in scrollToLatest(proxy) }
       .onChange(of: generating) { _ in scrollToLatest(proxy) }
-      .onChange(of: query) { _ in
-        matchIndex = 0
-        if let first = results.first { proxy.scrollTo(first, anchor: .center) }
+      .task(id: request) {
+        guard let request else {
+          searchResult = nil
+          matchIndex = 0
+          return
+        }
+        do {
+          let updated = try await findIndex.search(request)
+          try Task.checkCancellation()
+          let previousResult = searchResult
+          let previous = previousResult.flatMap { result in
+            result.request.query == updated.request.query && result.targets.indices.contains(matchIndex)
+              ? result.targets[matchIndex] : nil
+          }
+          searchResult = updated
+          matchIndex = previous.flatMap { updated.targets.firstIndex(of: $0) } ?? 0
+          if previous == nil, let first = updated.targets.first {
+            proxy.scrollTo(first.messageID, anchor: .center)
+          }
+        } catch is CancellationError {
+          // A newer query, history snapshot, or conversation owns the search now.
+        } catch {
+          searchResult = nil
+        }
       }
     }
   }
 
-  private func messageRow(_ message: ChatMessage, highlighted: Bool) -> some View {
+  private func messageRow(_ message: ChatMessage, matches: [ConversationSearchText.Match],
+    activeMatch: ConversationSearchText.Match?) -> some View {
     let hasImages = (message.imageCount ?? 0) > 0
     let hasDocuments = (message.documentCount ?? 0) > 0
     let canEdit = message.role == "user" && !hasImages && !hasDocuments && message.canForkForResend != false
@@ -158,7 +185,8 @@ struct ChatTranscriptView: View {
     let action: LocalizedStringKey = canRetry ? "Retry in New Chat…" : "Edit in New Chat…"
     return VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
       if !message.text.isEmpty || (!hasImages && !hasDocuments) {
-        ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text)
+        ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text,
+          searchMatches: matches, activeMatch: activeMatch)
       }
       if hasImages {
         Label("Image attachment", systemImage: "photo")
@@ -178,37 +206,38 @@ struct ChatTranscriptView: View {
         .help(action)
       }
     }
-      .background {
-        if highlighted {
-          RoundedRectangle(cornerRadius: 8).fill(ChatPalette.selection.opacity(0.6))
-        }
+    .contextMenu {
+      Button("Copy Message") {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(message.text, forType: .string)
       }
-      .contextMenu {
-        Button("Copy Message") {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(message.text, forType: .string)
-        }
-        if canEdit || canRetry, let onFork {
-          Button(action) { onFork(message) }
-        }
+      if canEdit || canRetry, let onFork {
+        Button(action) { onFork(message) }
       }
-      .id(message.id)
+    }
+    .id(message.id)
   }
 
-  private func findBar(_ count: Int, move: @escaping (Int) -> Void) -> some View {
-    HStack(spacing: 10) {
+  private func findBar(_ result: ChatFindIndex.Result?, searching: Bool,
+    move: @escaping (Int) -> Void) -> some View {
+    let count = result?.targets.count ?? 0
+    return HStack(spacing: 10) {
       ChatFindField(text: $query, focusRequest: findFocusRequest, focus: findFocus,
         move: move, close: closeFind)
         .frame(minWidth: 90, maxWidth: .infinity, minHeight: 22, maxHeight: 22)
       if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        Text(count == 0 ? "No matches" : "\(min(matchIndex + 1, count)) of \(count)")
-          .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-          .accessibilityLabel(count == 0 ? "No matching messages" : "Match \(min(matchIndex + 1, count)) of \(count) messages")
+        Group {
+          if searching { Text("Searching…") }
+          else if count == 0 { Text("No matches") }
+          else if result?.truncated == true { Text("\(min(matchIndex + 1, count)) of \(count)+") }
+          else { Text("\(min(matchIndex + 1, count)) of \(count)") }
+        }
+        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
       }
       Button { move(-1) } label: { Image(systemName: "chevron.up") }
-        .accessibilityLabel("Previous matching message").disabled(count == 0)
+        .accessibilityLabel("Previous match").disabled(count == 0)
       Button { move(1) } label: { Image(systemName: "chevron.down") }
-        .accessibilityLabel("Next matching message").disabled(count == 0)
+        .accessibilityLabel("Next match").disabled(count == 0)
       Button("Done", action: closeFind)
     }
     .padding(.horizontal, 18)
@@ -220,6 +249,8 @@ struct ChatTranscriptView: View {
     findFocus.restore()
     showsFind = false
     query = ""
+    searchResult = nil
+    findIndex = ChatFindIndex()
   }
 
   private func scrollToLatest(_ proxy: ScrollViewProxy) {
