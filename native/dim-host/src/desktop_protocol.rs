@@ -168,6 +168,7 @@ pub enum ChatAction {
         branch_id: String,
         text: String,
         attachment: Option<ChatImageAttachment>,
+        document: Option<ChatDocumentAttachment>,
     },
     QueueText {
         session_id: String,
@@ -194,6 +195,12 @@ pub enum ChatAction {
 pub struct ChatImageAttachment {
     pub format: ChatImageFormat,
     pub data: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatDocumentAttachment {
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -525,21 +532,35 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_flat_inline_image_attachments() {
-        let submit = |attachment| {
+    fn accepts_only_flat_inline_attachments() {
+        let submit = |key: &str, attachment: serde_json::Value| {
             serde_json::from_value::<ChatAction>(serde_json::json!({
                 "type": "submit", "sessionId": "s1", "branchId": "main", "text": "",
-                "attachment": attachment,
+                (key): attachment,
             }))
         };
-        assert!(submit(serde_json::json!({"format":"png", "data":"aW1hZ2U="})).is_ok());
+        assert!(
+            submit(
+                "attachment",
+                serde_json::json!({"format":"png", "data":"aW1hZ2U="})
+            )
+            .is_ok()
+        );
         for invalid in [
             serde_json::json!({"format":"png", "path":"/tmp/fixture.png"}),
             serde_json::json!({"format":"png", "data":"aW1hZ2U=", "url":"https://example.test/fixture.png"}),
             serde_json::json!({"format":"webp", "data":"aW1hZ2U="}),
             serde_json::json!([{"format":"png", "data":"aW1hZ2U="}]),
         ] {
-            assert!(submit(invalid).is_err());
+            assert!(submit("attachment", invalid).is_err());
+        }
+        assert!(submit("document", serde_json::json!({"text":"Synthetic document"})).is_ok());
+        for invalid in [
+            serde_json::json!({"path":"/tmp/private.txt"}),
+            serde_json::json!({"text":"Synthetic document", "url":"file:///tmp/private.txt"}),
+            serde_json::json!({"text":"Synthetic document", "name":"private.txt"}),
+        ] {
+            assert!(submit("document", invalid).is_err());
         }
     }
 

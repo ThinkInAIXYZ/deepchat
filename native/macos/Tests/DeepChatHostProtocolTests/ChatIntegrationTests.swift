@@ -482,6 +482,7 @@ func awaitHistory(
 /// An offline OpenAI-compatible endpoint, bound to loopback on an OS-assigned port.
 final class LocalChatModel: @unchecked Sendable {
   private let expectedImage: ChatImageAttachment?
+  private let expectedDocument: String?
   var port: UInt16 { listener.port!.rawValue } // Established during initialization.
   private let listener: NWListener
   private let queue = DispatchQueue(label: "chat-test-model")
@@ -489,8 +490,9 @@ final class LocalChatModel: @unchecked Sendable {
   private var pending: [NWConnection] = []
   private var finishReply: (() -> Void)?
 
-  init(expectedImage: ChatImageAttachment? = nil) throws {
+  init(expectedImage: ChatImageAttachment? = nil, expectedDocument: String? = nil) throws {
     self.expectedImage = expectedImage
+    self.expectedDocument = expectedDocument
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: parameters)
@@ -577,6 +579,22 @@ final class LocalChatModel: @unchecked Sendable {
           default: reply = "Image mismatch"
           }
           self.finishFixture(connection, delta: ["content": reply], reason: "stop")
+          return
+        }
+        if let document = self.expectedDocument, request?["model"] as? String == "document-fixture" {
+          let inputs = (messages ?? []).filter { $0["role"] as? String == "user" }.compactMap { message in
+            (message["content"] as? String)
+              ?? (message["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+          }
+          let attachments = inputs.filter { $0.contains("\n<attached_text>\n") }
+          if userContent == "Wait for cancellation", attachments.isEmpty {
+            self.pending.append(connection)
+            self.pendingRequest.signal()
+          } else {
+            let verified = attachments.count == 1 && attachments[0].hasSuffix("\n<attached_text>\n\(document)\n</attached_text>")
+            self.finishFixture(connection, delta: ["content": verified ? "Document verified" : "Document mismatch"],
+              reason: "stop")
+          }
           return
         }
         if userContent == "Verify edited fork" {

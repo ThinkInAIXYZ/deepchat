@@ -94,12 +94,22 @@ public struct ChatImageAttachment: Codable, Equatable, Sendable, CustomDebugStri
   public var debugDescription: String { "ChatImageAttachment(<redacted>)" }
 }
 
+public struct ChatDocumentAttachment: Codable, Equatable, Sendable, CustomDebugStringConvertible {
+  public static let maximumBytes = 8 * 1024
+  public let text: String
+
+  public init(text: String) { self.text = text }
+
+  public var debugDescription: String { "ChatDocumentAttachment(<redacted>)" }
+}
+
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let role: String
   public let text: String
   public let sequence: UInt64
   public let imageCount: Int?
+  public var documentCount: Int? = nil
   public var canForkForResend: Bool? = nil
 }
 
@@ -294,12 +304,22 @@ public final class DesktopChatClient {
   }
 
   public func submit(
-    sessionId: String, branchId: String = "main", text: String, attachment: ChatImageAttachment? = nil
+    sessionId: String, branchId: String = "main", text: String, attachment: ChatImageAttachment? = nil,
+    document: ChatDocumentAttachment? = nil
   ) throws {
+    if attachment != nil, document != nil {
+      throw HostLauncherError("Send one attachment at a time.")
+    }
     if let attachment, attachment.data.isEmpty || attachment.data.count > ChatImageAttachment.maximumBytes {
       throw HostLauncherError("Choose a JPEG or PNG image no larger than 1 MiB.")
     }
-    guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text, attachment: attachment)) else {
+    if let document, document.text.utf8.count > ChatDocumentAttachment.maximumBytes
+      || document.text.utf8.contains(0) || document.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      throw HostLauncherError("Choose a non-empty UTF-8 text document no larger than 8 KiB.")
+    }
+    guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text,
+      attachment: attachment, document: document)) else {
       throw unexpected()
     }
   }
