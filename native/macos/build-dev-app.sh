@@ -1,0 +1,65 @@
+#!/bin/sh
+set -eu
+
+if [ "$(uname -s)" != Darwin ]; then
+  printf '%s\n' 'This developer bundle must be built on macOS.' >&2
+  exit 1
+fi
+
+macos_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+repo_dir=$(CDPATH= cd -- "$macos_dir/../.." && pwd -P)
+version=$(/usr/bin/plutil -extract version raw "$repo_dir/package.json")
+version=${version%%-*}
+if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+  printf '%s\n' 'Expected a numeric major.minor.patch DeepChat version.' >&2
+  exit 1
+fi
+
+# Reuse DeepChat's pinned dim build, including its provenance checks.
+pnpm --dir "$repo_dir" run build:dim-host -- --dev >&2
+host_dir="$repo_dir/runtime/dim/native/darwin-$(node -p 'process.arch')"
+xcrun swift build --package-path "$macos_dir" --product DeepChatMac >&2
+swift_bin_dir=$(xcrun swift build --package-path "$macos_dir" --show-bin-path)
+app_arch=$(xcrun lipo -archs "$swift_bin_dir/DeepChatMac")
+host_arch=$(xcrun lipo -archs "$host_dir/deepchat-dim-host")
+if [ "$app_arch" != "$host_arch" ]; then
+  printf 'Swift app (%s) and Rust host (%s) architectures do not match.\n' "$app_arch" "$host_arch" >&2
+  exit 1
+fi
+
+# Each build gets a new output directory, so it never replaces a running app.
+output=$(mktemp -d "$macos_dir/.build/dev-app.XXXXXX")
+trap 'rm -rf -- "$output"' EXIT
+trap 'exit 1' HUP INT TERM
+bundle="$output/DeepChat Native Dev.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
+install -m 755 "$swift_bin_dir/DeepChatMac" "$bundle/Contents/MacOS/DeepChatMac"
+install -m 755 "$host_dir/deepchat-dim-host" "$bundle/Contents/Helpers/deepchat-dim-host"
+cp -R "$host_dir/licenses" "$bundle/Contents/Resources/"
+for notice in LICENSE NOTICE DEEPCHAT-NATIVE-NOTICE.txt; do
+  cp "$host_dir/$notice" "$bundle/Contents/Resources/"
+done
+cat > "$bundle/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key><string>DeepChat Native Dev</string>
+  <key>CFBundleExecutable</key><string>DeepChatMac</string>
+  <key>CFBundleIdentifier</key><string>com.wefonk.deepchat.native-dev</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>DeepChat Native Dev</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+</dict>
+</plist>
+EOF
+
+/usr/bin/plutil -lint "$bundle/Contents/Info.plist" >&2
+/usr/bin/codesign --force --sign - "$bundle/Contents/Helpers/deepchat-dim-host" >&2
+/usr/bin/codesign --force --sign - "$bundle" >&2
+/usr/bin/codesign --verify --strict --deep "$bundle"
+trap - EXIT HUP INT TERM
+printf '%s\n' "$bundle"
