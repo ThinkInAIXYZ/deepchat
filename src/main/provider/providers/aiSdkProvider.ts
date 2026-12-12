@@ -406,6 +406,14 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // The XiuAI catalog also lists image and video generation models.
+      if (
+        this.provider.id === 'xiuai' &&
+        /image|seedance|minimax-h\d|video|embed/i.test(model.id)
+      ) {
+        continue
+      }
+
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||
