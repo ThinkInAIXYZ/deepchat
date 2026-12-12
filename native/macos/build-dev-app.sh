@@ -23,6 +23,7 @@ pnpm --dir "$repo_dir" run build:dim-host -- --dev >&2
 host_dir="$repo_dir/runtime/dim/native/darwin-$(node -p 'process.arch')"
 # Some SwiftPM builds stamp the deployment target as the SDK, opting out of Tahoe styling.
 xcrun --sdk macosx swift build --package-path "$macos_dir" --product DeepChatMac \
+  -Xswiftc -DDEEPCHAT_BUNDLED_HOST \
   -Xlinker -platform_version -Xlinker macos -Xlinker "$minimum_macos" -Xlinker "$sdk_version" >&2
 swift_bin_dir=$(xcrun --sdk macosx swift build --package-path "$macos_dir" --show-bin-path)
 app_arch=$(xcrun lipo -archs "$swift_bin_dir/DeepChatMac")
@@ -46,11 +47,17 @@ sips -Z 144 "$repo_dir/src/renderer/src/assets/logo-dark.png" \
 for notice in LICENSE NOTICE DEEPCHAT-NATIVE-NOTICE.txt; do
   cp "$host_dir/$notice" "$bundle/Contents/Resources/"
 done
+helper="$bundle/Contents/Helpers/deepchat-dim-host"
+/usr/bin/codesign --force --sign - "$helper" >&2
+host_checksum=$(/usr/bin/shasum -a 256 < "$helper")
+host_size=$(/usr/bin/stat -f %z "$helper")
 cat > "$bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>DeepChatHostSHA256</key><string>${host_checksum%% *}</string>
+  <key>DeepChatHostSize</key><integer>$host_size</integer>
   <key>CFBundleDisplayName</key><string>DeepChat Native Dev</string>
   <key>CFBundleExecutable</key><string>DeepChatMac</string>
   <key>CFBundleIdentifier</key><string>com.wefonk.deepchat.native-dev</string>
@@ -65,7 +72,6 @@ cat > "$bundle/Contents/Info.plist" <<EOF
 EOF
 
 /usr/bin/plutil -lint "$bundle/Contents/Info.plist" >&2
-/usr/bin/codesign --force --sign - "$bundle/Contents/Helpers/deepchat-dim-host" >&2
 /usr/bin/codesign --force --sign - "$bundle" >&2
 /usr/bin/codesign --verify --strict --deep "$bundle"
 trap - EXIT HUP INT TERM

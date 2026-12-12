@@ -167,11 +167,24 @@ rm -rf -- "$hosts"
 cp "$repo_dir/build/icon.icns" "$bundle/Contents/Resources/"
 sips -Z 144 "$repo_dir/src/renderer/src/assets/logo-dark.png" \
   --out "$bundle/Contents/Resources/chat-logo.png" >/dev/null
+sign_item() {
+  if [ "$purpose" = distribution ]; then
+    /usr/bin/codesign --force --options runtime --timestamp --sign "$identity" "$1" >&2
+  else
+    /usr/bin/codesign --force --options runtime --timestamp=none --sign - "$1" >&2
+  fi
+}
+# The universal merge and the helper's own signature both change its bytes.
+sign_item "$helper"
+host_checksum=$(/usr/bin/shasum -a 256 < "$helper")
+host_size=$(/usr/bin/stat -f %z "$helper")
 cat > "$bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>DeepChatHostSHA256</key><string>${host_checksum%% *}</string>
+  <key>DeepChatHostSize</key><integer>$host_size</integer>
   <key>CFBundleDisplayName</key><string>$app_name</string>
   <key>CFBundleExecutable</key><string>DeepChatMac</string>
   <key>CFBundleIdentifier</key><string>$bundle_id</string>
@@ -187,12 +200,12 @@ cat > "$bundle/Contents/Info.plist" <<EOF
 </plist>
 EOF
 /usr/bin/plutil -lint "$bundle/Contents/Info.plist" >&2
+sign_item "$bundle"
 
 if [ "$purpose" = distribution ]; then
   # Require Developer ID Application from the expected team, not just a valid local signature.
   requirement="=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team_id\""
   for item in "$helper" "$bundle"; do
-    /usr/bin/codesign --force --options runtime --timestamp --sign "$identity" "$item" >&2
     /usr/bin/codesign --verify --strict --all-architectures --test-requirement "$requirement" "$item"
     for arch in arm64 x86_64; do
       details=$(/usr/bin/codesign --display --architecture "$arch" --verbose=4 "$item" 2>&1)
@@ -201,10 +214,6 @@ if [ "$purpose" = distribution ]; then
         fail "Developer ID signature is missing its secure timestamp for $arch."
       fi
     done
-  done
-else
-  for item in "$helper" "$bundle"; do
-    /usr/bin/codesign --force --options runtime --timestamp=none --sign - "$item" >&2
   done
 fi
 /usr/bin/codesign --verify --strict --deep --all-architectures "$bundle"

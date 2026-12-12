@@ -61,7 +61,6 @@ final class LocalHost: @unchecked Sendable {
     stopHost()
     let heldProfileLock = profileLock >= 0
     do {
-      let binary = try Self.binaryURL()
       let profile = try Self.profileURL()
       try Self.privateDirectory(profile)
       if profileLock < 0 {
@@ -88,22 +87,24 @@ final class LocalHost: @unchecked Sendable {
         return URL(fileURLWithPath: String(cString: result), isDirectory: true)
       }
       socketDirectory = directory
-      let launcher = HostLauncher(
-        binaryPath: binary.path, socketPath: directory.appendingPathComponent("desktop.sock").path,
-        appServerArguments: [
-          "--unix", directory.appendingPathComponent("runtime.sock").path,
-          "--home", state.path, "--product-home", product.path,
-        ])
-      self.launcher = launcher
-      self.workspace = workspace
-      let generation = UUID()
-      self.generation = generation
-      let connection = try launcher.start(timeout: 15) { [weak self] in
-        self?.queue.async { [weak self] in self?.hostExited(generation) }
+      try Self.withHostExecutable { binary in
+        let launcher = HostLauncher(
+          binaryPath: binary.path, socketPath: directory.appendingPathComponent("desktop.sock").path,
+          appServerArguments: [
+            "--unix", directory.appendingPathComponent("runtime.sock").path,
+            "--home", state.path, "--product-home", product.path,
+          ])
+        self.launcher = launcher
+        self.workspace = workspace
+        let generation = UUID()
+        self.generation = generation
+        let connection = try launcher.start(timeout: 15) { [weak self] in
+          self?.queue.async { [weak self] in self?.hostExited(generation) }
+        }
+        defer { connection.close() }
+        let handshake = try launcher.handshake(connection, capabilityScope: ["chat"])
+        capabilities = Set(handshake.capabilities)
       }
-      defer { connection.close() }
-      let handshake = try launcher.handshake(connection, capabilityScope: ["chat"])
-      capabilities = Set(handshake.capabilities)
     } catch {
       if heldProfileLock { stopHost() } else { stop() }
       throw error
@@ -163,17 +164,15 @@ final class LocalHost: @unchecked Sendable {
     return support.appendingPathComponent(directory, isDirectory: true)
   }
 
-  private static func binaryURL() throws -> URL {
-    var candidate = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/deepchat-dim-host")
-    #if DEBUG
-      if let path = ProcessInfo.processInfo.environment["DEEPCHAT_DIM_HOST"], path.hasPrefix("/") {
-        candidate = URL(fileURLWithPath: path)
+  static func withHostExecutable<T>(_ launch: (URL) throws -> T) throws -> T {
+    #if DEBUG && !DEEPCHAT_BUNDLED_HOST
+      if Bundle.main.bundleURL.pathExtension.lowercased() != "app", Bundle.main.bundleIdentifier == nil {
+        guard let path = ProcessInfo.processInfo.environment["DEEPCHAT_DIM_HOST"], path.hasPrefix("/"),
+          FileManager.default.isExecutableFile(atPath: path) else { throw LocalHostError.missingBinary }
+        return try launch(URL(fileURLWithPath: path))
       }
     #endif
-    guard FileManager.default.isExecutableFile(atPath: candidate.path) else {
-      throw LocalHostError.missingBinary
-    }
-    return candidate
+    return try BundledHost.current().withExecutable(launch)
   }
 
   private static func privateDirectory(_ url: URL) throws {
