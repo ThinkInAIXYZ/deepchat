@@ -7,6 +7,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var pinnedSessionIDs: Set<String>?
   @Published private(set) var workspaces: [WorkspaceCatalog.Entry]?
   @Published private(set) var workspaceError: String?
+  @Published private(set) var workspaceListingSupported = false
   @Published private(set) var draftWorkspaceChoice: NewChatWorkspace?
   @Published private(set) var agents: [ChatAgent] = []
   @Published private(set) var selectedAgentID: String?
@@ -98,6 +99,7 @@ final class ChatStore: ObservableObject {
 
   private func hostExited() {
     ready = false
+    workspaceListingSupported = false
     historyReplacementSupported = false
     queueReorderSupported = false
     queueSteerSupported = false
@@ -268,10 +270,26 @@ final class ChatStore: ObservableObject {
     draftWorkspaceChoice ?? .preferred(in: workspaces)
   }
 
+  struct WorkspaceListingChoice: Equatable {
+    let agentID: String
+    let workspace: NewChatWorkspace
+    let path: String
+    let identity: ChatWorkspaceListingIdentity
+  }
+
+  func workspaceListingChoice() throws -> WorkspaceListingChoice {
+    guard ready, workspaceListingSupported, selectedSessionID == nil, let agentID = selectedAgentID,
+      let choice = draftWorkspaceChoice, let checked = try choice.checkedDirectory(in: workspaces, isRecent: isRecentWorkspace)
+    else { throw WorkspaceCatalog.CatalogError.missing }
+    return WorkspaceListingChoice(agentID: agentID, workspace: choice, path: checked.canonicalPath, identity: checked.listingIdentity)
+  }
+
   func directory(for workspace: NewChatWorkspace) throws -> URL? {
-    try workspace.directory(in: workspaces) { path in
-      sessions.contains { !$0.isArchived && $0.cwd.utf8.elementsEqual(path.utf8) }
-    }
+    try workspace.directory(in: workspaces, isRecent: isRecentWorkspace)
+  }
+
+  private func isRecentWorkspace(_ path: String) -> Bool {
+    sessions.contains { !$0.isArchived && $0.cwd.utf8.elementsEqual(path.utf8) }
   }
 
   @discardableResult
@@ -728,6 +746,7 @@ final class ChatStore: ObservableObject {
       if selectedSession == nil, watchVersion == 0 || selectedSessionID != nil {
         selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id
       }
+      workspaceListingSupported = HostProtocol.supportsWorkspaceListing(capabilities)
       historyReplacementSupported = capabilities.contains("chat_history_replacement")
       queueReorderSupported = HostProtocol.supportsQueueReordering(capabilities)
       queueSteerSupported = HostProtocol.supportsQueueSteering(capabilities)
@@ -790,7 +809,7 @@ final class ChatStore: ObservableObject {
   }
 
   func createSession(provider: ChatProvider, agentID: String, workspace: NewChatWorkspace,
-    allowsQuestions: Bool
+    allowsQuestions: Bool = false, workspaceListing: WorkspaceListingChoice? = nil
   ) async {
     let text = newChatDraft
     let attachment = newChatAttachment
@@ -815,11 +834,17 @@ final class ChatStore: ObservableObject {
         newChatDraftErrors[agent.id] = nil
       }
       let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
-      let selectedDirectory = try directory(for: workspace)
+      let path: String?
+      if let workspaceListing {
+        guard try workspaceListingChoice() == workspaceListing else { throw WorkspaceCatalog.CatalogError.changed }
+        path = workspaceListing.path
+      } else {
+        path = try directory(for: workspace)?.path
+      }
       let hadWorkspaceChoice = draftWorkspaceChoice != nil
       let session = try await host.withClient { client, privateDirectory in
-        try client.createSession(cwd: selectedDirectory?.path ?? privateDirectory, model: model,
-          agentId: agent.id, allowsQuestions: allowsQuestions)
+        try client.createSession(cwd: path ?? privateDirectory, model: model,
+          agentId: agent.id, allowsQuestions: allowsQuestions, workspaceListing: workspaceListing?.identity)
       }
       appliedSessionRefresh = sessionRefreshRevision
       sessions.insert(session, at: 0)
@@ -1399,6 +1424,44 @@ final class ChatStore: ObservableObject {
     } catch {
       self.error = Self.describe(error)
     }
+  }
+
+  private func canReviewWorkspaceApproval(_ approval: ChatPendingApproval, in scope: SessionScope) -> Bool {
+    workspaceListingSupported && approval.canReviewWorkspaceListing && generating && isWatching(scope)
+      && selectedSession?.isArchived == false && approvals.contains(approval)
+  }
+
+  func reviewWorkspaceApproval(_ approval: ChatPendingApproval, session: ChatSession) async -> ChatWorkspaceApprovalReview? {
+    let scope = SessionScope(session)
+    guard !busy, canReviewWorkspaceApproval(approval, in: scope) else { return nil }
+    busy = true
+    defer { busy = false }
+    do {
+      let review = try await host.withClient { client, _ in
+        try client.reviewWorkspaceApproval(sessionId: scope.id, approvalId: approval.id, generation: scope.generation)
+      }
+      guard canReviewWorkspaceApproval(approval, in: scope), review.workspacePath.utf8.elementsEqual(session.cwd.utf8)
+      else { return nil }
+      return review
+    } catch { if isWatching(scope) { self.error = Self.describe(error) }; return nil }
+  }
+
+  func allowWorkspaceApproval(_ review: ChatWorkspaceApprovalReview, approval: ChatPendingApproval, session: ChatSession) async {
+    let scope = SessionScope(session)
+    guard !busy, canReviewWorkspaceApproval(approval, in: scope), review.workspacePath.utf8.elementsEqual(session.cwd.utf8)
+    else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      try await host.withClient { client, _ in
+        try client.allowWorkspaceApproval(sessionId: scope.id, approvalId: approval.id, reviewId: review.reviewId,
+          generation: scope.generation)
+      }
+      if isWatching(scope) {
+        approvalRevision &+= 1
+        approvals.removeAll { $0.id == approval.id }
+      }
+    } catch { if isWatching(scope) { self.error = Self.describe(error) } }
   }
 
   func denyApproval(session: ChatSession, approvalID: String) async {

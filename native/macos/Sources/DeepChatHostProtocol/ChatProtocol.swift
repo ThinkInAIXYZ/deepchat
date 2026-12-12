@@ -7,6 +7,7 @@ enum ChatOperation: String, Codable {
   case queueText, removeQueuedInput, editQueuedText, queuedEditStatus, moveQueuedText, queuedMoveStatus
   case steerQueuedText, queuedSteerStatus
   case contextUsage, submissionReceipt, beginCompaction, compactionStatus, denyApproval
+  case reviewWorkspaceApproval, allowWorkspaceApproval
   case replaceHistory, historyReplacementStatus, submitHistoryReplacement
 }
 
@@ -30,7 +31,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     defaultModel: ChatAgentDefaultModelUpdate = .preserve)
   case setAgentEnabled(agentId: String, enabled: Bool)
   case listSessions
-  case createSession(cwd: String, model: ChatModel?, agentId: String? = nil, allowsQuestions: Bool = false)
+  case createSession(cwd: String, model: ChatModel?, agentId: String? = nil, allowsQuestions: Bool = false,
+    workspaceListing: ChatWorkspaceListingIdentity? = nil)
   case renameSession(sessionId: String, title: String)
   case setSessionArchived(sessionId: String, archived: Bool)
   case setSessionModel(sessionId: String, model: ChatModel)
@@ -59,6 +61,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case queuedSteerStatus(sessionId: String, target: ChatQueueSteer, operationID: UUID)
   case stop(sessionId: String, branchId: String)
   case denyApproval(sessionId: String, branchId: String, approvalId: String)
+  case reviewWorkspaceApproval(sessionId: String, branchId: String, approvalId: String)
+  case allowWorkspaceApproval(sessionId: String, branchId: String, approvalId: String, reviewId: String)
   case respondToQuestion(sessionId: String, requestId: String, callId: String, answers: [ChatQuestionAnswer]?)
 
   var kind: ChatOperation {
@@ -99,6 +103,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .queuedSteerStatus: return .queuedSteerStatus
     case .stop: return .stop
     case .denyApproval: return .denyApproval
+    case .reviewWorkspaceApproval: return .reviewWorkspaceApproval
+    case .allowWorkspaceApproval: return .allowWorkspaceApproval
     case .respondToQuestion: return .respondToQuestion
     }
   }
@@ -114,6 +120,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     switch kind {
     case .replaceHistory, .submitHistoryReplacement, .moveQueuedText, .queuedMoveStatus,
       .steerQueuedText, .queuedSteerStatus: return generation != nil
+    case .reviewWorkspaceApproval, .allowWorkspaceApproval: return generation != nil
     case .historyReplacementStatus, .listMcpServers: return generation == nil
     default: return true
     }
@@ -125,7 +132,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
-    case submissionId, defaultModel, sequence, approvalId, queued, tracked, skill, operationId
+    case submissionId, defaultModel, sequence, approvalId, queued, tracked, skill, operationId, workspaceListing, reviewId
   }
 
   public init(from decoder: Decoder) throws {
@@ -168,7 +175,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
         cwd: try wire.decode(String.self, forKey: .cwd),
         model: try wire.decodeIfPresent(ChatModel.self, forKey: .model),
         agentId: try wire.decodeIfPresent(String.self, forKey: .agentId),
-        allowsQuestions: try wire.decodeIfPresent(Bool.self, forKey: .allowsQuestions) ?? false)
+        allowsQuestions: try wire.decodeIfPresent(Bool.self, forKey: .allowsQuestions) ?? false,
+        workspaceListing: try wire.decodeIfPresent(ChatWorkspaceListingIdentity.self, forKey: .workspaceListing))
     case .renameSession:
       self = .renameSession(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -295,6 +303,13 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .stop(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId))
+    case .reviewWorkspaceApproval:
+      self = .reviewWorkspaceApproval(sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId), approvalId: try wire.decode(String.self, forKey: .approvalId))
+    case .allowWorkspaceApproval:
+      self = .allowWorkspaceApproval(sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId), approvalId: try wire.decode(String.self, forKey: .approvalId),
+        reviewId: try wire.decode(String.self, forKey: .reviewId))
     case .denyApproval:
       self = .denyApproval(sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId),
@@ -336,7 +351,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(name, forKey: .name)
       try wire.encode(description, forKey: .description)
       try wire.encode(systemPrompt, forKey: .systemPrompt)
-    case .createSession(let cwd, let model, let agentId, let allowsQuestions):
+    case .createSession(let cwd, let model, let agentId, let allowsQuestions, let workspaceListing):
+      try wire.encodeIfPresent(workspaceListing, forKey: .workspaceListing)
       try wire.encode(cwd, forKey: .cwd)
       try wire.encodeIfPresent(model, forKey: .model)
       try wire.encodeIfPresent(agentId, forKey: .agentId)
@@ -427,7 +443,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .stop(let sessionId, let branchId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
-    case .denyApproval(let sessionId, let branchId, let approvalId):
+    case .reviewWorkspaceApproval(let sessionId, let branchId, let approvalId),
+      .allowWorkspaceApproval(let sessionId, let branchId, let approvalId, _),
+      .denyApproval(let sessionId, let branchId, let approvalId):
+      if case .allowWorkspaceApproval(_, _, _, let reviewId) = self { try wire.encode(reviewId, forKey: .reviewId) }
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
       try wire.encode(approvalId, forKey: .approvalId)
@@ -478,6 +497,8 @@ public enum ChatResult: Equatable, Sendable {
   case queuedSteerStatus(ChatQueuedSteerStatus)
   case stop
   case denyApproval
+  case reviewWorkspaceApproval(ChatWorkspaceApprovalReview)
+  case allowWorkspaceApproval
   case respondToQuestion
 
   var kind: ChatOperation {
@@ -518,6 +539,8 @@ public enum ChatResult: Equatable, Sendable {
     case .queuedSteerStatus: return .queuedSteerStatus
     case .stop: return .stop
     case .denyApproval: return .denyApproval
+    case .reviewWorkspaceApproval: return .reviewWorkspaceApproval
+    case .allowWorkspaceApproval: return .allowWorkspaceApproval
     case .respondToQuestion: return .respondToQuestion
     }
   }
@@ -593,7 +616,10 @@ public enum ChatResult: Equatable, Sendable {
         throw DecodingError.dataCorruptedError(forKey: .status, in: reply, debugDescription: "Invalid queue edit status")
       }
       self = kind == .editQueuedText ? .editQueuedText(status) : .queuedEditStatus(status)
-    case .deleteSession, .submit, .submitHistoryReplacement, .removeQueuedInput, .stop, .denyApproval, .respondToQuestion:
+    case .reviewWorkspaceApproval:
+      self = .reviewWorkspaceApproval(try value.decode(ChatWorkspaceApprovalReview.self))
+    case .deleteSession, .submit, .submitHistoryReplacement, .removeQueuedInput, .stop, .denyApproval,
+      .allowWorkspaceApproval, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
       }
@@ -603,6 +629,7 @@ public enum ChatResult: Equatable, Sendable {
       case .submitHistoryReplacement: self = .submitHistoryReplacement
       case .removeQueuedInput: self = .removeQueuedInput
       case .denyApproval: self = .denyApproval
+      case .allowWorkspaceApproval: self = .allowWorkspaceApproval
       case .respondToQuestion: self = .respondToQuestion
       default: self = .stop
       }
@@ -663,7 +690,8 @@ public enum ChatResult: Equatable, Sendable {
       try wire.encode("rejected", forKey: .status)
       try wire.encode(message, forKey: .message)
     case .deleteSession, .submit, .submitHistoryReplacement, .queueText, .removeQueuedInput, .stop, .denyApproval,
-      .respondToQuestion: try value.encodeNil()
+      .allowWorkspaceApproval, .respondToQuestion: try value.encodeNil()
+    case .reviewWorkspaceApproval(let review): try value.encode(review)
     }
   }
 }

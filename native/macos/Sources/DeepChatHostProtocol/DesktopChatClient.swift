@@ -149,6 +149,9 @@ public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
 public struct ChatPendingApproval: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let toolName: String
+  public let reviewKind: String?
+
+  public var canReviewWorkspaceListing: Bool { reviewKind == "workspaceList" && toolName == "list_workspace_names" }
 }
 
 public struct ChatPendingQuestion: Codable, Equatable, Identifiable, Sendable {
@@ -412,10 +415,12 @@ public final class DesktopChatClient {
   }
 
   public func createSession(
-    cwd: String, model: ChatModel? = nil, agentId: String? = nil, allowsQuestions: Bool = false
+    cwd: String, model: ChatModel? = nil, agentId: String? = nil, allowsQuestions: Bool = false,
+    workspaceListing: ChatWorkspaceListingIdentity? = nil
   ) throws -> ChatSession {
     guard case .createSession(let session) = try call(.createSession(
-      cwd: cwd, model: model, agentId: agentId, allowsQuestions: allowsQuestions)),
+      cwd: cwd, model: model, agentId: agentId, allowsQuestions: allowsQuestions, workspaceListing: workspaceListing)),
+      (workspaceListing == nil || session.cwd.utf8.elementsEqual(cwd.utf8)),
       (agentId == nil || session.agentId == agentId),
       (session.allowsQuestions ?? false) == allowsQuestions else {
       throw unexpected()
@@ -744,6 +749,26 @@ public final class DesktopChatClient {
     guard case .stop = try call(.stop(sessionId: sessionId, branchId: branchId), generation: generation) else {
       throw unexpected()
     }
+  }
+
+  public func reviewWorkspaceApproval(
+    sessionId: String, branchId: String = "main", approvalId: String, generation: UInt64
+  ) throws -> ChatWorkspaceApprovalReview {
+    guard case .reviewWorkspaceApproval(let review) = try call(.reviewWorkspaceApproval(
+      sessionId: sessionId, branchId: branchId, approvalId: approvalId), timeBudget: 3, generation: generation),
+      !review.reviewId.isEmpty, review.reviewId.utf8.count <= 256,
+      review.workspacePath.hasPrefix("/"), review.workspacePath.utf8.count <= 4096,
+      review.workspacePath.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+    else { throw unexpected() }
+    return review
+  }
+
+  public func allowWorkspaceApproval(
+    sessionId: String, branchId: String = "main", approvalId: String, reviewId: String, generation: UInt64
+  ) throws {
+    guard case .allowWorkspaceApproval = try call(.allowWorkspaceApproval(
+      sessionId: sessionId, branchId: branchId, approvalId: approvalId, reviewId: reviewId),
+      timeBudget: 3, generation: generation) else { throw unexpected() }
   }
 
   /// Decline one live tool request in this conversation. Does not change tool policy.

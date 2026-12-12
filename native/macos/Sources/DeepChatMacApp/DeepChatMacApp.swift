@@ -105,6 +105,7 @@ private struct ChatWindow: View {
   @State private var newChatModel: ChatModel?
   @State private var showsWorkspaces = false
   @State private var newChatAllowsQuestions = false
+  @State private var workspaceListing: ChatStore.WorkspaceListingChoice?
   @State private var forkingMessage: ForkMessage?
   private struct HistoryReview: Identifiable {
     let id = UUID()
@@ -193,11 +194,15 @@ private struct ChatWindow: View {
         showsConversationSearch = false
       }
     }
+    .onChange(of: store.draftWorkspaceChoice) { _ in workspaceListing = nil }
+    .onChange(of: store.ready) { _ in workspaceListing = nil }
     .onChange(of: store.selectedAgentID) { _ in
+      workspaceListing = nil
       newChatModel = nil
       if let review = skillReview, !isCurrentAttachmentTarget(review.target) { skillReview = nil }
     }
     .onChange(of: store.selectedSessionID) { _ in
+      workspaceListing = nil
       showsFind = false
       forkingMessage = nil
       releasingDraftFor = nil
@@ -410,6 +415,7 @@ private struct ChatWindow: View {
     guard store.ready, !store.busy, store.selectedAgent != nil else { return }
     if let path = workspacePath, !selectWorkspace(path) { return }
     newChatModel = nil
+    workspaceListing = nil
     if store.selectedSessionID != nil { newChatAllowsQuestions = false }
     store.selectedSessionID = nil
   }
@@ -499,6 +505,20 @@ private struct ChatWindow: View {
           .accessibilityLabel("Agent for new chats")
           Menu {
             Toggle("Allow Agent to Ask Questions", isOn: $newChatAllowsQuestions)
+            if store.workspaceListingSupported {
+              Toggle("Review Requests to List Workspace Names", isOn: Binding(
+                get: { workspaceListing != nil },
+                set: { enabled in
+                  if enabled {
+                    do { workspaceListing = try store.workspaceListingChoice() }
+                    catch { store.error = ChatStore.describe(error) }
+                  } else {
+                    workspaceListing = nil
+                  }
+                }))
+                .disabled(store.draftWorkspaceChoice?.path == nil)
+                .help("Choose a workspace folder to enable this tool for the new chat.")
+            }
           } label: {
             Label("Options", systemImage: "ellipsis").labelStyle(.iconOnly)
           }
@@ -628,8 +648,10 @@ private struct ChatWindow: View {
     guard let provider = selectedProvider, let agentID = store.selectedAgentID else { return }
     let workspace = store.newChatWorkspace
     let allowsQuestions = newChatAllowsQuestions
+    let listing = workspaceListing
+    workspaceListing = nil
     Task { await store.createSession(provider: provider, agentID: agentID, workspace: workspace,
-      allowsQuestions: allowsQuestions) }
+      allowsQuestions: allowsQuestions, workspaceListing: listing) }
   }
 
   @ViewBuilder private func actionsForRow(_ id: String) -> some View {
@@ -781,10 +803,12 @@ private struct ChatWindow: View {
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 8) {
           if let approval = store.approvals.first, !isLoading, !session.isArchived {
-            ToolApprovalDock(toolName: approval.toolName, canDeny: !store.busy) {
-              Task { await store.denyApproval(session: session, approvalID: approval.id) }
-            }
-            .id(approval.id)
+            ToolApprovalDock(approval: approval, enabled: !store.busy && store.generating,
+              canReview: store.workspaceListingSupported && approval.canReviewWorkspaceListing,
+              onReview: { await store.reviewWorkspaceApproval(approval, session: session) },
+              onAllow: { review in await store.allowWorkspaceApproval(review, approval: approval, session: session) },
+              onDeny: { Task { await store.denyApproval(session: session, approvalID: approval.id) } })
+            .id(WorkspaceApprovalDockID(sessionID: session.id, generation: session.generation ?? 0, approvalID: approval.id))
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
           }

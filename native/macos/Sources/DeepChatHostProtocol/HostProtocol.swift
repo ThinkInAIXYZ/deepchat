@@ -5,6 +5,9 @@ public enum HostProtocol {
   public static let maxFrameBytes = 16 * 1024 * 1024
   static let chatGenerationCapability = "chat_generation"
   static let chatHistoryReplacementCapability = "chat_history_replacement"
+  public static func supportsWorkspaceListing(_ capabilities: Set<String>) -> Bool {
+    capabilities.contains("chat_workspace_list_approval") && capabilities.contains(chatGenerationCapability)
+  }
   public static func supportsQueueReordering(_ capabilities: Set<String>) -> Bool {
     capabilities.contains("chat_queue_reorder") && capabilities.contains(chatGenerationCapability)
   }
@@ -67,6 +70,11 @@ public struct HandshakeResponse: Codable, Equatable, Sendable {
 
   func supportsChatAction(_ action: ChatAction, generation: UInt64?) -> Bool {
     guard action.allowsGeneration(generation), supportsChatGeneration(generation) else { return false }
+    switch action {
+    case .reviewWorkspaceApproval, .allowWorkspaceApproval, .createSession(_, _, _, _, .some):
+      return HostProtocol.supportsWorkspaceListing(Set(capabilities))
+    default: break
+    }
     if action.kind == .listMcpServers { return capabilities.contains("mcp_catalog") }
     if action.kind == .moveQueuedText || action.kind == .queuedMoveStatus {
       return HostProtocol.supportsQueueReordering(Set(capabilities))

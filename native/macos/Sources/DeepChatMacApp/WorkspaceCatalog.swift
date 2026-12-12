@@ -1,4 +1,5 @@
 import Darwin
+import DeepChatHostProtocol
 import Foundation
 
 enum NewChatWorkspace: Equatable, Codable {
@@ -31,6 +32,10 @@ enum NewChatWorkspace: Equatable, Codable {
   }
 
   func directory(in entries: [WorkspaceCatalog.Entry]?, isRecent: (String) -> Bool) throws -> URL? {
+    try checkedDirectory(in: entries, isRecent: isRecent)?.selection
+  }
+
+  func checkedDirectory(in entries: [WorkspaceCatalog.Entry]?, isRecent: (String) -> Bool) throws -> WorkspaceCatalog.CheckedDirectory? {
     switch self {
     case .unavailable: throw WorkspaceCatalog.CatalogError.unavailable
     case .privateWorkspace: return nil
@@ -39,14 +44,14 @@ enum NewChatWorkspace: Equatable, Codable {
       guard let entry = entries.first(where: { $0.id == id && $0.path.utf8.elementsEqual(path.utf8) }) else {
         throw WorkspaceCatalog.CatalogError.missing
       }
-      return try entry.directoryForNewChat()
+      return try entry.checkedDirectory()
     case .history(let url, let original):
       guard let entries else { throw WorkspaceCatalog.CatalogError.unavailable }
       if let saved = entries.first(where: { $0.path.utf8.elementsEqual(original.path.utf8) }) {
         guard !saved.isArchived else { throw WorkspaceCatalog.CatalogError.archived }
         guard saved.identity == original.identity else { throw WorkspaceCatalog.CatalogError.changed }
       } else if !isRecent(url.path) { throw WorkspaceCatalog.CatalogError.missing }
-      return try original.directoryForNewChat(at: url)
+      return try original.checkedDirectory(at: url)
     }
   }
 }
@@ -54,6 +59,12 @@ enum NewChatWorkspace: Equatable, Codable {
 /// Remembers explicitly selected local folders for this profile. An entry is not
 /// a security-scoped bookmark, does not open the file panel, and is not tool authorization.
 struct WorkspaceCatalog {
+  struct CheckedDirectory {
+    let selection: URL
+    let canonicalPath: String
+    let listingIdentity: ChatWorkspaceListingIdentity
+  }
+
   struct Entry: Codable, Equatable, Identifiable {
     let id: UUID
     let path: String
@@ -68,13 +79,18 @@ struct WorkspaceCatalog {
     /// Use only on an explicit workspace selection. No directory is opened when
     /// merely listing, archiving, restoring, or forgetting catalog entries.
     func directoryForNewChat(at selection: URL? = nil) throws -> URL {
+      try checkedDirectory(at: selection).selection
+    }
+
+    fileprivate func checkedDirectory(at selection: URL? = nil) throws -> CheckedDirectory {
       guard !isArchived else { throw CatalogError.archived }
       let directory = selection ?? URL(fileURLWithPath: path, isDirectory: true)
       let current = try WorkspaceCatalog.inspect(directory)
       guard current.path.utf8.elementsEqual(path.utf8), current.identity == identity else {
         throw CatalogError.changed
       }
-      return directory
+      return CheckedDirectory(selection: directory, canonicalPath: current.path, listingIdentity: .init(
+        device: current.device, inode: identity.inode, birthSeconds: Int64(identity.birthSeconds), birthNanos: Int64(identity.birthNanos)))
     }
   }
 
@@ -203,7 +219,7 @@ struct WorkspaceCatalog {
       .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
   }
 
-  private static func inspect(_ directory: URL) throws -> (path: String, identity: FolderIdentity) {
+  private static func inspect(_ directory: URL) throws -> (path: String, identity: FolderIdentity, device: UInt64) {
     guard directory.isFileURL, directory.host == nil || directory.host == "" || directory.host == "localhost",
       isValidPath(directory.path) else { throw CatalogError.invalidDirectory }
     let scoped = directory.startAccessingSecurityScopedResource()
@@ -235,6 +251,6 @@ struct WorkspaceCatalog {
     let identity = FolderIdentity(volume: UUID(uuid: volume.1), inode: opened.st_ino,
       birthSeconds: opened.st_birthtimespec.tv_sec, birthNanos: opened.st_birthtimespec.tv_nsec)
     guard identity.isValid else { throw CatalogError.invalidDirectory }
-    return (path, identity)
+    return (path, identity, UInt64(UInt32(bitPattern: opened.st_dev)))
   }
 }

@@ -735,6 +735,10 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
   #expect(throws: HostLauncherError.self) {
     try client.denyApproval(sessionId: session.id, branchId: "other", approvalId: first.id)
   }
+  #expect(!first.canReviewWorkspaceListing)
+  #expect(throws: HostLauncherError.self) {
+    try client.reviewWorkspaceApproval(sessionId: session.id, approvalId: first.id, generation: 0)
+  }
   try client.denyApproval(sessionId: session.id, approvalId: first.id)
   let denied = try awaitHistory(client, sessionId: session.id, after: firstHead) {
     !$0.isRunning && $0.messages.contains { $0.text == "Fixture tool result received" }
@@ -1078,6 +1082,26 @@ final class LocalChatModel: @unchecked Sendable {
           } else {
             self.finishFixture(connection, delta: ["content": "Unexpected tools"], reason: "stop")
           }
+          return
+        }
+        if request?["model"] as? String == "workspace-list-fixture" {
+          let tools = (request?["tools"] as? [[String: Any]] ?? []).compactMap {
+            ($0["function"] as? [String: Any])?["name"] as? String
+          }
+          if userContent == "Check both tools" {
+            let reply = Set(tools) == ["ask_user", "list_workspace_names"] ? "Both tools available" : "Unexpected tools"
+            self.finishFixture(connection, delta: ["content": reply], reason: "stop")
+          } else if let result = messages?.last, result["role"] as? String == "tool" {
+            let data = (try? JSONSerialization.data(withJSONObject: result)) ?? Data()
+            let payload = String(decoding: data, as: UTF8.self)
+            let reply = ["fixture-file-body", ".fixture-hidden", "fixture-nested-file", "fixture-replacement"].contains(where: payload.contains)
+              ? "Unexpected workspace data" : payload.contains("fixture-visible-name") ? "Received names" : "No names received"
+            self.finishFixture(connection, delta: ["content": reply], reason: "stop")
+          } else if tools.contains("list_workspace_names") {
+            let args = userContent == "Invalid arguments" ? #"{"path":"../other"}"# : "{}"
+            self.finishFixture(connection, delta: ["tool_calls": [["index": 0, "id": UUID().uuidString,
+              "type": "function", "function": ["name": "list_workspace_names", "arguments": args]]]], reason: "tool_calls")
+          } else { self.finishFixture(connection, delta: ["content": "Tool unavailable"], reason: "stop") }
           return
         }
         if self.offersApprovalTool, userContent == "Verify native tool approval" {
