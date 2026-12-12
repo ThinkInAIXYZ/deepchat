@@ -388,6 +388,11 @@ impl DynPlugin for Inputs {
                     let value: Submit = params(call.params)?;
                     let submission = value.input.submission_id.as_deref().filter(|id| !id.is_empty())
                         .ok_or_else(|| RpcError::invalid("Submission identity is required"))?.to_owned();
+                    if submission.starts_with(crate::queue::DESKTOP_MOVE_PREFIX)
+                        || submission.starts_with(crate::queue::DESKTOP_EDIT_PREFIX)
+                        || (submission.starts_with(crate::queue::DESKTOP_TEXT_PREFIX) && !value.require_published) {
+                        return Err(RpcError::invalid("Reserved desktop queue submission identity"));
+                    }
                     if let Some(representation)=&value.representation {validate_representation(representation)?;}
                     if value.max_provider_rounds.is_some() && (value.input.effective_mode() != InputMode::Queue || value.representation.is_none()) {
                         return Err(RpcError::invalid("A provider round limit requires a queued product message"));

@@ -44,6 +44,7 @@ fn conflict() -> RpcError {
 }
 pub(crate) const DESKTOP_TEXT_PREFIX: &str = "native-queue:";
 pub(crate) const DESKTOP_EDIT_PREFIX: &str = "native-queue-edit:";
+pub(crate) const DESKTOP_MOVE_PREFIX: &str = "native-queue-move:";
 pub(crate) const DESKTOP_CAPACITY: u64 = 10;
 
 // The generic product submit method only admits original desktop text receipts.
@@ -52,7 +53,9 @@ pub(crate) fn desktop_text(input: &InputMessageData) -> Option<&str> {
 }
 
 pub(crate) fn desktop_queued_text(input: &InputMessageData) -> Option<&str> {
-    desktop_text(input).or_else(|| desktop_queue_text_with_prefix(input, DESKTOP_EDIT_PREFIX))
+    desktop_text(input)
+        .or_else(|| desktop_queue_text_with_prefix(input, DESKTOP_EDIT_PREFIX))
+        .or_else(|| desktop_queue_text_with_prefix(input, DESKTOP_MOVE_PREFIX))
 }
 
 fn desktop_queue_text_with_prefix<'a>(input: &'a InputMessageData, prefix: &str) -> Option<&'a str> {
@@ -81,7 +84,7 @@ pub(crate) async fn pending(
 
 pub(crate) async fn check_desktop_capacity(metadata: &DeepChatInputMetadata) -> Result<(), RpcError> {
     let rows = pending_with(metadata, vec![
-        json!({"op":"or","conditions":([DESKTOP_TEXT_PREFIX, DESKTOP_EDIT_PREFIX].map(|prefix|
+        json!({"op":"or","conditions":([DESKTOP_TEXT_PREFIX, DESKTOP_EDIT_PREFIX, DESKTOP_MOVE_PREFIX].map(|prefix|
             json!({"op":"prefix","value":field("data.submission_id"),"prefix":prefix})
         ))}),
         json!({"op":"not","condition":{"op":"present","value":field("parent_call_id")}}),
@@ -395,6 +398,10 @@ async fn finish(
     append(&metadata.timeline, "queue-settled", result.clone())?;
     Ok(result)
 }
+pub(crate) async fn has_unsettled_plan(metadata: &DeepChatInputMetadata) -> Result<bool, RpcError> {
+    Ok(!journals(metadata, None).await?.is_empty())
+}
+
 pub(crate) async fn recover(
     tree: &TreeCommands,
     branch_id: &str,

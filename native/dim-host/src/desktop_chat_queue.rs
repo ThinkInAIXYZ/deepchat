@@ -1,4 +1,7 @@
 //! Desktop text queue. Pending and committed rows follow native input facts.
+#[path = "desktop_chat_queue_move.rs"]
+mod queue_move;
+pub(super) use queue_move::QueueMove;
 use super::*;
 pub(super) use crate::queue::DESKTOP_CAPACITY as CAPACITY;
 use crate::queue::{
@@ -445,7 +448,7 @@ fn marked_input() -> QueryFilter {
         conditions: vec![
             kind_filter(&["input/message"]),
             QueryFilter::Or {
-                conditions: [SUBMISSION_PREFIX, EDIT_PREFIX]
+                conditions: [SUBMISSION_PREFIX, EDIT_PREFIX, crate::queue::DESKTOP_MOVE_PREFIX]
                     .into_iter()
                     .map(|prefix| QueryFilter::Prefix {
                         value: field("data.submission_id"),

@@ -126,6 +126,11 @@ impl Chat {
                 .await
                 .unwrap_or(Err("Could not check the saved replacement status."));
         }
+        if matches!(action, ChatAction::MoveQueuedText { .. } | ChatAction::QueuedMoveStatus { .. })
+            && generation.is_none()
+        {
+            return Err("Queue reordering requires the current conversation generation.");
+        }
         let cancel = CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
         let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
@@ -768,6 +773,14 @@ impl Chat {
             )
             .await
             .unwrap_or(Err("Checking the queue edit timed out.")),
+            ChatAction::MoveQueuedText { session_id, turn_id, expected_suffix, order } => {
+                let plan = desktop_chat_queue::QueueMove::new(request_id, &turn_id, &expected_suffix, &order)?;
+                self.move_queued_text(&session_id, &plan, cancel).await
+            }
+            ChatAction::QueuedMoveStatus { session_id, turn_id, expected_suffix, order, operation_id } => {
+                let plan = desktop_chat_queue::QueueMove::new(&operation_id, &turn_id, &expected_suffix, &order)?;
+                self.queued_move_status(&session_id, &plan).await
+            }
             ChatAction::Stop {
                 session_id,
                 branch_id,
@@ -2033,8 +2046,16 @@ impl Chat {
             "queueReceiptsSupported": queued_inputs.as_ref().map(|_| true),
             "compactionSequence": compaction_sequence,
         });
-        if queued_inputs.is_some() {
+        if let Some(rows) = &queued_inputs {
             page["queueEditingSupported"] = json!(true);
+            if running && rows.len() >= 2
+                && let Ok(Ok(Some(turn))) = tokio::time::timeout(
+                    SUBMISSION_RECEIPT_TIMEOUT,
+                    self.queue_move_turn(&*store, &key, through, rows),
+                ).await
+            {
+                page["queueMoveTurnId"] = json!(turn);
+            }
         }
         Ok(page)
     }

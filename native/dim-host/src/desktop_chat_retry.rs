@@ -18,7 +18,7 @@ pub(super) async fn event_by_id(
         .and_then(|mut events| events.pop()))
 }
 
-async fn events_by_id(
+pub(super) async fn events_by_id(
     store: &dyn TimelineStore,
     key: &TimelineKey,
     through: u64,
@@ -212,7 +212,7 @@ pub(super) async fn reply_turn(
     Ok((primary_input.ok_or(NOT_RETRYABLE)?, end.position.sequence))
 }
 
-async fn top_level_events(
+pub(super) async fn top_level_events(
     store: &dyn TimelineStore,
     key: &TimelineKey,
     from: u64,

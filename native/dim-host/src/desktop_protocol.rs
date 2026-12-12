@@ -244,6 +244,19 @@ pub enum ChatAction {
         input_id: String,
         operation_id: String,
     },
+    MoveQueuedText {
+        session_id: String,
+        turn_id: String,
+        expected_suffix: Vec<String>,
+        order: Vec<String>,
+    },
+    QueuedMoveStatus {
+        session_id: String,
+        turn_id: String,
+        expected_suffix: Vec<String>,
+        order: Vec<String>,
+        operation_id: String,
+    },
     Stop {
         session_id: String,
         branch_id: String,
@@ -313,6 +326,8 @@ impl ChatAction {
             | Self::RemoveQueuedInput { session_id, .. }
             | Self::EditQueuedText { session_id, .. }
             | Self::QueuedEditStatus { session_id, .. }
+            | Self::MoveQueuedText { session_id, .. }
+            | Self::QueuedMoveStatus { session_id, .. }
             | Self::Stop { session_id, .. }
             | Self::RespondToQuestion { session_id, .. }
             | Self::DenyApproval { session_id, .. } => Some(session_id),
@@ -362,6 +377,8 @@ impl ChatAction {
             Self::RemoveQueuedInput { .. } => ChatResultKind::RemoveQueuedInput,
             Self::EditQueuedText { .. } => ChatResultKind::EditQueuedText,
             Self::QueuedEditStatus { .. } => ChatResultKind::QueuedEditStatus,
+            Self::MoveQueuedText { .. } => ChatResultKind::MoveQueuedText,
+            Self::QueuedMoveStatus { .. } => ChatResultKind::QueuedMoveStatus,
             Self::Stop { .. } => ChatResultKind::Stop,
             Self::RespondToQuestion { .. } => ChatResultKind::RespondToQuestion,
             Self::DenyApproval { .. } => ChatResultKind::DenyApproval,
@@ -423,6 +440,8 @@ pub enum ChatResultKind {
     RemoveQueuedInput,
     EditQueuedText,
     QueuedEditStatus,
+    MoveQueuedText,
+    QueuedMoveStatus,
     Stop,
     RespondToQuestion,
     DenyApproval,
@@ -615,6 +634,7 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
             "chat".into(),
             "chat_generation".into(),
             "chat_history_replacement".into(),
+            "chat_queue_reorder".into(),
         ]);
     }
     Response::Handshake(HandshakeResponse {
