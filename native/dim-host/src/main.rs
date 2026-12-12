@@ -66,7 +66,9 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
     let desktop = desktop_server::LAUNCH.get().is_some();
     #[cfg(not(unix))]
     let desktop = false;
-    archive::install(builder);
+    if !desktop {
+        archive::install(builder);
+    }
     dim_session_title::install(builder);
     title_preferences::install(builder);
     dim_agent_scheduler::install(builder);
@@ -209,6 +211,10 @@ fn main() {
             eprintln!("Invalid desktop capability authentication");
             std::process::exit(2);
         };
+        if dim_app_server::require_in_process_unix_clients().is_err() {
+            eprintln!("Desktop runtime requires Unix peer PID verification");
+            std::process::exit(2);
+        }
         let _ = desktop_server::LAUNCH.set(desktop_server::Launch {
             path: path.into(),
             runtime_socket: unix_path.expect("validated private runtime socket").into(),

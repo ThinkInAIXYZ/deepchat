@@ -59,10 +59,11 @@ func launcherCanStartAppServerWithEvents() throws {
   try FileManager.default.createDirectory(
     at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
   defer { try? FileManager.default.removeItem(at: directory) }
+  let runtime = directory.appendingPathComponent("runtime.sock").path
   let launcher = HostLauncher(
     binaryPath: hostBinary!, socketPath: directory.appendingPathComponent("desktop.sock").path,
     appServerArguments: [
-      "--unix", directory.appendingPathComponent("runtime.sock").path,
+      "--unix", runtime,
       "--home", directory.appendingPathComponent("state").path,
       "--product-home", directory.appendingPathComponent("profile").path,
     ])
@@ -72,6 +73,13 @@ func launcherCanStartAppServerWithEvents() throws {
   let handshake = try launcher.handshake(requests, productVersion: "test")
   #expect(handshake.capabilities.contains("events.subscribe"))
   #expect(handshake.capabilities.contains(HostProtocol.chatGenerationCapability))
+  // This separate process has the same UID and can connect at the filesystem
+  // boundary, but the private runtime must close without reading a hello.
+  let foreign = try runtimeFixtureSocket(runtime, readTimeout: 1)
+  defer { try? foreign.close() }
+  let firstByte = try foreign.read(upToCount: 1)
+  #expect(firstByte?.isEmpty != false)
+
   let fixture = try LocalChatModel()
   let client = DesktopChatClient(launcher: launcher)
   let provider = try client.saveProvider(ChatProviderDraft(

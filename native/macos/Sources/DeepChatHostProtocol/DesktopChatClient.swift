@@ -216,9 +216,74 @@ public struct ChatContextUsage: Codable, Equatable, Sendable {
 }
 
 /// A durable admission receipt, not confirmation that a model started or replied.
-public struct ChatSubmissionReceipt: Equatable, Sendable {
+public struct ChatSubmissionReceipt: Codable, Equatable, Sendable {
   public let inputId: String
   public let sequence: UInt64
+}
+
+/// The durable result of preparing and publishing a replacement, independent of sending it.
+public struct ChatHistoryReplacement: Codable, Equatable, Sendable {
+  public enum Status: String, Codable, Equatable, Sendable {
+    case unknown, preparing, abandoned, published
+  }
+
+  public let operationID: UUID
+  public let status: Status
+  public let generation: UInt64?
+  public let messageId: String?
+  public let submissionId: String?
+  /// Available only if this generation is still current and its input was admitted.
+  public let submissionReceipt: ChatSubmissionReceipt?
+
+  private enum CodingKeys: String, CodingKey {
+    case operationId, status, generation, messageId, submissionId, submissionReceipt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let wire = try decoder.container(keyedBy: CodingKeys.self)
+    let rawID = try wire.decode(String.self, forKey: .operationId)
+    guard let id = UUID(uuidString: rawID), id.uuidString.lowercased() == rawID else {
+      throw DecodingError.dataCorruptedError(forKey: .operationId, in: wire,
+        debugDescription: "Invalid history replacement identity")
+    }
+    operationID = id
+    status = try wire.decode(Status.self, forKey: .status)
+    generation = try wire.decodeIfPresent(UInt64.self, forKey: .generation)
+    messageId = try wire.decodeIfPresent(String.self, forKey: .messageId)
+    submissionId = try wire.decodeIfPresent(String.self, forKey: .submissionId)
+    submissionReceipt = try wire.decodeIfPresent(ChatSubmissionReceipt.self, forKey: .submissionReceipt)
+    if status == .published {
+      guard let generation, generation > 0, let messageId,
+        UUID(uuidString: messageId)?.uuidString.lowercased() == messageId,
+        let submissionId, !submissionId.isEmpty, submissionId.utf8.count <= 128,
+        UUID(uuidString: submissionId) != UUID(uuidString: messageId),
+        submissionReceipt.map({ !$0.inputId.isEmpty && $0.sequence > 0 }) ?? true
+      else {
+        throw DecodingError.dataCorruptedError(forKey: .status, in: wire,
+          debugDescription: "Incomplete published history replacement")
+      }
+    } else if generation != nil || messageId != nil || submissionId != nil || submissionReceipt != nil {
+      throw DecodingError.dataCorruptedError(forKey: .status, in: wire,
+        debugDescription: "Unexpected unpublished history replacement metadata")
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var wire = encoder.container(keyedBy: CodingKeys.self)
+    try wire.encode(operationID.uuidString.lowercased(), forKey: .operationId)
+    try wire.encode(status, forKey: .status)
+    try wire.encodeIfPresent(generation, forKey: .generation)
+    try wire.encodeIfPresent(messageId, forKey: .messageId)
+    try wire.encodeIfPresent(submissionId, forKey: .submissionId)
+    try wire.encodeIfPresent(submissionReceipt, forKey: .submissionReceipt)
+  }
+}
+
+/// A replacement may have published. Look up its status without replaying it.
+public struct ChatHistoryReplacementOutcomeUnknown: LocalizedError, Sendable {
+  public var errorDescription: String? {
+    NSLocalizedString("Could not confirm the history replacement. Check its status before trying again.", comment: "")
+  }
 }
 
 /// A conversation may have been created. Refresh the session list rather than replaying the request.
@@ -402,6 +467,54 @@ public final class DesktopChatClient {
       !branch.session.id.isEmpty, branch.session.id != sessionId, !branch.session.isArchived
     else { throw ChatBranchOutcomeUnknown() }
     return branch
+  }
+
+  /// Publish a replacement without calling a model. Pass nil text to retry an assistant reply later.
+  /// If confirmation is lost, check this operation ID rather than repeating the request.
+  public func replaceHistory(
+    sessionId: String, operationID: UUID, expectedHead: UInt64, messageId: String, text: String?,
+    generation: UInt64
+  ) throws -> ChatHistoryReplacement {
+    guard expectedHead > 0, generation < UInt64.max,
+      UUID(uuidString: messageId)?.uuidString.lowercased() == messageId else {
+      throw HostLauncherError("Select a message from the current conversation history.")
+    }
+    try validateReplacementText(text)
+    guard case .replaceHistory(let replacement) = try call(.replaceHistory(
+      sessionId: sessionId, operationID: operationID, expectedHead: expectedHead, messageId: messageId, text: text),
+      generation: generation), replacement.operationID == operationID,
+      replacement.status != .published || (replacement.generation == generation + 1
+        && (text == nil || replacement.messageId == messageId))
+    else { throw ChatHistoryReplacementOutcomeUnknown() }
+    return replacement
+  }
+
+  /// Look up a replacement and its possible send receipt without binding to the old generation or replaying either request.
+  public func historyReplacementStatus(sessionId: String, operationID: UUID) throws -> ChatHistoryReplacement {
+    guard case .historyReplacementStatus(let replacement) = try call(.historyReplacementStatus(
+      sessionId: sessionId, operationID: operationID), timeBudget: 3), replacement.operationID == operationID
+    else { throw unexpected() }
+    return replacement
+  }
+
+  /// Explicitly send into the published generation. Pass the same text for an edit, or nil for a retry.
+  /// Read the status of the original operation if the outcome is uncertain; never resend automatically.
+  public func submitHistoryReplacement(
+    sessionId: String, operationID: UUID, text: String?, generation: UInt64
+  ) throws {
+    guard generation > 0 else { throw HostLauncherError("Publish the history replacement before sending.") }
+    try validateReplacementText(text)
+    guard case .submitHistoryReplacement = try call(.submitHistoryReplacement(
+      sessionId: sessionId, operationID: operationID, text: text), generation: generation)
+    else { throw ChatSubmissionOutcomeUnknown() }
+  }
+
+  private func validateReplacementText(_ text: String?) throws {
+    guard let text else { return }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed != "/compact", text.utf8.count <= 256 * 1024 else {
+      throw HostLauncherError("Enter a non-empty message up to 256 KB, not a compaction command.")
+    }
   }
 
   public func history(
@@ -605,15 +718,17 @@ public final class DesktopChatClient {
     guard handshake.capabilities.contains("chat") else {
       throw HostLauncherError("This host does not support desktop chat")
     }
-    guard handshake.supportsChatGeneration(generation) else {
-      throw HostLauncherError("This host does not support the current conversation history. Update DeepChat to continue.")
+    guard handshake.supportsChatAction(action, generation: generation) else {
+      throw HostLauncherError("This host does not support the requested conversation history operation. Update DeepChat to continue.")
     }
     let sendsSkill: Bool
     if case .submit(_, _, _, _, _, let skill) = action { sendsSkill = skill != nil }
     else { sendsSkill = false }
     let branchesChat = action.kind == .branchFromReply
     let editsQueue = action.kind == .editQueuedText
-    let tracksSubmission = requestID != nil && (action.kind == .submit || action.kind == .queueText)
+    let replacesHistory = action.kind == .replaceHistory
+    let tracksSubmission = action.kind == .submitHistoryReplacement
+      || (requestID != nil && (action.kind == .submit || action.kind == .queueText))
     // The host derives the durable identity from the tracked request's envelope UUID.
     let requestId = (requestID ?? UUID()).uuidString.lowercased()
     let replyTimeout = try remaining()
@@ -626,6 +741,7 @@ public final class DesktopChatClient {
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
       if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
+      if replacesHistory { throw ChatHistoryReplacementOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
         throw HostLauncherError("Could not confirm that context compaction started.")
@@ -643,6 +759,7 @@ public final class DesktopChatClient {
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
       if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
+      if replacesHistory { throw ChatHistoryReplacementOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
         throw HostLauncherError("Could not confirm that context compaction started.")

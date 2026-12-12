@@ -155,6 +155,13 @@ impl DynPlugin for Archives {
         })
     }
 }
+pub(crate) async fn require_legacy_profile(store: &SessionStore) -> Result<(), RpcError> {
+    if store.has_desktop_history().await? {
+        return Err(RpcError::invalid("This archive format does not preserve native conversation generations"));
+    }
+    Ok(())
+}
+
 async fn catalog(
     ctx: &Ctx,
     db: Arc<SqliteStorage>,
@@ -162,7 +169,9 @@ async fn catalog(
     input: Catalog,
     cancel: &CancellationToken,
 ) -> Result<Value, RpcError> {
-    let records = AgentRecords(db.clone());
+    let store = SessionStore::new(db.clone(), ctx.clone(), root);
+    require_legacy_profile(&store).await?;
+    let records = AgentRecords(db);
     let profiles = records.agents().await?;
     let owners = records.owners().await?;
     let total = owners.len();
@@ -178,7 +187,6 @@ async fn catalog(
         .collect::<Vec<_>>();
     let next = (page.len() > input.limit).then(|| page[input.limit - 1].session_id.clone());
     page.truncate(input.limit);
-    let store = SessionStore::new(db, ctx.clone(), root);
     let mut required = BTreeSet::new();
     let mut sessions = Vec::new();
     for owner in page {

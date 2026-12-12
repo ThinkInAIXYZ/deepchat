@@ -73,6 +73,23 @@ impl AgentIndex {
             .await
     }
 
+    /// Removes only hidden physical versions of a conversation. The desktop
+    /// caller serializes generation changes, checks the active version is
+    /// idle, and deletes it through the ordinary path after this succeeds.
+    pub async fn delete_inactive_desktop_history(
+        &self,
+        product: uuid::Uuid,
+    ) -> dim_agent_runtime::Result<()> {
+        let store = self
+            .session_store
+            .as_ref()
+            .ok_or_else(|| AgentError::Closed(product.to_string()))?;
+        for physical in store.abandon_desktop_history_for_deletion(product).await? {
+            self.delete(&physical.to_string()).await?;
+        }
+        Ok(())
+    }
+
     async fn authorize_fork_project(
         settings: Option<Arc<SettingsService>>,
         stopping: CancellationToken,

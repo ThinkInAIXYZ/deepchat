@@ -174,6 +174,22 @@ pub enum ChatAction {
         message_id: String,
         expected_head: u64,
     },
+    ReplaceHistory {
+        session_id: String,
+        operation_id: String,
+        expected_head: u64,
+        message_id: String,
+        text: Option<String>,
+    },
+    HistoryReplacementStatus {
+        session_id: String,
+        operation_id: String,
+    },
+    SubmitHistoryReplacement {
+        session_id: String,
+        operation_id: String,
+        text: Option<String>,
+    },
     History {
         session_id: String,
         branch_id: String,
@@ -308,7 +324,10 @@ impl ChatAction {
             | Self::UpdateAgent { .. }
             | Self::SetAgentEnabled { .. }
             | Self::ListSessions
-            | Self::CreateSession { .. } => None,
+            | Self::CreateSession { .. }
+            | Self::ReplaceHistory { .. }
+            | Self::HistoryReplacementStatus { .. }
+            | Self::SubmitHistoryReplacement { .. } => None,
         }
     }
 
@@ -330,6 +349,9 @@ impl ChatAction {
             Self::ForkForResend { .. } => ChatResultKind::ForkForResend,
             Self::ForkForRetry { .. } => ChatResultKind::ForkForRetry,
             Self::BranchFromReply { .. } => ChatResultKind::BranchFromReply,
+            Self::ReplaceHistory { .. } => ChatResultKind::ReplaceHistory,
+            Self::HistoryReplacementStatus { .. } => ChatResultKind::HistoryReplacementStatus,
+            Self::SubmitHistoryReplacement { .. } => ChatResultKind::SubmitHistoryReplacement,
             Self::History { .. } => ChatResultKind::History,
             Self::ContextUsage { .. } => ChatResultKind::ContextUsage,
             Self::SubmissionReceipt { .. } => ChatResultKind::SubmissionReceipt,
@@ -388,6 +410,9 @@ pub enum ChatResultKind {
     ForkForResend,
     ForkForRetry,
     BranchFromReply,
+    ReplaceHistory,
+    HistoryReplacementStatus,
+    SubmitHistoryReplacement,
     History,
     ContextUsage,
     SubmissionReceipt,
@@ -589,6 +614,7 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
             "events.unsubscribe".into(),
             "chat".into(),
             "chat_generation".into(),
+            "chat_history_replacement".into(),
         ]);
     }
     Response::Handshake(HandshakeResponse {

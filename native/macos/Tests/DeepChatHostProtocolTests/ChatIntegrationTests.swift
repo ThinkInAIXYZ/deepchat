@@ -673,14 +673,13 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
     at: profile, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
   let config = #"{"mcpServers":{"approval_fixture":{"type":"http","url":"http://127.0.0.1:\#(fixture.port)/mcp"}}}"#
   try Data(config.utf8).write(to: profile.appendingPathComponent("mcp.json"))
-  let runtime = directory.appendingPathComponent("runtime.sock").path
-  let launcher = HostLauncher(binaryPath: try #require(hostPath),
+  let binaryPath = try #require(hostPath)
+  let sharedArguments = [
+    "--home", directory.appendingPathComponent("state").path, "--product-home", profile.path,
+  ]
+  let launcher = HostLauncher(binaryPath: binaryPath,
     socketPath: directory.appendingPathComponent("desktop.sock").path,
-    appServerArguments: [
-      "--unix", runtime,
-      "--home", directory.appendingPathComponent("state").path,
-      "--product-home", profile.path,
-    ])
+    appServerArguments: ["--unix", directory.appendingPathComponent("runtime.sock").path] + sharedArguments)
   defer { launcher.stop() }
   try launcher.start(timeout: 15).close()
   let client = DesktopChatClient(launcher: launcher)
@@ -689,7 +688,10 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
   let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
   let session = try client.createSession(cwd: directory.path, model: model)
   let other = try client.createSession(cwd: directory.path, model: model)
-  try admitApprovalFixtureToReadOnlyPolicy(runtime: runtime, sessionId: session.id)
+  launcher.stop()
+  try seedApprovalFixture(binaryPath: binaryPath, directory: directory,
+    arguments: sharedArguments, sessionId: session.id)
+  try launcher.start(timeout: 15).close()
 
   func requestApproval(after initialHead: UInt64) throws -> (approval: ChatPendingApproval, head: UInt64) {
     var head = initialHead
@@ -762,26 +764,41 @@ func deniesOnlyTheCurrentNativeToolApproval() throws {
 private let approvalFixtureTool = "mcp_approval_fixtur_6LQn491bO5E_x3Kt37uXiByrz8HyHvFXQKxO3UG9x4Q"
 
 /// Read-only normally denies unclassified tools before DeepChatConsent can ask.
-/// Register just this stub in the isolated session; keep the read-only preset and default advisor.
-private func admitApprovalFixtureToReadOnlyPolicy(runtime: String, sessionId: String) throws {
-  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-  try #require(fd >= 0)
-  let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-  var timeout = timeval(tv_sec: 5, tv_usec: 0)
-  try #require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
-  var noSigPipe: Int32 = 1
-  try #require(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0)
-  var address = sockaddr_un()
-  address.sun_family = sa_family_t(AF_UNIX)
-  let path = Array(runtime.utf8)
-  try #require(path.count < MemoryLayout.size(ofValue: address.sun_path))
-  withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
-  let connected = withUnsafePointer(to: &address) {
-    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-      Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+/// Seed just this stub through the ordinary app-server while the desktop host is stopped.
+private func seedApprovalFixture(
+  binaryPath: String, directory: URL, arguments: [String], sessionId: String
+) throws {
+  let seedPath = directory.appendingPathComponent("seed.sock").path
+  let parent = Pipe()
+  let seed = Process()
+  seed.executableURL = URL(fileURLWithPath: binaryPath)
+  seed.arguments = ["app-server", "--no-ws", "--unix", seedPath, "--deepchat-parent-stdin"] + arguments
+  seed.environment = ["PATH": "/usr/bin:/bin", "HOME": directory.path,
+    "XDG_CONFIG_HOME": directory.path, "XDG_DATA_HOME": directory.path, "XDG_CACHE_HOME": directory.path]
+  seed.standardInput = parent
+  seed.standardOutput = FileHandle.nullDevice
+  seed.standardError = FileHandle.nullDevice
+  try seed.run()
+  defer {
+    try? parent.fileHandleForWriting.close()
+    let deadline = ProcessInfo.processInfo.systemUptime + 5
+    while seed.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+      Thread.sleep(forTimeInterval: 0.02)
     }
+    if seed.isRunning { _ = kill(seed.processIdentifier, SIGKILL) }
+    seed.waitUntilExit()
   }
-  try #require(connected == 0)
+  let deadline = ProcessInfo.processInfo.systemUptime + 10
+  var connection: FileHandle?
+  while seed.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+    if let socket = try? runtimeFixtureSocket(seedPath) {
+      connection = socket
+      break
+    }
+    Thread.sleep(forTimeInterval: 0.02)
+  }
+  let socket = try #require(connection, "Could not connect to the isolated fixture setup host")
+  defer { try? socket.close() }
   func rpc(_ id: Int, _ method: String, _ params: [String: Any]) throws -> [String: Any] {
     let request = try JSONSerialization.data(withJSONObject: [
       "jsonrpc": "2.0", "id": id, "method": method, "params": params,
@@ -805,6 +822,28 @@ private func admitApprovalFixtureToReadOnlyPolicy(runtime: String, sessionId: St
     "policy": ["preset": "read-only", "allowedTools": [approvalFixtureTool]],
   ])
   try #require((permission["version"] as? Int ?? 0) > 0)
+}
+
+func runtimeFixtureSocket(_ runtime: String, readTimeout: Int = 5) throws -> FileHandle {
+  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+  try #require(fd >= 0)
+  let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+  var timeout = timeval(tv_sec: readTimeout, tv_usec: 0)
+  try #require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
+  var noSigPipe: Int32 = 1
+  try #require(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0)
+  var address = sockaddr_un()
+  address.sun_family = sa_family_t(AF_UNIX)
+  let path = Array(runtime.utf8)
+  try #require(path.count < MemoryLayout.size(ofValue: address.sun_path))
+  withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
+  let connected = withUnsafePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+    }
+  }
+  guard connected == 0 else { throw HostLauncherError("Could not connect to fixture runtime socket") }
+  return socket
 }
 
 func awaitHistory(

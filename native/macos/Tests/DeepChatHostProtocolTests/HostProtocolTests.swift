@@ -72,6 +72,98 @@ import Testing
   }
 }
 
+@Test func historyReplacementRequestsUseExplicitGenerationsAndCanonicalOperationIDs() throws {
+  let operationID = try #require(UUID(uuidString: "95ab461d-b181-45ad-8625-f24e13d821bb"))
+  let operation = operationID.uuidString.lowercased()
+  let session = "f120e545-c84b-4e3a-bc27-a099078a3b6e"
+  let message = "6015d381-69e5-4783-bd3b-c88a989d66e5"
+  let edit = ChatAction.replaceHistory(sessionId: session, operationID: operationID,
+    expectedHead: 41, messageId: message, text: "Edited message")
+  let status = ChatAction.historyReplacementStatus(sessionId: session, operationID: operationID)
+  let submit = ChatAction.submitHistoryReplacement(sessionId: session, operationID: operationID, text: nil)
+  let requests: [(ChatAction, UInt64?, String?)] = [(edit, 0, "Edited message"), (status, nil, nil), (submit, 1, nil)]
+  for (action, generation, text) in requests {
+    let request = HostRequest.chat(requestId: "request", action: action, generation: generation)
+    let frame = try FrameCodec.encode(request)
+    let json = try #require(JSONSerialization.jsonObject(with: frame.dropFirst(4)) as? [String: Any])
+    let fields = try #require(json["action"] as? [String: Any])
+    #expect(fields["type"] as? String == action.kind.rawValue)
+    #expect(fields["sessionId"] as? String == session)
+    #expect(fields["operationId"] as? String == operation)
+    #expect(fields["text"] as? String == text)
+    #expect(!fields.keys.contains("generation"))
+    #expect((json["generation"] as? NSNumber)?.uint64Value == generation)
+    #expect(try FrameCodec.decode(HostRequest.self, from: frame) == request)
+  }
+  for action in [edit, submit] {
+    #expect(throws: EncodingError.self) { try JSONEncoder().encode(HostRequest.chat(requestId: "r", action: action)) }
+  }
+  #expect(throws: EncodingError.self) {
+    try JSONEncoder().encode(HostRequest.chat(requestId: "r", action: status, generation: 0))
+  }
+  let missingGeneration = """
+    {"kind":"chat","requestId":"r","action":{"type":"replaceHistory","sessionId":"\(session)",
+    "messageId":"\(message)","operationId":"\(operation)","expectedHead":41}}
+    """
+  #expect(throws: DecodingError.self) {
+    try JSONDecoder().decode(HostRequest.self, from: Data(missingGeneration.utf8))
+  }
+}
+
+@Test func historyReplacementCapabilityIsRequiredEvenForGenerationZeroAndStatus() throws {
+  let id = UUID()
+  let edit = ChatAction.replaceHistory(sessionId: "s", operationID: id, expectedHead: 1, messageId: "m", text: "Edit")
+  let status = ChatAction.historyReplacementStatus(sessionId: "s", operationID: id)
+  let submit = ChatAction.submitHistoryReplacement(sessionId: "s", operationID: id, text: "Edit")
+  let legacy = HandshakeResponse(protocolVersion: 1, hostVersion: "old", capabilities: ["chat", "chat_generation"], nonce: "n")
+  #expect(!legacy.supportsChatAction(edit, generation: 0))
+  #expect(!legacy.supportsChatAction(status, generation: nil))
+  #expect(!legacy.supportsChatAction(submit, generation: 1))
+  var current = legacy
+  current.capabilities.append("chat_history_replacement")
+  #expect(current.supportsChatAction(edit, generation: 0))
+  #expect(!current.supportsChatAction(edit, generation: nil))
+  #expect(current.supportsChatAction(status, generation: nil))
+  #expect(!current.supportsChatAction(status, generation: 0))
+  #expect(current.supportsChatAction(submit, generation: 1))
+}
+
+@Test func historyReplacementStatusRequiresCompletePublishedIdentityAndChecksReceipt() throws {
+  let operation = "95ab461d-b181-45ad-8625-f24e13d821bb"
+  let message = "6015d381-69e5-4783-bd3b-c88a989d66e5"
+  let submission = "deepchat-native-history:\(message):\(operation)"
+  let payload = """
+    {"kind":"chatResult","requestId":"r","resultKind":"historyReplacementStatus","result":{
+    "operationId":"\(operation)","status":"published","generation":1,
+    "messageId":"\(message)","submissionId":"\(submission)","submissionReceipt":{"inputId":"actual-input","sequence":8}}}
+    """
+  let response = try JSONDecoder().decode(HostResponse.self, from: Data(payload.utf8))
+  guard case .chatResult(_, .historyReplacementStatus(let receipt)) = response else {
+    Issue.record("Expected a history replacement status")
+    return
+  }
+  #expect(receipt.operationID.uuidString.lowercased() == operation)
+  #expect(receipt.status == .published)
+  #expect(receipt.generation == 1)
+  #expect(receipt.messageId == message)
+  #expect(receipt.submissionId == submission)
+  #expect(receipt.submissionReceipt?.sequence == 8)
+  #expect(try FrameCodec.decode(HostResponse.self, from: FrameCodec.encode(response)) == response)
+  for invalid in [
+    payload.replacingOccurrences(of: #""generation":1,"#, with: ""),
+    payload.replacingOccurrences(of: submission, with: message),
+    payload.replacingOccurrences(of: #""sequence":8"#, with: #""sequence":0"#),
+    payload.replacingOccurrences(of: #""published""#, with: #""unknown""#),
+  ] {
+    #expect(throws: DecodingError.self) {
+      try JSONDecoder().decode(HostResponse.self, from: Data(invalid.utf8))
+    }
+  }
+  let acknowledgement = #"{"kind":"chatResult","requestId":"r","resultKind":"submitHistoryReplacement","result":null}"#
+  #expect(try JSONDecoder().decode(HostResponse.self, from: Data(acknowledgement.utf8))
+    == .chatResult(requestId: "r", result: .submitHistoryReplacement))
+}
+
 @Test func readsSessionRowsWithAndWithoutGeneration() throws {
   let legacy = #"{"kind":"chatResult","requestId":"r1","resultKind":"listSessions","result":[{"id":"s1","title":"Chat","cwd":"/tmp","isArchived":false}]}"#
   let current = legacy.replacingOccurrences(of: #""isArchived":false"#, with: #""isArchived":false,"generation":2"#)

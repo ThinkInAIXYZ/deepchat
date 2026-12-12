@@ -4,6 +4,7 @@ public enum HostProtocol {
   public static let version: UInt16 = 1
   public static let maxFrameBytes = 16 * 1024 * 1024
   static let chatGenerationCapability = "chat_generation"
+  static let chatHistoryReplacementCapability = "chat_history_replacement"
 }
 
 public struct HandshakeRequest: Codable, Equatable, Sendable, CustomStringConvertible,
@@ -56,6 +57,12 @@ public struct HandshakeResponse: Codable, Equatable, Sendable {
   /// Legacy hosts ignore the generation field. Only generation zero is safe on them.
   func supportsChatGeneration(_ expected: UInt64?) -> Bool {
     (expected ?? 0) == 0 || capabilities.contains(HostProtocol.chatGenerationCapability)
+  }
+
+  func supportsChatAction(_ action: ChatAction, generation: UInt64?) -> Bool {
+    action.allowsGeneration(generation) && supportsChatGeneration(generation)
+      && (!action.needsHistoryReplacementCapability
+        || capabilities.contains(HostProtocol.chatHistoryReplacementCapability))
   }
 }
 
@@ -146,10 +153,14 @@ extension HostRequest: Codable {
         requestId: try container.decode(String.self, forKey: .requestId),
         subscriptionId: try container.decode(String.self, forKey: .subscriptionId))
     case "chat":
-      self = .chat(
-        requestId: try container.decode(String.self, forKey: .requestId),
-        action: try container.decode(ChatAction.self, forKey: .action),
-        generation: try container.decodeIfPresent(UInt64.self, forKey: .generation))
+      let action = try container.decode(ChatAction.self, forKey: .action)
+      let generation = try container.decodeIfPresent(UInt64.self, forKey: .generation)
+      guard action.allowsGeneration(generation) else {
+        throw DecodingError.dataCorruptedError(forKey: .generation, in: container,
+          debugDescription: "Invalid generation for desktop chat action")
+      }
+      self = .chat(requestId: try container.decode(String.self, forKey: .requestId),
+        action: action, generation: generation)
     case let kind:
       throw DecodingError.dataCorruptedError(
         forKey: .kind, in: container, debugDescription: "Unknown request kind \(kind)")
@@ -180,6 +191,10 @@ extension HostRequest: Codable {
       try container.encode(requestId, forKey: .requestId)
       try container.encode(subscriptionId, forKey: .subscriptionId)
     case .chat(let requestId, let action, let generation):
+      guard action.allowsGeneration(generation) else {
+        throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath,
+          debugDescription: "Invalid generation for desktop chat action"))
+      }
       try container.encode("chat", forKey: .kind)
       try container.encode(requestId, forKey: .requestId)
       try container.encode(action, forKey: .action)

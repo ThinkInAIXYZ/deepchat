@@ -5,6 +5,8 @@ mod desktop_chat_history_id;
 mod desktop_chat_queue;
 #[path = "desktop_chat_retry.rs"]
 mod desktop_chat_retry;
+#[path = "desktop_chat_replace.rs"]
+mod desktop_chat_replace;
 
 use crate::desktop_agent_settings::{self, AgentProfile};
 use crate::desktop_compaction::{self, Compactions};
@@ -28,8 +30,8 @@ use dim_agent_runtime::{
     TimelineReadScope, TimelineReadSegment, TimelineStore,
 };
 use dim_agent_types::{
-    ApprovalDecision, BranchSource, CatalogCapabilities, ContentBlock, EventKind, ImageSource,
-    ImageSourceType, InputBlock, InputMessageData, InputMode, Message, MessagePart,
+    AgentEvent, ApprovalDecision, BranchSource, CatalogCapabilities, ContentBlock, EventKind,
+    ImageSource, ImageSourceType, InputBlock, InputMessageData, InputMode, Message, MessagePart,
     ModelConfiguration, Role, TurnOutcome, UserInput,
 };
 use dim_app_server::{
@@ -105,6 +107,25 @@ impl Chat {
         mut action: ChatAction,
         generation: Option<u64>,
     ) -> ChatResult {
+        if matches!(action, ChatAction::ReplaceHistory { .. } | ChatAction::SubmitHistoryReplacement { .. }) {
+            // The write transaction may outlive a disconnected caller. Own the
+            // gates until it resolves and the previous stream is invalidated.
+            let chat = self.clone();
+            let task = tokio::spawn(async move { chat.history_mutation(action, generation).await });
+            return tokio::time::timeout(ACTION_TIMEOUT, task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(Err("The operation outcome is unknown. Check its saved status."));
+        }
+        if let ChatAction::HistoryReplacementStatus { session_id, operation_id } = &action {
+            if generation.is_some() {
+                return Err("Replacement status does not take a conversation generation.");
+            }
+            return tokio::time::timeout(ACTION_TIMEOUT, self.history_replacement_status(session_id, operation_id))
+                .await
+                .unwrap_or(Err("Could not check the saved replacement status."));
+        }
         let cancel = CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
         let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
@@ -211,6 +232,9 @@ impl Chat {
         deadline: tokio::time::Instant,
     ) -> ChatResult {
         match action {
+            ChatAction::ReplaceHistory { .. }
+            | ChatAction::HistoryReplacementStatus { .. }
+            | ChatAction::SubmitHistoryReplacement { .. } => Err(UNAVAILABLE),
             ChatAction::ListProviders => {
                 let view = self
                     .providers
@@ -494,6 +518,16 @@ impl Chat {
                     if self.is_running(&session_id, "main").await? {
                         return Err("Stop the response before deleting this conversation.");
                     }
+                }
+                // Hidden generations also own history and files. Remove them
+                // before the active row, so a failed cleanup can be retried
+                // from the same product conversation.
+                self.index
+                    .delete_inactive_desktop_history(product)
+                    .await
+                    .map_err(|_| "Could not remove the conversation’s previous history. Try deleting it again.")?;
+                self.watches.invalidate_desktop_streams(&session_id);
+                if present {
                     let reply = Runtime::connect(&self.runtime_socket)
                         .await?
                         .call(
@@ -505,7 +539,6 @@ impl Chat {
                         return Err(Method::Delete.failure());
                     }
                 }
-                self.watches.invalidate_desktop_streams(&session_id);
                 if archived {
                     self.set_product_archived(product, false)
                         .map_err(|_| "The conversation was deleted, but its archive marker could not be removed. Refresh and try again.")?;
@@ -1084,25 +1117,7 @@ impl Chat {
         } else {
             desktop_chat_retry::reply_turn(&*store, &key, expected_head, &selected, branch).await?
         };
-        let EventKind::InputMessage(input) = &row.event.kind else {
-            return Err(ineligible);
-        };
-        if row.event.parent_call_id.is_some()
-            || desktop_chat_queue::is_queued_input(input)
-            || input.effective_mode() != InputMode::Queue
-            || input.handover.is_some()
-            || !input.blocks.is_empty()
-        {
-            return Err(ineligible);
-        }
-        let Some([ContentBlock::Text { text }]) =
-            input.user.as_ref().map(|user| user.content.as_slice())
-        else {
-            return Err(ineligible);
-        };
-        if text.trim().is_empty() || text.len() > 256 * 1024 {
-            return Err(ineligible);
-        }
+        let (_, text) = plain_resend_input(&row.event).ok_or(ineligible)?;
         let at = if branch {
             // A settled model output may still precede work in the same turn.
             // Inherit the successful TurnEnd's whole batch, never the output alone.
@@ -1129,19 +1144,89 @@ impl Chat {
         let historical_model = self.model_through(&key, at, initial).await?;
         let was_cold = self.index.session(session_id).is_none();
         let mut runtime = Runtime::connect(&self.runtime_socket).await?;
+        let busy_error = if branch {
+            "Wait for the response and any queued messages to finish before branching."
+        } else {
+            "Wait for the response and any queued messages to finish before opening a new draft."
+        };
+        self.idle_history_head(&mut runtime, &key, expected_head, was_cold, stale, busy_error)
+            .await?;
+        let fork = runtime
+            .call(Method::Fork, json!({ "sessionId": session_id, "at": at }))
+            .await
+            .map_err(|error| if branch { UNCONFIRMED_BRANCH } else { error })?;
+        let id = fork["sessionId"]
+            .as_str()
+            .filter(|id| *id != session_id && conversation_uuid(id).is_some())
+            .ok_or(if branch {
+                UNCONFIRMED_BRANCH
+            } else {
+                UNAVAILABLE
+            })?;
+        let (model_preserved, fork_model) = if model == historical_model {
+            (true, model)
+        } else {
+            // The fork already exists. Never hide its id or retry after an
+            // unconfirmed model change. Return the fork without starting a turn.
+            let adopted = tokio::time::timeout_at(
+                deadline - Duration::from_millis(250),
+                runtime.call(
+                    Method::UpdateModel,
+                    json!({
+                        "sessionId": id, "branchId": "main",
+                        "providerId": model["providerId"], "modelId": model["modelId"],
+                    }),
+                ),
+            )
+            .await;
+            match adopted {
+                Ok(Ok(reply)) if session_model(&reply["model"]) == model => (true, model),
+                _ => (false, Value::Null),
+            }
+        };
+        let mut result = json!({
+            "session": session_row(id, None, &config.cwd, false, fork_model, &agent_id, config.interactive),
+            "modelPreserved": model_preserved,
+        });
+        if !branch {
+            result["text"] = json!(text);
+        }
+        Ok(result)
+    }
+
+    async fn idle_history_head(
+        &self,
+        runtime: &mut Runtime,
+        key: &TimelineKey,
+        expected_head: u64,
+        was_cold: bool,
+        stale: &'static str,
+        busy_error: &'static str,
+    ) -> Result<u64, &'static str> {
         let busy = runtime
             .call(
                 Method::IsBusy,
-                json!({ "sessionId": session_id, "branchId": "main" }),
+                json!({ "sessionId": key.session_id, "branchId": key.branch_id }),
             )
             .await?;
         if busy["busy"].as_bool().ok_or(UNAVAILABLE)? {
-            return Err(if branch {
-                "Wait for the response and any queued messages to finish before branching."
-            } else {
-                "Wait for the response and any queued messages to finish before opening a new draft."
-            });
+            return Err(busy_error);
         }
+        // The idle RPC may finish while the runtime still has staged restore
+        // events. Wait for them before taking a durable head for the CAS.
+        let (_, session) = self.index.session(&key.session_id).ok_or(UNAVAILABLE)?;
+        let publication = session.publication(&key.branch_id).map_err(|_| UNAVAILABLE)?;
+        let mut changed = publication.watch();
+        loop {
+            if publication.failure().is_some() || changed.borrow().1 {
+                return Err(UNAVAILABLE);
+            }
+            if !publication.has_pending() {
+                break;
+            }
+            changed.changed().await.map_err(|_| UNAVAILABLE)?;
+        }
+        let store = self.store.timeline_store();
         // The live busy probe can reopen a cold source. Restoring Dim emits
         // a resume marker and may re-adopt context sources with context-only
         // append inputs and their acknowledgements. None enter the fixed cut.
@@ -1221,47 +1306,7 @@ impl Chat {
             }
             live_head = latest;
         }
-        let fork = runtime
-            .call(Method::Fork, json!({ "sessionId": session_id, "at": at }))
-            .await
-            .map_err(|error| if branch { UNCONFIRMED_BRANCH } else { error })?;
-        let id = fork["sessionId"]
-            .as_str()
-            .filter(|id| *id != session_id && conversation_uuid(id).is_some())
-            .ok_or(if branch {
-                UNCONFIRMED_BRANCH
-            } else {
-                UNAVAILABLE
-            })?;
-        let (model_preserved, fork_model) = if model == historical_model {
-            (true, model)
-        } else {
-            // The fork already exists. Never hide its id or retry after an
-            // unconfirmed model change. Return the fork without starting a turn.
-            let adopted = tokio::time::timeout_at(
-                deadline - Duration::from_millis(250),
-                runtime.call(
-                    Method::UpdateModel,
-                    json!({
-                        "sessionId": id, "branchId": "main",
-                        "providerId": model["providerId"], "modelId": model["modelId"],
-                    }),
-                ),
-            )
-            .await;
-            match adopted {
-                Ok(Ok(reply)) if session_model(&reply["model"]) == model => (true, model),
-                _ => (false, Value::Null),
-            }
-        };
-        let mut result = json!({
-            "session": session_row(id, None, &config.cwd, false, fork_model, &agent_id, config.interactive),
-            "modelPreserved": model_preserved,
-        });
-        if !branch {
-            result["text"] = json!(text);
-        }
-        Ok(result)
+        Ok(live_head)
     }
 
     async fn effective_model(&self, id: &str, initial: Value) -> ChatResult {
@@ -2966,6 +3011,24 @@ fn provider_error(error: ProviderError) -> &'static str {
     }
 }
 
+fn plain_resend_input(event: &AgentEvent) -> Option<(&InputMessageData, &str)> {
+    let EventKind::InputMessage(input) = &event.kind else {
+        return None;
+    };
+    if event.parent_call_id.is_some()
+        || desktop_chat_queue::is_queued_input(input)
+        || input.effective_mode() != InputMode::Queue
+        || input.handover.is_some()
+        || !input.blocks.is_empty()
+    {
+        return None;
+    }
+    let [ContentBlock::Text { text }] = input.user.as_ref()?.content.as_slice() else {
+        return None;
+    };
+    (!text.trim().is_empty() && text.len() <= 256 * 1024).then_some((input, text))
+}
+
 const UNCONFIRMED_BRANCH: &str =
     "Could not confirm a new branch. Refresh the conversation list before branching again.";
 
@@ -2989,6 +3052,7 @@ enum Method {
     BeginCompaction,
     Submit,
     SubmitProductInput,
+    SubmitHistoryReplacement,
     SubmitTextAttachment(TextAttachmentKind),
     RemoveQueuedInput,
     Stop,
@@ -3009,7 +3073,7 @@ impl Method {
             Self::Fork => "session.fork",
             Self::BeginCompaction => desktop_compaction::METHOD,
             Self::Submit => "session.submit",
-            Self::SubmitProductInput | Self::SubmitTextAttachment(_) => {
+            Self::SubmitProductInput | Self::SubmitHistoryReplacement | Self::SubmitTextAttachment(_) => {
                 "session.deepchat_inputs.submit"
             }
             Self::RemoveQueuedInput => "session.deepchat_queue.mutate",
@@ -3035,7 +3099,7 @@ impl Method {
             Self::Fork => {
                 "Could not confirm a new draft conversation. Refresh the conversation list before trying again."
             }
-            Self::Submit | Self::SubmitProductInput | Self::SubmitTextAttachment(_) => {
+            Self::Submit | Self::SubmitProductInput | Self::SubmitHistoryReplacement | Self::SubmitTextAttachment(_) => {
                 "Could not confirm the message. Refresh the conversation before trying again."
             }
             Self::BeginCompaction => UNCONFIRMED_COMPACTION,
@@ -3059,6 +3123,9 @@ struct Runtime {
 impl Runtime {
     async fn connect(path: &std::path::Path) -> Result<Self, &'static str> {
         let stream = UnixStream::connect(path).await.map_err(|_| UNAVAILABLE)?;
+        if !dim_app_server::unix_peer_is_in_process(&stream) {
+            return Err(UNAVAILABLE);
+        }
         let mut rpc = Self {
             stream: BufReader::new(stream),
             next_id: 1,
@@ -3115,6 +3182,9 @@ impl Runtime {
                                 return Err(
                                     "Wait for the response and any queued messages to finish before compacting context.",
                                 );
+                            }
+                            Method::SubmitHistoryReplacement => {
+                                return Err("Wait for the conversation to become idle before sending the replacement.");
                             }
                             Method::SubmitProductInput => {
                                 return Err(

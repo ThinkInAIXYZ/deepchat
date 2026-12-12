@@ -4,6 +4,15 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { patchDesktopForkAgents, patchDesktopForkStore } from './dim-desktop-fork-patch.mjs'
+import {
+  patchDesktopRuntimeExports,
+  patchDesktopRuntimeTransport
+} from './dim-desktop-runtime-patch.mjs'
+import { patchDesktopHistoryStorage } from './dim-desktop-storage-patch.mjs'
+import {
+  patchDesktopVisibilityCatalog,
+  patchDesktopVisibilityExport
+} from './dim-desktop-visibility-patch.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const lock = JSON.parse(await readFile(path.join(root, 'resources/dim-runtime-lock.json'), 'utf8'))
@@ -177,6 +186,12 @@ const ownedFilesFile = 'crates/dim-app-server/src/storage/files.rs'
 const agentsFile = 'crates/dim-app-server/src/agents.rs'
 const sessionStoreFile = 'crates/dim-app-server/src/storage/timeline.rs'
 const storageExportsFile = 'crates/dim-app-server/src/storage/mod.rs'
+const desktopSeamFiles = [
+  ['crates/dim-app-server/src/transport.rs', patchDesktopRuntimeTransport],
+  ['crates/dim-app-server/src/storage/sqlite.rs', patchDesktopHistoryStorage],
+  ['crates/dim-app-server/src/storage/catalog.rs', patchDesktopVisibilityCatalog],
+  ['crates/dim-app-server/src/storage/export.rs', patchDesktopVisibilityExport]
+]
 const mcpFile = 'crates/dim-app-server/src/mcp.rs'
 const temporaryMcpFile = 'crates/dim-app-server/src/mcp/temporary.rs'
 const titleFile = 'crates/dim-session-title/src/lib.rs'
@@ -311,6 +326,7 @@ git([
   `:!${agentsFile}`,
   `:!${sessionStoreFile}`,
   `:!${storageExportsFile}`,
+  ...desktopSeamFiles.map(([filename]) => `:!${filename}`),
   `:!${mcpFile}`,
   `:!${temporaryMcpFile}`,
   `:!${titleFile}`,
@@ -420,11 +436,14 @@ for (const [before, after] of [
     throw new Error('Native Skill catalog seam changed')
   servicesExpected = servicesExpected.replace(before, after)
 }
+const servicesWithSkills = servicesExpected
+servicesExpected = patchDesktopRuntimeExports(servicesWithSkills)
 const servicesCurrent = await readFile(path.join(directory, servicesFile), 'utf8')
 if (
   servicesCurrent !== servicesOriginal &&
   servicesCurrent !== servicesPrevious &&
   servicesCurrent !== servicesWithRecords &&
+  servicesCurrent !== servicesWithSkills &&
   servicesCurrent !== servicesExpected
 )
   throw new Error('Pinned dim service exports have unexpected changes')
@@ -460,7 +479,11 @@ for (const [filename, extensions] of [
   }
   if (filename === sessionStoreFile) {
     expected = patchDesktopForkStore(original) + expected.slice(original.length)
-    for (const extension of ['desktop-history-store.rs', 'desktop-fork-store.rs']) {
+    for (const extension of [
+      'desktop-history-store.rs',
+      'desktop-fork-store.rs',
+      'desktop-history-visibility.rs'
+    ]) {
       expected += '\n' + (await readFile(path.join(root, 'resources/dim-sdk', extension), 'utf8'))
     }
     accepted.push(expected)
@@ -470,6 +493,16 @@ for (const [filename, extensions] of [
     throw new Error('Pinned native file owner has unexpected changes')
   if (current !== expected) await writeFile(path.join(directory, filename), expected)
   filePatches.push({ path: filename, sha256: createHash('sha256').update(expected).digest('hex') })
+}
+for (const [filename, patch] of desktopSeamFiles) {
+  const original = git(['show', `HEAD:${filename}`]) + '\n'
+  const expected = patch(original)
+  const file = path.join(directory, filename)
+  const current = await readFile(file, 'utf8')
+  if (current !== original && current !== expected)
+    throw new Error(`Pinned desktop runtime source has unexpected changes: ${filename}`)
+  if (current !== expected) await writeFile(file, expected)
+  filePatches.push({ path: filename, sha256: digest(expected) })
 }
 const agentsOriginal = git(['show', `HEAD:${agentsFile}`]) + '\n'
 const agentsExpected =
@@ -484,7 +517,7 @@ filePatches.push({ path: agentsFile, sha256: digest(agentsExpected) })
 const storageExportsOriginal = git(['show', `HEAD:${storageExportsFile}`]) + '\n'
 const storageExportsExpected =
   storageExportsOriginal +
-  '\npub use timeline::{DesktopHistoryBinding, DesktopHistoryIntent, DesktopHistoryState};\n'
+  '\npub use timeline::{DesktopHistoryBinding, DesktopHistoryIntent, DesktopHistoryReplacement, DesktopHistoryState};\n'
 const storageExportsCurrent = await readFile(path.join(directory, storageExportsFile), 'utf8')
 if (storageExportsCurrent !== storageExportsOriginal && storageExportsCurrent !== storageExportsExpected)
   throw new Error('Pinned native storage exports have unexpected changes')

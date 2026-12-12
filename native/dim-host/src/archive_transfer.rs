@@ -140,6 +140,7 @@ pub(crate) async fn export(
         .map_err(|_| RpcError::invalid("Native export target is unavailable"))?;
     let installed = super::archive_rebase::installed_home(&input.target_directory).await?;
     let source_store = SessionStore::new(source_db.clone(), ctx.clone(), source_root);
+    super::archive::require_legacy_profile(&source_store).await?;
     let source_records = AgentRecords(source_db.clone());
     let before = super::archive_live::heads(
         ctx,
@@ -201,6 +202,10 @@ async fn merge(
         .map_err(|_| RpcError::invalid("Archive files are unavailable"))?;
     let source_records = AgentRecords(source_db.clone());
     let target_records = AgentRecords(target_db.clone());
+    let source = SessionStore::new(source_db, ctx.clone(), source_root);
+    let target = SessionStore::new(target_db, ctx.clone(), target_root);
+    super::archive::require_legacy_profile(&source).await?;
+    super::archive::require_legacy_profile(&target).await?;
     let mut profiles = source_records.agents().await?;
     let existing_agents = target_records.agents().await?;
     let existing_owners = target_records.owners().await?;
@@ -212,8 +217,6 @@ async fn merge(
         .iter()
         .map(|owner| owner.session_id.clone())
         .collect();
-    let source = SessionStore::new(source_db, ctx.clone(), source_root);
-    let target = SessionStore::new(target_db, ctx.clone(), target_root);
     let mut pending = source_records.owners().await?;
     if let Some(roots) = session_ids {
         let selected =

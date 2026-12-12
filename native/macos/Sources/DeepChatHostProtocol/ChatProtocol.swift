@@ -6,6 +6,7 @@ enum ChatOperation: String, Codable {
   case setSessionModel, deleteSession, forkForResend, forkForRetry, branchFromReply, history, submit, stop, respondToQuestion
   case queueText, removeQueuedInput, editQueuedText, queuedEditStatus
   case contextUsage, submissionReceipt, beginCompaction, compactionStatus, denyApproval
+  case replaceHistory, historyReplacementStatus, submitHistoryReplacement
 }
 
 public enum ChatCompactionStatus: String, Codable, Equatable, Sendable {
@@ -35,6 +36,9 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case forkForResend(sessionId: String, messageId: String, expectedHead: UInt64)
   case forkForRetry(sessionId: String, assistantMessageId: String, expectedHead: UInt64)
   case branchFromReply(sessionId: String, messageId: String, expectedHead: UInt64)
+  case replaceHistory(sessionId: String, operationID: UUID, expectedHead: UInt64, messageId: String, text: String?)
+  case historyReplacementStatus(sessionId: String, operationID: UUID)
+  case submitHistoryReplacement(sessionId: String, operationID: UUID, text: String?)
   case history(sessionId: String, branchId: String, after: UInt64)
   case contextUsage(sessionId: String, branchId: String)
   case beginCompaction(sessionId: String, branchId: String)
@@ -69,6 +73,9 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
     case .branchFromReply: return .branchFromReply
+    case .replaceHistory: return .replaceHistory
+    case .historyReplacementStatus: return .historyReplacementStatus
+    case .submitHistoryReplacement: return .submitHistoryReplacement
     case .history: return .history
     case .contextUsage: return .contextUsage
     case .beginCompaction: return .beginCompaction
@@ -85,6 +92,21 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     }
   }
 
+  var needsHistoryReplacementCapability: Bool {
+    switch kind {
+    case .replaceHistory, .historyReplacementStatus, .submitHistoryReplacement: return true
+    default: return false
+    }
+  }
+
+  func allowsGeneration(_ generation: UInt64?) -> Bool {
+    switch kind {
+    case .replaceHistory, .submitHistoryReplacement: return generation != nil
+    case .historyReplacementStatus: return generation == nil
+    default: return true
+    }
+  }
+
   public var debugDescription: String { "ChatAction(\(kind.rawValue))" }
 
   private enum Key: String, CodingKey {
@@ -96,7 +118,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
 
   public init(from decoder: Decoder) throws {
     let wire = try decoder.container(keyedBy: Key.self)
-    switch try wire.decode(ChatOperation.self, forKey: .type) {
+    let operation = try wire.decode(ChatOperation.self, forKey: .type)
+    switch operation {
     case .listProviders: self = .listProviders
     case .listAgents: self = .listAgents
     case .listSessions: self = .listSessions
@@ -162,6 +185,25 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         messageId: try wire.decode(String.self, forKey: .messageId),
         expectedHead: try wire.decode(UInt64.self, forKey: .expectedHead))
+    case .replaceHistory, .historyReplacementStatus, .submitHistoryReplacement:
+      let sessionId = try wire.decode(String.self, forKey: .sessionId)
+      let rawID = try wire.decode(String.self, forKey: .operationId)
+      guard let operationID = UUID(uuidString: rawID), operationID.uuidString.lowercased() == rawID else {
+        throw DecodingError.dataCorruptedError(forKey: .operationId, in: wire,
+          debugDescription: "Invalid history replacement identity")
+      }
+      switch operation {
+      case .replaceHistory:
+        self = .replaceHistory(sessionId: sessionId, operationID: operationID,
+          expectedHead: try wire.decode(UInt64.self, forKey: .expectedHead),
+          messageId: try wire.decode(String.self, forKey: .messageId),
+          text: try wire.decodeIfPresent(String.self, forKey: .text))
+      case .submitHistoryReplacement:
+        self = .submitHistoryReplacement(sessionId: sessionId, operationID: operationID,
+          text: try wire.decodeIfPresent(String.self, forKey: .text))
+      default:
+        self = .historyReplacementStatus(sessionId: sessionId, operationID: operationID)
+      }
     case .history:
       self = .history(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -288,6 +330,19 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(assistantMessageId, forKey: .assistantMessageId)
       try wire.encode(expectedHead, forKey: .expectedHead)
+    case .replaceHistory(let sessionId, let operationID, let expectedHead, let messageId, let text):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(operationID.uuidString.lowercased(), forKey: .operationId)
+      try wire.encode(expectedHead, forKey: .expectedHead)
+      try wire.encode(messageId, forKey: .messageId)
+      try wire.encodeIfPresent(text, forKey: .text)
+    case .historyReplacementStatus(let sessionId, let operationID):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(operationID.uuidString.lowercased(), forKey: .operationId)
+    case .submitHistoryReplacement(let sessionId, let operationID, let text):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(operationID.uuidString.lowercased(), forKey: .operationId)
+      try wire.encodeIfPresent(text, forKey: .text)
     case .history(let sessionId, let branchId, let after):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -359,6 +414,9 @@ public enum ChatResult: Equatable, Sendable {
   case forkForResend(ChatResendDraft)
   case forkForRetry(ChatResendDraft)
   case branchFromReply(ChatBranchedSession)
+  case replaceHistory(ChatHistoryReplacement)
+  case historyReplacementStatus(ChatHistoryReplacement)
+  case submitHistoryReplacement
   case history(ChatHistory)
   case contextUsage(ChatContextUsage?)
   case beginCompaction(UInt64)
@@ -392,6 +450,9 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
     case .branchFromReply: return .branchFromReply
+    case .replaceHistory: return .replaceHistory
+    case .historyReplacementStatus: return .historyReplacementStatus
+    case .submitHistoryReplacement: return .submitHistoryReplacement
     case .history: return .history
     case .contextUsage: return .contextUsage
     case .beginCompaction: return .beginCompaction
@@ -429,6 +490,8 @@ public enum ChatResult: Equatable, Sendable {
     case .forkForResend: self = .forkForResend(try value.decode(ChatResendDraft.self))
     case .forkForRetry: self = .forkForRetry(try value.decode(ChatResendDraft.self))
     case .branchFromReply: self = .branchFromReply(try value.decode(ChatBranchedSession.self))
+    case .replaceHistory: self = .replaceHistory(try value.decode(ChatHistoryReplacement.self))
+    case .historyReplacementStatus: self = .historyReplacementStatus(try value.decode(ChatHistoryReplacement.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
     case .contextUsage: self = .contextUsage(value.decodeNil() ? nil : try value.decode(ChatContextUsage.self))
     case .beginCompaction:
@@ -464,13 +527,14 @@ public enum ChatResult: Equatable, Sendable {
         throw DecodingError.dataCorruptedError(forKey: .status, in: reply, debugDescription: "Invalid queue edit status")
       }
       self = kind == .editQueuedText ? .editQueuedText(status) : .queuedEditStatus(status)
-    case .deleteSession, .submit, .removeQueuedInput, .stop, .denyApproval, .respondToQuestion:
+    case .deleteSession, .submit, .submitHistoryReplacement, .removeQueuedInput, .stop, .denyApproval, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
       }
       switch kind {
       case .deleteSession: self = .deleteSession
       case .submit: self = .submit
+      case .submitHistoryReplacement: self = .submitHistoryReplacement
       case .removeQueuedInput: self = .removeQueuedInput
       case .denyApproval: self = .denyApproval
       case .respondToQuestion: self = .respondToQuestion
@@ -494,6 +558,8 @@ public enum ChatResult: Equatable, Sendable {
       try value.encode(session)
     case .forkForResend(let draft), .forkForRetry(let draft): try value.encode(draft)
     case .branchFromReply(let branch): try value.encode(branch)
+    case .replaceHistory(let replacement), .historyReplacementStatus(let replacement):
+      try value.encode(replacement)
     case .history(let history): try value.encode(history)
     case .contextUsage(let usage):
       if let usage { try value.encode(usage) } else { try value.encodeNil() }
@@ -517,7 +583,8 @@ public enum ChatResult: Equatable, Sendable {
       var wire = encoder.container(keyedBy: ReceiptKey.self)
       try wire.encode("rejected", forKey: .status)
       try wire.encode(message, forKey: .message)
-    case .deleteSession, .submit, .queueText, .removeQueuedInput, .stop, .denyApproval, .respondToQuestion: try value.encodeNil()
+    case .deleteSession, .submit, .submitHistoryReplacement, .queueText, .removeQueuedInput, .stop, .denyApproval,
+      .respondToQuestion: try value.encodeNil()
     }
   }
 }
