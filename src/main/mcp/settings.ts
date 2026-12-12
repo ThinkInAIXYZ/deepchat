@@ -457,6 +457,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://agent.tinyfish.ai/mcp'
+    },
+    searchapi: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'SearchApi MCP: live search results from Google (web, Maps, Shopping, Flights, News, Scholar), Bing, YouTube, Amazon and other sources, one tool per source. Sign in with your SearchApi account in the browser (OAuth); no API key needed. Choose which sources to expose, or create a token for the X-MCP-Token header, at https://www.searchapi.io/mcp_integrations. Docs: https://www.searchapi.io/integrations/mcp',
+      icons: '🔍',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://www.searchapi.io/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
