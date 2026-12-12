@@ -307,6 +307,8 @@ if (waitCurrent !== waitOriginal && waitCurrent !== waitExpected)
 if (waitCurrent !== waitExpected) await writeFile(path.join(directory, waitFile), waitExpected)
 const agentLoopFile = 'crates/dim-agent-capabilities/src/agent_loop.rs'
 const inputQueueFile = 'crates/dim-agent-capabilities/src/input_queue.rs'
+const inputQueueRecoveryFile = 'crates/dim-agent-capabilities/src/input_queue/recovery.rs'
+const inputFlowTestsFile = 'crates/dim-agent-capabilities/tests/input_flow.rs'
 const codeModeFile = 'crates/dim-codemode/src/branch.rs'
 git([
   'diff',
@@ -338,6 +340,8 @@ git([
   `:!${waitFile}`,
   `:!${agentLoopFile}`,
   `:!${inputQueueFile}`,
+  `:!${inputQueueRecoveryFile}`,
+  `:!${inputFlowTestsFile}`,
   `:!${codeModeFile}`
 ])
 if (current !== expected) await writeFile(path.join(directory, filename), expected)
@@ -1248,15 +1252,86 @@ ${replaceHeldTailBefore}`
     throw new Error('Native held tail replacement seam changed')
   inputQueueExpected = inputQueueExpected.replace(before, after)
 }
+const inputQueueWithEdit = inputQueueExpected
+for (const [before, after] of [
+  [
+    '    turn: Option<String>,',
+    '    turn: Option<String>,\n    /// A stop has been dispatched for the open turn.\n    turn_stopping: bool,'
+  ],
+  [
+    '                self.turn = Some(data.turn_id.clone());',
+    '                self.turn = Some(data.turn_id.clone());\n                self.turn_stopping = false;'
+  ],
+  [
+    '            EventKind::StopInterrupt(_) => {\n                self.starting = false;',
+    `            EventKind::StopInterrupt(_) => {
+                self.turn_stopping = self.turn.is_some();
+                self.starting = false;`
+  ],
+  [
+    '        self.turn = None;',
+    '        self.turn = None;\n        self.turn_stopping = false;'
+  ],
+  [
+    replaceHeldTailBefore,
+    (await readFile(path.join(root, 'resources/dim-sdk/held-queue-reorder.rs'), 'utf8')) +
+      replaceHeldTailBefore
+  ]
+]) {
+  if (inputQueueExpected.split(before).length !== 2)
+    throw new Error('Native held queue reorder seam changed')
+  inputQueueExpected = inputQueueExpected.replace(before, after)
+}
 const inputQueueCurrent = await readFile(path.join(directory, inputQueueFile), 'utf8')
 if (
   inputQueueCurrent !== inputQueueOriginal &&
   inputQueueCurrent !== inputQueueWithDeletion &&
+  inputQueueCurrent !== inputQueueWithEdit &&
   inputQueueCurrent !== inputQueueExpected
 )
   throw new Error('Pinned native input queue has unexpected changes')
 if (inputQueueCurrent !== inputQueueExpected)
   await writeFile(path.join(directory, inputQueueFile), inputQueueExpected)
+
+const inputQueueRecoveryOriginal = git(['show', `HEAD:${inputQueueRecoveryFile}`]) + '\n'
+const inputQueueRecoveryBefore = '        if state.turn.is_none() && latest_driver > boundary {'
+const inputQueueRecoveryAfter = '        if state.turn.is_some() || latest_driver > boundary {'
+const startingBefore = '            state.starting = latest_driver > interrupted;'
+const startingAfter = `            if state.turn.is_some() {
+                state.turn_stopping = interrupted > boundary;
+            } else {
+                state.starting = latest_driver > interrupted;
+            }`
+if (
+  inputQueueRecoveryOriginal.split(inputQueueRecoveryBefore).length !== 2 ||
+  inputQueueRecoveryOriginal.split(startingBefore).length !== 2
+)
+  throw new Error('Native queue interruption recovery seam changed')
+const inputQueueRecoveryExpected = inputQueueRecoveryOriginal
+  .replace(inputQueueRecoveryBefore, inputQueueRecoveryAfter)
+  .replace(startingBefore, startingAfter)
+const inputQueueRecoveryCurrent = await readFile(path.join(directory, inputQueueRecoveryFile), 'utf8')
+if (
+  inputQueueRecoveryCurrent !== inputQueueRecoveryOriginal &&
+  inputQueueRecoveryCurrent !== inputQueueRecoveryExpected
+)
+  throw new Error('Pinned native input queue recovery has unexpected changes')
+if (inputQueueRecoveryCurrent !== inputQueueRecoveryExpected)
+  await writeFile(path.join(directory, inputQueueRecoveryFile), inputQueueRecoveryExpected)
+
+const inputFlowTestsOriginal = git(['show', `HEAD:${inputFlowTestsFile}`]) + '\n'
+const inputFlowTestsExpected =
+  inputFlowTestsOriginal +
+  '\n' +
+  (await readFile(path.join(root, 'resources/dim-sdk/held-queue-reorder-tests.rs'), 'utf8'))
+const inputFlowTestsCurrent = await readFile(path.join(directory, inputFlowTestsFile), 'utf8')
+if (
+  inputFlowTestsCurrent !== inputFlowTestsOriginal &&
+  inputFlowTestsCurrent !== inputFlowTestsExpected
+)
+  throw new Error('Pinned native input flow tests have unexpected changes')
+if (inputFlowTestsCurrent !== inputFlowTestsExpected)
+  await writeFile(path.join(directory, inputFlowTestsFile), inputFlowTestsExpected)
 
 const codeModeOriginal = git(['show', `HEAD:${codeModeFile}`]) + '\n'
 const codeModeBefore = `            let _program = self.runs.acquire_program(&cancel).await?;
@@ -1326,6 +1401,8 @@ export const nativeSource = {
     { path: waitFile, sha256: digest(waitExpected) },
     { path: agentLoopFile, sha256: digest(agentLoopExpected) },
     { path: inputQueueFile, sha256: digest(inputQueueExpected) },
+    { path: inputQueueRecoveryFile, sha256: digest(inputQueueRecoveryExpected) },
+    { path: inputFlowTestsFile, sha256: digest(inputFlowTestsExpected) },
     { path: codeModeFile, sha256: digest(codeModeExpected) }
   ]
 }

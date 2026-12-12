@@ -118,7 +118,15 @@
     },
     {
       "path": "crates/dim-agent-capabilities/src/input_queue.rs",
-      "sha256": "582535f0418abe1f6d0217461c44210332bd9c130d70037e90f123bdbbaf1f0d"
+      "sha256": "b79e4fc954a29210e9ee8d06f68b09fce6feaecef2dcbe473dc7e7d3996b4c10"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/input_queue/recovery.rs",
+      "sha256": "f5bd24d9d7a5792fc19b7d7cb83f3ad73b526e1fb191d8597309aac7680bc4a3"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/tests/input_flow.rs",
+      "sha256": "a82ab169307d4e4ae983c7c28cb06451e1c9ca4ddd3d5a0606ed883f10367c8d"
     },
     {
       "path": "crates/dim-codemode/src/branch.rs",
