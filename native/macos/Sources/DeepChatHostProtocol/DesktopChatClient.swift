@@ -204,6 +204,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public var queueReceiptsSupported: Bool? = nil
   /// Hosts with this tail-page capability support atomic queue-tail replacement and cold status lookup.
   public var queueEditingSupported: Bool? = nil
+  /// Running turn whose held text suffix can be reordered at this tail snapshot.
+  public var queueMoveTurnId: String? = nil
   /// A published manual command that is still active, only on the tail page.
   public var compactionSequence: UInt64? = nil
 }
@@ -302,6 +304,12 @@ public struct ChatSubmissionOutcomeUnknown: LocalizedError, Sendable {
 }
 
 /// A queue edit may have reached the host. Check its status; do not replay it.
+public struct ChatQueuedMoveOutcomeUnknown: LocalizedError, Sendable {
+  public var errorDescription: String? {
+    NSLocalizedString("Could not confirm the queue order. Check the move status.", comment: "")
+  }
+}
+
 public struct ChatQueuedEditOutcomeUnknown: LocalizedError, Sendable {
   public var errorDescription: String? {
     NSLocalizedString("Could not confirm the queue edit. Check its status before editing again.", comment: "")
@@ -537,6 +545,9 @@ public final class DesktopChatClient {
       page.queueCapacity.map({ $0 > 0 && !page.hasMore && page.queuedInputs != nil }) ?? true,
       page.queueReceiptsSupported != true || (!page.hasMore && page.queuedInputs != nil),
       page.queueEditingSupported != true || (!page.hasMore && page.queuedInputs != nil),
+      page.queueMoveTurnId.map({ ChatQueueMove.validIdentifier($0) && page.isRunning && !page.hasMore
+        && queued.count >= 2 && queued.suffix(2).allSatisfy(\.isRemovable)
+        && Set(queued.map(\.id)).count == queued.count }) ?? true,
       queued.allSatisfy({ $0.sequence <= page.through }),
       !queued.dropLast().contains(where: { $0.isEditable == true }),
       queued.last.map({ row in
@@ -666,6 +677,25 @@ public final class DesktopChatClient {
     return status
   }
 
+  public func moveQueuedText(
+    sessionId: String, turnId: String, expectedSuffix: [String], order: [String], operationID: UUID, generation: UInt64
+  ) throws -> ChatQueuedMoveResult {
+    let move = try ChatQueueMove(turnId: turnId, expectedSuffix: expectedSuffix, order: order)
+    guard case .moveQueuedText(let result) = try call(.moveQueuedText(sessionId: sessionId, move: move),
+      requestID: operationID, generation: generation) else { throw ChatQueuedMoveOutcomeUnknown() }
+    return result
+  }
+
+  public func queuedMoveStatus(
+    sessionId: String, turnId: String, expectedSuffix: [String], order: [String], operationID: UUID, generation: UInt64
+  ) throws -> ChatQueuedMoveStatus {
+    let move = try ChatQueueMove(turnId: turnId, expectedSuffix: expectedSuffix, order: order)
+    guard case .queuedMoveStatus(let status) = try call(
+      .queuedMoveStatus(sessionId: sessionId, move: move, operationID: operationID),
+      timeBudget: 1, generation: generation) else { throw unexpected() }
+    return status
+  }
+
   public func removeQueuedInput(sessionId: String, inputId: String, generation: UInt64? = nil) throws {
     guard case .removeQueuedInput = try call(
       .removeQueuedInput(sessionId: sessionId, inputId: inputId), generation: generation) else {
@@ -741,6 +771,7 @@ public final class DesktopChatClient {
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
       if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
+      if action.kind == .moveQueuedText { throw ChatQueuedMoveOutcomeUnknown() }
       if replacesHistory { throw ChatHistoryReplacementOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
@@ -753,12 +784,14 @@ public final class DesktopChatClient {
     case .error(let code, let message):
       if sendsSkill, code == .chatFailed { throw ChatSkillSubmissionOutcomeUnknown() }
       if editsQueue, code == .chatFailed { throw ChatQueuedEditOutcomeUnknown() }
+      if action.kind == .moveQueuedText, code == .chatFailed { throw ChatQueuedMoveOutcomeUnknown() }
       if tracksSubmission, code == .chatFailed { throw ChatSubmissionOutcomeUnknown() }
       throw HostLauncherError(message)
     default:
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }
       if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
+      if action.kind == .moveQueuedText { throw ChatQueuedMoveOutcomeUnknown() }
       if replacesHistory { throw ChatHistoryReplacementOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {

@@ -6,6 +6,8 @@ struct ChatQueueView: View {
   let capacity: Int?
   let canChange: Bool
   let editableInputID: String?
+  let movableTurnID: String?
+  let move: (ChatQueueMove) -> Void
   let remove: (String) -> Void
   let save: (String, String) async -> Bool
   @State private var editing: ChatQueuedInput?
@@ -57,6 +59,8 @@ struct ChatQueueView: View {
         .lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
       if input.isRemovable {
+        moveButton(input, up: true)
+        moveButton(input, up: false)
         if editableInputID == input.id {
           Button {
             editedText = input.text
@@ -85,6 +89,17 @@ struct ChatQueueView: View {
       }
     }
     .padding(.vertical, 3)
+  }
+
+  @ViewBuilder private func moveButton(_ input: ChatQueuedInput, up: Bool) -> some View {
+    if let change = ChatQueueMove.moving(input.id, up: up, in: inputs, turnId: movableTurnID) {
+      Button { move(change) } label: { Image(systemName: up ? "arrow.up" : "arrow.down") }
+        .buttonStyle(.borderless)
+        .disabled(editing != nil)
+        .help(up ? Text("Move up in queue") : Text("Move down in queue"))
+        .accessibilityLabel(up ? Text("Move queued message up") : Text("Move queued message down"))
+        .accessibilityValue(Text(verbatim: input.text))
+    }
   }
 
   private func editor(_ input: ChatQueuedInput) -> some View {
@@ -127,5 +142,40 @@ struct ChatQueueView: View {
   private func closeEditor() {
     editing = nil
     editedText = ""
+  }
+}
+
+struct QueueMoveNotice: View {
+  @ObservedObject var store: ChatStore
+  let session: ChatSession
+  @State private var discarding = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if let move = store.pendingQueueMove {
+        if move.generation != (session.generation ?? 0) {
+          Text("The saved queue move belongs to an earlier version of this conversation.")
+        } else {
+          Text("Queue move unconfirmed. Check its status to see whether the order was saved.")
+        }
+      } else {
+        Text("The saved queue move could not be read.")
+      }
+      HStack {
+        if store.canCheckQueueMove {
+          Button(store.checkingQueueMove ? "Checking…" : "Check Move Status") {
+            Task { await store.checkQueueMove(session) }
+          }
+        }
+        Button("Forget Saved Move…") { discarding = true }
+      }
+      .disabled(store.busy || store.checkingQueueMove)
+    }
+    .font(.caption)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .confirmationDialog("Forget This Queue Move?", isPresented: $discarding, titleVisibility: .visible) {
+      Button("Forget Saved Move", role: .destructive) { store.discardQueueMove(session) }
+      Button("Cancel", role: .cancel) {}
+    } message: { Text("DeepChat will stop checking this move. The queue will keep its current order.") }
   }
 }

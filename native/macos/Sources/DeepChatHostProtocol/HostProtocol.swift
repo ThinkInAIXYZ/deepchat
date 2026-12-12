@@ -5,6 +5,9 @@ public enum HostProtocol {
   public static let maxFrameBytes = 16 * 1024 * 1024
   static let chatGenerationCapability = "chat_generation"
   static let chatHistoryReplacementCapability = "chat_history_replacement"
+  public static func supportsQueueReordering(_ capabilities: Set<String>) -> Bool {
+    capabilities.contains("chat_queue_reorder") && capabilities.contains(chatGenerationCapability)
+  }
 }
 
 public struct HandshakeRequest: Codable, Equatable, Sendable, CustomStringConvertible,
@@ -60,9 +63,11 @@ public struct HandshakeResponse: Codable, Equatable, Sendable {
   }
 
   func supportsChatAction(_ action: ChatAction, generation: UInt64?) -> Bool {
-    action.allowsGeneration(generation) && supportsChatGeneration(generation)
-      && (!action.needsHistoryReplacementCapability
-        || capabilities.contains(HostProtocol.chatHistoryReplacementCapability))
+    guard action.allowsGeneration(generation), supportsChatGeneration(generation) else { return false }
+    if action.kind == .moveQueuedText || action.kind == .queuedMoveStatus {
+      return HostProtocol.supportsQueueReordering(Set(capabilities))
+    }
+    return !action.needsHistoryReplacementCapability || capabilities.contains(HostProtocol.chatHistoryReplacementCapability)
   }
 }
 
@@ -159,8 +164,11 @@ extension HostRequest: Codable {
         throw DecodingError.dataCorruptedError(forKey: .generation, in: container,
           debugDescription: "Invalid generation for desktop chat action")
       }
-      self = .chat(requestId: try container.decode(String.self, forKey: .requestId),
-        action: action, generation: generation)
+      let requestId = try container.decode(String.self, forKey: .requestId)
+      guard action.kind != .moveQueuedText || UUID(uuidString: requestId)?.uuidString.lowercased() == requestId else {
+        throw DecodingError.dataCorruptedError(forKey: .requestId, in: container, debugDescription: "Invalid queue move identity")
+      }
+      self = .chat(requestId: requestId, action: action, generation: generation)
     case let kind:
       throw DecodingError.dataCorruptedError(
         forKey: .kind, in: container, debugDescription: "Unknown request kind \(kind)")
@@ -194,6 +202,9 @@ extension HostRequest: Codable {
       guard action.allowsGeneration(generation) else {
         throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath,
           debugDescription: "Invalid generation for desktop chat action"))
+      }
+      guard action.kind != .moveQueuedText || UUID(uuidString: requestId)?.uuidString.lowercased() == requestId else {
+        throw EncodingError.invalidValue(requestId, .init(codingPath: encoder.codingPath, debugDescription: "Invalid queue move identity"))
       }
       try container.encode("chat", forKey: .kind)
       try container.encode(requestId, forKey: .requestId)

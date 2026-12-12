@@ -110,6 +110,41 @@ import Testing
   }
 }
 
+@Test func queueMoveFramesBindTurnOrderAndExplicitGeneration() throws {
+  let id = UUID()
+  let requestId = id.uuidString.lowercased()
+  let move = try ChatQueueMove(turnId: "turn", expectedSuffix: ["a", "b", "c"], order: ["b", "a", "c"])
+  let mutate = ChatAction.moveQueuedText(sessionId: "s", move: move)
+  let lookup = ChatAction.queuedMoveStatus(sessionId: "s", move: move, operationID: id)
+  for action in [mutate, lookup] {
+    let envelope = HostRequest.chat(requestId: requestId, action: action, generation: 0)
+    let frame = try FrameCodec.encode(envelope)
+    let json = try #require(JSONSerialization.jsonObject(with: frame.dropFirst(4)) as? [String: Any])
+    let fields = try #require(json["action"] as? [String: Any])
+    #expect(json["generation"] as? Int == 0)
+    #expect(fields["turnId"] as? String == move.turnId)
+    #expect(fields["expectedSuffix"] as? [String] == move.expectedSuffix)
+    #expect(fields["order"] as? [String] == move.order)
+    #expect(fields["operationId"] as? String == (action == lookup ? requestId : nil))
+    #expect(try FrameCodec.decode(HostRequest.self, from: frame) == envelope)
+    #expect(throws: EncodingError.self) { try FrameCodec.encode(HostRequest.chat(requestId: requestId, action: action)) }
+    for capabilities in [["chat_generation"], ["chat_queue_reorder"], ["chat_generation", "chat_queue_reorder"]] {
+      let handshake = HandshakeResponse(protocolVersion: 1, hostVersion: "test", capabilities: capabilities, nonce: "n")
+      #expect(handshake.supportsChatAction(action, generation: 0) == (capabilities.count == 2))
+    }
+  }
+  #expect(throws: EncodingError.self) { try FrameCodec.encode(HostRequest.chat(requestId: "invalid", action: mutate, generation: 0)) }
+  for order in [["a", "c", "b"], ["b", "b", "a"], ["b", "a"]] {
+    #expect(throws: HostLauncherError.self) { try ChatQueueMove(turnId: "turn", expectedSuffix: move.expectedSuffix, order: order) }
+  }
+  for (kind, status) in [("moveQueuedText", "unknown"), ("queuedMoveStatus", "conflicted")] {
+    let json = """
+      {"kind":"chatResult","requestId":"r","resultKind":"\(kind)","result":{"status":"\(status)"}}
+      """
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(HostResponse.self, from: Data(json.utf8)) }
+  }
+}
+
 @Test func historyReplacementCapabilityIsRequiredEvenForGenerationZeroAndStatus() throws {
   let id = UUID()
   let edit = ChatAction.replaceHistory(sessionId: "s", operationID: id, expectedHead: 1, messageId: "m", text: "Edit")

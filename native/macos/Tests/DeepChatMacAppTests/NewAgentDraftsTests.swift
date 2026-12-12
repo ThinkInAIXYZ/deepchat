@@ -1,3 +1,4 @@
+import DeepChatHostProtocol
 import Foundation
 import Testing
 
@@ -190,6 +191,34 @@ func restoresHistoryReplacementAndSendAttemptWithoutChangingTheComposerDraft(ret
     try reopened.writeSidebarPins([])
     #expect(try files.readSidebarPins().isEmpty)
     #expect(try files.read(.session("conversation")) == "Original message")
+  }
+}
+
+@Test func restoresQueueMoveForExactTurnAndSessionWithoutChangingDraft() throws {
+  try withDraftTestProfile { profile in
+    let files = NewAgentDrafts(profile: profile)
+    let rows = try JSONDecoder().decode([ChatQueuedInput].self, from: Data("""
+      [{"id":"a","sequence":5,"text":"starting","isRemovable":false},
+       {"id":"b","sequence":6,"text":"first held","isRemovable":true},
+       {"id":"c","sequence":7,"text":"second held","isRemovable":true},
+       {"id":"d","sequence":8,"text":"third held","isRemovable":true}]
+      """.utf8))
+    let change = try #require(ChatQueueMove.moving("d", up: true, in: rows, turnId: "turn"))
+    #expect(change.expectedSuffix == ["c", "d"])
+    #expect(change.order == ["d", "c"])
+    #expect(ChatQueueMove.moving("b", up: false, in: rows, turnId: "turn")?.order == ["c", "b", "d"])
+    #expect(ChatQueueMove.moving("a", up: false, in: rows, turnId: "turn") == nil)
+    #expect(ChatQueueMove.moving("c", up: false, in: rows, turnId: nil) == nil)
+    let intent = PendingQueuedMove(sessionID: "s", generation: 0, operationID: UUID(), move: change)
+    try files.write("Independent composer draft", for: .session("s"))
+    try intent.save(in: files)
+    let reopened = NewAgentDrafts(profile: profile)
+    #expect(try PendingQueuedMove.read(from: reopened, sessionID: "s") == intent)
+    #expect(try PendingQueuedMove.read(from: reopened, sessionID: "other") == nil)
+    try reopened.write(reopened.read(.queuedMove("s")), for: .queuedMove("other"))
+    #expect(throws: NewAgentDrafts.DraftError.self) { try PendingQueuedMove.read(from: reopened, sessionID: "other") }
+    try reopened.write("", for: .queuedMove("s"))
+    #expect(try reopened.read(.session("s")) == "Independent composer draft")
   }
 }
 
