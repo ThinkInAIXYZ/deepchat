@@ -51,6 +51,25 @@ import Testing
   }
 }
 
+@Test func workspaceRevealOnlyAcceptsTheOriginallyChosenDirectory() throws {
+  try withWorkspaceFixture { directory in
+    let fs = FileManager.default
+    let chosen = directory.appendingPathComponent("chosen", isDirectory: true)
+    let moved = directory.appendingPathComponent("moved", isDirectory: true)
+    try fs.createDirectory(at: chosen, withIntermediateDirectories: false)
+    let snapshot = try WorkspaceSnapshot(directory: chosen)
+    #expect(try snapshot.directoryForReveal() == chosen)
+
+    try fs.moveItem(at: chosen, to: moved)
+    #expect(throws: WorkspaceSnapshot.BrowseError.changed) { try snapshot.directoryForReveal() }
+    try fs.createDirectory(at: chosen, withIntermediateDirectories: false)
+    #expect(throws: WorkspaceSnapshot.BrowseError.changed) { try snapshot.directoryForReveal() }
+    try fs.removeItem(at: chosen)
+    try fs.createSymbolicLink(atPath: chosen.path, withDestinationPath: moved.path)
+    #expect(throws: WorkspaceSnapshot.BrowseError.changed) { try snapshot.directoryForReveal() }
+  }
+}
+
 @Test func workspaceFileListsAndTextPreviewsHaveLimits() throws {
   try withWorkspaceFixture { directory in
     let fs = FileManager.default

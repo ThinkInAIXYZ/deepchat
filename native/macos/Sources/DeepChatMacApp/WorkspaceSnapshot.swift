@@ -38,6 +38,7 @@ final class WorkspaceSnapshot: @unchecked Sendable {
   private static let maxDepth = 16
   private let descriptor: Int32
   private let device: dev_t
+  private let inode: ino_t
   private let url: URL
   private let scoped: Bool
   let name: String
@@ -59,6 +60,7 @@ final class WorkspaceSnapshot: @unchecked Sendable {
     }
     descriptor = fd
     device = info.st_dev
+    inode = info.st_ino
     self.url = url
     self.scoped = scoped
     name = url.lastPathComponent
@@ -67,6 +69,14 @@ final class WorkspaceSnapshot: @unchecked Sendable {
   deinit {
     Darwin.close(descriptor)
     if scoped { url.stopAccessingSecurityScopedResource() }
+  }
+
+  /// Finder takes a URL, not the open descriptor. Recheck the selected path before handing it off.
+  func directoryForReveal() throws -> URL {
+    var info = stat()
+    guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+      info.st_dev == device, info.st_ino == inode else { throw BrowseError.changed }
+    return url
   }
 
   func list(_ folders: [Entry]) throws -> Listing {

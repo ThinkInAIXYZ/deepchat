@@ -113,6 +113,19 @@ struct WorkspaceFilesView: View {
         .truncationMode(.middle)
       Spacer(minLength: 4)
       Button {
+        do {
+          let directory = try root.directoryForReveal()
+          NSWorkspace.shared.activateFileViewerSelecting([directory])
+        } catch {
+          self.error = error.localizedDescription
+        }
+      } label: {
+        Label("Reveal Workspace Folder in Finder", systemImage: "folder").labelStyle(.iconOnly)
+      }
+      .buttonStyle(.borderless)
+      .help("Reveal Workspace Folder in Finder")
+      .disabled(operation != nil)
+      Button {
         refresh(root)
       } label: {
         Label("Refresh Files", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
