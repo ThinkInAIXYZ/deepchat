@@ -581,7 +581,10 @@ export class AcpSessionManager {
     return [detachUpdate, detachPermission, detachProcessExit, detachExtension]
   }
 
-  private createSessionUpdateGate(hooks: SessionHooks): SessionUpdateGate {
+  private createSessionUpdateGate(
+    hooks: SessionHooks,
+    operation: 'restore' | 'new'
+  ): SessionUpdateGate {
     const pending: schema.SessionNotification[] = []
     let state: 'pending' | 'committed' | 'discarded' = 'pending'
     return {
@@ -589,6 +592,18 @@ export class AcpSessionManager {
         ...hooks,
         onSessionUpdate: (notification) => {
           if (state === 'pending') {
+            // A restore can replay earlier turns before the new prompt has even been sent.
+            const kind = notification.update.sessionUpdate
+            if (
+              operation === 'restore' &&
+              (kind === 'user_message_chunk' ||
+                kind === 'agent_message_chunk' ||
+                kind === 'agent_thought_chunk' ||
+                kind === 'tool_call' ||
+                kind === 'tool_call_update')
+            ) {
+              return
+            }
             pending.push(notification)
           } else if (state === 'committed') {
             hooks.onSessionUpdate(notification)
@@ -733,7 +748,7 @@ export class AcpSessionManager {
             conversationId,
             handle.connectionId
           )
-          updateGate = this.createSessionUpdateGate(hooks)
+          updateGate = this.createSessionUpdateGate(hooks, 'restore')
           detachHandlers = this.attachSessionHooks(
             conversationId,
             agent.id,
@@ -826,7 +841,7 @@ export class AcpSessionManager {
             conversationId,
             handle.connectionId
           )
-          updateGate = this.createSessionUpdateGate(hooks)
+          updateGate = this.createSessionUpdateGate(hooks, 'restore')
           detachHandlers = this.attachSessionHooks(
             conversationId,
             agent.id,
@@ -971,7 +986,7 @@ export class AcpSessionManager {
       }
 
       if (!detachHandlers) {
-        updateGate = this.createSessionUpdateGate(hooks)
+        updateGate = this.createSessionUpdateGate(hooks, 'new')
         detachHandlers = this.attachSessionHooks(
           conversationId,
           agent.id,
