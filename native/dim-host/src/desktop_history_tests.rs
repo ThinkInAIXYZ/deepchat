@@ -82,7 +82,7 @@ async fn append(store: &dyn TimelineStore, session_id: Uuid, sequence: u64) {
 
 #[tokio::test]
 async fn publishes_only_the_reserved_history_at_unchanged_durable_heads() {
-    dim_app_server::require_in_process_unix_clients().unwrap();
+    dim_app_server::require_in_process_unix_clients();
     let directory =
         TestDirectory(std::env::temp_dir().join(format!("dc-history-{}", Uuid::new_v4())));
     std::fs::create_dir(&directory.0).unwrap();

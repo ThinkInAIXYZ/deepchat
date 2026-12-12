@@ -106,7 +106,7 @@ impl Chat {
         };
         // Use the existing fixed product submit path without requireIdle. This
         // either parks the text or runs it if the preceding turn already ended.
-        Runtime::connect(&self.runtime_socket)
+        Runtime::connect(&self.runtime)
             .await?
             .call(
                 Method::SubmitProductInput,
@@ -138,7 +138,7 @@ impl Chat {
         }
         // Delete only an unapplied operator input. The runtime revalidates
         // under the input lane and does not stop a turn that may have started.
-        let reply = Runtime::connect(&self.runtime_socket)
+        let reply = Runtime::connect(&self.runtime)
             .await?
             .call(
                 Method::RemoveQueuedInput,

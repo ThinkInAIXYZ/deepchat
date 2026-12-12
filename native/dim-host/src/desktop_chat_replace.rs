@@ -270,7 +270,7 @@ impl Chat {
         if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
             return Err(STALE);
         }
-        let mut runtime = Runtime::connect(&self.runtime_socket).await?;
+        let mut runtime = Runtime::connect(&self.runtime).await?;
         // Submit may cold-resume this private copy. Verify the only intervening
         // durable events are the expected restore markers before claiming it.
         let was_cold = self.index.session(&key.session_id).is_none();
@@ -378,7 +378,7 @@ impl Chat {
             );
         }
         let was_cold = self.index.session(&session_id).is_none();
-        let mut runtime = Runtime::connect(&self.runtime_socket).await?;
+        let mut runtime = Runtime::connect(&self.runtime).await?;
         let source_head = self
             .idle_history_head(&mut runtime, &key, expected_head, was_cold, STALE, BUSY)
             .await?;

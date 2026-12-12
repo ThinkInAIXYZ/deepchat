@@ -71,7 +71,6 @@ pub(crate) fn read_token() -> Option<Token> {
 
 pub(crate) struct Launch {
     pub path: PathBuf,
-    pub runtime_socket: PathBuf,
     pub product_home: PathBuf,
     pub token: Arc<Token>,
 }
@@ -88,6 +87,7 @@ impl DynPlugin for RuntimeListener {
     fn injects(&self) -> Vec<TypeKey> {
         vec![
             TypeKey::of::<SessionStore>(),
+            TypeKey::of::<dim_app_server::DesktopRuntime>(),
             TypeKey::of::<ProviderService>(),
             TypeKey::of::<AgentIndex>(),
         ]
@@ -102,16 +102,7 @@ impl DynPlugin for RuntimeListener {
                     "Could not open private desktop socket".into(),
                 ))
             };
-            let parent = launch
-                .path
-                .parent()
-                .filter(|_| launch.path.is_absolute())
-                .ok_or_else(|| failure(io::ErrorKind::InvalidInput.into()))?;
-            let metadata = std::fs::symlink_metadata(parent).map_err(failure)?;
-            if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
-                return Err(failure(io::ErrorKind::PermissionDenied.into()));
-            }
-            check_private_parent(&launch.runtime_socket).map_err(failure)?;
+            check_private_parent(&launch.path).map_err(failure)?;
             let (listener, file) = bind(&launch.path).map_err(failure)?;
             let shutdown = ctx.cancellation_token();
             let stop = shutdown.clone();
@@ -121,7 +112,7 @@ impl DynPlugin for RuntimeListener {
                 store: store.timeline_store(),
             };
             let chat = Chat {
-                runtime_socket: launch.runtime_socket.clone(),
+                runtime: ctx.require::<dim_app_server::DesktopRuntime>()?,
                 archives: launch.product_home.join("native-preview-archives"),
                 agent_settings: launch.product_home.join("native-agent-settings.json"),
                 generations: Arc::new(tokio::sync::RwLock::new(())),

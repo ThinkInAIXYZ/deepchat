@@ -22,7 +22,7 @@
     },
     {
       "path": "crates/dim-app-server/src/lib.rs",
-      "sha256": "a1faaf4434a247e488651c25819368ebe90e3b1a26c0934e39ecd39aff894c27"
+      "sha256": "c0cbc844d91f6fd8d450e18e241eafb01f9e33d1beef270dd078b238ae4e909c"
     },
     {
       "path": "crates/dim-app-server/src/agent_records.rs",
@@ -38,7 +38,7 @@
     },
     {
       "path": "crates/dim-app-server/src/transport.rs",
-      "sha256": "e7e02f7127694f150a7b51205a41bf5086c5123001bfd7c6b8685c0abdb7cc1f"
+      "sha256": "ed6f47f0e36f51677224b9e5927ee0225ba95947e86b39f72143bec27933a489"
     },
     {
       "path": "crates/dim-app-server/src/storage/sqlite.rs",

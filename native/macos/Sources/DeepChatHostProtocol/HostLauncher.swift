@@ -21,9 +21,8 @@ public final class HostLauncher {
   private var stdinPipe: Pipe?
   private var socketIdentity: SocketIdentity?
 
-  /// Supply app-server arguments (including a separate `--unix` listener and
-  /// profile options) to enable the runtime. Use a private directory for both
-  /// sockets. The default starts the standalone probe.
+  /// Supply app-server profile options to enable the product runtime. Place the
+  /// desktop socket in a private directory. The default starts the standalone probe.
   public init(binaryPath: String, socketPath: String, appServerArguments: [String]? = nil) {
     self.binaryPath = binaryPath
     self.socketPath = socketPath

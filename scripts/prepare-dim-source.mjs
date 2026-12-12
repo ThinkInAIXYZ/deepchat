@@ -448,6 +448,7 @@ if (
   servicesCurrent !== servicesPrevious &&
   servicesCurrent !== servicesWithRecords &&
   servicesCurrent !== servicesWithSkills &&
+  digest(servicesCurrent) !== 'a1faaf4434a247e488651c25819368ebe90e3b1a26c0934e39ecd39aff894c27' &&
   servicesCurrent !== servicesExpected
 )
   throw new Error('Pinned dim service exports have unexpected changes')
@@ -503,7 +504,10 @@ for (const [filename, patch] of desktopSeamFiles) {
   const expected = patch(original)
   const file = path.join(directory, filename)
   const current = await readFile(file, 'utf8')
-  if (current !== original && current !== expected)
+  const previousTransport =
+    filename === 'crates/dim-app-server/src/transport.rs' &&
+    digest(current) === 'e7e02f7127694f150a7b51205a41bf5086c5123001bfd7c6b8685c0abdb7cc1f'
+  if (current !== original && current !== expected && !previousTransport)
     throw new Error(`Pinned desktop runtime source has unexpected changes: ${filename}`)
   if (current !== expected) await writeFile(file, expected)
   filePatches.push({ path: filename, sha256: digest(expected) })

@@ -53,8 +53,8 @@ func rejectsWrongTokenAndUnauthenticatedRequests() throws {
   #expect(try unauthenticated.send(.ping(requestId: "r")) == unauthorized)
 }
 
-@Test(.enabled(if: hostBinary != nil))
-func launcherCanStartAppServerWithEvents() throws {
+@Test(.enabled(if: hostBinary != nil), arguments: [false, true])
+func launcherCanStartAppServerWithEvents(legacyUnixArgument: Bool) throws {
   let directory = URL(fileURLWithPath: "/tmp/dc-runtime-\(UUID().uuidString.prefix(8))")
   try FileManager.default.createDirectory(
     at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -62,8 +62,7 @@ func launcherCanStartAppServerWithEvents() throws {
   let runtime = directory.appendingPathComponent("runtime.sock").path
   let launcher = HostLauncher(
     binaryPath: hostBinary!, socketPath: directory.appendingPathComponent("desktop.sock").path,
-    appServerArguments: [
-      "--unix", runtime,
+    appServerArguments: (legacyUnixArgument ? ["--unix", runtime] : []) + [
       "--home", directory.appendingPathComponent("state").path,
       "--product-home", directory.appendingPathComponent("profile").path,
     ])
@@ -79,12 +78,8 @@ func launcherCanStartAppServerWithEvents() throws {
     Issue.record("An event subscription connection must reject chat commands")
     return
   }
-  // This separate process has the same UID and can connect at the filesystem
-  // boundary, but the private runtime must close without reading a hello.
-  let foreign = try runtimeFixtureSocket(runtime, readTimeout: 1)
-  defer { try? foreign.close() }
-  let firstByte = try foreign.read(upToCount: 1)
-  #expect(firstByte?.isEmpty != false)
+  let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+  #expect(Set(entries) == Set(["desktop.sock", "state", "profile"]))
 
   let fixture = try LocalChatModel()
   let client = DesktopChatClient(launcher: launcher)
@@ -103,4 +98,6 @@ func launcherCanStartAppServerWithEvents() throws {
     try launcher.subscribe(sessionId: UUID().uuidString, branchId: "main", afterSequence: 0)
   }
   #expect(try requests.send(.ping(requestId: "still-open")) == .pong(requestId: "still-open"))
+  launcher.stop()
+  #expect(!FileManager.default.fileExists(atPath: launcher.socketPath))
 }

@@ -86,7 +86,7 @@ type ChatResult = Result<Value, &'static str>;
 
 #[derive(Clone)]
 pub(crate) struct Chat {
-    pub(crate) runtime_socket: PathBuf,
+    pub(crate) runtime: Arc<dim_app_server::DesktopRuntime>,
     pub(crate) archives: PathBuf,
     pub(crate) agent_settings: PathBuf,
     // Acquire a generation read guard before any chat_mutations lock.
@@ -344,7 +344,7 @@ impl Chat {
                     params["model"] =
                         json!({ "provider": model.provider_id, "modelId": model.model_id });
                 }
-                let reply = Runtime::connect(&self.runtime_socket)
+                let reply = Runtime::connect(&self.runtime)
                     .await?
                     .call(Method::Create, params)
                     .await?;
@@ -487,7 +487,7 @@ impl Chat {
                     .await
                     .map_err(|_| UNAVAILABLE)?
                     .title;
-                let reply = Runtime::connect(&self.runtime_socket)
+                let reply = Runtime::connect(&self.runtime)
                     .await?
                     .call(
                         Method::UpdateModel,
@@ -533,7 +533,7 @@ impl Chat {
                     .map_err(|_| "Could not remove the conversation’s previous history. Try deleting it again.")?;
                 self.watches.invalidate_desktop_streams(&session_id);
                 if present {
-                    let reply = Runtime::connect(&self.runtime_socket)
+                    let reply = Runtime::connect(&self.runtime)
                         .await?
                         .call(
                             Method::Delete,
@@ -749,7 +749,7 @@ impl Chat {
                         }),
                     )
                 };
-                Runtime::connect(&self.runtime_socket)
+                Runtime::connect(&self.runtime)
                     .await?
                     .call(method, params)
                     .await?;
@@ -787,7 +787,7 @@ impl Chat {
             } => {
                 check_main(&session_id, &branch_id)?;
                 self.chat_config(&session_id).await?;
-                Runtime::connect(&self.runtime_socket)
+                Runtime::connect(&self.runtime)
                     .await?
                     .call(
                         Method::Stop,
@@ -856,7 +856,7 @@ impl Chat {
         } else {
             params["declined"] = json!(true);
         }
-        Runtime::connect(&self.runtime_socket)
+        Runtime::connect(&self.runtime)
             .await?
             .call(Method::RespondToQuestion, params)
             .await?;
@@ -964,7 +964,7 @@ impl Chat {
 
     async fn create_agent(&self, name: &str, description: &str, system_prompt: &str) -> ChatResult {
         let profile = AgentProfile::validated(name, description, system_prompt)?;
-        let reply = Runtime::connect(&self.runtime_socket)
+        let reply = Runtime::connect(&self.runtime)
             .await?
             .call(
                 Method::CreateAgent,
@@ -1025,7 +1025,7 @@ impl Chat {
     }
 
     async fn sessions(&self) -> ChatResult {
-        let mut rpc = Runtime::connect(&self.runtime_socket).await?;
+        let mut rpc = Runtime::connect(&self.runtime).await?;
         let mut params = json!({ "limit": 100 });
         let mut sessions = Vec::new();
         loop {
@@ -1156,7 +1156,7 @@ impl Chat {
             .await?;
         let historical_model = self.model_through(&key, at, initial).await?;
         let was_cold = self.index.session(session_id).is_none();
-        let mut runtime = Runtime::connect(&self.runtime_socket).await?;
+        let mut runtime = Runtime::connect(&self.runtime).await?;
         let busy_error = if branch {
             "Wait for the response and any queued messages to finish before branching."
         } else {
@@ -1701,7 +1701,7 @@ impl Chat {
             return Err("Restore this conversation before compacting its context.");
         }
         let reservation = self.compactions.reserve(session_id)?;
-        let result = Runtime::connect(&self.runtime_socket)
+        let result = Runtime::connect(&self.runtime)
             .await?
             .call(
                 Method::BeginCompaction,
@@ -2217,7 +2217,7 @@ impl Chat {
         branch_id: &str,
         through: u64,
     ) -> Result<Vec<Value>, &'static str> {
-        let pending = Runtime::connect(&self.runtime_socket)
+        let pending = Runtime::connect(&self.runtime)
             .await?
             .call(
                 Method::PendingQuestions,
@@ -3156,11 +3156,8 @@ struct Runtime {
 }
 
 impl Runtime {
-    async fn connect(path: &std::path::Path) -> Result<Self, &'static str> {
-        let stream = UnixStream::connect(path).await.map_err(|_| UNAVAILABLE)?;
-        if !dim_app_server::unix_peer_is_in_process(&stream) {
-            return Err(UNAVAILABLE);
-        }
+    async fn connect(runtime: &dim_app_server::DesktopRuntime) -> Result<Self, &'static str> {
+        let stream = runtime.connect().await.map_err(|_| UNAVAILABLE)?;
         let mut rpc = Self {
             stream: BufReader::new(stream),
             next_id: 1,

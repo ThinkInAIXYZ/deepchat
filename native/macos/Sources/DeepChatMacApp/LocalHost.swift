@@ -91,7 +91,6 @@ final class LocalHost: @unchecked Sendable {
         let launcher = HostLauncher(
           binaryPath: binary.path, socketPath: directory.appendingPathComponent("desktop.sock").path,
           appServerArguments: [
-            "--unix", directory.appendingPathComponent("runtime.sock").path,
             "--home", state.path, "--product-home", product.path,
           ])
         self.launcher = launcher

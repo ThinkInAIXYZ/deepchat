@@ -178,26 +178,30 @@ fn main() {
     }
     #[cfg(unix)]
     if let Some(path) = desktop_socket {
-        let mut unix_paths = forwarded
-            .iter()
-            .enumerate()
-            .filter(|(_, arg)| *arg == "--unix");
-        let unix_path = unix_paths
-            .next()
-            .and_then(|(index, _)| forwarded.get(index + 1));
+        // Older native launchers supplied a private runtime path. Accept the old
+        // arguments without opening, checking or removing anything at that path.
+        if let Some(index) = forwarded.iter().position(|arg| arg == "--unix") {
+            if !forwarded
+                .get(index + 1)
+                .is_some_and(|socket| socket.starts_with('/') && socket != &path)
+            {
+                eprintln!("Invalid legacy desktop --unix argument");
+                std::process::exit(2);
+            }
+            forwarded.drain(index..index + 2);
+        }
         let mut product_homes = forwarded
             .windows(2)
             .filter(|pair| pair[0] == "--product-home");
         let product_home = product_homes.next().map(|pair| &pair[1]);
         if gateway.is_some()
-            || !unix_path.is_some_and(|socket| socket.starts_with('/') && socket != &path)
-            || unix_paths.next().is_some()
             || !product_home.is_some_and(|home| !home.is_empty() && !home.starts_with('-'))
             || product_homes.next().is_some()
             || forwarded.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
                     "--ws"
+                        | "--unix"
                         | "--pipe"
                         | "--mock-model"
                         | "--model-config"
@@ -209,7 +213,7 @@ fn main() {
             })
         {
             eprintln!(
-                "Desktop runtime requires --product-home and a separate private --unix endpoint, without WebSocket or Electron gateway"
+                "Desktop runtime requires --product-home and only the authenticated desktop endpoint"
             );
             std::process::exit(2);
         }
@@ -217,13 +221,9 @@ fn main() {
             eprintln!("Invalid desktop capability authentication");
             std::process::exit(2);
         };
-        if dim_app_server::require_in_process_unix_clients().is_err() {
-            eprintln!("Desktop runtime requires Unix peer PID verification");
-            std::process::exit(2);
-        }
+        dim_app_server::require_in_process_unix_clients();
         let _ = desktop_server::LAUNCH.set(desktop_server::Launch {
             path: path.into(),
-            runtime_socket: unix_path.expect("validated private runtime socket").into(),
             product_home: product_home.expect("validated desktop product home").into(),
             token: std::sync::Arc::new(token),
         });

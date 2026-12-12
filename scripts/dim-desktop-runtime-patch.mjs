@@ -15,63 +15,82 @@ pub(crate) fn in_process_unix_clients_required() -> bool {
     { false }
 }
 
-/// Restricts the Unix App Server transport to clients in this process. The
-/// desktop product exposes its separately authenticated desktop API instead.
+/// Selects the product's authenticated desktop entry before assembling its runtime.
 #[cfg(unix)]
-pub fn require_in_process_unix_clients() -> io::Result<()> {
-    if !cfg!(any(target_os = "macos", target_os = "linux")) {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "Unix peer PID is unavailable"));
-    }
+pub fn require_in_process_unix_clients() {
     IN_PROCESS_UNIX_CLIENTS.get_or_init(|| ());
-    Ok(())
 }
 
-#[cfg(target_os = "macos")]
-pub fn unix_peer_is_in_process(stream: &LocalStream) -> bool {
-    use std::os::fd::AsRawFd;
+/// Mints a connected local RPC pair inside the host. The existing connection
+/// handler owns the server end and participates in normal hub shutdown.
+#[cfg(unix)]
+pub struct DesktopRuntime(Arc<ConnectionHub>);
 
-    let mut pid: libc::pid_t = 0;
-    let mut length = std::mem::size_of_val(&pid) as libc::socklen_t;
-    // LOCAL_PEERPID is populated by the kernel from the connected Unix peer.
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&mut pid as *mut libc::pid_t).cast(),
-            &mut length,
-        )
-    };
-    result == 0 && length as usize == std::mem::size_of_val(&pid) && pid > 0
-        && pid as u32 == std::process::id()
-}
-
-#[cfg(target_os = "linux")]
-pub fn unix_peer_is_in_process(stream: &LocalStream) -> bool {
-    stream.peer_cred().ok().and_then(|cred| cred.pid())
-        .is_some_and(|pid| pid > 0 && pid as u32 == std::process::id())
-}
-
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-pub fn unix_peer_is_in_process(_: &LocalStream) -> bool {
-    false
+#[cfg(unix)]
+impl DesktopRuntime {
+    pub async fn connect(&self) -> io::Result<LocalStream> {
+        if !self.0.control.opened().await || self.0.tasks.is_closed() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let (client, server) = LocalStream::pair()?;
+        self.0.tasks.spawn(run_local(self.0.clone(), server));
+        Ok(client)
+    }
 }
 `
 
 export function patchDesktopRuntimeTransport(source) {
+  const stop = '            let stop = CancellationToken::new();'
   return (
     replaceOnce(
       source,
-      '                        };\n                        let hub = hub.clone();\n                        hub.tasks.clone().spawn(async move {\n                            run_local(hub, stream).await;',
-      '                        };\n                        if in_process_unix_clients_required()\n                            && !unix_peer_is_in_process(&stream)\n                        {\n                            continue;\n                        }\n                        let hub = hub.clone();\n                        hub.tasks.clone().spawn(async move {\n                            run_local(hub, stream).await;'
+      stop,
+      `            #[cfg(unix)]
+            if in_process_unix_clients_required() {
+                ctx.provide_as::<DesktopRuntime>(Arc::new(DesktopRuntime(hub)))?;
+                ctx.provide_as::<ListenAddresses>(Arc::new(addresses))?;
+                return Ok(Effect::Done);
+            }
+${stop}`
     ) + inProcessUnixClients
   )
 }
 
 export function patchDesktopRuntimeExports(source) {
+  const imports = 'use transport::{ListenAddresses, TransportPlugin};'
+  const register = '    register::<ListenAddresses>(catalog, None);'
+  const internal = '        ("listenAddresses", "legacy-no-consumer"),'
+  const endpoints = `    if config.unix_path.is_none()
+        && config.pipe_name.is_none()
+        && config.websocket_address.is_none()
+    {`
+  source = replaceOnce(
+    source,
+    imports,
+    `${imports}\n#[cfg(unix)]\npub use transport::{require_in_process_unix_clients, DesktopRuntime};`
+  )
+  source = replaceOnce(
+    source,
+    register,
+    `${register}\n    #[cfg(unix)]\n    register::<DesktopRuntime>(catalog, None);`
+  )
+  source = replaceOnce(
+    source,
+    internal,
+    `${internal}\n        #[cfg(unix)]\n        ("desktopRuntime", "host-resource"),`
+  )
   return replaceOnce(
     source,
-    'use transport::{ListenAddresses, TransportPlugin};',
-    'use transport::{ListenAddresses, TransportPlugin};\n#[cfg(unix)]\npub use transport::{require_in_process_unix_clients, unix_peer_is_in_process};'
+    endpoints,
+    `    let has_listener = config.unix_path.is_some()
+        || config.pipe_name.is_some()
+        || config.websocket_address.is_some();
+    if transport::in_process_unix_clients_required() {
+        if has_listener {
+            return Err(ServerError::Configuration(
+                "desktop runtime cannot open App Server listeners".into(),
+            ));
+        }
+    } else if !has_listener {`
   )
 }
