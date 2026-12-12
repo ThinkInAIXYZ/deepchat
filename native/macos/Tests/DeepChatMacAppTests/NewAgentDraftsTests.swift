@@ -79,7 +79,8 @@ func restoresAnUnconfirmedSubmissionAndOnlyClearsItsExactDraft(queued: Bool) thr
   try withDraftTestProfile { profile in
     let files = NewAgentDrafts(profile: profile)
     let original = "Unicode α · draft\n"
-    let intent = PendingChatSubmission(id: UUID(), text: original, queued: queued)
+    let generation: UInt64? = queued ? 3 : nil
+    let intent = PendingChatSubmission(id: UUID(), text: original, queued: queued, generation: generation)
     try files.write(original, for: .session("first"))
     try files.write("Other conversation", for: .session("second"))
     try intent.write(to: files, sessionID: "first")
@@ -90,6 +91,8 @@ func restoresAnUnconfirmedSubmissionAndOnlyClearsItsExactDraft(queued: Bool) thr
     let recovered = try #require(stored)
     #expect(recovered == intent)
     #expect(recovered.isQueued == queued)
+    #expect(recovered.belongs(to: generation ?? 0))
+    #expect(!recovered.belongs(to: (generation ?? 0) + 1))
     #expect(try PendingChatSubmission.read(from: reopened, sessionID: "second") == nil)
     #expect(try reopened.read(.session("first")) == original)
     #expect(try !recovered.clearMatchingDraft(in: reopened, sessionID: "first", currentText: "Later edit"))
@@ -104,11 +107,12 @@ func restoresAnUnconfirmedSubmissionAndOnlyClearsItsExactDraft(queued: Bool) thr
   }
 }
 
-@Test func restoresQueuedEditWithoutChangingTheComposerDraft() throws {
+@Test(arguments: [nil, 2] as [UInt64?])
+func restoresQueuedEditWithoutChangingTheComposerDraft(generation: UInt64?) throws {
   try withDraftTestProfile { profile in
     let files = NewAgentDrafts(profile: profile)
     let original = "  Edited queue line e\u{0301}\n"
-    let edit = PendingQueuedEdit(operationID: UUID(), inputID: "original-input", text: original)
+    let edit = PendingQueuedEdit(operationID: UUID(), inputID: "original-input", text: original, generation: generation)
     try files.write("Different composer draft", for: .session("chat"))
     try edit.write(to: files, sessionID: "chat")
 
@@ -118,6 +122,8 @@ func restoresAnUnconfirmedSubmissionAndOnlyClearsItsExactDraft(queued: Bool) thr
     #expect(restored.operationID == edit.operationID)
     #expect(restored.inputID == "original-input")
     #expect(restored.text.utf8.elementsEqual(original.utf8))
+    #expect(restored.belongs(to: generation ?? 0))
+    #expect(!restored.belongs(to: (generation ?? 0) + 1))
     #expect(try PendingQueuedEdit.read(from: reopened, sessionID: "other") == nil)
     #expect(restored.conflicted != true)
     #expect(!PendingQueuedEdit.canEdit(to: "  /compact\n"))

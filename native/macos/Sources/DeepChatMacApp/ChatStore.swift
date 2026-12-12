@@ -47,9 +47,26 @@ final class ChatStore: ObservableObject {
   @Published var error: String?
 
   let host = LocalHost()
-  private(set) var historySessionID: String?
+  struct SessionScope: Hashable, Sendable {
+    let id: String
+    let generation: UInt64
+
+    init(_ session: ChatSession) {
+      id = session.id
+      generation = session.generation ?? 0
+    }
+
+    // Missing on legacy hosts; generation zero is also the current host's default.
+    var wireGeneration: UInt64? { generation == 0 ? nil : generation }
+  }
+
+  private var selectedScope: SessionScope? { selectedSession.map(SessionScope.init) }
+  @Published private var historyScope: SessionScope?
+  var historySessionID: String? { historyScope == selectedScope ? historyScope?.id : nil }
   private var pendingSends: [String: (baseline: UInt64, deadline: TimeInterval)] = [:]
   private var cursor: UInt64 = 0
+  private var sessionRefreshRevision: UInt64 = 0
+  private var appliedSessionRefresh: UInt64 = 0
   private var drafts: [String: String] = [:]
 
   init() {
@@ -77,6 +94,66 @@ final class ChatStore: ObservableObject {
   }
 
   var selectedSession: ChatSession? { sessions.first { $0.id == selectedSessionID } }
+
+  private func scope(for id: String) -> SessionScope? {
+    sessions.first { $0.id == id }.map(SessionScope.init)
+  }
+
+  private func isCurrent(_ scope: SessionScope) -> Bool { self.scope(for: scope.id) == scope }
+
+  private func isWatching(_ scope: SessionScope) -> Bool {
+    ready && selectedScope == scope && historyScope == scope
+  }
+
+  private func replaceSessions(_ values: [ChatSession]) {
+    let previousSelection = selectedScope
+    let previous = Dictionary(sessions.map { ($0.id, SessionScope($0)) }, uniquingKeysWith: { first, _ in first })
+    sessions = values
+    for session in values where previous[session.id] != SessionScope(session) {
+      pendingSends[session.id] = nil
+      compactions[session.id] = nil
+    }
+    if previousSelection != selectedScope {
+      invalidateHistory()
+      watchVersion += 1
+    }
+  }
+
+  /// Refresh the public identity and reopen history when the selected generation changes.
+  /// Never uses a failed mutation as a reason to repeat that mutation.
+  func refreshSessions() async throws {
+    sessionRefreshRevision &+= 1
+    let revision = sessionRefreshRevision
+    let refreshed = try await host.withClient { client, _ in try client.sessions() }
+    try Task.checkCancellation()
+    guard revision > appliedSessionRefresh, ready else { return }
+    appliedSessionRefresh = revision
+    replaceSessions(refreshed)
+    if selectedSessionID != nil, selectedSession == nil {
+      selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id
+    }
+  }
+
+  private func invalidateHistory() {
+    historyScope = nil
+    loadingHistory = selectedSessionID != nil
+    messages = []
+    tools = []
+    toolRows.removeAll()
+    toolActivityTruncated = false
+    questions = []
+    approvals = []
+    queuedInputs = nil
+    queueCapacity = nil
+    queueReceiptsSupported = false
+    queueEditingSupported = false
+    contextUsage = nil
+    cursor = 0
+    failure = nil
+    liveText = nil
+    generating = false
+  }
+
   var selectedAgent: ChatAgent? { agents.first { $0.id == selectedAgentID && $0.isEnabled } }
   var newChatDraft: String { selectedAgentID.flatMap { newChatDrafts[$0] } ?? "" }
   var newChatAttachment: ChatAttachmentDraft? { selectedAgentID.flatMap { newChatAttachments[$0] } }
@@ -162,6 +239,11 @@ final class ChatStore: ObservableObject {
     return pendingSubmissions[id] != nil || unreadableSubmissions.contains(id)
   }
 
+  var submissionFromEarlierGeneration: Bool {
+    guard let scope = selectedScope, let intent = pendingSubmissions[scope.id] else { return false }
+    return !intent.belongs(to: scope.wireGeneration)
+  }
+
   func updateDraft(_ text: String, sessionID: String) {
     guard ready, !busy, !loadingHistory, !hasUnconfirmedSubmission, selectedSessionID == sessionID,
       historySessionID == sessionID, selectedSession?.isArchived == false, text != draft else { return }
@@ -241,18 +323,23 @@ final class ChatStore: ObservableObject {
       && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
-  func queueText() async {
-    guard canQueueText, let id = selectedSessionID else { return }
+  func queueText(_ session: ChatSession) async {
+    let scope = SessionScope(session)
+    guard canQueueText, selectedScope == scope else { return }
+    let id = scope.id
     let text = draft
     busy = true
     error = nil
     defer { busy = false }
     if queueReceiptsSupported {
-      await submitTrackedText(text, sessionID: id, baseline: nil)
+      await submitTrackedText(text, scope: scope, baseline: nil)
       return
     }
     do {
-      try await host.withClient { client, _ in try client.queueText(sessionId: id, text: text) }
+      try await host.withClient { client, _ in
+        try client.queueText(sessionId: id, text: text, generation: scope.wireGeneration)
+      }
+      guard isCurrent(scope) else { return }
       if (drafts[id] ?? "") == text { saveDraft("", for: id) }
     } catch {
       // Legacy hosts have no receipt. Keep the draft and let the watch refresh.
@@ -263,7 +350,13 @@ final class ChatStore: ObservableObject {
   var pendingQueueEdit: PendingQueuedEdit? { selectedSessionID.flatMap { pendingQueueEdits[$0] } }
   var queueEditUnavailable: Bool { selectedSessionID.map { unreadableQueueEdits.contains($0) } ?? false }
   var queueEditConflicted: Bool { pendingQueueEdit?.conflicted == true }
-  var canCheckQueuedEdit: Bool { queueEditingSupported && pendingQueueEdit != nil && !queueEditConflicted }
+  var queueEditFromEarlierGeneration: Bool {
+    guard let edit = pendingQueueEdit else { return false }
+    return !edit.belongs(to: selectedScope?.wireGeneration)
+  }
+  var canCheckQueuedEdit: Bool {
+    queueEditingSupported && pendingQueueEdit != nil && !queueEditConflicted && !queueEditFromEarlierGeneration
+  }
 
   var canChangeQueuedInputs: Bool {
     ready && !busy && !loadingHistory && !compacting && selectedSession?.isArchived == false
@@ -276,10 +369,13 @@ final class ChatStore: ObservableObject {
     return input.id
   }
 
-  func editQueuedInput(_ inputID: String, text: String, sessionID: String) async -> Bool {
-    guard selectedSessionID == sessionID, editableQueuedInputID == inputID,
-      let old = queuedInputs?.last, !old.text.utf8.elementsEqual(text.utf8) else { return false }
-    let edit = PendingQueuedEdit(operationID: UUID(), inputID: inputID, text: text)
+  func editQueuedInput(_ inputID: String, text: String, session: ChatSession) async -> Bool {
+    let scope = SessionScope(session)
+    let sessionID = scope.id
+    guard selectedScope == scope, editableQueuedInputID == inputID, let old = queuedInputs?.last,
+      !old.text.utf8.elementsEqual(text.utf8) else { return false }
+    let edit = PendingQueuedEdit(operationID: UUID(), inputID: inputID, text: text,
+      generation: scope.wireGeneration)
     guard edit.isValid else { return false }
     busy = true
     error = nil
@@ -293,8 +389,10 @@ final class ChatStore: ObservableObject {
     }
     do {
       let status = try await host.withClient { client, _ in
-        try client.editQueuedText(sessionId: sessionID, inputId: inputID, text: text, operationID: edit.operationID)
+        try client.editQueuedText(sessionId: sessionID, inputId: inputID, text: text,
+          operationID: edit.operationID, generation: scope.wireGeneration)
       }
+      guard isCurrent(scope), pendingQueueEdits[sessionID] == edit else { return true }
       switch status {
       case .applied: try removePendingQueueEdit(sessionID)
       case .conflicted:
@@ -311,26 +409,34 @@ final class ChatStore: ObservableObject {
     return true
   }
 
-  func checkQueuedEdit(sessionID: String) async {
-    guard ready, !busy, !checkingQueueEdit, selectedSessionID == sessionID, canCheckQueuedEdit,
-      let edit = pendingQueueEdits[sessionID]
+  func checkQueuedEdit(_ session: ChatSession) async {
+    await checkQueuedEdit(scope: SessionScope(session))
+  }
+
+  private func checkQueuedEdit(scope: SessionScope) async {
+    let sessionID = scope.id
+    guard !busy, !checkingQueueEdit, isWatching(scope), canCheckQueuedEdit,
+      let edit = pendingQueueEdits[sessionID], edit.belongs(to: scope.wireGeneration)
     else { return }
     checkingQueueEdit = true
     defer { checkingQueueEdit = false }
     do {
       let status = try await host.withClient { client, _ in
-        try client.queuedEditStatus(sessionId: sessionID, inputId: edit.inputID, operationID: edit.operationID)
+        try client.queuedEditStatus(sessionId: sessionID, inputId: edit.inputID,
+          operationID: edit.operationID, generation: scope.wireGeneration)
       }
+      guard !Task.isCancelled, isCurrent(scope) else { return }
       if status == .applied, pendingQueueEdits[sessionID] == edit { try removePendingQueueEdit(sessionID) }
     } catch {
-      if selectedSessionID == sessionID && !Task.isCancelled { self.error = Self.describe(error) }
+      if isWatching(scope) && !Task.isCancelled { self.error = Self.describe(error) }
     }
   }
 
-  func discardQueuedEdit(sessionID: String) {
-    guard ready, !busy, !checkingQueueEdit, selectedSessionID == sessionID,
+  func discardQueuedEdit(_ session: ChatSession) {
+    let scope = SessionScope(session)
+    guard ready, !busy, !checkingQueueEdit, selectedScope == scope,
       pendingQueueEdit != nil || queueEditUnavailable else { return }
-    do { try removePendingQueueEdit(sessionID) }
+    do { try removePendingQueueEdit(scope.id) }
     catch { self.error = Self.describe(error) }
   }
 
@@ -350,8 +456,10 @@ final class ChatStore: ObservableObject {
     unreadableQueueEdits.remove(id)
   }
 
-  func removeQueuedInput(_ inputID: String, sessionID: String) async {
-    guard selectedSessionID == sessionID, canChangeQueuedInputs,
+  func removeQueuedInput(_ inputID: String, session: ChatSession) async {
+    let scope = SessionScope(session)
+    let sessionID = scope.id
+    guard selectedScope == scope, canChangeQueuedInputs,
       queuedInputs?.contains(where: { $0.id == inputID && $0.isRemovable }) == true
     else { return }
     busy = true
@@ -359,7 +467,7 @@ final class ChatStore: ObservableObject {
     defer { busy = false }
     do {
       try await host.withClient { client, _ in
-        try client.removeQueuedInput(sessionId: sessionID, inputId: inputID)
+        try client.removeQueuedInput(sessionId: sessionID, inputId: inputID, generation: scope.wireGeneration)
       }
     } catch {
       self.error = Self.describe(error)
@@ -377,7 +485,8 @@ final class ChatStore: ObservableObject {
         (try client.agents(), try client.sessions(), try client.providers())
       }
       self.agents = agents
-      self.sessions = sessions
+      appliedSessionRefresh = sessionRefreshRevision
+      replaceSessions(sessions)
       self.providers = providers
       do {
         pinnedSessionIDs = try NewAgentDrafts(profile: LocalHost.profileURL()).readSidebarPins()
@@ -482,10 +591,12 @@ final class ChatStore: ObservableObject {
         try client.createSession(cwd: selectedWorkspace?.path ?? workspace, model: model,
           agentId: agent.id, allowsQuestions: allowsQuestions)
       }
+      appliedSessionRefresh = sessionRefreshRevision
       sessions.insert(session, at: 0)
+      let scope = SessionScope(session)
       defer { if selectedSessionID == nil { selectSession(session) } }
       if attachment == nil {
-        await submitTrackedText(text, sessionID: session.id, baseline: 0, movingDraftFrom: agent.id)
+        await submitTrackedText(text, scope: scope, baseline: 0, movingDraftFrom: agent.id)
         return
       }
       if attachment?.skill != nil {
@@ -504,8 +615,9 @@ final class ChatStore: ObservableObject {
       }
       try await host.withClient { client, _ in
         try client.submit(sessionId: session.id, text: text, attachment: attachment?.image,
-          document: attachment?.document, skill: attachment?.skill)
+          document: attachment?.document, skill: attachment?.skill, generation: scope.wireGeneration)
       }
+      guard isCurrent(scope) else { return }
       recordAcceptedSend(session.id, baseline: 0)
       if attachment?.skill != nil {
         draftAttachments[session.id] = nil
@@ -532,9 +644,11 @@ final class ChatStore: ObservableObject {
 
   var forkHead: UInt64? { canForkForResend ? cursor : nil }
 
-  func forkDraft(sessionID: String, messageID: String, retry: Bool, expectedHead: UInt64) async {
+  func forkDraft(_ session: ChatSession, messageID: String, retry: Bool, expectedHead: UInt64) async {
+    let scope = SessionScope(session)
+    let sessionID = scope.id
     let role = retry ? "assistant" : "user"
-    guard selectedSessionID == sessionID else { return }
+    guard selectedScope == scope else { return }
     guard forkHead == expectedHead,
       messages.contains(where: { $0.id == messageID && $0.role == role })
     else {
@@ -548,29 +662,30 @@ final class ChatStore: ObservableObject {
       let fork = try await host.withClient { client, _ in
         if retry {
           return try client.forkForRetry(sessionId: sessionID, assistantMessageId: messageID,
-            expectedHead: expectedHead)
+            expectedHead: expectedHead, generation: scope.wireGeneration)
         }
         return try client.forkForResend(sessionId: sessionID, messageId: messageID,
-          expectedHead: expectedHead)
+          expectedHead: expectedHead, generation: scope.wireGeneration)
       }
+      appliedSessionRefresh = sessionRefreshRevision
       sessions.removeAll { $0.id == fork.session.id }
       sessions.insert(fork.session, at: 0)
       saveDraft(fork.text, for: fork.session.id)
-      selectSession(fork.session)
+      if selectedScope == scope { selectSession(fork.session) }
       if !fork.modelPreserved {
         error = NSLocalizedString("The chat was created, but its model could not be confirmed. Check the model before sending.", comment: "")
       }
     } catch {
       // Fork creation is not idempotent; refresh if its acknowledgment was lost, never retry it.
-      if let refreshed = try? await host.withClient({ client, _ in try client.sessions() }) {
-        sessions = refreshed
-      }
+      try? await refreshSessions()
       self.error = Self.describe(error)
     }
   }
 
-  func branchFromReply(sessionID: String, messageID: String, expectedHead: UInt64) async {
-    guard selectedSessionID == sessionID else { return }
+  func branchFromReply(_ session: ChatSession, messageID: String, expectedHead: UInt64) async {
+    let scope = SessionScope(session)
+    let sessionID = scope.id
+    guard selectedScope == scope else { return }
     guard forkHead == expectedHead,
       messages.contains(where: { $0.id == messageID && $0.role == "assistant" && $0.canBranchFromReply == true })
     else {
@@ -583,41 +698,49 @@ final class ChatStore: ObservableObject {
     do {
       let branch = try await host.withClient { client, _ in
         try client.branchFromReply(sessionId: sessionID, assistantMessageId: messageID,
-          expectedHead: expectedHead)
+          expectedHead: expectedHead, generation: scope.wireGeneration)
       }
+      appliedSessionRefresh = sessionRefreshRevision
       sessions.removeAll { $0.id == branch.session.id }
       sessions.insert(branch.session, at: 0)
-      if selectedSessionID == sessionID { selectSession(branch.session) }
+      if selectedScope == scope { selectSession(branch.session) }
       if !branch.modelPreserved {
         error = NSLocalizedString("The chat was created, but its model could not be confirmed. Check the model before sending.", comment: "")
       }
     } catch {
       // A lost acknowledgment may leave a new chat. Refresh, but never replay the action.
-      if let refreshed = try? await host.withClient({ client, _ in try client.sessions() }) {
-        sessions = refreshed
-      }
+      try? await refreshSessions()
       self.error = Self.describe(error)
     }
   }
 
-  func renameSession(_ id: String, title: String) async throws {
-    try await updateSession(id) { try $0.renameSession(sessionId: id, title: title) }
+  func renameSession(_ session: ChatSession, title: String) async throws {
+    try await updateSession(session) { try $0.renameSession(sessionId: session.id, title: title, generation: $1) }
   }
 
-  func setSessionArchived(_ id: String, archived: Bool) async throws {
-    try await updateSession(id) { try $0.setSessionArchived(sessionId: id, archived: archived) }
+  func setSessionArchived(_ session: ChatSession, archived: Bool) async throws {
+    try await updateSession(session) { try $0.setSessionArchived(sessionId: session.id, archived: archived, generation: $1) }
   }
 
-  func setSessionModel(_ id: String, model: ChatModel) async throws {
-    try await updateSession(id) { try $0.setSessionModel(sessionId: id, model: model) }
+  func setSessionModel(_ session: ChatSession, model: ChatModel) async throws {
+    try await updateSession(session) { try $0.setSessionModel(sessionId: session.id, model: model, generation: $1) }
   }
 
-  func deleteSession(_ id: String) async throws {
+  func deleteSession(_ session: ChatSession) async throws {
+    let scope = SessionScope(session)
+    let id = scope.id
     guard ready, !busy else { return }
+    guard isCurrent(scope) else { throw AgentCreationError.conversationChanged }
     busy = true
     error = nil
     defer { busy = false }
-    try await host.withClient { client, _ in try client.deleteSession(sessionId: id) }
+    try await host.withClient { client, _ in try client.deleteSession(sessionId: id, generation: scope.wireGeneration) }
+    guard isCurrent(scope) else { return }
+    if historyScope == scope {
+      invalidateHistory()
+      draft = ""
+    }
+    appliedSessionRefresh = sessionRefreshRevision
     sessions.removeAll { $0.id == id }
     saveDraft("", for: id)
     if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
@@ -628,22 +751,25 @@ final class ChatStore: ObservableObject {
     draftAttachments[id] = nil
     pendingSends[id] = nil
     compactions[id] = nil
-    if historySessionID == id {
-      historySessionID = nil
-      draft = ""
-    }
     if selectedSessionID == id { selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id }
   }
 
   private func updateSession(
-    _ id: String, operation: @escaping @Sendable (DesktopChatClient) throws -> ChatSession
+    _ session: ChatSession, operation: @escaping @Sendable (DesktopChatClient, UInt64?) throws -> ChatSession
   ) async throws {
+    let scope = SessionScope(session)
+    let id = scope.id
     guard ready, !busy else { return }
+    guard isCurrent(scope) else { throw AgentCreationError.conversationChanged }
     busy = true
     error = nil
     defer { busy = false }
-    let updated = try await host.withClient { client, _ in try operation(client) }
-    if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = updated }
+    let updated = try await host.withClient { client, _ in try operation(client, scope.wireGeneration) }
+    guard isCurrent(scope), SessionScope(updated) == scope else { return }
+    if let index = sessions.firstIndex(where: { $0.id == id }) {
+      appliedSessionRefresh = sessionRefreshRevision
+      sessions[index] = updated
+    }
   }
 
   func saveProvider(_ draft: ChatProviderDraft) async throws {
@@ -667,11 +793,13 @@ final class ChatStore: ObservableObject {
     }
   }
 
-  func send() async {
-    guard canSend, let id = selectedSessionID else { return }
+  func send(_ session: ChatSession) async {
+    let scope = SessionScope(session)
+    guard canSend, selectedScope == scope else { return }
+    let id = scope.id
     let text = draft
     if draftIsCompaction {
-      await beginCompaction(sessionID: id, text: text)
+      await beginCompaction(scope: scope, text: text)
       return
     }
     compactions[id] = nil
@@ -686,28 +814,31 @@ final class ChatStore: ObservableObject {
       busy = false
     }
     guard let attachment else {
-      await submitTrackedText(text, sessionID: id, baseline: baseline)
+      await submitTrackedText(text, scope: scope, baseline: baseline)
       return
     }
     do {
       try await host.withClient { client, _ in
         try client.submit(sessionId: id, text: text, attachment: attachment.image,
-          document: attachment.document, skill: attachment.skill)
+          document: attachment.document, skill: attachment.skill, generation: scope.wireGeneration)
       }
     } catch {
       self.error = Self.describe(error)
       return
     }
+    guard isCurrent(scope) else { return }
     if draftAttachments[id] == attachment { draftAttachments[id] = nil }
     recordAcceptedSend(id, baseline: baseline)
     if (drafts[id] ?? "") == text { saveDraft("", for: id) }
   }
 
   private func submitTrackedText(
-    _ text: String, sessionID id: String, baseline: UInt64?, movingDraftFrom agentID: String? = nil
+    _ text: String, scope: SessionScope, baseline: UInt64?, movingDraftFrom agentID: String? = nil
   ) async {
+    let id = scope.id
     // A queued input does not start a turn immediately, so it has no send baseline.
-    let intent = PendingChatSubmission(id: UUID(), text: text, queued: baseline == nil)
+    let intent = PendingChatSubmission(id: UUID(), text: text, queued: baseline == nil,
+      generation: scope.wireGeneration)
     do {
       let files = try NewAgentDrafts(profile: LocalHost.profileURL())
       // Preserve the exact draft and receipt key before putting anything on the wire.
@@ -728,26 +859,29 @@ final class ChatStore: ObservableObject {
     do {
       try await host.withClient { client, _ in
         if intent.isQueued {
-          try client.queueText(sessionId: id, text: text, submissionID: intent.id)
+          try client.queueText(sessionId: id, text: text, submissionID: intent.id, generation: scope.wireGeneration)
         } else {
-          try client.submit(sessionId: id, text: text, submissionID: intent.id)
+          try client.submit(sessionId: id, text: text, submissionID: intent.id, generation: scope.wireGeneration)
         }
       }
     } catch is ChatSubmissionOutcomeUnknown {
-      await checkSubmission(intent, sessionID: id)
+      await checkSubmission(intent, scope: scope)
       return
     } catch {
+      guard isCurrent(scope), pendingSubmissions[id] == intent else { return }
       do { try removeSubmission(for: id) }
       catch { self.error = Self.describe(error); return }
       self.error = Self.describe(error)
       return
     }
+    guard isCurrent(scope) else { return }
     if let baseline { recordAcceptedSend(id, baseline: baseline) }
-    do { try settleSubmission(intent, sessionID: id) }
+    do { try settleSubmission(intent, scope: scope) }
     catch { self.error = Self.describe(error) }
   }
 
-  private func beginCompaction(sessionID id: String, text: String) async {
+  private func beginCompaction(scope: SessionScope, text: String) async {
+    let id = scope.id
     busy = true
     submitting = true
     error = nil
@@ -757,29 +891,30 @@ final class ChatStore: ObservableObject {
       busy = false
     }
     do {
-      let sequence = try await host.withClient { client, _ in try client.beginCompaction(sessionId: id) }
+      let sequence = try await host.withClient { client, _ in
+        try client.beginCompaction(sessionId: id, generation: scope.wireGeneration)
+      }
+      guard isCurrent(scope) else { return }
       compactions[id] = Compaction(sequence: sequence)
       if (drafts[id] ?? "") == text { saveDraft("", for: id) }
     } catch {
       // No receipt: leave the command in the draft. Observing an active command later
       // lets the user stop it but does not prove this request was accepted.
-      if selectedSessionID == id { self.error = Self.describe(error) }
+      if isWatching(scope) { self.error = Self.describe(error) }
     }
   }
 
-  func recheckSubmission(sessionID: String) async {
-    guard ready, !busy, !checkingReceipt, selectedSessionID == sessionID else { return }
-    if let intent = pendingSubmissions[sessionID] {
-      await checkSubmission(intent, sessionID: sessionID)
-    } else if unreadableSubmissions.contains(sessionID) {
-      loadSubmission(for: sessionID)
-      if let intent = pendingSubmissions[sessionID] { await checkSubmission(intent, sessionID: sessionID) }
-    }
+  func recheckSubmission(_ session: ChatSession) async {
+    let scope = SessionScope(session)
+    guard ready, !busy, !checkingReceipt, selectedScope == scope else { return }
+    if unreadableSubmissions.contains(scope.id) { loadSubmission(for: scope.id) }
+    if let intent = pendingSubmissions[scope.id] { await checkSubmission(intent, scope: scope) }
   }
 
-  func releaseUnconfirmedDraft(sessionID: String) {
-    guard ready, !busy, !checkingReceipt, selectedSessionID == sessionID, hasUnconfirmedSubmission else { return }
-    do { try removeSubmission(for: sessionID) }
+  func releaseUnconfirmedDraft(_ session: ChatSession) {
+    let scope = SessionScope(session)
+    guard ready, !busy, !checkingReceipt, selectedScope == scope, hasUnconfirmedSubmission else { return }
+    do { try removeSubmission(for: scope.id) }
     catch { self.error = Self.describe(error) }
   }
 
@@ -793,21 +928,23 @@ final class ChatStore: ObservableObject {
     }
   }
 
-  private func checkSubmission(_ intent: PendingChatSubmission, sessionID id: String) async {
-    guard ready, !checkingReceipt else { return }
+  private func checkSubmission(_ intent: PendingChatSubmission, scope: SessionScope) async {
+    guard ready, !checkingReceipt, isCurrent(scope), intent.belongs(to: scope.wireGeneration) else { return }
     checkingReceipt = true
     defer { checkingReceipt = false }
     let receipt = try? await host.withClient { client, _ in
-      try client.submissionReceipt(sessionId: id, submissionID: intent.id, queued: intent.isQueued)
+      try client.submissionReceipt(sessionId: scope.id, submissionID: intent.id, queued: intent.isQueued,
+        generation: scope.wireGeneration)
     }
     // An unavailable read says nothing about the mutation. Never submit again here.
-    guard receipt != nil else { return }
-    do { try settleSubmission(intent, sessionID: id) }
-    catch { if selectedSessionID == id { self.error = Self.describe(error) } }
+    guard receipt != nil, !Task.isCancelled else { return }
+    do { try settleSubmission(intent, scope: scope) }
+    catch { if isWatching(scope) { self.error = Self.describe(error) } }
   }
 
-  private func settleSubmission(_ intent: PendingChatSubmission, sessionID id: String) throws {
-    guard pendingSubmissions[id] == intent else { return }
+  private func settleSubmission(_ intent: PendingChatSubmission, scope: SessionScope) throws {
+    let id = scope.id
+    guard isCurrent(scope), intent.belongs(to: scope.wireGeneration), pendingSubmissions[id] == intent else { return }
     let files = try NewAgentDrafts(profile: LocalHost.profileURL())
     // Clear the draft first. A crash before removing the intent can be settled again.
     if try intent.clearMatchingDraft(in: files, sessionID: id, currentText: drafts[id]) {
@@ -830,19 +967,20 @@ final class ChatStore: ObservableObject {
     if historySessionID == id { generating = true }
   }
 
-  func stop() async {
-    guard ready, !busy, historySessionID == selectedSessionID,
-      let id = selectedSessionID, generating || compacting
-    else { return }
+  func stop(_ session: ChatSession) async {
+    let scope = SessionScope(session)
+    guard !busy, isWatching(scope), generating || compacting else { return }
+    let id = scope.id
     busy = true
     error = nil
     defer { busy = false }
     do {
-      try await host.withClient { client, _ in try client.stop(sessionId: id) }
+      try await host.withClient { client, _ in try client.stop(sessionId: id, generation: scope.wireGeneration) }
+      guard isCurrent(scope) else { return }
       pendingSends[id] = nil
-      approvalRevision &+= 1
-      questionRevision &+= 1
-      if historySessionID == id {
+      if isWatching(scope) {
+        approvalRevision &+= 1
+        questionRevision &+= 1
         approvals = []
         questions = []
       }
@@ -851,8 +989,10 @@ final class ChatStore: ObservableObject {
     }
   }
 
-  func denyApproval(sessionID: String, approvalID: String) async {
-    guard ready, !busy, generating, selectedSessionID == sessionID, historySessionID == sessionID,
+  func denyApproval(session: ChatSession, approvalID: String) async {
+    let scope = SessionScope(session)
+    let sessionID = scope.id
+    guard !busy, generating, isWatching(scope),
       selectedSession?.isArchived == false, approvals.contains(where: { $0.id == approvalID })
     else { return }
     busy = true
@@ -860,29 +1000,35 @@ final class ChatStore: ObservableObject {
     defer { busy = false }
     do {
       try await host.withClient { client, _ in
-        try client.denyApproval(sessionId: sessionID, approvalId: approvalID)
+        try client.denyApproval(sessionId: sessionID, approvalId: approvalID, generation: scope.wireGeneration)
       }
-      approvalRevision &+= 1
-      if historySessionID == sessionID { approvals.removeAll { $0.id == approvalID } }
+      if isWatching(scope) {
+        approvalRevision &+= 1
+        approvals.removeAll { $0.id == approvalID }
+      }
     } catch {
-      if selectedSessionID == sessionID { self.error = Self.describe(error) }
+      if isWatching(scope) { self.error = Self.describe(error) }
     }
   }
 
-  func answerQuestion(sessionID: String, pending: ChatPendingQuestion,
+  func answerQuestion(session: ChatSession, pending: ChatPendingQuestion,
     answers: [ChatQuestionAnswer]) async throws
   {
-    guard ready, !busy, generating, selectedSessionID == sessionID, historySessionID == sessionID,
+    let scope = SessionScope(session)
+    let sessionID = scope.id
+    guard !busy, generating, isWatching(scope),
       selectedSession?.isArchived == false, questions.contains(pending)
     else { throw AgentCreationError.questionUnavailable }
     busy = true
     defer { busy = false }
     try await host.withClient { client, _ in
       try client.respondToQuestion(sessionId: sessionID, requestId: pending.requestId,
-        callId: pending.callId, answers: answers)
+        callId: pending.callId, answers: answers, generation: scope.wireGeneration)
     }
-    questionRevision &+= 1
-    if historySessionID == sessionID { questions.removeAll { $0.id == pending.id } }
+    if isWatching(scope) {
+      questionRevision &+= 1
+      questions.removeAll { $0.id == pending.id }
+    }
   }
 
   private struct UsageRevision: Equatable {
@@ -891,10 +1037,11 @@ final class ChatStore: ObservableObject {
     let isRunning: Bool
   }
 
-  /// History is durable, paged and authoritative. Poll faster during generation;
-  /// selecting another session cancels the old watcher and loads its own history.
-  func watch(_ id: String?) async {
-    guard !Task.isCancelled, selectedSessionID == id else { return }
+  /// History is durable, paged and authoritative. Every watcher owns one
+  /// product generation, including its cursor, tools, and receipt lookups.
+  func watch(_ id: String?, revision: Int) async {
+    guard !Task.isCancelled, selectedSessionID == id, watchVersion == revision else { return }
+    let scope = selectedScope
     if let id, ready, drafts[id] == nil {
       do {
         drafts[id] = try NewAgentDrafts(profile: LocalHost.profileURL()).read(.session(id))
@@ -903,40 +1050,26 @@ final class ChatStore: ObservableObject {
         draftErrors[id] = Self.describe(NewAgentDrafts.DraftError.unavailable)
       }
     }
+    invalidateHistory()
     draft = id.flatMap { drafts[$0] } ?? ""
-    historySessionID = id
-    messages = []
-    tools = []
-    toolRows.removeAll()
-    toolActivityTruncated = false
-    questions = []
-    approvals = []
-    queuedInputs = nil
-    queueCapacity = nil
-    queueReceiptsSupported = false
-    queueEditingSupported = false
-    contextUsage = nil
-    cursor = 0
-    failure = nil
-    liveText = nil
+    historyScope = scope
     generating = id.flatMap { pendingSends[$0] } != nil
-    loadingHistory = id != nil
-    guard let id, ready else { return }
+    guard let id, let scope, isWatching(scope) else { return }
+    func watchIsCurrent() -> Bool { !Task.isCancelled && watchVersion == revision && isWatching(scope) }
     loadSubmission(for: id)
     loadQueuedEdit(id)
     var checkedReceipt = false
     var checkedQueueEdit = false
     var measuredRevision: UsageRevision?
     do {
-      while !Task.isCancelled && selectedSessionID == id {
+      while watchIsCurrent() {
         let after = cursor
         let approvalSnapshot = approvalRevision
         let questionSnapshot = questionRevision
         let page = try await host.withClient { client, _ in
-          try client.history(sessionId: id, after: after)
+          try client.history(sessionId: id, after: after, generation: scope.wireGeneration)
         }
-        try Task.checkCancellation()
-        guard selectedSessionID == id else { return }
+        guard watchIsCurrent() else { return }
         if !page.messages.isEmpty {
           var indexed = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
           for message in page.messages { indexed[message.id] = message }
@@ -987,10 +1120,9 @@ final class ChatStore: ObservableObject {
             measuredRevision = nil
           } else if let current = compactions[id], current.status == .pending {
             let status = try? await host.withClient { client, _ in
-              try client.compactionStatus(sessionId: id, sequence: current.sequence)
+              try client.compactionStatus(sessionId: id, sequence: current.sequence, generation: scope.wireGeneration)
             }
-            try Task.checkCancellation()
-            guard ready, selectedSessionID == id else { return }
+            guard watchIsCurrent() else { return }
             if let status, compactions[id] == current {
               compactions[id]?.status = status
               measuredRevision = nil
@@ -1000,17 +1132,15 @@ final class ChatStore: ObservableObject {
           if !checkedReceipt, !busy, !checkingReceipt {
             checkedReceipt = true
             if let intent = pendingSubmissions[id] {
-              await checkSubmission(intent, sessionID: id)
-              try Task.checkCancellation()
-              guard ready, selectedSessionID == id else { return }
+              await checkSubmission(intent, scope: scope)
+              guard watchIsCurrent() else { return }
             }
           }
           if !checkedQueueEdit, !busy, !checkingQueueEdit, queueEditingSupported {
             checkedQueueEdit = true
             if pendingQueueEdits[id] != nil {
-              await checkQueuedEdit(sessionID: id)
-              try Task.checkCancellation()
-              guard ready, selectedSessionID == id else { return }
+              await checkQueuedEdit(scope: scope)
+              guard watchIsCurrent() else { return }
             }
           }
           // Statistics may advance the event cursor themselves. Only remeasure when
@@ -1023,9 +1153,10 @@ final class ChatStore: ObservableObject {
             // Don't delay a live stream for an estimate. A stats timeout is
             // independent of the chat connection and is not a send failure.
             if !revision.isRunning {
-              let usage = try? await host.withClient { client, _ in try client.contextUsage(sessionId: id) }
-              try Task.checkCancellation()
-              guard ready, selectedSessionID == id else { return }
+              let usage = try? await host.withClient { client, _ in
+                try client.contextUsage(sessionId: id, generation: scope.wireGeneration)
+              }
+              guard watchIsCurrent() else { return }
               if selectedSession?.model == revision.model, !generating, !compacting {
                 contextUsage = usage
               } else {
@@ -1039,7 +1170,11 @@ final class ChatStore: ObservableObject {
     } catch is CancellationError {
       // Switching sessions or reconnecting cancels the old watcher.
     } catch {
-      guard !Task.isCancelled, selectedSessionID == id else { return }
+      guard watchIsCurrent() else { return }
+      // A stale-generation failure can arrive without an event from the old
+      // physical timeline. Resolve the public row once; never reuse its old cursor.
+      try? await refreshSessions()
+      guard watchIsCurrent() else { return }
       questions = []
       approvals = []
       queuedInputs = nil
@@ -1051,11 +1186,13 @@ final class ChatStore: ObservableObject {
   }
 
   private enum AgentCreationError: LocalizedError {
-    case unavailable, questionUnavailable
+    case unavailable, questionUnavailable, conversationChanged
     var errorDescription: String? {
       switch self {
       case .unavailable:
         return NSLocalizedString("Connect to the host and wait for the current operation before managing agents.", comment: "")
+      case .conversationChanged:
+        return NSLocalizedString("The conversation has changed. Open the action again using the latest history.", comment: "")
       case .questionUnavailable:
         return NSLocalizedString("This question is no longer available. Check the conversation for the current request.", comment: "")
       }

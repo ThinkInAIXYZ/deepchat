@@ -6,13 +6,17 @@ struct PendingQueuedEdit: Codable, Equatable {
   let operationID: UUID
   let inputID: String
   let text: String
+  let generation: UInt64?
   private(set) var conflicted: Bool?
 
-  init(operationID: UUID, inputID: String, text: String) {
+  init(operationID: UUID, inputID: String, text: String, generation: UInt64? = nil) {
     self.operationID = operationID
+    self.generation = generation
     self.inputID = inputID
     self.text = text
   }
+
+  func belongs(to generation: UInt64?) -> Bool { (self.generation ?? 0) == (generation ?? 0) }
 
   mutating func markConflicted() { conflicted = true }
 

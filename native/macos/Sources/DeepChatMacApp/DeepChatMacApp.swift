@@ -91,7 +91,7 @@ private struct QuestionIdentity: Hashable {
 }
 
 private struct ForkMessage {
-  let sessionID: String
+  let session: ChatSession
   let messageID: String
   let retry: Bool
   let expectedHead: UInt64
@@ -119,14 +119,15 @@ private struct ChatWindow: View {
   @State private var renaming: ChatSession?
   @State private var newTitle = ""
   @State private var deleting: ChatSession?
-  @State private var releasingDraftFor: String?
-  @State private var discardingQueueEditFor: String?
+  @State private var releasingDraftFor: ChatSession?
+  @State private var discardingQueueEditFor: ChatSession?
   @State private var showsConversationSearch = false
   @State private var showsFind = false
   @State private var findFocusRequest: UInt64 = 0
   @State private var showsWorkspaceFiles = false
 
   var body: some View {
+    let watch = WatchIdentity(session: store.selectedSessionID, revision: store.watchVersion, ready: store.ready)
     HSplitView {
       sidebar.frame(minWidth: 202, idealWidth: ChatMetrics.sidebarWidth, maxWidth: 260)
       VStack(spacing: 0) {
@@ -162,8 +163,8 @@ private struct ChatWindow: View {
       newChat: store.ready && !store.busy ? { beginNewChat() } : nil,
       search: store.ready ? { showsConversationSearch = true } : nil,
       find: canFind ? { openFind() } : nil))
-    .task(id: WatchIdentity(session: store.selectedSessionID, revision: store.watchVersion, ready: store.ready)) {
-      await store.watch(store.selectedSessionID)
+    .task(id: watch) {
+      await store.watch(watch.session, revision: watch.revision)
     }
     .sheet(isPresented: $showsProviders) { ProviderSheet(store: store) }
     .sheet(isPresented: $showsAgents) { AgentSheet(store: store) }
@@ -182,14 +183,21 @@ private struct ChatWindow: View {
       showsFind = false
       forkingMessage = nil
       releasingDraftFor = nil
+      discardingQueueEditFor = nil
       skillReview = nil
+    }
+    .onChange(of: store.selectedSession?.generation ?? 0) { _ in
+      showsFind = false
+      forkingMessage = nil
+      releasingDraftFor = nil
+      discardingQueueEditFor = nil
     }
     .confirmationDialog(forkingMessage?.retry == true ? Text("Retry in a New Chat?") : Text("Edit in a New Chat?"), isPresented: Binding(
       get: { forkingMessage != nil }, set: { if !$0 { forkingMessage = nil } }
     ), titleVisibility: .visible, presenting: forkingMessage) { target in
       Button("Create Draft") {
         Task {
-          await store.forkDraft(sessionID: target.sessionID, messageID: target.messageID,
+          await store.forkDraft(target.session, messageID: target.messageID,
             retry: target.retry, expectedHead: target.expectedHead)
         }
       }
@@ -207,7 +215,7 @@ private struct ChatWindow: View {
       Button("Cancel", role: .cancel) {}
       Button("Delete Chat", role: .destructive) {
         Task {
-          do { try await store.deleteSession(session.id) }
+          do { try await store.deleteSession(session) }
           catch { store.error = ChatStore.describe(error) }
         }
       }
@@ -216,16 +224,16 @@ private struct ChatWindow: View {
     }
     .confirmationDialog("Unlock This Draft?", isPresented: Binding(
       get: { releasingDraftFor != nil }, set: { if !$0 { releasingDraftFor = nil } }
-    ), titleVisibility: .visible, presenting: releasingDraftFor) { id in
-      Button("Unlock Draft") { store.releaseUnconfirmedDraft(sessionID: id) }
+    ), titleVisibility: .visible, presenting: releasingDraftFor) { session in
+      Button("Unlock Draft") { store.releaseUnconfirmedDraft(session) }
       Button("Cancel", role: .cancel) {}
     } message: { _ in
       Text("The original message may already have been received. Unlocking does not send it again. Check the conversation before sending.")
     }
     .confirmationDialog("Discard Saved Queue Edit?", isPresented: Binding(
       get: { discardingQueueEditFor != nil }, set: { if !$0 { discardingQueueEditFor = nil } }
-    ), titleVisibility: .visible, presenting: discardingQueueEditFor) { id in
-      Button("Discard Saved Edit", role: .destructive) { store.discardQueuedEdit(sessionID: id) }
+    ), titleVisibility: .visible, presenting: discardingQueueEditFor) { session in
+      Button("Discard Saved Edit", role: .destructive) { store.discardQueuedEdit(session) }
       Button("Cancel", role: .cancel) {}
     } message: { _ in
       Text("This only discards the local copy. It does not change the queue or undo an edit already accepted by the host.")
@@ -241,7 +249,7 @@ private struct ChatWindow: View {
             let title = newTitle
             renaming = nil
             Task {
-              do { try await store.renameSession(session.id, title: title) }
+              do { try await store.renameSession(session, title: title) }
               catch { store.error = ChatStore.describe(error) }
             }
           }
@@ -593,7 +601,7 @@ private struct ChatWindow: View {
     }
     Button(session.isArchived ? "Restore Chat" : "Archive Chat") {
       Task {
-        do { try await store.setSessionArchived(session.id, archived: !session.isArchived) }
+        do { try await store.setSessionArchived(session, archived: !session.isArchived) }
         catch { store.error = ChatStore.describe(error) }
       }
     }
@@ -618,7 +626,7 @@ private struct ChatWindow: View {
         let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
         Button {
           Task {
-            do { try await store.setSessionModel(session.id, model: model) }
+            do { try await store.setSessionModel(session, model: model) }
             catch { store.error = ChatStore.describe(error) }
           }
         } label: {
@@ -653,6 +661,7 @@ private struct ChatWindow: View {
   }
 
   private func chat(_ session: ChatSession) -> some View {
+    let identity = ChatStore.SessionScope(session)
     let workspace = session.cwd.isEmpty ? nil : workspaceName(session.cwd)
     let agent = store.agents.first { $0.id == store.owner(of: session) }
     let isLoading = store.loadingHistory || store.historySessionID != session.id
@@ -690,21 +699,21 @@ private struct ChatWindow: View {
             generating: store.generating, failure: store.failure,
             onFork: store.forkHead != nil ? { message in
               guard let head = store.forkHead else { return }
-              forkingMessage = ForkMessage(sessionID: session.id, messageID: message.id,
+              forkingMessage = ForkMessage(session: session, messageID: message.id,
                 retry: message.role == "assistant", expectedHead: head)
             } : nil, onBranch: store.forkHead != nil ? { message in
               guard let head = store.forkHead else { return }
-              Task { await store.branchFromReply(sessionID: session.id, messageID: message.id,
+              Task { await store.branchFromReply(session, messageID: message.id,
                 expectedHead: head) }
             } : nil, showsFind: $showsFind, findFocusRequest: findFocusRequest)
-            .id(session.id)
+            .id(identity)
         }
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 8) {
           if let approval = store.approvals.first, !isLoading, !session.isArchived {
             ToolApprovalDock(toolName: approval.toolName, canDeny: !store.busy) {
-              Task { await store.denyApproval(sessionID: session.id, approvalID: approval.id) }
+              Task { await store.denyApproval(session: session, approvalID: approval.id) }
             }
             .id(approval.id)
             .frame(maxWidth: ChatMetrics.contentWidth)
@@ -712,7 +721,7 @@ private struct ChatWindow: View {
           }
           if let pending = store.questions.first, !isLoading, !session.isArchived {
             AgentQuestionDock(pending: pending, canAnswer: !store.busy && store.generating) { answers in
-              try await store.answerQuestion(sessionID: session.id, pending: pending, answers: answers)
+              try await store.answerQuestion(session: session, pending: pending, answers: answers)
             }
             .id(QuestionIdentity(sessionID: session.id, requestID: pending.id))
             .frame(maxWidth: ChatMetrics.contentWidth)
@@ -721,9 +730,9 @@ private struct ChatWindow: View {
           if !isLoading {
             ChatQueueView(inputs: store.queuedInputs ?? [], capacity: store.queueCapacity,
               canChange: store.canChangeQueuedInputs, editableInputID: store.editableQueuedInputID,
-              remove: { inputID in Task { await store.removeQueuedInput(inputID, sessionID: session.id) } },
-              save: { inputID, text in await store.editQueuedInput(inputID, text: text, sessionID: session.id) })
-            .id(session.id)
+              remove: { inputID in Task { await store.removeQueuedInput(inputID, session: session) } },
+              save: { inputID, text in await store.editQueuedInput(inputID, text: text, session: session) })
+            .id(identity)
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
             if store.pendingQueueEdit != nil || store.queueEditUnavailable { queuedEditNotice(session) }
@@ -742,13 +751,17 @@ private struct ChatWindow: View {
           }
           if store.hasUnconfirmedSubmission, !isLoading {
             VStack(alignment: .leading, spacing: 6) {
-              Label("Message not confirmed. The draft is saved.", systemImage: "exclamationmark.circle")
+              Label(store.submissionFromEarlierGeneration
+                ? "The saved draft belongs to earlier history. Its submission could not be confirmed."
+                : "Message not confirmed. The draft is saved.", systemImage: "exclamationmark.circle")
               HStack {
-                Button(store.checkingReceipt ? "Checking…" : "Check Status") {
-                  Task { await store.recheckSubmission(sessionID: session.id) }
+                if !store.submissionFromEarlierGeneration {
+                  Button(store.checkingReceipt ? "Checking…" : "Check Status") {
+                    Task { await store.recheckSubmission(session) }
+                  }
                 }
                 if !session.isArchived {
-                  Button("Unlock Draft…") { releasingDraftFor = session.id }
+                  Button("Unlock Draft…") { releasingDraftFor = session }
                 }
               }
               .disabled(store.busy || store.checkingReceipt)
@@ -763,7 +776,10 @@ private struct ChatWindow: View {
             .padding(.horizontal, 26)
           ChatComposer(text: Binding(
               get: { store.historySessionID == session.id ? store.draft : "" },
-              set: { store.updateDraft($0, sessionID: session.id) }
+              set: { text in
+                guard store.selectedSession.map(ChatStore.SessionScope.init) == identity else { return }
+                store.updateDraft(text, sessionID: session.id)
+              }
             ),
             placeholder: session.isArchived ? "This chat is archived" : "Message DeepChat",
             state: composerState(session, isLoading: isLoading), returnSends: true, workspaceName: workspace,
@@ -777,9 +793,9 @@ private struct ChatWindow: View {
             allowsAttachment: store.canAttachDocument && readingAttachment == nil && store.draftAttachment == nil,
             onAttach: { chooseAttachment(.session(session.id), supportsImages: store.currentModelSupportsImages) },
             queuesWhileStreaming: store.generating && !store.compacting,
-            onQueue: store.canQueueText ? { Task { await store.queueText() } } : nil,
+            onQueue: store.canQueueText ? { Task { await store.queueText(session) } } : nil,
             onAcceptSuggestion: skillSuggestion,
-            onSend: { Task { await store.send() } }, onStop: { Task { await store.stop() } },
+            onSend: { Task { await store.send(session) } }, onStop: { Task { await store.stop(session) } },
             onDropFile: { prepareAttachment($0, target: .session(session.id)) })
             .id(session.id)
             .disabled(store.busy)
@@ -1002,7 +1018,8 @@ private struct ChatWindow: View {
   }
 
   private func canExportTranscript(_ session: ChatSession) -> Bool {
-    store.historySessionID == session.id && !store.loadingHistory && !store.messages.isEmpty
+    store.selectedSession.map(ChatStore.SessionScope.init) == ChatStore.SessionScope(session)
+      && store.historySessionID == session.id && !store.loadingHistory && !store.messages.isEmpty
   }
 
   private func transcriptExportMenu(_ session: ChatSession) -> some View {
@@ -1046,8 +1063,13 @@ private struct ChatWindow: View {
   private func queuedEditNotice(_ session: ChatSession) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       if let edit = store.pendingQueueEdit {
-        Label(store.queueEditConflicted ? "Queue changed. The edit was not applied." : "Queue edit not confirmed.",
-          systemImage: "exclamationmark.circle")
+        if store.queueEditFromEarlierGeneration {
+          Label("The saved edit belongs to earlier history. Its status could not be confirmed.",
+            systemImage: "exclamationmark.circle")
+        } else {
+          Label(store.queueEditConflicted ? "Queue changed. The edit was not applied." : "Queue edit not confirmed.",
+            systemImage: "exclamationmark.circle")
+        }
         DisclosureGroup("Saved Edit") {
           ScrollView {
             Text(verbatim: edit.text)
@@ -1063,10 +1085,10 @@ private struct ChatWindow: View {
       HStack {
         if store.canCheckQueuedEdit {
           Button(store.checkingQueueEdit ? "Checking…" : "Check Edit Status") {
-            Task { await store.checkQueuedEdit(sessionID: session.id) }
+            Task { await store.checkQueuedEdit(session) }
           }
         }
-        Button("Discard Saved Edit…") { discardingQueueEditFor = session.id }
+        Button("Discard Saved Edit…") { discardingQueueEditFor = session }
       }
       .disabled(store.busy || store.checkingQueueEdit)
     }
