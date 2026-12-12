@@ -211,7 +211,7 @@ export class FastGptKnowledgeServer {
         return {
           title: record.sourceName || '未知文档',
           documentId: record.sourceId,
-          content: record.q,
+          content: record.a ? `${record.q}\n${record.a}` : record.q,
           score: record.score.length > 0 ? record.score[0].value : 0
         }
       })
