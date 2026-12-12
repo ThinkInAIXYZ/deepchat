@@ -49,7 +49,7 @@ struct MCPServersSheet: View {
     .task(id: refresh) {
       state = .loading
       do {
-        let servers = try await host.withClient { client, _ in try client.mcpServers() }
+        let servers = try await host.mcpServers()
         if !Task.isCancelled { state = .loaded(servers) }
       } catch {
         if !Task.isCancelled { state = .failed }

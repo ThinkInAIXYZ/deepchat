@@ -71,12 +71,25 @@ func listsGlobalMCPMetadataWithoutConnecting() throws {
 
     let peer = try RawDesktopPeer(launcher, capabilities: ["chat"])
     try peer.send(.chat(requestId: "catalog", action: .listMcpServers))
+    try peer.send(.ping(requestId: "pipelined"))
     let raw = try peer.receive()
+    #expect(try JSONDecoder().decode(HostResponse.self, from: peer.receive()) == .pong(requestId: "pipelined"))
     try peer.close()
     let frame = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
     let entries = try #require(frame["result"] as? [[String: Any]])
     #expect(entries.count == rows.count && entries.allSatisfy { Set($0.keys) == ["id", "source", "enabled", "transport"] })
     #expect(!String(decoding: raw, as: UTF8.self).contains("fixture-"))
+
+    let read = try RawDesktopPeer(launcher, capabilities: ["mcp_catalog_read_once"])
+    try read.send(.chat(requestId: "write", action: .deleteSession(sessionId: "absent")))
+    guard case .error(.invalidRequest, _) = try JSONDecoder().decode(HostResponse.self, from: read.receive()) else {
+      Issue.record("The catalog connection must reject mutations before dispatch")
+      return
+    }
+    try read.send(.chat(requestId: "once", action: .listMcpServers))
+    #expect(try JSONDecoder().decode(HostResponse.self, from: read.receive()) == .chatResult(
+      requestId: "once", result: .listMcpServers(rows)))
+    try read.close()
 
     launcher.stop()
     let root = URL(fileURLWithPath: launcher.socketPath).deletingLastPathComponent()

@@ -63,6 +63,58 @@ private final class SilentUnixServer {
   }
 }
 
+@Test func cancellingCatalogRefreshClosesItsSocketAndSkipsSupersededReads() async throws {
+  let path = "/tmp/dc-refresh-\(UUID().uuidString.prefix(8)).sock"
+  let server = try SilentUnixServer(path: path)
+  let queue = DispatchQueue(label: "catalog-fixture")
+  let launcher = HostLauncher(binaryPath: "/usr/bin/false", socketPath: path)
+  let first = Task.detached { try await MCPCatalogRead.fetch(on: queue) { launcher } }
+  defer { first.cancel() }
+  var listener = pollfd(fd: server.descriptor, events: Int16(POLLIN), revents: 0)
+  try #require(poll(&listener, 1, 3000) == 1)
+  let peer = try server.acceptConnection()
+  defer { try? peer.close() }
+  var timeout = timeval(tv_sec: 3, tv_usec: 0)
+  try #require(setsockopt(peer.fileDescriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+    socklen_t(MemoryLayout<timeval>.size)) == 0)
+
+  func readExactly(_ length: Int) throws -> Data {
+    var data = Data()
+    while data.count < length {
+      guard let part = try peer.read(upToCount: length - data.count), !part.isEmpty else {
+        throw HostConnectionError.closed
+      }
+      data.append(part)
+    }
+    return data
+  }
+  func request() throws -> HostRequest {
+    let length = try readExactly(4).reduce(0) { ($0 << 8) | Int($1) }
+    try #require(length <= HostProtocol.maxFrameBytes)
+    return try JSONDecoder().decode(HostRequest.self, from: readExactly(length))
+  }
+  guard case .handshake(let hello) = try request() else { Issue.record("Missing handshake"); return }
+  #expect(hello.capabilityScope == ["mcp_catalog_read_once"])
+  try peer.write(contentsOf: FrameCodec.encode(HostResponse.handshake(HandshakeResponse(
+    protocolVersion: HostProtocol.version, hostVersion: "test", capabilities: hello.capabilityScope,
+    nonce: hello.nonce))))
+  guard case .chat(_, .listMcpServers, nil) = try request() else { Issue.record("Missing catalog request"); return }
+
+  // The first query occupies the serial host queue until this peer sends a reply or sees EOF.
+  let next = Task.detached {
+    try await MCPCatalogRead.fetch(on: queue) {
+      Issue.record("A superseded refresh looked up the host")
+      return launcher
+    }
+  }
+  next.cancel()
+  first.cancel()
+  #expect(try peer.read(upToCount: 1)?.isEmpty ?? true)
+  await #expect(throws: CancellationError.self) { try await first.value }
+  await #expect(throws: CancellationError.self) { try await next.value }
+  #expect(poll(&listener, 1, 0) == 0)
+}
+
 @Test func fragmentProgressDoesNotExtendRequestDeadline() throws {
   let path = "/tmp/dc-deadline-\(UUID().uuidString.prefix(8)).sock"
   let server = try SilentUnixServer(path: path)

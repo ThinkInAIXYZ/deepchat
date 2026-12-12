@@ -41,6 +41,13 @@ final class LocalHost: @unchecked Sendable {
     }
   }
 
+  func mcpServers() async throws -> [ChatMCPServer] {
+    try await MCPCatalogRead.fetch(on: queue) {
+      guard let launcher = self.launcher, launcher.isRunning else { throw LocalHostError.hostNotRunning }
+      return launcher
+    }
+  }
+
   func shutdown(_ finished: @escaping @Sendable () -> Void) {
     queue.async {
       self.stop()

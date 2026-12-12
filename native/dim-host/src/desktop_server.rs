@@ -299,14 +299,24 @@ async fn handle_connection(
                 request_id,
                 action,
                 generation,
-            } if session.can_chat() && chat.is_some() => {
+            } if chat.is_some()
+                && (session.can_chat() || session.reads_one_mcp_catalog(&action)) =>
+            {
+                let one_read = session.reads_one_mcp_catalog(&action);
                 let result_kind = action.result_kind();
-                let response = match chat
+                let operation = chat
                     .as_ref()
                     .unwrap()
-                    .execute(&request_id, action, generation)
-                    .await
-                {
+                    .execute(&request_id, action, generation);
+                let result = if one_read {
+                    let Some(result) = catalog_while_connected(&mut stream, operation).await else {
+                        return Ok(());
+                    };
+                    result
+                } else {
+                    operation.await
+                };
+                let response = match result {
                     Ok(result) => Response::ChatResult {
                         request_id,
                         result_kind,
@@ -317,7 +327,7 @@ async fn handle_connection(
                         message: message.into(),
                     },
                 };
-                (response, false)
+                (response, one_read)
             }
             other => session.dispatch(other),
         };
@@ -326,6 +336,20 @@ async fn handle_connection(
             return Ok(());
         }
         request = read_frame(&mut stream).await?;
+    }
+}
+
+/// The one-shot catalog scope has no next frame. EOF, a read error, or pipelined data
+/// releases the pending query and its cancellation guard. Legacy streams can half-close
+/// or pipeline requests, so only the explicitly negotiated catalog read uses this race.
+async fn catalog_while_connected<T>(
+    stream: &mut UnixStream,
+    query: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stream.read_u8() => None,
+        result = query => Some(result),
     }
 }
 
@@ -585,6 +609,30 @@ mod tests {
         let mut payload = vec![0; length];
         stream.read_exact(&mut payload).await.unwrap();
         serde_json::from_slice(&payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn disconnect_drops_an_in_flight_catalog_waiter() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            let (started, waiting) = tokio::sync::oneshot::channel();
+            let cancel = CancellationToken::new();
+            let guard = cancel.clone().drop_guard();
+            let waiter = tokio::spawn(async move {
+                catalog_while_connected(&mut server, async move {
+                    let _guard = guard;
+                    started.send(()).unwrap();
+                    std::future::pending::<()>().await
+                })
+                .await
+            });
+            waiting.await.unwrap();
+            drop(client);
+            assert_eq!(waiter.await.unwrap(), None);
+            assert!(cancel.is_cancelled());
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

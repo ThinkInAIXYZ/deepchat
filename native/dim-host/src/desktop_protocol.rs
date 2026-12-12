@@ -619,6 +619,10 @@ impl<'a> Session<'a> {
         self.granted("chat")
     }
 
+    pub fn reads_one_mcp_catalog(&self, action: &ChatAction) -> bool {
+        matches!(action, ChatAction::ListMcpServers) && self.granted(MCP_CATALOG_READ_ONCE)
+    }
+
     /// Returns the response and whether the connection must close after sending it.
     pub fn dispatch(&mut self, request: Request) -> (Response, bool) {
         match request {
@@ -661,6 +665,8 @@ fn unauthorized() -> Response {
     }
 }
 
+const MCP_CATALOG_READ_ONCE: &str = "mcp_catalog_read_once";
+
 fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
         return Response::Error {
@@ -679,6 +685,9 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
     let mut capabilities = vec!["ping".into(), "cancel".into()];
     let requested =
         |scope: &str| events_enabled && request.capability_scope.iter().any(|s| s == scope);
+    if request.capability_scope.len() == 1 && requested(MCP_CATALOG_READ_ONCE) {
+        capabilities.push(MCP_CATALOG_READ_ONCE.into());
+    }
     let chat = requested("chat");
     let events = requested("events.subscribe");
     if events {
