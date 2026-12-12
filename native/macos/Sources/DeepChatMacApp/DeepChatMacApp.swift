@@ -376,8 +376,11 @@ private struct ChatWindow: View {
       session.cwd == privateWorkspace ? "" : session.cwd
     }
     let saved = store.workspaces ?? []
-    let paths = Set(byWorkspace.keys).union(saved.filter { !$0.isArchived }.map(\.path))
-    for path in paths.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+    let savedPaths = saved.filter { !$0.isArchived }.map(\.path)
+    let recentPaths = Set(byWorkspace.keys).subtracting(savedPaths).subtracting([""])
+      .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    let privateGroup = byWorkspace[""] == nil ? [] : [""]
+    for path in privateGroup + savedPaths + recentPaths {
       let rows = (byWorkspace[path] ?? []).filter { !store.isPinned($0.id) }.map(sidebarRow)
       let workspacePath = path.hasPrefix("/") && store.workspaces != nil
         && !saved.contains(where: { $0.path == path && $0.isArchived }) ? path : nil

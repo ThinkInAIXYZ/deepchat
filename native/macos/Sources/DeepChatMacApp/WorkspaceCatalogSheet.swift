@@ -16,8 +16,9 @@ struct WorkspaceCatalogSheet: View {
           Text("No saved workspaces.").foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+          let active = entries.filter { !$0.isArchived }
           List {
-            ForEach(entries, id: \.id) { entry in
+            ForEach(active + entries.filter(\.isArchived)) { entry in
               HStack {
                 VStack(alignment: .leading, spacing: 4) {
                   Text(verbatim: entry.displayName).lineLimit(1)
@@ -33,6 +34,11 @@ struct WorkspaceCatalogSheet: View {
                 }
                 Menu {
                   if !entry.isArchived {
+                    Button("Move Up") { store.moveWorkspace(entry.id, up: true) }
+                      .disabled(entry.id == active.first?.id)
+                    Button("Move Down") { store.moveWorkspace(entry.id, up: false) }
+                      .disabled(entry.id == active.last?.id)
+                    Divider()
                     Button(entry.isDefault ? "Clear Default Workspace" : "Set as Default Workspace") {
                       store.setDefaultWorkspace(entry.isDefault ? nil : entry.id)
                     }

@@ -155,6 +155,20 @@ struct WorkspaceCatalog {
     return entries
   }
 
+  func moveActive(_ id: UUID, up: Bool) throws -> [Entry] {
+    var entries = try load()
+    guard let index = entries.firstIndex(where: { $0.id == id }) else { throw CatalogError.missing }
+    guard !entries[index].isArchived else { throw CatalogError.archived }
+    let neighbor = up
+      ? entries.indices[..<index].last(where: { !entries[$0].isArchived })
+      : entries.indices[(index + 1)...].first(where: { !entries[$0].isArchived })
+    if let neighbor {
+      entries.swapAt(index, neighbor)
+      try save(entries)
+    }
+    return entries
+  }
+
   func setArchived(_ archived: Bool, id: UUID) throws -> [Entry] {
     var entries = try load()
     guard let index = entries.firstIndex(where: { $0.id == id }) else { throw CatalogError.missing }

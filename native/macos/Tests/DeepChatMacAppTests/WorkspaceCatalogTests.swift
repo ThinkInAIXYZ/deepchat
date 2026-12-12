@@ -62,6 +62,27 @@ import Testing
   }
 }
 
+@Test func workspaceCatalogPersistsActiveOrderAcrossArchivedFolders() throws {
+  try withCatalogFixture { catalog, directory in
+    let ids = try ["A", "B", "C"].map { name in
+      let url = directory.appendingPathComponent(name)
+      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+      return try catalog.register(url).entry.id
+    }
+    _ = try catalog.setDefault(ids[0])
+    _ = try catalog.setArchived(true, id: ids[1])
+    _ = try catalog.moveActive(ids[2], up: true)
+    let reopened = WorkspaceCatalog(files: catalog.files)
+    let reordered = try reopened.load()
+    #expect(reordered.map(\.id) == ids.reversed())
+    #expect(reordered.first(where: \.isDefault)?.id == ids[0])
+    #expect(try reopened.moveActive(ids[2], up: true) == reordered)
+    #expect(try reopened.moveActive(ids[0], up: false) == reordered)
+    #expect(throws: WorkspaceCatalog.CatalogError.archived) { try reopened.moveActive(ids[1], up: true) }
+    #expect(try reopened.moveActive(ids[2], up: false).map(\.id) == ids)
+  }
+}
+
 @Test func workspaceCatalogNeverAdoptsAReplacementAtASavedPath() throws {
   try withCatalogFixture { catalog, directory in
     let fs = FileManager.default

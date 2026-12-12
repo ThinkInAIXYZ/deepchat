@@ -290,6 +290,10 @@ final class ChatStore: ObservableObject {
     updateWorkspaces { try $0.setDefault(id) }
   }
 
+  func moveWorkspace(_ id: UUID, up: Bool) {
+    updateWorkspaces { try $0.moveActive(id, up: up) }
+  }
+
   func setWorkspaceArchived(_ archived: Bool, id: UUID) {
     updateWorkspaces { try $0.setArchived(archived, id: id) }
   }
