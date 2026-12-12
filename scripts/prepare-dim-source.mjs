@@ -1286,11 +1286,21 @@ for (const [before, after] of [
     throw new Error('Native held queue reorder seam changed')
   inputQueueExpected = inputQueueExpected.replace(before, after)
 }
+const inputQueueWithReorder = inputQueueExpected
+const heldQueueSteer = await readFile(
+  path.join(root, 'resources/dim-sdk/held-queue-steer.rs'),
+  'utf8'
+)
+inputQueueExpected = inputQueueExpected.replace(
+  replaceHeldTailBefore,
+  heldQueueSteer + replaceHeldTailBefore
+)
 const inputQueueCurrent = await readFile(path.join(directory, inputQueueFile), 'utf8')
 if (
   inputQueueCurrent !== inputQueueOriginal &&
   inputQueueCurrent !== inputQueueWithDeletion &&
   inputQueueCurrent !== inputQueueWithEdit &&
+  inputQueueCurrent !== inputQueueWithReorder &&
   inputQueueCurrent !== inputQueueExpected
 )
   throw new Error('Pinned native input queue has unexpected changes')

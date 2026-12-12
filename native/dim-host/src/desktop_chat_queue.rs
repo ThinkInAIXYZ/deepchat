@@ -1,7 +1,10 @@
 //! Desktop text queue. Pending and committed rows follow native input facts.
 #[path = "desktop_chat_queue_move.rs"]
 mod queue_move;
+#[path = "desktop_chat_queue_steer.rs"]
+mod queue_steer;
 pub(super) use queue_move::QueueMove;
+pub(super) use queue_steer::QueueSteer;
 use super::*;
 pub(super) use crate::queue::DESKTOP_CAPACITY as CAPACITY;
 use crate::queue::{
@@ -16,6 +19,7 @@ use dim_agent_runtime::{QueryComparison, QueryEvent};
 use dim_agent_types::AgentEvent;
 use std::collections::HashMap;
 use uuid::Uuid;
+const QUEUED_TEXT_BYTES: usize = 256 * 1024;
 const QUEUE_CHANGED: &str = "This queued message already started or was removed.";
 
 pub(super) fn submission_id(id: uuid::Uuid) -> String {
@@ -48,7 +52,7 @@ impl Chat {
         if text.trim() == "/compact" {
             return reject("Use /compact on its own to compact an existing conversation.");
         }
-        if text.len() > 256 * 1024 || text.trim().is_empty() {
+        if text.len() > QUEUED_TEXT_BYTES || text.trim().is_empty() {
             return reject("Enter a non-empty message under 256 KB.");
         }
         let _mutation = self.chat_mutations.lock().await;

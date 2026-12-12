@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 const INVALID_MOVE: &str = "Invalid queue move identity or order.";
 const MOVE_RECEIPT_ERROR: &str = "Could not verify the saved queue move.";
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -164,7 +164,9 @@ impl<'a> QueueMove<'a> {
         {
             return Ok(Some(false));
         }
-        let Some(sources) = move_sources(store, key, before, self.expected).await? else {
+        let Some(sources) =
+            native_queue_sources(store, key, before, self.expected, editable_text).await?
+        else {
             return Ok(Some(false));
         };
         let expected = self.replacements(key, sources).ok_or(MOVE_RECEIPT_ERROR)?;
@@ -177,11 +179,12 @@ impl<'a> QueueMove<'a> {
 
 /// These immutable source facts support both live admission and cold receipt
 /// verification. Keep auxiliary Electron/import metadata out of native moves.
-async fn move_sources(
+pub(super) async fn native_queue_sources(
     store: &dyn TimelineStore,
     key: &TimelineKey,
     head: u64,
     ids: &[String],
+    valid_text: fn(&str) -> bool,
 ) -> Result<Option<HashMap<String, InputMessageData>>, &'static str> {
     let Some(mut rows) = desktop_chat_retry::events_by_id(
         store,
@@ -208,7 +211,7 @@ async fn move_sources(
         let EventKind::InputMessage(input) = &row.event.kind else {
             return Ok(None);
         };
-        if row.position.sequence <= boundary || !queued_text(input).is_some_and(editable_text) {
+        if row.position.sequence <= boundary || !queued_text(input).is_some_and(valid_text) {
             return Ok(None);
         }
         submissions.push(json!(input.submission_id));
@@ -247,15 +250,33 @@ impl Chat {
             .take_while(|row| row["isRemovable"] == true)
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
-        if !(2..=CAPACITY as usize).contains(&ids.len())
-            || key.branch_id != "main"
-            || self.compactions.check_idle(&key.session_id).is_err()
-            || self.is_archived(&key.session_id).await?
-        {
+        if !(2..=CAPACITY as usize).contains(&ids.len()) {
             return Ok(None);
         }
         ids.reverse();
-        if move_sources(store, key, head, &ids).await?.is_none() {
+        let Some((queue, turn)) = self.held_queue_turn(key, head).await? else {
+            return Ok(None);
+        };
+        if native_queue_sources(store, key, head, &ids, editable_text)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        Ok(queue
+            .can_reorder_held_queue_suffix(head, &turn, &ids)
+            .then_some(turn))
+    }
+
+    pub(super) async fn held_queue_turn(
+        &self,
+        key: &TimelineKey,
+        head: u64,
+    ) -> Result<Option<(Arc<InputQueue>, String)>, &'static str> {
+        if key.branch_id != "main"
+            || self.compactions.check_idle(&key.session_id).is_err()
+            || self.is_archived(&key.session_id).await?
+        {
             return Ok(None);
         }
         let Some((owner, session)) = self.index.session(&key.session_id) else {
@@ -287,9 +308,8 @@ impl Chat {
         Ok((state.phase == LoopPhase::Running
             && publication.sequence() == head
             && publication.failure().is_none()
-            && !publication.has_pending()
-            && queue.can_reorder_held_queue_suffix(head, &turn, &ids))
-        .then_some(turn))
+            && !publication.has_pending())
+        .then_some((queue, turn)))
     }
 
     pub(in crate::desktop_chat) async fn queued_move_status(
@@ -363,7 +383,9 @@ impl Chat {
         {
             return status(false);
         }
-        let Some(sources) = move_sources(&*store, &key, head, plan.expected).await? else {
+        let Some(sources) =
+            native_queue_sources(&*store, &key, head, plan.expected, editable_text).await?
+        else {
             return status(false);
         };
         let replacements = plan.replacements(&key, sources).ok_or(UNAVAILABLE)?;

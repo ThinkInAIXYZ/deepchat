@@ -134,6 +134,11 @@ impl Chat {
         {
             return Err("Queue reordering requires the current conversation generation.");
         }
+        if matches!(action, ChatAction::SteerQueuedText { .. } | ChatAction::QueuedSteerStatus { .. })
+            && generation.is_none()
+        {
+            return Err("Queue steering requires the current conversation generation.");
+        }
         let cancel = CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
         let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
@@ -784,6 +789,14 @@ impl Chat {
             ChatAction::QueuedMoveStatus { session_id, turn_id, expected_suffix, order, operation_id } => {
                 let plan = desktop_chat_queue::QueueMove::new(&operation_id, &turn_id, &expected_suffix, &order)?;
                 self.queued_move_status(&session_id, &plan).await
+            }
+            ChatAction::SteerQueuedText { session_id, turn_id, input_id } => {
+                let plan = desktop_chat_queue::QueueSteer::new(request_id, &turn_id, &input_id)?;
+                self.steer_queued_text(&session_id, &plan, cancel).await
+            }
+            ChatAction::QueuedSteerStatus { session_id, turn_id, input_id, operation_id } => {
+                let plan = desktop_chat_queue::QueueSteer::new(&operation_id, &turn_id, &input_id)?;
+                self.queued_steer_status(&session_id, &plan).await
             }
             ChatAction::Stop {
                 session_id,
@@ -2052,6 +2065,21 @@ impl Chat {
         });
         if let Some(rows) = &queued_inputs {
             page["queueEditingSupported"] = json!(true);
+            if running && !rows.is_empty()
+                && let Ok(Ok(Some((turn, eligible)))) = tokio::time::timeout(
+                    SUBMISSION_RECEIPT_TIMEOUT,
+                    self.steerable_queue_rows(&*store, &key, through, rows),
+                ).await
+            {
+                page["queueSteerTurnId"] = json!(turn);
+                if let Some(display_rows) = page["queuedInputs"].as_array_mut() {
+                    for row in display_rows {
+                        if eligible.iter().any(|id| Some(id.as_str()) == row["id"].as_str()) {
+                            row["isSteerable"] = json!(true);
+                        }
+                    }
+                }
+            }
             if running && rows.len() >= 2
                 && let Ok(Ok(Some(turn))) = tokio::time::timeout(
                     SUBMISSION_RECEIPT_TIMEOUT,

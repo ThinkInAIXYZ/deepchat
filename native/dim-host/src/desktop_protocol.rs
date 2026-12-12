@@ -258,6 +258,17 @@ pub enum ChatAction {
         order: Vec<String>,
         operation_id: String,
     },
+    SteerQueuedText {
+        session_id: String,
+        turn_id: String,
+        input_id: String,
+    },
+    QueuedSteerStatus {
+        session_id: String,
+        turn_id: String,
+        input_id: String,
+        operation_id: String,
+    },
     Stop {
         session_id: String,
         branch_id: String,
@@ -329,6 +340,8 @@ impl ChatAction {
             | Self::QueuedEditStatus { session_id, .. }
             | Self::MoveQueuedText { session_id, .. }
             | Self::QueuedMoveStatus { session_id, .. }
+            | Self::SteerQueuedText { session_id, .. }
+            | Self::QueuedSteerStatus { session_id, .. }
             | Self::Stop { session_id, .. }
             | Self::RespondToQuestion { session_id, .. }
             | Self::DenyApproval { session_id, .. } => Some(session_id),
@@ -382,6 +395,8 @@ impl ChatAction {
             Self::QueuedEditStatus { .. } => ChatResultKind::QueuedEditStatus,
             Self::MoveQueuedText { .. } => ChatResultKind::MoveQueuedText,
             Self::QueuedMoveStatus { .. } => ChatResultKind::QueuedMoveStatus,
+            Self::SteerQueuedText { .. } => ChatResultKind::SteerQueuedText,
+            Self::QueuedSteerStatus { .. } => ChatResultKind::QueuedSteerStatus,
             Self::Stop { .. } => ChatResultKind::Stop,
             Self::RespondToQuestion { .. } => ChatResultKind::RespondToQuestion,
             Self::DenyApproval { .. } => ChatResultKind::DenyApproval,
@@ -446,6 +461,8 @@ pub enum ChatResultKind {
     QueuedEditStatus,
     MoveQueuedText,
     QueuedMoveStatus,
+    SteerQueuedText,
+    QueuedSteerStatus,
     Stop,
     RespondToQuestion,
     DenyApproval,
@@ -657,6 +674,7 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
             "mcp_catalog".into(),
             "chat_history_replacement".into(),
             "chat_queue_reorder".into(),
+            "chat_queue_steer".into(),
         ]);
     }
     Response::Handshake(HandshakeResponse {
