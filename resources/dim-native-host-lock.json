@@ -34,7 +34,15 @@
     },
     {
       "path": "crates/dim-app-server/src/storage/timeline.rs",
-      "sha256": "14cb99850602b2d57efa5a07cc645cab5c3f07d754c072a3def81980e7dd5e57"
+      "sha256": "e39f3429d618202e281d4ca675f102555dc1f66d173be628676329d4a8b45c68"
+    },
+    {
+      "path": "crates/dim-app-server/src/agents.rs",
+      "sha256": "2be372e458c5a6ad03f81f51bfa8ceac1fcd640f31df5c4ae0f355199917ed16"
+    },
+    {
+      "path": "crates/dim-app-server/src/storage/mod.rs",
+      "sha256": "8feca6d5be32a6d025f6777c172bb6ef0be292b092b4d55eeb499299e6b081e5"
     },
     {
       "path": "crates/dim-app-server/src/mcp/temporary.rs",

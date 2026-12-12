@@ -17,6 +17,8 @@ mod desktop_chat;
 #[cfg(unix)]
 mod desktop_compaction;
 mod desktop_events;
+#[cfg(test)]
+mod desktop_history_tests;
 #[cfg(unix)]
 mod desktop_protocol;
 #[cfg(unix)]

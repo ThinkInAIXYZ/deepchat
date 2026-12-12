@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { patchDesktopForkAgents, patchDesktopForkStore } from './dim-desktop-fork-patch.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const lock = JSON.parse(await readFile(path.join(root, 'resources/dim-runtime-lock.json'), 'utf8'))
@@ -173,7 +174,9 @@ const secretsFile = 'crates/dim-app-server/src/provider/secrets.rs'
 const servicesFile = 'crates/dim-app-server/src/lib.rs'
 const recordsFile = 'crates/dim-app-server/src/agent_records.rs'
 const ownedFilesFile = 'crates/dim-app-server/src/storage/files.rs'
+const agentsFile = 'crates/dim-app-server/src/agents.rs'
 const sessionStoreFile = 'crates/dim-app-server/src/storage/timeline.rs'
+const storageExportsFile = 'crates/dim-app-server/src/storage/mod.rs'
 const mcpFile = 'crates/dim-app-server/src/mcp.rs'
 const temporaryMcpFile = 'crates/dim-app-server/src/mcp/temporary.rs'
 const titleFile = 'crates/dim-session-title/src/lib.rs'
@@ -305,7 +308,9 @@ git([
   `:!${servicesFile}`,
   `:!${recordsFile}`,
   `:!${ownedFilesFile}`,
+  `:!${agentsFile}`,
   `:!${sessionStoreFile}`,
+  `:!${storageExportsFile}`,
   `:!${mcpFile}`,
   `:!${temporaryMcpFile}`,
   `:!${titleFile}`,
@@ -441,7 +446,10 @@ if (recordsCurrent !== recordsExpected)
 const filePatches = []
 for (const [filename, extensions] of [
   [ownedFilesFile, ['session-files-adopt.rs', 'session-files-relocate.rs']],
-  [sessionStoreFile, ['session-store-adopt.rs', 'session-store-relocate.rs']]
+  [
+    sessionStoreFile,
+    ['session-store-adopt.rs', 'session-store-relocate.rs']
+  ]
 ]) {
   const original = git(['show', `HEAD:${filename}`]) + '\n'
   let expected = original
@@ -450,12 +458,39 @@ for (const [filename, extensions] of [
     expected += '\n' + (await readFile(path.join(root, 'resources/dim-sdk', extension), 'utf8'))
     accepted.push(expected)
   }
+  if (filename === sessionStoreFile) {
+    expected = patchDesktopForkStore(original) + expected.slice(original.length)
+    for (const extension of ['desktop-history-store.rs', 'desktop-fork-store.rs']) {
+      expected += '\n' + (await readFile(path.join(root, 'resources/dim-sdk', extension), 'utf8'))
+    }
+    accepted.push(expected)
+  }
   const current = await readFile(path.join(directory, filename), 'utf8')
   if (!accepted.includes(current))
     throw new Error('Pinned native file owner has unexpected changes')
   if (current !== expected) await writeFile(path.join(directory, filename), expected)
   filePatches.push({ path: filename, sha256: createHash('sha256').update(expected).digest('hex') })
 }
+const agentsOriginal = git(['show', `HEAD:${agentsFile}`]) + '\n'
+const agentsExpected =
+  patchDesktopForkAgents(agentsOriginal) +
+  '\n' + (await readFile(path.join(root, 'resources/dim-sdk/desktop-fork-agents.rs'), 'utf8'))
+const agentsCurrent = await readFile(path.join(directory, agentsFile), 'utf8')
+if (agentsCurrent !== agentsOriginal && agentsCurrent !== agentsExpected)
+  throw new Error('Pinned native agent fork has unexpected changes')
+if (agentsCurrent !== agentsExpected)
+  await writeFile(path.join(directory, agentsFile), agentsExpected)
+filePatches.push({ path: agentsFile, sha256: digest(agentsExpected) })
+const storageExportsOriginal = git(['show', `HEAD:${storageExportsFile}`]) + '\n'
+const storageExportsExpected =
+  storageExportsOriginal +
+  '\npub use timeline::{DesktopHistoryBinding, DesktopHistoryIntent, DesktopHistoryState};\n'
+const storageExportsCurrent = await readFile(path.join(directory, storageExportsFile), 'utf8')
+if (storageExportsCurrent !== storageExportsOriginal && storageExportsCurrent !== storageExportsExpected)
+  throw new Error('Pinned native storage exports have unexpected changes')
+if (storageExportsCurrent !== storageExportsExpected)
+  await writeFile(path.join(directory, storageExportsFile), storageExportsExpected)
+filePatches.push({ path: storageExportsFile, sha256: digest(storageExportsExpected) })
 const mcpOriginal = git(['show', `HEAD:${temporaryMcpFile}`]) + '\n'
 let mcpExpected = mcpOriginal
 for (const [before, after] of [
