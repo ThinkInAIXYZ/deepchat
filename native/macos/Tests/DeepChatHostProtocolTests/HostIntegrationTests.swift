@@ -70,9 +70,15 @@ func launcherCanStartAppServerWithEvents() throws {
   defer { launcher.stop() }
 
   let requests = try launcher.start(timeout: 10)
-  let handshake = try launcher.handshake(requests, productVersion: "test")
+  let handshake = try launcher.handshake(requests, productVersion: "test", capabilityScope: ["events.subscribe"])
   #expect(handshake.capabilities.contains("events.subscribe"))
   #expect(handshake.capabilities.contains(HostProtocol.chatGenerationCapability))
+  #expect(!handshake.capabilities.contains("chat"))
+  let denied = try requests.send(.chat(requestId: "list", action: .listSessions))
+  guard case .error(code: .invalidRequest, _) = denied else {
+    Issue.record("An event subscription connection must reject chat commands")
+    return
+  }
   // This separate process has the same UID and can connect at the filesystem
   // boundary, but the private runtime must close without reading a hello.
   let foreign = try runtimeFixtureSocket(runtime, readTimeout: 1)

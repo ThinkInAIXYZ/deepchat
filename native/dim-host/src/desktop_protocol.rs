@@ -552,7 +552,7 @@ impl std::fmt::Debug for HandshakeRequest {
 /// Connection state: requests other than a handshake are rejected until one succeeds.
 pub struct Session<'a> {
     token: &'a Token,
-    authenticated: bool,
+    capabilities: Option<Vec<String>>,
     events_enabled: bool,
 }
 
@@ -560,45 +560,53 @@ impl<'a> Session<'a> {
     pub fn new(token: &'a Token, events_enabled: bool) -> Self {
         Self {
             token,
-            authenticated: false,
+            capabilities: None,
             events_enabled,
         }
     }
 
+    fn granted(&self, capability: &str) -> bool {
+        self.capabilities
+            .as_ref()
+            .is_some_and(|grants| grants.iter().any(|grant| grant == capability))
+    }
+
     pub fn can_subscribe(&self) -> bool {
-        self.authenticated && self.events_enabled
+        self.granted("events.subscribe")
     }
 
     pub fn can_chat(&self) -> bool {
-        self.authenticated && self.events_enabled
+        self.granted("chat")
     }
 
     /// Returns the response and whether the connection must close after sending it.
     pub fn dispatch(&mut self, request: Request) -> (Response, bool) {
         match request {
             Request::Handshake(request) => {
-                if !self.token.matches(&request.token) {
+                if self.capabilities.is_some() || !self.token.matches(&request.token) {
                     return (unauthorized(), true);
                 }
                 let response = handle_handshake(request, self.events_enabled);
-                self.authenticated = matches!(response, Response::Handshake(_));
-                let close = !self.authenticated;
-                (response, close)
+                if let Response::Handshake(handshake) = &response {
+                    self.capabilities = Some(handshake.capabilities.clone());
+                }
+                (response, self.capabilities.is_none())
             }
-            _ if !self.authenticated => (unauthorized(), true),
+            _ if self.capabilities.is_none() => (unauthorized(), true),
             Request::Ping { request_id } => (Response::Pong { request_id }, false),
             Request::Cancel { cancellation_id } => (Response::Accepted { cancellation_id }, false),
             Request::Chat { .. } => (
                 Response::Error {
                     code: ErrorCode::InvalidRequest,
-                    message: "Desktop chat is not connected to the runtime".into(),
+                    message: "Desktop chat is unavailable on this connection".into(),
                 },
                 false,
             ),
             Request::Subscribe { .. } | Request::Unsubscribe { .. } => (
                 Response::Error {
                     code: ErrorCode::InvalidRequest,
-                    message: "Desktop event subscriptions are not connected to the runtime".into(),
+                    message: "Desktop event subscriptions are unavailable on this connection"
+                        .into(),
                 },
                 false,
             ),
@@ -626,13 +634,22 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
             message: "Invalid desktop handshake".into(),
         };
     }
+    // Ping and cancel are the protocol v1 baseline. Feature flags report the
+    // operations available within this connection's requested runtime scopes.
     let mut capabilities = vec!["ping".into(), "cancel".into()];
-    if events_enabled {
+    let requested =
+        |scope: &str| events_enabled && request.capability_scope.iter().any(|s| s == scope);
+    let chat = requested("chat");
+    let events = requested("events.subscribe");
+    if events {
+        capabilities.extend(["events.subscribe".into(), "events.unsubscribe".into()]);
+    }
+    if chat || events {
+        capabilities.push("chat_generation".into());
+    }
+    if chat {
         capabilities.extend([
-            "events.subscribe".into(),
-            "events.unsubscribe".into(),
             "chat".into(),
-            "chat_generation".into(),
             "chat_history_replacement".into(),
             "chat_queue_reorder".into(),
         ]);
