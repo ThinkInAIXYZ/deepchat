@@ -12,6 +12,8 @@ mod context;
 mod decisions;
 #[cfg(unix)]
 mod desktop_acp;
+#[cfg(target_os = "macos")]
+mod desktop_acp_history;
 #[cfg(unix)]
 mod desktop_agent_settings;
 #[cfg(unix)]
@@ -133,6 +135,10 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("acp-session")) {
+        std::process::exit(desktop_acp::main());
+    }
     #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("acp-text")) {
         std::process::exit(desktop_acp::main());

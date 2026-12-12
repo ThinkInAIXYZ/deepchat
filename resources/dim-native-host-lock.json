@@ -6,7 +6,7 @@
   "bridgeVersion": "0.46.0",
   "storeFormat": 44,
   "apiVersion": 1,
-  "cargoLockSha256": "cdcf6a1b14a152caeab3825c9eaaccfe09358f77ebe03386efc862f85aafc1d3",
+  "cargoLockSha256": "d9ce19071e5869bebd3826715f4c576a159b330915235d7380b0cf8b3b1e8099",
   "assemblyPatch": {
     "path": "crates/dim-app-server/src/provider.rs",
     "sha256": "0b40a6ea95dc9891227a6424bd4298caf291251cdffdccff9e9d4aed0e00ece5"

@@ -12,9 +12,9 @@ const MAX_REPLY: usize = 256 * 1024;
 const MAX_RECEIVED: usize = 4 * 1024 * 1024;
 const MAX_FRAMES: usize = 4096;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
-const INITIALIZE: u8 = 1;
-const NEW: u8 = 2;
-const PROMPT: u8 = 3;
+const INITIALIZE: u64 = 1;
+const NEW: u64 = 2;
+pub(super) const FIRST_PROMPT: u64 = 3;
 
 async fn read_line(
     reader: &mut (impl AsyncBufRead + Unpin),
@@ -50,6 +50,10 @@ pub(super) async fn write_json_line(
 ) -> Result<(), ()> {
     let mut bytes = serde_json::to_vec(data).map_err(|_| ())?;
     bytes.push(b'\n');
+    // Includes JSON escaping of up to 256 KiB of accumulated ACP reply text.
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err(());
+    }
     timeout(WRITE_TIMEOUT, writer.write_all(&bytes))
         .await
         .map_err(|_| ())?
@@ -91,7 +95,7 @@ pub(super) enum Frame {
     Result {
         #[serde(rename = "jsonrpc")]
         _version: RpcVersion,
-        id: u8,
+        id: u64,
         result: Value,
     },
 }
@@ -197,15 +201,27 @@ impl Peer {
         self.send(frame).await
     }
 
-    async fn result<T: DeserializeOwned>(&mut self, expected: u8) -> Result<T, ()> {
+    #[cfg(target_os = "macos")]
+    pub(super) fn reset_budget(&mut self) {
+        self.remaining_bytes = MAX_RECEIVED;
+        self.remaining_frames = MAX_FRAMES;
+    }
+
+    pub(super) async fn idle_frame(&mut self, frame: Frame) -> Result<(), ()> {
+        match frame {
+            Frame::Request { method, id, .. } => self.deny(&method, id).await,
+            Frame::Notification { .. } => Ok(()),
+            Frame::Result { .. } => Err(()),
+        }
+    }
+
+    async fn result<T: DeserializeOwned>(&mut self, expected: u64) -> Result<T, ()> {
         loop {
             match self.next().await? {
                 Frame::Result { id, result, .. } if id == expected => {
                     return serde_json::from_value(result).map_err(|_| ());
                 }
-                Frame::Request { method, id, .. } => self.deny(&method, id).await?,
-                Frame::Notification { .. } => (),
-                _ => return Err(()),
+                frame => self.idle_frame(frame).await?,
             }
         }
     }
@@ -235,9 +251,9 @@ impl Peer {
         Ok(session)
     }
 
-    pub(super) async fn prompt(&mut self, session: &str, text: &str) -> Result<(), ()> {
+    pub(super) async fn prompt(&mut self, id: u64, session: &str, text: &str) -> Result<(), ()> {
         self.send(
-            json!({"jsonrpc":"2.0","id":PROMPT,"method":"session/prompt","params":{
+            json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{
                 "sessionId":session,"prompt":[{"type":"text","text":text}]
             }}),
         )
@@ -252,6 +268,7 @@ impl Peer {
     pub(super) async fn process(
         &mut self,
         frame: Frame,
+        prompt_id: u64,
         session: &str,
         reply: &mut String,
     ) -> Result<Option<StopReason>, ()> {
@@ -271,9 +288,7 @@ impl Peer {
                 }
             }
             Frame::Notification { .. } => (),
-            Frame::Result {
-                id: PROMPT, result, ..
-            } => {
+            Frame::Result { id, result, .. } if id == prompt_id => {
                 let response: PromptResult = serde_json::from_value(result).map_err(|_| ())?;
                 return Ok(Some(response.stop_reason));
             }

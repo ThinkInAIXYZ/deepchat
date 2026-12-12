@@ -6,6 +6,8 @@
 //! result line is `completed` (with `text` and ACP `stopReason`), `cancelled`,
 //! `failed`, or `unknown` after uncertain delivery. An initial `{"type":"check"}`
 //! asks only for v1 initialization, returning `ready` on success. The helper then exits.
+#[cfg(target_os = "macos")]
+mod session;
 mod wire;
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +68,14 @@ pub(crate) fn main() -> i32 {
         .enable_all()
         .build();
     let Ok(runtime) = runtime else { return 1 };
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("acp-session")) {
+        return if runtime.block_on(session::serve()).is_ok() {
+            0
+        } else {
+            1
+        };
+    }
     if runtime.block_on(serve()).is_err() {
         // ACP and control messages can contain private data. Keep diagnostics static.
         eprintln!("ACP text transport unavailable");
@@ -137,7 +147,7 @@ async fn run(
     tokio::select! {
         biased;
         _ = &mut stop => return Outcome::Unknown,
-        sent = peer.prompt(&session, text) => if sent.is_err() { return Outcome::Unknown },
+        sent = peer.prompt(wire::FIRST_PROMPT, &session, text) => if sent.is_err() { return Outcome::Unknown },
     }
     let mut reply = String::new();
     let mut deadline = Instant::now() + TURN_TIMEOUT;
@@ -160,7 +170,12 @@ async fn run(
                 _ => return Outcome::Unknown,
             },
         };
-        match timeout_at(deadline, peer.process(frame, &session, &mut reply)).await {
+        match timeout_at(
+            deadline,
+            peer.process(frame, wire::FIRST_PROMPT, &session, &mut reply),
+        )
+        .await
+        {
             Ok(Ok(Some(StopReason::Cancelled))) => return Outcome::Cancelled,
             Ok(Ok(Some(reason))) => {
                 return Outcome::Completed {

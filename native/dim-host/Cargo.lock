@@ -702,6 +702,7 @@ dependencies = [
  "dim-session-title",
  "futures-util",
  "nix 0.31.3",
+ "rusqlite",
  "rutis",
  "serde",
  "serde_json",

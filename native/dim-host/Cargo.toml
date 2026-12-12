@@ -36,6 +36,7 @@ uuid = { version = "=1.29.2", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "=0.31.3", features = ["dir", "mount"] }
+rusqlite = "=0.41.1"
 
 [dev-dependencies]
 dim-agent-runtime = { path = "../dim-source/crates/dim-agent-runtime", features = ["testing"] }
