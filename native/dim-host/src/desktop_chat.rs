@@ -1212,19 +1212,33 @@ impl Chat {
         if busy["busy"].as_bool().ok_or(UNAVAILABLE)? {
             return Err(busy_error);
         }
-        // The idle RPC may finish while the runtime still has staged restore
-        // events. Wait for them before taking a durable head for the CAS.
+        // A committed restore input can still be awaiting dispatch. Merely
+        // waiting for publication to be empty races the dispatcher's resulting
+        // append acknowledgements. Drain through the allocated head until it
+        // stops advancing. The durable CAS still protects against later appends.
         let (_, session) = self.index.session(&key.session_id).ok_or(UNAVAILABLE)?;
-        let publication = session.publication(&key.branch_id).map_err(|_| UNAVAILABLE)?;
-        let mut changed = publication.watch();
+        let metadata = session
+            .service::<DeepChatInputMetadata>(&key.branch_id)
+            .map_err(|_| UNAVAILABLE)?;
+        let agent_loop = session
+            .service::<AgentLoop>(&key.branch_id)
+            .map_err(|_| UNAVAILABLE)?;
+        let changed = metadata.timeline.watch();
         loop {
-            if publication.failure().is_some() || changed.borrow().1 {
+            let through = metadata.timeline.committed();
+            agent_loop
+                .wait_dispatched(through)
+                .await
+                .map_err(|_| UNAVAILABLE)?;
+            if metadata.timeline.failure().is_some() || changed.borrow().1 {
                 return Err(UNAVAILABLE);
             }
-            if !publication.has_pending() {
+            if metadata.timeline.committed() == through {
+                if agent_loop.state().phase != LoopPhase::Idle {
+                    return Err(busy_error);
+                }
                 break;
             }
-            changed.changed().await.map_err(|_| UNAVAILABLE)?;
         }
         let store = self.store.timeline_store();
         // The live busy probe can reopen a cold source. Restoring Dim emits
