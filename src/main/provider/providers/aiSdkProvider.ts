@@ -414,6 +414,15 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // Heabsy marks embedding, rerank, speech and transcription models with `type`.
+      if (
+        this.provider.id === 'heabsy' &&
+        typeof model.type === 'string' &&
+        model.type !== 'chat'
+      ) {
+        continue
+      }
+
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||
