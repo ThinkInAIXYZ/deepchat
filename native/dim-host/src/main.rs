@@ -11,6 +11,8 @@ mod child_mcp;
 mod context;
 mod decisions;
 #[cfg(unix)]
+mod desktop_acp;
+#[cfg(unix)]
 mod desktop_agent_settings;
 #[cfg(unix)]
 mod desktop_chat;
@@ -124,6 +126,10 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
 }
 
 fn main() {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("acp-text")) {
+        std::process::exit(desktop_acp::main());
+    }
     if std::env::args().nth(1).as_deref() == Some("ocr-helper") {
         std::process::exit(dim_ocr::helper_main(
             std::env::args_os().skip(2),
