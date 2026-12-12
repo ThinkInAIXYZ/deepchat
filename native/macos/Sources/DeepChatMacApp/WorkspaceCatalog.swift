@@ -1,6 +1,56 @@
 import Darwin
 import Foundation
 
+enum NewChatWorkspace: Equatable, Codable {
+  case unavailable
+  case privateWorkspace
+  case saved(UUID, path: String)
+  case history(URL, folder: WorkspaceCatalog.Entry)
+
+  static func preferred(in entries: [WorkspaceCatalog.Entry]?) -> Self {
+    guard let entries else { return .unavailable }
+    guard let preferred = entries.first(where: \.isDefault) else { return .privateWorkspace }
+    return .saved(preferred.id, path: preferred.path)
+  }
+
+  var path: String? {
+    switch self {
+    case .unavailable, .privateWorkspace: nil
+    case .saved(_, let path): path
+    case .history(let url, _): url.path
+    }
+  }
+
+  var contextID: String {
+    switch self {
+    case .unavailable: "unavailable"
+    case .privateWorkspace: "private"
+    case .saved(let id, _): "saved:\(id.uuidString)"
+    case .history(_, let entry): "history:\(entry.id.uuidString)"
+    }
+  }
+
+  func directory(in entries: [WorkspaceCatalog.Entry]?, isRecent: (String) -> Bool) throws -> URL? {
+    switch self {
+    case .unavailable: throw WorkspaceCatalog.CatalogError.unavailable
+    case .privateWorkspace: return nil
+    case .saved(let id, let path):
+      guard let entries else { throw WorkspaceCatalog.CatalogError.unavailable }
+      guard let entry = entries.first(where: { $0.id == id && $0.path.utf8.elementsEqual(path.utf8) }) else {
+        throw WorkspaceCatalog.CatalogError.missing
+      }
+      return try entry.directoryForNewChat()
+    case .history(let url, let original):
+      guard let entries else { throw WorkspaceCatalog.CatalogError.unavailable }
+      if let saved = entries.first(where: { $0.path.utf8.elementsEqual(original.path.utf8) }) {
+        guard !saved.isArchived else { throw WorkspaceCatalog.CatalogError.archived }
+        guard saved.identity == original.identity else { throw WorkspaceCatalog.CatalogError.changed }
+      } else if !isRecent(url.path) { throw WorkspaceCatalog.CatalogError.missing }
+      return try original.directoryForNewChat(at: url)
+    }
+  }
+}
+
 /// Remembers explicitly selected local folders for this profile. An entry is not
 /// a security-scoped bookmark, does not open the file panel, and is not tool authorization.
 struct WorkspaceCatalog {
@@ -9,14 +59,17 @@ struct WorkspaceCatalog {
     let path: String
     fileprivate let identity: FolderIdentity
     fileprivate(set) var isArchived: Bool
+    // An absent preference is the original on-disk format.
+    fileprivate var defaultForNewChats: Bool?
+    var isDefault: Bool { defaultForNewChats == true }
 
     var displayName: String { path.split(separator: "/").last.map(String.init) ?? path }
 
     /// Use only on an explicit workspace selection. No directory is opened when
     /// merely listing, archiving, restoring, or forgetting catalog entries.
-    func directoryForNewChat() throws -> URL {
+    func directoryForNewChat(at selection: URL? = nil) throws -> URL {
       guard !isArchived else { throw CatalogError.archived }
-      let directory = URL(fileURLWithPath: path, isDirectory: true)
+      let directory = selection ?? URL(fileURLWithPath: path, isDirectory: true)
       let current = try WorkspaceCatalog.inspect(directory)
       guard current.path.utf8.elementsEqual(path.utf8), current.identity == identity else {
         throw CatalogError.changed
@@ -63,24 +116,43 @@ struct WorkspaceCatalog {
       guard entries.count <= Self.maximumEntries,
         Set(entries.map(\.id)).count == entries.count,
         Set(entries.map { Data($0.path.utf8) }).count == entries.count,
-        entries.allSatisfy({ Self.isValidPath($0.path) && $0.identity.isValid })
+        entries.filter(\.isDefault).count <= 1,
+        entries.allSatisfy({ Self.isValidPath($0.path) && $0.identity.isValid && !($0.isDefault && $0.isArchived) })
       else { throw CatalogError.unavailable }
       return entries
     } catch { throw CatalogError.unavailable }
   }
 
+  static func selectedFolder(_ directory: URL) throws -> Entry {
+    let selected = try inspect(directory)
+    return Entry(id: UUID(), path: selected.path, identity: selected.identity, isArchived: false)
+  }
+
   func register(_ directory: URL) throws -> (entry: Entry, entries: [Entry]) {
     var entries = try load()
-    let selected = try Self.inspect(directory)
+    let selected = try Self.selectedFolder(directory)
     if let existing = entries.first(where: { $0.path.utf8.elementsEqual(selected.path.utf8) }) {
       guard existing.identity == selected.identity else { throw CatalogError.changed }
       return (existing, entries)
     }
     guard entries.count < Self.maximumEntries else { throw CatalogError.full }
-    let entry = Entry(id: UUID(), path: selected.path, identity: selected.identity, isArchived: false)
-    entries.append(entry)
+    entries.append(selected)
     try save(entries)
-    return (entry, entries)
+    return (selected, entries)
+  }
+
+  func setDefault(_ id: UUID?) throws -> [Entry] {
+    var entries = try load()
+    if let id {
+      guard let entry = entries.first(where: { $0.id == id }) else { throw CatalogError.missing }
+      _ = try entry.directoryForNewChat()
+    }
+    guard entries.first(where: \.isDefault)?.id != id else { return entries }
+    for index in entries.indices {
+      entries[index].defaultForNewChats = entries[index].id == id ? true : nil
+    }
+    try save(entries)
+    return entries
   }
 
   func setArchived(_ archived: Bool, id: UUID) throws -> [Entry] {
@@ -88,6 +160,7 @@ struct WorkspaceCatalog {
     guard let index = entries.firstIndex(where: { $0.id == id }) else { throw CatalogError.missing }
     if entries[index].isArchived != archived {
       entries[index].isArchived = archived
+      if archived { entries[index].defaultForNewChats = nil }
       try save(entries)
     }
     return entries

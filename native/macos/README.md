@@ -114,11 +114,17 @@ without changing the preset or an existing conversation. Press Return or **Send*
 inserts a line break. Edits to an Agent's instructions apply to new conversations. Disabling an
 Agent blocks new conversations without removing or changing existing ones.
 
-Use **Settings → Manage Workspaces…** to add, archive, restore, or forget folder shortcuts. You can
-also add a folder through **Choose Folder…** in New Chat. An archived shortcut is hidden from new
-chat choices; existing conversations stay in their original groups. Forgetting removes only the
-shortcut, not the folder or its chats. Saved folders are checked before use and do not enable tool
-access or open the file browser. Choose a folder explicitly in the file browser to inspect files.
+Use **Settings → Manage Workspaces…** to add a folder. In its actions menu, choose **Set as Default
+Workspace** to use it for new chats, or **Clear Default Workspace** to return to the private workspace.
+Archiving a folder hides its shortcut until you restore it. Forgetting it removes the shortcut and
+keeps the folder and its chats. Either action clears the preference if the folder was the default.
+Existing chats keep their working directories.
+
+In **New Chat**, **Use Default Workspace** follows the current preference. Choose **Use Private
+Workspace**, **Choose Folder…**, or a listed folder to set the workspace for this Agent's draft. That
+choice survives a restart and a change of default. Sending checks the selected folder again. If it has
+moved, been replaced, or become unavailable, choose a workspace to continue with the draft. To inspect
+files, use **Choose Folder…** in the file browser. Model tool permissions are managed separately.
 
 In **New Chat**, open **Options** and turn on **Allow Agent to Ask Questions** to let the Agent pause for structured
 input. Questions open above the composer. Collapse the panel to continue looking through the

@@ -28,8 +28,15 @@ struct WorkspaceCatalogSheet: View {
                 Spacer()
                 if entry.isArchived {
                   Text("Archived").font(.caption).foregroundStyle(.secondary)
+                } else if entry.isDefault {
+                  Text("Default").font(.caption).foregroundStyle(.secondary)
                 }
                 Menu {
+                  if !entry.isArchived {
+                    Button(entry.isDefault ? "Clear Default Workspace" : "Set as Default Workspace") {
+                      store.setDefaultWorkspace(entry.isDefault ? nil : entry.id)
+                    }
+                  }
                   Button(entry.isArchived ? "Restore Workspace" : "Archive Workspace") {
                     store.setWorkspaceArchived(!entry.isArchived, id: entry.id)
                   }

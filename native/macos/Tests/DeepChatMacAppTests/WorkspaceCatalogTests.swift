@@ -34,13 +34,42 @@ import Testing
   }
 }
 
+@Test func workspaceCatalogPersistsAndClearsTheDefaultInTheSameFile() throws {
+  try withCatalogFixture { catalog, directory in
+    let fs = FileManager.default
+    let firstURL = directory.appendingPathComponent("first", isDirectory: true)
+    let secondURL = directory.appendingPathComponent("second", isDirectory: true)
+    try fs.createDirectory(at: firstURL, withIntermediateDirectories: false)
+    try fs.createDirectory(at: secondURL, withIntermediateDirectories: false)
+    let first = try catalog.register(firstURL).entry
+    let second = try catalog.register(secondURL).entry
+    // These rows have the original catalog's fields, before it stored a default.
+    #expect(try !catalog.files.read(.workspaceCatalog).contains("defaultForNewChats"))
+    let reopened = WorkspaceCatalog(files: catalog.files)
+    #expect(try reopened.load().allSatisfy { !$0.isDefault })
+    #expect(try catalog.setDefault(first.id).filter(\.isDefault).map(\.id) == [first.id])
+    #expect(try reopened.load().filter(\.isDefault).map(\.id) == [first.id])
+    #expect(try reopened.setDefault(second.id).filter(\.isDefault).map(\.id) == [second.id])
+    #expect(try catalog.setDefault(nil).allSatisfy { !$0.isDefault })
+    _ = try catalog.setDefault(first.id)
+    _ = try catalog.setArchived(true, id: first.id)
+    #expect(try reopened.load().allSatisfy { !$0.isDefault })
+    #expect(throws: WorkspaceCatalog.CatalogError.archived) { try reopened.setDefault(first.id) }
+    #expect(try reopened.setArchived(false, id: first.id).allSatisfy { !$0.isDefault })
+    _ = try reopened.setDefault(second.id)
+    _ = try reopened.remove(id: second.id)
+    #expect(try catalog.load() == [first])
+  }
+}
+
 @Test func workspaceCatalogNeverAdoptsAReplacementAtASavedPath() throws {
   try withCatalogFixture { catalog, directory in
     let fs = FileManager.default
     let chosen = directory.appendingPathComponent("chosen", isDirectory: true)
     let moved = directory.appendingPathComponent("moved", isDirectory: true)
     try fs.createDirectory(at: chosen, withIntermediateDirectories: false)
-    let added = try catalog.register(chosen).entry
+    let id = try catalog.register(chosen).entry.id
+    let added = try #require(try catalog.setDefault(id).first(where: \.isDefault))
 
     try fs.moveItem(at: chosen, to: moved)
     #expect(try catalog.load() == [added])
@@ -52,9 +81,62 @@ import Testing
     try fs.createDirectory(at: chosen, withIntermediateDirectories: false)
     #expect(throws: WorkspaceCatalog.CatalogError.changed) { try catalog.register(chosen) }
     #expect(throws: WorkspaceCatalog.CatalogError.changed) { try added.directoryForNewChat() }
+    #expect(throws: WorkspaceCatalog.CatalogError.changed) { try catalog.setDefault(added.id) }
     #expect(try catalog.load() == [added])
     _ = try catalog.remove(id: added.id)
     #expect(try catalog.register(chosen).entry.id != added.id)
+  }
+}
+
+@Test func workspaceCatalogKeepsExplicitDraftChoicesAcrossDefaultChangesAndRestart() throws {
+  try withCatalogFixture { catalog, directory in
+    let files = catalog.files
+    let firstURL = directory.appendingPathComponent("first", isDirectory: true)
+    let nextURL = directory.appendingPathComponent("next", isDirectory: true)
+    try FileManager.default.createDirectory(at: firstURL, withIntermediateDirectories: false)
+    try FileManager.default.createDirectory(at: nextURL, withIntermediateDirectories: false)
+    let first = try catalog.register(firstURL).entry
+    let next = try catalog.register(nextURL).entry
+    #expect(NewChatWorkspace.preferred(in: try catalog.load()) == .privateWorkspace)
+    let explicit = NewChatWorkspace.preferred(in: try catalog.setDefault(first.id))
+    try files.writeWorkspaceChoice(explicit, for: "first-agent")
+    try files.writeWorkspaceChoice(.privateWorkspace, for: "private-agent")
+    try files.write("kept draft", for: .agent("first-agent"))
+
+    let entries = try catalog.setDefault(next.id)
+    let reopened = NewAgentDrafts(profile: files.profile)
+    let inherited = NewChatWorkspace.preferred(in: entries)
+    #expect(inherited == .saved(next.id, path: next.path))
+    #expect(try reopened.readWorkspaceChoice(for: "new-agent") == nil)
+    let draft = try #require(try reopened.readWorkspaceChoice(for: "first-agent"))
+    let privateDraft = try #require(try reopened.readWorkspaceChoice(for: "private-agent"))
+    #expect(try draft.directory(in: entries) { _ in false }?.path == first.path)
+    #expect(try privateDraft.directory(in: entries) { _ in false } == nil)
+    let removed = try catalog.remove(id: first.id)
+    #expect(throws: WorkspaceCatalog.CatalogError.missing) { try draft.directory(in: removed) { _ in true } }
+    #expect(try reopened.read(.agent("first-agent")) == "kept draft")
+    try reopened.writeWorkspaceChoice(nil, for: "first-agent")
+    #expect(try files.readWorkspaceChoice(for: "first-agent") == nil)
+    #expect(try files.readWorkspaceChoice(for: "private-agent") == .privateWorkspace)
+    #expect(throws: WorkspaceCatalog.CatalogError.unavailable) {
+      try NewChatWorkspace.preferred(in: nil).directory(in: nil) { _ in false }
+    }
+  }
+}
+
+@Test func workspaceCatalogRechecksHistoryWorkspaceIdentityBeforeUsingRestoredDrafts() throws {
+  try withCatalogFixture { catalog, directory in
+    let fs = FileManager.default
+    let url = directory.appendingPathComponent("recent", isDirectory: true)
+    try fs.createDirectory(at: url, withIntermediateDirectories: false)
+    let original = try WorkspaceCatalog.selectedFolder(url)
+    try catalog.files.writeWorkspaceChoice(.history(url, folder: original), for: "agent")
+    let restored = try #require(try catalog.files.readWorkspaceChoice(for: "agent"))
+    #expect(try restored.directory(in: []) { $0 == url.path } == url)
+    #expect(throws: WorkspaceCatalog.CatalogError.missing) { try restored.directory(in: []) { _ in false } }
+    try fs.moveItem(at: url, to: directory.appendingPathComponent("moved"))
+    try fs.createDirectory(at: url, withIntermediateDirectories: false)
+    #expect(throws: WorkspaceCatalog.CatalogError.changed) { try restored.directory(in: []) { _ in true } }
   }
 }
 

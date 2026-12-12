@@ -6,7 +6,7 @@ import Foundation
 struct NewAgentDrafts {
   enum Key {
     case agent(String), session(String), submission(String), queuedEdit(String), queuedMove(String), historyReplacement(String)
-    case sidebarPins, workspaceCatalog
+    case sidebarPins, workspaceCatalog, workspaceChoice(String)
 
     var maximumBytes: Int {
       // Control characters can take six bytes each in the replacement's JSON envelope.
@@ -16,7 +16,7 @@ struct NewAgentDrafts {
 
     var syncsWrite: Bool {
       switch self {
-      case .historyReplacement, .queuedMove, .workspaceCatalog: return true
+      case .historyReplacement, .queuedMove, .workspaceCatalog, .workspaceChoice: return true
       default: return false
       }
     }
@@ -45,7 +45,7 @@ struct NewAgentDrafts {
       // A missing file is new. An existing empty journal or catalog has lost its contents.
       if text.isEmpty {
         switch key {
-        case .workspaceCatalog, .queuedMove: throw DraftError.unavailable
+        case .workspaceCatalog, .workspaceChoice, .queuedMove: throw DraftError.unavailable
         default: break
         }
       }
@@ -83,6 +83,17 @@ struct NewAgentDrafts {
       guard renameat(directory, temporary, directory, name) == 0 else { throw DraftError.unavailable }
       if key.syncsWrite, fsync(directory) != 0 { throw DraftError.unavailable }
     }
+  }
+
+  func readWorkspaceChoice(for agentID: String) throws -> NewChatWorkspace? {
+    let text = try read(.workspaceChoice(agentID))
+    guard !text.isEmpty else { return nil }
+    return try JSONDecoder().decode(NewChatWorkspace.self, from: Data(text.utf8))
+  }
+
+  func writeWorkspaceChoice(_ choice: NewChatWorkspace?, for agentID: String) throws {
+    let data = try choice.map { try JSONEncoder().encode($0) } ?? Data()
+    try write(String(decoding: data, as: UTF8.self), for: .workspaceChoice(agentID))
   }
 
   func readSidebarPins() throws -> Set<String> {
@@ -136,6 +147,7 @@ struct NewAgentDrafts {
     case .historyReplacement(let idValue): (prefix, id) = ("chat-history-replacement-", idValue)
     case .sidebarPins: return "sidebar-pins-v1.json"
     case .workspaceCatalog: return "workspace-catalog-v1.json"
+    case .workspaceChoice(let agentID): (prefix, id) = ("new-chat-workspace-", agentID)
     }
     return prefix + fingerprint(id)
   }

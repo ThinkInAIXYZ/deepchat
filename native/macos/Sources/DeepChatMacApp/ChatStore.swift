@@ -7,6 +7,7 @@ final class ChatStore: ObservableObject {
   @Published private(set) var pinnedSessionIDs: Set<String>?
   @Published private(set) var workspaces: [WorkspaceCatalog.Entry]?
   @Published private(set) var workspaceError: String?
+  @Published private(set) var draftWorkspaceChoice: NewChatWorkspace?
   @Published private(set) var agents: [ChatAgent] = []
   @Published private(set) var selectedAgentID: String?
   @Published var historyAgentID: String?
@@ -213,6 +214,11 @@ final class ChatStore: ObservableObject {
         newChatDraftErrors[id] = Self.describe(NewAgentDrafts.DraftError.unavailable)
       }
     }
+    do {
+      draftWorkspaceChoice = try id.flatMap {
+        try NewAgentDrafts(profile: LocalHost.profileURL()).readWorkspaceChoice(for: $0)
+      }
+    } catch { draftWorkspaceChoice = .unavailable }
     selectedAgentID = id
   }
   var visibleSessions: [ChatSession] {
@@ -250,6 +256,38 @@ final class ChatStore: ObservableObject {
       workspaceError = Self.workspaceFailure(error)
       return nil
     }
+  }
+
+  var newChatWorkspace: NewChatWorkspace {
+    draftWorkspaceChoice ?? .preferred(in: workspaces)
+  }
+
+  func directory(for workspace: NewChatWorkspace) throws -> URL? {
+    try workspace.directory(in: workspaces) { path in
+      sessions.contains { !$0.isArchived && $0.cwd.utf8.elementsEqual(path.utf8) }
+    }
+  }
+
+  @discardableResult
+  func chooseWorkspaceForDraft(_ choice: NewChatWorkspace?) -> Bool {
+    guard ready, !busy, let id = selectedAgentID else { return false }
+    do {
+      _ = try directory(for: choice ?? .preferred(in: workspaces))
+      try saveWorkspaceChoice(choice, for: id)
+      return true
+    } catch {
+      self.error = Self.describe(error)
+      return false
+    }
+  }
+
+  private func saveWorkspaceChoice(_ choice: NewChatWorkspace?, for agentID: String) throws {
+    try NewAgentDrafts(profile: LocalHost.profileURL()).writeWorkspaceChoice(choice, for: agentID)
+    if selectedAgentID == agentID { draftWorkspaceChoice = choice }
+  }
+
+  func setDefaultWorkspace(_ id: UUID?) {
+    updateWorkspaces { try $0.setDefault(id) }
   }
 
   func setWorkspaceArchived(_ archived: Bool, id: UUID) {
@@ -722,12 +760,13 @@ final class ChatStore: ObservableObject {
     if selectedAgent == nil { setSelectedAgent(agents.first(where: \.isEnabled)?.id) }
   }
 
-  func createSession(provider: ChatProvider, agentID: String, workspace selectedWorkspace: URL?,
+  func createSession(provider: ChatProvider, agentID: String, workspace: NewChatWorkspace,
     allowsQuestions: Bool
   ) async {
     let text = newChatDraft
     let attachment = newChatAttachment
-    guard ready, !busy, selectedSessionID == nil, selectedAgentID == agentID, providers.contains(provider),
+    guard ready, !busy, selectedSessionID == nil, selectedAgentID == agentID, newChatWorkspace == workspace,
+      providers.contains(provider),
       !newChatDraftIsTooLong, !newChatIsCompaction, !newChatIsSkillCommand,
       attachment.map({ $0.image == nil || provider.supportsImageInput })
         ?? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -747,14 +786,22 @@ final class ChatStore: ObservableObject {
         newChatDraftErrors[agent.id] = nil
       }
       let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
-      let session = try await host.withClient { client, workspace in
-        try client.createSession(cwd: selectedWorkspace?.path ?? workspace, model: model,
+      let selectedDirectory = try directory(for: workspace)
+      let hadWorkspaceChoice = draftWorkspaceChoice != nil
+      let session = try await host.withClient { client, privateDirectory in
+        try client.createSession(cwd: selectedDirectory?.path ?? privateDirectory, model: model,
           agentId: agent.id, allowsQuestions: allowsQuestions)
       }
       appliedSessionRefresh = sessionRefreshRevision
       sessions.insert(session, at: 0)
       let scope = SessionScope(session)
-      defer { if selectedSessionID == nil { selectSession(session) } }
+      defer {
+        if hadWorkspaceChoice, newChatDrafts[agent.id]?.isEmpty == true, newChatAttachments[agent.id] == nil {
+          do { try saveWorkspaceChoice(nil, for: agent.id) }
+          catch { self.error = Self.describe(error) }
+        }
+        if selectedSessionID == nil { selectSession(session) }
+      }
       if attachment == nil {
         await submitTrackedText(text, scope: scope, baseline: 0, movingDraftFrom: agent.id)
         return
