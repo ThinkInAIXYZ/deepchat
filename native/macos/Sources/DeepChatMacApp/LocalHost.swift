@@ -152,7 +152,9 @@ final class LocalHost: @unchecked Sendable {
       for: .applicationSupportDirectory, in: .userDomainMask,
       appropriateFor: nil, create: true)
     // Deliberately not Electron's DeepChat directory. No import is attempted here.
-    return support.appendingPathComponent("DeepChat Native Preview", isDirectory: true)
+    let directory = Bundle.main.bundleIdentifier == "com.wefonk.deepchat.native-verification"
+      ? "DeepChat Native Verification" : "DeepChat Native Preview"
+    return support.appendingPathComponent(directory, isDirectory: true)
   }
 
   private static func binaryURL() throws -> URL {

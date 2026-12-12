@@ -56,6 +56,46 @@ host="$PWD/native/dim-host/target/debug/deepchat-dim-host"
 DEEPCHAT_DIM_HOST="$host" swift run --package-path native/macos DeepChatMac
 ```
 
+## Assemble a native macOS package candidate
+
+Use Xcode 26 or later. Build the pinned host for each desired architecture on the same DeepChat
+revision as the app. In a macOS shell where `node -p process.arch` reports `arm64` or `x64` for the
+desired slice:
+
+```sh
+pnpm run installRuntime:dim
+MACOSX_DEPLOYMENT_TARGET=12.0 pnpm run build:dim-host
+```
+
+For a universal package, make both resulting `runtime/dim/native/darwin-{arm64,x64}` directories
+available in the packaging checkout. Keep each manifest, executable and notices together. An Intel
+slice can come from a separate build machine; Node and the Rust target must match the slice produced.
+
+On Apple Silicon, check release-mode Swift bundle assembly and the embedded host without signing
+credentials. This uses a separate bundle identifier and the `DeepChat Native Verification` profile
+under Application Support. It is **not** a release artifact:
+
+```sh
+app=$(sh native/macos/package-app.sh verification 1.2.0 1.2.0 arm64)
+codesign --verify --strict --deep "$app"
+```
+
+To assemble a candidate with the production identity, set `DEEPCHAT_MAC_CODESIGN_IDENTITY` to a
+Developer ID Application identity available to `codesign` and `DEEPCHAT_MAC_TEAM_ID` to its Apple
+team ID. Then run:
+
+```sh
+app=$(sh native/macos/package-app.sh distribution 1.2.0 1.2.0 universal)
+```
+
+Replace the example version and build number with the intended `CFBundleShortVersionString` and
+monotonically increasing `CFBundleVersion`, both in numeric `major.minor.patch` form. Distribution
+requires matching release host slices for both architectures, Developer ID signatures for the host
+and app, and secure timestamps. It produces an app candidate only; notarization, stapling, installer
+and update assets, and Electron profile migration are not performed by this script. Do not publish
+or replace an existing DeepChat install with the candidate yet. It still uses the isolated native
+preview profile and has no automatic updates.
+
 ## Agent smoke check
 
 Use **Settings → Manage Agents…** to create or edit an Agent. The Agent menu at the top of the
