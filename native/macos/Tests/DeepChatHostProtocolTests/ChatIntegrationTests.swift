@@ -54,7 +54,11 @@ func sendsStopsAndReopensNativeChat() throws {
   #expect(try client.sessions().first { $0.id == session.id }?.generation == 0)
   let initial = try client.history(sessionId: session.id)
   #expect(!initial.isRunning)
-  #expect(try client.history(sessionId: session.id, generation: 0).through == initial.through)
+  let explicitGeneration = try client.history(sessionId: session.id, generation: 0)
+  // Create/rename can still publish metadata between reads without adding messages.
+  #expect(explicitGeneration.through >= initial.through)
+  #expect(explicitGeneration.messages.isEmpty)
+  #expect(!explicitGeneration.isRunning)
   let stale = "The conversation history has changed. Refresh and try again."
   #expect(throws: HostLauncherError(stale)) {
     try client.history(sessionId: session.id, generation: 1)
