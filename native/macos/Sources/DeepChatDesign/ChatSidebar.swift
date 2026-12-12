@@ -197,10 +197,11 @@ public struct ChatSidebar: View {
         .collapsible(false)
       }
     }
-    .onChange(of: selection) { id in
-      if let id, let group = groups.first(where: { $0.rows.contains(where: { $0.id == id }) }) {
-        collapsedGroupIDs.remove(group.id)
-      }
+    .onChange(of: selectedGroupID) { id in
+      if let id { collapsedGroupIDs.remove(id) }
+    }
+    .onChange(of: selection) { _ in
+      if let id = selectedGroupID { collapsedGroupIDs.remove(id) }
     }
     .onChange(of: groups.map(\.id)) { ids in
       collapsedGroupIDs.formIntersection(ids)
@@ -208,6 +209,11 @@ public struct ChatSidebar: View {
     .listStyle(.sidebar)
     .environment(\.defaultMinListRowHeight, 30)
     .accessibilityLabel("Conversations")
+  }
+
+  private var selectedGroupID: String? {
+    guard let selection else { return nil }
+    return groups.first(where: { $0.rows.contains(where: { $0.id == selection }) })?.id
   }
 
   private var agentLabel: some View {

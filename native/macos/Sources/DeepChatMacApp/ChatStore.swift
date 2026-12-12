@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class ChatStore: ObservableObject {
   @Published private(set) var sessions: [ChatSession] = []
+  @Published private(set) var pinnedSessionIDs: Set<String>?
   @Published private(set) var agents: [ChatAgent] = []
   @Published private(set) var selectedAgentID: String?
   @Published var historyAgentID: String?
@@ -121,6 +122,24 @@ final class ChatStore: ObservableObject {
   var visibleSessions: [ChatSession] {
     guard let historyAgentID else { return sessions }
     return sessions.filter { owner(of: $0) == historyAgentID }
+  }
+
+  func isPinned(_ id: String) -> Bool { pinnedSessionIDs?.contains(id) == true }
+
+  func togglePin(_ id: String) {
+    guard ready, !busy, sessions.contains(where: { $0.id == id && !$0.isArchived }),
+      var ids = pinnedSessionIDs else { return }
+    if ids.remove(id) == nil { ids.insert(id) }
+    saveSidebarPins(ids)
+  }
+
+  private func saveSidebarPins(_ ids: Set<String>) {
+    do {
+      try NewAgentDrafts(profile: LocalHost.profileURL()).writeSidebarPins(ids)
+      pinnedSessionIDs = ids
+    } catch {
+      self.error = NSLocalizedString("Conversation pins could not be saved.", comment: "")
+    }
   }
 
   func owner(of session: ChatSession) -> String? {
@@ -360,6 +379,12 @@ final class ChatStore: ObservableObject {
       self.agents = agents
       self.sessions = sessions
       self.providers = providers
+      do {
+        pinnedSessionIDs = try NewAgentDrafts(profile: LocalHost.profileURL()).readSidebarPins()
+      } catch {
+        pinnedSessionIDs = nil
+        self.error = NSLocalizedString("Conversation pins could not be restored.", comment: "")
+      }
       if let historyAgentID, !agents.contains(where: { $0.id == historyAgentID && $0.isEnabled }) {
         self.historyAgentID = nil
       }
@@ -598,6 +623,7 @@ final class ChatStore: ObservableObject {
     if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
     do { try removeSubmission(for: id) } catch { self.error = Self.describe(error) }
     do { try removePendingQueueEdit(id) } catch { self.error = Self.describe(error) }
+    if var ids = pinnedSessionIDs, ids.remove(id) != nil { saveSidebarPins(ids) }
     drafts[id] = nil
     draftAttachments[id] = nil
     pendingSends[id] = nil

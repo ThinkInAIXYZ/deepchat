@@ -2,10 +2,10 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Keeps text drafts in separate Agent and conversation namespaces in the locked profile.
+/// Keeps client-owned text files in separate namespaces in the locked profile.
 struct NewAgentDrafts {
   enum Key {
-    case agent(String), session(String), submission(String), queuedEdit(String)
+    case agent(String), session(String), submission(String), queuedEdit(String), sidebarPins
   }
   static let maximumBytes = 256 * 1024  // Desktop Submit's text limit.
   let profile: URL
@@ -61,6 +61,17 @@ struct NewAgentDrafts {
     }
   }
 
+  func readSidebarPins() throws -> Set<String> {
+    let text = try read(.sidebarPins)
+    guard !text.isEmpty else { return [] }
+    return Set(try JSONDecoder().decode([String].self, from: Data(text.utf8)))
+  }
+
+  func writeSidebarPins(_ ids: Set<String>) throws {
+    let text = ids.isEmpty ? "" : String(decoding: try JSONEncoder().encode(ids.sorted()), as: UTF8.self)
+    try write(text, for: .sidebarPins)
+  }
+
   /// Move only to a fresh conversation. On failure the Agent draft stays in place.
   func moveToNewSession(agentID: String, sessionID: String) throws {
     try withProfile { directory in
@@ -97,6 +108,7 @@ struct NewAgentDrafts {
     case .session(let idValue): (prefix, id) = ("chat-draft-", idValue)
     case .submission(let idValue): (prefix, id) = ("chat-submission-", idValue)
     case .queuedEdit(let idValue): (prefix, id) = ("chat-queue-edit-", idValue)
+    case .sidebarPins: return "sidebar-pins-v1.json"
     }
     return prefix + fingerprint(id)
   }

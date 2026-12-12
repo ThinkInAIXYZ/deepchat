@@ -323,17 +323,28 @@ private struct ChatWindow: View {
   private var sidebarGroups: [ChatSidebar.Group] {
     let active = store.visibleSessions.filter { !$0.isArchived }
     let archived = store.visibleSessions.filter(\.isArchived)
+    let pinned = active.filter { store.isPinned($0.id) }.sorted { left, right in
+      let order = left.displayTitle.localizedStandardCompare(right.displayTitle)
+      return order == .orderedSame ? left.id < right.id : order == .orderedAscending
+    }
     var groups: [ChatSidebar.Group] = []
+    if !pinned.isEmpty {
+      groups.append(.init(id: "pinned", title: NSLocalizedString("Pinned", comment: "Sidebar group"),
+        icon: "pin", rows: pinned.map(sidebarRow)))
+    }
     let privateWorkspace = (try? LocalHost.profileURL())?.appendingPathComponent("workspace").path
     let byWorkspace = Dictionary(grouping: active) { session in
       session.cwd == privateWorkspace ? "" : session.cwd
     }
     for path in byWorkspace.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
       guard let sessions = byWorkspace[path] else { continue }
+      let rows = sessions.filter { !store.isPinned($0.id) }.map(sidebarRow)
+      let workspacePath = path.hasPrefix("/") ? path : nil
+      // Keep the workspace's New Chat action even if every conversation is pinned.
+      guard !rows.isEmpty || workspacePath != nil else { continue }
       let title = path.isEmpty ? NSLocalizedString("Chats", comment: "") : workspaceName(path)
       groups.append(.init(id: "workspace:\(path)", title: title,
-        icon: path.isEmpty ? nil : "folder", rows: sessions.map(sidebarRow),
-        workspacePath: path.hasPrefix("/") ? path : nil))
+        icon: path.isEmpty ? nil : "folder", rows: rows, workspacePath: workspacePath))
     }
     if !archived.isEmpty {
       groups.append(.init(id: "archived", title: NSLocalizedString("Archived", comment: ""),
@@ -573,6 +584,13 @@ private struct ChatWindow: View {
       renaming = session
     }
     .disabled(!store.ready || store.busy)
+    if !session.isArchived {
+      let pinned = store.isPinned(session.id)
+      Button { store.togglePin(session.id) } label: {
+        Label(pinned ? "Unpin Chat" : "Pin Chat", systemImage: pinned ? "pin.slash" : "pin")
+      }
+      .disabled(!store.ready || store.busy || store.pinnedSessionIDs == nil)
+    }
     Button(session.isArchived ? "Restore Chat" : "Archive Chat") {
       Task {
         do { try await store.setSessionArchived(session.id, archived: !session.isArchived) }

@@ -131,6 +131,27 @@ func restoresAnUnconfirmedSubmissionAndOnlyClearsItsExactDraft(queued: Bool) thr
   }
 }
 
+@Test func restoresConversationPinsWithoutChangingDraftsOrAnotherProfile() throws {
+  try withDraftTestProfile { profile in
+    let files = NewAgentDrafts(profile: profile)
+    #expect(try files.readSidebarPins().isEmpty)
+    try files.write("Original message", for: .session("conversation"))
+    try files.writeSidebarPins(["conversation", "another-conversation"])
+    try withDraftTestProfile { otherProfile in
+      let otherPins = try NewAgentDrafts(profile: otherProfile).readSidebarPins()
+      #expect(otherPins.isEmpty)
+    }
+
+    let reopened = NewAgentDrafts(profile: profile)
+    #expect(try reopened.readSidebarPins() == ["conversation", "another-conversation"])
+    try reopened.writeSidebarPins(["another-conversation"])
+    #expect(try files.readSidebarPins() == ["another-conversation"])
+    try reopened.writeSidebarPins([])
+    #expect(try files.readSidebarPins().isEmpty)
+    #expect(try files.read(.session("conversation")) == "Original message")
+  }
+}
+
 private func withDraftTestProfile(_ body: (URL) throws -> Void) throws {
   let profile = FileManager.default.temporaryDirectory
     .appendingPathComponent("new-agent-drafts-tests-\(UUID().uuidString)", isDirectory: true)
