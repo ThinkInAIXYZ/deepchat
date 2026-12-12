@@ -88,6 +88,8 @@ type ChatResult = Result<Value, &'static str>;
 
 #[derive(Clone)]
 pub(crate) struct Chat {
+    #[cfg(target_os = "macos")]
+    pub(crate) product_home: PathBuf,
     pub(crate) runtime: Arc<dim_app_server::DesktopRuntime>,
     pub(crate) archives: PathBuf,
     pub(crate) agent_settings: PathBuf,
@@ -243,6 +245,21 @@ impl Chat {
             .map_err(|_| UNAVAILABLE)
     }
 
+    #[cfg(target_os = "macos")]
+    async fn read_acp_history<T: serde::Serialize>(
+        &self,
+        query: impl FnOnce(&std::path::Path) -> Result<Vec<T>, ()> + Send + 'static,
+    ) -> ChatResult {
+        const FAILED: &str = "Could not read ACP history.";
+        let home = self.product_home.clone();
+        tokio::task::spawn_blocking(move || {
+            let rows = query(&home).map_err(|_| FAILED)?;
+            serde_json::to_value(rows).map_err(|_| FAILED)
+        })
+        .await
+        .map_err(|_| FAILED)?
+    }
+
     async fn action(
         &self,
         request_id: &str,
@@ -254,6 +271,23 @@ impl Chat {
             ChatAction::ReplaceHistory { .. }
             | ChatAction::HistoryReplacementStatus { .. }
             | ChatAction::SubmitHistoryReplacement { .. } => Err(UNAVAILABLE),
+            #[cfg(target_os = "macos")]
+            ChatAction::AcpConversations { before } => {
+                self.read_acp_history(move |home| crate::desktop_acp_history::conversations(home, before))
+                    .await
+            }
+            #[cfg(target_os = "macos")]
+            ChatAction::AcpTurns {
+                conversation_id,
+                after,
+            } => {
+                self.read_acp_history(move |home| {
+                    crate::desktop_acp_history::turns(home, &conversation_id, after)
+                })
+                .await
+            }
+            #[cfg(not(target_os = "macos"))]
+            ChatAction::AcpConversations { .. } | ChatAction::AcpTurns { .. } => Err(UNAVAILABLE),
             ChatAction::ListMcpServers => desktop_mcp_catalog::list(&self.settings, cancel).await,
             ChatAction::ListProviders => {
                 let view = self

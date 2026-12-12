@@ -345,6 +345,32 @@ public final class DesktopChatClient {
     self.timeout = timeout
   }
 
+  /// Up to 100 conversations, newest first. Pass the last sequence to read the next page.
+  public func acpConversations(before: UInt64? = nil) throws -> [ACPConversationSummary] {
+    guard case .acpConversations(let rows) = try? call(.acpConversations(before: before)),
+      rows.count <= 100 else { throw Self.acpHistoryError }
+    var cursor = before
+    for row in rows {
+      guard row.sequence > 0, cursor.map({ row.sequence < $0 }) ?? true else { throw Self.acpHistoryError }
+      cursor = row.sequence
+    }
+    return rows
+  }
+
+  /// Up to four turns in ascending sequence order, strictly after the supplied cursor.
+  public func acpTurns(conversationId: String, after: UInt64 = 0) throws -> [ACPHistoryTurn] {
+    guard case .acpTurns(let rows) = try? call(.acpTurns(conversationId: conversationId, after: after)),
+      rows.count <= 4 else { throw Self.acpHistoryError }
+    var cursor = after
+    for row in rows {
+      guard row.sequence > cursor else { throw Self.acpHistoryError }
+      cursor = row.sequence
+    }
+    return rows
+  }
+
+  private static let acpHistoryError = HostLauncherError("Could not read ACP history.")
+
   public func mcpServers() throws -> [ChatMCPServer] {
     guard case .listMcpServers(let servers) = try call(.listMcpServers) else { throw unexpected() }
     return servers

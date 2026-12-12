@@ -71,6 +71,7 @@ public struct HandshakeResponse: Codable, Equatable, Sendable {
   func supportsChatAction(_ action: ChatAction, generation: UInt64?) -> Bool {
     guard action.allowsGeneration(generation), supportsChatGeneration(generation) else { return false }
     switch action {
+    case .acpConversations, .acpTurns: return capabilities.contains("acp_history")
     case .reviewWorkspaceApproval, .allowWorkspaceApproval, .createSession(_, _, _, _, .some):
       return HostProtocol.supportsWorkspaceListing(Set(capabilities))
     default: break

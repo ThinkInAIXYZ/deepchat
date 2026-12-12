@@ -1,6 +1,7 @@
 import Foundation
 
 enum ChatOperation: String, Codable {
+  case acpConversations, acpTurns
   case listMcpServers, listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
   case setSessionModel, deleteSession, forkForResend, forkForRetry, branchFromReply, history, submit, stop, respondToQuestion
@@ -21,6 +22,8 @@ public enum ChatAgentDefaultModelUpdate: Equatable, Sendable {
 }
 
 public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertible {
+  case acpConversations(before: UInt64?)
+  case acpTurns(conversationId: String, after: UInt64)
   case listMcpServers
   case listProviders
   case saveProvider(ChatProviderDraft)
@@ -67,6 +70,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
 
   var kind: ChatOperation {
     switch self {
+    case .acpConversations: return .acpConversations
+    case .acpTurns: return .acpTurns
     case .listMcpServers: return .listMcpServers
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
@@ -121,7 +126,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .replaceHistory, .submitHistoryReplacement, .moveQueuedText, .queuedMoveStatus,
       .steerQueuedText, .queuedSteerStatus: return generation != nil
     case .reviewWorkspaceApproval, .allowWorkspaceApproval: return generation != nil
-    case .historyReplacementStatus, .listMcpServers: return generation == nil
+    case .historyReplacementStatus, .acpConversations, .acpTurns, .listMcpServers: return generation == nil
     default: return true
     }
   }
@@ -131,6 +136,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   private enum Key: String, CodingKey {
     case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
     case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
+    case before, conversationId
     case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
     case submissionId, defaultModel, sequence, approvalId, queued, tracked, skill, operationId, workspaceListing, reviewId
   }
@@ -139,6 +145,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     let wire = try decoder.container(keyedBy: Key.self)
     let operation = try wire.decode(ChatOperation.self, forKey: .type)
     switch operation {
+    case .acpConversations: self = .acpConversations(before: try wire.decodeIfPresent(UInt64.self, forKey: .before))
+    case .acpTurns:
+      self = .acpTurns(conversationId: try wire.decode(String.self, forKey: .conversationId),
+        after: try wire.decode(UInt64.self, forKey: .after))
     case .listMcpServers: self = .listMcpServers
     case .listProviders: self = .listProviders
     case .listAgents: self = .listAgents
@@ -327,6 +337,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     var wire = encoder.container(keyedBy: Key.self)
     try wire.encode(kind, forKey: .type)
     switch self {
+    case .acpConversations(let before): try wire.encodeIfPresent(before, forKey: .before)
+    case .acpTurns(let conversationId, let after):
+      try wire.encode(conversationId, forKey: .conversationId)
+      try wire.encode(after, forKey: .after)
     case .listMcpServers, .listProviders, .listAgents, .listSessions: break
     case .saveProvider(let draft):
       try wire.encodeIfPresent(draft.id, forKey: .id)
@@ -460,6 +474,8 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
 }
 
 public enum ChatResult: Equatable, Sendable {
+  case acpConversations([ACPConversationSummary])
+  case acpTurns([ACPHistoryTurn])
   case listMcpServers([ChatMCPServer])
   case listProviders([ChatProvider])
   case saveProvider(ChatProvider)
@@ -503,6 +519,8 @@ public enum ChatResult: Equatable, Sendable {
 
   var kind: ChatOperation {
     switch self {
+    case .acpConversations: return .acpConversations
+    case .acpTurns: return .acpTurns
     case .listMcpServers: return .listMcpServers
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
@@ -551,6 +569,8 @@ public enum ChatResult: Equatable, Sendable {
   init(kind: ChatOperation, from decoder: Decoder) throws {
     let value = try decoder.singleValueContainer()
     switch kind {
+    case .acpConversations: self = .acpConversations(try value.decode([ACPConversationSummary].self))
+    case .acpTurns: self = .acpTurns(try value.decode([ACPHistoryTurn].self))
     case .listMcpServers: self = .listMcpServers(try value.decode([ChatMCPServer].self))
     case .listProviders: self = .listProviders(try value.decode([ChatProvider].self))
     case .saveProvider: self = .saveProvider(try value.decode(ChatProvider.self))
@@ -639,6 +659,8 @@ public enum ChatResult: Equatable, Sendable {
   func encode(to encoder: Encoder) throws {
     var value = encoder.singleValueContainer()
     switch self {
+    case .acpConversations(let conversations): try value.encode(conversations)
+    case .acpTurns(let turns): try value.encode(turns)
     case .listMcpServers(let servers): try value.encode(servers)
     case .listProviders(let providers): try value.encode(providers)
     case .saveProvider(let provider): try value.encode(provider)

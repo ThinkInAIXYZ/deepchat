@@ -117,6 +117,8 @@ impl DynPlugin for RuntimeListener {
                 store: store.timeline_store(),
             };
             let chat = Chat {
+                #[cfg(target_os = "macos")]
+                product_home: launch.product_home.clone(),
                 runtime: ctx.require::<dim_app_server::DesktopRuntime>()?,
                 archives: launch.product_home.join("native-preview-archives"),
                 agent_settings: launch.product_home.join("native-agent-settings.json"),
@@ -300,7 +302,7 @@ async fn handle_connection(
                 action,
                 generation,
             } if chat.is_some()
-                && (session.can_chat() || session.reads_one_mcp_catalog(&action)) =>
+                && (session.can_chat(&action, generation) || session.reads_one_mcp_catalog(&action)) =>
             {
                 let one_read = session.reads_one_mcp_catalog(&action);
                 let result_kind = action.result_kind();

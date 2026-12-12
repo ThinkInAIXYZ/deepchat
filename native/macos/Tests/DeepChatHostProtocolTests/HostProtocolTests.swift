@@ -16,6 +16,37 @@ import Testing
   #expect(!String(describing: request).contains("secret"))
 }
 
+@Test func acpHistoryUsesScopedRequestsAndTypedTurns() throws {
+  let legacy = HandshakeResponse(protocolVersion: 1, hostVersion: "test", capabilities: ["chat"], nonce: "n")
+  var supported = legacy
+  supported.capabilities.append("acp_history")
+  let requests: [(ChatAction, [String: AnyHashable])] = [
+    (.acpConversations(before: nil), ["type": "acpConversations"]),
+    (.acpConversations(before: 9), ["type": "acpConversations", "before": 9]),
+    (.acpTurns(conversationId: "c", after: 2), ["type": "acpTurns", "conversationId": "c", "after": 2]),
+  ]
+  for (action, fields) in requests {
+    let request = HostRequest.chat(requestId: "r", action: action)
+    let frame = try FrameCodec.encode(request)
+    let json = try #require(JSONSerialization.jsonObject(with: frame.dropFirst(4)) as? [String: Any])
+    #expect(json["action"] as? [String: AnyHashable] == fields)
+    #expect(try FrameCodec.decode(HostRequest.self, from: frame) == request)
+    #expect(!legacy.supportsChatAction(action, generation: nil))
+    #expect(supported.supportsChatAction(action, generation: nil))
+    #expect(!supported.supportsChatAction(action, generation: 0))
+    #expect(throws: EncodingError.self) { try FrameCodec.encode(HostRequest.chat(requestId: "r", action: action, generation: 0)) }
+  }
+  let payload = #"{"kind":"chatResult","requestId":"r","resultKind":"acpTurns","result":[{"id":"t","sequence":1,"prompt":"test","status":"completed","reply":"done"}]}"#
+  let response = try JSONDecoder().decode(HostResponse.self, from: Data(payload.utf8))
+  guard case .chatResult(_, .acpTurns(let turns)) = response else { Issue.record("Expected ACP turns"); return }
+  #expect(turns.first?.reply == "done")
+  #expect(try FrameCodec.decode(HostResponse.self, from: FrameCodec.encode(response)) == response)
+  for status in ["unknown", "cancelled", "invalid"] {
+    let invalid = payload.replacingOccurrences(of: "completed", with: status)
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(HostResponse.self, from: Data(invalid.utf8)) }
+  }
+}
+
 @Test func generatesHexTokens() {
   let token = HostToken.generate()
   #expect(token.count == 64)

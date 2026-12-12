@@ -100,6 +100,14 @@ pub enum Request {
     deny_unknown_fields
 )]
 pub enum ChatAction {
+    AcpConversations {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
+    },
+    AcpTurns {
+        conversation_id: String,
+        after: u64,
+    },
     ListMcpServers,
     ListProviders,
     SaveProvider {
@@ -360,7 +368,9 @@ impl ChatAction {
             | Self::ReviewWorkspaceApproval { session_id, .. }
             | Self::AllowWorkspaceApproval { session_id, .. }
             | Self::DenyApproval { session_id, .. } => Some(session_id),
-            Self::ListMcpServers
+            Self::AcpConversations { .. }
+            | Self::AcpTurns { .. }
+            | Self::ListMcpServers
             | Self::ListProviders
             | Self::SaveProvider { .. }
             | Self::ListAgents
@@ -378,6 +388,8 @@ impl ChatAction {
 
     pub fn result_kind(&self) -> ChatResultKind {
         match self {
+            Self::AcpConversations { .. } => ChatResultKind::AcpConversations,
+            Self::AcpTurns { .. } => ChatResultKind::AcpTurns,
             Self::ListMcpServers => ChatResultKind::ListMcpServers,
             Self::ListProviders => ChatResultKind::ListProviders,
             Self::SaveProvider { .. } => ChatResultKind::SaveProvider,
@@ -446,6 +458,8 @@ pub struct ChatQuestionAnswer {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatResultKind {
+    AcpConversations,
+    AcpTurns,
     ListMcpServers,
     ListProviders,
     SaveProvider,
@@ -615,8 +629,16 @@ impl<'a> Session<'a> {
         self.granted("events.subscribe")
     }
 
-    pub fn can_chat(&self) -> bool {
-        self.granted("chat")
+    pub fn can_chat(&self, action: &ChatAction, generation: Option<u64>) -> bool {
+        if !self.granted("chat") {
+            return false;
+        }
+        match action {
+            ChatAction::AcpConversations { .. } | ChatAction::AcpTurns { .. } => {
+                generation.is_none() && self.granted(ACP_HISTORY)
+            }
+            _ => true,
+        }
     }
 
     pub fn reads_one_mcp_catalog(&self, action: &ChatAction) -> bool {
@@ -666,6 +688,7 @@ fn unauthorized() -> Response {
 }
 
 const MCP_CATALOG_READ_ONCE: &str = "mcp_catalog_read_once";
+const ACP_HISTORY: &str = "acp_history";
 
 fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
@@ -698,7 +721,7 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
     }
     if chat {
         #[cfg(target_os = "macos")]
-        capabilities.push("chat_workspace_list_approval".into());
+        capabilities.extend(["chat_workspace_list_approval".into(), ACP_HISTORY.into()]);
         capabilities.extend([
             "chat".into(),
             "mcp_catalog".into(),
@@ -828,6 +851,41 @@ mod tests {
                 false
             )
         ));
+    }
+
+    #[test]
+    fn acp_history_requires_a_runtime_chat_grant_and_no_generation() {
+        let token = token();
+        for (runtime, scope) in [
+            (true, "chat"),
+            (false, "chat"),
+            (true, MCP_CATALOG_READ_ONCE),
+            (true, "events.subscribe"),
+            (true, ACP_HISTORY),
+        ] {
+            let mut session = Session::new(&token, runtime);
+            let Request::Handshake(mut request) = handshake(TOKEN) else {
+                unreachable!()
+            };
+            request.capability_scope = vec![scope.into()];
+            let (Response::Handshake(reply), false) = session.dispatch(Request::Handshake(request))
+            else {
+                panic!("Expected authenticated handshake");
+            };
+            let allowed = cfg!(target_os = "macos") && runtime && scope == "chat";
+            assert_eq!(reply.capabilities.iter().any(|c| c == ACP_HISTORY), allowed);
+            for action in [
+                ChatAction::AcpConversations { before: None },
+                ChatAction::AcpTurns {
+                    conversation_id: "fixture".into(),
+                    after: 0,
+                },
+            ] {
+                assert_eq!(session.can_chat(&action, None), allowed);
+                assert!(!session.can_chat(&action, Some(0)));
+                assert!(!session.reads_one_mcp_catalog(&action));
+            }
+        }
     }
 
     #[test]
