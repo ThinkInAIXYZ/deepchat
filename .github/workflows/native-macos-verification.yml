@@ -1,0 +1,159 @@
+name: Native macOS Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      source-sha:
+        description: Immutable 40-character candidate commit.
+        required: true
+        type: string
+      version:
+        description: Verification app version (major.minor.patch).
+        required: true
+        type: string
+      build-version:
+        description: Verification build version (major.minor.patch).
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CI: 'true'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  SOURCE_SHA: ${{ inputs.source-sha }}
+  APP_VERSION: ${{ inputs.version }}
+  BUILD_VERSION: ${{ inputs.build-version }}
+
+jobs:
+  host:
+    if: startsWith(github.ref, 'refs/heads/')
+    name: Verify native host (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+            rust-target: aarch64-apple-darwin
+            mach-arch: arm64
+          - arch: x64
+            runner: macos-26-intel
+            rust-target: x86_64-apple-darwin
+            mach-arch: x86_64
+    env:
+      TARGET_ARCH: ${{ matrix.arch }}
+      MACH_ARCH: ${{ matrix.mach-arch }}
+    steps:
+      - name: Validate verification inputs
+        shell: bash
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]] || {
+            echo 'source-sha must be a 40-character lowercase Git SHA' >&2
+            exit 1
+          }
+          for version in "$APP_VERSION" "$BUILD_VERSION"; do
+            [[ "$version" =~ ^[1-9][0-9]{0,3}\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] || {
+              echo 'Use a numeric major.minor.patch version and build version.' >&2
+              exit 1
+            }
+          done
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ inputs.source-sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - name: Install pinned Dim release notices
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(node -p process.arch)" = "$TARGET_ARCH"
+          # installDim validates the locked release archive. The native App does not need
+          # Electron binaries, the separate Node runtime, or the Dim plugin installation.
+          pnpm install --frozen-lockfile --prod --ignore-scripts
+          node --use-env-proxy --input-type=module -e \
+            'import { installDim } from "./scripts/install-dim.mjs"; await installDim()'
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.98.1 --profile minimal --target "$CARGO_BUILD_TARGET"
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.rust-target }}
+      - name: Build release host for macOS 12
+        run: pnpm run build:dim-host
+        env:
+          RUSTUP_TOOLCHAIN: '1.98.1'
+          CARGO_BUILD_TARGET: ${{ matrix.rust-target }}
+          CARGO_BUILD_JOBS: '2'
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          MACOSX_DEPLOYMENT_TARGET: '12.0'
+      - name: Verify host architecture and run native protocol smoke tests
+        shell: bash
+        run: |
+          host="$PWD/runtime/dim/native/darwin-$TARGET_ARCH/deepchat-dim-host"
+          test "$(xcrun lipo -archs "$host")" = "$MACH_ARCH"
+          xcrun vtool -arch "$MACH_ARCH" -show-build "$host" | awk '
+            $1 == "platform" && $2 == "MACOS" { macos++ }
+            $1 == "minos" && $2 == "12.0" { minimum++ }
+            END { exit !(macos == 1 && minimum == 1) }
+          '
+          DEEPCHAT_DIM_HOST="$host" swift test --package-path native/macos --no-parallel \
+            --filter 'handshakesWithRustHost|launcherCanStartAppServerWithEvents|sendsStopsAndReopensNativeChat'
+          tar -czf "$RUNNER_TEMP/darwin-$TARGET_ARCH.tar.gz" -C runtime/dim/native "darwin-$TARGET_ARCH"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: deepchat-native-host-darwin-${{ matrix.arch }}-${{ inputs.source-sha }}
+          path: ${{ runner.temp }}/darwin-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
+
+  candidate:
+    name: Assemble universal verification app
+    needs: host
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ inputs.source-sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          architecture: arm64
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: deepchat-native-host-darwin-*-${{ inputs.source-sha }}
+          path: ${{ runner.temp }}/native-host-slices
+          merge-multiple: true
+      - name: Package ad-hoc universal app
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p runtime/dim/native
+          for arch in arm64 x64; do
+            tar -xzf "$RUNNER_TEMP/native-host-slices/darwin-$arch.tar.gz" -C runtime/dim/native
+          done
+          app=$(sh native/macos/package-app.sh verification "$APP_VERSION" "$BUILD_VERSION" universal)
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/DeepChat-Native-Verification.zip"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: deepchat-native-verification-universal-${{ inputs.source-sha }}
+          path: ${{ runner.temp }}/DeepChat-Native-Verification.zip
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+          compression-level: 0

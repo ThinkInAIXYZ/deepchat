@@ -71,6 +71,13 @@ For a universal package, make both resulting `runtime/dim/native/darwin-{arm64,x
 available in the packaging checkout. Keep each manifest, executable and notices together. An Intel
 slice can come from a separate build machine; Node and the Rust target must match the slice produced.
 
+Once the [Native macOS Verification workflow](../../.github/workflows/native-macos-verification.yml)
+is on the repository's default branch, dispatch it from a branch with a full `source-sha`,
+`version`, and `build-version`.
+It builds and smoke-tests the two release hosts on Apple Silicon and Intel, checks their macOS 12
+load commands, and uploads a universal ad-hoc verification ZIP. There are no signing credentials,
+Electron packages, published releases, or updates. This does not replace runtime testing on macOS 12.
+
 On Apple Silicon, check release-mode Swift bundle assembly and the embedded host without signing
 credentials. This uses a separate bundle identifier and the `DeepChat Native Verification` profile
 under Application Support. It is **not** a release artifact:
