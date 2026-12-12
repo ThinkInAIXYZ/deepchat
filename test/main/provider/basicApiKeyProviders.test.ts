@@ -1695,6 +1695,49 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['', 'https://api.heabsy.com/v1/models'],
+    ['https://proxy.test/heabsy/v1/', 'https://proxy.test/heabsy/v1/models']
+  ])('resolves the key-gated Heabsy chat catalog for %j', async (baseUrl, expectedUrl) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'heabsy')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'qwen38', object: 'model', owned_by: 'heabsy' },
+          { id: 'deepseek-v4.1-flash', object: 'model', owned_by: 'heabsy' },
+          { id: 'qwen3-embedding-8b', object: 'model', owned_by: 'heabsy', type: 'embedding' },
+          { id: 'qwen3-reranker-0.6b', object: 'model', owned_by: 'heabsy', type: 'rerank' },
+          { id: 'kokoro-82m', object: 'model', owned_by: 'heabsy', type: 'speech' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'qwen38', providerId: 'heabsy' }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: 'heabsy' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()
