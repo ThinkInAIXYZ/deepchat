@@ -27,6 +27,8 @@ mod desktop_protocol;
 mod desktop_receipts;
 #[cfg(unix)]
 mod desktop_server;
+#[cfg(unix)]
+mod desktop_workspace_tool;
 mod embeddings;
 mod facts;
 mod gateway;
@@ -109,10 +111,15 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
     if desktop {
         let compactions = std::sync::Arc::new(desktop_compaction::Compactions::default());
         desktop_compaction::install(builder, compactions.clone());
+        let workspace = std::sync::Arc::new(desktop_workspace_tool::WorkspaceApprovals::new(
+            desktop_server::LAUNCH.get().expect("desktop launch").product_home.clone(),
+        ));
+        desktop_workspace_tool::install(builder, workspace.clone());
         builder.plugin(move |_| {
             Ok(Box::new(desktop_server::RuntimeListener(
                 _desktop_events.clone(),
                 compactions.clone(),
+                workspace.clone(),
             )))
         });
     }

@@ -97,6 +97,7 @@ pub(crate) struct Chat {
     pub(crate) watches: Arc<crate::desktop_events::WatchRegistry>,
     pub(crate) chat_mutations: Arc<tokio::sync::Mutex<()>>,
     pub(crate) compactions: Arc<Compactions>,
+    pub(crate) workspace: Arc<crate::desktop_workspace_tool::WorkspaceApprovals>,
     pub(crate) settings: Arc<dim_app_server::settings::SettingsService>,
     pub(crate) providers: Arc<ProviderService>,
     pub(crate) index: Arc<AgentIndex>,
@@ -138,6 +139,11 @@ impl Chat {
             && generation.is_none()
         {
             return Err("Queue steering requires the current conversation generation.");
+        }
+        if matches!(action, ChatAction::ReviewWorkspaceApproval { .. } | ChatAction::AllowWorkspaceApproval { .. })
+            && generation.is_none()
+        {
+            return Err("Workspace review requires the current conversation generation.");
         }
         let cancel = CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
@@ -323,6 +329,7 @@ impl Chat {
                 model,
                 agent_id,
                 allows_questions,
+                workspace_listing,
             } => {
                 if cwd.is_empty() {
                     return Err("Choose a workspace folder first.");
@@ -339,10 +346,18 @@ impl Chat {
                 if options.is_some_and(|options| options.disabled) {
                     return Err("This agent is disabled for new conversations.");
                 }
+                let mut tools = Vec::new();
+                if allows_questions {
+                    tools.push(QUESTION_TOOL);
+                }
+                if let Some(identity) = workspace_listing {
+                    identity.validate(&cwd)?;
+                    tools.push(crate::desktop_workspace_tool::NAME);
+                }
                 let mut params = json!({
                     "cwd": cwd,
                     "agentId": agent_id,
-                    "tools": if allows_questions { vec![QUESTION_TOOL] } else { vec![] },
+                    "tools": tools,
                     "interactive": allows_questions,
                     "permissionPolicy": { "preset": "read-only" },
                 });
@@ -363,6 +378,17 @@ impl Chat {
                     .session(id)
                     .map(|(_, session)| session.config().cwd.clone())
                     .unwrap_or(cwd);
+                if let Some(identity) = workspace_listing {
+                    let product = conversation_uuid(id).ok_or(UNAVAILABLE)?;
+                    if let Err(error) = identity.validate(&cwd)
+                        .and_then(|()| self.workspace.save(product, &cwd, identity))
+                    {
+                        Runtime::connect(&self.runtime).await?
+                            .call(Method::Delete, json!({"sessionId": id, "requireInactive": true}))
+                            .await?;
+                        return Err(error);
+                    }
+                }
                 Ok(session_row(
                     id,
                     None,
@@ -553,6 +579,7 @@ impl Chat {
                         return Err(Method::Delete.failure());
                     }
                 }
+                self.workspace.forget(product)?;
                 if archived {
                     self.set_product_archived(product, false)
                         .map_err(|_| "The conversation was deleted, but its archive marker could not be removed. Refresh and try again.")?;
@@ -824,6 +851,12 @@ impl Chat {
                 self.respond_to_question(&session_id, &request_id, &call_id, answers)
                     .await
             }
+            ChatAction::ReviewWorkspaceApproval { session_id, branch_id, approval_id } => {
+                self.workspace_action(&session_id, &branch_id, &approval_id, None).await
+            }
+            ChatAction::AllowWorkspaceApproval { session_id, branch_id, approval_id, review_id } => {
+                self.workspace_action(&session_id, &branch_id, &approval_id, Some(&review_id)).await
+            }
             ChatAction::DenyApproval {
                 session_id,
                 branch_id,
@@ -880,6 +913,38 @@ impl Chat {
         Ok(Value::Null)
     }
 
+    async fn workspace_action(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        id: &str,
+        review: Option<&str>,
+    ) -> ChatResult {
+        check_main(session_id, branch_id)?;
+        if !is_runtime_approval_id(id) || review.is_some_and(|id| !is_runtime_approval_id(id)) {
+            return Err(APPROVAL_NOT_PENDING);
+        }
+        let id = conversation_uuid(id).ok_or(APPROVAL_NOT_PENDING)?;
+        let _mutation = self.chat_mutations.lock().await;
+        self.chat_config(session_id).await?;
+        if self.is_archived(session_id).await? {
+            return Err(APPROVAL_NOT_PENDING);
+        }
+        let key = TimelineKey {
+            session_id: session_id.into(),
+            branch_id: branch_id.into(),
+        };
+        let head = self.store.timeline_store().head(&key).await.map_err(|_| UNAVAILABLE)?;
+        let (_, turn) = self.live_approval(&key, head).ok_or(APPROVAL_NOT_PENDING)?;
+        if let Some(review) = review {
+            let review = conversation_uuid(review).ok_or(APPROVAL_NOT_PENDING)?;
+            self.workspace.settle(session_id, &turn, id, Some(review))?;
+            Ok(Value::Null)
+        } else {
+            self.workspace.review(session_id, &turn, id)
+        }
+    }
+
     async fn deny_approval(&self, session_id: &str, branch_id: &str, id: &str) -> ChatResult {
         check_main(session_id, branch_id)?;
         if !is_runtime_approval_id(id) {
@@ -895,6 +960,14 @@ impl Chat {
         };
         let store = self.store.timeline_store();
         let through = store.head(&key).await.map_err(|_| UNAVAILABLE)?;
+        if !self.is_archived(session_id).await?
+            && let Some((_, turn)) = self.live_approval(&key, through)
+            && let Some(uuid) = conversation_uuid(id)
+            && self.workspace.is_pending(session_id, &turn, uuid)
+        {
+            self.workspace.settle(session_id, &turn, uuid, None)?;
+            return Ok(Value::Null);
+        }
         let Some((approval, _)) = self
             .approval_snapshot(&*store, &key, through, Some(id))
             .await?
@@ -2147,7 +2220,12 @@ impl Chat {
             }
         });
         if ids.is_empty() {
-            return Ok(None);
+            let pending = if only_id.is_none() {
+                self.workspace.rows(&key.session_id, &turn)
+            } else {
+                Vec::new()
+            };
+            return Ok((!pending.is_empty()).then_some((approval, pending)));
         }
         let field = |path: &str| QueryOperand::Field { path: path.into() };
         // The live service can register a request before the flush. Conversely,
@@ -2240,6 +2318,9 @@ impl Chat {
                 pending.push(json!({"id": request.approval_id, "toolName": name}));
             }
         });
+        if only_id.is_none() {
+            pending.extend(self.workspace.rows(&key.session_id, &turn));
+        }
         Ok((!pending.is_empty()).then_some((approval, pending)))
     }
 
@@ -2698,10 +2779,15 @@ fn check_main(session_id: &str, branch_id: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn supported_chat(config: &SessionConfig) -> bool {
+pub(crate) fn supported_chat(config: &SessionConfig) -> bool {
+    const WORKSPACE: &str = crate::desktop_workspace_tool::NAME;
     let tools_match = match config.tools.as_deref() {
         Some([]) => !config.interactive,
+        Some([tool]) if tool == WORKSPACE => !config.interactive,
         Some([tool]) => config.interactive && tool == QUESTION_TOOL,
+        Some([question, workspace]) => {
+            config.interactive && question == QUESTION_TOOL && workspace == WORKSPACE
+        }
         _ => false,
     };
     tools_match

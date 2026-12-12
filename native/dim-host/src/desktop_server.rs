@@ -77,7 +77,11 @@ pub(crate) struct Launch {
 
 pub(crate) static LAUNCH: OnceLock<Launch> = OnceLock::new();
 
-pub(crate) struct RuntimeListener(pub Arc<WatchRegistry>, pub Arc<Compactions>);
+pub(crate) struct RuntimeListener(
+    pub Arc<WatchRegistry>,
+    pub Arc<Compactions>,
+    pub Arc<crate::desktop_workspace_tool::WorkspaceApprovals>,
+);
 
 impl DynPlugin for RuntimeListener {
     fn name(&self) -> &str {
@@ -120,6 +124,7 @@ impl DynPlugin for RuntimeListener {
                 watches: self.0.clone(),
                 chat_mutations: Arc::new(tokio::sync::Mutex::new(())),
                 compactions: self.1.clone(),
+                workspace: self.2.clone(),
                 settings: ctx.require::<dim_app_server::settings::SettingsService>()?,
                 providers: ctx.require::<ProviderService>()?,
                 index: ctx.require::<AgentIndex>()?,

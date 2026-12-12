@@ -701,6 +701,7 @@ dependencies = [
  "dim-ocr",
  "dim-session-title",
  "futures-util",
+ "nix 0.31.3",
  "rutis",
  "serde",
  "serde_json",

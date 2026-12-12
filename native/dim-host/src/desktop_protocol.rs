@@ -144,6 +144,8 @@ pub enum ChatAction {
         agent_id: Option<String>,
         #[serde(default)]
         allows_questions: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace_listing: Option<crate::desktop_workspace_tool::DirectoryIdentity>,
     },
     RenameSession {
         session_id: String,
@@ -279,6 +281,17 @@ pub enum ChatAction {
         call_id: String,
         answers: Option<Vec<ChatQuestionAnswer>>,
     },
+    ReviewWorkspaceApproval {
+        session_id: String,
+        branch_id: String,
+        approval_id: String,
+    },
+    AllowWorkspaceApproval {
+        session_id: String,
+        branch_id: String,
+        approval_id: String,
+        review_id: String,
+    },
     DenyApproval {
         session_id: String,
         branch_id: String,
@@ -344,6 +357,8 @@ impl ChatAction {
             | Self::QueuedSteerStatus { session_id, .. }
             | Self::Stop { session_id, .. }
             | Self::RespondToQuestion { session_id, .. }
+            | Self::ReviewWorkspaceApproval { session_id, .. }
+            | Self::AllowWorkspaceApproval { session_id, .. }
             | Self::DenyApproval { session_id, .. } => Some(session_id),
             Self::ListMcpServers
             | Self::ListProviders
@@ -399,6 +414,8 @@ impl ChatAction {
             Self::QueuedSteerStatus { .. } => ChatResultKind::QueuedSteerStatus,
             Self::Stop { .. } => ChatResultKind::Stop,
             Self::RespondToQuestion { .. } => ChatResultKind::RespondToQuestion,
+            Self::ReviewWorkspaceApproval { .. } => ChatResultKind::ReviewWorkspaceApproval,
+            Self::AllowWorkspaceApproval { .. } => ChatResultKind::AllowWorkspaceApproval,
             Self::DenyApproval { .. } => ChatResultKind::DenyApproval,
         }
     }
@@ -465,6 +482,8 @@ pub enum ChatResultKind {
     QueuedSteerStatus,
     Stop,
     RespondToQuestion,
+    ReviewWorkspaceApproval,
+    AllowWorkspaceApproval,
     DenyApproval,
 }
 
@@ -669,6 +688,8 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
         capabilities.push("chat_generation".into());
     }
     if chat {
+        #[cfg(target_os = "macos")]
+        capabilities.push("chat_workspace_list_approval".into());
         capabilities.extend([
             "chat".into(),
             "mcp_catalog".into(),
