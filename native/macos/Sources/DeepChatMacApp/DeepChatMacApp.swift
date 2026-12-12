@@ -1089,18 +1089,6 @@ private struct ChatWindow: View {
     return name.isEmpty ? path : name
   }
 
-  private enum TranscriptFormat: String {
-    case markdown = "md"
-    case text = "txt"
-
-    var contentType: UTType {
-      switch self {
-      case .markdown: return UTType(filenameExtension: rawValue, conformingTo: .text) ?? .plainText
-      case .text: return .plainText
-      }
-    }
-  }
-
   private func canExportTranscript(_ session: ChatSession) -> Bool {
     store.selectedSession.map(ChatStore.SessionScope.init) == ChatStore.SessionScope(session)
       && store.historySessionID == session.id && !store.loadingHistory && !store.messages.isEmpty
@@ -1110,6 +1098,7 @@ private struct ChatWindow: View {
     Menu {
       Button("Markdown (.md)") { exportTranscript(session, as: .markdown) }
       Button("Plain Text (.txt)") { exportTranscript(session, as: .text) }
+      Button("HTML (.html)") { exportTranscript(session, as: .html) }
     } label: {
       Label("Share Conversation", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
     }
@@ -1123,21 +1112,12 @@ private struct ChatWindow: View {
     let messages = store.messages
     let panel = NSSavePanel()
     panel.title = NSLocalizedString("Export Transcript", comment: "")
+    panel.message = NSLocalizedString("Save the text of the currently loaded messages.", comment: "")
     panel.nameFieldStringValue = "DeepChat Transcript.\(format.rawValue)"
     panel.allowedContentTypes = [format.contentType]
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    let sections = messages.map { message in
-      let author = message.role == "user"
-        ? NSLocalizedString("You", comment: "Transcript author")
-        : NSLocalizedString("Assistant", comment: "Transcript author")
-      if format == .markdown { return "## \(author)\n\n\(message.text)" }
-      return "\(author)\n\(message.text)"
-    }
-    let title = format == .markdown
-      ? "# \(session.displayTitle.split(whereSeparator: \.isNewline).joined(separator: " "))"
-      : session.displayTitle
     do {
-      try ([title] + sections).joined(separator: "\n\n")
+      try format.render(title: session.displayTitle, messages: messages)
         .write(to: url, atomically: true, encoding: .utf8)
     } catch {
       store.error = NSLocalizedString("Couldn’t save the transcript to the chosen location.", comment: "")
