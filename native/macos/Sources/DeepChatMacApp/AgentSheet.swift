@@ -11,6 +11,7 @@ struct AgentSheet: View {
   @State private var instructions = ""
   @State private var defaultModel: ChatModel?
   @State private var savedDefaultModel: ChatModel?
+  @State private var showsACPCheck = false
   @State private var saving = false
   @State private var error: String?
 
@@ -34,6 +35,8 @@ struct AgentSheet: View {
               || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } else {
           if saving { ProgressView().controlSize(.small) }
+          Button("Check Local ACP Agent…") { showsACPCheck = true }
+            .disabled(saving)
           Button("New Agent…") {
             name = ""
             summary = ""
@@ -48,6 +51,7 @@ struct AgentSheet: View {
     .padding(20)
     .frame(width: 520, height: 400)
     .interactiveDismissDisabled(saving)
+    .sheet(isPresented: $showsACPCheck) { ACPCheckSheet() }
   }
 
   private var editorTitle: LocalizedStringKey {

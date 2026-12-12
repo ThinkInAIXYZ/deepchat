@@ -210,7 +210,7 @@ impl Peer {
         }
     }
 
-    pub(super) async fn open(&mut self, cwd: &str) -> Result<String, ()> {
+    pub(super) async fn initialize(&mut self) -> Result<(), ()> {
         self.send(json!({"jsonrpc":"2.0","id":INITIALIZE,"method":"initialize","params":{
             "protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
         }})).await?;
@@ -222,6 +222,11 @@ impl Peer {
         {
             return Err(());
         }
+        Ok(())
+    }
+
+    pub(super) async fn open(&mut self, cwd: &str) -> Result<String, ()> {
+        self.initialize().await?;
         self.send(json!({"jsonrpc":"2.0","id":NEW,"method":"session/new","params":{"cwd":cwd,"mcpServers":[]}})).await?;
         let session = self.result::<Session>(NEW).await?.session_id;
         if session.is_empty() || session.len() > 256 || session.chars().any(char::is_control) {

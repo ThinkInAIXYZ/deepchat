@@ -99,6 +99,22 @@ impl Fixture {
 }
 
 #[test]
+fn connection_check_initializes_without_creating_a_session() {
+    let mut f = Fixture::new();
+    send(&mut f.control, json!({"type":"check"}));
+    assert_eq!(receive(&mut f.peer)["method"], "initialize");
+    send(
+        &mut f.peer,
+        json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}),
+    );
+    f.finish(json!({"status":"ready"}));
+
+    let mut f = Fixture::new();
+    send(&mut f.control, json!({"type":"check","cwd":"/unexpected"}));
+    f.finish(json!({"status":"failed"}));
+}
+
+#[test]
 fn text_turn_projects_only_its_session_and_declines_agent_requests() {
     let mut f = Fixture::new();
     f.open();

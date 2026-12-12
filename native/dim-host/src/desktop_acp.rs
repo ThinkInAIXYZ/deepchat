@@ -4,7 +4,8 @@
 //! sends a JSON line `{"type":"prompt","cwd":"/chosen","text":"..."}` and keeps its
 //! write half open. `{"type":"cancel"}` or EOF requests cancellation. The single
 //! result line is `completed` (with `text` and ACP `stopReason`), `cancelled`,
-//! `failed`, or `unknown` after uncertain delivery. The helper exits after that turn.
+//! `failed`, or `unknown` after uncertain delivery. An initial `{"type":"check"}`
+//! asks only for v1 initialization, returning `ready` on success. The helper then exits.
 mod wire;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ const MAX_PROMPT: usize = 32 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 enum Command {
+    Check {},
     Prompt { cwd: String, text: String },
     Cancel,
 }
@@ -35,6 +37,8 @@ enum Command {
     rename_all_fields = "camelCase"
 )]
 enum Outcome {
+    Ready,
+    TimedOut,
     Failed,
     Cancelled,
     /// Delivery or completion could not be established after starting the prompt write.
@@ -75,6 +79,24 @@ async fn serve() -> Result<(), ()> {
     let (reader, mut writer) = control.into_split();
     let mut control = BufReader::new(reader);
     let result = match timeout(SETUP_TIMEOUT, read_json_line(&mut control, 256 * 1024)).await {
+        Ok(Ok(Command::Check {})) => match inherited_stream(io::stdout()) {
+            Ok(socket) => {
+                let mut peer = Peer::new(socket);
+                tokio::select! {
+                    biased;
+                    command = read_json_line::<Command>(&mut control, 128) => match command {
+                        Ok(Command::Cancel) => Outcome::Cancelled,
+                        _ => Outcome::Failed,
+                    },
+                    result = timeout(SETUP_TIMEOUT, peer.initialize()) => match result {
+                        Ok(Ok(())) => Outcome::Ready,
+                        Err(_) => Outcome::TimedOut,
+                        Ok(Err(())) => Outcome::Failed,
+                    },
+                }
+            }
+            Err(_) => Outcome::Failed,
+        },
         Ok(Ok(Command::Prompt { cwd, text }))
             if Path::new(&cwd).is_absolute()
                 && cwd.len() <= 4096
