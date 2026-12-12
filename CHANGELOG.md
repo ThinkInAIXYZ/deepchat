@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.0-beta.5 (2026-12-12)
+- Added Airub as a built-in OpenAI-compatible provider with chat model discovery.
+- Added an optional TinyFish MCP server preset for web search, page reading, and browser automation with OAuth sign-in.
+- Added chat export to Obsidian vaults with remembered destinations and collision-safe Markdown filenames.
+- Restored LM Studio connections without an API key while retaining bearer authentication when a key is configured.
+- Fixed scheduled jobs to preserve pinned agent snapshots and catch up overdue run-once jobs after startup or resume.
+- Prevented toolchain cleanup from deleting managed runtimes referenced through custom symlinks.
+- 新增 Airub 内置 OpenAI 兼容服务商，支持聊天模型发现。
+- MCP 中心新增可选的 TinyFish 服务预设，支持通过浏览器 OAuth 登录后进行网页搜索、页面读取和浏览器自动化。
+- 新增将会话导出到 Obsidian 知识库的功能，可记住目标文件夹，并为 Markdown 文件生成不覆盖已有笔记的安全文件名。
+- 恢复无 API Key 的 LM Studio 连接，同时在配置密钥时保留 Bearer 认证。
+- 修复定时任务在启动或恢复后丢失固定 Agent 快照、以及逾期的一次性任务不执行补跑的问题。
+- 防止工具链清理删除通过自定义符号链接引用的托管运行时。
+
 ## v1.2.0-beta.4 (2026-12-10)
 - Applied model-specific temperature and top-P policies across chat, completion, auxiliary, and transcription requests, with clearer provider error details.
 - 在聊天、补全、辅助模型和转写请求中应用模型专属的 temperature 与 top-P 策略，并保留更清晰的供应商错误详情。
