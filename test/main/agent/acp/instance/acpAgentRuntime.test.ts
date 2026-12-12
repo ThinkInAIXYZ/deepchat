@@ -5,7 +5,11 @@ import type { AcpAgentConfig } from '@shared/types/acp'
 import type { AcpAgentDescriptor } from '@/agent/shared/agentDescriptors'
 import { toAcpRemoteSessionId, toAppSessionId } from '@/agent/shared/agentSessionIds'
 import { AcpPromptController, AcpRuntimeOwner, type AcpClientRuntime } from '@/agent/acp/client'
-import { AcpAgentRuntime, type AcpAgentRuntimeSessionInput } from '@/agent/acp/instance'
+import {
+  AcpAgentRuntime,
+  type AcpAgentRuntimeSessionInput,
+  type AcpCompatibilityProjectionPort
+} from '@/agent/acp/instance'
 import { AcpSessionController, type AcpSessionRecord } from '@/agent/acp/runtime'
 import type { SessionPendingInputRuntimePort } from '@/session/data/contracts'
 import { SessionPendingInputs } from '@/session/data/pendingInputs'
@@ -271,7 +275,7 @@ function createHarness(options?: {
     | undefined
   let promptCount = 0
   const connection = {
-    prompt: vi.fn(async () => {
+    prompt: vi.fn(async (_request: schema.PromptRequest) => {
       promptCount += 1
       calls.push(`prompt.${promptCount}`)
       if (options?.firstPromptNeverSettles && promptCount === 1) {
@@ -401,7 +405,11 @@ function createHarness(options?: {
         applyEvents: vi.fn(),
         presentPermission: vi.fn(),
         settlePermission: vi.fn(),
-        complete: vi.fn(() => ({ status: 'completed', stopReason: 'complete' })),
+        complete: vi.fn<AcpCompatibilityProjectionPort['complete']>((_handle, reason) =>
+          reason === 'refusal'
+            ? { status: 'error', stopReason: 'error', errorMessage: 'refused' }
+            : { status: 'completed', stopReason: 'complete' }
+        ),
         fail: vi.fn(() => ({ status: 'error', stopReason: 'error', errorMessage: 'error' })),
         cancel: vi.fn(() => {
           calls.push('projection.cancel')
@@ -521,6 +529,41 @@ describe('AcpAgentRuntime', () => {
       [{ type: 'text', text: 'second' }]
     ])
     expect(pendingInputs.records.map((record) => record.state)).toEqual(['consumed', 'consumed'])
+  })
+
+  it('sends the next message instead of replaying a refused prompt', async () => {
+    const { runtime, connection } = createHarness()
+    const input = createInput()
+    connection.prompt.mockResolvedValueOnce({ stopReason: 'refusal' })
+
+    await runtime.queuePendingInput(input, { text: 'first', files: [] })
+    await vi.waitFor(async () => {
+      expect(await runtime.getHydrated(input.sessionId)?.snapshot()).toMatchObject({
+        status: 'error',
+        active: false
+      })
+    })
+    await runtime.queuePendingInput(input, { text: 'second', files: [] })
+
+    await vi.waitFor(() => expect(runtime.listPendingInputs(input.sessionId)).toEqual([]))
+    expect(connection.prompt.mock.calls.map(([request]) => request.prompt)).toEqual([
+      [{ type: 'text', text: 'first' }],
+      [{ type: 'text', text: 'second' }]
+    ])
+  })
+
+  it('keeps a queued input available if prompt preparation failed', async () => {
+    const { runtime, connection } = createHarness({ resourceRejects: true })
+    const input = createInput()
+
+    await runtime.queuePendingInput(input, { text: 'first', files: [] })
+
+    await vi.waitFor(() =>
+      expect(runtime.listPendingInputs(input.sessionId)).toMatchObject([
+        { state: 'pending', payload: { text: 'first' } }
+      ])
+    )
+    expect(connection.prompt).not.toHaveBeenCalled()
   })
 
   it('atomically fences lazy hydration when owner shutdown starts', async () => {
