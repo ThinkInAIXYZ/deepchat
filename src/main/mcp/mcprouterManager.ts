@@ -88,7 +88,7 @@ export class McpRouterManager {
     return emojis[idx]
   }
 
-  async installServer(serverKey: string): Promise<boolean> {
+  async prepareServer(serverKey: string): Promise<{ name: string; config: MCPServerConfig }> {
     const detail = await this.getServer(serverKey)
     if (!detail) throw new Error('Server detail not found')
 
@@ -115,7 +115,6 @@ export class McpRouterManager {
       sourceId: serverKey
     }
 
-    const serverName = detail.config_name || detail.server_key || detail.name
-    return await this.mcpSettings.addMcpServer(serverName, config)
+    return { name: detail.config_name || detail.server_key || detail.name, config }
   }
 }
