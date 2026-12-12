@@ -5,6 +5,8 @@ import Foundation
 final class ChatStore: ObservableObject {
   @Published private(set) var sessions: [ChatSession] = []
   @Published private(set) var pinnedSessionIDs: Set<String>?
+  @Published private(set) var workspaces: [WorkspaceCatalog.Entry]?
+  @Published private(set) var workspaceError: String?
   @Published private(set) var agents: [ChatAgent] = []
   @Published private(set) var selectedAgentID: String?
   @Published var historyAgentID: String?
@@ -225,6 +227,45 @@ final class ChatStore: ObservableObject {
     } catch {
       self.error = NSLocalizedString("Conversation pins could not be saved.", comment: "")
     }
+  }
+
+  @discardableResult
+  func registerWorkspace(_ url: URL) -> WorkspaceCatalog.Entry? {
+    guard ready, !busy, workspaces != nil else { return nil }
+    do {
+      let result = try workspaceCatalog().register(url)
+      workspaces = result.entries
+      workspaceError = nil
+      return result.entry
+    } catch {
+      workspaceError = Self.workspaceFailure(error)
+      return nil
+    }
+  }
+
+  func setWorkspaceArchived(_ archived: Bool, id: UUID) {
+    updateWorkspaces { try $0.setArchived(archived, id: id) }
+  }
+
+  func forgetWorkspace(_ id: UUID) {
+    updateWorkspaces { try $0.remove(id: id) }
+  }
+
+  private func updateWorkspaces(_ update: (WorkspaceCatalog) throws -> [WorkspaceCatalog.Entry]) {
+    guard ready, !busy, workspaces != nil else { return }
+    do {
+      workspaces = try update(workspaceCatalog())
+      workspaceError = nil
+    } catch { workspaceError = Self.workspaceFailure(error) }
+  }
+
+  private static func workspaceFailure(_ error: Error) -> String {
+    (error as? WorkspaceCatalog.CatalogError)?.errorDescription
+      ?? NSLocalizedString("The saved workspace list is unavailable.", comment: "")
+  }
+
+  private func workspaceCatalog() throws -> WorkspaceCatalog {
+    WorkspaceCatalog(files: NewAgentDrafts(profile: try LocalHost.profileURL()))
   }
 
   func owner(of session: ChatSession) -> String? {
@@ -501,6 +542,13 @@ final class ChatStore: ObservableObject {
       } catch {
         pinnedSessionIDs = nil
         self.error = NSLocalizedString("Conversation pins could not be restored.", comment: "")
+      }
+      do {
+        workspaces = try workspaceCatalog().load()
+        workspaceError = nil
+      } catch {
+        workspaces = nil
+        workspaceError = Self.workspaceFailure(error)
       }
       if let historyAgentID, !agents.contains(where: { $0.id == historyAgentID && $0.isEnabled }) {
         self.historyAgentID = nil

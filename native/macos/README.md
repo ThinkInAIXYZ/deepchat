@@ -114,6 +114,12 @@ without changing the preset or an existing conversation. Press Return or **Send*
 inserts a line break. Edits to an Agent's instructions apply to new conversations. Disabling an
 Agent blocks new conversations without removing or changing existing ones.
 
+Use **Settings → Manage Workspaces…** to add, archive, restore, or forget folder shortcuts. You can
+also add a folder through **Choose Folder…** in New Chat. An archived shortcut is hidden from new
+chat choices; existing conversations stay in their original groups. Forgetting removes only the
+shortcut, not the folder or its chats. Saved folders are checked before use and do not enable tool
+access or open the file browser. Choose a folder explicitly in the file browser to inspect files.
+
 In **New Chat**, open **Options** and turn on **Allow Agent to Ask Questions** to let the Agent pause for structured
 input. Questions open above the composer. Collapse the panel to continue looking through the
 conversation, then reopen it to finish the answers and choose **Confirm**. Use **Stop** to cancel the

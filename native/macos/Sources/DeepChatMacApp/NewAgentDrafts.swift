@@ -5,12 +5,20 @@ import Foundation
 /// Keeps client-owned text files in separate namespaces in the locked profile.
 struct NewAgentDrafts {
   enum Key {
-    case agent(String), session(String), submission(String), queuedEdit(String), historyReplacement(String), sidebarPins
+    case agent(String), session(String), submission(String), queuedEdit(String), historyReplacement(String)
+    case sidebarPins, workspaceCatalog
 
     var maximumBytes: Int {
       // Control characters can take six bytes each in the replacement's JSON envelope.
       if case .historyReplacement = self { return 6 * NewAgentDrafts.maximumBytes + 4 * 1024 }
       return NewAgentDrafts.maximumBytes
+    }
+
+    var syncsWrite: Bool {
+      switch self {
+      case .historyReplacement, .workspaceCatalog: return true
+      default: return false
+      }
     }
   }
   static let maximumBytes = 256 * 1024  // Desktop Submit's text limit.
@@ -34,6 +42,8 @@ struct NewAgentDrafts {
       }
       guard data.count <= key.maximumBytes, let text = String(data: data, encoding: .utf8)
       else { throw DraftError.unavailable }
+      // A missing catalog is new; an existing empty file is not valid JSON.
+      if case .workspaceCatalog = key, text.isEmpty { throw DraftError.unavailable }
       return text
     }
   }
@@ -50,7 +60,7 @@ struct NewAgentDrafts {
       }
       if text.isEmpty {
         guard unlinkat(directory, name, 0) == 0 || errno == ENOENT else { throw DraftError.unavailable }
-        if case .historyReplacement = key, fsync(directory) != 0 { throw DraftError.unavailable }
+        if key.syncsWrite, fsync(directory) != 0 { throw DraftError.unavailable }
         return
       }
       let temporary = ".new-agent-draft-writing"
@@ -64,9 +74,9 @@ struct NewAgentDrafts {
         unlinkat(directory, temporary, 0)
       }
       try FileHandle(fileDescriptor: output, closeOnDealloc: false).write(contentsOf: Data(text.utf8))
-      if case .historyReplacement = key, fsync(output) != 0 { throw DraftError.unavailable }
+      if key.syncsWrite, fsync(output) != 0 { throw DraftError.unavailable }
       guard renameat(directory, temporary, directory, name) == 0 else { throw DraftError.unavailable }
-      if case .historyReplacement = key, fsync(directory) != 0 { throw DraftError.unavailable }
+      if key.syncsWrite, fsync(directory) != 0 { throw DraftError.unavailable }
     }
   }
 
@@ -119,6 +129,7 @@ struct NewAgentDrafts {
     case .queuedEdit(let idValue): (prefix, id) = ("chat-queue-edit-", idValue)
     case .historyReplacement(let idValue): (prefix, id) = ("chat-history-replacement-", idValue)
     case .sidebarPins: return "sidebar-pins-v1.json"
+    case .workspaceCatalog: return "workspace-catalog-v1.json"
     }
     return prefix + fingerprint(id)
   }

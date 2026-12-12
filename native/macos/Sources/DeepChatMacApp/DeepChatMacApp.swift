@@ -102,7 +102,19 @@ private struct ChatWindow: View {
   @State private var showsProviders = false
   @State private var showsAgents = false
   @State private var newChatModel: ChatModel?
-  @State private var newChatWorkspace: URL?
+  private enum NewChatWorkspace {
+    case saved(UUID, path: String)
+    case history(URL)
+
+    var path: String {
+      switch self {
+      case .saved(_, let path): path
+      case .history(let url): url.path
+      }
+    }
+  }
+  @State private var newChatWorkspace: NewChatWorkspace?
+  @State private var showsWorkspaces = false
   @State private var newChatAllowsQuestions = false
   @State private var forkingMessage: ForkMessage?
   private struct HistoryReview: Identifiable {
@@ -179,6 +191,7 @@ private struct ChatWindow: View {
     }
     .sheet(isPresented: $showsProviders) { ProviderSheet(store: store) }
     .sheet(isPresented: $showsAgents) { AgentSheet(store: store) }
+    .sheet(isPresented: $showsWorkspaces) { WorkspaceCatalogSheet(store: store) }
     .sheet(item: $skillReview) { review in reviewSkill(review) }
     .sheet(item: $reviewingHistory) { review in
       HistoryReplacementReview(source: review.source, store: store,
@@ -348,6 +361,7 @@ private struct ChatWindow: View {
     Menu {
       Button("Model Providers…") { showsProviders = true }
       Button("Manage Agents…") { showsAgents = true }
+      Button("Manage Workspaces…") { showsWorkspaces = true }
     } label: {
       Label("Settings", systemImage: "gearshape")
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -373,10 +387,12 @@ private struct ChatWindow: View {
     let byWorkspace = Dictionary(grouping: active) { session in
       session.cwd == privateWorkspace ? "" : session.cwd
     }
-    for path in byWorkspace.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
-      guard let sessions = byWorkspace[path] else { continue }
-      let rows = sessions.filter { !store.isPinned($0.id) }.map(sidebarRow)
-      let workspacePath = path.hasPrefix("/") ? path : nil
+    let saved = store.workspaces ?? []
+    let paths = Set(byWorkspace.keys).union(saved.filter { !$0.isArchived }.map(\.path))
+    for path in paths.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+      let rows = (byWorkspace[path] ?? []).filter { !store.isPinned($0.id) }.map(sidebarRow)
+      let workspacePath = path.hasPrefix("/") && store.workspaces != nil
+        && !saved.contains(where: { $0.path == path && $0.isArchived }) ? path : nil
       // Keep the workspace's New Chat action even if every conversation is pinned.
       guard !rows.isEmpty || workspacePath != nil else { continue }
       let title = path.isEmpty ? NSLocalizedString("Chats", comment: "") : workspaceName(path)
@@ -398,16 +414,7 @@ private struct ChatWindow: View {
 
   private func beginNewChat(workspacePath: String? = nil) {
     guard store.ready, !store.busy, store.selectedAgent != nil else { return }
-    if let path = workspacePath {
-      guard store.visibleSessions.contains(where: { !$0.isArchived && $0.cwd == path }) else { return }
-      var isDirectory: ObjCBool = false
-      guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
-        isDirectory.boolValue else {
-        store.error = NSLocalizedString("This workspace is no longer available.", comment: "")
-        return
-      }
-      newChatWorkspace = URL(fileURLWithPath: path, isDirectory: true)
-    }
+    if let path = workspacePath, !selectWorkspace(path) { return }
     newChatModel = nil
     if store.selectedSessionID != nil { newChatAllowsQuestions = false }
     store.selectedSessionID = nil
@@ -468,11 +475,11 @@ private struct ChatWindow: View {
           Menu {
             Button("Use Private Workspace") { newChatWorkspace = nil }
             Divider()
-            ForEach(recentWorkspaces, id: \.self) { path in
-              Button(workspaceName(path)) { newChatWorkspace = URL(fileURLWithPath: path) }
-                .help(path)
+            ForEach(newChatWorkspacePaths, id: \.self) { path in
+              Button(workspaceName(path)) { _ = selectWorkspace(path) }.help(path)
             }
-            Button("Choose Folder…", action: chooseWorkspace)
+            Button("Choose Folder…", action: chooseWorkspace).disabled(store.workspaces == nil)
+            Button("Manage Workspaces…") { showsWorkspaces = true }
           } label: {
             Label(newChatWorkspace.map { workspaceName($0.path) }
               ?? NSLocalizedString("Private Workspace", comment: ""), systemImage: "folder")
@@ -533,7 +540,10 @@ private struct ChatWindow: View {
   }
 
   private var suggestedWorkspaceDirectory: URL? {
-    guard let session = store.selectedSession else { return newChatWorkspace }
+    guard let session = store.selectedSession else {
+      // A saved location is a suggestion only. WorkspaceFilesView still requires Open Folder.
+      return newChatWorkspace.map { URL(fileURLWithPath: $0.path, isDirectory: true) }
+    }
     let privateWorkspace = (try? LocalHost.profileURL())?.appendingPathComponent("workspace").path
     guard !session.cwd.isEmpty, session.cwd != privateWorkspace else { return nil }
     return URL(fileURLWithPath: session.cwd, isDirectory: true)
@@ -560,11 +570,52 @@ private struct ChatWindow: View {
     }
   }
 
-  private var recentWorkspaces: [String] {
+  private var newChatWorkspacePaths: [String] {
+    guard let saved = store.workspaces else { return [] }
     let privateWorkspace = (try? LocalHost.profileURL())?.appendingPathComponent("workspace").path
-    var seen: Set<String> = []
-    return Array(store.sessions.lazy.map(\.cwd)
-      .filter { !$0.isEmpty && $0 != privateWorkspace && seen.insert($0).inserted }.prefix(8))
+    var seen = Set(saved.map(\.path))
+    let recent = store.sessions.lazy.filter { !$0.isArchived }.map(\.cwd)
+      .filter { $0.hasPrefix("/") && $0 != privateWorkspace && seen.insert($0).inserted }.prefix(8)
+    return saved.filter { !$0.isArchived }.map(\.path) + recent
+  }
+
+  @discardableResult
+  private func selectWorkspace(_ path: String) -> Bool {
+    guard let workspaces = store.workspaces else { return false }
+    let selection: NewChatWorkspace
+    if let entry = workspaces.first(where: { $0.path == path }) {
+      selection = .saved(entry.id, path: entry.path)
+    } else {
+      selection = .history(URL(fileURLWithPath: path, isDirectory: true))
+    }
+    do {
+      _ = try directory(for: selection)
+      newChatWorkspace = selection
+      return true
+    } catch {
+      store.error = NSLocalizedString("This workspace is no longer available for new chats.", comment: "")
+      return false
+    }
+  }
+
+  private func directory(for selection: NewChatWorkspace) throws -> URL {
+    guard let workspaces = store.workspaces else { throw CocoaError(.fileReadUnknown) }
+    switch selection {
+    case .saved(let id, _):
+      guard let entry = workspaces.first(where: { $0.id == id }) else {
+        throw CocoaError(.fileNoSuchFile)
+      }
+      return try entry.directoryForNewChat()
+    case .history(let url):
+      if let entry = workspaces.first(where: { $0.path == url.path }) {
+        return try entry.directoryForNewChat()
+      }
+      var isDirectory: ObjCBool = false
+      guard store.sessions.contains(where: { !$0.isArchived && $0.cwd == url.path }),
+        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+        isDirectory.boolValue else { throw CocoaError(.fileNoSuchFile) }
+      return url
+    }
   }
 
   private var newChatModelMenu: some View {
@@ -594,7 +645,12 @@ private struct ChatWindow: View {
 
   private func sendNewChat() {
     guard let provider = selectedProvider, let agentID = store.selectedAgentID else { return }
-    let workspace = newChatWorkspace
+    let workspace: URL?
+    do { workspace = try newChatWorkspace.map { try directory(for: $0) } }
+    catch {
+      store.error = NSLocalizedString("Choose an available workspace or use the private workspace.", comment: "")
+      return
+    }
     let allowsQuestions = newChatAllowsQuestions
     Task { await store.createSession(provider: provider, agentID: agentID, workspace: workspace,
       allowsQuestions: allowsQuestions) }
@@ -685,8 +741,13 @@ private struct ChatWindow: View {
     picker.canChooseFiles = false
     picker.canChooseDirectories = true
     picker.allowsMultipleSelection = false
-    picker.directoryURL = newChatWorkspace
-    if picker.runModal() == .OK { newChatWorkspace = picker.url }
+    picker.directoryURL = newChatWorkspace.map { URL(fileURLWithPath: $0.path, isDirectory: true) }
+    guard picker.runModal() == .OK, let url = picker.url else { return }
+    if let entry = store.registerWorkspace(url) {
+      _ = selectWorkspace(entry.path)
+    } else if let error = store.workspaceError {
+      store.error = error
+    }
   }
 
   private func chat(_ session: ChatSession) -> some View {

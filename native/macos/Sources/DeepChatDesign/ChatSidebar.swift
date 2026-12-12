@@ -100,7 +100,7 @@ public struct ChatSidebar: View {
       .padding(.top, usesGlass ? 12 : 10)
       .padding(.bottom, 8)
 
-      if groups.allSatisfy({ $0.rows.isEmpty }) {
+      if groups.allSatisfy({ $0.rows.isEmpty && ($0.workspacePath == nil || onNewWorkspaceChat == nil) }) {
         VStack(spacing: 7) {
           Image(systemName: "bubble.left.and.bubble.right")
             .font(.system(size: 19))
