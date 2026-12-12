@@ -568,6 +568,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://airub.ru">airub</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/xiuai.svg" width="50" height="50" alt="XiuAI Icon"><br/>
+      <a href="https://xiu.ai">XiuAI</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/amuxai.svg" width="50" height="50" alt="Amux AI Icon"><br/>
       <a href="https://amux.ai">Amux AI</a>
     </td>

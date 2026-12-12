@@ -1647,6 +1647,54 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['', 'https://router-api.xiu.ai/v1/models'],
+    ['https://proxy.test/xiuai/v1/', 'https://proxy.test/xiuai/v1/models']
+  ])('resolves the key-gated XiuAI chat catalog for %j', async (baseUrl, expectedUrl) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'xiuai')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'claude-sonnet-4-6', object: 'model', owned_by: 'anthropic' },
+          { id: 'gpt-6-sol', object: 'model', owned_by: 'openai' },
+          { id: 'gemini-4-argon', object: 'model', owned_by: 'google' },
+          { id: 'deepseek-v4.1-flash-uncensored', object: 'model', owned_by: 'deepseek' },
+          { id: 'gpt-image-2', object: 'model', owned_by: 'openai' },
+          { id: 'gemini-3.1-flash-image', object: 'model', owned_by: 'google' },
+          { id: 'doubao-seedance-2-5-260628', object: 'model', owned_by: 'bytedance' },
+          { id: 'MiniMax-H3-uncensored', object: 'model', owned_by: 'minimax' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'claude-sonnet-4-6', providerId: 'xiuai' }),
+      expect.objectContaining({ id: 'gpt-6-sol', providerId: 'xiuai' }),
+      expect.objectContaining({ id: 'gemini-4-argon', providerId: 'xiuai' }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-uncensored', providerId: 'xiuai' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()

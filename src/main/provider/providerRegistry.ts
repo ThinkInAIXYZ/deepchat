@@ -1,7 +1,7 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
-import { AIRUB_BASE_URL, RUAPI_BASE_URL } from './defaults'
+import { AIRUB_BASE_URL, RUAPI_BASE_URL, XIUAI_BASE_URL } from './defaults'
 
 export type AiSdkBehaviorPreset =
   | 'openai'
@@ -797,6 +797,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: AIRUB_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'xiuai',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: XIUAI_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
