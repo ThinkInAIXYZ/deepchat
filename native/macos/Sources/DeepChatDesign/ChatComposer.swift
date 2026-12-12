@@ -302,7 +302,7 @@ private struct ComposerToolStyle: ButtonStyle {
 
 /// A per-instance AppKit editor keeps native multiline behavior without changing the
 /// system scroll-view appearance (SwiftUI's scroll-content background API needs macOS 13).
-private struct ComposerEditor: NSViewRepresentable {
+struct ComposerEditor: NSViewRepresentable {
   @Binding var text: String
   @Binding var focused: Bool
   var editable: Bool
@@ -368,7 +368,7 @@ private struct ComposerEditor: NSViewRepresentable {
     }
   }
 
-  private final class EditorView: NSTextView {
+  final class EditorView: NSTextView {
     var send: (() -> Void)?
     var queue: (() -> Void)?
     var stop: (() -> Void)? {
@@ -402,9 +402,7 @@ private struct ComposerEditor: NSViewRepresentable {
         stopMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
           guard let self, let window = self.window, NSApp.keyWindow === window,
             window.firstResponder === self, event.keyCode == 53,
-            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-            !self.hasMarkedText(), let stop = self.stop else { return event }
-          stop()
+            self.handleChatShortcut(event) else { return event }
           return nil
         }
       }
@@ -471,22 +469,25 @@ private struct ComposerEditor: NSViewRepresentable {
     }
 
     override func keyDown(with event: NSEvent) {
-      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-      if event.keyCode == 48, modifiers.isEmpty, !hasMarkedText(), let queue {
-        queue()
-        return
-      }
-      if (event.keyCode == 36 || event.keyCode == 76), !hasMarkedText() {
-        if returnSends && modifiers.isEmpty {
-          send?()
-          return
-        }
-        if modifiers == .command, let send {
-          send()
-          return
-        }
-      }
+      // Escape is handled by the focused window's event monitor above.
+      if event.keyCode != 53, handleChatShortcut(event) { return }
       super.keyDown(with: event)
+    }
+
+    func handleChatShortcut(_ event: NSEvent) -> Bool {
+      // Let the input method select, commit or cancel its marked text first.
+      guard !hasMarkedText() else { return false }
+      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      switch event.keyCode {
+      case 53 where modifiers.isEmpty && stop != nil: stop?()
+      case 48 where modifiers.isEmpty && queue != nil: queue?()
+      case 36, 76:
+        if returnSends && modifiers.isEmpty { send?() }
+        else if modifiers == .command, let send { send() }
+        else { return false }
+      default: return false
+      }
+      return true
     }
   }
 }
