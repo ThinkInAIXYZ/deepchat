@@ -9,6 +9,8 @@ public struct ChatQueuedInput: Codable, Equatable, Identifiable, Sendable {
   public let isRemovable: Bool
   /// True only for an untruncated pending tail candidate. The host revalidates on save.
   public var isEditable: Bool? = nil
+  /// The host can release this held input for the running turn named on the same history page.
+  public var isSteerable: Bool? = nil
 }
 
 public enum ChatQueuedEditStatus: String, Codable, Equatable, Sendable {

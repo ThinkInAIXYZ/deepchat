@@ -7,7 +7,8 @@ struct ChatQueueView: View {
   let canChange: Bool
   let editableInputID: String?
   let movableTurnID: String?
-  let move: (ChatQueueMove) -> Void
+  let steerableTurnID: String?
+  let changeQueue: (PendingQueueChange.Change) -> Void
   let remove: (String) -> Void
   let save: (String, String) async -> Bool
   @State private var editing: ChatQueuedInput?
@@ -59,6 +60,15 @@ struct ChatQueueView: View {
         .lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
       if input.isRemovable {
+        if input.isSteerable == true, let turnId = steerableTurnID,
+          let target = try? ChatQueueSteer(turnId: turnId, inputId: input.id) {
+          Button { changeQueue(.steer(target)) } label: { Image(systemName: "arrow.turn.up.right") }
+            .buttonStyle(.borderless)
+            .disabled(editing != nil)
+            .help("Insert into current turn")
+            .accessibilityLabel("Insert into current turn")
+            .accessibilityValue(Text(verbatim: input.text))
+        }
         moveButton(input, up: true)
         moveButton(input, up: false)
         if editableInputID == input.id {
@@ -93,7 +103,7 @@ struct ChatQueueView: View {
 
   @ViewBuilder private func moveButton(_ input: ChatQueuedInput, up: Bool) -> some View {
     if let change = ChatQueueMove.moving(input.id, up: up, in: inputs, turnId: movableTurnID) {
-      Button { move(change) } label: { Image(systemName: up ? "arrow.up" : "arrow.down") }
+      Button { changeQueue(.move(change)) } label: { Image(systemName: up ? "arrow.up" : "arrow.down") }
         .buttonStyle(.borderless)
         .disabled(editing != nil)
         .help(up ? Text("Move up in queue") : Text("Move down in queue"))
@@ -145,37 +155,40 @@ struct ChatQueueView: View {
   }
 }
 
-struct QueueMoveNotice: View {
+struct QueueChangeNotice: View {
   @ObservedObject var store: ChatStore
   let session: ChatSession
   @State private var discarding = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if let move = store.pendingQueueMove {
-        if move.generation != (session.generation ?? 0) {
-          Text("The saved queue move belongs to an earlier version of this conversation.")
+      if let intent = store.pendingQueueChange {
+        if intent.generation != (session.generation ?? 0) {
+          Text("The saved queue change belongs to an earlier version of this conversation.")
         } else {
-          Text("Queue move unconfirmed. Check its status to see whether the order was saved.")
-        }
-      } else {
-        Text("The saved queue move could not be read.")
-      }
-      HStack {
-        if store.canCheckQueueMove {
-          Button(store.checkingQueueMove ? "Checking…" : "Check Move Status") {
-            Task { await store.checkQueueMove(session) }
+          switch intent.change {
+          case .move: Text("Queue move unconfirmed. Check its status to see whether the order was saved.")
+          case .steer: Text("Insertion unconfirmed. Check whether the host released the message for that turn.")
           }
         }
-        Button("Forget Saved Move…") { discarding = true }
+      } else {
+        Text("The saved queue change could not be read.")
       }
-      .disabled(store.busy || store.checkingQueueMove)
+      HStack {
+        if store.canCheckQueueChange {
+          Button(store.checkingQueueChange ? "Checking…" : "Check Status") {
+            Task { await store.checkQueueChange(session) }
+          }
+        }
+        Button("Forget Saved Request…") { discarding = true }
+      }
+      .disabled(store.busy || store.checkingQueueChange)
     }
     .font(.caption)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .confirmationDialog("Forget This Queue Move?", isPresented: $discarding, titleVisibility: .visible) {
-      Button("Forget Saved Move", role: .destructive) { store.discardQueueMove(session) }
+    .confirmationDialog("Forget This Queue Request?", isPresented: $discarding, titleVisibility: .visible) {
+      Button("Forget Saved Request", role: .destructive) { store.discardQueueChange(session) }
       Button("Cancel", role: .cancel) {}
-    } message: { Text("DeepChat will stop checking this move. The queue will keep its current order.") }
+    } message: { Text("DeepChat will stop checking this request and keep the host’s current queue.") }
   }
 }

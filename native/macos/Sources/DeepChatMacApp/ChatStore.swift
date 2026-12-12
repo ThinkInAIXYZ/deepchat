@@ -31,11 +31,14 @@ final class ChatStore: ObservableObject {
   private var queueReceiptsSupported = false
   @Published private var queueEditingSupported = false
   @Published private var queueReorderSupported = false
+  @Published private var queueSteerSupported = false
+  @Published private var queueSteerTurnID: String?
   @Published private var queueMoveTurnID: String?
-  @Published private var pendingQueueMoves: [String: PendingQueuedMove] = [:]
-  @Published private var unreadableQueueMoves: Set<String> = []
-  @Published private(set) var checkingQueueMove = false
-  private var queueMoveRevision: UInt64 = 0
+  @Published private var pendingQueueChanges: [String: PendingQueueChange] = [:]
+  @Published private var unreadableQueueChanges: Set<String> = []
+  @Published private(set) var checkingQueueChange = false
+  private var queueRevision: UInt64 = 0
+  @Published private var refreshingQueue = false
   @Published private var pendingQueueEdits: [String: PendingQueuedEdit] = [:]
   @Published private var unreadableQueueEdits: Set<String> = []
   @Published private(set) var checkingQueueEdit = false
@@ -97,6 +100,7 @@ final class ChatStore: ObservableObject {
     ready = false
     historyReplacementSupported = false
     queueReorderSupported = false
+    queueSteerSupported = false
     generating = false
     liveText = nil
     pendingSends.removeAll()
@@ -107,6 +111,7 @@ final class ChatStore: ObservableObject {
     queueReceiptsSupported = false
     queueEditingSupported = false
     queueMoveTurnID = nil
+    queueSteerTurnID = nil
     contextUsage = nil
     error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
   }
@@ -167,6 +172,7 @@ final class ChatStore: ObservableObject {
     queueReceiptsSupported = false
     queueEditingSupported = false
     queueMoveTurnID = nil
+    queueSteerTurnID = nil
     contextUsage = nil
     cursor = 0
     failure = nil
@@ -461,7 +467,7 @@ final class ChatStore: ObservableObject {
   var canChangeQueuedInputs: Bool {
     ready && !busy && !loadingHistory && !compacting && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && pendingQueueEdit == nil && !queueEditUnavailable
-      && !hasSavedQueueMove
+      && !hasSavedQueueChange && !refreshingQueue
   }
 
   var editableQueuedInputID: String? {
@@ -557,96 +563,114 @@ final class ChatStore: ObservableObject {
     unreadableQueueEdits.remove(id)
   }
 
-  var pendingQueueMove: PendingQueuedMove? { selectedSessionID.flatMap { pendingQueueMoves[$0] } }
-  var hasSavedQueueMove: Bool {
-    pendingQueueMove != nil || selectedSessionID.map(unreadableQueueMoves.contains) == true
+  var pendingQueueChange: PendingQueueChange? { selectedSessionID.flatMap { pendingQueueChanges[$0] } }
+  var hasSavedQueueChange: Bool {
+    pendingQueueChange != nil || selectedSessionID.map(unreadableQueueChanges.contains) == true
   }
-  var canCheckQueueMove: Bool {
-    guard queueReorderSupported, let pendingQueueMove else { return false }
-    return pendingQueueMove.generation == selectedScope?.generation
+  var canCheckQueueChange: Bool {
+    guard let pendingQueueChange, pendingQueueChange.generation == selectedScope?.generation else { return false }
+    switch pendingQueueChange.change {
+    case .move: return queueReorderSupported
+    case .steer: return queueSteerSupported
+    }
   }
   var movableQueueTurnID: String? {
     canChangeQueuedInputs && historyIsComplete && queueReorderSupported && generating ? queueMoveTurnID : nil
   }
 
-  func moveQueuedText(_ move: ChatQueueMove, session: ChatSession) async {
+  var steerableQueueTurnID: String? {
+    canChangeQueuedInputs && historyIsComplete && queueSteerSupported && generating ? queueSteerTurnID : nil
+  }
+
+  func changeQueuedText(_ change: PendingQueueChange.Change, session: ChatSession) async {
     let scope = SessionScope(session)
-    guard isWatching(scope), movableQueueTurnID == move.turnId, let rows = queuedInputs else { return }
-    let suffix = rows.suffix(move.expectedSuffix.count)
-    guard suffix.allSatisfy(\.isRemovable), suffix.map(\.id) == move.expectedSuffix else { return }
+    guard isWatching(scope), let rows = queuedInputs else { return }
+    switch change {
+    case .move(let move):
+      let suffix = rows.suffix(move.expectedSuffix.count)
+      guard movableQueueTurnID == move.turnId, suffix.allSatisfy(\.isRemovable),
+        suffix.map(\.id) == move.expectedSuffix else { return }
+    case .steer(let target):
+      guard steerableQueueTurnID == target.turnId,
+        rows.contains(where: { $0.id == target.inputId && $0.isRemovable && $0.isSteerable == true }) else { return }
+    }
     busy = true
     error = nil
     defer { busy = false }
-    let intent = PendingQueuedMove(sessionID: scope.id, generation: scope.generation, operationID: UUID(), move: move)
+    let intent = PendingQueueChange(sessionID: scope.id, generation: scope.generation, operationID: UUID(), change: change)
     do {
       try intent.save(in: NewAgentDrafts(profile: LocalHost.profileURL()))
-      pendingQueueMoves[scope.id] = intent
+      pendingQueueChanges[scope.id] = intent
     } catch {
-      loadQueuedMove(scope.id)
+      loadQueueChange(scope.id)
       self.error = Self.describe(error)
       return
     }
     do {
-      let result = try await host.withClient { client, _ in
-        try client.moveQueuedText(sessionId: scope.id, turnId: move.turnId, expectedSuffix: move.expectedSuffix,
-          order: move.order, operationID: intent.operationID, generation: scope.generation)
-      }
-      guard isCurrent(scope), pendingQueueMoves[scope.id] == intent else { return }
+      let accepted = try await host.withClient { client, _ in try intent.submit(using: client) }
+      guard isCurrent(scope), pendingQueueChanges[scope.id] == intent else { return }
       if isWatching(scope) {
-        queueMoveRevision &+= 1
-        queueMoveTurnID = nil
-        if result == .conflicted {
-          self.error = NSLocalizedString("The queue changed before the move. Check the updated order.", comment: "")
+        invalidateQueueActions()
+        if !accepted {
+          switch change {
+          case .move: self.error = NSLocalizedString("The queue changed before the move. Check the updated order.", comment: "")
+          case .steer: self.error = NSLocalizedString("The message could no longer be inserted into that turn.", comment: "")
+          }
         }
       }
-      try removePendingQueueMove(scope.id)
+      try removePendingQueueChange(scope.id)
+    } catch is ChatQueuedMoveOutcomeUnknown, is ChatQueuedSteerOutcomeUnknown {
+      // The saved request already shows its own recovery controls.
     } catch {
       if isWatching(scope) { self.error = Self.describe(error) }
     }
   }
 
-  func checkQueueMove(_ session: ChatSession) async {
+  func checkQueueChange(_ session: ChatSession) async {
     let scope = SessionScope(session)
-    guard !busy, !checkingQueueMove, isWatching(scope), canCheckQueueMove, let intent = pendingQueueMove else { return }
-    checkingQueueMove = true
-    defer { checkingQueueMove = false }
+    guard !busy, !checkingQueueChange, isWatching(scope), canCheckQueueChange, let intent = pendingQueueChange else { return }
+    checkingQueueChange = true
+    defer { checkingQueueChange = false }
     do {
-      let status = try await host.withClient { client, _ in
-        try client.queuedMoveStatus(sessionId: scope.id, turnId: intent.move.turnId,
-          expectedSuffix: intent.move.expectedSuffix, order: intent.move.order,
-          operationID: intent.operationID, generation: scope.generation)
-      }
-      guard !Task.isCancelled, isCurrent(scope), pendingQueueMoves[scope.id] == intent else { return }
-      if status == .applied {
-        if isWatching(scope) {
-          queueMoveRevision &+= 1
-          queueMoveTurnID = nil
-        }
-        try removePendingQueueMove(scope.id)
+      let confirmed = try await host.withClient { client, _ in try intent.isConfirmed(by: client) }
+      guard !Task.isCancelled, isCurrent(scope), pendingQueueChanges[scope.id] == intent else { return }
+      if confirmed {
+        if isWatching(scope) { invalidateQueueActions() }
+        try removePendingQueueChange(scope.id)
       }
     } catch {
       if !Task.isCancelled && isWatching(scope) { self.error = Self.describe(error) }
     }
   }
 
-  func discardQueueMove(_ session: ChatSession) {
-    guard ready, !busy, !checkingQueueMove, selectedScope == SessionScope(session), hasSavedQueueMove else { return }
-    do { try removePendingQueueMove(session.id) }
+  private func invalidateQueueActions() {
+    queueRevision &+= 1
+    refreshingQueue = true
+    queueMoveTurnID = nil
+    queueSteerTurnID = nil
+  }
+
+  func discardQueueChange(_ session: ChatSession) {
+    guard ready, !busy, !checkingQueueChange, selectedScope == SessionScope(session), hasSavedQueueChange else { return }
+    do {
+      try removePendingQueueChange(session.id)
+      invalidateQueueActions()
+    }
     catch { self.error = Self.describe(error) }
   }
 
-  private func loadQueuedMove(_ id: String) {
-    guard pendingQueueMoves[id] == nil else { return }
+  private func loadQueueChange(_ id: String) {
+    guard pendingQueueChanges[id] == nil else { return }
     do {
-      pendingQueueMoves[id] = try PendingQueuedMove.read(from: NewAgentDrafts(profile: LocalHost.profileURL()), sessionID: id)
-      unreadableQueueMoves.remove(id)
-    } catch { unreadableQueueMoves.insert(id) }
+      pendingQueueChanges[id] = try PendingQueueChange.read(from: NewAgentDrafts(profile: LocalHost.profileURL()), sessionID: id)
+      unreadableQueueChanges.remove(id)
+    } catch { unreadableQueueChanges.insert(id) }
   }
 
-  private func removePendingQueueMove(_ id: String) throws {
-    try NewAgentDrafts(profile: LocalHost.profileURL()).write("", for: .queuedMove(id))
-    pendingQueueMoves[id] = nil
-    unreadableQueueMoves.remove(id)
+  private func removePendingQueueChange(_ id: String) throws {
+    try NewAgentDrafts(profile: LocalHost.profileURL()).write("", for: .queueChange(id))
+    pendingQueueChanges[id] = nil
+    unreadableQueueChanges.remove(id)
   }
 
   func removeQueuedInput(_ inputID: String, session: ChatSession) async {
@@ -706,6 +730,7 @@ final class ChatStore: ObservableObject {
       }
       historyReplacementSupported = capabilities.contains("chat_history_replacement")
       queueReorderSupported = HostProtocol.supportsQueueReordering(capabilities)
+      queueSteerSupported = HostProtocol.supportsQueueSteering(capabilities)
       ready = true
       watchVersion += 1
     } catch {
@@ -948,7 +973,7 @@ final class ChatStore: ObservableObject {
   private var replacementIsIdle: Bool {
     ready && !busy && !submitting && !loadingHistory && historyIsComplete && !generating && !compacting
       && queuedInputs?.isEmpty == true && questions.isEmpty && approvals.isEmpty
-      && !hasUnconfirmedSubmission && pendingQueueEdit == nil && !queueEditUnavailable && !hasSavedQueueMove
+      && !hasUnconfirmedSubmission && pendingQueueEdit == nil && !queueEditUnavailable && !hasSavedQueueChange
       && selectedSession?.isArchived == false && historySessionID == selectedSessionID
   }
 
@@ -1131,7 +1156,7 @@ final class ChatStore: ObservableObject {
     if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
     do { try removeSubmission(for: id) } catch { self.error = Self.describe(error) }
     do { try removePendingQueueEdit(id) } catch { self.error = Self.describe(error) }
-    do { try removePendingQueueMove(id) } catch { self.error = Self.describe(error) }
+    do { try removePendingQueueChange(id) } catch { self.error = Self.describe(error) }
     do { try removeHistoryReplacement(id) } catch { self.error = Self.describe(error) }
     if var ids = pinnedSessionIDs, ids.remove(id) != nil { saveSidebarPins(ids) }
     drafts[id] = nil
@@ -1445,17 +1470,17 @@ final class ChatStore: ObservableObject {
     func watchIsCurrent() -> Bool { !Task.isCancelled && watchVersion == revision && isWatching(scope) }
     loadSubmission(for: id)
     loadQueuedEdit(id)
-    loadQueuedMove(id)
+    loadQueueChange(id)
     loadHistoryReplacement(id)
     var checkedReplacement = false
     var checkedReceipt = false
     var checkedQueueEdit = false
-    var checkedQueueMove = false
+    var checkedQueueOperationID: UUID?
     var measuredRevision: UsageRevision?
     do {
       while watchIsCurrent() {
         let after = cursor
-        let moveSnapshot = queueMoveRevision
+        let queueSnapshot = queueRevision
         let approvalSnapshot = approvalRevision
         let questionSnapshot = questionRevision
         let page = try await host.withClient { client, _ in
@@ -1492,8 +1517,10 @@ final class ChatStore: ObservableObject {
           let currentApprovals = page.isRunning ? (page.pendingApprovals ?? []) : []
           if currentApprovals != approvals { approvals = currentApprovals }
         }
-        if !page.hasMore, moveSnapshot == queueMoveRevision {
+        if !page.hasMore, queueSnapshot == queueRevision {
+          if refreshingQueue { refreshingQueue = false }
           if page.queueMoveTurnId != queueMoveTurnID { queueMoveTurnID = page.queueMoveTurnId }
+          if page.queueSteerTurnId != queueSteerTurnID { queueSteerTurnID = page.queueSteerTurnId }
           if page.queuedInputs != queuedInputs { queuedInputs = page.queuedInputs }
           if page.queueCapacity != queueCapacity { queueCapacity = page.queueCapacity }
           queueReceiptsSupported = page.queueReceiptsSupported == true
@@ -1545,9 +1572,10 @@ final class ChatStore: ObservableObject {
               guard watchIsCurrent() else { return }
             }
           }
-          if !checkedQueueMove, !busy, !checkingQueueMove, canCheckQueueMove, let session = selectedSession {
-            checkedQueueMove = true
-            await checkQueueMove(session)
+          if !busy, !checkingQueueChange, canCheckQueueChange, let operationID = pendingQueueChange?.operationID,
+            checkedQueueOperationID != operationID, let session = selectedSession {
+            checkedQueueOperationID = operationID
+            await checkQueueChange(session)
             guard watchIsCurrent() else { return }
           }
           // Statistics may advance the event cursor themselves. Only remeasure when

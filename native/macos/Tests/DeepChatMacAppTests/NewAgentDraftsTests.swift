@@ -209,16 +209,40 @@ func restoresHistoryReplacementAndSendAttemptWithoutChangingTheComposerDraft(ret
     #expect(ChatQueueMove.moving("b", up: false, in: rows, turnId: "turn")?.order == ["c", "b", "d"])
     #expect(ChatQueueMove.moving("a", up: false, in: rows, turnId: "turn") == nil)
     #expect(ChatQueueMove.moving("c", up: false, in: rows, turnId: nil) == nil)
-    let intent = PendingQueuedMove(sessionID: "s", generation: 0, operationID: UUID(), move: change)
+    let intent = PendingQueueChange(sessionID: "s", generation: 0, operationID: UUID(), change: .move(change))
     try files.write("Independent composer draft", for: .session("s"))
     try intent.save(in: files)
     let reopened = NewAgentDrafts(profile: profile)
-    #expect(try PendingQueuedMove.read(from: reopened, sessionID: "s") == intent)
-    #expect(try PendingQueuedMove.read(from: reopened, sessionID: "other") == nil)
-    try reopened.write(reopened.read(.queuedMove("s")), for: .queuedMove("other"))
-    #expect(throws: NewAgentDrafts.DraftError.self) { try PendingQueuedMove.read(from: reopened, sessionID: "other") }
-    try reopened.write("", for: .queuedMove("s"))
+    #expect(try PendingQueueChange.read(from: reopened, sessionID: "s") == intent)
+    #expect(try PendingQueueChange.read(from: reopened, sessionID: "other") == nil)
+    try reopened.write(reopened.read(.queueChange("s")), for: .queueChange("other"))
+    #expect(throws: NewAgentDrafts.DraftError.self) { try PendingQueueChange.read(from: reopened, sessionID: "other") }
+    try reopened.write("", for: .queueChange("s"))
     #expect(try reopened.read(.session("s")) == "Independent composer draft")
+  }
+}
+
+@Test func restoresQueueInsertionAndEarlierQueueMoveJournals() throws {
+  try withDraftTestProfile { profile in
+    let files = NewAgentDrafts(profile: profile)
+    let operation = UUID()
+    let legacy = """
+      {"sessionID":"s","generation":0,"operationID":"\(operation)",
+       "move":{"turnId":"t","expectedSuffix":["a","b"],"order":["b","a"]}}
+      """
+    try files.write(legacy, for: .queueChange("s"))
+    let move = try ChatQueueMove(turnId: "t", expectedSuffix: ["a", "b"], order: ["b", "a"])
+    #expect(try PendingQueueChange.read(from: files, sessionID: "s") == PendingQueueChange(
+      sessionID: "s", generation: 0, operationID: operation, change: .move(move)))
+
+    let target = try ChatQueueSteer(turnId: "turn", inputId: "held-input")
+    let intent = PendingQueueChange(sessionID: "s", generation: 3, operationID: UUID(), change: .steer(target))
+    try intent.save(in: files)
+    let reopened = NewAgentDrafts(profile: profile)
+    #expect(try PendingQueueChange.read(from: reopened, sessionID: "s") == intent)
+    let ambiguous = legacy.replacingOccurrences(of: "\"move\":", with: "\"steer\":{\"turnId\":\"t\",\"inputId\":\"a\"},\"move\":")
+    try files.write(ambiguous, for: .queueChange("s"))
+    #expect(throws: NewAgentDrafts.DraftError.self) { try PendingQueueChange.read(from: files, sessionID: "s") }
   }
 }
 

@@ -799,17 +799,17 @@ private struct ChatWindow: View {
           if !isLoading {
             ChatQueueView(inputs: store.queuedInputs ?? [], capacity: store.queueCapacity,
               canChange: store.canChangeQueuedInputs, editableInputID: store.editableQueuedInputID,
-              movableTurnID: store.movableQueueTurnID,
-              move: { change in Task { await store.moveQueuedText(change, session: session) } },
+              movableTurnID: store.movableQueueTurnID, steerableTurnID: store.steerableQueueTurnID,
+              changeQueue: { change in Task { await store.changeQueuedText(change, session: session) } },
               remove: { inputID in Task { await store.removeQueuedInput(inputID, session: session) } },
               save: { inputID, text in await store.editQueuedInput(inputID, text: text, session: session) })
             .id(identity)
             .frame(maxWidth: ChatMetrics.contentWidth)
             .padding(.horizontal, 26)
             if store.pendingQueueEdit != nil || store.queueEditUnavailable { queuedEditNotice(session) }
-            if store.hasSavedQueueMove {
-              QueueMoveNotice(store: store, session: session)
-                .id(store.pendingQueueMove?.operationID)
+            if store.hasSavedQueueChange {
+              QueueChangeNotice(store: store, session: session)
+                .id(store.pendingQueueChange?.operationID)
                 .frame(maxWidth: ChatMetrics.contentWidth)
                 .padding(.horizontal, 26)
             }

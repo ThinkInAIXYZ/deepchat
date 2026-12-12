@@ -8,6 +8,9 @@ public enum HostProtocol {
   public static func supportsQueueReordering(_ capabilities: Set<String>) -> Bool {
     capabilities.contains("chat_queue_reorder") && capabilities.contains(chatGenerationCapability)
   }
+  public static func supportsQueueSteering(_ capabilities: Set<String>) -> Bool {
+    capabilities.contains("chat_queue_steer") && capabilities.contains(chatGenerationCapability)
+  }
 }
 
 public struct HandshakeRequest: Codable, Equatable, Sendable, CustomStringConvertible,
@@ -67,6 +70,9 @@ public struct HandshakeResponse: Codable, Equatable, Sendable {
     if action.kind == .listMcpServers { return capabilities.contains("mcp_catalog") }
     if action.kind == .moveQueuedText || action.kind == .queuedMoveStatus {
       return HostProtocol.supportsQueueReordering(Set(capabilities))
+    }
+    if action.kind == .steerQueuedText || action.kind == .queuedSteerStatus {
+      return HostProtocol.supportsQueueSteering(Set(capabilities))
     }
     return !action.needsHistoryReplacementCapability || capabilities.contains(HostProtocol.chatHistoryReplacementCapability)
   }
@@ -166,8 +172,9 @@ extension HostRequest: Codable {
           debugDescription: "Invalid generation for desktop chat action")
       }
       let requestId = try container.decode(String.self, forKey: .requestId)
-      guard action.kind != .moveQueuedText || UUID(uuidString: requestId)?.uuidString.lowercased() == requestId else {
-        throw DecodingError.dataCorruptedError(forKey: .requestId, in: container, debugDescription: "Invalid queue move identity")
+      guard (action.kind != .moveQueuedText && action.kind != .steerQueuedText)
+        || UUID(uuidString: requestId)?.uuidString.lowercased() == requestId else {
+        throw DecodingError.dataCorruptedError(forKey: .requestId, in: container, debugDescription: "Invalid queue operation identity")
       }
       self = .chat(requestId: requestId, action: action, generation: generation)
     case let kind:
@@ -204,8 +211,9 @@ extension HostRequest: Codable {
         throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath,
           debugDescription: "Invalid generation for desktop chat action"))
       }
-      guard action.kind != .moveQueuedText || UUID(uuidString: requestId)?.uuidString.lowercased() == requestId else {
-        throw EncodingError.invalidValue(requestId, .init(codingPath: encoder.codingPath, debugDescription: "Invalid queue move identity"))
+      guard (action.kind != .moveQueuedText && action.kind != .steerQueuedText)
+        || UUID(uuidString: requestId)?.uuidString.lowercased() == requestId else {
+        throw EncodingError.invalidValue(requestId, .init(codingPath: encoder.codingPath, debugDescription: "Invalid queue operation identity"))
       }
       try container.encode("chat", forKey: .kind)
       try container.encode(requestId, forKey: .requestId)

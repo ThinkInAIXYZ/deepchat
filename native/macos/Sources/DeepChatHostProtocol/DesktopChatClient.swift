@@ -206,6 +206,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public var queueEditingSupported: Bool? = nil
   /// Running turn whose held text suffix can be reordered at this tail snapshot.
   public var queueMoveTurnId: String? = nil
+  /// Target turn for held rows marked steerable on this tail snapshot.
+  public var queueSteerTurnId: String? = nil
   /// A published manual command that is still active, only on the tail page.
   public var compactionSequence: UInt64? = nil
 }
@@ -307,6 +309,12 @@ public struct ChatSubmissionOutcomeUnknown: LocalizedError, Sendable {
 public struct ChatQueuedMoveOutcomeUnknown: LocalizedError, Sendable {
   public var errorDescription: String? {
     NSLocalizedString("Could not confirm the queue order. Check the move status.", comment: "")
+  }
+}
+
+public struct ChatQueuedSteerOutcomeUnknown: LocalizedError, Sendable {
+  public var errorDescription: String? {
+    NSLocalizedString("Could not confirm the insertion into the current turn. Check its status.", comment: "")
   }
 }
 
@@ -553,7 +561,12 @@ public final class DesktopChatClient {
       page.queueMoveTurnId.map({ ChatQueueMove.validIdentifier($0) && page.isRunning && !page.hasMore
         && queued.count >= 2 && queued.suffix(2).allSatisfy(\.isRemovable)
         && Set(queued.map(\.id)).count == queued.count }) ?? true,
-      queued.allSatisfy({ $0.sequence <= page.through }),
+      page.queueSteerTurnId.map({ ChatQueueMove.validIdentifier($0) && page.isRunning && !page.hasMore
+        && Set(queued.map(\.id)).count == queued.count }) ?? true,
+      queued.allSatisfy({ row in
+        row.sequence <= page.through && (row.isSteerable != true || (page.queueSteerTurnId != nil
+          && row.isRemovable && ChatQueueMove.validIdentifier(row.id)))
+      }),
       !queued.dropLast().contains(where: { $0.isEditable == true }),
       queued.last.map({ row in
         row.isEditable != true || (page.queueEditingSupported == true && row.isRemovable
@@ -701,6 +714,25 @@ public final class DesktopChatClient {
     return status
   }
 
+  public func steerQueuedText(
+    sessionId: String, turnId: String, inputId: String, operationID: UUID, generation: UInt64
+  ) throws -> ChatQueuedSteerResult {
+    let target = try ChatQueueSteer(turnId: turnId, inputId: inputId)
+    guard case .steerQueuedText(let result) = try call(.steerQueuedText(sessionId: sessionId, target: target),
+      requestID: operationID, generation: generation) else { throw ChatQueuedSteerOutcomeUnknown() }
+    return result
+  }
+
+  public func queuedSteerStatus(
+    sessionId: String, turnId: String, inputId: String, operationID: UUID, generation: UInt64
+  ) throws -> ChatQueuedSteerStatus {
+    let target = try ChatQueueSteer(turnId: turnId, inputId: inputId)
+    guard case .queuedSteerStatus(let status) = try call(
+      .queuedSteerStatus(sessionId: sessionId, target: target, operationID: operationID),
+      timeBudget: 1, generation: generation) else { throw unexpected() }
+    return status
+  }
+
   public func removeQueuedInput(sessionId: String, inputId: String, generation: UInt64? = nil) throws {
     guard case .removeQueuedInput = try call(
       .removeQueuedInput(sessionId: sessionId, inputId: inputId), generation: generation) else {
@@ -777,6 +809,7 @@ public final class DesktopChatClient {
       if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
       if action.kind == .moveQueuedText { throw ChatQueuedMoveOutcomeUnknown() }
+      if action.kind == .steerQueuedText { throw ChatQueuedSteerOutcomeUnknown() }
       if replacesHistory { throw ChatHistoryReplacementOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {
@@ -790,6 +823,7 @@ public final class DesktopChatClient {
       if sendsSkill, code == .chatFailed { throw ChatSkillSubmissionOutcomeUnknown() }
       if editsQueue, code == .chatFailed { throw ChatQueuedEditOutcomeUnknown() }
       if action.kind == .moveQueuedText, code == .chatFailed { throw ChatQueuedMoveOutcomeUnknown() }
+      if action.kind == .steerQueuedText, code == .chatFailed { throw ChatQueuedSteerOutcomeUnknown() }
       if tracksSubmission, code == .chatFailed { throw ChatSubmissionOutcomeUnknown() }
       throw HostLauncherError(message)
     default:
@@ -797,6 +831,7 @@ public final class DesktopChatClient {
       if branchesChat { throw ChatBranchOutcomeUnknown() }
       if editsQueue { throw ChatQueuedEditOutcomeUnknown() }
       if action.kind == .moveQueuedText { throw ChatQueuedMoveOutcomeUnknown() }
+      if action.kind == .steerQueuedText { throw ChatQueuedSteerOutcomeUnknown() }
       if replacesHistory { throw ChatHistoryReplacementOutcomeUnknown() }
       if tracksSubmission { throw ChatSubmissionOutcomeUnknown() }
       if action.kind == .beginCompaction {

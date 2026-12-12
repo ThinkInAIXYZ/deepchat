@@ -5,7 +5,7 @@ import Foundation
 /// Keeps client-owned text files in separate namespaces in the locked profile.
 struct NewAgentDrafts {
   enum Key {
-    case agent(String), session(String), submission(String), queuedEdit(String), queuedMove(String), historyReplacement(String)
+    case agent(String), session(String), submission(String), queuedEdit(String), queueChange(String), historyReplacement(String)
     case sidebarPins, workspaceCatalog, workspaceChoice(String)
 
     var maximumBytes: Int {
@@ -16,7 +16,7 @@ struct NewAgentDrafts {
 
     var syncsWrite: Bool {
       switch self {
-      case .historyReplacement, .queuedMove, .workspaceCatalog, .workspaceChoice: return true
+      case .historyReplacement, .queueChange, .workspaceCatalog, .workspaceChoice: return true
       default: return false
       }
     }
@@ -45,7 +45,7 @@ struct NewAgentDrafts {
       // A missing file is new. An existing empty journal or catalog has lost its contents.
       if text.isEmpty {
         switch key {
-        case .workspaceCatalog, .workspaceChoice, .queuedMove: throw DraftError.unavailable
+        case .workspaceCatalog, .workspaceChoice, .queueChange: throw DraftError.unavailable
         default: break
         }
       }
@@ -143,7 +143,7 @@ struct NewAgentDrafts {
     case .session(let idValue): (prefix, id) = ("chat-draft-", idValue)
     case .submission(let idValue): (prefix, id) = ("chat-submission-", idValue)
     case .queuedEdit(let idValue): (prefix, id) = ("chat-queue-edit-", idValue)
-    case .queuedMove(let idValue): (prefix, id) = ("chat-queue-move-", idValue)
+    case .queueChange(let idValue): (prefix, id) = ("chat-queue-move-", idValue)
     case .historyReplacement(let idValue): (prefix, id) = ("chat-history-replacement-", idValue)
     case .sidebarPins: return "sidebar-pins-v1.json"
     case .workspaceCatalog: return "workspace-catalog-v1.json"
