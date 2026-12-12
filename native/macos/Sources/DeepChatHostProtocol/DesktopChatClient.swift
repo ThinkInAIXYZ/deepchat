@@ -69,6 +69,8 @@ public struct ChatSession: Codable, Equatable, Identifiable, Sendable {
   public let model: ChatModel?
   public let agentId: String?
   public let allowsQuestions: Bool?
+  /// Nil when the host does not report a generation for this conversation.
+  public let generation: UInt64?
 }
 
 public struct ChatResendDraft: Codable, Equatable, Sendable, CustomDebugStringConvertible {
@@ -335,35 +337,42 @@ public final class DesktopChatClient {
     return session
   }
 
-  public func renameSession(sessionId: String, title: String) throws -> ChatSession {
-    guard case .renameSession(let session) = try call(.renameSession(sessionId: sessionId, title: title)),
-      session.id == sessionId else { throw unexpected() }
+  public func renameSession(sessionId: String, title: String, generation: UInt64? = nil) throws -> ChatSession {
+    guard case .renameSession(let session) = try call(
+      .renameSession(sessionId: sessionId, title: title), generation: generation),
+      session.id == sessionId, generation == nil || (session.generation ?? 0) == generation else { throw unexpected() }
     return session
   }
 
-  public func setSessionArchived(sessionId: String, archived: Bool) throws -> ChatSession {
-    guard case .setSessionArchived(let session) = try call(.setSessionArchived(sessionId: sessionId, archived: archived)),
-      session.id == sessionId, session.isArchived == archived else { throw unexpected() }
+  public func setSessionArchived(sessionId: String, archived: Bool, generation: UInt64? = nil) throws -> ChatSession {
+    guard case .setSessionArchived(let session) = try call(
+      .setSessionArchived(sessionId: sessionId, archived: archived), generation: generation),
+      session.id == sessionId, session.isArchived == archived,
+      generation == nil || (session.generation ?? 0) == generation else { throw unexpected() }
     return session
   }
 
-  public func setSessionModel(sessionId: String, model: ChatModel) throws -> ChatSession {
-    guard case .setSessionModel(let session) = try call(.setSessionModel(sessionId: sessionId, model: model)),
-      session.id == sessionId, session.model == model, !session.isArchived else { throw unexpected() }
+  public func setSessionModel(sessionId: String, model: ChatModel, generation: UInt64? = nil) throws -> ChatSession {
+    guard case .setSessionModel(let session) = try call(
+      .setSessionModel(sessionId: sessionId, model: model), generation: generation),
+      session.id == sessionId, session.model == model, !session.isArchived,
+      generation == nil || (session.generation ?? 0) == generation else { throw unexpected() }
     return session
   }
 
-  public func deleteSession(sessionId: String) throws {
-    guard case .deleteSession = try call(.deleteSession(sessionId: sessionId)) else { throw unexpected() }
+  public func deleteSession(sessionId: String, generation: UInt64? = nil) throws {
+    guard case .deleteSession = try call(.deleteSession(sessionId: sessionId), generation: generation) else {
+      throw unexpected()
+    }
   }
 
   /// Creates a separate chat before the selected user message, without sending it.
   /// This is not idempotent. If confirmation is lost, refresh the session list rather than retrying.
   public func forkForResend(
-    sessionId: String, messageId: String, expectedHead: UInt64
+    sessionId: String, messageId: String, expectedHead: UInt64, generation: UInt64? = nil
   ) throws -> ChatResendDraft {
     guard case .forkForResend(let draft) = try call(.forkForResend(
-      sessionId: sessionId, messageId: messageId, expectedHead: expectedHead)),
+      sessionId: sessionId, messageId: messageId, expectedHead: expectedHead), generation: generation),
       draft.session.id != sessionId, !draft.session.isArchived,
       !draft.text.isEmpty, draft.text.utf8.count <= 256 * 1024
     else { throw unexpected() }
@@ -373,10 +382,10 @@ public final class DesktopChatClient {
   /// Opens a separate draft with the original prompt for a completed reply, without sending it.
   /// This is not idempotent. If confirmation is lost, refresh the session list rather than retrying.
   public func forkForRetry(
-    sessionId: String, assistantMessageId: String, expectedHead: UInt64
+    sessionId: String, assistantMessageId: String, expectedHead: UInt64, generation: UInt64? = nil
   ) throws -> ChatResendDraft {
     guard case .forkForRetry(let draft) = try call(.forkForRetry(
-      sessionId: sessionId, assistantMessageId: assistantMessageId, expectedHead: expectedHead)),
+      sessionId: sessionId, assistantMessageId: assistantMessageId, expectedHead: expectedHead), generation: generation),
       draft.session.id != sessionId, !draft.session.isArchived,
       !draft.text.isEmpty, draft.text.utf8.count <= 256 * 1024
     else { throw unexpected() }
@@ -386,17 +395,20 @@ public final class DesktopChatClient {
   /// Creates a separate conversation through the selected completed reply without sending a message.
   /// This is not idempotent. If confirmation is lost, refresh the session list rather than retrying.
   public func branchFromReply(
-    sessionId: String, assistantMessageId: String, expectedHead: UInt64
+    sessionId: String, assistantMessageId: String, expectedHead: UInt64, generation: UInt64? = nil
   ) throws -> ChatBranchedSession {
     guard case .branchFromReply(let branch) = try call(.branchFromReply(
-      sessionId: sessionId, messageId: assistantMessageId, expectedHead: expectedHead)),
+      sessionId: sessionId, messageId: assistantMessageId, expectedHead: expectedHead), generation: generation),
       !branch.session.id.isEmpty, branch.session.id != sessionId, !branch.session.isArchived
     else { throw ChatBranchOutcomeUnknown() }
     return branch
   }
 
-  public func history(sessionId: String, branchId: String = "main", after: UInt64 = 0) throws -> ChatHistory {
-    guard case .history(let page) = try call(.history(sessionId: sessionId, branchId: branchId, after: after)) else {
+  public func history(
+    sessionId: String, branchId: String = "main", after: UInt64 = 0, generation: UInt64? = nil
+  ) throws -> ChatHistory {
+    guard case .history(let page) = try call(
+      .history(sessionId: sessionId, branchId: branchId, after: after), generation: generation) else {
       throw unexpected()
     }
     let approvals = page.pendingApprovals ?? []
@@ -423,37 +435,41 @@ public final class DesktopChatClient {
   }
 
   /// Returns nil when usage is not configured or the conversation is not loaded.
-  public func contextUsage(sessionId: String, branchId: String = "main") throws -> ChatContextUsage? {
+  public func contextUsage(
+    sessionId: String, branchId: String = "main", generation: UInt64? = nil
+  ) throws -> ChatContextUsage? {
     guard case .contextUsage(let usage) = try call(
-      .contextUsage(sessionId: sessionId, branchId: branchId), timeBudget: 1),
+      .contextUsage(sessionId: sessionId, branchId: branchId), timeBudget: 1, generation: generation),
       usage?.contextWindow != 0 else { throw unexpected() }
     return usage
   }
 
   /// Returns the durable command position without waiting for the model to compact the context.
-  public func beginCompaction(sessionId: String, branchId: String = "main") throws -> UInt64 {
+  public func beginCompaction(sessionId: String, branchId: String = "main", generation: UInt64? = nil) throws -> UInt64 {
     guard case .beginCompaction(let sequence) = try call(
-      .beginCompaction(sessionId: sessionId, branchId: branchId), timeBudget: 5), sequence > 0
+      .beginCompaction(sessionId: sessionId, branchId: branchId), timeBudget: 5, generation: generation), sequence > 0
     else { throw unexpected() }
     return sequence
   }
 
   /// Reads the status of a specific command without resuming a cold conversation.
-  public func compactionStatus(sessionId: String, branchId: String = "main", sequence: UInt64) throws
-    -> ChatCompactionStatus
-  {
+  public func compactionStatus(
+    sessionId: String, branchId: String = "main", sequence: UInt64, generation: UInt64? = nil
+  ) throws -> ChatCompactionStatus {
     guard case .compactionStatus(let status) = try call(
-      .compactionStatus(sessionId: sessionId, branchId: branchId, sequence: sequence), timeBudget: 1)
+      .compactionStatus(sessionId: sessionId, branchId: branchId, sequence: sequence), timeBudget: 1, generation: generation)
     else { throw unexpected() }
     return status
   }
 
   /// A missing receipt only means the input was not found at the current durable head.
-  public func submissionReceipt(sessionId: String, branchId: String = "main", submissionID: UUID,
-    queued: Bool = false) throws -> ChatSubmissionReceipt?
-  {
+  public func submissionReceipt(
+    sessionId: String, branchId: String = "main", submissionID: UUID, queued: Bool = false,
+    generation: UInt64? = nil
+  ) throws -> ChatSubmissionReceipt? {
     guard case .submissionReceipt(let receipt) = try call(.submissionReceipt(
-      sessionId: sessionId, branchId: branchId, submissionID: submissionID, queued: queued), timeBudget: 1),
+      sessionId: sessionId, branchId: branchId, submissionID: submissionID, queued: queued),
+      timeBudget: 1, generation: generation),
       receipt?.inputId.isEmpty != true, receipt?.sequence != 0 else { throw unexpected() }
     return receipt
   }
@@ -461,7 +477,8 @@ public final class DesktopChatClient {
   /// Supply a fresh submission ID for tracked plain text. Use the ID only to check its receipt.
   public func submit(
     sessionId: String, branchId: String = "main", text: String, attachment: ChatImageAttachment? = nil,
-    document: ChatDocumentAttachment? = nil, skill: ChatSkillAttachment? = nil, submissionID: UUID? = nil
+    document: ChatDocumentAttachment? = nil, skill: ChatSkillAttachment? = nil, submissionID: UUID? = nil,
+    generation: UInt64? = nil
   ) throws {
     if submissionID != nil {
       guard attachment == nil, document == nil, skill == nil else {
@@ -488,7 +505,7 @@ public final class DesktopChatClient {
       throw HostLauncherError("Choose a non-empty UTF-8 skill no larger than 8 KiB.")
     }
     guard case .submit = try call(.submit(sessionId: sessionId, branchId: branchId, text: text,
-      attachment: attachment, document: document, skill: skill), requestID: submissionID) else {
+      attachment: attachment, document: document, skill: skill), requestID: submissionID, generation: generation) else {
       if skill != nil { throw ChatSkillSubmissionOutcomeUnknown() }
       if submissionID != nil { throw ChatSubmissionOutcomeUnknown() }
       throw unexpected()
@@ -496,8 +513,9 @@ public final class DesktopChatClient {
   }
 
   /// Supply a fresh submission ID only when History advertises queue receipt support.
-  public func queueText(sessionId: String, text: String, submissionID: UUID? = nil) throws {
-    switch try call(.queueText(sessionId: sessionId, text: text, tracked: submissionID != nil), requestID: submissionID) {
+  public func queueText(sessionId: String, text: String, submissionID: UUID? = nil, generation: UInt64? = nil) throws {
+    switch try call(.queueText(sessionId: sessionId, text: text, tracked: submissionID != nil),
+      requestID: submissionID, generation: generation) {
     case .queueText: return
     case .queueTextRejected(let message): throw HostLauncherError(message)
     default:
@@ -507,9 +525,9 @@ public final class DesktopChatClient {
   }
 
   /// Supply a fresh ID only when History advertises queue editing. Do not resubmit after an uncertain result.
-  public func editQueuedText(sessionId: String, inputId: String, text: String, operationID: UUID) throws
-    -> ChatQueuedEditStatus
-  {
+  public func editQueuedText(
+    sessionId: String, inputId: String, text: String, operationID: UUID, generation: UInt64? = nil
+  ) throws -> ChatQueuedEditStatus {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !inputId.isEmpty, inputId.utf8.count <= 128 else {
       throw HostLauncherError("Invalid queued message identity.")
@@ -518,50 +536,60 @@ public final class DesktopChatClient {
       throw HostLauncherError("Enter a non-empty queued message up to 32 KB, not a compaction command.")
     }
     guard case .editQueuedText(let status) = try call(
-      .editQueuedText(sessionId: sessionId, inputId: inputId, text: text), requestID: operationID)
+      .editQueuedText(sessionId: sessionId, inputId: inputId, text: text),
+      requestID: operationID, generation: generation)
     else { throw ChatQueuedEditOutcomeUnknown() }
     return status
   }
 
   /// Looks up only this replacement without loading a conversation or retrying the edit.
-  public func queuedEditStatus(sessionId: String, inputId: String, operationID: UUID) throws -> ChatQueuedEditStatus {
+  public func queuedEditStatus(
+    sessionId: String, inputId: String, operationID: UUID, generation: UInt64? = nil
+  ) throws -> ChatQueuedEditStatus {
     guard case .queuedEditStatus(let status) = try call(
-      .queuedEditStatus(sessionId: sessionId, inputId: inputId, operationID: operationID), timeBudget: 1)
+      .queuedEditStatus(sessionId: sessionId, inputId: inputId, operationID: operationID),
+      timeBudget: 1, generation: generation)
     else { throw unexpected() }
     return status
   }
 
-  public func removeQueuedInput(sessionId: String, inputId: String) throws {
-    guard case .removeQueuedInput = try call(.removeQueuedInput(sessionId: sessionId, inputId: inputId)) else {
+  public func removeQueuedInput(sessionId: String, inputId: String, generation: UInt64? = nil) throws {
+    guard case .removeQueuedInput = try call(
+      .removeQueuedInput(sessionId: sessionId, inputId: inputId), generation: generation) else {
       throw unexpected()
     }
   }
 
-  public func stop(sessionId: String, branchId: String = "main") throws {
-    guard case .stop = try call(.stop(sessionId: sessionId, branchId: branchId)) else { throw unexpected() }
+  public func stop(sessionId: String, branchId: String = "main", generation: UInt64? = nil) throws {
+    guard case .stop = try call(.stop(sessionId: sessionId, branchId: branchId), generation: generation) else {
+      throw unexpected()
+    }
   }
 
   /// Decline one live tool request in this conversation. Does not change tool policy.
-  public func denyApproval(sessionId: String, branchId: String = "main", approvalId: String) throws {
+  public func denyApproval(
+    sessionId: String, branchId: String = "main", approvalId: String, generation: UInt64? = nil
+  ) throws {
     guard case .denyApproval = try call(
-      .denyApproval(sessionId: sessionId, branchId: branchId, approvalId: approvalId), timeBudget: 3)
+      .denyApproval(sessionId: sessionId, branchId: branchId, approvalId: approvalId),
+      timeBudget: 3, generation: generation)
     else { throw unexpected() }
   }
 
   /// Pass nil answers to decline without sending an answer to the model.
   public func respondToQuestion(
-    sessionId: String, requestId: String, callId: String, answers: [ChatQuestionAnswer]?
+    sessionId: String, requestId: String, callId: String, answers: [ChatQuestionAnswer]?, generation: UInt64? = nil
   ) throws {
     guard case .respondToQuestion = try call(.respondToQuestion(
-      sessionId: sessionId, requestId: requestId, callId: callId, answers: answers)) else {
+      sessionId: sessionId, requestId: requestId, callId: callId, answers: answers), generation: generation) else {
       throw unexpected()
     }
   }
 
   // A failed or timed-out mutation may already have committed. Never replay it implicitly.
-  private func call(_ action: ChatAction, timeBudget: TimeInterval? = nil, requestID: UUID? = nil) throws
-    -> ChatResult
-  {
+  private func call(
+    _ action: ChatAction, timeBudget: TimeInterval? = nil, requestID: UUID? = nil, generation: UInt64? = nil
+  ) throws -> ChatResult {
     guard launcher.isRunning else { throw HostLauncherError("Host is not running") }
     let start = DispatchTime.now().uptimeNanoseconds
     func remaining() throws -> TimeInterval {
@@ -577,6 +605,9 @@ public final class DesktopChatClient {
     guard handshake.capabilities.contains("chat") else {
       throw HostLauncherError("This host does not support desktop chat")
     }
+    guard handshake.supportsChatGeneration(generation) else {
+      throw HostLauncherError("This host does not support the current conversation history. Update DeepChat to continue.")
+    }
     let sendsSkill: Bool
     if case .submit(_, _, _, _, _, let skill) = action { sendsSkill = skill != nil }
     else { sendsSkill = false }
@@ -588,7 +619,8 @@ public final class DesktopChatClient {
     let replyTimeout = try remaining()
     let response: HostResponse
     do {
-      response = try connection.send(.chat(requestId: requestId, action: action), timeout: replyTimeout)
+      response = try connection.send(.chat(requestId: requestId, action: action, generation: generation),
+        timeout: replyTimeout)
     } catch {
       // A write or read error can occur after the host received the request.
       if sendsSkill { throw ChatSkillSubmissionOutcomeUnknown() }

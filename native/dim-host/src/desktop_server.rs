@@ -124,6 +124,8 @@ impl DynPlugin for RuntimeListener {
                 runtime_socket: launch.runtime_socket.clone(),
                 archives: launch.product_home.join("native-preview-archives"),
                 agent_settings: launch.product_home.join("native-agent-settings.json"),
+                generations: Arc::new(tokio::sync::RwLock::new(())),
+                watches: self.0.clone(),
                 chat_mutations: Arc::new(tokio::sync::Mutex::new(())),
                 compactions: self.1.clone(),
                 providers: ctx.require::<ProviderService>()?,
@@ -258,23 +260,29 @@ async fn handle_connection(
                 session_id,
                 branch_id,
                 after_sequence,
+                generation,
             } if session.can_subscribe() => {
                 let events = events.as_ref().expect("event-enabled session");
-                let key = TimelineKey {
-                    session_id,
-                    branch_id,
-                };
-                let subscription = async {
-                    // Apply the same scope check as History before exposing a cursor or watch.
+                let subscription = tokio::time::timeout(IO_TIMEOUT, async {
                     let chat = chat.as_ref().ok_or("Desktop conversation unavailable")?;
-                    chat.authorize_subscription(&key.session_id, &key.branch_id)
+                    // Register the watch under the same guard that pins the binding.
+                    let _generation = chat.generations.read().await;
+                    let (_, session_id) =
+                        chat.resolve_conversation(&session_id, generation).await?;
+                    chat.authorize_subscription(&session_id, &branch_id)
                         .await
                         .map_err(|_| "Desktop conversation unavailable")?;
-                    events.subscribe(&key, after_sequence).await
-                }
-                .await;
+                    let key = TimelineKey {
+                        session_id,
+                        branch_id,
+                    };
+                    let (watch, head) = events.subscribe(&key, after_sequence).await?;
+                    Ok((key, watch, head))
+                })
+                .await
+                .unwrap_or(Err("The desktop subscription timed out."));
                 match subscription {
-                    Ok((watch, head)) => {
+                    Ok((key, watch, head)) => {
                         return stream_events(
                             stream,
                             &*events.store,
@@ -289,9 +297,18 @@ async fn handle_connection(
                     Err(message) => (invalid_request(message), false),
                 }
             }
-            Request::Chat { request_id, action } if session.can_chat() && chat.is_some() => {
+            Request::Chat {
+                request_id,
+                action,
+                generation,
+            } if session.can_chat() && chat.is_some() => {
                 let result_kind = action.result_kind();
-                let response = match chat.as_ref().unwrap().execute(&request_id, action).await {
+                let response = match chat
+                    .as_ref()
+                    .unwrap()
+                    .execute(&request_id, action, generation)
+                    .await
+                {
                     Ok(result) => Response::ChatResult {
                         request_id,
                         result_kind,
@@ -359,15 +376,17 @@ async fn stream_events(
 ) -> io::Result<()> {
     let subscription_id = watch.id.to_string();
     let mut next = after + 1;
-    write_frame(
-        &mut stream,
-        &Response::Subscribed {
-            request_id,
-            subscription_id: subscription_id.clone(),
-            next_sequence: next,
-        },
-    )
-    .await?;
+    let subscribed = Response::Subscribed {
+        request_id,
+        subscription_id: subscription_id.clone(),
+        next_sequence: next,
+    };
+    let invalidated = watch.invalidated.clone();
+    tokio::select! {
+        biased;
+        _ = invalidated.cancelled() => return Ok(()),
+        result = write_frame(&mut stream, &subscribed) => result?,
+    };
     let (mut reader, mut writer) = stream.split();
     loop {
         // Retain the read future across outgoing pages: dropping a partial read
@@ -398,17 +417,25 @@ async fn stream_events(
             };
             tokio::select! {
                 biased;
+                _ = invalidated.cancelled() => return Ok(()),
                 request = &mut incoming => break request?,
                 responses = outgoing => {
                     // Bound the whole page: a stalled peer is disconnected rather than
                     // keeping its subscription alive on partial progress indefinitely.
                     let responses = responses?;
-                    tokio::time::timeout(IO_TIMEOUT, async {
-                        for response in responses {
-                            writer.write_all(&desktop_protocol::encode(&response)?).await?;
-                        }
-                        Ok::<_, io::Error>(())
-                    }).await??;
+                    tokio::select! {
+                        biased;
+                        _ = invalidated.cancelled() => return Ok(()),
+                        result = tokio::time::timeout(IO_TIMEOUT, async {
+                            for response in responses {
+                                if invalidated.is_cancelled() {
+                                    break;
+                                }
+                                writer.write_all(&desktop_protocol::encode(&response)?).await?;
+                            }
+                            Ok::<_, io::Error>(())
+                        }) => result??,
+                    }
                 }
             }
         };
@@ -663,6 +690,21 @@ mod tests {
             assert_eq!(receive::<Response>(&mut client).await, Response::Unsubscribed { request_id: "stop".into(), subscription_id });
             assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
             task.await.unwrap().unwrap();
+
+            let other = registry.watch(TimelineKey { session_id: "other".into(), branch_id: "main".into() }).unwrap();
+            let (old_peer, old_server) = UnixStream::pair().unwrap();
+            let mut old_peer = old_peer;
+            let watch = registry.watch(key.clone()).unwrap();
+            let old_store = store.clone();
+            let old_key = key.clone();
+            let retired = tokio::spawn(async move {
+                stream_events(old_server, &*old_store, old_key, watch, "old".into(), head + 1, head + 1).await
+            });
+            assert!(matches!(receive::<Response>(&mut old_peer).await, Response::Subscribed { .. }));
+            registry.invalidate_desktop_streams(&key.session_id);
+            assert_eq!(old_peer.read(&mut [0]).await.unwrap(), 0);
+            retired.await.unwrap().unwrap();
+            assert!(!other.invalidated.is_cancelled());
             store.close().await.unwrap();
             db.close().await.unwrap();
         }).await.unwrap();

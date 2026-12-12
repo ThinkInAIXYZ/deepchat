@@ -1,4 +1,6 @@
 //! Native chat actions. The UI cannot supply an App Server method or wire payload.
+#[path = "desktop_chat_history_id.rs"]
+mod desktop_chat_history_id;
 #[path = "desktop_chat_queue.rs"]
 mod desktop_chat_queue;
 #[path = "desktop_chat_retry.rs"]
@@ -85,6 +87,10 @@ pub(crate) struct Chat {
     pub(crate) runtime_socket: PathBuf,
     pub(crate) archives: PathBuf,
     pub(crate) agent_settings: PathBuf,
+    // Acquire a generation read guard before any chat_mutations lock.
+    // A history publisher takes the write guard before changing the binding.
+    pub(crate) generations: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) watches: Arc<crate::desktop_events::WatchRegistry>,
     pub(crate) chat_mutations: Arc<tokio::sync::Mutex<()>>,
     pub(crate) compactions: Arc<Compactions>,
     pub(crate) providers: Arc<ProviderService>,
@@ -93,15 +99,108 @@ pub(crate) struct Chat {
 }
 
 impl Chat {
-    pub(crate) async fn execute(&self, request_id: &str, action: ChatAction) -> ChatResult {
+    pub(crate) async fn execute(
+        &self,
+        request_id: &str,
+        mut action: ChatAction,
+        generation: Option<u64>,
+    ) -> ChatResult {
         let cancel = CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
         let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
-        tokio::time::timeout_at(deadline, self.action(request_id, action, &cancel, deadline))
+        tokio::time::timeout_at(deadline, async {
+            let writes_generation = matches!(action, ChatAction::DeleteSession { .. });
+            let _write = if writes_generation {
+                Some(self.generations.write().await)
+            } else {
+                None
+            };
+            let _read = if writes_generation {
+                None
+            } else {
+                Some(self.generations.read().await)
+            };
+            let writes_session_row = matches!(
+                action,
+                ChatAction::RenameSession { .. }
+                    | ChatAction::SetSessionArchived { .. }
+                    | ChatAction::SetSessionModel { .. }
+            );
+            let product = if let Some(session_id) = action.session_id_mut() {
+                let (product, physical_id) =
+                    self.resolve_conversation(session_id, generation).await?;
+                *session_id = physical_id;
+                Some(product)
+            } else {
+                if generation.is_some() {
+                    return Err("A conversation generation requires a conversation.");
+                }
+                None
+            };
+            let mut result = self.action(request_id, action, &cancel, deadline).await?;
+            if writes_session_row {
+                let object = result.as_object_mut().ok_or(UNAVAILABLE)?;
+                object.insert("id".into(), json!(product.ok_or(UNAVAILABLE)?));
+                object.insert("generation".into(), json!(generation.unwrap_or(0)));
+            }
+            Ok(result)
+        })
+        .await
+        .unwrap_or(Err(
+            "The chat request timed out. Refresh before trying again.",
+        ))
+    }
+
+    pub(crate) async fn resolve_conversation(
+        &self,
+        product: &str,
+        expected_generation: Option<u64>,
+    ) -> Result<(uuid::Uuid, String), &'static str> {
+        let product = conversation_uuid(product).ok_or("Conversation not found.")?;
+        let binding = self
+            .store
+            .desktop_history_binding(product)
             .await
-            .unwrap_or(Err(
-                "The chat request timed out. Refresh before trying again.",
-            ))
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or("Conversation not found.")?;
+        if binding.generation != expected_generation.unwrap_or(0) {
+            return Err("The conversation history has changed. Refresh and try again.");
+        }
+        let physical_id = binding.physical_id.to_string();
+        if binding.generation != 0
+            && self
+                .store
+                .session_config_text(&physical_id)
+                .await
+                .map_err(|_| UNAVAILABLE)?
+                .is_some()
+        {
+            // Recover the active index entry lazily without loading or resuming a
+            // conversation. If the row was deleted, normal authorization still
+            // rejects access and an explicit Delete retry stays idempotent.
+            let activated = self
+                .index
+                .activate_desktop_generation(product)
+                .await
+                .map_err(|_| UNAVAILABLE)?;
+            if activated != binding {
+                return Err(UNAVAILABLE);
+            }
+        }
+        Ok((product, physical_id))
+    }
+
+    async fn product_for_physical(
+        &self,
+        physical: &str,
+    ) -> Result<Option<(uuid::Uuid, u64)>, &'static str> {
+        let Some(physical) = conversation_uuid(physical) else {
+            return Ok(None);
+        };
+        self.store
+            .desktop_history_product(physical)
+            .await
+            .map_err(|_| UNAVAILABLE)
     }
 
     async fn action(
@@ -249,7 +348,7 @@ impl Chat {
                 let _mutation = self.chat_mutations.lock().await;
                 let config = self.chat_config(&session_id).await?;
                 let agent_id = self.session_agent(&session_id).await?;
-                let archived = self.is_archived(&session_id)?;
+                let archived = self.is_archived(&session_id).await?;
                 let model = self
                     .effective_model(
                         &session_id,
@@ -313,7 +412,12 @@ impl Chat {
                         model_row(&config.model.provider_id, &config.model.model_id),
                     )
                     .await?;
-                self.set_archived(&session_id, archived)?;
+                let product = self
+                    .product_for_physical(&session_id)
+                    .await?
+                    .ok_or("Conversation not found.")?
+                    .0;
+                self.set_product_archived(product, archived)?;
                 Ok(session_row(
                     &session_id,
                     title.as_ref().map(|title| title.text.as_str()),
@@ -328,7 +432,7 @@ impl Chat {
                 let _mutation = self.chat_mutations.lock().await;
                 let config = self.chat_config(&session_id).await?;
                 let agent_id = self.session_agent(&session_id).await?;
-                if self.is_archived(&session_id)? {
+                if self.is_archived(&session_id).await? {
                     return Err("Restore this conversation before changing its model.");
                 }
                 self.compactions.check_idle(&session_id)?;
@@ -378,8 +482,13 @@ impl Chat {
             }
             ChatAction::DeleteSession { session_id } => {
                 let _mutation = self.chat_mutations.lock().await;
+                let product = self
+                    .product_for_physical(&session_id)
+                    .await?
+                    .ok_or("Conversation not found.")?
+                    .0;
                 let present = self.stored_chat_config(&session_id).await?.is_some();
-                let archived = self.is_archived(&session_id)?;
+                let archived = self.is_product_archived(product)?;
                 if present {
                     self.compactions.check_idle(&session_id)?;
                     if self.is_running(&session_id, "main").await? {
@@ -396,8 +505,9 @@ impl Chat {
                         return Err(Method::Delete.failure());
                     }
                 }
+                self.watches.invalidate_desktop_streams(&session_id);
                 if archived {
-                    self.set_archived(&session_id, false)
+                    self.set_product_archived(product, false)
                         .map_err(|_| "The conversation was deleted, but its archive marker could not be removed. Refresh and try again.")?;
                 }
                 Ok(Value::Null)
@@ -524,7 +634,7 @@ impl Chat {
                 let _mutation = self.chat_mutations.lock().await;
                 let config = self.chat_config(&session_id).await?;
                 self.compactions.check_idle(&session_id)?;
-                if self.is_archived(&session_id)? {
+                if self.is_archived(&session_id).await? {
                     return Err("Restore this conversation before sending a message.");
                 }
                 let submission_id = uuid::Uuid::parse_str(request_id)
@@ -676,7 +786,7 @@ impl Chat {
         }
         let _mutation = self.chat_mutations.lock().await;
         let config = self.chat_config(session_id).await?;
-        if !config.interactive || self.is_archived(session_id)? {
+        if !config.interactive || self.is_archived(session_id).await? {
             return Err("This conversation does not accept answers.");
         }
         let mut params = json!({
@@ -881,6 +991,9 @@ impl Chat {
                     continue;
                 }
                 let id = row["sessionId"].as_str().ok_or(UNAVAILABLE)?;
+                let Some((product, generation)) = self.product_for_physical(id).await? else {
+                    continue;
+                };
                 let Some(config) = self.recorded_chat_config(id).await? else {
                     continue;
                 };
@@ -888,16 +1001,18 @@ impl Chat {
                     continue;
                 }
                 let cwd = row["cwd"].as_str().ok_or(UNAVAILABLE)?;
-                sessions.push(session_row(
-                    id,
+                let mut session = session_row(
+                    &product.to_string(),
                     row["title"].as_str(),
                     cwd,
-                    self.is_archived(id)?,
+                    self.is_product_archived(product)?,
                     self.effective_model(id, session_model(&row["model"]))
                         .await?,
                     agent_id,
                     config.interactive,
-                ));
+                );
+                session["generation"] = json!(generation);
+                sessions.push(session);
             }
             match result["nextCursor"].as_str() {
                 Some(cursor) if params["cursor"].as_str() != Some(cursor) => {
@@ -936,7 +1051,7 @@ impl Chat {
         let config = self.chat_config(session_id).await?;
         self.compactions.check_idle(session_id)?;
         let agent_id = self.session_agent(session_id).await?;
-        if self.is_archived(session_id)? {
+        if self.is_archived(session_id).await? {
             return Err(if branch {
                 "Restore this conversation before branching."
             } else {
@@ -958,9 +1073,12 @@ impl Chat {
         if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
             return Err(stale);
         }
-        let selected = desktop_chat_retry::event_by_id(&*store, &key, expected_head, message_id)
-            .await?
-            .ok_or(ineligible)?;
+        let selected = if intent == ForkIntent::Edit {
+            desktop_chat_history_id::user_message(&*store, &key, expected_head, message_id).await?
+        } else {
+            desktop_chat_retry::event_by_id(&*store, &key, expected_head, message_id).await?
+        }
+        .ok_or(ineligible)?;
         let (row, turn_end) = if intent == ForkIntent::Edit {
             (selected, 0)
         } else {
@@ -1109,7 +1227,7 @@ impl Chat {
             .map_err(|error| if branch { UNCONFIRMED_BRANCH } else { error })?;
         let id = fork["sessionId"]
             .as_str()
-            .filter(|id| *id != session_id && archive_id(id).is_some())
+            .filter(|id| *id != session_id && conversation_uuid(id).is_some())
             .ok_or(if branch {
                 UNCONFIRMED_BRANCH
             } else {
@@ -1399,7 +1517,7 @@ impl Chat {
     }
 
     async fn recorded_chat_config(&self, id: &str) -> Result<Option<SessionConfig>, &'static str> {
-        if archive_id(id).is_none() {
+        if conversation_uuid(id).is_none() {
             return Err("Conversation not found.");
         }
         let Some(config) = self
@@ -1424,10 +1542,17 @@ impl Chat {
         }
     }
 
-    fn is_archived(&self, id: &str) -> Result<bool, &'static str> {
-        let Some(id) = archive_id(id) else {
-            return Ok(false);
-        };
+    async fn is_archived(&self, physical: &str) -> Result<bool, &'static str> {
+        let (product, _) = self
+            .product_for_physical(physical)
+            .await?
+            .ok_or("Conversation not found.")?;
+        self.is_product_archived(product)
+    }
+
+    // Archive stores presence only, not titles, transcripts, or user-controlled paths.
+    fn is_product_archived(&self, product: uuid::Uuid) -> Result<bool, &'static str> {
+        let id = product.to_string();
         if !self.archives_exist()? {
             return Ok(false);
         }
@@ -1438,9 +1563,13 @@ impl Chat {
         }
     }
 
-    fn set_archived(&self, id: &str, archived: bool) -> Result<(), &'static str> {
-        let id = archive_id(id).ok_or("Conversation not found.")?;
-        if self.is_archived(&id)? == archived {
+    fn set_product_archived(
+        &self,
+        product: uuid::Uuid,
+        archived: bool,
+    ) -> Result<(), &'static str> {
+        let id = product.to_string();
+        if self.is_product_archived(product)? == archived {
             return Ok(());
         }
         if archived {
@@ -1496,7 +1625,7 @@ impl Chat {
         check_main(session_id, branch_id)?;
         let _mutation = self.chat_mutations.lock().await;
         self.chat_config(session_id).await?;
-        if self.is_archived(session_id)? {
+        if self.is_archived(session_id).await? {
             return Err("Restore this conversation before compacting its context.");
         }
         let reservation = self.compactions.reserve(session_id)?;
@@ -1754,7 +1883,13 @@ impl Chat {
                     _ => continue,
                 };
                 if !text.is_empty() || image_count > 0 || text_attachment.is_some() {
-                    let mut message = json!({ "id": event.id, "role": role, "text": text, "sequence": row.position.sequence });
+                    let id = match &event.kind {
+                        EventKind::InputMessage(input) => {
+                            desktop_chat_history_id::public_id(input, &event.id)
+                        }
+                        _ => &event.id,
+                    };
+                    let mut message = json!({ "id": id, "role": role, "text": text, "sequence": row.position.sequence });
                     if image_count > 0 {
                         message["imageCount"] = json!(image_count);
                     }
@@ -1789,7 +1924,10 @@ impl Chat {
             })
         };
         let mut questions = Vec::new();
-        if config.interactive && through == head && !self.is_archived(&session_id)? && can_prompt()
+        if config.interactive
+            && through == head
+            && !self.is_archived(&session_id).await?
+            && can_prompt()
         {
             questions = self
                 .pending_questions(&session_id, &branch_id, through)
@@ -1877,7 +2015,7 @@ impl Chat {
         through: u64,
         only_id: Option<&str>,
     ) -> Result<Option<(Arc<Approval>, Vec<Value>)>, &'static str> {
-        if through == 0 || self.is_archived(&key.session_id)? {
+        if through == 0 || self.is_archived(&key.session_id).await? {
             return Ok(None);
         }
         let Some((approval, turn)) = self.live_approval(key, through) else {
@@ -1967,7 +2105,7 @@ impl Chat {
             .collect::<Vec<_>>();
         // Recheck the same service and fixed head after I/O, then read live
         // again: no resolved or cancelled request should be revived by history.
-        if self.is_archived(&key.session_id)?
+        if self.is_archived(&key.session_id).await?
             || self
                 .live_approval(key, through)
                 .is_none_or(|(live, live_turn)| !Arc::ptr_eq(&live, &approval) || live_turn != turn)
@@ -2232,9 +2370,8 @@ impl Chat {
     }
 }
 
-// Archive stores presence only, not titles, transcripts, or user-controlled paths.
-fn archive_id(id: &str) -> Option<String> {
-    uuid::Uuid::parse_str(id).ok().map(|id| id.to_string())
+fn conversation_uuid(id: &str) -> Option<uuid::Uuid> {
+    uuid::Uuid::parse_str(id).ok()
 }
 
 fn effective_agent<'a>(

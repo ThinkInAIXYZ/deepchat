@@ -145,11 +145,11 @@ public final class HostLauncher {
   }
 
   /// Opens a dedicated branch stream. Closing it unsubscribes without touching the
-  /// normal request connection. The cursor is the highest sequence already applied.
+  /// normal request connection. The cursor is the highest sequence applied in this generation.
   /// The timeout applies to connect, handshake, and subscription acknowledgment separately.
   public func subscribe(
     sessionId: String, branchId: String, afterSequence: UInt64,
-    productVersion: String = "1.0.0", timeout: TimeInterval = 5.0
+    productVersion: String = "1.0.0", timeout: TimeInterval = 5.0, generation: UInt64? = nil
   ) throws -> HostEventSubscription {
     guard isRunning else { throw HostLauncherError("Host is not running") }
     guard afterSequence < UInt64.max else { throw HostSubscriptionError.invalidCursor }
@@ -158,14 +158,15 @@ public final class HostLauncher {
       let handshake = try handshake(
         connection, productVersion: productVersion, capabilityScope: ["events.subscribe"],
         timeout: timeout)
-      guard handshake.capabilities.contains("events.subscribe") else {
+      guard handshake.capabilities.contains("events.subscribe"),
+        handshake.supportsChatGeneration(generation) else {
         throw HostSubscriptionError.unsupported
       }
       let requestId = UUID().uuidString.lowercased()
       let response = try connection.send(
         .subscribe(
           requestId: requestId, sessionId: sessionId, branchId: branchId,
-          afterSequence: afterSequence),
+          afterSequence: afterSequence, generation: generation),
         timeout: timeout)
       switch response {
       case .subscribed(let replyId, let id, let next)

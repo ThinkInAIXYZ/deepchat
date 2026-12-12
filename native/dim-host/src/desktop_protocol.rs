@@ -77,6 +77,8 @@ pub enum Request {
         session_id: String,
         branch_id: String,
         after_sequence: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
     },
     Unsubscribe {
         request_id: String,
@@ -85,6 +87,8 @@ pub enum Request {
     Chat {
         request_id: String,
         action: ChatAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
     },
 }
 
@@ -274,6 +278,40 @@ impl std::fmt::Debug for ChatAction {
 }
 
 impl ChatAction {
+    pub(crate) fn session_id_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::RenameSession { session_id, .. }
+            | Self::SetSessionArchived { session_id, .. }
+            | Self::SetSessionModel { session_id, .. }
+            | Self::DeleteSession { session_id }
+            | Self::ForkForResend { session_id, .. }
+            | Self::ForkForRetry { session_id, .. }
+            | Self::BranchFromReply { session_id, .. }
+            | Self::History { session_id, .. }
+            | Self::ContextUsage { session_id, .. }
+            | Self::SubmissionReceipt { session_id, .. }
+            | Self::BeginCompaction { session_id, .. }
+            | Self::CompactionStatus { session_id, .. }
+            | Self::Submit { session_id, .. }
+            | Self::QueueText { session_id, .. }
+            | Self::RemoveQueuedInput { session_id, .. }
+            | Self::EditQueuedText { session_id, .. }
+            | Self::QueuedEditStatus { session_id, .. }
+            | Self::Stop { session_id, .. }
+            | Self::RespondToQuestion { session_id, .. }
+            | Self::DenyApproval { session_id, .. } => Some(session_id),
+            Self::ListProviders
+            | Self::SaveProvider { .. }
+            | Self::ListAgents
+            | Self::AgentProfile { .. }
+            | Self::CreateAgent { .. }
+            | Self::UpdateAgent { .. }
+            | Self::SetAgentEnabled { .. }
+            | Self::ListSessions
+            | Self::CreateSession { .. } => None,
+        }
+    }
+
     pub fn result_kind(&self) -> ChatResultKind {
         match self {
             Self::ListProviders => ChatResultKind::ListProviders,
@@ -550,6 +588,7 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
             "events.subscribe".into(),
             "events.unsubscribe".into(),
             "chat".into(),
+            "chat_generation".into(),
         ]);
     }
     Response::Handshake(HandshakeResponse {
@@ -594,6 +633,7 @@ mod tests {
             session_id: "s1".into(),
             branch_id: "b1".into(),
             after_sequence: 41,
+            generation: Some(3),
         };
         assert_eq!(round_trip(&subscribe), subscribe);
         let event = Response::Event {
@@ -653,6 +693,7 @@ mod tests {
             session_id: "s1".into(),
             branch_id: "b1".into(),
             after_sequence: 0,
+            generation: None,
         };
         let mut runtime = Session::new(&token, true);
         assert!(!runtime.can_subscribe());

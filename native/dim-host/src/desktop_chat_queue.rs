@@ -86,7 +86,7 @@ impl Chat {
         if let Err(message) = self.compactions.check_idle(session_id) {
             return reject(message);
         }
-        if self.is_archived(session_id)? {
+        if self.is_archived(session_id).await? {
             return reject("Restore this conversation before queuing a message.");
         }
         let rows = queued_inputs(&*store, &key, head).await?;
@@ -121,7 +121,7 @@ impl Chat {
         let _mutation = self.chat_mutations.lock().await;
         self.chat_config(session_id).await?;
         self.compactions.check_idle(session_id)?;
-        if self.is_archived(session_id)? {
+        if self.is_archived(session_id).await? {
             return Err("Restore this conversation before changing the queue.");
         }
         let store = self.store.timeline_store();
@@ -175,7 +175,7 @@ impl Chat {
         if let Some(receipt) = operation.read(&*store, &key, head).await? {
             return Ok(receipt.status(input_id, &text));
         }
-        if self.is_archived(session_id)? || self.compactions.check_idle(session_id).is_err() {
+        if self.is_archived(session_id).await? || self.compactions.check_idle(session_id).is_err() {
             return conflicted();
         }
         let Some((owner, session)) = self.index.session(session_id) else {

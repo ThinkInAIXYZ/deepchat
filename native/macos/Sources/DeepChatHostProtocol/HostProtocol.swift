@@ -3,6 +3,7 @@ import Foundation
 public enum HostProtocol {
   public static let version: UInt16 = 1
   public static let maxFrameBytes = 16 * 1024 * 1024
+  static let chatGenerationCapability = "chat_generation"
 }
 
 public struct HandshakeRequest: Codable, Equatable, Sendable, CustomStringConvertible,
@@ -51,6 +52,11 @@ public struct HandshakeResponse: Codable, Equatable, Sendable {
   public var hostVersion: String
   public var capabilities: [String]
   public var nonce: String
+
+  /// Legacy hosts ignore the generation field. Only generation zero is safe on them.
+  func supportsChatGeneration(_ expected: UInt64?) -> Bool {
+    (expected ?? 0) == 0 || capabilities.contains(HostProtocol.chatGenerationCapability)
+  }
 }
 
 public enum HostErrorCode: String, Codable, Sendable {
@@ -65,9 +71,10 @@ public enum HostRequest: Equatable, Sendable {
   case handshake(HandshakeRequest)
   case ping(requestId: String)
   case cancel(cancellationId: String)
-  case subscribe(requestId: String, sessionId: String, branchId: String, afterSequence: UInt64)
+  case subscribe(requestId: String, sessionId: String, branchId: String, afterSequence: UInt64,
+    generation: UInt64? = nil)
   case unsubscribe(requestId: String, subscriptionId: String)
-  case chat(requestId: String, action: ChatAction)
+  case chat(requestId: String, action: ChatAction, generation: UInt64? = nil)
 }
 
 public enum HostResponse: Equatable, Sendable {
@@ -116,7 +123,7 @@ public enum AnyCodableValue: Codable, Equatable, Sendable {
 
 extension HostRequest: Codable {
   private enum CodingKeys: String, CodingKey {
-    case kind, requestId, cancellationId, sessionId, branchId, afterSequence,
+    case kind, requestId, cancellationId, sessionId, branchId, afterSequence, generation,
       subscriptionId, nextSequence, sequence, fromSequence, toSequence, event, code, message, action, resultKind, result
   }
 
@@ -132,7 +139,8 @@ extension HostRequest: Codable {
         requestId: try container.decode(String.self, forKey: .requestId),
         sessionId: try container.decode(String.self, forKey: .sessionId),
         branchId: try container.decode(String.self, forKey: .branchId),
-        afterSequence: try container.decode(UInt64.self, forKey: .afterSequence))
+        afterSequence: try container.decode(UInt64.self, forKey: .afterSequence),
+        generation: try container.decodeIfPresent(UInt64.self, forKey: .generation))
     case "unsubscribe":
       self = .unsubscribe(
         requestId: try container.decode(String.self, forKey: .requestId),
@@ -140,7 +148,8 @@ extension HostRequest: Codable {
     case "chat":
       self = .chat(
         requestId: try container.decode(String.self, forKey: .requestId),
-        action: try container.decode(ChatAction.self, forKey: .action))
+        action: try container.decode(ChatAction.self, forKey: .action),
+        generation: try container.decodeIfPresent(UInt64.self, forKey: .generation))
     case let kind:
       throw DecodingError.dataCorruptedError(
         forKey: .kind, in: container, debugDescription: "Unknown request kind \(kind)")
@@ -159,20 +168,22 @@ extension HostRequest: Codable {
     case .cancel(let cancellationId):
       try container.encode("cancel", forKey: .kind)
       try container.encode(cancellationId, forKey: .cancellationId)
-    case .subscribe(let requestId, let sessionId, let branchId, let afterSequence):
+    case .subscribe(let requestId, let sessionId, let branchId, let afterSequence, let generation):
       try container.encode("subscribe", forKey: .kind)
       try container.encode(requestId, forKey: .requestId)
       try container.encode(sessionId, forKey: .sessionId)
       try container.encode(branchId, forKey: .branchId)
       try container.encode(afterSequence, forKey: .afterSequence)
+      try container.encodeIfPresent(generation, forKey: .generation)
     case .unsubscribe(let requestId, let subscriptionId):
       try container.encode("unsubscribe", forKey: .kind)
       try container.encode(requestId, forKey: .requestId)
       try container.encode(subscriptionId, forKey: .subscriptionId)
-    case .chat(let requestId, let action):
+    case .chat(let requestId, let action, let generation):
       try container.encode("chat", forKey: .kind)
       try container.encode(requestId, forKey: .requestId)
       try container.encode(action, forKey: .action)
+      try container.encodeIfPresent(generation, forKey: .generation)
     }
   }
 }

@@ -72,7 +72,14 @@ struct WatchState {
 pub(crate) struct WatchRegistry {
     state: Mutex<WatchState>,
     #[cfg(unix)]
-    streams: Mutex<HashMap<Uuid, (TimelineKey, tokio::sync::watch::Sender<u64>)>>,
+    streams: Mutex<HashMap<Uuid, DesktopStream>>,
+}
+
+#[cfg(unix)]
+struct DesktopStream {
+    key: TimelineKey,
+    sequence: tokio::sync::watch::Sender<u64>,
+    invalidated: tokio_util::sync::CancellationToken,
 }
 
 #[cfg(unix)]
@@ -80,6 +87,7 @@ pub(crate) struct EventWatch {
     registry: Arc<WatchRegistry>,
     pub id: Uuid,
     pub sequence: tokio::sync::watch::Receiver<u64>,
+    pub invalidated: tokio_util::sync::CancellationToken,
 }
 
 #[cfg(unix)]
@@ -98,12 +106,35 @@ impl WatchRegistry {
         }
         let id = Uuid::new_v4();
         let (sender, sequence) = tokio::sync::watch::channel(0);
-        streams.insert(id, (key, sender));
+        let invalidated = tokio_util::sync::CancellationToken::new();
+        streams.insert(
+            id,
+            DesktopStream {
+                key,
+                sequence: sender,
+                invalidated: invalidated.clone(),
+            },
+        );
         Some(EventWatch {
             registry: self.clone(),
             id,
             sequence,
+            invalidated,
         })
+    }
+
+    /// Call under the generation write guard after changing the binding, so
+    /// no subscription to the replaced physical session can slip in.
+    #[cfg(unix)]
+    pub(crate) fn invalidate_desktop_streams(&self, physical_id: &str) {
+        self.streams.lock().unwrap().retain(|_, stream| {
+            if stream.key.session_id == physical_id {
+                stream.invalidated.cancel();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn subscribe(
@@ -155,9 +186,9 @@ impl WatchRegistry {
 
     pub(crate) fn notify_event(&self, session_id: &str, branch_id: &str, event: &AgentEvent) {
         #[cfg(unix)]
-        for (key, sender) in self.streams.lock().unwrap().values() {
-            if key.session_id == session_id && key.branch_id == branch_id {
-                sender.send_if_modified(|through| {
+        for stream in self.streams.lock().unwrap().values() {
+            if stream.key.session_id == session_id && stream.key.branch_id == branch_id {
+                stream.sequence.send_if_modified(|through| {
                     if event.sequence <= *through {
                         return false;
                     }

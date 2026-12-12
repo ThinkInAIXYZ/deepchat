@@ -50,8 +50,25 @@ func sendsStopsAndReopensNativeChat() throws {
   let renamed = try client.renameSession(sessionId: session.id, title: "Offline conversation")
   #expect(renamed.title == "Offline conversation")
   #expect(!renamed.isArchived)
+  #expect(renamed.generation == 0)
+  #expect(try client.sessions().first { $0.id == session.id }?.generation == 0)
   let initial = try client.history(sessionId: session.id)
   #expect(!initial.isRunning)
+  #expect(try client.history(sessionId: session.id, generation: 0).through == initial.through)
+  let stale = "The conversation history has changed. Refresh and try again."
+  #expect(throws: HostLauncherError(stale)) {
+    try client.history(sessionId: session.id, generation: 1)
+  }
+  #expect(throws: HostLauncherError(stale)) {
+    try client.renameSession(sessionId: session.id, title: "Stale mutation", generation: 1)
+  }
+  let subscription = try launcher.subscribe(
+    sessionId: session.id, branchId: "main", afterSequence: initial.through, generation: 0)
+  subscription.close()
+  #expect(throws: HostSubscriptionError.rejected(code: .invalidRequest, message: stale)) {
+    try launcher.subscribe(
+      sessionId: session.id, branchId: "main", afterSequence: initial.through, generation: 1)
+  }
   let tracked = UUID()
   try client.submit(sessionId: session.id, text: "Hello from Swift", submissionID: tracked)
   #expect(try client.submissionReceipt(sessionId: session.id, submissionID: tracked) != nil)

@@ -20,6 +20,7 @@ func handshakesWithRustHost() throws {
   #expect(handshake.nonce.count == 36)
   #expect(handshake.protocolVersion == HostProtocol.version)
   #expect(!handshake.capabilities.contains("events.subscribe"))
+  #expect(!handshake.capabilities.contains(HostProtocol.chatGenerationCapability))
   #expect(try connection.send(.ping(requestId: "r1")) == .pong(requestId: "r1"))
 
   let incompatible = try HostConnection(socketPath: launcher.socketPath)
@@ -70,6 +71,7 @@ func launcherCanStartAppServerWithEvents() throws {
   let requests = try launcher.start(timeout: 10)
   let handshake = try launcher.handshake(requests, productVersion: "test")
   #expect(handshake.capabilities.contains("events.subscribe"))
+  #expect(handshake.capabilities.contains(HostProtocol.chatGenerationCapability))
   let fixture = try LocalChatModel()
   let client = DesktopChatClient(launcher: launcher)
   let provider = try client.saveProvider(ChatProviderDraft(
