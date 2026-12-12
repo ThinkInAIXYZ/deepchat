@@ -32,7 +32,7 @@ DeepChat 当前以 Electron/Vue 作为三平台桌面壳。Rust `deepchat-dim-ho
 
 Swift App 是 macOS 桌面事实拥有者，负责窗口、菜单、生命周期、用户授权、Keychain 访问、更新和原生权限。Rust host 负责 agent/dim 能力及其 native storage。Swift 与 Rust 之间通过新的本地 IPC/desktop host 协议通信。
 
-协议采用 Swift App 与 Rust desktop host 之间的本机 Unix domain socket 长连接，使用长度前缀的二进制 envelope 承载 versioned JSON/MessagePack payload。Rust host 启动时由 Swift 生成一次性随机 capability token，通过受保护的 stdin/启动参数传入；连接握手校验 protocol version、product version、host build digest、nonce 和 capability scope。每个请求带 request id、deadline 和 cancellation id；事件带 monotonic sequence，断线后由 Swift 按最后序号恢复或重新建立投影。大文件不进入 envelope，只传递由 host 创建并校验的临时文件引用。错误分为 transport、protocol、authorization、validation、provider、storage、cancelled 和 internal 类别，禁止返回凭证、原始响应和本机敏感路径。关闭顺序为 stop accepting、cancel active work、flush durable state、acknowledge shutdown、等待进程退出；超时或崩溃由 Swift 标记为可恢复失败并重新启动。协议契约放在 Rust/Swift 共享生成源中，并通过兼容性版本规则演进。当前 Rust host 的 Unix socket gateway、token 帧和受界限 JSON framing 可作为迁移参考，但不是最终公共协议。
+当前 v1 通过本机 Unix domain socket 传输有长度前缀的 JSON 帧。Swift 在启动前读取外层 App 签名中的宿主 SHA-256 和大小，核对捆绑 helper 的内容及文件身份，再从原路径启动。Swift 经 stdin 提供随机 token。握手校验 token、协议版本、必填 product version 和 nonce，返回 nonce 及本连接获授能力，后续请求按能力分派。宿主摘要的校验发生在启动前。以下是后续协议目标。每个请求带 request id、deadline 和 cancellation id；事件带 monotonic sequence，断线后由 Swift 按最后序号恢复或重新建立投影。大文件不进入 envelope，只传递由 host 创建并校验的临时文件引用。错误分为 transport、protocol、authorization、validation、provider、storage、cancelled 和 internal 类别，禁止返回凭证、原始响应和本机敏感路径。关闭顺序为 stop accepting、cancel active work、flush durable state、acknowledge shutdown、等待进程退出；超时或崩溃由 Swift 标记为可恢复失败并重新启动。协议契约放在 Rust/Swift 共享生成源中，并通过兼容性版本规则演进。当前 Rust host 的 Unix socket gateway、token 帧和受界限 JSON framing 可作为迁移参考，但不是最终公共协议。
 
 事件原型以单个分支的已持久化 timeline sequence 为游标，不重编号，也不包含继承分支的历史。订阅使用独立的已认证连接；`afterSequence` 为最后确认的序号（0 表示从头），首个响应给出下一序号，且必须先于任何通知；超前游标拒绝。回放与实时投递使用同一轻量元数据投影，不读取或发送消息正文、工具结果或凭证。分支观察器仅推进高水位，不等待 socket 写入。回放保留最新 4096 条；超过窗口时先发送闭区间 gap，再从窗口内继续，客户端可据此重建投影。取消订阅、断线或宿主退出都释放连接的订阅。未连接 runtime 的探针不宣告事件能力。
 
@@ -66,6 +66,28 @@ Swift 与 Electron 使用同一 bundle ID、版本号和发布渠道。允许引
 
 配置迁移先在独立预览中验证最小闭环：用户通过系统文件选择器显式选取闭合的明文 `agent.db` 副本；导入器只读验证格式，在写入前预览支持的已启用 OpenAI-compatible provider、模型与 endpoint。用户确认所选行并按需重填 API key，通过已有配置写入边界保存；不从源库读取或导入凭证，不扫描默认目录。源文件和 sidecar 不得改变；不支持的版本、加密或非完整副本明确拒绝。重复选择只更新预览，不自动覆盖配置；此阶段不导入历史或恢复第三方登录。
 
+### 功能与验收对照
+
+下表按 Electron 源码中的用户入口划分。`src/main` 下的相对路径标出原有行为的实现位置；preload 的 `createBridge`、浮窗、浏览器和插件设置各有独立入口。目标中的「宿主」指产品 Rust 宿主，「App」指 Swift 原生客户端。每行列出可直接观察的验收结果，具体完成记录统一维护在 [实施计划](./plan.md)。
+
+| 用户行为 | Electron 现有入口（`src/main/`） | 原生归属、数据流和验收边界 |
+| --- | --- | --- |
+| 新建、续聊、停止、归档和分支，管理 Agent 与模型 | `agent/manager`、`agent/dim/sessionRuntime.ts`、`session` | App 保管未发草稿，宿主拥有会话、指令、历史和回执；切换、重连或重启仍保持归属，已确认发送只执行一次。编辑、再生成和队列需另验并发及过期操作。 |
+| 工具过程、问答、批准、委派、执行追踪 | `approval`、`agent/dim/review`、`orchestration`、`tape` | 宿主向 App 投影执行者、当前轮、请求及状态；App 回答或拒绝后按原请求执行。逐次允许、子 Agent 委派和 trace inspector 各需可审阅及脱敏的独立验收。 |
+| ACP Agent 和 MCP 服务 | `agent/manager/directAcpAgentBackend.ts`、`agent/acp`、`mcp` | App 选择服务与授权，宿主管理对端、会话及进程；验初始化、列工具、权限中止、断线、重启，以及对端退出后失效的请求。 |
+| Provider、账号、模型能力和生成参数 | `provider`、`agent/dim/modelCatalog.ts`、`agent/dim/providerCredentials.ts` | App 编辑配置和发起授权，宿主管理连接与模型事实；需分别验自定义 endpoint、内置目录、OAuth、模型类型、参数和失败反馈，历史/日志只返回脱敏信息。 |
+| 输入、检索消息、渲染、分享及导出 | `agent/dim/messageProjection.ts`、`tape`、`exporter`；renderer `components/markdown` | App 负责选择、复制、格式化、键盘和文件选择器，宿主按游标提供历史。验已加载范围提示、附件匿名展示、Markdown/文本落盘；富图表、公式、搜索全库及其余导出格式单独比对。 |
+| 项目、工作区、终端、文件预览及外部编辑器 | `project`、`workspace`、`terminal` | App 持有明确选择的目录与预览，宿主拥有会话工作目录。验归档恢复、默认目录、打开方式、终端退出和目录替换；项目维护、文件浏览与授权执行分开验收。 |
+| 文件输入、语音、OCR 和媒体生成 | `file`、`ocr`、`cli/audioTranscriptionService.ts`、`agent/dim/modality.ts` | App 取得系统授权、选择输入及保存结果；宿主按模型能力处理有界内容与任务。需覆盖图文附件、语音、取消、结果类型及对文件/凭证的访问边界。 |
+| 技能、插件、插件设置窗、工具链 | `skill`、`plugin`、`toolchains`、`desktop/pluginSettingsWindow.ts` | App 审阅启用范围，宿主管理清单、版本、工具和生命周期。分别验手选技能、发现/安装/固定、插件权限及卸载；关闭设置页和撤权后失效的能力要可复验。 |
+| 知识库、记忆、外部记忆服务 | `knowledge`、`memory`、`nowledgeMem`、`agent/dim/memoryViews.ts` | 宿主管理索引、证据和作用域，App 展示来源及编辑操作；验导入、搜索、删除及跨 Agent 隔离，连接凭证不进入聊天投影。 |
+| 计划任务、通知、Telegram/飞书远程会话 | `scheduler`、`notifications`、`remote/channels` | 宿主管理任务、绑定、去重和投递，App 管理系统通知及用户确认；验到期运行、取消、重启后重复投递防护和会话路由。 |
+| 浏览器侧窗、HTML 成品预览、computer use | `desktop`、`htmlRender`、`plugin/cuaToolAdapter.ts` | App 管理单独的网页来源、窗口和 macOS 权限，宿主只接收明确授权的请求；验导航、撤权、关闭后清理、屏幕录制及辅助功能。 |
+| CLI、本机控制与深链接 | `cli/routes.ts`、`cli/policy.ts`、`deeplink` | Rust 提供有范围的本机 API，App 处理唤起和确认；验调用者身份、单次批准、文件引用、错误与退出后的 descriptor 清理。 |
+| 多窗口、托盘、快捷键、外观、语言和首次使用 | `desktop/window`、`desktop/tray.ts`、`desktop/shortcut.ts`、`onboarding`，renderer `i18n` | App 拥有窗口与系统事件；验恢复选中会话、菜单命令、输入法、旁白、各语言、最低系统与新系统的材质降级。 |
+| 备份、云同步、旧数据及账号迁移 | `sync/replica`、`app/startupMigrations`、`app/databaseSecurity.ts` | 迁移服务及宿主拥有导入事务，App 发起显式确认与 Keychain 访问。以隔离副本验冲突、取消、空间不足及断点恢复，确认源文件未变。 |
+| 安装、升级和卸载 | `upgrade`、现有 Electron 打包和更新工作流 | App 与发行流程负责 universal 包、渠道、签名、公证和更新；在真实设备验证 Electron 首次升级、Swift 后续更新、失败恢复、Linux/Windows 继续发行。 |
+
 ### 核心 Agent 优先
 
 文字聊天底座之后，优先实现持久的 Agent 目录、显式选择、每个会话的 Agent 归属和指令生效；在此基础上补齐工作区、工具过程、用户交互、取消和恢复。Agent ID 必须由宿主管理，改名、禁用或选择其他 Agent 不改变已有会话的归属；编辑指令只用于后续新会话，禁用只阻止新建，旧会话仍可继续。界面的历史筛选与下一会话 Agent 选择独立。自定义 Agent 可在管理页设置默认聊天模型；选择下一会话 Agent 时采用该默认模型，手动选择只覆盖当前新会话草稿，不改变已有会话。没有预设时沿用客户端默认；预设或覆盖引用的模型不可用时须显示原因并由用户选择，不静默改用其他模型。用户从界面选择的 Agent 能力和工具权限分别处理；创建旧式空工具会话或读取历史不会提升权限。不增加通用运行时调用入口，工具事件只投影 UI 所需的字段，用户交互以运行时当前请求为准。配置与历史迁移延后，不阻塞这条链路。
@@ -78,13 +100,19 @@ Swift 与 Electron 使用同一 bundle ID、版本号和发布渠道。允许引
 
 生成期间可以显式排入后续文本。等待中的消息与正式转录分开，只有宿主实际消耗后才显示为已发送；移除等待项不能停止生成，未知结果不自动重放。入队成功响应必须晚于持久接收；同一会话同一入队标识不得替另一段文字确认，不得重复入队。明确未接收时保留可编辑草稿；结果未知时只查该操作，不重发。旧宿主未声明回执能力时沿用原协议。队列恢复和后续写入必须按序处理；恢复的等待项计入容量。队列编辑只对支持的宿主开放，第一步限已加载主会话中全局最后一个仍未释放、正文未截断的原生纯文本待发项（最多 32 KiB），不能转成 `/compact` 或插入当前轮。宿主在队列恢复、提交检查和调度追平后，以同一已提交历史头复验来源及运行状态，在一个持久批次中移除旧输入并追加替换输入；不改变其他等待项或占用额外容量。与新输入、停止及轮结束发生竞争时，不满足前置条件即不改动，也不退回普通发送。编辑回执绑定同一会话、原输入和操作标识，可在冷会话中查询；丢回执只查不重试。已确认前保存编辑副本且与输入框草稿分离；舍弃保存副本不撤销已接受的操作。首条和后续消息共用附件规则：可通过 `+` 选择或从 Finder 拖入单张本地 JPEG/PNG，或一个不超过 8 KiB 的本地 UTF-8 文本文件；拖入不会写入文件路径或自动发送。应用从打开的本地常规文件读取有界快照，不将路径、文件名或持续读取权传给模型；图片会限制尺寸、重新编码并移除元数据。一次最多发送一个附件，可无提示文字，仅在会话空闲时发送；宿主按已采用的模型能力和上下文预算复核。发送会与模型分享附件内容，内容可保留在会话上下文并在后续回合使用。原生历史投影标示附件，不主动返回原始附件内容；模型回复仍可能引用它。带附件的消息不支持按纯文本编辑或重试。选取工作区不等同于授权模型浏览目录或执行命令。
 
+调整待发顺序仅限生成中的当前轮。App 提交用户看见的连续队尾 ID、目标顺序、会话代际和操作 ID；首个位置变化之前的前缀保持原事件身份。宿主从已持久的输入重建文本，拒绝重复项、混合来源、已释放输入、附件、技能及变化的轮次或顺序。一次重排涉及 2 至 10 项，同批移除和重新插入后才确认；冲突时保留原队列。丢回执或重启后只能查询原操作，分支继承的记录不能确认新会话的操作。插入正在执行的轮次另行实现。
+
 手动 `/compact` 沿用 Electron 的独立命令语义：仅既有、空闲、未归档会话且不带附件时显式执行；不把命令写成用户消息或加入后续队列。启动回执只确认宿主已提交命令，结果单独查询，以同一会话和命令位置为准，不泄露摘要及底层错误。后台压缩不得挡住客户端连接或触发会话空闲回收，停止经实际运行时中断；断线后不自动重放或以最近一次结果猜测是否接收。只读查询不唤醒会话。
 
 工具审批放在当前会话的输入区上方，沿用 Electron 的就地处理；只展示公开主会话中仍在等待决定的已持久请求，不回放历史审批。第一步为不可安全审阅的请求提供明确拒绝和原有 Stop，不把原始工具参数、策略原因、凭证或外部工具描述同步到聊天历史，也不提供盲目允许。后续只在有可完整审阅的受支持工具及其参数时提供逐次允许。每次答复绑定同一会话的当次请求，不重试、不改变全局权限，不因失败或重连自动授权。
 
+外部 ACP Agent 是由 DeepChat 发起的出站客户端连接，不复用 Dim 作为 ACP Agent 对外服务的入口。隔离传输支持 v1 纯文字单轮，协商后新建会话、按会话投影文字，支持停止或断开；权限请求返回取消，超时或超限返回有界状态。管理页的本地连接检查需用户选择具体程序并再次确认启动；界面显示所选路径及程序拥有的系统访问权限。Swift 仅在这次检查中监督 helper 与对端，在初始化结束、超时或取消后回收直接子进程。后续由 Rust 宿主管理用于聊天的长期进程、持久会话身份和恢复。
+
 ### 日常使用对照
 
 新会话沿用 Electron 的主区起始页而非模态表单：欢迎标题和正常输入栏居中，Agent、模型和工作区靠近输入栏选择。侧栏仍可直接切回已有对话；编辑草稿或切换选项不会创建会话，首次显式发送才创建。草稿按 Agent 恢复，保留输入法组词与多行输入。
+
+保存的工作区是新会话的目录快捷方式，与聊天的历史工作目录分开。用户显式选取本地目录才可加入；选择已保存目录或发送前复核目录身份，失效不能自动改用其他目录。归档隐藏新会话快捷方式，恢复重新显示；忘记仅删除快捷记录，既有聊天仍按其历史目录分组，既不修改聊天归属也不删磁盘内容。选择或保存快捷方式不授予文件栏访问、模型工具访问或执行权限。
 
 开发期间以隔离 profile 和可重现的 Electron 导入样例对照日常流程，不把单个组件或功能原型作为用户验收请求。不就地修改 Electron 数据；导出的历史如果只是文本投影，明确标示只读，不冒充可继续执行的原生会话。列表优先按工作区组织，搜索区分会话标题与正文，并对不完整的本地搜索范围作明确提示。原生聊天支持复制和导出可见文字；消息格式化不主动加载网络或本地资源，不执行消息内容。
 
