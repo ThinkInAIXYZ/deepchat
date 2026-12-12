@@ -7,6 +7,8 @@ import { toAcpRemoteSessionId, toAppSessionId } from '@/agent/shared/agentSessio
 import { AcpPromptController, AcpRuntimeOwner, type AcpClientRuntime } from '@/agent/acp/client'
 import { AcpAgentRuntime, type AcpAgentRuntimeSessionInput } from '@/agent/acp/instance'
 import { AcpSessionController, type AcpSessionRecord } from '@/agent/acp/runtime'
+import { createDirectAcpAgentBackend } from '@/agent/manager/directAcpAgentBackend'
+import { SessionTurn } from '@/session/turn'
 import type { SessionPendingInputRuntimePort } from '@/session/data/contracts'
 import { SessionPendingInputs } from '@/session/data/pendingInputs'
 import { SessionPendingInputStore } from '@/session/data/pendingInputStore'
@@ -477,6 +479,55 @@ function installOpeningController(
 }
 
 describe('AcpAgentRuntime', () => {
+  it.each(['reading history', 'preparation failed', 'ready'])(
+    'only replaces the original ACP exchange when a retry can start (%s)',
+    async (state) => {
+      const { runtime, connection } = createHarness({
+        resourceRejects: state === 'preparation failed'
+      })
+      const input = createInput()
+      const instance = await runtime.getOrHydrate(input)
+      const handle = createDirectAcpAgentBackend({
+        runtime,
+        sessionState: {},
+        resolveInput: async () => input
+      } as never).open(input.sessionId, descriptor)
+      const commitRetryMessage = vi.fn()
+      const turn = new SessionTurn({
+        sessions: { get: () => ({ id: input.sessionId }) } as never,
+        runtime: { resolveSession: () => handle },
+        transcript: {
+          prepareRetryMessage: async () => ({
+            content: { text: 'again' },
+            projectDir: input.workdir,
+            sourceOrderSeq: 2
+          }),
+          commitRetryMessage
+        } as never,
+        workdir: {
+          runWithSessionOperationGate: (_id: string, run: () => unknown) => run()
+        } as never,
+        projection: {} as never
+      })
+      const retry = () => turn.retryMessage(input.sessionId, 'answer')
+      if (state === 'ready') {
+        await retry()
+        expect(commitRetryMessage).toHaveBeenCalledExactlyOnceWith(input.sessionId, 2)
+        expect(connection.prompt).toHaveBeenCalledOnce()
+        return
+      }
+      if (state === 'reading history') {
+        await instance.runIdleOperation(async () => {
+          await expect(retry()).rejects.toThrow('already generating')
+        })
+      } else {
+        await expect(retry()).rejects.toThrow('resource failed')
+      }
+      expect(commitRetryMessage).not.toHaveBeenCalled()
+      expect(connection.prompt).not.toHaveBeenCalled()
+    }
+  )
+
   it('rejects an in-flight descriptor identity mismatch without replacing the instance', async () => {
     const harness = createHarness()
     const firstInput = createInput()

@@ -84,6 +84,7 @@ const summarizeSessionResponse = (
 })
 
 export interface AcpSessionOpenOptions {
+  beforeProjection?: () => void | Promise<void>
   requireIdle?: boolean
   requireResume?: boolean
   requirePersistedSession?: boolean
