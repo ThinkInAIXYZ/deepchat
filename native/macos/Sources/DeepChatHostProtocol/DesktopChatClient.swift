@@ -334,6 +334,11 @@ public final class DesktopChatClient {
     self.timeout = timeout
   }
 
+  public func mcpServers() throws -> [ChatMCPServer] {
+    guard case .listMcpServers(let servers) = try call(.listMcpServers) else { throw unexpected() }
+    return servers
+  }
+
   public func providers() throws -> [ChatProvider] {
     guard case .listProviders(let providers) = try call(.listProviders) else { throw unexpected() }
     return providers

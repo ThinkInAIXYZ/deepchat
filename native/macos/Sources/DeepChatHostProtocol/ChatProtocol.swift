@@ -1,7 +1,7 @@
 import Foundation
 
 enum ChatOperation: String, Codable {
-  case listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
+  case listMcpServers, listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
   case listSessions, createSession, renameSession, setSessionArchived
   case setSessionModel, deleteSession, forkForResend, forkForRetry, branchFromReply, history, submit, stop, respondToQuestion
   case queueText, removeQueuedInput, editQueuedText, queuedEditStatus, moveQueuedText, queuedMoveStatus
@@ -19,6 +19,7 @@ public enum ChatAgentDefaultModelUpdate: Equatable, Sendable {
 }
 
 public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertible {
+  case listMcpServers
   case listProviders
   case saveProvider(ChatProviderDraft)
   case listAgents
@@ -59,6 +60,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
 
   var kind: ChatOperation {
     switch self {
+    case .listMcpServers: return .listMcpServers
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
     case .listAgents: return .listAgents
@@ -106,7 +108,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   func allowsGeneration(_ generation: UInt64?) -> Bool {
     switch kind {
     case .replaceHistory, .submitHistoryReplacement, .moveQueuedText, .queuedMoveStatus: return generation != nil
-    case .historyReplacementStatus: return generation == nil
+    case .historyReplacementStatus, .listMcpServers: return generation == nil
     default: return true
     }
   }
@@ -124,6 +126,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     let wire = try decoder.container(keyedBy: Key.self)
     let operation = try wire.decode(ChatOperation.self, forKey: .type)
     switch operation {
+    case .listMcpServers: self = .listMcpServers
     case .listProviders: self = .listProviders
     case .listAgents: self = .listAgents
     case .listSessions: self = .listSessions
@@ -296,7 +299,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     var wire = encoder.container(keyedBy: Key.self)
     try wire.encode(kind, forKey: .type)
     switch self {
-    case .listProviders, .listAgents, .listSessions: break
+    case .listMcpServers, .listProviders, .listAgents, .listSessions: break
     case .saveProvider(let draft):
       try wire.encodeIfPresent(draft.id, forKey: .id)
       try wire.encode(draft.name, forKey: .name)
@@ -419,6 +422,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
 }
 
 public enum ChatResult: Equatable, Sendable {
+  case listMcpServers([ChatMCPServer])
   case listProviders([ChatProvider])
   case saveProvider(ChatProvider)
   case listAgents([ChatAgent])
@@ -457,6 +461,7 @@ public enum ChatResult: Equatable, Sendable {
 
   var kind: ChatOperation {
     switch self {
+    case .listMcpServers: return .listMcpServers
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
     case .listAgents: return .listAgents
@@ -500,6 +505,7 @@ public enum ChatResult: Equatable, Sendable {
   init(kind: ChatOperation, from decoder: Decoder) throws {
     let value = try decoder.singleValueContainer()
     switch kind {
+    case .listMcpServers: self = .listMcpServers(try value.decode([ChatMCPServer].self))
     case .listProviders: self = .listProviders(try value.decode([ChatProvider].self))
     case .saveProvider: self = .saveProvider(try value.decode(ChatProvider.self))
     case .listAgents: self = .listAgents(try value.decode([ChatAgent].self))
@@ -577,6 +583,7 @@ public enum ChatResult: Equatable, Sendable {
   func encode(to encoder: Encoder) throws {
     var value = encoder.singleValueContainer()
     switch self {
+    case .listMcpServers(let servers): try value.encode(servers)
     case .listProviders(let providers): try value.encode(providers)
     case .saveProvider(let provider): try value.encode(provider)
     case .listAgents(let agents): try value.encode(agents)

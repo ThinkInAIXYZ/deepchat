@@ -64,6 +64,7 @@ public struct HandshakeResponse: Codable, Equatable, Sendable {
 
   func supportsChatAction(_ action: ChatAction, generation: UInt64?) -> Bool {
     guard action.allowsGeneration(generation), supportsChatGeneration(generation) else { return false }
+    if action.kind == .listMcpServers { return capabilities.contains("mcp_catalog") }
     if action.kind == .moveQueuedText || action.kind == .queuedMoveStatus {
       return HostProtocol.supportsQueueReordering(Set(capabilities))
     }

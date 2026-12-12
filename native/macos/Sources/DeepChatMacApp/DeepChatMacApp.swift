@@ -101,6 +101,7 @@ private struct ChatWindow: View {
   @ObservedObject var store: ChatStore
   @State private var showsProviders = false
   @State private var showsAgents = false
+  @State private var showsMCPServers = false
   @State private var newChatModel: ChatModel?
   @State private var showsWorkspaces = false
   @State private var newChatAllowsQuestions = false
@@ -179,6 +180,7 @@ private struct ChatWindow: View {
     }
     .sheet(isPresented: $showsProviders) { ProviderSheet(store: store) }
     .sheet(isPresented: $showsAgents) { AgentSheet(store: store) }
+    .sheet(isPresented: $showsMCPServers) { MCPServersSheet(host: store.host) }
     .sheet(isPresented: $showsWorkspaces) { WorkspaceCatalogSheet(store: store) }
     .sheet(item: $skillReview) { review in reviewSkill(review) }
     .sheet(item: $reviewingHistory) { review in
@@ -349,6 +351,7 @@ private struct ChatWindow: View {
     Menu {
       Button("Model Providers…") { showsProviders = true }
       Button("Manage Agents…") { showsAgents = true }
+      Button("MCP Servers…") { showsMCPServers = true }
       Button("Manage Workspaces…") { showsWorkspaces = true }
     } label: {
       Label("Settings", systemImage: "gearshape")

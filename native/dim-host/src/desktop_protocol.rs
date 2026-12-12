@@ -100,6 +100,7 @@ pub enum Request {
     deny_unknown_fields
 )]
 pub enum ChatAction {
+    ListMcpServers,
     ListProviders,
     SaveProvider {
         id: Option<String>,
@@ -331,7 +332,8 @@ impl ChatAction {
             | Self::Stop { session_id, .. }
             | Self::RespondToQuestion { session_id, .. }
             | Self::DenyApproval { session_id, .. } => Some(session_id),
-            Self::ListProviders
+            Self::ListMcpServers
+            | Self::ListProviders
             | Self::SaveProvider { .. }
             | Self::ListAgents
             | Self::AgentProfile { .. }
@@ -348,6 +350,7 @@ impl ChatAction {
 
     pub fn result_kind(&self) -> ChatResultKind {
         match self {
+            Self::ListMcpServers => ChatResultKind::ListMcpServers,
             Self::ListProviders => ChatResultKind::ListProviders,
             Self::SaveProvider { .. } => ChatResultKind::SaveProvider,
             Self::ListAgents => ChatResultKind::ListAgents,
@@ -411,6 +414,7 @@ pub struct ChatQuestionAnswer {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatResultKind {
+    ListMcpServers,
     ListProviders,
     SaveProvider,
     ListAgents,
@@ -650,6 +654,7 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
     if chat {
         capabilities.extend([
             "chat".into(),
+            "mcp_catalog".into(),
             "chat_history_replacement".into(),
             "chat_queue_reorder".into(),
         ]);

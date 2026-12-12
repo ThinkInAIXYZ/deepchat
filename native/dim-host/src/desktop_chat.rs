@@ -1,4 +1,6 @@
 //! Native chat actions. The UI cannot supply an App Server method or wire payload.
+#[path = "desktop_mcp_catalog.rs"]
+mod desktop_mcp_catalog;
 #[path = "desktop_chat_history_id.rs"]
 mod desktop_chat_history_id;
 #[path = "desktop_chat_queue.rs"]
@@ -95,6 +97,7 @@ pub(crate) struct Chat {
     pub(crate) watches: Arc<crate::desktop_events::WatchRegistry>,
     pub(crate) chat_mutations: Arc<tokio::sync::Mutex<()>>,
     pub(crate) compactions: Arc<Compactions>,
+    pub(crate) settings: Arc<dim_app_server::settings::SettingsService>,
     pub(crate) providers: Arc<ProviderService>,
     pub(crate) index: Arc<AgentIndex>,
     pub(crate) store: Arc<SessionStore>,
@@ -240,6 +243,7 @@ impl Chat {
             ChatAction::ReplaceHistory { .. }
             | ChatAction::HistoryReplacementStatus { .. }
             | ChatAction::SubmitHistoryReplacement { .. } => Err(UNAVAILABLE),
+            ChatAction::ListMcpServers => desktop_mcp_catalog::list(&self.settings, cancel).await,
             ChatAction::ListProviders => {
                 let view = self
                     .providers

@@ -88,6 +88,7 @@ impl DynPlugin for RuntimeListener {
         vec![
             TypeKey::of::<SessionStore>(),
             TypeKey::of::<dim_app_server::DesktopRuntime>(),
+            TypeKey::of::<dim_app_server::settings::SettingsService>(),
             TypeKey::of::<ProviderService>(),
             TypeKey::of::<AgentIndex>(),
         ]
@@ -119,6 +120,7 @@ impl DynPlugin for RuntimeListener {
                 watches: self.0.clone(),
                 chat_mutations: Arc::new(tokio::sync::Mutex::new(())),
                 compactions: self.1.clone(),
+                settings: ctx.require::<dim_app_server::settings::SettingsService>()?,
                 providers: ctx.require::<ProviderService>()?,
                 index: ctx.require::<AgentIndex>()?,
                 store,

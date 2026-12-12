@@ -114,6 +114,11 @@ without changing the preset or an existing conversation. Press Return or **Send*
 inserts a line break. Edits to an Agent's instructions apply to new conversations. Disabling an
 Agent blocks new conversations without removing or changing existing ones.
 
+Use **Settings → MCP Servers…** to view the global servers configured in this native profile.
+The list shows each server ID, user or plugin source, transport, and configured enablement. A plugin
+entry takes precedence over a user entry with the same ID. **Refresh** rereads the configuration
+without connecting to a server.
+
 Use **Settings → Manage Workspaces…** to add a folder. In its actions menu, choose **Set as Default
 Workspace** to use it for new chats, or **Clear Default Workspace** to return to the private workspace.
 Archiving a folder hides its shortcut until you restore it. Forgetting it removes the shortcut and
