@@ -153,6 +153,14 @@ conversation with an empty composer. The first version supports replies to a sin
 message without tool calls. The original chat and its draft stay intact, and the new chat does
 not send anything. If the result is uncertain, check the conversation list before trying again.
 
+**Edit & Replace…** and **Regenerate in This Chat…** work in the same idle chat for eligible
+plain-text turns. **Replace History** removes the selected turn and later messages from the visible
+history without calling the model. Review the result, then choose **Send Edited Message** or
+**Regenerate** to send. The ordinary composer draft stays unchanged. If either step is not confirmed,
+use **Check Status**; the app does not resend a replacement after a lost acknowledgment or restart.
+A profile that has prepared a history replacement requires a compatible native host. Older hosts and
+legacy archive tools will refuse it; do not use them to reopen or convert that profile.
+
 If the model accepts images, enable **Model Supports Image Input** in **Model Providers** and enter
 its actual **Model Context Window**. Reselect the model in an existing chat to adopt those settings.
 Use **+** or drag a file from Finder into either composer. Attach one local UTF-8 plain-text or

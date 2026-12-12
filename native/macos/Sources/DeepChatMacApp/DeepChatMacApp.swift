@@ -105,6 +105,17 @@ private struct ChatWindow: View {
   @State private var newChatWorkspace: URL?
   @State private var newChatAllowsQuestions = false
   @State private var forkingMessage: ForkMessage?
+  private struct HistoryReview: Identifiable {
+    let id = UUID()
+    let source: PendingHistoryReplacement.Source
+    let text: String
+  }
+  private struct StopTrackingReplacement {
+    let sessionID: String
+    let operationID: UUID?
+  }
+  @State private var reviewingHistory: HistoryReview?
+  @State private var stoppingTracking: StopTrackingReplacement?
   private enum AttachmentTarget: Equatable {
     case agent(String), session(String)
   }
@@ -169,6 +180,10 @@ private struct ChatWindow: View {
     .sheet(isPresented: $showsProviders) { ProviderSheet(store: store) }
     .sheet(isPresented: $showsAgents) { AgentSheet(store: store) }
     .sheet(item: $skillReview) { review in reviewSkill(review) }
+    .sheet(item: $reviewingHistory) { review in
+      HistoryReplacementReview(source: review.source, store: store,
+        close: { reviewingHistory = nil }, text: review.text)
+    }
     .sheet(isPresented: $showsConversationSearch) {
       ConversationSearchSheet(sessions: store.sessions) { session in
         store.selectSession(session)
@@ -184,6 +199,8 @@ private struct ChatWindow: View {
       forkingMessage = nil
       releasingDraftFor = nil
       discardingQueueEditFor = nil
+      reviewingHistory = nil
+      stoppingTracking = nil
       skillReview = nil
     }
     .onChange(of: store.selectedSession?.generation ?? 0) { _ in
@@ -191,6 +208,8 @@ private struct ChatWindow: View {
       forkingMessage = nil
       releasingDraftFor = nil
       discardingQueueEditFor = nil
+      reviewingHistory = nil
+      stoppingTracking = nil
     }
     .confirmationDialog(forkingMessage?.retry == true ? Text("Retry in a New Chat?") : Text("Edit in a New Chat?"), isPresented: Binding(
       get: { forkingMessage != nil }, set: { if !$0 { forkingMessage = nil } }
@@ -237,6 +256,16 @@ private struct ChatWindow: View {
       Button("Cancel", role: .cancel) {}
     } message: { _ in
       Text("This only discards the local copy. It does not change the queue or undo an edit already accepted by the host.")
+    }
+    .confirmationDialog("Stop Tracking This Replacement?", isPresented: Binding(
+      get: { stoppingTracking != nil }, set: { if !$0 { stoppingTracking = nil } }
+    ), titleVisibility: .visible, presenting: stoppingTracking) { tracking in
+      Button("Stop Tracking", role: .destructive) {
+        store.discardHistoryReplacement(sessionID: tracking.sessionID, operationID: tracking.operationID)
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text("This discards the saved replacement and unlocks the ordinary draft. It does not restore removed messages or undo a request the host already received.")
     }
     .sheet(item: $renaming) { session in
       VStack(alignment: .leading, spacing: 16) {
@@ -705,6 +734,9 @@ private struct ChatWindow: View {
               guard let head = store.forkHead else { return }
               Task { await store.branchFromReply(session, messageID: message.id,
                 expectedHead: head) }
+            } : nil, onReplaceHistory: store.historyReplacementHead != nil ? { message in
+              guard let source = store.historyReplacementSource(for: message, session: session) else { return }
+              reviewingHistory = HistoryReview(source: source, text: source.retry ? "" : message.text)
             } : nil, showsFind: $showsFind, findFocusRequest: findFocusRequest)
             .id(identity)
         }
@@ -767,6 +799,13 @@ private struct ChatWindow: View {
               .disabled(store.busy || store.checkingReceipt)
             }
             .font(.caption)
+            .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
+            .padding(.horizontal, 26)
+          }
+          if store.hasSavedHistoryReplacement, !isLoading {
+            HistoryReplacementNotice(store: store, sessionID: session.id) { operationID in
+              stoppingTracking = StopTrackingReplacement(sessionID: session.id, operationID: operationID)
+            }
             .frame(maxWidth: ChatMetrics.contentWidth, alignment: .leading)
             .padding(.horizontal, 26)
           }

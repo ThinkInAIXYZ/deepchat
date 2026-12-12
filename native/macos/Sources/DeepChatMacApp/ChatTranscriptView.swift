@@ -12,6 +12,7 @@ struct ChatTranscriptView: View {
   let failure: String?
   let onFork: ((ChatMessage) -> Void)?
   let onBranch: ((ChatMessage) -> Void)?
+  let onReplaceHistory: ((ChatMessage) -> Void)?
   @Binding var showsFind: Bool
   let findFocusRequest: UInt64
 
@@ -190,6 +191,8 @@ struct ChatTranscriptView: View {
     let forkAction: (() -> Void)? = canEdit || canRetry ? onFork.map { fork in { fork(message) } } : nil
     let branchAction: (() -> Void)? = canRetry && message.canBranchFromReply == true
       ? onBranch.map { branch in { branch(message) } } : nil
+    let replacementAction: (() -> Void)? = PendingHistoryReplacement.Source.permits(message)
+      ? onReplaceHistory.map { replace in { replace(message) } } : nil
     return VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
       if !message.text.isEmpty || !hasAttachment {
         ConversationMessageRow(role: message.role == "user" ? .user : .assistant, text: message.text,
@@ -209,13 +212,16 @@ struct ChatTranscriptView: View {
       }
       if !message.text.isEmpty || forkAction != nil {
         MessageToolbar(text: message.text, isAssistant: message.role == "assistant",
-          onFork: forkAction, onBranch: branchAction)
+          onFork: forkAction, onBranch: branchAction, onReplaceHistory: replacementAction)
       }
     }
     .contextMenu {
       if !message.text.isEmpty { Button("Copy Message") { _ = copyMessageText(message.text) } }
       if let forkAction { Button(forkTitle, action: forkAction) }
       if let branchAction { Button("Branch to New Chat", action: branchAction) }
+      if let replacementAction {
+        Button(replacementTitle(isAssistant: message.role == "assistant"), action: replacementAction)
+      }
     }
     .id(message.id)
   }
@@ -265,6 +271,7 @@ private struct MessageToolbar: View {
   let isAssistant: Bool
   let onFork: (() -> Void)?
   let onBranch: (() -> Void)?
+  let onReplaceHistory: (() -> Void)?
   @State private var copied = false
 
   var body: some View {
@@ -292,6 +299,13 @@ private struct MessageToolbar: View {
         }
         .help("Branch to New Chat")
       }
+      if let onReplaceHistory {
+        let title = replacementTitle(isAssistant: isAssistant)
+        Button(action: onReplaceHistory) {
+          Label(title, systemImage: "arrow.uturn.backward").labelStyle(.iconOnly)
+        }
+        .help(title)
+      }
     }
     .buttonStyle(.borderless)
     .foregroundStyle(.secondary)
@@ -308,6 +322,10 @@ private struct MessageToolbar: View {
       .help(title)
     }
   }
+}
+
+private func replacementTitle(isAssistant: Bool) -> LocalizedStringKey {
+  isAssistant ? "Regenerate in This Chat…" : "Edit & Replace…"
 }
 
 @MainActor private func copyMessageText(_ text: String) -> Bool {

@@ -39,6 +39,12 @@ final class ChatStore: ObservableObject {
   @Published private(set) var checkingReceipt = false
   @Published private var pendingSubmissions: [String: PendingChatSubmission] = [:]
   @Published private var unreadableSubmissions: Set<String> = []
+  @Published private var pendingReplacements: [String: PendingHistoryReplacement] = [:]
+  @Published private var replacementStatuses: [String: ChatHistoryReplacement] = [:]
+  @Published private var unreadableReplacements: Set<String> = []
+  @Published private(set) var checkingReplacement = false
+  @Published private(set) var historyReplacementSupported = false
+  @Published private var historyIsComplete = false
   @Published private(set) var loadingHistory = true
   @Published private(set) var generating = false
   @Published private(set) var watchVersion = 0
@@ -64,7 +70,7 @@ final class ChatStore: ObservableObject {
   @Published private var historyScope: SessionScope?
   var historySessionID: String? { historyScope == selectedScope ? historyScope?.id : nil }
   private var pendingSends: [String: (baseline: UInt64, deadline: TimeInterval)] = [:]
-  private var cursor: UInt64 = 0
+  @Published private var cursor: UInt64 = 0
   private var sessionRefreshRevision: UInt64 = 0
   private var appliedSessionRefresh: UInt64 = 0
   private var drafts: [String: String] = [:]
@@ -80,6 +86,7 @@ final class ChatStore: ObservableObject {
 
   private func hostExited() {
     ready = false
+    historyReplacementSupported = false
     generating = false
     liveText = nil
     pendingSends.removeAll()
@@ -136,6 +143,7 @@ final class ChatStore: ObservableObject {
 
   private func invalidateHistory() {
     historyScope = nil
+    historyIsComplete = false
     loadingHistory = selectedSessionID != nil
     messages = []
     tools = []
@@ -303,7 +311,7 @@ final class ChatStore: ObservableObject {
   }
 
   var canSend: Bool {
-    guard ready, !busy, !hasUnconfirmedSubmission, !loadingHistory, !generating, !compacting,
+    guard ready, !busy, !hasUnconfirmedSubmission, !hasSavedHistoryReplacement, !loadingHistory, !generating, !compacting,
       !draftIsTooLong, !draftIsSkillCommand,
       selectedSession?.isArchived == false, historySessionID == selectedSessionID, selectedSessionID != nil
     else { return false }
@@ -315,7 +323,7 @@ final class ChatStore: ObservableObject {
   }
 
   var canQueueText: Bool {
-    ready && !busy && !hasUnconfirmedSubmission && !loadingHistory && generating && !compacting
+    ready && !busy && !hasUnconfirmedSubmission && !hasSavedHistoryReplacement && !loadingHistory && generating && !compacting
       && questions.isEmpty && approvals.isEmpty && !draftIsTooLong && !draftIsCompaction && !draftIsSkillCommand
       && selectedSession?.isArchived == false
       && historySessionID == selectedSessionID && queuedInputs != nil && draftAttachment == nil
@@ -480,7 +488,7 @@ final class ChatStore: ObservableObject {
     error = nil
     defer { busy = false }
     do {
-      try await host.start()
+      let capabilities = try await host.start()
       let (agents, sessions, providers) = try await host.withClient { client, _ in
         (try client.agents(), try client.sessions(), try client.providers())
       }
@@ -504,6 +512,7 @@ final class ChatStore: ObservableObject {
       if selectedSession == nil, watchVersion == 0 || selectedSessionID != nil {
         selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id
       }
+      historyReplacementSupported = capabilities.contains("chat_history_replacement")
       ready = true
       watchVersion += 1
     } catch {
@@ -714,6 +723,180 @@ final class ChatStore: ObservableObject {
     }
   }
 
+  var pendingHistoryReplacement: PendingHistoryReplacement? {
+    selectedSessionID.flatMap { pendingReplacements[$0] }
+  }
+
+  var historyReplacementStatus: ChatHistoryReplacement? {
+    selectedSessionID.flatMap { replacementStatuses[$0] }
+  }
+
+  var historyReplacementUnavailable: Bool {
+    selectedSessionID.map { unreadableReplacements.contains($0) } ?? false
+  }
+
+  var hasSavedHistoryReplacement: Bool { pendingHistoryReplacement != nil || historyReplacementUnavailable }
+
+  var historyReplacementHead: UInt64? {
+    guard historyReplacementSupported, canForkForResend, replacementIsIdle,
+      !hasSavedHistoryReplacement, !checkingReplacement else { return nil }
+    return cursor
+  }
+
+  private var replacementIsIdle: Bool {
+    ready && !busy && !submitting && !loadingHistory && historyIsComplete && !generating && !compacting
+      && queuedInputs?.isEmpty == true && questions.isEmpty && approvals.isEmpty
+      && !hasUnconfirmedSubmission && pendingQueueEdit == nil && !queueEditUnavailable
+      && selectedSession?.isArchived == false && historySessionID == selectedSessionID
+  }
+
+  func historyReplacementSource(for message: ChatMessage, session: ChatSession) -> PendingHistoryReplacement.Source? {
+    guard selectedScope == SessionScope(session), let head = historyReplacementHead,
+      messages.contains(message), PendingHistoryReplacement.Source.permits(message)
+    else { return nil }
+    return .init(sessionID: session.id, generation: session.generation ?? 0, head: head,
+      messageID: message.id, retry: message.role == "assistant")
+  }
+
+  func canPublishHistoryReplacement(_ source: PendingHistoryReplacement.Source) -> Bool {
+    guard let session = selectedSession, source.matches(session, head: cursor),
+      let message = messages.first(where: { $0.id == source.messageID }) else { return false }
+    return historyReplacementSource(for: message, session: session) == source
+  }
+
+  func publishHistoryReplacement(_ source: PendingHistoryReplacement.Source, text: String?) async {
+    guard canPublishHistoryReplacement(source) else {
+      error = Self.describe(AgentCreationError.conversationChanged)
+      return
+    }
+    let pending = PendingHistoryReplacement(operationID: UUID(), source: source, text: text)
+    busy = true
+    error = nil
+    defer { busy = false }
+    do { try saveHistoryReplacement(pending) }
+    catch { self.error = Self.describe(error); return }
+    do {
+      let status = try await host.withClient { client, _ in
+        try client.replaceHistory(sessionId: source.sessionID, operationID: pending.operationID,
+          expectedHead: source.head, messageId: source.messageID, text: text, generation: source.generation)
+      }
+      try applyHistoryReplacementStatus(status, to: pending)
+    } catch {
+      self.error = NSLocalizedString("Could not confirm the history replacement. Check its saved status before continuing.", comment: "")
+    }
+    // Resolve the public row even when the mutation ACK was lost. Never call the mutation again.
+    try? await refreshSessions()
+  }
+
+  var canSendHistoryReplacement: Bool {
+    guard historyReplacementSupported, replacementIsIdle, !checkingReplacement,
+      let pending = pendingHistoryReplacement, !pending.sendAttempted,
+      let status = historyReplacementStatus, pending.accepts(status), status.status == .published,
+      status.generation == selectedScope?.generation, status.submissionReceipt == nil
+    else { return false }
+    return true
+  }
+
+  func sendHistoryReplacement(_ sessionID: String, operationID: UUID) async {
+    guard canSendHistoryReplacement, let scope = selectedScope, scope.id == sessionID,
+      var pending = pendingHistoryReplacement, pending.operationID == operationID
+    else { return }
+    busy = true
+    submitting = true
+    error = nil
+    defer { submitting = false; busy = false }
+    let baseline = cursor
+    pending.markSendAttempted()
+    do { try saveHistoryReplacement(pending) }
+    catch { self.error = Self.describe(error); return }
+    do {
+      let submitted = pending
+      try await host.withClient { client, _ in
+        try client.submitHistoryReplacement(sessionId: sessionID, operationID: submitted.operationID,
+          text: submitted.text, generation: scope.generation)
+      }
+    } catch {
+      self.error = NSLocalizedString("Could not confirm the replacement message. Check its status; do not resend it.", comment: "")
+      return
+    }
+    // The host only acknowledges after the input is durable.
+    if isCurrent(scope) { recordAcceptedSend(sessionID, baseline: baseline) }
+    do { try removeHistoryReplacement(sessionID) }
+    catch {
+      self.error = NSLocalizedString("The replacement message was accepted, but its saved copy could not be cleared.", comment: "")
+    }
+  }
+
+  func recheckHistoryReplacement(_ sessionID: String, showErrors: Bool = true) async {
+    guard ready, historyReplacementSupported, !busy, !checkingReplacement, selectedSessionID == sessionID,
+      let pending = pendingReplacements[sessionID] else { return }
+    checkingReplacement = true
+    if showErrors { error = nil }
+    defer { checkingReplacement = false }
+    do {
+      let status = try await host.withClient { client, _ in
+        try client.historyReplacementStatus(sessionId: sessionID, operationID: pending.operationID)
+      }
+      try Task.checkCancellation()
+      try applyHistoryReplacementStatus(status, to: pending)
+      if let generation = status.generation, generation != scope(for: sessionID)?.generation {
+        try await refreshSessions()
+      }
+    } catch is CancellationError {
+      // A new watch may own the selected generation now.
+    } catch {
+      if showErrors { self.error = Self.describe(error) }
+    }
+  }
+
+  func discardHistoryReplacement(sessionID: String, operationID: UUID?) {
+    guard !busy, !checkingReplacement, selectedSessionID == sessionID,
+      pendingReplacements[sessionID]?.operationID == operationID, hasSavedHistoryReplacement
+    else { return }
+    do { try removeHistoryReplacement(sessionID); error = nil }
+    catch { self.error = Self.describe(error) }
+  }
+
+  private func loadHistoryReplacement(_ id: String) {
+    do {
+      let pending = try PendingHistoryReplacement.read(from: NewAgentDrafts(profile: LocalHost.profileURL()), sessionID: id)
+      if pendingReplacements[id]?.operationID != pending?.operationID { replacementStatuses[id] = nil }
+      pendingReplacements[id] = pending
+      unreadableReplacements.remove(id)
+    } catch {
+      pendingReplacements[id] = nil
+      replacementStatuses[id] = nil
+      unreadableReplacements.insert(id)
+    }
+  }
+
+  private func saveHistoryReplacement(_ pending: PendingHistoryReplacement) throws {
+    do {
+      try pending.write(to: NewAgentDrafts(profile: LocalHost.profileURL()))
+      pendingReplacements[pending.source.sessionID] = pending
+    } catch {
+      // A failed filesystem write can still rename the journal. Use the file's
+      // conservatively recovered state, and do not make the RPC.
+      loadHistoryReplacement(pending.source.sessionID)
+      throw error
+    }
+  }
+
+  private func applyHistoryReplacementStatus(_ status: ChatHistoryReplacement, to pending: PendingHistoryReplacement) throws {
+    let id = pending.source.sessionID
+    guard pendingReplacements[id] == pending else { return }
+    guard pending.accepts(status) else { throw AgentCreationError.conversationChanged }
+    replacementStatuses[id] = status
+    if status.submissionReceipt != nil { try removeHistoryReplacement(id) }
+  }
+
+  private func removeHistoryReplacement(_ id: String) throws {
+    try NewAgentDrafts(profile: LocalHost.profileURL()).write("", for: .historyReplacement(id))
+    pendingReplacements[id] = nil
+    replacementStatuses[id] = nil
+    unreadableReplacements.remove(id)
+  }
+
   func renameSession(_ session: ChatSession, title: String) async throws {
     try await updateSession(session) { try $0.renameSession(sessionId: session.id, title: title, generation: $1) }
   }
@@ -746,6 +929,7 @@ final class ChatStore: ObservableObject {
     if let cleanupError = draftErrors.removeValue(forKey: id) { error = cleanupError }
     do { try removeSubmission(for: id) } catch { self.error = Self.describe(error) }
     do { try removePendingQueueEdit(id) } catch { self.error = Self.describe(error) }
+    do { try removeHistoryReplacement(id) } catch { self.error = Self.describe(error) }
     if var ids = pinnedSessionIDs, ids.remove(id) != nil { saveSidebarPins(ids) }
     drafts[id] = nil
     draftAttachments[id] = nil
@@ -1058,6 +1242,8 @@ final class ChatStore: ObservableObject {
     func watchIsCurrent() -> Bool { !Task.isCancelled && watchVersion == revision && isWatching(scope) }
     loadSubmission(for: id)
     loadQueuedEdit(id)
+    loadHistoryReplacement(id)
+    var checkedReplacement = false
     var checkedReceipt = false
     var checkedQueueEdit = false
     var measuredRevision: UsageRevision?
@@ -1087,7 +1273,9 @@ final class ChatStore: ObservableObject {
           tools = toolRows.values.sorted(by: AgentToolRow.precedes)
         }
         if page.toolActivityTruncated == true { toolActivityTruncated = true }
-        cursor = page.through
+        if cursor != page.through { cursor = page.through }
+        let complete = !page.hasMore
+        if historyIsComplete != complete { historyIsComplete = complete }
         if let pageFailure = page.failure { failure = pageFailure }
         liveText = page.hasMore ? nil : page.liveText
         if questionSnapshot == questionRevision {
@@ -1129,6 +1317,13 @@ final class ChatStore: ObservableObject {
             }
           }
           loadingHistory = false
+          if !checkedReplacement, !busy, !checkingReplacement {
+            checkedReplacement = true
+            if pendingReplacements[id] != nil {
+              await recheckHistoryReplacement(scope.id, showErrors: false)
+              guard watchIsCurrent() else { return }
+            }
+          }
           if !checkedReceipt, !busy, !checkingReceipt {
             checkedReceipt = true
             if let intent = pendingSubmissions[id] {

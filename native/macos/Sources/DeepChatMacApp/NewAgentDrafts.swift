@@ -5,7 +5,13 @@ import Foundation
 /// Keeps client-owned text files in separate namespaces in the locked profile.
 struct NewAgentDrafts {
   enum Key {
-    case agent(String), session(String), submission(String), queuedEdit(String), sidebarPins
+    case agent(String), session(String), submission(String), queuedEdit(String), historyReplacement(String), sidebarPins
+
+    var maximumBytes: Int {
+      // Control characters can take six bytes each in the replacement's JSON envelope.
+      if case .historyReplacement = self { return 6 * NewAgentDrafts.maximumBytes + 4 * 1024 }
+      return NewAgentDrafts.maximumBytes
+    }
   }
   static let maximumBytes = 256 * 1024  // Desktop Submit's text limit.
   let profile: URL
@@ -17,23 +23,23 @@ struct NewAgentDrafts {
       guard file >= 0 else { throw DraftError.unavailable }
       defer { Darwin.close(file) }
       var info = stat()
-      guard fstat(file, &info) == 0, Self.isPrivateFile(info), info.st_size <= Self.maximumBytes
+      guard fstat(file, &info) == 0, Self.isPrivateFile(info), info.st_size <= key.maximumBytes
       else { throw DraftError.unavailable }
       let handle = FileHandle(fileDescriptor: file, closeOnDealloc: false)
       var data = Data()
-      while data.count <= Self.maximumBytes {
-        guard let next = try handle.read(upToCount: Self.maximumBytes + 1 - data.count), !next.isEmpty
+      while data.count <= key.maximumBytes {
+        guard let next = try handle.read(upToCount: key.maximumBytes + 1 - data.count), !next.isEmpty
         else { break }
         data.append(next)
       }
-      guard data.count <= Self.maximumBytes, let text = String(data: data, encoding: .utf8)
+      guard data.count <= key.maximumBytes, let text = String(data: data, encoding: .utf8)
       else { throw DraftError.unavailable }
       return text
     }
   }
 
   func write(_ text: String, for key: Key) throws {
-    guard text.utf8.count <= Self.maximumBytes else { throw DraftError.tooLong }
+    guard text.utf8.count <= key.maximumBytes else { throw DraftError.tooLong }
     try withProfile { directory in
       let name = Self.name(key)
       var info = stat()
@@ -44,6 +50,7 @@ struct NewAgentDrafts {
       }
       if text.isEmpty {
         guard unlinkat(directory, name, 0) == 0 || errno == ENOENT else { throw DraftError.unavailable }
+        if case .historyReplacement = key, fsync(directory) != 0 { throw DraftError.unavailable }
         return
       }
       let temporary = ".new-agent-draft-writing"
@@ -57,7 +64,9 @@ struct NewAgentDrafts {
         unlinkat(directory, temporary, 0)
       }
       try FileHandle(fileDescriptor: output, closeOnDealloc: false).write(contentsOf: Data(text.utf8))
+      if case .historyReplacement = key, fsync(output) != 0 { throw DraftError.unavailable }
       guard renameat(directory, temporary, directory, name) == 0 else { throw DraftError.unavailable }
+      if case .historyReplacement = key, fsync(directory) != 0 { throw DraftError.unavailable }
     }
   }
 
@@ -108,6 +117,7 @@ struct NewAgentDrafts {
     case .session(let idValue): (prefix, id) = ("chat-draft-", idValue)
     case .submission(let idValue): (prefix, id) = ("chat-submission-", idValue)
     case .queuedEdit(let idValue): (prefix, id) = ("chat-queue-edit-", idValue)
+    case .historyReplacement(let idValue): (prefix, id) = ("chat-history-replacement-", idValue)
     case .sidebarPins: return "sidebar-pins-v1.json"
     }
     return prefix + fingerprint(id)

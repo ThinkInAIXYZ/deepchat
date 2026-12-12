@@ -137,6 +137,41 @@ func restoresQueuedEditWithoutChangingTheComposerDraft(generation: UInt64?) thro
   }
 }
 
+@Test(arguments: [false, true])
+func restoresHistoryReplacementAndSendAttemptWithoutChangingTheComposerDraft(retry: Bool) throws {
+  try withDraftTestProfile { profile in
+    let files = NewAgentDrafts(profile: profile)
+    let sessionID = UUID().uuidString.lowercased()
+    let otherSessionID = UUID().uuidString.lowercased()
+    let source = PendingHistoryReplacement.Source(sessionID: sessionID, generation: 4, head: 37,
+      messageID: UUID().uuidString.lowercased(), retry: retry)
+    // A valid edit can occupy much more space in the journal's escaped JSON than on the wire.
+    let edit = " e\u{0301}\n" + String(repeating: "\"", count: NewAgentDrafts.maximumBytes - 5)
+    let pending = PendingHistoryReplacement(operationID: UUID(), source: source, text: retry ? nil : edit)
+    try files.write("Different composer draft", for: .session(sessionID))
+    try pending.write(to: files)
+
+    let reopened = NewAgentDrafts(profile: profile)
+    let stored = try PendingHistoryReplacement.read(from: reopened, sessionID: sessionID)
+    var restored = try #require(stored)
+    #expect(restored.source == source)
+    #expect(restored.operationID == pending.operationID)
+    #expect(restored.text?.utf8.elementsEqual(edit.utf8) == (retry ? nil : true))
+    #expect(!restored.sendAttempted)
+    #expect(try PendingHistoryReplacement.read(from: reopened, sessionID: otherSessionID) == nil)
+    let journal = try #require(FileManager.default.contentsOfDirectory(at: profile, includingPropertiesForKeys: nil)
+      .first { $0.lastPathComponent.hasPrefix("chat-history-replacement-") })
+    let permissions = try FileManager.default.attributesOfItem(atPath: journal.path)[.posixPermissions] as? Int
+    #expect(permissions == 0o600)
+    restored.markSendAttempted()
+    try restored.write(to: reopened)
+    #expect(try PendingHistoryReplacement.read(from: files, sessionID: sessionID)?.sendAttempted == true)
+    try files.write("", for: .historyReplacement(sessionID))
+    #expect(try PendingHistoryReplacement.read(from: reopened, sessionID: sessionID) == nil)
+    #expect(try reopened.read(.session(sessionID)) == "Different composer draft")
+  }
+}
+
 @Test func restoresConversationPinsWithoutChangingDraftsOrAnotherProfile() throws {
   try withDraftTestProfile { profile in
     let files = NewAgentDrafts(profile: profile)

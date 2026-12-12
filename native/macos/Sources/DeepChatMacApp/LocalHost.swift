@@ -10,6 +10,7 @@ final class LocalHost: @unchecked Sendable {
   private var workspace: URL?
   private var profileLock: Int32 = -1
   private var generation: UUID?
+  private var capabilities = Set<String>()
   private var exitObserver: (@Sendable () -> Void)?
 
   func observeExit(_ observer: @escaping @Sendable () -> Void) {
@@ -22,8 +23,11 @@ final class LocalHost: @unchecked Sendable {
     }
   }
 
-  func start() async throws {
-    try await onQueue { try self.startIfNeeded() }
+  func start() async throws -> Set<String> {
+    try await onQueue {
+      try self.startIfNeeded()
+      return self.capabilities
+    }
   }
 
   func withClient<T: Sendable>(
@@ -98,7 +102,8 @@ final class LocalHost: @unchecked Sendable {
         self?.queue.async { [weak self] in self?.hostExited(generation) }
       }
       defer { connection.close() }
-      _ = try launcher.handshake(connection)
+      let handshake = try launcher.handshake(connection, capabilityScope: ["chat"])
+      capabilities = Set(handshake.capabilities)
     } catch {
       if heldProfileLock { stopHost() } else { stop() }
       throw error
@@ -117,6 +122,7 @@ final class LocalHost: @unchecked Sendable {
     generation = nil
     launcher?.stop()
     launcher = nil
+    capabilities = []
     workspace = nil
     if let socketDirectory { try? FileManager.default.removeItem(at: socketDirectory) }
     socketDirectory = nil
