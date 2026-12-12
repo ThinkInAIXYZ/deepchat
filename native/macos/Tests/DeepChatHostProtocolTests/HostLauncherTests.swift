@@ -91,6 +91,47 @@ func killedHostLeavesNoSocketAfterCleanupAndCanRestart() throws {
   #expect(try recovered.send(.ping(requestId: "restarted")) == .pong(requestId: "restarted"))
 }
 
+@Test func startupTimeoutReapsUnresponsiveChild() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-start-\(UUID().uuidString)")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let helper = directory.appendingPathComponent("host")
+  // exec keeps the same PID. The child never opens a socket and ignores termination.
+  try Data("#!/bin/sh\ntrap '' TERM\nexec /bin/sleep 30\n".utf8).write(to: helper)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+  let socket = directory.appendingPathComponent("desktop.sock").path
+  let launcher = HostLauncher(binaryPath: helper.path, socketPath: socket)
+  defer { launcher.stop() }
+  let exited = DispatchSemaphore(value: 0)
+  do {
+    _ = try launcher.start(timeout: 0.25) { exited.signal() }
+    Issue.record("Expected the child to time out before binding its socket")
+  } catch let error as HostLauncherError {
+    #expect(error.description.contains("startup timed out"))
+  }
+  #expect(exited.wait(timeout: .now() + 2) == .success)
+  #expect(!launcher.isRunning)
+  #expect(!FileManager.default.fileExists(atPath: socket))
+}
+
+@Test(.enabled(if: hostBinary != nil))
+func forcedShutdownReapsStoppedHostAndReleasesSocket() throws {
+  let launcher = HostLauncher(binaryPath: try #require(hostBinary), socketPath: newSocketPath())
+  defer { launcher.stop() }
+  let exited = DispatchSemaphore(value: 0)
+  let connection = try launcher.start { exited.signal() }
+  defer { connection.close() }
+  _ = try launcher.handshake(connection)
+  let pid = try #require(launcher.processIdentifier)
+  try #require(kill(pid, SIGSTOP) == 0)
+  // A suspended host cannot consume stdin EOF or handle a termination signal.
+  launcher.stop(timeout: 0.1)
+  #expect(exited.wait(timeout: .now() + 2) == .success)
+  #expect(!FileManager.default.fileExists(atPath: launcher.socketPath))
+  #expect(throws: HostConnectionError.closed) { try connection.send(.ping(requestId: "stopped")) }
+}
+
 @Test func reportsHostThatExitsEarly() throws {
   let socket = newSocketPath()
   // `false` exits immediately without reading the token or binding the socket.
