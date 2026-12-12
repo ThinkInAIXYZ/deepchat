@@ -285,6 +285,15 @@ struct AssistantMarkdownDocument: Sendable {
   private static func permitsLink(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
       let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return false }
-    return true
+    // Foundation percent-decodes the host. Reject decoded authority delimiters instead
+    // of handing a malformed URL to a browser that may interpret it differently.
+    let authorityDelimiters = CharacterSet(charactersIn: "\\/%#?@<>^|")
+    let invalidHost = authorityDelimiters.union(.whitespacesAndNewlines).union(.controlCharacters)
+    guard host.rangeOfCharacter(from: invalidHost) == nil else { return false }
+    if host.contains(":") {
+      let authority = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedHost
+      return authority?.first == "[" && authority?.last == "]"
+    }
+    return !host.contains("[") && !host.contains("]")
   }
 }

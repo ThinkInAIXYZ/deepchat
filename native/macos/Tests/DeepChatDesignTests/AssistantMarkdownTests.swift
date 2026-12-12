@@ -7,6 +7,9 @@ import Testing
   let document = try #require(AssistantMarkdownDocument("""
     [web](https://example.com/docs) [local](file:///tmp/private) [relative](other.md)
     [scheme](javascript:alert%281%29) [credential](https://name:pass@example.com)
+    [slash](https://%2Fexample.com) [fragment](https://%23example.com)
+    [encoded port](https://example.com%3A80) [relative authority](//example.com)
+    [IPv6](http://[2001:db8::1]:8080/path) [international](https://münchen.example)
     ![remote image](https://example.com/pixel) ![local image](file:///tmp/private) ![](https://example.com/pixel)
 
     <div>literal HTML</div>
@@ -15,7 +18,9 @@ import Testing
     guard case .text(let text, _) = block.content else { return nil }
     return text
   }
-  #expect(texts.flatMap { $0.runs.compactMap(\.link) } == [URL(string: "https://example.com/docs")!])
+  #expect(texts.flatMap { $0.runs.compactMap(\.link).map(\.absoluteString) } == [
+    "https://example.com/docs", "http://[2001:db8::1]:8080/path", "https://xn--mnchen-3ya.example",
+  ])
   #expect(texts.allSatisfy { $0.runs.allSatisfy { $0.imageURL == nil } })
   let visible = texts.map { String($0.characters) }.joined(separator: "\n")
   #expect(visible.contains("remote image"))
