@@ -107,6 +107,10 @@ export class AcpTurnsTable extends BaseTable {
       .run(input.status, input.stopReason ?? null, input.completedAt, input.id)
   }
 
+  deleteByConversation(conversationId: string): void {
+    this.db.prepare(`DELETE FROM acp_turns WHERE conversation_id = ?`).run(conversationId)
+  }
+
   get(id: string): AcpTurnRow | null {
     const row = this.db.prepare(`SELECT * FROM acp_turns WHERE id = ? LIMIT 1`).get(id) as
       | AcpTurnDbRow

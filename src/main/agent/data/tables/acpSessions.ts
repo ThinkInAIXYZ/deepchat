@@ -214,7 +214,7 @@ export class AcpSessionsTable extends BaseTable {
     this.updateColumns(conversationId, agentId, { status })
   }
 
-  async deleteByConversation(conversationId: string): Promise<void> {
+  deleteByConversation(conversationId: string): void {
     this.db.prepare(`DELETE FROM acp_sessions WHERE conversation_id = ?`).run(conversationId)
   }
 
