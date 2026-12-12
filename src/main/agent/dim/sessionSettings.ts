@@ -52,13 +52,18 @@ export class DimSessionSettings {
     return { ...creation, model: { ...model } }
   }
 
-  async creation(sessionId: string, model?: DimModelId): Promise<DimScopeCreation> {
+  async creation(sessionId: string, model?: DimModelId | 'retry'): Promise<DimScopeCreation> {
     const row = this.require(sessionId)
     const generation = (await this.options.state.getGenerationSettings(sessionId))!
     const identity = await this.options.identity(sessionId)
     const target =
-      model ??
-      (await this.tryRegisterProfileModel(row.provider_id, row.model_id, generation.timeout))
+      model === 'retry'
+        ? await this.options.models.admit(row.provider_id, row.model_id, {
+            timeout: generation.timeout,
+            session: true
+          })
+        : (model ??
+          (await this.tryRegisterProfileModel(row.provider_id, row.model_id, generation.timeout)))
     const agent = await this.options.profiles.ensure({
       name: identity.name,
       description: identity.description,

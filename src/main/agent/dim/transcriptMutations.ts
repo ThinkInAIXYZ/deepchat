@@ -116,7 +116,7 @@ export class DimTranscriptMutations implements SessionTranscriptMutationPort {
   ): Promise<void> {
     await this.options.transitions.replace(
       sessionId,
-      await this.options.settings.creation(sessionId),
+      await this.options.settings.creation(sessionId, reuseUserMessage ? 'retry' : undefined),
       reuseUserMessage
         ? { kind: 'retry', fromOrderSeq, messageId: reuseUserMessage.messageId }
         : { kind: 'truncate', fromOrderSeq }

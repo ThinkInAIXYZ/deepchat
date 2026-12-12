@@ -2812,8 +2812,7 @@ export async function createMainProcessControl(dependencies: {
       clearMessages: (sessionId) => sessionTranscriptMutations.clearMessages(sessionId),
       prepareRetryMessage: (sessionId, messageId) =>
         sessionTranscriptMutations.prepareRetryMessage(sessionId, messageId),
-      commitRetryMessage: (sessionId, sourceOrderSeq) =>
-        sessionTranscriptMutations.commitRetryMessage(sessionId, sourceOrderSeq),
+      commitRetryMessage: (...args) => sessionTranscriptMutations.commitRetryMessage(...args),
       deleteMessage: (sessionId, messageId) =>
         sessionTranscriptMutations.deleteMessage(sessionId, messageId),
       editUserMessage: (sessionId, messageId, text, inlineItems) =>

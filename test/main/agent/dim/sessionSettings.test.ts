@@ -6,6 +6,7 @@ import { PERSISTED_REASONING_EFFORT_RESET } from '@/session/data/contracts'
 import { DesktopSessionState } from '@/session/desktopSessionState'
 import { DimModelCatalog } from '@/agent/dim/modelCatalog'
 import { DimSessionSettings } from '@/agent/dim/sessionSettings'
+import { DimTranscriptMutations } from '@/agent/dim/transcriptMutations'
 import { dimDatabase } from './fixtures/database'
 
 const profile = { agentId: 'fixture-agent' }
@@ -37,7 +38,7 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
   } as ModelConfig
   const settings = {
     getProviderById: (id: string) => (id === providerId ? provider : undefined),
-    getModelStatus: () => true,
+    getModelStatus: vi.fn(() => true),
     getModelConfig: () => modelConfig,
     getProviderModelRouteMetadata: () => undefined,
     getCapabilitySnapshot: () =>
@@ -97,6 +98,7 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
   })
   return {
     database,
+    settings,
     sessionSettings,
     controlsCall,
     nativeConfigure,
@@ -105,6 +107,38 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
     providerId
   }
 }
+
+it('leaves history intact for a disabled retry model and retains the original question on retry', async () => {
+  const fixture = createFixture('anthropic', 'anthropic', 'claude-fable-5')
+  await fixture.sessionSettings.initSession('session', {
+    providerId: fixture.providerId,
+    modelId: 'claude-fable-5'
+  })
+  const replace = vi.fn()
+  const mutations = new DimTranscriptMutations({
+    database: fixture.database.data,
+    host: {} as never,
+    settings: fixture.sessionSettings,
+    transitions: { replace } as never,
+    prepareHistory: async () => {},
+    projectDir: () => null,
+    invalidate: vi.fn()
+  })
+  const question = { messageId: 'question', orderSeq: 1, createdAt: 42 }
+  fixture.settings.getModelStatus.mockReturnValue(false)
+  await expect(mutations.commitRetryMessage('session', 1, question)).rejects.toThrow(
+    'Model is disabled'
+  )
+  expect(replace).not.toHaveBeenCalled()
+
+  fixture.settings.getModelStatus.mockReturnValue(true)
+  await mutations.commitRetryMessage('session', 1, question)
+  expect(replace).toHaveBeenCalledWith('session', expect.anything(), {
+    kind: 'retry',
+    messageId: 'question',
+    fromOrderSeq: 1
+  })
+})
 
 it('preserves creation model when provider is disabled and tolerates missing providers', async () => {
   const fixture = createFixture('anthropic', 'anthropic', 'claude-fable-5')
