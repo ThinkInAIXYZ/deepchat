@@ -54,7 +54,7 @@
     },
     {
       "path": "crates/dim-agent-capabilities/src/host_platform.rs",
-      "sha256": "37923d7d1f22311b44e7726b9a02906f61cd98e9fe1eecdbca536c8e6d48f364"
+      "sha256": "749608ababd4fec6fb26aa28a291c0ee3140efa8c2b663937471a4635cd76dc5"
     },
     {
       "path": "crates/dim-agent-capabilities/src/prompt_sources.rs",

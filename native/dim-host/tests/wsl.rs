@@ -201,6 +201,7 @@ WSL_DISTRO_NAME=Ubuntu exec /bin/bash --noprofile "$3" "$4"
             };
             assert_eq!(code, EXEC_SHELL_UNAVAILABLE);
             assert!(reason.contains("wsl --install") && reason.contains("bash"));
+            assert!(reason.contains("choose a Windows shell"));
         }
     }
 
@@ -234,10 +235,9 @@ printf '%s\n' "$TARGET"
         let output = run_bash(root, target, r#": > "$MARKER""#).await;
         assert!(!root.join("ran").exists());
         assert_eq!(output.status.code(), Some(125));
-        assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("DeepChat: WSL cannot enter this workspace. The command was not run.")
-        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains(
+            "DeepChat: WSL cannot enter this workspace. The command was not run. Open a local workspace or choose a Windows shell."
+        ));
     }
 
     #[tokio::test]
