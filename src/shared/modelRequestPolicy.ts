@@ -11,6 +11,30 @@ const FIXED_TEMPERATURE_MODELS = new Set([
   'moonshotai/kimi-k2.5',
   'moonshotai/kimi-k2.6'
 ])
+// Kimi K3 and its K3.1 variants reject every temperature other than 1, so the
+// request builder never sends one for the family. The bundled catalog marks the
+// Moonshot entries with `"temperature": false`, but gateway providers publish
+// the same models without that flag, and persisted sessions keep the 0.6
+// default, so recognition has to key off the model identity itself. Routing
+// tiers (`fast`, `spot`, `batch`, `free`) serve the same weights and inherit the
+// same constraint.
+const KIMI_K3_ROUTING_SUFFIXES = ['-batch', '-free', '-fast', '-spot', '-latest']
+const KIMI_K3_FAMILY_BASE_MODEL_ID =
+  /^(?:coding-)?kimi-k3(?:-1)?(?:-pro(?:-(?:prime|flex|us|highspeed))?)?$/
+
+const stripKimiK3RoutingSuffixes = (canonicalModelId: string): string => {
+  let strippedModelId = canonicalModelId
+  let stripped = true
+  while (stripped) {
+    stripped = false
+    for (const suffix of KIMI_K3_ROUTING_SUFFIXES) {
+      if (!strippedModelId.endsWith(suffix)) continue
+      strippedModelId = strippedModelId.slice(0, -suffix.length)
+      stripped = true
+    }
+  }
+  return strippedModelId
+}
 
 export const MOONSHOT_KIMI_THINKING_ENABLED_TEMPERATURE = 1.0
 export const MOONSHOT_KIMI_THINKING_DISABLED_TEMPERATURE = 0.6
@@ -59,10 +83,8 @@ export const resolveCapabilityAwareRequestParameterPolicy = <T>(
   return { mode: 'omit' }
 }
 
-export const isKimiK3ModelId = (modelId: string | null | undefined): boolean => {
-  const canonicalModelId = normalizeCanonicalModelId(modelId)
-  return /^(?:coding-)?kimi-k3(?:-free)?$/.test(canonicalModelId)
-}
+export const isKimiK3ModelId = (modelId: string | null | undefined): boolean =>
+  KIMI_K3_FAMILY_BASE_MODEL_ID.test(stripKimiK3RoutingSuffixes(normalizeCanonicalModelId(modelId)))
 
 export const isMiniMaxM3AdaptiveThinkingModel = (
   providerId: string | null | undefined,

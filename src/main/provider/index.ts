@@ -12,6 +12,7 @@ import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import type { ImageGenerationOptions } from '@shared/imageGenerationSettings'
 import type { JevJudgmentResult, JevQuestion } from '@shared/jevProtocol'
 import logger from '@shared/logger'
+import { applyRequestParameterPolicy } from '@shared/modelRequestPolicy'
 import {
   ProviderBatchUpdate,
   ProviderChange,
@@ -678,6 +679,9 @@ export class ProviderRuntime
     const config = this.providerSettings.getModelConfig(modelId, providerId)
     const capability = this.providerSettings.getCapabilitySnapshot({ providerId, modelId })
     if (!config.speechRecognition && capability.supportsAudioInput) {
+      // The same request policy that guards chat traffic applies here: a model
+      // marked as not temperature-adjustable never receives a sampling value.
+      const temperature = applyRequestParameterPolicy(capability.requestPolicy.temperature, 0)
       const reply = await this.requireNativeModels().complete({
         providerId,
         modelId,
@@ -700,7 +704,7 @@ export class ProviderRuntime
             ]
           }
         ],
-        parameters: { temperature: 0 },
+        parameters: temperature === undefined ? {} : { temperature },
         signal
       })
       return reply.text.trim()

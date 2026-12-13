@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { dimModelParameters } from '@/agent/dim/modelCatalog'
 import type { ReasoningPortrait } from '@shared/types/model-db'
+import { resolveModelRequestPolicy } from '@shared/modelRequestPolicy'
 
 const base = {
   temperature: 0.7,
@@ -170,3 +171,33 @@ it('omits unsupported sampling keys while preserving passthrough zero temperatur
     dimModelParameters(base, { providerKind: 'openai-compatible', requestPolicy: fixed })
   ).toEqual({ ...baseParameters, temperature: 1 })
 })
+
+it.each(['openai-compatible', 'anthropic'] as const)(
+  'never sends a sampling temperature for the K3.1 family over %s',
+  (providerKind) => {
+    const parameters = dimModelParameters(
+      { ...base, reasoningEffort: 'high' },
+      {
+        providerKind,
+        modelId: 'kimi-k3.1-pro',
+        requestPolicy: resolveModelRequestPolicy('moonshot', 'kimi-k3.1-pro', false)
+      }
+    )
+    expect(parameters).not.toHaveProperty('temperature')
+    expect(parameters).not.toHaveProperty('topP')
+    expect(parameters.maxTokens).toBe(1024)
+  }
+)
+
+it.each(['openai-compatible', 'anthropic'] as const)(
+  'keeps the stored sampling values for adjustable models over %s',
+  (providerKind) => {
+    expect(
+      dimModelParameters(base, {
+        providerKind,
+        modelId: 'kimi-k2.6',
+        requestPolicy: resolveModelRequestPolicy('moonshot', 'gpt-5', false)
+      })
+    ).toMatchObject({ temperature: 0.7, topP: 0.9, maxTokens: 1024 })
+  }
+)

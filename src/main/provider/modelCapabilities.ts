@@ -124,6 +124,21 @@ const getProviderCapabilityModelLookupKeys = (value: string | undefined): string
   return lookupKeys
 }
 
+// Kimi K3 and its K3.1 variants only accept temperature 1 and the request
+// builder omits the parameter for the family. The bundled catalog flags the
+// Moonshot entries, yet gateway providers publish the same models without the
+// flag, so the model identity answers first and a catalog `true` only applies
+// to models whose sampling is actually adjustable.
+const resolveCatalogTemperatureCapability = (
+  modelId: string,
+  model: ProviderModel | undefined
+): boolean | undefined => {
+  if (isKimiK3ModelId(modelId)) {
+    return false
+  }
+  return typeof model?.temperature === 'boolean' ? model.temperature : undefined
+}
+
 const DOMINANT_CAPABILITY_MIN_COVERAGE = 2 / 3
 
 const CANONICAL_CAPABILITY_PROVIDER_IDS = [
@@ -954,8 +969,7 @@ export class ModelCapabilities {
       thinkingBudgetRange,
       supportsSearch: search?.supported === true,
       searchDefaults,
-      temperatureCapability:
-        typeof model?.temperature === 'boolean' ? model.temperature : undefined,
+      temperatureCapability: resolveCatalogTemperatureCapability(resolvedModelId, model),
       supportsAudioInput: model?.modalities?.input?.includes('audio') === true,
       supportsReasoningEffort: supportsEffortControls(reasoningPortrait),
       reasoningEffortDefault: getReasoningEffortDefault(reasoningPortrait),
@@ -1020,7 +1034,7 @@ export class ModelCapabilities {
 
   getTemperatureCapability(providerId: string, modelId: string): boolean | undefined {
     const model = this.getProviderMatch(providerId, modelId)
-    return typeof model?.temperature === 'boolean' ? model.temperature : undefined
+    return resolveCatalogTemperatureCapability(modelId, model)
   }
 
   supportsTemperatureControl(providerId: string, modelId: string): boolean {
