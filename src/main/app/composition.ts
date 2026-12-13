@@ -3827,6 +3827,7 @@ export async function createMainProcessControl(dependencies: {
         (windowPresenter as WindowPresenter).applyContentProtection(enabled),
       logging: loggingService,
       ocr: ocrSettings,
+      dimHost,
       commandShell: commandShellService,
       publishEvent: publishDeepchatEvent,
       recordActivity: (input) => {

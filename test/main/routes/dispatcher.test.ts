@@ -1046,6 +1046,11 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
       supported: true as const,
       available: false as const,
       error: 'not-found' as const
+    })),
+    checkWsl: vi.fn(async () => ({
+      supported: true as const,
+      available: true as const,
+      distribution: 'Ubuntu'
     }))
   }
   const testHookCommand = vi.fn().mockResolvedValue({
@@ -1795,6 +1800,14 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
     logging: loggingService as never,
     ocr: ocrSettings,
     commandShell,
+    dimHost: {
+      start: async () => ({
+        call: async () => ({
+          revision: 'absent',
+          shells: [{ name: 'git-bash', executablePath: 'C:\\Program Files\\Git\\bin\\bash.exe' }]
+        })
+      })
+    } as never,
     publishEvent: publishDeepchatEvent,
     recordActivity: (input) => {
       void sqlitePresenter.recordSettingsActivity(input)
@@ -2684,9 +2697,11 @@ describe('dispatchDeepchatRoute', () => {
     })
 
     await expect(dispatch('settings.commandShell.check', { forceRefresh: true })).resolves.toEqual({
-      gitBash: { supported: true, available: false, error: 'not-found' }
+      gitBash: { supported: true, available: false, error: 'not-found' },
+      wsl: { supported: true, available: true, distribution: 'Ubuntu' }
     })
     expect(commandShell.checkGitBash).toHaveBeenCalledWith({ forceRefresh: true })
+    expect(commandShell.checkWsl).toHaveBeenCalledWith({ forceRefresh: true })
   })
 
   it('dispatches knowledge file routes through KnowledgeService', async () => {

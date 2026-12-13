@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { AgentCommandShellConfigSchema, GitBashAvailabilitySchema } from '../../commandShell'
+import {
+  AgentCommandShellConfigSchema,
+  GitBashAvailabilitySchema,
+  WslAvailabilitySchema
+} from '../../commandShell'
 import { TimestampMsSchema, defineRouteContract } from '../common'
 
 export const SETTINGS_KEYS = [
@@ -156,7 +160,9 @@ export const settingsCheckCommandShellRoute = defineRouteContract({
     })
     .default({}),
   output: z.object({
-    gitBash: GitBashAvailabilitySchema
+    gitBash: GitBashAvailabilitySchema,
+    // A present launcher is unprobed until WSL is selected or explicitly refreshed.
+    wsl: WslAvailabilitySchema.optional()
   })
 })
 

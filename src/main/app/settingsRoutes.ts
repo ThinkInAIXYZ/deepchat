@@ -26,6 +26,8 @@ import type { FontSettings } from '@/desktop/fontSettings'
 import type { LoggingService } from './logging'
 import type { OcrSettingsPort } from '@/ocr/ocrSettings'
 import type { SettingsStore } from '@/config/settingsStore'
+import { updateDimExecShell } from '@/agent/dim/execShell'
+import type { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
 import type { CommandShellService } from '@/agent/shared/process/commandShellService'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import { createRouteMap, type DeepchatRouteMap } from '@/routes/routeRegistry'
@@ -39,7 +41,8 @@ export function createAppSettingsRoutes(deps: {
   fonts: FontSettings
   logging: LoggingService
   ocr: OcrSettingsPort
-  commandShell: Pick<CommandShellService, 'getConfig' | 'setConfig' | 'checkGitBash'>
+  dimHost: Pick<DimRuntimeSupervisor, 'start'>
+  commandShell: Pick<CommandShellService, 'getConfig' | 'setConfig' | 'checkGitBash' | 'checkWsl'>
   publishEvent: DeepchatEventPublisher
   applyContentProtection(enabled: boolean): void
   recordActivity(input: SettingsActivityInput): void
@@ -252,6 +255,7 @@ export function createAppSettingsRoutes(deps: {
       settingsUpdateCommandShellRoute.name,
       async (rawInput) => {
         const input = settingsUpdateCommandShellRoute.input.parse(rawInput)
+        if (process.platform === 'win32') await updateDimExecShell(deps.dimHost, input.config)
         const config = deps.commandShell.setConfig(input.config)
         const output = settingsUpdateCommandShellRoute.output.parse({ config })
         deps.recordActivity({
@@ -275,11 +279,11 @@ export function createAppSettingsRoutes(deps: {
       settingsCheckCommandShellRoute.name,
       async (rawInput) => {
         const input = settingsCheckCommandShellRoute.input.parse(rawInput)
-        return settingsCheckCommandShellRoute.output.parse({
-          gitBash: await deps.commandShell.checkGitBash({
-            forceRefresh: input.forceRefresh
-          })
-        })
+        const [gitBash, wsl] = await Promise.all([
+          deps.commandShell.checkGitBash(input),
+          deps.commandShell.checkWsl(input)
+        ])
+        return settingsCheckCommandShellRoute.output.parse({ gitBash, wsl })
       }
     ],
     [

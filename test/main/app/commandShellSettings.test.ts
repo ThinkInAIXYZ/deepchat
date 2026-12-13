@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createAppSettingsRoutes } from '@/app/settingsRoutes'
+import { CommandShellService } from '@/agent/shared/process/commandShellService'
+import { createRendererRouteContext } from '@/routes/routeRegistry'
+import type { AgentCommandShellConfig } from '@shared/commandShell'
+
+const shells = [
+  { name: 'cmd', executablePath: 'C:\\Windows\\System32\\cmd.exe' },
+  { name: 'pwsh', executablePath: 'C:\\PowerShell\\7\\pwsh.exe' },
+  { name: 'windows-powershell', executablePath: 'C:\\Windows\\PowerShell\\powershell.exe' },
+  { name: 'git-bash', executablePath: 'C:\\Git\\bin\\bash.exe' },
+  { name: 'git-bash', executablePath: 'D:\\Tools\\Git\\bin\\bash.exe' },
+  { name: 'wsl', executablePath: 'D:\\Windows\\System32\\wsl.exe' }
+]
+
+function setup() {
+  const call = vi.fn().mockResolvedValue({ revision: 'rev', shells })
+  const start = vi.fn(async () => ({ call }))
+  const publishEvent = vi.fn()
+  const recordActivity = vi.fn()
+  let saved: AgentCommandShellConfig = { preference: 'cmd' }
+  const set = vi.fn((_key: string, config: AgentCommandShellConfig) => {
+    saved = config
+  })
+  const commandShell = new CommandShellService({
+    settings: { get: () => saved, set } as never
+  })
+  const routes = createAppSettingsRoutes({
+    dimHost: { start },
+    commandShell,
+    recordActivity,
+    publishEvent
+  } as never)
+  const context = createRendererRouteContext(1, 1)
+  const save = (config: AgentCommandShellConfig) =>
+    routes.get('settings.commandShell.update')!({ config }, context)
+  const read = () => routes.get('settings.commandShell.get')!({}, context)
+  return { start, call, set, read, save, publishEvent, recordActivity }
+}
+
+describe('Windows command shell settings', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+  })
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform)
+  })
+
+  it.each([
+    [{ preference: 'wsl' }, shells[5]],
+    [{ preference: 'powershell-core' }, shells[1]],
+    [{ preference: 'windows-powershell' }, shells[2]],
+    [{ preference: 'cmd' }, shells[0]],
+    [{ preference: 'git-bash' }, shells[3]],
+    [{ preference: 'git-bash', gitBashExecutableOverride: 'd:/tools/Git/bin/bash.exe' }, shells[4]],
+    [{ preference: 'auto' }, undefined]
+  ] as const)(
+    'only writes %j when saved, after dim accepts the revision',
+    async (config, choice) => {
+      const { start, call, set, save, read } = setup()
+      await expect(read()).resolves.toEqual({ config: { preference: 'cmd' } })
+      expect(start).not.toHaveBeenCalled()
+      await expect(save(config)).resolves.toEqual({ config })
+      expect(start).toHaveBeenCalledOnce()
+      expect(call.mock.calls).toStrictEqual([
+        ['host.exec_shell.get'],
+        [
+          'host.exec_shell.update',
+          {
+            expectedRevision: 'rev',
+            ...(choice ? { executablePath: choice.executablePath } : {})
+          }
+        ]
+      ])
+      expect(call.mock.invocationCallOrder[1]).toBeLessThan(set.mock.invocationCallOrder[0])
+      await expect(read()).resolves.toEqual({ config })
+    }
+  )
+
+  it.each([
+    ['powershell-core', 'Execution shell preference changed'],
+    ['wsl', 'The default distribution is unavailable']
+  ] as const)(
+    'does not publish or save a pending or rejected %s update',
+    async (preference, reason) => {
+      const { call, set, save, read, publishEvent, recordActivity } = setup()
+      const update = Promise.withResolvers<void>()
+      call.mockResolvedValueOnce({ revision: 'rev', shells }).mockReturnValueOnce(update.promise)
+      const result = save({ preference }).catch((error: Error) => error)
+      await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2))
+      expect(set).not.toHaveBeenCalled()
+      update.reject(new Error(reason))
+      await expect(result).resolves.toMatchObject({ message: reason })
+      await expect(read()).resolves.toEqual({ config: { preference: 'cmd' } })
+      expect(publishEvent).not.toHaveBeenCalled()
+      expect(recordActivity).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    { preference: 'wsl' },
+    { preference: 'git-bash', gitBashExecutableOverride: 'C:\\missing\\bash.exe' }
+  ] as const)(
+    'rejects a missing dim candidate for %j without replacing the preference',
+    async (config) => {
+      const { call, save, set } = setup()
+      call.mockResolvedValue({ revision: 'rev', shells: shells.slice(0, -1) })
+      await expect(save(config)).rejects.toThrow(/unavailable/i)
+      expect(call).toHaveBeenCalledOnce()
+      expect(set).not.toHaveBeenCalled()
+    }
+  )
+})

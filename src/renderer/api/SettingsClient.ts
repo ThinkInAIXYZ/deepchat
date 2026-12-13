@@ -63,10 +63,9 @@ export function createSettingsClient(bridge: DeepchatBridge = getDeepchatBridge(
   }
 
   async function checkCommandShell(forceRefresh = false) {
-    const result = await bridge.invoke(settingsRoutes.settingsCheckCommandShellRoute.name, {
+    return bridge.invoke(settingsRoutes.settingsCheckCommandShellRoute.name, {
       forceRefresh
     })
-    return result.gitBash
   }
 
   async function getConfigEntries(keys?: ConfigEntryKey[]): Promise<Partial<ConfigEntryValues>> {

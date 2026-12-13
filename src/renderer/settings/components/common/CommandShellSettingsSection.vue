@@ -46,6 +46,7 @@
               <SelectItem value="git-bash">
                 {{ t('settings.common.commandShell.gitBash') }}
               </SelectItem>
+              <SelectItem value="wsl">{{ t('settings.common.commandShell.wsl') }}</SelectItem>
             </template>
             <template v-else>
               <SelectItem value="bash">{{ t('settings.common.commandShell.bash') }}</SelectItem>
@@ -57,7 +58,7 @@
       </div>
     </div>
 
-    <template v-if="config.preference === 'git-bash'">
+    <template v-if="config.preference === 'git-bash' || editRejectedOverride">
       <div class="flex min-h-8 flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-4">
         <span
           class="flex min-w-0 flex-1 items-center gap-3 text-sm font-medium leading-5"
@@ -102,12 +103,17 @@
           />
         </div>
       </div>
+    </template>
 
+    <p v-if="isWsl" class="text-xs text-muted-foreground sm:pl-[220px]">
+      {{ t('settings.common.commandShell.wslScope') }}
+    </p>
+    <template v-if="showStatus">
       <div class="flex min-h-8 items-start gap-3">
         <span class="hidden min-w-[220px] shrink-0 sm:block" />
         <div class="flex w-full min-w-0 items-start gap-2 text-xs sm:ml-auto sm:max-w-[320px]">
           <Icon :icon="statusIcon" class="mt-0.5 size-3.5 shrink-0" :class="statusIconClass" />
-          <span class="min-w-0 flex-1 break-all" data-testid="command-shell-status">
+          <span class="min-w-0 flex-1 break-words" role="status" data-testid="command-shell-status">
             {{ statusText }}
           </span>
           <DcButton
@@ -126,7 +132,11 @@
       </div>
     </template>
 
-    <div v-if="operationError" class="text-xs text-destructive sm:pl-[220px]">
+    <div
+      v-if="operationError"
+      role="alert"
+      class="break-words text-xs text-destructive sm:pl-[220px]"
+    >
       {{ operationError }}
     </div>
   </section>
@@ -151,8 +161,7 @@ import { useLanguageStore } from '@/stores/language'
 import {
   AgentCommandShellPreferenceSchema,
   DEFAULT_AGENT_COMMAND_SHELL_CONFIG,
-  type AgentCommandShellConfig,
-  type GitBashAvailability
+  type AgentCommandShellConfig
 } from '@shared/commandShell'
 
 const { t } = useI18n()
@@ -168,7 +177,13 @@ const checking = ref(false)
 const operationError = ref('')
 const config = ref<AgentCommandShellConfig>({ ...DEFAULT_AGENT_COMMAND_SHELL_CONFIG })
 const overrideDraft = ref('')
-const availability = ref<GitBashAvailability | null>(null)
+const editRejectedOverride = ref(false)
+const isWsl = computed(() => isWindows.value && config.value.preference === 'wsl')
+const showStatus = computed(() => isWsl.value || config.value.preference === 'git-bash')
+const checks = ref<Awaited<ReturnType<typeof settingsClient.checkCommandShell>> | null>(null)
+const available = computed(() =>
+  isWsl.value ? checks.value?.wsl?.available : checks.value?.gitBash.available
+)
 let configRequestId = 0
 let availabilityRequestId = 0
 let configLoadRequestId = 0
@@ -178,27 +193,36 @@ let disposed = false
 
 const statusIcon = computed(() => {
   if (checking.value) return 'lucide:loader-circle'
-  return availability.value?.available ? 'lucide:circle-check' : 'lucide:circle-alert'
+  return available.value ? 'lucide:circle-check' : 'lucide:circle-alert'
 })
 
 const statusIconClass = computed(() => {
   if (checking.value) return 'animate-spin text-muted-foreground'
-  return availability.value?.available ? 'text-emerald-600' : 'text-destructive'
+  return available.value ? 'text-emerald-600' : 'text-destructive'
 })
 
 const statusText = computed(() => {
+  if (isWsl.value) {
+    if (checking.value) return t('settings.common.commandShell.wslChecking')
+    const wsl = checks.value?.wsl
+    return wsl?.available
+      ? t('settings.common.commandShell.wslAvailable', { distribution: wsl.distribution })
+      : t('settings.common.commandShell.wslUnavailable')
+  }
   if (checking.value) return t('settings.common.commandShell.checking')
-  if (!availability.value) return t('settings.common.commandShell.checkFailed')
-  if (availability.value.available) {
+  const gitBash = checks.value?.gitBash
+  if (!gitBash) return t('settings.common.commandShell.checkFailed')
+  if (gitBash.available) {
     return t('settings.common.commandShell.available', {
-      path: availability.value.executable
+      path: gitBash.executable
     })
   }
-  return t(`settings.common.commandShell.errors.${availability.value.error}`)
+  return t(`settings.common.commandShell.errors.${gitBash.error}`)
 })
 
 const applyConfig = (value: AgentCommandShellConfig) => {
   config.value = value
+  editRejectedOverride.value = false
   overrideDraft.value = value.gitBashExecutableOverride ?? ''
 }
 
@@ -214,7 +238,14 @@ const persistConfig = async (next: AgentCommandShellConfig): Promise<boolean> =>
   } catch (error) {
     console.error('[CommandShellSettings] Failed to update command shell:', error)
     if (requestId === configRequestId) {
-      operationError.value = t('settings.common.commandShell.updateFailed')
+      const reason = error instanceof Error ? error.message : String(error)
+      operationError.value = [t('settings.common.commandShell.updateFailed'), reason].join(' ')
+      if (next.preference === 'wsl' && /wsl|distribution/i.test(reason)) {
+        operationError.value += ' ' + t('settings.common.commandShell.wslUnavailable')
+      }
+      // A stored Git Bash path may have disappeared while another shell was in use.
+      editRejectedOverride.value =
+        next.preference === 'git-bash' && !!config.value.gitBashExecutableOverride
     }
     return false
   } finally {
@@ -228,11 +259,11 @@ const refreshAvailability = async (forceRefresh = false) => {
   operationError.value = ''
   try {
     const result = await settingsClient.checkCommandShell(forceRefresh)
-    if (requestId === availabilityRequestId) availability.value = result
+    if (requestId === availabilityRequestId) checks.value = result
   } catch (error) {
-    console.error('[CommandShellSettings] Failed to check Git Bash:', error)
+    console.error('[CommandShellSettings] Failed to check command shell:', error)
     if (requestId === availabilityRequestId) {
-      availability.value = null
+      checks.value = null
     }
   } finally {
     if (requestId === availabilityRequestId) checking.value = false
@@ -246,9 +277,9 @@ const handlePublishedConfig = (value: AgentCommandShellConfig) => {
   saving.value = false
   checking.value = false
   operationError.value = ''
-  availability.value = null
+  checks.value = null
   applyConfig(value)
-  if (isWindows.value && value.preference === 'git-bash') {
+  if (showStatus.value) {
     void refreshAvailability()
   }
 }
@@ -270,8 +301,9 @@ const updatePreference = async (value: unknown) => {
   })
   if (!saved) return
   availabilityRequestId += 1
-  availability.value = null
-  if (parsed.data === 'git-bash') await refreshAvailability()
+  checks.value = null
+  checking.value = false
+  if (showStatus.value) await refreshAvailability()
 }
 
 const suppressOverrideBlurForPointerFocus = () => {
@@ -305,8 +337,9 @@ const saveOverride = async (event?: FocusEvent) => {
     return
   }
   availabilityRequestId += 1
-  availability.value = null
-  await refreshAvailability(true)
+  checks.value = null
+  // Saving already clears Git Bash's validation cache. A forced check would also launch WSL.
+  await refreshAvailability()
 }
 
 const refreshFromControls = async () => {
@@ -360,7 +393,7 @@ onMounted(async () => {
     const savedConfig = await settingsClient.getCommandShell()
     if (disposed || currentConfigLoadRequestId !== configLoadRequestId) return
     applyConfig(savedConfig)
-    shouldCheckAvailability = savedConfig.preference === 'git-bash'
+    shouldCheckAvailability = showStatus.value
   } catch (error) {
     if (
       disposed ||
