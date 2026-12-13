@@ -250,15 +250,88 @@ const commandArguments = await readFile(
   path.join(root, 'resources/dim-sdk/windows-command-arguments.rs'),
   'utf8'
 )
-const commandExpected = commandOriginal.replace(
+const commandPrevious = commandOriginal.replace(
   commandBefore,
   commandArguments + '        command\n            .current_dir(&spec.cwd)'
 )
+let commandExpected = commandPrevious
+for (const [before, after] of [
+  ['    GitBash,\n    Pwsh,', '    GitBash,\n    Wsl,\n    Pwsh,'],
+  ['Self::GitBash => "git-bash",', 'Self::GitBash => "git-bash",\n            Self::Wsl => "wsl",'],
+  [
+    '        let mut env = build_env(self);',
+    `        let mut env = build_env(self);
+        if self.os == Os::Windows && shell.edition == ShellEdition::Wsl {
+            return Ok((wsl_process_spec(&shell.executable_path, cwd, command, env), shell));
+        }`
+  ],
+  [
+    '    #[cfg(windows)]\n    let detected = native::detect(env).await;',
+    `    #[cfg(windows)]
+    if let Some(status) = resolve_wsl(explicit.as_deref(), env).await {
+        return status;
+    }
+    #[cfg(windows)]
+    let detected = native::detect(env).await;`
+  ],
+  [
+    '        let collected = collect(env);',
+    `        let mut collected = collect(env);
+        // A bash.exe on PATH can itself be a WSL launcher. Verify Git Bash
+        // before probing it, so discovery never starts a distribution.
+        collected.retain(|(path, edition)| {
+            // ComSpec can also point at wsl.exe instead of cmd.exe.
+            if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("wsl.exe")) {
+                return false;
+            }
+            *edition != Edition::GitBash
+                || git_root(path).is_some_and(|root| !bundled_git_root(&root, env))
+        });`
+  ],
+  [
+    `                let accepted = passed
+                    && (*edition != Edition::GitBash
+                        || git_root(path).is_some_and(|root| !bundled_git_root(&root, env)));
+                if accepted {`,
+    '                if passed {'
+  ],
+  [
+    '        let auto = [Edition::Pwsh, Edition::WindowsPowershell, Edition::Cmd]',
+    `        if let Some(path) = wsl_executable(env).filter(|path| executable(path)) {
+            shells.push(Candidate { path, edition: Edition::Wsl });
+        }
+        let auto = [Edition::Pwsh, Edition::WindowsPowershell, Edition::Cmd]`
+  ]
+]) {
+  if (commandExpected.split(before).length !== 2) throw new Error('Native WSL shell seam changed')
+  commandExpected = commandExpected.replace(before, after)
+}
+commandExpected +=
+  '\n' + (await readFile(path.join(root, 'resources/dim-sdk/windows-wsl.rs'), 'utf8'))
 const commandCurrent = await readFile(path.join(directory, commandFile), 'utf8')
-if (commandCurrent !== commandOriginal && commandCurrent !== commandExpected)
+if (![commandOriginal, commandPrevious, commandExpected].includes(commandCurrent))
   throw new Error('Pinned native command argument handling has unexpected changes')
 if (commandCurrent !== commandExpected)
   await writeFile(path.join(directory, commandFile), commandExpected)
+const promptFile = 'crates/dim-agent-capabilities/src/prompt_sources.rs'
+const promptOriginal = git(['show', `HEAD:${promptFile}`]) + '\n'
+const guidance = 'fn shell_guidance(edition: ShellEdition)'
+const bash = '        ShellEdition::Bash => ("bash", POSIX_GUIDANCE),'
+if (promptOriginal.split(guidance).length !== 2 || promptOriginal.split(bash).length !== 2)
+  throw new Error('Native shell guidance seam changed')
+const promptExpected = promptOriginal.replace(guidance, `pub ${guidance}`).replace(
+  bash,
+  `        ShellEdition::Wsl => (
+            "wsl",
+            "Commands run in bash in the default WSL distribution, starting in the translated workspace directory. Use Linux paths such as /mnt/c/... in shell commands. Use Windows paths for read, write, and edit. Include .exe when invoking Windows programs.",
+        ),
+${bash}`
+)
+const promptCurrent = await readFile(path.join(directory, promptFile), 'utf8')
+if (promptCurrent !== promptOriginal && promptCurrent !== promptExpected)
+  throw new Error('Pinned native shell guidance has unexpected changes')
+if (promptCurrent !== promptExpected)
+  await writeFile(path.join(directory, promptFile), promptExpected)
 const cliFile = 'crates/dim-app-server/src/cli.rs'
 const azureDriversFile = 'crates/dim-app-server/src/provider/drivers.rs'
 const aimuxDriverFile = 'crates/dim-agent-aimux/src/driver.rs'
@@ -309,6 +382,7 @@ git([
   `:!${titleFile}`,
   `:!${decisionFile}`,
   `:!${commandFile}`,
+  `:!${promptFile}`,
   `:!${historyFile}`,
   `:!${googleOptionsFile}`,
   `:!${usageFile}`,
@@ -981,6 +1055,7 @@ export const nativeSource = {
     { path: titleFile, sha256: createHash('sha256').update(titleExpected).digest('hex') },
     { path: decisionFile, sha256: digest(decisionExpected) },
     { path: commandFile, sha256: digest(commandExpected) },
+    { path: promptFile, sha256: digest(promptExpected) },
     { path: historyFile, sha256: digest(historyExpected) },
     { path: googleOptionsFile, sha256: digest(googleOptionsExpected) },
     { path: usageFile, sha256: digest(usageExpected) },

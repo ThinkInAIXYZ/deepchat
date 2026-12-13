@@ -90,6 +90,7 @@ await writeFile(
     'Adds per-connection fetch injection to the native Jev configuration.\n' +
     'Adds an optional native provider connection preparation and recovery host.\n' +
     'Preserves cmd.exe command-string quoting in native process spawning.\n' +
+    'Adds opt-in WSL bash execution with workspace translation and shell path guidance.\n' +
     'Adds validated historical message groups to native context projection; no historical tools run.\n' +
     'Adds graceful product host shutdown when the desktop stdin pipe closes.\n' +
     'Preserves validated Azure deployment URLs and explicit Anthropic Messages endpoints.\n' +

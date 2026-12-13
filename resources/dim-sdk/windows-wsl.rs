@@ -1,0 +1,91 @@
+// WSL can silently fall back to the Linux home directory with --cd. Convert
+// and enter the workspace in the same bash that evaluates the command.
+const WSL_SCRIPT: &str = r#"__d=$(wslpath -u -- "$1") && cd -- "$__d" || { printf 'DeepChat: WSL cannot enter this workspace. The command was not run.\n' >&2; exit 125; }
+unset __d
+eval "set --
+$2""#;
+
+fn wsl_executable(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+    let root = Path::new(env_var(env, "SystemRoot")?);
+    root.is_absolute()
+        .then(|| root.join("System32").join("wsl.exe"))
+}
+
+/// Only an explicit selection may start the default distribution. Listing
+/// shells needs just the system executable, even when WSL is already selected.
+pub async fn resolve_wsl(
+    explicit: Option<&str>,
+    env: &[(OsString, OsString)],
+) -> Option<ShellStatus> {
+    let selected = Path::new(explicit?);
+    let executable_path = wsl_executable(env)?;
+    if !paths_equal(selected, &executable_path) {
+        return None;
+    }
+    let mut probe = tokio::process::Command::new(&executable_path);
+    probe
+        .args([
+            "--exec",
+            "bash",
+            "-lc",
+            r#"printf 'DEEPCHAT_WSL:%s' "$WSL_DISTRO_NAME""#,
+        ])
+        .env("WSL_UTF8", "1")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    probe.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    // Starting a stopped VM can exceed the usual 1.5 second shell probe.
+    let result = tokio::time::timeout(std::time::Duration::from_secs(20), probe.output()).await;
+    if let Ok(Ok(output)) = result
+        && output.status.success()
+        && let Ok(stdout) = std::str::from_utf8(&output.stdout)
+        && let Some(distro) = stdout.trim_end().strip_prefix("DEEPCHAT_WSL:")
+        && !distro.is_empty()
+        && !distro.contains(['\r', '\n'])
+    {
+        return Some(ShellStatus::Available(ExecShellRuntime {
+            executable_path,
+            edition: ShellEdition::Wsl,
+            source: ShellSource::Explicit,
+            output_encoding: OutputEncoding::Utf8,
+        }));
+    }
+    Some(ShellStatus::Unavailable {
+        code: EXEC_SHELL_UNAVAILABLE,
+        reason: "默认 WSL 发行版不可用或没有 bash，可以用 `wsl --install` 装一个，或者换成 Windows 的 Shell。".into(),
+    })
+}
+
+fn wsl_process_spec(
+    executable: &Path,
+    cwd: &Path,
+    command: &str,
+    mut env: Vec<(OsString, OsString)>,
+) -> ProcessSpec {
+    let mut forwarded = env_var(&env, "WSLENV").unwrap_or_default().to_owned();
+    if !forwarded.is_empty() {
+        forwarded.push(":");
+    }
+    forwarded.push("TERM/u:NO_COLOR/u:PAGER/u:GIT_PAGER/u:GH_PAGER/u");
+    env.retain(|(key, _)| {
+        !key.eq_ignore_ascii_case("WSLENV") && !key.eq_ignore_ascii_case("WSL_UTF8")
+    });
+    env.push(("WSLENV".into(), forwarded));
+    env.push(("WSL_UTF8".into(), "1".into()));
+    ProcessSpec {
+        executable: executable.to_owned(),
+        args: vec![
+            "--exec".into(),
+            "bash".into(),
+            "-lc".into(),
+            WSL_SCRIPT.into(),
+            "bash".into(),
+            cwd.into(),
+            command.into(),
+        ],
+        cwd: cwd.to_owned(),
+        env,
+    }
+}
