@@ -5,6 +5,9 @@ import { DimProjectionStore } from '@/agent/dim/projectionStore'
 import { DimDesktopProjection } from '@/agent/dim/desktopProjection'
 import type { DimEvent } from '@/agent/dim/sessionConnection'
 import { dimHistoryPlan } from '@/agent/dim/historyImport'
+import { DimInteractions } from '@/agent/dim/interactions'
+import { DimSessionControls } from '@/agent/dim/sessionControls'
+import { ToolInteractionResponseSchema } from '@shared/contracts/common'
 
 vi.unmock('fs')
 vi.unmock('node:fs')
@@ -22,6 +25,39 @@ function database() {
 function event(sequence: number, type: string, name: string, data: DimEvent['data']): DimEvent {
   return { id: `event-${sequence}`, sequence, create_at: sequence * 1000, type, name, data }
 }
+
+it('binds a remembered exec approval to the pending native request and its actual shell', async () => {
+  const { data, binding, projection } = database()
+  projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
+  projection.apply(binding, {
+    ...event(2, 'approval', 'request', {
+      approval_id: 'approval',
+      call: { name: 'exec', input: { command: 'git status' } }
+    }),
+    tags: ['deepchat:exec-shell:wsl']
+  })
+  const [message] = data.deepchatMessagesTable.getBySession('app')
+  expect(JSON.parse(message.content)[0].extra.dimCommandShell).toBe('wsl')
+  const call = vi.fn()
+  const controls = new DimSessionControls({ start: async () => ({ call }) } as never)
+  const interactions = new DimInteractions(data, controls)
+  await interactions.respondToolInteraction(
+    'app',
+    message.id,
+    'approval',
+    ToolInteractionResponseSchema.parse({ kind: 'permission', granted: true, remember: true })
+  )
+  expect(call).toHaveBeenCalledWith(
+    'session.deepchat_commands.approve',
+    {
+      sessionId: 'native',
+      branchId: 'main',
+      requestId: 'approval',
+      remember: true
+    },
+    30_000
+  )
+})
 
 it('projects terminal conversation state without creating a Tape and ignores replayed facts', () => {
   const { data, sqlite, binding, projection } = database()
