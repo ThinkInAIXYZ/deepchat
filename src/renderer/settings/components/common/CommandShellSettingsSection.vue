@@ -240,7 +240,11 @@ const persistConfig = async (next: AgentCommandShellConfig): Promise<boolean> =>
     if (requestId === configRequestId) {
       const reason = error instanceof Error ? error.message : String(error)
       operationError.value = [t('settings.common.commandShell.updateFailed'), reason].join(' ')
-      if (next.preference === 'wsl' && /wsl|distribution/i.test(reason)) {
+      if (
+        next.preference === 'wsl' &&
+        /wsl|distribution/i.test(reason) &&
+        !/choose a Windows shell/i.test(reason)
+      ) {
         operationError.value += ' ' + t('settings.common.commandShell.wslUnavailable')
       }
       // A stored Git Bash path may have disappeared while another shell was in use.

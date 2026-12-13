@@ -204,6 +204,20 @@ describe('CommandShellSettingsSection', () => {
     expect(wrapper.text()).toContain('settings.common.commandShell.wslUnavailable')
   })
 
+  it('shows the WSL reason once when dim already suggests a fix', async () => {
+    const reason =
+      'The default WSL distribution is unavailable or has no bash. Install one with `wsl --install`, or choose a Windows shell.'
+    const { wrapper } = await setup({
+      config: { preference: 'cmd' },
+      updateError: new Error(reason)
+    })
+    await wrapper.get('[data-value="wsl"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'Select' }).props('modelValue')).toBe('cmd')
+    expect(wrapper.text()).toContain(reason)
+    expect(wrapper.text()).not.toContain('settings.common.commandShell.wslUnavailable')
+  })
+
   it('keeps an unavailable explicit Git Bash selection instead of falling back', async () => {
     const { wrapper, settingsClient } = await setup({ config: { preference: 'auto' } })
 
