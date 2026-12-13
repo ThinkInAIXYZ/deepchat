@@ -161,8 +161,7 @@ export const settingsCheckCommandShellRoute = defineRouteContract({
     .default({}),
   output: z.object({
     gitBash: GitBashAvailabilitySchema,
-    // A present launcher is unprobed until WSL is selected or explicitly refreshed.
-    wsl: WslAvailabilitySchema.optional()
+    wsl: WslAvailabilitySchema
   })
 })
 

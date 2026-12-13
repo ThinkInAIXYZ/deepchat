@@ -103,7 +103,11 @@ describe('CommandShellService', () => {
       ...wsl,
       runCommand: async () => ({ stdout: 'DEEPCHAT_WSL:Ubuntu 24.04\r\n', stderr: 'warning' })
     })
-    await service.checkWsl()
+    await expect(service.checkWsl()).resolves.toEqual({
+      supported: true,
+      available: false,
+      error: 'unavailable'
+    })
     expect(statFile).toHaveBeenCalledWith(WSL_COMMAND_SHELL.executable)
     expect(runCommand).not.toHaveBeenCalled()
     await expect(service.checkWsl({ forceRefresh: true })).resolves.toEqual({

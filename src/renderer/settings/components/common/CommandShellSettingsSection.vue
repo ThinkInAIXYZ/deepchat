@@ -182,7 +182,7 @@ const isWsl = computed(() => isWindows.value && config.value.preference === 'wsl
 const showStatus = computed(() => isWsl.value || config.value.preference === 'git-bash')
 const checks = ref<Awaited<ReturnType<typeof settingsClient.checkCommandShell>> | null>(null)
 const available = computed(() =>
-  isWsl.value ? checks.value?.wsl?.available : checks.value?.gitBash.available
+  isWsl.value ? checks.value?.wsl.available : checks.value?.gitBash.available
 )
 let configRequestId = 0
 let availabilityRequestId = 0
