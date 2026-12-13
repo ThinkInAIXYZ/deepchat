@@ -13,11 +13,15 @@ import {
   type GitBashAvailability,
   type GitBashResolutionError,
   type GitBashResolutionSource,
-  type ResolvedCommandShell
+  type ResolvedCommandShell,
+  type WslAvailability
 } from '@shared/commandShell'
 import { getUserShell } from './shellEnvHelper'
 
 const GIT_BASH_PROBE_TIMEOUT_MS = 5_000
+const WSL_PROBE_TIMEOUT_MS = 20_000
+const WSL_ARGS = ['--exec', 'bash', '-lc'] as const
+const WSL_PROBE = 'printf \'DEEPCHAT_WSL:%s\' "$WSL_DISTRO_NAME"'
 const GIT_BASH_DISCOVERY_TIMEOUT_MS = 15_000
 const GIT_BASH_FAILURE_CACHE_TTL_MS = 30_000
 const COMMAND_PROBE_MAX_BUFFER_BYTES = 64 * 1_024
@@ -50,7 +54,8 @@ export interface CommandProbeResult {
 export type CommandProbeRunner = (
   executable: string,
   args: readonly string[],
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ) => Promise<CommandProbeResult>
 
 export interface CommandShellServiceDependencies {
@@ -103,7 +108,11 @@ interface PendingGitBashCheck {
 export class CommandShellUnavailableError extends Error {
   constructor(
     readonly profile: CommandShellProfile,
-    readonly reason: GitBashResolutionError
+    readonly reason:
+      | GitBashResolutionError
+      | 'not-installed'
+      | 'unavailable'
+      | 'unsupported-execution'
   ) {
     super(`Command shell profile "${profile}" is unavailable: ${reason}`)
     this.name = 'CommandShellUnavailableError'
@@ -113,7 +122,8 @@ export class CommandShellUnavailableError extends Error {
 function runCommandProbe(
   executable: string,
   args: readonly string[],
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ): Promise<CommandProbeResult> {
   return new Promise((resolve, reject) => {
     execFile(
@@ -123,6 +133,7 @@ function runCommandProbe(
         encoding: 'utf8',
         maxBuffer: COMMAND_PROBE_MAX_BUFFER_BYTES,
         timeout: timeoutMs,
+        env,
         windowsHide: true,
         ...(path.win32.isAbsolute(executable) ? { cwd: path.win32.dirname(executable) } : {})
       },
@@ -296,7 +307,7 @@ export class CommandShellService {
     const incompatible =
       platform === 'win32'
         ? ['bash', 'zsh', 'fish'].includes(preference)
-        : ['windows-powershell', 'powershell-core', 'cmd', 'git-bash'].includes(preference)
+        : ['windows-powershell', 'powershell-core', 'cmd', 'git-bash', 'wsl'].includes(preference)
     return incompatible ? { ...config, preference: 'auto' } : config
   }
 
@@ -310,7 +321,7 @@ export class CommandShellService {
     this.powerShellCoreAvailable = null
   }
 
-  async resolveForTurn(): Promise<ResolvedCommandShell> {
+  async resolveForTurn(agent: 'builtin' | 'acp' = 'builtin'): Promise<ResolvedCommandShell> {
     const config = this.getConfig()
     if (this.getPlatform() !== 'win32') {
       switch (config.preference) {
@@ -338,6 +349,10 @@ export class CommandShellService {
         return this.resolveProfile('cmd')
       case 'git-bash':
         return this.resolveProfile('git-bash')
+      case 'wsl':
+        return agent === 'acp'
+          ? resolveAutoWindowsShell(this.getEnvironment())
+          : this.resolveProfile('wsl')
       default:
         throw new Error(`Command shell preference "${config.preference}" is unavailable on Windows`)
     }
@@ -404,6 +419,20 @@ export class CommandShellService {
       case 'powershell-core':
         await this.assertPowerShellCoreAvailable()
         return resolvePowerShellCore()
+      case 'wsl': {
+        const availability = await this.checkWsl({ forceRefresh: true })
+        if (!availability?.available) {
+          throw new CommandShellUnavailableError(profile, availability?.error ?? 'unavailable')
+        }
+        return freezeResolvedCommandShell({
+          profile,
+          dialect: 'posix',
+          pathStyle: 'wsl',
+          executable: this.wslExecutable(),
+          args: [...WSL_ARGS],
+          displayName: 'WSL'
+        })
+      }
       case 'git-bash': {
         const availability = await this.checkGitBash()
         if (!availability.available) {
@@ -450,6 +479,39 @@ export class CommandShellService {
       this.powerShellCoreAvailable = false
     }
     if (!this.powerShellCoreAvailable) throw new Error('PowerShell 7 is unavailable.')
+  }
+
+  private wslExecutable(): string {
+    const root = this.getEnvironment().SystemRoot
+    return root && path.win32.isAbsolute(root) ? path.win32.join(root, 'System32', 'wsl.exe') : ''
+  }
+
+  async checkWsl(options: { forceRefresh?: boolean } = {}): Promise<WslAvailability | undefined> {
+    if (this.getPlatform() !== 'win32') {
+      return { supported: false, available: false, error: 'unsupported-platform' }
+    }
+    const executable = this.wslExecutable()
+    if (!executable || !this.statFile(executable)) {
+      return { supported: true, available: false, error: 'not-installed' }
+    }
+    // A launcher alone says nothing about the default distribution. Do not start it to list shells.
+    if (!options.forceRefresh && this.getConfig().preference !== 'wsl') return undefined
+    try {
+      const { stdout } = await this.runCommand(
+        executable,
+        [...WSL_ARGS, WSL_PROBE],
+        WSL_PROBE_TIMEOUT_MS,
+        {
+          ...this.getEnvironment(),
+          WSL_UTF8: '1'
+        }
+      )
+      const distribution = /^DEEPCHAT_WSL:([^\r\n]+)$/.exec(stdout.trimEnd())?.[1]
+      if (distribution) return { supported: true, available: true, distribution }
+    } catch {
+      // execFile rejects on a non-zero exit, launch failure, or timeout.
+    }
+    return { supported: true, available: false, error: 'unavailable' }
   }
 
   async checkGitBash(options: { forceRefresh?: boolean } = {}): Promise<GitBashAvailability> {

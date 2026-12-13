@@ -15,9 +15,65 @@ import {
 import { createDeepChatOutputProjection } from '@/session/outputProjection'
 import { createSessionStatusProjection } from '@/session/sessionStatusProjection'
 import { noopHookObserver } from '../../../hook/hookObserverFixture'
+import { CommandShellService } from '@/agent/shared/process/commandShellService'
+import { DeepChatToolResolver } from '@/agent/shared/resources/toolResources'
+import * as generation from '@/agent/shared/generationSettings'
+import * as prompts from '@/agent/shared/resources/systemPromptBuilder'
+import { formatCommandShellPromptLine } from '@shared/commandShell'
 
 vi.unmock('fs')
 vi.unmock('node:fs')
+
+it('gives regular ACP sessions the same Windows shell prompt with WSL selected as with Auto', async () => {
+  let preference = 'auto'
+  const commandShell = new CommandShellService({
+    settings: { get: () => ({ preference }) } as never,
+    getPlatform: () => 'win32',
+    getEnvironment: () => ({})
+  })
+  vi.spyOn(generation, 'resolveSessionGenerationSettings').mockResolvedValue({
+    contextLength: 8192,
+    maxTokens: 1024,
+    systemPrompt: ''
+  } as never)
+  vi.spyOn(DeepChatToolResolver.prototype, 'loadToolDefinitionsForSession').mockResolvedValue([])
+  vi.spyOn(prompts, 'buildSystemPromptWithSkills').mockImplementation(async (_, options) =>
+    formatCommandShellPromptLine(options.commandShell)
+  )
+  try {
+    const { promptResources } = createAcpCompatibilityDependencies(
+      {
+        commandShell,
+        sessionStore: {
+          get: () => ({ provider_id: 'acp', model_id: 'fixture' }),
+          getSummaryState: () => ({}),
+          getOrchestrationPolicy: () => ({})
+        },
+        skillSettings: { isEnabled: () => false },
+        traceSettings: { isEnabled: () => false }
+      } as never,
+      {
+        runtime: {},
+        session: { sessionId: 'acp', descriptor: { id: 'fixture' }, workdir: '/workspace' }
+      } as never
+    )
+    const prompt = async () =>
+      (
+        await promptResources.resolve({
+          scope: 'regular',
+          content: { text: 'hello' },
+          workdir: '/workspace'
+        } as never)
+      ).sections.configured
+    const auto = await prompt()
+    expect(auto).toContain('Command Prompt')
+    preference = 'wsl'
+    expect(commandShell.getConfig().preference).toBe('wsl')
+    expect(await prompt()).toBe(auto)
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
 
 describeIfNativeSqlite('Direct ACP host assembly', () => {
   it('sends, cancels and restores durable history without a DeepChat loop or recovery pass', async () => {

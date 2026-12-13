@@ -70,7 +70,8 @@ import {
 import {
   CMD_COMMAND_SHELL,
   POSIX_COMMAND_SHELL,
-  WINDOWS_POWERSHELL_COMMAND_SHELL
+  WINDOWS_POWERSHELL_COMMAND_SHELL,
+  WSL_COMMAND_SHELL
 } from '../../../../helpers/commandShell'
 
 class MockStream extends EventEmitter {
@@ -281,6 +282,14 @@ describe('BackgroundExecSessionManager', () => {
       status: 'done',
       exitCode: 0
     })
+  })
+
+  it('rejects WSL before starting a desktop background process on Windows', async () => {
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+    await expect(
+      manager.start('conv-1', 'pwd', '/workspace', { commandShell: WSL_COMMAND_SHELL, timeout: 0 })
+    ).rejects.toMatchObject({ name: 'CommandShellUnavailableError', profile: 'wsl' })
+    expect(spawn).not.toHaveBeenCalled()
   })
 
   it.each([

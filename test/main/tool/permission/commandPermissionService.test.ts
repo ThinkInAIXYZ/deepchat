@@ -8,8 +8,10 @@ import {
   CMD_COMMAND_SHELL,
   GIT_BASH_COMMAND_SHELL,
   POSIX_COMMAND_SHELL,
-  WINDOWS_POWERSHELL_COMMAND_SHELL
+  WINDOWS_POWERSHELL_COMMAND_SHELL,
+  WSL_COMMAND_SHELL
 } from '../../../helpers/commandShell'
+import { ResolvedCommandShellSchema } from '@shared/commandShell'
 
 const checkPosix = (
   service: CommandPermissionService,
@@ -26,6 +28,16 @@ const checkGitBash = (
 ) => service.checkPermission(conversationId, command, GIT_BASH_COMMAND_SHELL, oneShotGrantId)
 
 describe('CommandPermissionService', () => {
+  it('keeps session approvals separate for Git Bash and WSL despite their shared dialect', () => {
+    const service = new CommandPermissionService()
+    const wsl = ResolvedCommandShellSchema.parse(WSL_COMMAND_SHELL)
+    const command = 'git status'
+    service.approve('conv', checkGitBash(service, 'conv', command).signature, true)
+    const next = service.checkPermission('conv', command, wsl)
+    expect(next).toMatchObject({ signature: 'wsl:git status', allowed: false })
+    expect(checkGitBash(service, 'conv', command).allowed).toBe(true)
+  })
+
   it('allows whitelisted commands without approval', () => {
     const service = new CommandPermissionService()
     const result = checkPosix(service, 'conv-1', 'ls -la')

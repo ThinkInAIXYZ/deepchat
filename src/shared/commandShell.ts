@@ -8,7 +8,8 @@ export const AgentCommandShellPreferenceSchema = z.enum([
   'windows-powershell',
   'powershell-core',
   'cmd',
-  'git-bash'
+  'git-bash',
+  'wsl'
 ])
 
 export const AgentCommandShellConfigSchema = z
@@ -26,11 +27,12 @@ export const CommandShellProfileSchema = z.enum([
   'cmd',
   'windows-powershell',
   'powershell-core',
-  'git-bash'
+  'git-bash',
+  'wsl'
 ])
 
 export const CommandShellDialectSchema = z.enum(['posix', 'cmd', 'powershell'])
-export const CommandShellPathStyleSchema = z.enum(['native', 'win32', 'msys'])
+export const CommandShellPathStyleSchema = z.enum(['native', 'win32', 'msys', 'wsl'])
 
 const ResolvedPosixCommandShellSchema = z.object({
   profile: z.literal('posix'),
@@ -104,6 +106,15 @@ const ResolvedGitBashCommandShellSchema = z.object({
   displayName: z.literal('Git Bash')
 })
 
+const ResolvedWslCommandShellSchema = z.object({
+  profile: z.literal('wsl'),
+  dialect: z.literal('posix'),
+  pathStyle: z.literal('wsl'),
+  executable: z.string().regex(/^[a-z]:\\.+\\System32\\wsl\.exe$/i),
+  args: z.tuple([z.literal('--exec'), z.literal('bash'), z.literal('-lc')]),
+  displayName: z.literal('WSL')
+})
+
 export const ResolvedCommandShellSchema = z.discriminatedUnion('profile', [
   ResolvedPosixCommandShellSchema,
   ResolvedBashCommandShellSchema,
@@ -112,7 +123,8 @@ export const ResolvedCommandShellSchema = z.discriminatedUnion('profile', [
   ResolvedCmdCommandShellSchema,
   ResolvedWindowsPowerShellSchema,
   ResolvedPowerShellCoreSchema,
-  ResolvedGitBashCommandShellSchema
+  ResolvedGitBashCommandShellSchema,
+  ResolvedWslCommandShellSchema
 ])
 
 export const GitBashResolutionSourceSchema = z.enum(['override', 'common-path', 'git-path'])
@@ -142,6 +154,25 @@ export const GitBashAvailabilitySchema = z.union([
   })
 ])
 
+export const WslAvailabilitySchema = z.union([
+  z.object({
+    supported: z.literal(true),
+    available: z.literal(true),
+    distribution: z.string().min(1)
+  }),
+  z.object({
+    supported: z.literal(true),
+    available: z.literal(false),
+    error: z.enum(['not-installed', 'unavailable'])
+  }),
+  z.object({
+    supported: z.literal(false),
+    available: z.literal(false),
+    error: z.literal('unsupported-platform')
+  })
+])
+
+export type WslAvailability = z.infer<typeof WslAvailabilitySchema>
 export type AgentCommandShellPreference = z.infer<typeof AgentCommandShellPreferenceSchema>
 export type AgentCommandShellConfig = z.infer<typeof AgentCommandShellConfigSchema>
 export type CommandShellProfile = z.infer<typeof CommandShellProfileSchema>
@@ -199,6 +230,8 @@ function commandShellDialectHint(shell: ResolvedCommandShell): string {
       return 'It supports && and ||.'
     case 'git-bash':
       return 'Use POSIX syntax. Use Windows-native paths with file tools; MSYS drive paths such as /c/... are for shell commands.'
+    case 'wsl':
+      return 'Commands run in bash in the default WSL distribution, starting in the translated workspace directory. Use Linux paths such as /mnt/c/... in shell commands. Use Windows paths for read, write, and edit. Include .exe when invoking Windows programs.'
     case 'fish':
       return FISH_DIALECT_HINT
     case 'posix':
