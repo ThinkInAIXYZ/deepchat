@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.0-beta.6 (2026-12-13)
+- Added XiuAI as a built-in OpenAI-compatible provider with chat model discovery and custom proxy support.
+- Preserved the first terminal Dim reader error so repeated waits report the original failure instead of a generic projection error.
+- 新增 XiuAI 内置 OpenAI 兼容服务商，支持聊天模型发现与自定义代理地址。
+- 保留 Dim reader 的首个终止错误，重复等待时会报告原始故障，而不再是通用的投影错误。
+
 ## v1.2.0-beta.5 (2026-12-12)
 - Added Airub as a built-in OpenAI-compatible provider with chat model discovery.
 - Added an optional TinyFish MCP server preset for web search, page reading, and browser automation with OAuth sign-in.
