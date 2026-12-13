@@ -246,9 +246,14 @@ export class DimSessionConnection {
   }
 
   private async catchUp(): Promise<void> {
+    // Native hosts register both methods together. Avoid relaying large pages through the JS plugin.
+    const historyMethod =
+      this.subscriptionNamespace === 'deepchat.native_events'
+        ? 'deepchat.native_storage.history'
+        : 'deepchat.storage.history'
     let through: string | undefined
     while (!this.stopped) {
-      const page = await this.client.call<HistoryPage>('deepchat.storage.history', {
+      const page = await this.client.call<HistoryPage>(historyMethod, {
         ...this.ref,
         after: this.cursor,
         limit: 200,

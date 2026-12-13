@@ -190,14 +190,14 @@ it('keeps the generic stop error when the reader was closed without a terminal f
   expect(errors).toEqual([])
 })
 
-it('prefers native desktop event subscriptions and falls back to host subscriptions on unknown_method', async () => {
+it('reads native history directly and uses plugin history for legacy subscriptions', async () => {
   const history: DimEvent[] = []
   const methods: string[] = []
   class NativeClient extends EventEmitter {
     async call<T>(method: string, params: JsonValue = {}): Promise<T> {
       methods.push(method)
       if (method === 'deepchat.native_events.subscribe') return { watchId: 'native-watch' } as T
-      if (method === 'deepchat.storage.history') {
+      if (method === 'deepchat.native_storage.history') {
         const { after } = params as { after: string }
         return {
           through: history.at(-1)?.sequence ?? 0,
@@ -236,6 +236,8 @@ it('prefers native desktop event subscriptions and falls back to host subscripti
   expect(methods).toContain('deepchat.native_events.subscribe')
   expect(methods).toContain('deepchat.native_events.unsubscribe')
   expect(methods).not.toContain('deepchat.host.subscribe')
+  expect(methods).toContain('deepchat.native_storage.history')
+  expect(methods).not.toContain('deepchat.storage.history')
 
   const fallbackMethods: string[] = []
   class LegacyClient extends EventEmitter {
@@ -260,4 +262,6 @@ it('prefers native desktop event subscriptions and falls back to host subscripti
   expect(fallbackMethods).toContain('deepchat.native_events.subscribe')
   expect(fallbackMethods).toContain('deepchat.host.subscribe')
   expect(fallbackMethods).toContain('deepchat.host.unsubscribe')
+  expect(fallbackMethods).toContain('deepchat.storage.history')
+  expect(fallbackMethods).not.toContain('deepchat.native_storage.history')
 })
