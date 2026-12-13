@@ -16,11 +16,11 @@ const FIXED_TEMPERATURE_MODELS = new Set([
 // Moonshot entries with `"temperature": false`, but gateway providers publish
 // the same models without that flag, and persisted sessions keep the 0.6
 // default, so recognition has to key off the model identity itself. Routing
-// tiers (`fast`, `spot`, `batch`, `free`) serve the same weights and inherit the
-// same constraint.
-const KIMI_K3_ROUTING_SUFFIXES = ['-batch', '-free', '-fast', '-spot', '-latest']
+// tiers (`fast`, `spot`, `batch`, `free`, `cloud`) and snapshot ids serve the
+// same weights and inherit the same constraint.
+const KIMI_K3_ROUTING_SUFFIXES = ['-batch', '-free', '-fast', '-spot', '-latest', '-cloud']
 const KIMI_K3_FAMILY_BASE_MODEL_ID =
-  /^(?:coding-)?kimi-k3(?:-1)?(?:-pro(?:-(?:prime|flex|us|highspeed))?)?$/
+  /^(?:coding-)?kimi-k3(?:-1)?(?:-pro(?:-(?:prime|flex|us|highspeed))?)?(?:-\d{4,8})?$/
 
 const stripKimiK3RoutingSuffixes = (canonicalModelId: string): string => {
   let strippedModelId = canonicalModelId

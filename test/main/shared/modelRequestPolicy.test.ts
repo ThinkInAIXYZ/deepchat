@@ -39,7 +39,9 @@ describe('moonshot Kimi temperature policy', () => {
     ['aihubmix', 'coding-kimi-k3.1-pro'],
     ['new-api', 'kimi_k3_1_pro'],
     ['new-api', 'kimi-k3.1'],
-    ['custom', 'kimi-k3-fast']
+    ['custom', 'kimi-k3-fast'],
+    ['ollama', 'kimi-k3:cloud'],
+    ['doubao', 'kimi-k3-1-pro-261024']
   ])(
     'omits temperature for every K3.1 identity regardless of catalog flags: %s/%s',
     (providerId, modelId) => {
@@ -58,8 +60,7 @@ describe('moonshot Kimi temperature policy', () => {
     'not-kimi-k3-model',
     'kimi-k3:thinking',
     'coding-kimi-k3-preview',
-    'kimi-k3-1-pro-abliterated',
-    'kimi-k3-1-pro-261024'
+    'kimi-k3-1-pro-abliterated'
   ])('does not apply K3 policy to substring or variant matches: %s', (modelId) => {
     expect(isKimiK3ModelId(modelId)).toBe(false)
     expect(resolveModelRequestPolicy('new-api', modelId, false)).toEqual({
