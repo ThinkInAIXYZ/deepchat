@@ -24,7 +24,6 @@ import { GITHUB_COPILOT_CHAT_HEADERS } from '@/provider/auth/githubCopilotProtoc
 import { resolveVertexSettings } from '@/provider/vertexSettings'
 import { CHATGPT_API_BASE_URL } from '@/provider/auth/chatgpt/constants'
 import {
-  normalizeAmuxBaseUrl,
   normalizeAnthropicBaseUrl,
   normalizeAzureBaseUrl,
   normalizeGeminiBaseUrl,
@@ -537,7 +536,6 @@ export class DimModelCatalog {
           : '')
     ).replace(/\/+$/, '')
     if (isChatGPT(provider)) baseUrl = CHATGPT_API_BASE_URL
-    if (isAmuxAi(provider)) baseUrl = normalizeAmuxBaseUrl(provider.baseUrl)
     if (kind === 'gemini') baseUrl = normalizeGeminiBaseUrl(provider.baseUrl)
     if (kind === 'anthropic' && !baseUrl.endsWith('/messages'))
       baseUrl = normalizeAnthropicBaseUrl(provider.baseUrl)
@@ -601,9 +599,6 @@ export class DimModelCatalog {
 
 function isChatGPT(provider: LLM_PROVIDER): boolean {
   return provider.id === 'chatgpt' || provider.apiType === 'chatgpt'
-}
-function isAmuxAi(provider: LLM_PROVIDER): boolean {
-  return provider.id.trim().toLowerCase() === 'amuxai'
 }
 function isBedrock(provider: LLM_PROVIDER): boolean {
   return provider.apiType === 'aws-bedrock' || provider.id === 'aws-bedrock'
