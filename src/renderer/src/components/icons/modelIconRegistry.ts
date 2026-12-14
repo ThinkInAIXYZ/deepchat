@@ -83,6 +83,7 @@ import bf16Icon from '@/assets/llm-icons/bf16.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
+import assetfeedIcon from '@/assets/llm-icons/assetfeed.svg?url'
 import cysuoIcon from '@/assets/llm-icons/cysuo.svg?url'
 import topxaiIcon from '@/assets/llm-icons/topxai.svg?url'
 import lunomiIcon from '@/assets/llm-icons/lunomi.svg?url'
@@ -272,6 +273,7 @@ export const modelIcons = {
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
+  assetfeed: assetfeedIcon,
   cysuo: cysuoIcon,
   topxai: topxaiIcon,
   lunomi: lunomiIcon,
@@ -383,6 +385,7 @@ const monoIconUrls = new Set<string>([
   straitlyIcon,
   lazuIcon,
   impactRelayIcon,
+  assetfeedIcon,
   obscurifyIcon,
   demonrouteColorIcon,
   githubColorIcon,

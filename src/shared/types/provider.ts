@@ -307,7 +307,9 @@ export interface ProviderRuntimePort {
     providerId: string,
     modelId: string,
     texts: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    purpose?: 'query' | 'document',
+    dimensions?: number
   ): Promise<number[][]>
   getDimensions(
     providerId: string,

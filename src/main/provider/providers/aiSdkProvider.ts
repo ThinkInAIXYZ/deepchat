@@ -754,6 +754,24 @@ export class AiSdkProvider extends BaseLLMProvider {
             description: typeof model.description === 'string' ? model.description : undefined
           }))
       }
+      case 'assetfeed': {
+        // The catalog also lists an OCR model served only through non-streaming
+        // chat completions; it cannot back a chat session, so it is not listed.
+        const response = await this.fetchOpenAIModelRecords({
+          timeout: this.getModelFetchTimeout()
+        })
+        return response.flatMap((model): MODEL_META[] => {
+          const id = typeof model.id === 'string' ? model.id : ''
+          const type = id.includes('embed')
+            ? ModelType.Embedding
+            : id.includes('rerank')
+              ? ModelType.Rerank
+              : undefined
+          return type
+            ? [{ id, name: id, group: type, providerId: this.provider.id, isCustom: false, type }]
+            : []
+        })
+      }
       case 'greenpt': {
         const response = await this.fetchOpenAIModelRecords({
           timeout: this.getModelFetchTimeout()
@@ -2236,8 +2254,67 @@ export class AiSdkProvider extends BaseLLMProvider {
     }
   }
 
+  // Key check only; knowledge-base and memory embeddings go through the native embedding host.
+  public async embedAssetFeed(
+    modelId: string,
+    texts: string[],
+    options: { inputType?: 'query' | 'document'; dimensions?: number; signal?: AbortSignal } = {}
+  ): Promise<number[][]> {
+    const credentialError = this.validateCredentials('api-key')
+    if (credentialError) throw new Error(credentialError)
+    const baseUrl = this.provider.baseUrl.replace(/\/+$/, '')
+    const payload = await this.requestProviderJson<{
+      data?: Array<{ index?: number; embedding?: number[] }>
+    }>(
+      `${baseUrl}/embeddings`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          model: modelId,
+          input: texts,
+          ...(options.dimensions ? { dimensions: options.dimensions } : {}),
+          ...(options.inputType ? { input_type: options.inputType } : {})
+        })
+      },
+      { timeout: 60_000, signal: options.signal }
+    )
+    const rows = [...(payload?.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+    if (rows.length !== texts.length || rows.some((row) => !Array.isArray(row.embedding))) {
+      throw new Error('Invalid AssetFeed embeddings response')
+    }
+    const vectors = rows.map((row) => row.embedding as number[])
+    const expected = options.dimensions ?? vectors[0]?.length
+    if (
+      vectors.some(
+        (vector) =>
+          !vector.length ||
+          vector.length !== expected ||
+          vector.some((value) => !Number.isFinite(value))
+      )
+    )
+      throw new Error('Invalid AssetFeed embedding dimensions')
+    return vectors
+  }
+
   public async check(): Promise<{ isOk: boolean; errorMsg: string | null }> {
     switch (this.definition.checkStrategy) {
+      case 'embed-probe':
+        try {
+          await this.embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['ping'], {
+            inputType: 'query',
+            dimensions: 256
+          })
+          return { isOk: true, errorMsg: null }
+        } catch (error) {
+          const status = error instanceof ProviderHttpError ? error.status : undefined
+          return {
+            isOk: false,
+            errorMsg:
+              status === 401 || status === 403
+                ? `Authentication failed (HTTP ${status}): check the API key`
+                : toErrorMessage(error, 'Provider check failed')
+          }
+        }
       case 'key-status':
         try {
           const keyStatus = await this.getKeyStatus()

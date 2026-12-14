@@ -27,6 +27,10 @@ export interface DimModelParameters {
   reasoning?: JsonObject
   providerOptions?: JsonObject
 }
+export interface DimEmbeddingOptions {
+  inputType?: 'query' | 'document'
+  dimensions?: number
+}
 export interface DimAuxiliaryReply {
   text: string
   stopReason: 'end_turn' | 'max_tokens' | 'stop_sequence'
@@ -87,7 +91,8 @@ export class DimModelBridge {
   async embed(
     model: DimModelId,
     values: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options: DimEmbeddingOptions = {}
   ): Promise<{ vectors: number[][] }> {
     signal?.throwIfAborted()
     const client = await this.host.openConnection()
@@ -97,7 +102,12 @@ export class DimModelBridge {
       signal?.throwIfAborted()
       return await client.call(
         'deepchat.native_embeddings.embed',
-        { model: { ...model }, values },
+        {
+          model: { ...model },
+          values,
+          ...(options.inputType ? { inputType: options.inputType } : {}),
+          ...(options.dimensions ? { dimensions: options.dimensions } : {})
+        },
         30 * 60 * 1000
       )
     } catch (error) {
