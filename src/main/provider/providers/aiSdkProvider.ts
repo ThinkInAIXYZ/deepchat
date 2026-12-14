@@ -123,6 +123,17 @@ function toPositiveFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
+function chatGPTEfforts(levels: unknown): MODEL_META['reasoningEffortOptions'] {
+  if (!Array.isArray(levels)) return undefined
+  const efforts = levels
+    .map((level: unknown) =>
+      level && typeof level === 'object' && 'effort' in level ? level.effort : level
+    )
+    .filter(isReasoningEffort)
+  // An empty list disables reasoning. Unknown levels leave the catalog fallback intact.
+  return efforts.length || !levels.length ? [...new Set(efforts)] : undefined
+}
+
 const NON_CHAT_MODEL_ID_PATTERNS = [
   'embed',
   'rerank',
@@ -678,14 +689,10 @@ export class AiSdkProvider extends BaseLLMProvider {
           typeof record.display_name === 'string' && record.display_name.trim()
             ? record.display_name.trim()
             : id
-        const contextLength =
-          typeof record.context_window === 'number' && record.context_window > 0
-            ? record.context_window
-            : undefined
+        const contextLength = toPositiveFiniteNumber(record.context_window)
+        const description = typeof record.description === 'string' ? record.description.trim() : ''
         const modalities = Array.isArray(record.input_modalities) ? record.input_modalities : null
-        const reasoningLevels = Array.isArray(record.supported_reasoning_levels)
-          ? record.supported_reasoning_levels
-          : null
+        const efforts = chatGPTEfforts(record.supported_reasoning_levels)
         return [
           {
             id,
@@ -695,9 +702,15 @@ export class AiSdkProvider extends BaseLLMProvider {
             isCustom: false,
             type: ModelType.Chat,
             functionCall: true,
+            ...(description ? { description } : {}),
             ...(contextLength ? { contextLength } : {}),
             ...(modalities ? { vision: modalities.includes('image') } : {}),
-            ...(reasoningLevels ? { reasoning: reasoningLevels.length > 0 } : {})
+            ...(efforts
+              ? {
+                  reasoning: efforts.some((effort) => effort !== 'none'),
+                  reasoningEffortOptions: efforts
+                }
+              : {})
           } satisfies MODEL_META
         ]
       })
