@@ -109,15 +109,95 @@ pub enum ChatAction {
         after: u64,
     },
     ListMcpServers,
+    SaveMcpServer {
+        id: String,
+        transport: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<std::collections::BTreeMap<String, String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headers: Option<std::collections::BTreeMap<String, String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bearer_token: Option<String>,
+        enabled: bool,
+    },
+    SetMcpServerEnabled {
+        id: String,
+        enabled: bool,
+    },
+    DeleteMcpServer {
+        id: String,
+    },
     ListProviders,
     SaveProvider {
         id: Option<String>,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        driver_kind: Option<String>,
         base_url: String,
         model_id: String,
         api_key: Option<String>,
         supports_image_input: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supports_tool_calling: Option<bool>,
         context_window: Option<u64>,
+    },
+    DeleteProvider {
+        id: String,
+    },
+    DeleteProviderModel {
+        provider_id: String,
+        model_id: String,
+    },
+    ProbeProvider {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        driver_kind: Option<String>,
+        base_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key: Option<String>,
+    },
+    ListProviderCatalog,
+    UpdateProviderConfig {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key: Option<String>,
+        #[serde(default)]
+        clear_api_key: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+    },
+    SetProviderEnabledModels {
+        provider_id: String,
+        model_ids: Vec<String>,
+    },
+    RefreshProviderModels {
+        provider_id: String,
+    },
+    ImportElectronData {
+        source_dir: String,
+        #[serde(default = "default_true")]
+        include_providers: bool,
+        #[serde(default = "default_true")]
+        include_mcp: bool,
+        #[serde(default = "default_true")]
+        include_agents: bool,
+        #[serde(default = "default_true")]
+        include_sessions: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_sessions: Option<u32>,
     },
     ListAgents,
     AgentProfile {
@@ -146,12 +226,16 @@ pub enum ChatAction {
         enabled: bool,
     },
     ListSessions,
+    RemoveWorkspaceProject { workspace_id: uuid::Uuid, path: String },
+    RemovedWorkspaceProjects { workspace_ids: Vec<uuid::Uuid> },
     CreateSession {
         cwd: String,
         model: Option<ChatModel>,
         agent_id: Option<String>,
         #[serde(default)]
         allows_questions: bool,
+        #[serde(default)]
+        enable_agent_tools: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         workspace_listing: Option<crate::desktop_workspace_tool::DirectoryIdentity>,
     },
@@ -166,6 +250,28 @@ pub enum ChatAction {
     SetSessionModel {
         session_id: String,
         model: ChatModel,
+    },
+    SessionSettings {
+        session_id: String,
+        branch_id: String,
+    },
+    ConfigureSession {
+        session_id: String,
+        branch_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temperature: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_p: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<String>,
+        #[serde(default)]
+        replace: bool,
     },
     DeleteSession {
         session_id: String,
@@ -209,6 +315,11 @@ pub enum ChatAction {
     ContextUsage {
         session_id: String,
         branch_id: String,
+    },
+    ListMemoryViews {
+        session_id: String,
+        branch_id: String,
+        agent_id: String,
     },
     SubmissionReceipt {
         session_id: String,
@@ -300,6 +411,11 @@ pub enum ChatAction {
         approval_id: String,
         review_id: String,
     },
+    AllowApproval {
+        session_id: String,
+        branch_id: String,
+        approval_id: String,
+    },
     DenyApproval {
         session_id: String,
         branch_id: String,
@@ -345,12 +461,15 @@ impl ChatAction {
             Self::RenameSession { session_id, .. }
             | Self::SetSessionArchived { session_id, .. }
             | Self::SetSessionModel { session_id, .. }
+            | Self::SessionSettings { session_id, .. }
+            | Self::ConfigureSession { session_id, .. }
             | Self::DeleteSession { session_id }
             | Self::ForkForResend { session_id, .. }
             | Self::ForkForRetry { session_id, .. }
             | Self::BranchFromReply { session_id, .. }
             | Self::History { session_id, .. }
             | Self::ContextUsage { session_id, .. }
+            | Self::ListMemoryViews { session_id, .. }
             | Self::SubmissionReceipt { session_id, .. }
             | Self::BeginCompaction { session_id, .. }
             | Self::CompactionStatus { session_id, .. }
@@ -367,17 +486,31 @@ impl ChatAction {
             | Self::RespondToQuestion { session_id, .. }
             | Self::ReviewWorkspaceApproval { session_id, .. }
             | Self::AllowWorkspaceApproval { session_id, .. }
+            | Self::AllowApproval { session_id, .. }
             | Self::DenyApproval { session_id, .. } => Some(session_id),
             Self::AcpConversations { .. }
             | Self::AcpTurns { .. }
             | Self::ListMcpServers
+            | Self::SaveMcpServer { .. }
+            | Self::SetMcpServerEnabled { .. }
+            | Self::DeleteMcpServer { .. }
             | Self::ListProviders
             | Self::SaveProvider { .. }
+            | Self::DeleteProvider { .. }
+            | Self::DeleteProviderModel { .. }
+            | Self::ProbeProvider { .. }
+            | Self::ListProviderCatalog
+            | Self::UpdateProviderConfig { .. }
+            | Self::SetProviderEnabledModels { .. }
+            | Self::RefreshProviderModels { .. }
+            | Self::ImportElectronData { .. }
             | Self::ListAgents
             | Self::AgentProfile { .. }
             | Self::CreateAgent { .. }
             | Self::UpdateAgent { .. }
             | Self::SetAgentEnabled { .. }
+            | Self::RemoveWorkspaceProject { .. }
+            | Self::RemovedWorkspaceProjects { .. }
             | Self::ListSessions
             | Self::CreateSession { .. }
             | Self::ReplaceHistory { .. }
@@ -391,18 +524,33 @@ impl ChatAction {
             Self::AcpConversations { .. } => ChatResultKind::AcpConversations,
             Self::AcpTurns { .. } => ChatResultKind::AcpTurns,
             Self::ListMcpServers => ChatResultKind::ListMcpServers,
+            Self::SaveMcpServer { .. } => ChatResultKind::SaveMcpServer,
+            Self::SetMcpServerEnabled { .. } => ChatResultKind::SetMcpServerEnabled,
+            Self::DeleteMcpServer { .. } => ChatResultKind::DeleteMcpServer,
             Self::ListProviders => ChatResultKind::ListProviders,
             Self::SaveProvider { .. } => ChatResultKind::SaveProvider,
+            Self::DeleteProvider { .. } => ChatResultKind::DeleteProvider,
+            Self::DeleteProviderModel { .. } => ChatResultKind::DeleteProviderModel,
+            Self::ProbeProvider { .. } => ChatResultKind::ProbeProvider,
+            Self::ListProviderCatalog => ChatResultKind::ListProviderCatalog,
+            Self::UpdateProviderConfig { .. } => ChatResultKind::UpdateProviderConfig,
+            Self::SetProviderEnabledModels { .. } => ChatResultKind::SetProviderEnabledModels,
+            Self::RefreshProviderModels { .. } => ChatResultKind::RefreshProviderModels,
+            Self::ImportElectronData { .. } => ChatResultKind::ImportElectronData,
             Self::ListAgents => ChatResultKind::ListAgents,
             Self::AgentProfile { .. } => ChatResultKind::AgentProfile,
             Self::CreateAgent { .. } => ChatResultKind::CreateAgent,
             Self::UpdateAgent { .. } => ChatResultKind::UpdateAgent,
             Self::SetAgentEnabled { .. } => ChatResultKind::SetAgentEnabled,
+            Self::RemoveWorkspaceProject { .. } => ChatResultKind::RemoveWorkspaceProject,
+            Self::RemovedWorkspaceProjects { .. } => ChatResultKind::RemovedWorkspaceProjects,
             Self::ListSessions => ChatResultKind::ListSessions,
             Self::CreateSession { .. } => ChatResultKind::CreateSession,
             Self::RenameSession { .. } => ChatResultKind::RenameSession,
             Self::SetSessionArchived { .. } => ChatResultKind::SetSessionArchived,
             Self::SetSessionModel { .. } => ChatResultKind::SetSessionModel,
+            Self::SessionSettings { .. } => ChatResultKind::SessionSettings,
+            Self::ConfigureSession { .. } => ChatResultKind::ConfigureSession,
             Self::DeleteSession { .. } => ChatResultKind::DeleteSession,
             Self::ForkForResend { .. } => ChatResultKind::ForkForResend,
             Self::ForkForRetry { .. } => ChatResultKind::ForkForRetry,
@@ -412,6 +560,7 @@ impl ChatAction {
             Self::SubmitHistoryReplacement { .. } => ChatResultKind::SubmitHistoryReplacement,
             Self::History { .. } => ChatResultKind::History,
             Self::ContextUsage { .. } => ChatResultKind::ContextUsage,
+            Self::ListMemoryViews { .. } => ChatResultKind::ListMemoryViews,
             Self::SubmissionReceipt { .. } => ChatResultKind::SubmissionReceipt,
             Self::BeginCompaction { .. } => ChatResultKind::BeginCompaction,
             Self::CompactionStatus { .. } => ChatResultKind::CompactionStatus,
@@ -428,6 +577,7 @@ impl ChatAction {
             Self::RespondToQuestion { .. } => ChatResultKind::RespondToQuestion,
             Self::ReviewWorkspaceApproval { .. } => ChatResultKind::ReviewWorkspaceApproval,
             Self::AllowWorkspaceApproval { .. } => ChatResultKind::AllowWorkspaceApproval,
+            Self::AllowApproval { .. } => ChatResultKind::AllowApproval,
             Self::DenyApproval { .. } => ChatResultKind::DenyApproval,
         }
     }
@@ -438,6 +588,10 @@ impl ChatAction {
 pub struct ChatModel {
     pub provider_id: String,
     pub model_id: String,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn present_model<'de, D: serde::Deserializer<'de>>(
@@ -461,18 +615,33 @@ pub enum ChatResultKind {
     AcpConversations,
     AcpTurns,
     ListMcpServers,
+    SaveMcpServer,
+    SetMcpServerEnabled,
+    DeleteMcpServer,
     ListProviders,
     SaveProvider,
+    DeleteProvider,
+    DeleteProviderModel,
+    ProbeProvider,
+    ListProviderCatalog,
+    UpdateProviderConfig,
+    SetProviderEnabledModels,
+    RefreshProviderModels,
+    ImportElectronData,
     ListAgents,
     AgentProfile,
     CreateAgent,
     UpdateAgent,
     SetAgentEnabled,
     ListSessions,
+    RemoveWorkspaceProject,
+    RemovedWorkspaceProjects,
     CreateSession,
     RenameSession,
     SetSessionArchived,
     SetSessionModel,
+    SessionSettings,
+    ConfigureSession,
     DeleteSession,
     ForkForResend,
     ForkForRetry,
@@ -482,6 +651,7 @@ pub enum ChatResultKind {
     SubmitHistoryReplacement,
     History,
     ContextUsage,
+    ListMemoryViews,
     SubmissionReceipt,
     BeginCompaction,
     CompactionStatus,
@@ -498,6 +668,7 @@ pub enum ChatResultKind {
     RespondToQuestion,
     ReviewWorkspaceApproval,
     AllowWorkspaceApproval,
+    AllowApproval,
     DenyApproval,
 }
 
@@ -634,9 +805,13 @@ impl<'a> Session<'a> {
             return false;
         }
         match action {
+            ChatAction::RemoveWorkspaceProject { .. } | ChatAction::RemovedWorkspaceProjects { .. } => {
+                generation.is_none() && self.granted("chat_workspace_projects")
+            }
             ChatAction::AcpConversations { .. } | ChatAction::AcpTurns { .. } => {
                 generation.is_none() && self.granted(ACP_HISTORY)
             }
+            ChatAction::ListMemoryViews { .. } => generation.is_some() && self.granted(MEMORY_VIEWS),
             _ => true,
         }
     }
@@ -689,6 +864,7 @@ fn unauthorized() -> Response {
 
 const MCP_CATALOG_READ_ONCE: &str = "mcp_catalog_read_once";
 const ACP_HISTORY: &str = "acp_history";
+const MEMORY_VIEWS: &str = "chat_memory_views";
 
 fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
@@ -725,9 +901,11 @@ fn handle_handshake(request: HandshakeRequest, events_enabled: bool) -> Response
         capabilities.extend([
             "chat".into(),
             "mcp_catalog".into(),
+            MEMORY_VIEWS.into(),
             "chat_history_replacement".into(),
             "chat_queue_reorder".into(),
             "chat_queue_steer".into(),
+            "chat_workspace_projects".into(),
         ]);
     }
     Response::Handshake(HandshakeResponse {
@@ -989,5 +1167,52 @@ mod tests {
     fn rejects_oversized_frame() {
         assert!(check_length(MAX_FRAME_BYTES as u32 + 1).is_err());
         assert!(decode_payload::<Request>(b"{\"kind\":\"nope\"}").is_err());
+    }
+
+    #[test]
+    fn mcp_read_once_scope_cannot_mutate_mcp_or_session_settings() {
+        let token = token();
+        let mut session = Session::new(&token, true);
+        let (_, close) = session.dispatch(Request::Handshake(HandshakeRequest {
+            protocol_version: PROTOCOL_VERSION,
+            product_version: "1".into(),
+            nonce: "nonce".into(),
+            capability_scope: vec![MCP_CATALOG_READ_ONCE.into()],
+            token: TOKEN.into(),
+        }));
+        assert!(!close);
+        assert!(session.reads_one_mcp_catalog(&ChatAction::ListMcpServers));
+        let write_mcp = ChatAction::SaveMcpServer {
+            id: "demo".into(),
+            transport: "stdio".into(),
+            command: Some("echo".into()),
+            args: None,
+            env: None,
+            cwd: None,
+            url: None,
+            headers: None,
+            bearer_token: None,
+            enabled: true,
+        };
+        assert!(!session.reads_one_mcp_catalog(&write_mcp));
+        assert!(!session.can_chat(&write_mcp, None));
+        assert!(!session.can_chat(
+            &ChatAction::DeleteMcpServer { id: "demo".into() },
+            None
+        ));
+        assert!(!session.can_chat(
+            &ChatAction::ConfigureSession {
+                session_id: "s".into(),
+                branch_id: "main".into(),
+                temperature: Some(0.5),
+                top_p: None,
+                max_tokens: None,
+                reasoning_effort: Some("high".into()),
+                tool_mode: None,
+                permission_mode: None,
+                replace: true,
+            },
+            None
+        ));
     }
 }

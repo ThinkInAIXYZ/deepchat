@@ -10,8 +10,8 @@ use std::{
 use uuid::Uuid;
 
 const FILE_NAME: &str = "native-acp-history.sqlite";
-const PROMPT_BYTES: usize = 32 * 1024;
-const REPLY_BYTES: usize = 256 * 1024;
+const PROMPT_BYTES: usize = 256 * 1024;
+const REPLY_BYTES: usize = 1024 * 1024;
 // SQLite application_id, ASCII "DACP".
 const APP_ID: i64 = 0x44414350;
 
@@ -104,6 +104,19 @@ pub(crate) struct AcpHistory {
 
 impl AcpHistory {
     pub(crate) fn create(home: &Path, agent: &str, conversation: &str) -> Result<Self, ()> {
+        Self::open_internal(home, agent, conversation, false)
+    }
+
+    pub(crate) fn open_or_create(home: &Path, agent: &str, conversation: &str) -> Result<Self, ()> {
+        Self::open_internal(home, agent, conversation, true)
+    }
+
+    fn open_internal(
+        home: &Path,
+        agent: &str,
+        conversation: &str,
+        allow_existing: bool,
+    ) -> Result<Self, ()> {
         if !valid_id(agent)
             || !valid_id(conversation)
             || home.canonicalize().map_err(|_| ())? != home
@@ -140,11 +153,32 @@ impl AcpHistory {
             }
             _ => return Err(()),
         }
-        tx.execute(
-            "INSERT INTO conversations(id,agent_id) VALUES(?1,?2)",
-            [conversation, agent],
-        )
-        .map_err(|_| ())?;
+        if allow_existing {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT agent_id FROM conversations WHERE id=?1",
+                    [conversation],
+                    |row| row.get(0),
+                )
+                .ok();
+            match existing {
+                Some(existing_agent) if existing_agent == agent => {}
+                Some(_) => return Err(()),
+                None => {
+                    tx.execute(
+                        "INSERT INTO conversations(id,agent_id) VALUES(?1,?2)",
+                        [conversation, agent],
+                    )
+                    .map_err(|_| ())?;
+                }
+            }
+        } else {
+            tx.execute(
+                "INSERT INTO conversations(id,agent_id) VALUES(?1,?2)",
+                [conversation, agent],
+            )
+            .map_err(|_| ())?;
+        }
         tx.commit().map_err(|_| ())?;
         Ok(Self {
             db,

@@ -263,7 +263,12 @@ fn main() {
     }
     let _ = GATEWAY.set(gateway);
     if let Some(pair) = forwarded.windows(2).find(|pair| pair[0] == "--home") {
-        let _ = PAYLOAD_ROOT.set(std::path::PathBuf::from(&pair[1]).join("deepchat-payloads"));
+        let home = std::path::PathBuf::from(&pair[1]);
+        #[cfg(target_os = "macos")]
+        if desktop_server::LAUNCH.get().is_some() {
+            desktop_chat::repair_imported_tool_history(&home);
+        }
+        let _ = PAYLOAD_ROOT.set(home.join("deepchat-payloads"));
     }
     if let Err(error) = dim_app_server::cli::process_entry(forwarded, None, install) {
         eprintln!("dim host failed: {error}");

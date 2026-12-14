@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ImportedTranscriptsSheet: View {
   let profile: Result<URL, Error>
 
+  @ObservedObject private var prefs = AppPreferences.shared
   @Environment(\.dismiss) private var dismiss
   @State private var entries: [ImportedTranscripts.Entry] = []
   @State private var selection: String?
@@ -15,15 +16,22 @@ struct ImportedTranscriptsSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Imported Transcripts").font(.title2.weight(.semibold))
-      Text("Keep read-only copies of DeepChat Markdown or text exports. They aren’t used as chat history or sent to a model.")
+      Text(verbatim: prefs.text("Imported Transcripts", zh: "导入的只读记录")).font(.title2.weight(.semibold))
+      Text(verbatim: prefs.text(
+        "Keep read-only copies of DeepChat Markdown or text exports. They aren’t used as chat history or sent to a model.",
+        zh: "用于离线保存导出的 Markdown 或纯文本对话副本，不会作为聊天历史发送给模型。"
+      ))
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       HSplitView {
         List(selection: $selection) {
           ForEach(entries) { entry in
             VStack(alignment: .leading, spacing: 2) {
-              if entry.title.isEmpty { Text("Untitled Transcript") } else { Text(verbatim: entry.title) }
+              if entry.title.isEmpty {
+                Text(verbatim: prefs.text("Untitled Transcript", zh: "未命名记录"))
+              } else {
+                Text(verbatim: entry.title)
+              }
               Text(entry.addedAt, style: .date).font(.caption).foregroundStyle(.secondary)
             }
             .lineLimit(2)
@@ -31,12 +39,14 @@ struct ImportedTranscriptsSheet: View {
           }
         }
         .frame(minWidth: 160, idealWidth: 200)
-        .accessibilityLabel("Imported Transcripts")
+        .accessibilityLabel(prefs.text("Imported Transcripts", zh: "导入的只读记录"))
         if let transcript, let selection {
           LiteralTranscriptView(text: transcript).id(selection)
             .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
         } else {
-          Text(entries.isEmpty ? "No imported transcripts" : "Select a transcript")
+          Text(verbatim: entries.isEmpty
+            ? prefs.text("No imported transcripts", zh: "暂无导入记录")
+            : prefs.text("Select a transcript", zh: "请选择一条记录"))
             .foregroundStyle(.secondary)
             .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -44,11 +54,11 @@ struct ImportedTranscriptsSheet: View {
       .frame(minHeight: 300)
       if let error { Text(verbatim: error).foregroundStyle(.secondary) }
       HStack {
-        Button("Import Transcript…", action: chooseTranscript).disabled(changing)
-        Button("Remove Copy…") { confirmingRemoval = true }.disabled(selection == nil || changing)
+        Button(prefs.text("Import Transcript…", zh: "导入记录…"), action: chooseTranscript).disabled(changing)
+        Button(prefs.text("Remove Copy…", zh: "移除副本…")) { confirmingRemoval = true }.disabled(selection == nil || changing)
         if changing { ProgressView().controlSize(.small) }
         Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(changing)
+        Button(prefs.text("Done", zh: "完成")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(changing)
       }
     }
     .padding(20)
@@ -70,17 +80,17 @@ struct ImportedTranscriptsSheet: View {
         if !Task.isCancelled, selection == id { self.error = error.localizedDescription }
       }
     }
-    .confirmationDialog("Remove this imported copy?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-      Button("Remove Copy", role: .destructive) { Task { await removeSelection() } }
+    .confirmationDialog(prefs.text("Remove this imported copy?", zh: "移除这条导入副本？"), isPresented: $confirmingRemoval, titleVisibility: .visible) {
+      Button(prefs.text("Remove Copy", zh: "移除副本"), role: .destructive) { Task { await removeSelection() } }
     } message: {
-      Text("The original file and any chats in DeepChat are unchanged.")
+      Text(verbatim: prefs.text("The original file and any chats in DeepChat are unchanged.", zh: "原始文件以及 DeepChat 中的对话都不会受到影响。"))
     }
     .interactiveDismissDisabled(changing)
   }
 
   private func chooseTranscript() {
     let panel = NSOpenPanel()
-    panel.title = NSLocalizedString("Choose a DeepChat Transcript Export", comment: "")
+    panel.title = prefs.text("Choose a DeepChat Transcript Export", zh: "选择导出的 DeepChat 记录文件")
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
     panel.resolvesAliases = false
@@ -139,7 +149,7 @@ private struct LiteralTranscriptView: NSViewRepresentable {
     viewer.isAutomaticDataDetectionEnabled = false
     viewer.font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
     viewer.textContainerInset = NSSize(width: 10, height: 10)
-    viewer.setAccessibilityLabel(NSLocalizedString("Transcript Text", comment: ""))
+    viewer.setAccessibilityLabel(AppPreferences.localized("Transcript Text", zh: "对话记录正文"))
     viewer.string = text
     return scroll
   }

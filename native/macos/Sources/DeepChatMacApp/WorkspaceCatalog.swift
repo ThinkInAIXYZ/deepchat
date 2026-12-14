@@ -205,6 +205,13 @@ struct WorkspaceCatalog {
     return entries
   }
 
+  func applyProjectRemovals(_ ids: Set<UUID>) throws -> [Entry] {
+    let entries = try load()
+    let remaining = entries.filter { !ids.contains($0.id) }
+    if remaining.count != entries.count { try save(remaining) }
+    return remaining
+  }
+
   private func save(_ entries: [Entry]) throws {
     do {
       let data = try JSONEncoder().encode(entries)

@@ -80,7 +80,15 @@ impl AdviseTool for Advice {
         if mode == "auto_approve"
             && !matches!(request.risk.as_deref(), Some("read_filesystem" | "session"))
         {
-            return Box::pin(review(self.session_id.clone(), request, cancel));
+            if super::GATEWAY.get().and_then(Option::as_ref).is_some() {
+                return Box::pin(review(self.session_id.clone(), request, cancel));
+            }
+            let auto = if request.decision == AdmissionDecision::Ask {
+                ToolAdviceReply::Allow
+            } else {
+                ToolAdviceReply::None
+            };
+            return Box::pin(async move { Ok(auto) });
         }
         let result = if mode == "default"
             && !matches!(request.risk.as_deref(), Some("read_filesystem" | "session"))

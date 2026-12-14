@@ -8,11 +8,13 @@ final class ChatStore: ObservableObject {
   @Published private(set) var workspaces: [WorkspaceCatalog.Entry]?
   @Published private(set) var workspaceError: String?
   @Published private(set) var workspaceListingSupported = false
+  @Published private(set) var workspaceRemovalSupported = false
   @Published private(set) var draftWorkspaceChoice: NewChatWorkspace?
   @Published private(set) var agents: [ChatAgent] = []
   @Published private(set) var selectedAgentID: String?
   @Published var historyAgentID: String?
   @Published private(set) var providers: [ChatProvider] = []
+  @Published private(set) var providerCatalog: [ChatCatalogProvider] = []
   @Published var selectedSessionID: String?
   @Published private(set) var draft = ""
   @Published private var draftErrors: [String: String] = [:]
@@ -44,6 +46,7 @@ final class ChatStore: ObservableObject {
   @Published private var unreadableQueueEdits: Set<String> = []
   @Published private(set) var checkingQueueEdit = false
   @Published private(set) var contextUsage: ChatContextUsage?
+  @Published private(set) var currentSessionSettings: ChatSessionSettings?
   @Published private var compactions: [String: Compaction] = [:]
   private var toolRows: [AgentToolRow.ID: AgentToolRow] = [:]
   @Published private(set) var ready = false
@@ -56,6 +59,7 @@ final class ChatStore: ObservableObject {
   @Published private var replacementStatuses: [String: ChatHistoryReplacement] = [:]
   @Published private var unreadableReplacements: Set<String> = []
   @Published private(set) var checkingReplacement = false
+  @Published private(set) var memoryViewsSupported = false
   @Published private(set) var historyReplacementSupported = false
   @Published private var historyIsComplete = false
   @Published private(set) var loadingHistory = true
@@ -66,6 +70,8 @@ final class ChatStore: ObservableObject {
   @Published var error: String?
 
   let host = LocalHost()
+  let acp = ACPChatStore()
+  private(set) var acpHistorySupported = false
   struct SessionScope: Hashable, Sendable {
     let id: String
     let generation: UInt64
@@ -99,7 +105,11 @@ final class ChatStore: ObservableObject {
 
   private func hostExited() {
     ready = false
+    acp.disconnect()
+    acpHistorySupported = false
     workspaceListingSupported = false
+    workspaceRemovalSupported = false
+    memoryViewsSupported = false
     historyReplacementSupported = false
     queueReorderSupported = false
     queueSteerSupported = false
@@ -115,7 +125,9 @@ final class ChatStore: ObservableObject {
     queueMoveTurnID = nil
     queueSteerTurnID = nil
     contextUsage = nil
-    error = NSLocalizedString("The DeepChat host stopped. Reconnect to continue.", comment: "")
+    currentSessionSettings = nil
+    providerCatalog = []
+    error = AppPreferences.localized("The DeepChat host stopped. Reconnect to continue.", zh: "DeepChat 本地宿主已停止，请重新连接以继续。")
   }
 
   var selectedSession: ChatSession? { sessions.first { $0.id == selectedSessionID } }
@@ -176,6 +188,7 @@ final class ChatStore: ObservableObject {
     queueMoveTurnID = nil
     queueSteerTurnID = nil
     contextUsage = nil
+    currentSessionSettings = nil
     cursor = 0
     failure = nil
     liveText = nil
@@ -248,7 +261,7 @@ final class ChatStore: ObservableObject {
       try NewAgentDrafts(profile: LocalHost.profileURL()).writeSidebarPins(ids)
       pinnedSessionIDs = ids
     } catch {
-      self.error = NSLocalizedString("Conversation pins could not be saved.", comment: "")
+      self.error = AppPreferences.localized("Conversation pins could not be saved.", zh: "无法保存置顶对话状态。")
     }
   }
 
@@ -289,7 +302,7 @@ final class ChatStore: ObservableObject {
   }
 
   private func isRecentWorkspace(_ path: String) -> Bool {
-    sessions.contains { !$0.isArchived && $0.cwd.utf8.elementsEqual(path.utf8) }
+    sessions.contains { !$0.isArchived && $0.projectPath?.utf8.elementsEqual(path.utf8) == true }
   }
 
   @discardableResult
@@ -326,6 +339,23 @@ final class ChatStore: ObservableObject {
     updateWorkspaces { try $0.remove(id: id) }
   }
 
+  func removeWorkspaceProject(_ entry: WorkspaceCatalog.Entry) async {
+    guard ready, !busy, workspaceRemovalSupported, workspaces?.contains(where: { $0.id == entry.id }) == true else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      do {
+        try await host.withClient { client, _ in try client.removeWorkspaceProject(id: entry.id, path: entry.path) }
+      } catch {
+        let removed = try await host.withClient { client, _ in try client.removedWorkspaceProjects(ids: [entry.id]) }
+        guard removed.contains(entry.id) else { throw error }
+      }
+      workspaces = try workspaceCatalog().applyProjectRemovals([entry.id])
+      try await refreshSessions()
+      workspaceError = nil
+    } catch { workspaceError = Self.describe(error) }
+  }
+
   private func updateWorkspaces(_ update: (WorkspaceCatalog) throws -> [WorkspaceCatalog.Entry]) {
     guard ready, !busy, workspaces != nil else { return }
     do {
@@ -336,7 +366,7 @@ final class ChatStore: ObservableObject {
 
   private static func workspaceFailure(_ error: Error) -> String {
     (error as? WorkspaceCatalog.CatalogError)?.errorDescription
-      ?? NSLocalizedString("The saved workspace list is unavailable.", comment: "")
+      ?? AppPreferences.localized("The saved workspace list is unavailable.", zh: "已保存的工作区列表不可用。")
   }
 
   private func workspaceCatalog() throws -> WorkspaceCatalog {
@@ -631,8 +661,8 @@ final class ChatStore: ObservableObject {
         invalidateQueueActions()
         if !accepted {
           switch change {
-          case .move: self.error = NSLocalizedString("The queue changed before the move. Check the updated order.", comment: "")
-          case .steer: self.error = NSLocalizedString("The message could no longer be inserted into that turn.", comment: "")
+          case .move: self.error = AppPreferences.localized("The queue changed before the move. Check the updated order.", zh: "移动前队列已变更，请查看最新顺序。")
+          case .steer: self.error = AppPreferences.localized("The message could no longer be inserted into that turn.", zh: "该消息已无法插入当前轮次。")
           }
         }
       }
@@ -727,16 +757,25 @@ final class ChatStore: ObservableObject {
         pinnedSessionIDs = try NewAgentDrafts(profile: LocalHost.profileURL()).readSidebarPins()
       } catch {
         pinnedSessionIDs = nil
-        self.error = NSLocalizedString("Conversation pins could not be restored.", comment: "")
+        self.error = AppPreferences.localized("Conversation pins could not be restored.", zh: "无法恢复置顶对话状态。")
       }
       do {
-        workspaces = try workspaceCatalog().load()
+        let catalog = try workspaceCatalog()
+        let entries = try catalog.load()
+        if capabilities.contains("chat_workspace_projects"), !entries.isEmpty {
+          let ids = entries.map(\.id)
+          let removed = try await host.withClient { client, _ in try client.removedWorkspaceProjects(ids: ids) }
+          workspaces = removed.isEmpty ? entries : try catalog.applyProjectRemovals(removed)
+        } else { workspaces = entries }
         workspaceError = nil
       } catch {
         workspaces = nil
         workspaceError = Self.workspaceFailure(error)
       }
-      if let historyAgentID, !agents.contains(where: { $0.id == historyAgentID && $0.isEnabled }) {
+      if let historyAgentID,
+        !historyAgentID.hasPrefix("acp-agent:"),
+        !agents.contains(where: { $0.id == historyAgentID && $0.isEnabled })
+      {
         self.historyAgentID = nil
       }
       if selectedAgent == nil {
@@ -746,12 +785,16 @@ final class ChatStore: ObservableObject {
       if selectedSession == nil, watchVersion == 0 || selectedSessionID != nil {
         selectedSessionID = visibleSessions.first(where: { !$0.isArchived })?.id
       }
+      acpHistorySupported = capabilities.contains("acp_history")
+      workspaceRemovalSupported = capabilities.contains("chat_workspace_projects")
       workspaceListingSupported = HostProtocol.supportsWorkspaceListing(capabilities)
+      memoryViewsSupported = HostProtocol.supportsMemoryViews(capabilities)
       historyReplacementSupported = capabilities.contains("chat_history_replacement")
       queueReorderSupported = HostProtocol.supportsQueueReordering(capabilities)
       queueSteerSupported = HostProtocol.supportsQueueSteering(capabilities)
       ready = true
       watchVersion += 1
+      await acp.configure(self)
     } catch {
       self.error = Self.describe(error)
     }
@@ -842,9 +885,24 @@ final class ChatStore: ObservableObject {
         path = try directory(for: workspace)?.path
       }
       let hadWorkspaceChoice = draftWorkspaceChoice != nil
-      let session = try await host.withClient { client, privateDirectory in
+      let useAgentTools = workspaceListing == nil
+      let effectiveAllowsQuestions = allowsQuestions || useAgentTools
+      let created = try await host.withClient { client, privateDirectory in
         try client.createSession(cwd: path ?? privateDirectory, model: model,
-          agentId: agent.id, allowsQuestions: allowsQuestions, workspaceListing: workspaceListing?.identity)
+          agentId: agent.id, allowsQuestions: effectiveAllowsQuestions,
+          enableAgentTools: useAgentTools, workspaceListing: workspaceListing?.identity)
+      }
+      let initialSnippet = Self.fallbackTitle(from: text)
+      let session: ChatSession
+      if created.title == "New Chat", let initialSnippet {
+        session = ChatSession(
+          id: created.id, title: initialSnippet, cwd: created.cwd,
+          projectDetached: created.projectDetached, isArchived: created.isArchived,
+          model: created.model, agentId: created.agentId,
+          allowsQuestions: created.allowsQuestions, generation: created.generation
+        )
+      } else {
+        session = created
       }
       appliedSessionRefresh = sessionRefreshRevision
       sessions.insert(session, at: 0)
@@ -913,7 +971,7 @@ final class ChatStore: ObservableObject {
     guard forkHead == expectedHead,
       messages.contains(where: { $0.id == messageID && $0.role == role })
     else {
-      error = NSLocalizedString("The conversation has changed. Open the action again using the latest history.", comment: "")
+      error = AppPreferences.localized("The conversation has changed. Open the action again using the latest history.", zh: "对话内容已变更，请基于最新历史重新操作。")
       return
     }
     busy = true
@@ -934,7 +992,7 @@ final class ChatStore: ObservableObject {
       saveDraft(fork.text, for: fork.session.id)
       if selectedScope == scope { selectSession(fork.session) }
       if !fork.modelPreserved {
-        error = NSLocalizedString("The chat was created, but its model could not be confirmed. Check the model before sending.", comment: "")
+        error = AppPreferences.localized("The chat was created, but its model could not be confirmed. Check the model before sending.", zh: "新对话已创建，但未能确认其模型，请在发送前检查模型。")
       }
     } catch {
       // Fork creation is not idempotent; refresh if its acknowledgment was lost, never retry it.
@@ -950,7 +1008,7 @@ final class ChatStore: ObservableObject {
     guard forkHead == expectedHead,
       messages.contains(where: { $0.id == messageID && $0.role == "assistant" && $0.canBranchFromReply == true })
     else {
-      error = NSLocalizedString("The conversation has changed. Open the action again using the latest history.", comment: "")
+      error = AppPreferences.localized("The conversation has changed. Open the action again using the latest history.", zh: "对话内容已变更，请基于最新历史重新操作。")
       return
     }
     busy = true
@@ -966,7 +1024,7 @@ final class ChatStore: ObservableObject {
       sessions.insert(branch.session, at: 0)
       if selectedScope == scope { selectSession(branch.session) }
       if !branch.modelPreserved {
-        error = NSLocalizedString("The chat was created, but its model could not be confirmed. Check the model before sending.", comment: "")
+        error = AppPreferences.localized("The chat was created, but its model could not be confirmed. Check the model before sending.", zh: "新对话已创建，但未能确认其模型，请在发送前检查模型。")
       }
     } catch {
       // A lost acknowledgment may leave a new chat. Refresh, but never replay the action.
@@ -1016,28 +1074,132 @@ final class ChatStore: ObservableObject {
     return historyReplacementSource(for: message, session: session) == source
   }
 
-  func publishHistoryReplacement(_ source: PendingHistoryReplacement.Source, text: String?) async {
+  /// One-step inline edit / regenerate: atomically replaces history at `source`
+  /// and immediately submits the edited or retried turn without leaving an intermediate banner.
+  func replaceAndSendHistory(_ source: PendingHistoryReplacement.Source, text: String?) async {
     guard canPublishHistoryReplacement(source) else {
       error = Self.describe(AgentCreationError.conversationChanged)
       return
     }
+    let sessionID = source.sessionID
+    let targetIndex = messages.firstIndex(where: { $0.id == source.messageID })
+    let baseline: UInt64 = {
+      guard let idx = targetIndex else { return 0 }
+      if source.retry {
+        return messages[..<idx].last(where: { $0.role == "user" })?.sequence ?? 0
+      }
+      return messages[idx].sequence
+    }()
     let pending = PendingHistoryReplacement(operationID: UUID(), source: source, text: text)
     busy = true
+    submitting = true
     error = nil
-    defer { busy = false }
+    failure = nil
+    defer {
+      submitting = false
+      busy = false
+    }
     do { try saveHistoryReplacement(pending) }
     catch { self.error = Self.describe(error); return }
+
+    let publishedStatus: ChatHistoryReplacement
     do {
       let status = try await host.withClient { client, _ in
-        try client.replaceHistory(sessionId: source.sessionID, operationID: pending.operationID,
-          expectedHead: source.head, messageId: source.messageID, text: text, generation: source.generation)
+        try client.replaceHistory(
+          sessionId: sessionID,
+          operationID: pending.operationID,
+          expectedHead: source.head,
+          messageId: source.messageID,
+          text: text,
+          generation: source.generation
+        )
       }
-      try applyHistoryReplacementStatus(status, to: pending)
+      if status.status != .published {
+        try? applyHistoryReplacementStatus(status, to: pending)
+        try? await refreshSessions()
+        return
+      }
+      replacementStatuses[sessionID] = status
+      publishedStatus = status
+    } catch let hostError as HostLauncherError {
+      // Explicit host rejection before publication: keep the conversation clean and unlocked.
+      try? removeHistoryReplacement(sessionID)
+      self.error = Self.describe(hostError)
+      try? await refreshSessions()
+      return
     } catch {
-      self.error = NSLocalizedString("Could not confirm the history replacement. Check its saved status before continuing.", comment: "")
+      try? await refreshSessions()
+      if let checked = try? await host.withClient({ client, _ in
+        try client.historyReplacementStatus(sessionId: sessionID, operationID: pending.operationID)
+      }) {
+        try? applyHistoryReplacementStatus(checked, to: pending)
+      }
+      if pendingReplacements[sessionID] != nil {
+        self.error = AppPreferences.localized(
+          "Could not finish editing this message. Retry or dismiss below.",
+          zh: "未能完成编辑操作，可在下方重试或关闭。"
+        )
+      }
+      return
     }
-    // Resolve the public row even when the mutation ACK was lost. Never call the mutation again.
+
+    guard let newGeneration = publishedStatus.generation else {
+      try? await refreshSessions()
+      return
+    }
+
+    var submitted = pending
+    submitted.markSendAttempted()
+    do { try saveHistoryReplacement(submitted) }
+    catch {
+      self.error = Self.describe(error)
+      try? await refreshSessions()
+      return
+    }
+    let submittedOpID = submitted.operationID
+    let submittedText = submitted.text
+
+    do {
+      try await host.withClient { client, _ in
+        try client.submitHistoryReplacement(
+          sessionId: sessionID,
+          operationID: submittedOpID,
+          text: submittedText,
+          generation: newGeneration
+        )
+      }
+    } catch {
+      // Verify durable host state immediately so synchronous rejections never trap the user.
+      if let checked = try? await host.withClient({ client, _ in
+        try client.historyReplacementStatus(sessionId: sessionID, operationID: submittedOpID)
+      }) {
+        if checked.submissionReceipt != nil {
+          try? removeHistoryReplacement(sessionID)
+          recordAcceptedSend(sessionID, baseline: baseline)
+          try? await refreshSessions()
+          return
+        }
+        try? applyHistoryReplacementStatus(checked, to: submitted)
+      }
+      if let hostError = error as? HostLauncherError {
+        self.error = Self.describe(hostError)
+      } else {
+        self.error = AppPreferences.localized(
+          "Could not send the edited message. You can retry or move it to the input box.",
+          zh: "未能发出编辑后的消息，你可以重试发送或移至输入框。"
+        )
+      }
+      try? await refreshSessions()
+      return
+    }
+
+    try? removeHistoryReplacement(sessionID)
+    recordAcceptedSend(sessionID, baseline: baseline)
     try? await refreshSessions()
+  }
+
+  func publishHistoryReplacement(_ source: PendingHistoryReplacement.Source, text: String?) async {
+    await replaceAndSendHistory(source, text: text)
   }
 
   var canSendHistoryReplacement: Bool {
@@ -1056,26 +1218,43 @@ final class ChatStore: ObservableObject {
     busy = true
     submitting = true
     error = nil
+    failure = nil
     defer { submitting = false; busy = false }
     let baseline = cursor
     pending.markSendAttempted()
     do { try saveHistoryReplacement(pending) }
     catch { self.error = Self.describe(error); return }
+    let submitted = pending
     do {
-      let submitted = pending
       try await host.withClient { client, _ in
         try client.submitHistoryReplacement(sessionId: sessionID, operationID: submitted.operationID,
           text: submitted.text, generation: scope.generation)
       }
     } catch {
-      self.error = NSLocalizedString("Could not confirm the replacement message. Check its status; do not resend it.", comment: "")
+      if let checked = try? await host.withClient({ client, _ in
+        try client.historyReplacementStatus(sessionId: sessionID, operationID: submitted.operationID)
+      }) {
+        if checked.submissionReceipt != nil {
+          try? removeHistoryReplacement(sessionID)
+          if isCurrent(scope) { recordAcceptedSend(sessionID, baseline: baseline) }
+          return
+        }
+        try? applyHistoryReplacementStatus(checked, to: pending)
+      } else if error is HostLauncherError {
+        pending = PendingHistoryReplacement(operationID: pending.operationID, source: pending.source, text: pending.text)
+        try? saveHistoryReplacement(pending)
+      }
+      self.error = (error as? HostLauncherError).map(Self.describe) ?? AppPreferences.localized(
+        "Could not send the edited message. You can retry or move it to the input box.",
+        zh: "未能发出编辑后的消息，你可以重试发送或移至输入框。"
+      )
       return
     }
     // The host only acknowledges after the input is durable.
     if isCurrent(scope) { recordAcceptedSend(sessionID, baseline: baseline) }
     do { try removeHistoryReplacement(sessionID) }
     catch {
-      self.error = NSLocalizedString("The replacement message was accepted, but its saved copy could not be cleared.", comment: "")
+      self.error = AppPreferences.localized("The replacement message was accepted, but its saved copy could not be cleared.", zh: "替换消息已被接收，但本地暂存副本未能清理。")
     }
   }
 
@@ -1109,6 +1288,22 @@ final class ChatStore: ObservableObject {
     catch { self.error = Self.describe(error) }
   }
 
+  func moveHistoryReplacementToDraft(sessionID: String, operationID: UUID?) {
+    guard !busy, !checkingReplacement, selectedSessionID == sessionID,
+      pendingReplacements[sessionID]?.operationID == operationID
+    else { return }
+    let text = pendingReplacements[sessionID]?.text
+    do {
+      try removeHistoryReplacement(sessionID)
+      error = nil
+      if let text, !text.isEmpty {
+        saveDraft(text, for: sessionID)
+      }
+    } catch {
+      self.error = Self.describe(error)
+    }
+  }
+
   private func loadHistoryReplacement(_ id: String) {
     do {
       let pending = try PendingHistoryReplacement.read(from: NewAgentDrafts(profile: LocalHost.profileURL()), sessionID: id)
@@ -1139,7 +1334,48 @@ final class ChatStore: ObservableObject {
     guard pendingReplacements[id] == pending else { return }
     guard pending.accepts(status) else { throw AgentCreationError.conversationChanged }
     replacementStatuses[id] = status
-    if status.submissionReceipt != nil { try removeHistoryReplacement(id) }
+    if status.submissionReceipt != nil {
+      try removeHistoryReplacement(id)
+      return
+    }
+    if status.status == .abandoned {
+      try removeHistoryReplacement(id)
+      return
+    }
+    let currentGen = scope(for: id)?.generation
+    // Auto-clear superseded or already-settled replacement trackers so stale banners never stick across restarts.
+    if status.status == .published, let publishedGen = status.generation, let currentGen, currentGen > publishedGen {
+      try removeHistoryReplacement(id)
+      return
+    }
+    if status.status == .unknown, let currentGen, currentGen > pending.source.generation {
+      try removeHistoryReplacement(id)
+      return
+    }
+    if status.status == .unknown, !pending.sendAttempted, historySessionID == id, cursor > pending.source.head {
+      try removeHistoryReplacement(id)
+      return
+    }
+    // If the host confirms submission was never claimed (e.g. rejected before dispatch),
+    // unlock sendAttempted so the user can cleanly retry or dismiss instead of being trapped.
+    if status.status == .published, status.submissionStarted == false, pending.sendAttempted {
+      let unlocked = PendingHistoryReplacement(
+        operationID: pending.operationID,
+        source: pending.source,
+        text: pending.text
+      )
+      try saveHistoryReplacement(unlocked)
+      return
+    }
+    if status.status == .published, pending.sendAttempted,
+      status.generation == currentGen, historySessionID == id,
+      messages.contains(where: {
+        $0.id == pending.source.messageID && $0.role == "user"
+          && (pending.text == nil || $0.text == pending.text)
+      })
+    {
+      try removeHistoryReplacement(id)
+    }
   }
 
   private func removeHistoryReplacement(_ id: String) throws {
@@ -1159,6 +1395,9 @@ final class ChatStore: ObservableObject {
 
   func setSessionModel(_ session: ChatSession, model: ChatModel) async throws {
     try await updateSession(session) { try $0.setSessionModel(sessionId: session.id, model: model, generation: $1) }
+    if let updated = sessions.first(where: { $0.id == session.id }), selectedSessionID == session.id {
+      _ = await loadSessionSettings(updated)
+    }
   }
 
   func deleteSession(_ session: ChatSession) async throws {
@@ -1228,6 +1467,216 @@ final class ChatStore: ObservableObject {
       providers.removeAll { $0.rowID == provider.rowID }
       providers.append(provider)
     }
+    if let catalog = try? await host.withClient({ client, _ in try client.providerCatalog() }) {
+      providerCatalog = catalog
+    }
+  }
+
+  func deleteProvider(id: String) async throws {
+    guard ready else { throw AgentCreationError.unavailable }
+    try await host.withClient { client, _ in try client.deleteProvider(id: id) }
+    if let refreshed = try? await host.withClient({ client, _ in try client.providers() }) {
+      providers = refreshed
+    } else {
+      providers.removeAll { $0.id == id }
+    }
+    providerCatalog.removeAll { $0.id == id }
+  }
+
+  func deleteProviderModel(providerId: String, modelId: String) async throws {
+    guard ready else { throw AgentCreationError.unavailable }
+    try await host.withClient { client, _ in
+      try client.deleteProviderModel(providerId: providerId, modelId: modelId)
+    }
+    if let refreshed = try? await host.withClient({ client, _ in try client.providers() }) {
+      providers = refreshed
+    } else {
+      providers.removeAll { $0.id == providerId && $0.modelId == modelId }
+    }
+    if let catalog = try? await host.withClient({ client, _ in try client.providerCatalog() }) {
+      providerCatalog = catalog
+    }
+  }
+
+  func probeProvider(
+    id: String? = nil, driverKind: String? = nil, baseURL: String, apiKey: String? = nil
+  ) async throws -> ChatProbeResult {
+    guard ready else { throw AgentCreationError.unavailable }
+    return try await host.withClient { client, _ in
+      try client.probeProvider(id: id, driverKind: driverKind, baseURL: baseURL, apiKey: apiKey)
+    }
+  }
+
+  func loadProviderCatalog() async throws -> [ChatCatalogProvider] {
+    guard ready else { throw AgentCreationError.unavailable }
+    let catalog = try await host.withClient { client, _ in try client.providerCatalog() }
+    providerCatalog = catalog
+    return catalog
+  }
+
+  func updateProviderConfig(_ patch: ChatProviderConfigPatch) async throws -> ChatCatalogProvider {
+    guard ready else { throw AgentCreationError.unavailable }
+    let updated = try await host.withClient { client, _ in try client.updateProviderConfig(patch) }
+    replaceCatalogItem(updated)
+    if let refreshed = try? await host.withClient({ client, _ in try client.providers() }) {
+      providers = refreshed
+    }
+    return updated
+  }
+
+  func setProviderEnabledModels(providerId: String, modelIds: [String]) async throws -> ChatCatalogProvider {
+    guard ready else { throw AgentCreationError.unavailable }
+    let updated = try await host.withClient { client, _ in
+      try client.setProviderEnabledModels(providerId: providerId, modelIds: modelIds)
+    }
+    replaceCatalogItem(updated)
+    if let refreshed = try? await host.withClient({ client, _ in try client.providers() }) {
+      providers = refreshed
+    }
+    return updated
+  }
+
+  func refreshProviderModels(providerId: String) async throws -> ChatCatalogProvider {
+    guard ready else { throw AgentCreationError.unavailable }
+    let updated = try await host.withClient { client, _ in
+      try client.refreshProviderModels(providerId: providerId)
+    }
+    replaceCatalogItem(updated)
+    if let refreshed = try? await host.withClient({ client, _ in try client.providers() }) {
+      providers = refreshed
+    }
+    return updated
+  }
+
+  private func replaceCatalogItem(_ updated: ChatCatalogProvider) {
+    if let idx = providerCatalog.firstIndex(where: { $0.id == updated.id }) {
+      providerCatalog[idx] = updated
+    } else {
+      providerCatalog.insert(updated, at: 0)
+    }
+  }
+
+  struct ElectronImportSummary: Equatable, Sendable {
+    let report: ChatElectronImportReport
+    let skillsImported: Int
+    let workspacesRegistered: Int
+  }
+
+  func importElectronData(
+    sourceDir: URL,
+    skillsDir: URL? = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".deepchat/skills", isDirectory: true),
+    maxSessions: UInt32 = 60
+  ) async throws -> ElectronImportSummary {
+    guard ready else { throw AgentCreationError.unavailable }
+    let report = try await host.withClient { client, _ in
+      try client.importElectronData(
+        sourceDir: sourceDir.path,
+        includeProviders: true,
+        includeMcp: true,
+        includeAgents: true,
+        includeSessions: true,
+        maxSessions: maxSessions
+      )
+    }
+
+    var workspacesRegistered = 0
+    if let catalog = try? workspaceCatalog() {
+      var latestEntries = (try? catalog.load()) ?? []
+      for path in report.workspaces {
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        if !latestEntries.contains(where: { $0.path == path }),
+          let result = try? catalog.register(dir) {
+          latestEntries = result.entries
+          workspacesRegistered += 1
+        }
+      }
+      workspaces = latestEntries
+      workspaceError = nil
+    }
+
+    var skillsImported = 0
+    if let skillsDir, FileManager.default.fileExists(atPath: skillsDir.path) {
+      let fm = FileManager.default
+      let existingIDs = Set(SkillLibraryStore.shared.skills.map(\.id))
+      if let entries = try? fm.contentsOfDirectory(
+        at: skillsDir,
+        includingPropertiesForKeys: [.isDirectoryKey],
+        options: [.skipsHiddenFiles]
+      ) {
+        for folder in entries {
+          let isDir = (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+          guard isDir else { continue }
+          let skillFile = folder.appendingPathComponent("SKILL.md")
+          guard fm.fileExists(atPath: skillFile.path) else { continue }
+          let slug = SkillLibraryStore.sanitizeSlug(folder.lastPathComponent)
+          guard !slug.isEmpty, !existingIDs.contains(slug) else { continue }
+          if let data = try? Data(contentsOf: skillFile),
+            data.count <= ChatSkillAttachment.maximumBytes,
+            let content = String(data: data, encoding: .utf8),
+            !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let (title, _) = SkillLibraryStore.parseMetadata(content, fallbackTitle: folder.lastPathComponent)
+            if (try? SkillLibraryStore.shared.save(id: slug, title: title, content: content)) != nil {
+              skillsImported += 1
+            }
+          }
+        }
+      }
+      SkillLibraryStore.shared.reload()
+    }
+
+    if let refreshedProviders = try? await host.withClient({ client, _ in try client.providers() }) {
+      providers = refreshedProviders
+    }
+    if let refreshedAgents = try? await host.withClient({ client, _ in try client.agents() }) {
+      agents = refreshedAgents
+    }
+    _ = try? await loadProviderCatalog()
+    try? await refreshSessions()
+
+    return ElectronImportSummary(
+      report: report,
+      skillsImported: skillsImported,
+      workspacesRegistered: workspacesRegistered
+    )
+  }
+
+  func saveMcpServer(_ draft: ChatMCPServerDraft) async throws -> ChatMCPServer {
+    guard ready else { throw AgentCreationError.unavailable }
+    return try await host.withClient { client, _ in try client.saveMcpServer(draft) }
+  }
+
+  func setMcpServerEnabled(id: String, enabled: Bool) async throws -> ChatMCPServer {
+    guard ready else { throw AgentCreationError.unavailable }
+    return try await host.withClient { client, _ in try client.setMcpServerEnabled(id: id, enabled: enabled) }
+  }
+
+  func deleteMcpServer(id: String) async throws {
+    guard ready else { throw AgentCreationError.unavailable }
+    try await host.withClient { client, _ in try client.deleteMcpServer(id: id) }
+  }
+
+  func loadSessionSettings(_ session: ChatSession) async -> ChatSessionSettings? {
+    let scope = SessionScope(session)
+    guard ready, selectedScope == scope else { return nil }
+    do {
+      let settings = try await host.withClient { client, _ in
+        try client.sessionSettings(sessionId: scope.id, generation: scope.wireGeneration)
+      }
+      if selectedScope == scope { currentSessionSettings = settings }
+      return settings
+    } catch {
+      return nil
+    }
+  }
+
+  func configureSession(_ session: ChatSession, patch: ChatSessionSettingsPatch) async throws -> ChatSessionSettings {
+    let scope = SessionScope(session)
+    guard ready, selectedScope == scope else { throw AgentCreationError.conversationChanged }
+    let updated = try await host.withClient { client, _ in
+      try client.configureSession(sessionId: scope.id, patch: patch, generation: scope.wireGeneration)
+    }
+    if selectedScope == scope { currentSessionSettings = updated }
+    return updated
   }
 
   func send(_ session: ChatSession) async {
@@ -1464,6 +1913,28 @@ final class ChatStore: ObservableObject {
     } catch { if isWatching(scope) { self.error = Self.describe(error) } }
   }
 
+  func allowApproval(session: ChatSession, approvalID: String) async {
+    let scope = SessionScope(session)
+    let sessionID = scope.id
+    guard !busy, generating, isWatching(scope),
+      selectedSession?.isArchived == false, approvals.contains(where: { $0.id == approvalID })
+    else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      try await host.withClient { client, _ in
+        try client.allowApproval(sessionId: sessionID, approvalId: approvalID, generation: scope.wireGeneration)
+      }
+      if isWatching(scope) {
+        approvalRevision &+= 1
+        approvals.removeAll { $0.id == approvalID }
+      }
+    } catch {
+      if isWatching(scope) { self.error = Self.describe(error) }
+    }
+  }
+
   func denyApproval(session: ChatSession, approvalID: String) async {
     let scope = SessionScope(session)
     let sessionID = scope.id
@@ -1570,8 +2041,24 @@ final class ChatStore: ObservableObject {
         if cursor != page.through { cursor = page.through }
         let complete = !page.hasMore
         if historyIsComplete != complete { historyIsComplete = complete }
-        if let pageFailure = page.failure { failure = pageFailure }
+        if page.isRunning {
+          if failure != nil { failure = nil }
+        } else if page.through > after {
+          failure = page.failure
+        } else if let pageFailure = page.failure {
+          failure = pageFailure
+        }
         liveText = page.hasMore ? nil : page.liveText
+        if let liveTitle = page.sessionTitle, !liveTitle.isEmpty {
+          updateSessionTitleLocally(id, title: liveTitle)
+        } else if !page.hasMore,
+          let existing = sessions.first(where: { $0.id == id }),
+          existing.title == "New Chat",
+          let firstUser = messages.first(where: { $0.role == "user" }),
+          let snippet = Self.fallbackTitle(from: firstUser.text)
+        {
+          updateSessionTitleLocally(id, title: snippet)
+        }
         if questionSnapshot == questionRevision {
           let currentQuestions = page.hasMore || !page.isRunning ? [] : (page.pendingQuestions ?? [])
           if currentQuestions != questions { questions = currentQuestions }
@@ -1662,7 +2149,7 @@ final class ChatStore: ObservableObject {
               }
             }
           }
-          try await Task.sleep(nanoseconds: generating || compacting ? 220_000_000 : 1_200_000_000)
+          try await Task.sleep(nanoseconds: generating || compacting ? 32_000_000 : 1_200_000_000)
         }
       }
     } catch is CancellationError {
@@ -1688,13 +2175,34 @@ final class ChatStore: ObservableObject {
     var errorDescription: String? {
       switch self {
       case .unavailable:
-        return NSLocalizedString("Connect to the host and wait for the current operation before managing agents.", comment: "")
+        return AppPreferences.localized("Connect to the host and wait for the current operation before managing agents.", zh: "请先连接本地宿主并等待当前操作完成后再管理智能体。")
       case .conversationChanged:
-        return NSLocalizedString("The conversation has changed. Open the action again using the latest history.", comment: "")
+        return AppPreferences.localized("The conversation has changed. Open the action again using the latest history.", zh: "对话内容已变更，请基于最新历史重新操作。")
       case .questionUnavailable:
-        return NSLocalizedString("This question is no longer available. Check the conversation for the current request.", comment: "")
+        return AppPreferences.localized("This question is no longer available. Check the conversation for the current request.", zh: "该提问请求已失效，请在对话中查看最新请求。")
       }
     }
+  }
+
+  private func updateSessionTitleLocally(_ sessionID: String, title: String) {
+    guard let idx = sessions.firstIndex(where: { $0.id == sessionID }), sessions[idx].title != title else { return }
+    let s = sessions[idx]
+    sessions[idx] = ChatSession(
+      id: s.id, title: title, cwd: s.cwd, projectDetached: s.projectDetached,
+      isArchived: s.isArchived, model: s.model, agentId: s.agentId,
+      allowsQuestions: s.allowsQuestions, generation: s.generation
+    )
+  }
+
+  private static func fallbackTitle(from prompt: String) -> String? {
+    let firstLine = prompt
+      .components(separatedBy: .newlines)
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .first { !$0.isEmpty } ?? ""
+    let collapsed = firstLine.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    guard !collapsed.isEmpty else { return nil }
+    if collapsed.count <= 48 { return collapsed }
+    return String(collapsed.prefix(47)) + "…"
   }
 
   static func describe(_ error: Error) -> String {

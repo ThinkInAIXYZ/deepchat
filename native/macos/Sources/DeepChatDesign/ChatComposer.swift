@@ -1,7 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// The chat input surface. It owns editing and presentation, not message or model state.
+public enum ComposerNavigationKey: Equatable, Sendable {
+  case up, down, accept, dismiss
+}
+
+/// Auto-growing tactile macOS composer with crisp contrast, clipboard image paste, and drag-over feedback.
 public struct ChatComposer: View {
   public enum State: Equatable {
     case ready, sending, streaming, disabled
@@ -9,13 +13,18 @@ public struct ChatComposer: View {
 
   @Binding private var text: String
   @Environment(\.isEnabled) private var isEnabled
-  @ChatUsesGlass private var usesGlass
+  @Environment(\.chatFontScale) private var fontScale
+  @Environment(\.chatIsChinese) private var isChinese
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var editorFocused = false
+  @State private var editorHeight: CGFloat = 44
+  @State private var isDragTargeted = false
+
   private let placeholder: LocalizedStringKey
   private let state: State
   private let modelName: String?
   private let modelMenu: AnyView?
+  private let trailingAccessory: AnyView?
   private let focusOnAppear: Bool
   private let returnSends: Bool
   private let workspaceName: String?
@@ -30,9 +39,11 @@ public struct ChatComposer: View {
   private let onChooseModel: (() -> Void)?
   private let onChooseWorkspace: (() -> Void)?
   private let onAcceptSuggestion: (() -> Void)?
+  private let onSuggestionKey: ((ComposerNavigationKey) -> Bool)?
   private let onSend: () -> Void
   private let onStop: () -> Void
   private let onDropFile: ((URL) -> Bool)?
+  private let onPasteImage: ((NSImage) -> Bool)?
 
   public init(
     text: Binding<String>,
@@ -54,9 +65,12 @@ public struct ChatComposer: View {
     onChooseModel: (() -> Void)? = nil,
     onChooseWorkspace: (() -> Void)? = nil,
     onAcceptSuggestion: (() -> Void)? = nil,
+    onSuggestionKey: ((ComposerNavigationKey) -> Bool)? = nil,
     onSend: @escaping () -> Void,
     onStop: @escaping () -> Void = {},
-    onDropFile: ((URL) -> Bool)? = nil
+    onDropFile: ((URL) -> Bool)? = nil,
+    onPasteImage: ((NSImage) -> Bool)? = nil,
+    trailingAccessory: AnyView? = nil
   ) {
     _text = text
     self.placeholder = placeholder
@@ -77,9 +91,12 @@ public struct ChatComposer: View {
     self.onChooseModel = onChooseModel
     self.onChooseWorkspace = onChooseWorkspace
     self.onAcceptSuggestion = onAcceptSuggestion
+    self.onSuggestionKey = onSuggestionKey
     self.onSend = onSend
     self.onStop = onStop
     self.onDropFile = onDropFile
+    self.onPasteImage = onPasteImage
+    self.trailingAccessory = trailingAccessory
   }
 
   private var hasInput: Bool {
@@ -91,74 +108,108 @@ public struct ChatComposer: View {
   private var queueAction: (() -> Void)? { editable && showsQueueAction ? onQueue : nil }
 
   public var body: some View {
-    let shape = RoundedRectangle(
-      cornerRadius: usesGlass ? 22 : ChatMetrics.composerRadius, style: .continuous
-    )
-    VStack(spacing: 5) {
+    let shape = RoundedRectangle(cornerRadius: ChatMetrics.composerRadius, style: .continuous)
+    VStack(spacing: 6) {
+      if let attachmentShelf {
+        attachmentShelf
+          .padding(.horizontal, 14)
+          .padding(.top, 10)
+      }
+
       ZStack(alignment: .topLeading) {
         ComposerEditor(
-          text: $text, focused: $editorFocused, editable: editable,
-          focusOnAppear: focusOnAppear, returnSends: returnSends,
+          text: $text,
+          focused: $editorFocused,
+          measuredHeight: $editorHeight,
+          isDragTargeted: $isDragTargeted,
+          fontSize: 14 * fontScale,
+          editable: editable,
+          focusOnAppear: focusOnAppear,
+          returnSends: returnSends,
           send: editable && onAcceptSuggestion != nil ? onAcceptSuggestion
             : (showsQueueAction ? queueAction : (canSend ? onSend : nil)),
           queue: queueAction,
           stop: isEnabled && state == .streaming ? onStop : nil,
-          dropFile: editable && allowsAttachment ? onDropFile : nil
+          suggestionKey: editable ? onSuggestionKey : nil,
+          dropFile: editable && allowsAttachment ? onDropFile : nil,
+          pasteImage: editable && allowsAttachment ? onPasteImage : nil
         )
         if text.isEmpty {
           Text(placeholder)
-            .font(.system(size: 14))
-            .foregroundStyle(ChatPalette.secondaryText)
+            .font(.system(size: 14 * fontScale))
+            .foregroundStyle(ChatPalette.tertiaryText)
+            .padding(.top, 3)
+            .padding(.leading, 1)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
       }
-      .frame(height: 46)
-      .padding(.horizontal, 14)
-      .padding(.top, 11)
+      .frame(height: min(max(editorHeight, 52), 200))
+      .padding(.horizontal, 15)
+      .padding(.top, attachmentShelf == nil ? 12 : 4)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: editorHeight)
 
-      if let attachmentShelf { attachmentShelf.padding(.horizontal, 14) }
-
-      HStack(spacing: 5) {
+      HStack(spacing: 6) {
         if let onAttach {
           Button(action: onAttach) {
             Image(systemName: "plus")
-              .font(.system(size: 14, weight: .medium))
+              .font(.system(size: 13.5, weight: .medium))
               .frame(width: 28, height: 28)
           }
-          .buttonStyle(ComposerToolStyle())
-          .help("Add attachment")
-          .accessibilityLabel("Add attachment")
+          .buttonStyle(ComposerToolStyle(circular: true))
+          .help(isChinese ? "添加附件（支持粘贴或拖拽文件）" : "Add attachment (or paste/drop a file)")
+          .accessibilityLabel(isChinese ? "添加附件" : "Add attachment")
           .disabled(!editable || !allowsAttachment)
-        }
-        if let workspaceName {
-          context(workspaceName, icon: "folder", help: "Workspace", action: onChooseWorkspace)
         }
         if let modelMenu {
           modelMenu
         } else if let modelName {
           context(modelName, icon: "cpu", help: "Model", action: onChooseModel)
         }
-        Spacer(minLength: 4)
+        if let workspaceName {
+          context(workspaceName, icon: "folder", help: "Workspace", action: onChooseWorkspace)
+        }
+        Spacer(minLength: 6)
+        if let trailingAccessory {
+          trailingAccessory
+        }
         if showsQueueAction { stopButton }
         ZStack { primaryAction }
-        .frame(width: 30, height: 30)
-        .animation(usesGlass && !reduceMotion ? ChatMotion.transition : nil, value: state)
+          .frame(width: 30, height: 30)
+          .animation(!reduceMotion ? ChatMotion.transition : nil, value: state)
       }
-      .padding(.horizontal, usesGlass ? 10 : 8)
-      .padding(.bottom, usesGlass ? 10 : 8)
+      .padding(.horizontal, 10)
+      .padding(.bottom, 9)
     }
-    .background {
-      if !usesGlass { shape.fill(ChatPalette.surface) }
-    }
-    .chatGlass(in: shape)
+    .background(ChatPalette.surface, in: shape)
     .overlay {
-      if editorFocused && editable {
-        shape.strokeBorder(ChatPalette.focus).allowsHitTesting(false)
-      } else if !usesGlass {
-        shape.strokeBorder(ChatPalette.separator).allowsHitTesting(false)
+      shape
+        .strokeBorder(
+          editorFocused && editable ? ChatPalette.secondaryText.opacity(0.65) : ChatPalette.subtleBorder,
+          lineWidth: editorFocused && editable ? 1.25 : 1
+        )
+        .allowsHitTesting(false)
+    }
+    .shadow(color: ChatPalette.subtleShadow, radius: 6, y: 2)
+    .overlay {
+      if isDragTargeted {
+        ZStack {
+          shape.fill(Color.accentColor.opacity(0.08))
+          shape.strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+          Label(isChinese ? "松开以附加文件" : "Drop file to attach", systemImage: "paperclip.badge.ellipsis")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(ChatPalette.elevatedSurface, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1) }
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
       }
     }
+    .animation(reduceMotion ? nil : ChatMotion.hover, value: editorFocused)
+    .animation(reduceMotion ? nil : ChatMotion.hover, value: isDragTargeted)
   }
 
   @ViewBuilder private func context(
@@ -166,16 +217,18 @@ public struct ChatComposer: View {
   ) -> some View {
     let content = HStack(spacing: 5) {
       Image(systemName: icon)
+        .font(.system(size: 11, weight: .medium))
         .accessibilityHidden(true)
       Text(verbatim: value).lineLimit(1)
       if action != nil {
         Image(systemName: "chevron.down")
-          .font(.system(size: 8, weight: .semibold))
+          .font(.system(size: 8, weight: .bold))
+          .opacity(0.75)
           .accessibilityHidden(true)
       }
     }
-    .font(.system(size: 11, weight: .medium))
-    .padding(.horizontal, 7)
+    .font(.system(size: 11.5, weight: .medium))
+    .padding(.horizontal, 9)
     .frame(height: 28)
     if let action {
       Button(action: action) { content }
@@ -187,6 +240,8 @@ public struct ChatComposer: View {
     } else {
       content
         .foregroundStyle(ChatPalette.secondaryText)
+        .background(ChatPalette.mutedSurface, in: Capsule())
+        .overlay { Capsule().strokeBorder(ChatPalette.subtleBorder, lineWidth: 0.75) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(help)
         .accessibilityValue(Text(verbatim: value))
@@ -195,7 +250,7 @@ public struct ChatComposer: View {
   }
 
   private var actionTransition: AnyTransition {
-    usesGlass && !reduceMotion ? .scale(scale: 0.92).combined(with: .opacity) : .identity
+    !reduceMotion ? .scale(scale: 0.88).combined(with: .opacity) : .identity
   }
 
   @ViewBuilder private var primaryAction: some View {
@@ -204,18 +259,21 @@ public struct ChatComposer: View {
       ProgressView()
         .controlSize(.small)
         .frame(width: 30, height: 30)
-        .background(ChatPalette.mutedSurface, in: primaryShape)
-        .accessibilityLabel("Sending message")
+        .background(ChatPalette.mutedSurface, in: Circle())
+        .accessibilityLabel(isChinese ? "正在发送" : "Sending message")
         .transition(actionTransition)
     case .streaming:
       if showsQueueAction {
         Button { queueAction?() } label: {
-          symbol("text.badge.plus", tint: queueAction != nil ? ChatPalette.onAction : ChatPalette.secondaryText,
-            fill: queueAction != nil ? ChatPalette.action : ChatPalette.mutedSurface)
+          symbol(
+            "text.badge.plus",
+            tint: queueAction != nil ? ChatPalette.onAction : ChatPalette.secondaryText,
+            fill: queueAction != nil ? ChatPalette.action : ChatPalette.mutedSurface
+          )
         }
         .buttonStyle(ComposerPrimaryStyle())
-        .help("Queue message (Return or Tab in editor)")
-        .accessibilityLabel("Queue message")
+        .help(isChinese ? "加入发送队列（回车或 Tab）" : "Queue message (Return or Tab in editor)")
+        .accessibilityLabel(isChinese ? "加入发送队列" : "Queue message")
         .disabled(queueAction == nil)
         .transition(actionTransition)
       } else {
@@ -224,13 +282,16 @@ public struct ChatComposer: View {
     case .ready, .disabled:
       Button(action: onSend) {
         symbol(
-          "arrow.up", tint: canSend ? ChatPalette.onAction : ChatPalette.secondaryText,
+          "arrow.up",
+          tint: canSend ? ChatPalette.onAction : ChatPalette.tertiaryText,
           fill: canSend ? ChatPalette.action : ChatPalette.mutedSurface
         )
       }
       .buttonStyle(ComposerPrimaryStyle())
-      .help(returnSends ? Text("Send message (Return in editor)") : Text("Send message (⌘↩ in editor)"))
-      .accessibilityLabel("Send message")
+      .help(returnSends
+        ? (isChinese ? "发送消息（Enter）" : "Send message (Return in editor)")
+        : (isChinese ? "发送消息（⌘↩）" : "Send message (⌘↩ in editor)"))
+      .accessibilityLabel(isChinese ? "发送消息" : "Send message")
       .disabled(!canSend)
       .transition(actionTransition)
     }
@@ -239,79 +300,89 @@ public struct ChatComposer: View {
   private var stopButton: some View {
     Button(action: onStop) {
       symbol("stop.fill", tint: ChatPalette.text, fill: ChatPalette.mutedSurface)
-        .overlay(primaryShape.strokeBorder(ChatPalette.separator).allowsHitTesting(false))
+        .overlay(Circle().strokeBorder(ChatPalette.separator, lineWidth: 1).allowsHitTesting(false))
     }
     .buttonStyle(ComposerPrimaryStyle())
-    .help("Stop generation (Esc in editor)")
-    .accessibilityLabel("Stop generation")
-  }
-
-  private var primaryShape: RoundedRectangle {
-    RoundedRectangle(cornerRadius: usesGlass ? 15 : 7, style: .continuous)
+    .help(isChinese ? "停止生成（Esc）" : "Stop generation (Esc in editor)")
+    .accessibilityLabel(isChinese ? "停止生成" : "Stop generation")
   }
 
   private func symbol(_ name: String, tint: Color, fill: Color) -> some View {
     Image(systemName: name)
-      .font(.system(size: 13, weight: .semibold))
+      .font(.system(size: 12.5, weight: .bold))
       .foregroundStyle(tint)
       .frame(width: 30, height: 30)
-      .background(fill, in: primaryShape)
+      .background(fill, in: Circle())
   }
 }
 
 private struct ComposerPrimaryStyle: ButtonStyle {
-  @ChatUsesGlass private var usesGlass
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
-    let animated = usesGlass && !reduceMotion
-    return configuration.label
-      .opacity(configuration.isPressed ? 0.82 : 1)
-      .scaleEffect(animated && configuration.isPressed ? 0.92 : 1)
-      .animation(animated ? ChatMotion.control : nil, value: configuration.isPressed)
+    configuration.label
+      .opacity(configuration.isPressed ? 0.85 : 1)
+      .scaleEffect(!reduceMotion && configuration.isPressed ? 0.91 : 1)
+      .animation(!reduceMotion ? ChatMotion.control : nil, value: configuration.isPressed)
   }
 }
 
 private struct ComposerToolStyle: ButtonStyle {
+  var circular = false
+
   func makeBody(configuration: Configuration) -> some View {
-    ToolLabel(configuration: configuration)
+    ToolLabel(configuration: configuration, circular: circular)
   }
 
   private struct ToolLabel: View {
     let configuration: Configuration
+    let circular: Bool
     @Environment(\.isEnabled) private var isEnabled
-    @ChatUsesGlass private var usesGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
-      let animated = usesGlass && !reduceMotion
-      return configuration.label
+      configuration.label
         .foregroundStyle(isEnabled && hovering ? ChatPalette.text : ChatPalette.secondaryText)
-        .background(
-          isEnabled && (configuration.isPressed || hovering) ? ChatPalette.mutedSurface : .clear,
-          in: RoundedRectangle(cornerRadius: 6)
-        )
-        .contentShape(Rectangle())
-        .scaleEffect(animated && configuration.isPressed ? 0.95 : 1)
-        .animation(animated ? ChatMotion.control : nil, value: configuration.isPressed)
+        .background {
+          if circular {
+            Circle().fill(isEnabled && (configuration.isPressed || hovering) ? ChatPalette.hoverFill : ChatPalette.mutedSurface.opacity(0.75))
+          } else {
+            Capsule().fill(isEnabled && (configuration.isPressed || hovering) ? ChatPalette.hoverFill : ChatPalette.mutedSurface.opacity(0.75))
+          }
+        }
+        .overlay {
+          if circular {
+            Circle().strokeBorder(ChatPalette.subtleBorder.opacity(0.8), lineWidth: 0.75)
+          } else {
+            Capsule().strokeBorder(ChatPalette.subtleBorder.opacity(0.8), lineWidth: 0.75)
+          }
+        }
+        .contentShape(Capsule())
+        .scaleEffect(!reduceMotion && configuration.isPressed ? 0.94 : 1)
+        .animation(!reduceMotion ? ChatMotion.control : nil, value: configuration.isPressed)
+        .opacity(isEnabled ? 1 : 0.45)
         .onHover { hovering = $0 }
     }
   }
 }
 
-/// A per-instance AppKit editor keeps native multiline behavior without changing the
-/// system scroll-view appearance (SwiftUI's scroll-content background API needs macOS 13).
+/// A per-instance AppKit editor keeps native multiline & IME behavior while auto-measuring content height.
 struct ComposerEditor: NSViewRepresentable {
   @Binding var text: String
   @Binding var focused: Bool
+  @Binding var measuredHeight: CGFloat
+  @Binding var isDragTargeted: Bool
+  var fontSize: CGFloat = 14
   var editable: Bool
   var focusOnAppear: Bool
   var returnSends: Bool
   var send: (() -> Void)?
   var queue: (() -> Void)?
   var stop: (() -> Void)?
+  var suggestionKey: ((ComposerNavigationKey) -> Bool)?
   var dropFile: ((URL) -> Bool)?
+  var pasteImage: ((NSImage) -> Bool)?
 
   func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -327,14 +398,26 @@ struct ComposerEditor: NSViewRepresentable {
     editor.drawsBackground = false
     scroll.drawsBackground = false
     scroll.autohidesScrollers = true
-    editor.textContainerInset = .zero
+    scroll.hasVerticalScroller = true
+    editor.textContainerInset = NSSize(width: 0, height: 3)
     editor.textContainer?.lineFragmentPadding = 0
-    editor.font = .systemFont(ofSize: 14)
+    editor.font = .systemFont(ofSize: fontSize)
     editor.textColor = .labelColor
     editor.setAccessibilityLabel(NSLocalizedString("Message", comment: "Chat text editor"))
     editor.delegate = context.coordinator
     editor.focusChanged = { [weak coordinator = context.coordinator] value in
       DispatchQueue.main.async { [weak coordinator] in coordinator?.parent.focused = value }
+    }
+    editor.dragHighlightChanged = { [weak coordinator = context.coordinator] value in
+      DispatchQueue.main.async { [weak coordinator] in coordinator?.parent.isDragTargeted = value }
+    }
+    editor.heightChanged = { [weak coordinator = context.coordinator] value in
+      DispatchQueue.main.async { [weak coordinator] in
+        guard let coordinator else { return }
+        if abs(coordinator.parent.measuredHeight - value) > 0.5 {
+          coordinator.parent.measuredHeight = value
+        }
+      }
     }
     return scroll
   }
@@ -343,18 +426,29 @@ struct ComposerEditor: NSViewRepresentable {
     context.coordinator.parent = self
     guard let editor = scroll.documentView as? EditorView else { return }
     editor.isEditable = editable
-    if editor.string != text, !editor.hasMarkedText() { editor.string = text }
+    if abs((editor.font?.pointSize ?? 14) - fontSize) > 0.25 {
+      editor.font = .systemFont(ofSize: fontSize)
+      editor.recomputeContentHeight()
+    }
+    if editor.string != text, !editor.hasMarkedText() {
+      editor.string = text
+      editor.recomputeContentHeight()
+    }
     editor.send = send
     editor.queue = queue
     editor.stop = stop
+    editor.suggestionKey = suggestionKey
     editor.dropFile = dropFile
+    editor.pasteImage = pasteImage
     editor.returnSends = returnSends
   }
 
   static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
     guard let editor = scroll.documentView as? EditorView else { return }
     editor.stop = nil
+    editor.suggestionKey = nil
     editor.dropFile = nil
+    editor.pasteImage = nil
   }
 
   final class Coordinator: NSObject, NSTextViewDelegate {
@@ -365,6 +459,7 @@ struct ComposerEditor: NSViewRepresentable {
     func textDidChange(_ notification: Notification) {
       guard let editor = notification.object as? EditorView else { return }
       parent.text = editor.string
+      editor.recomputeContentHeight()
     }
   }
 
@@ -374,8 +469,14 @@ struct ComposerEditor: NSViewRepresentable {
     var stop: (() -> Void)? {
       didSet { updateStopMonitor() }
     }
+    var suggestionKey: ((ComposerNavigationKey) -> Bool)? {
+      didSet { updateStopMonitor() }
+    }
     var dropFile: ((URL) -> Bool)?
+    var pasteImage: ((NSImage) -> Bool)?
     var focusChanged: ((Bool) -> Void)?
+    var dragHighlightChanged: ((Bool) -> Void)?
+    var heightChanged: ((CGFloat) -> Void)?
     var focusOnMoveToWindow = false
     var returnSends = false
     private var stopMonitor: Any?
@@ -383,6 +484,7 @@ struct ComposerEditor: NSViewRepresentable {
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       updateStopMonitor()
+      recomputeContentHeight()
       if focusOnMoveToWindow, window != nil {
         focusOnMoveToWindow = false
         DispatchQueue.main.async { [weak self] in
@@ -392,8 +494,22 @@ struct ComposerEditor: NSViewRepresentable {
       }
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+      super.setFrameSize(newSize)
+      recomputeContentHeight()
+    }
+
+    func recomputeContentHeight() {
+      guard let layoutManager, let textContainer else { return }
+      layoutManager.ensureLayout(for: textContainer)
+      let used = layoutManager.usedRect(for: textContainer).height + textContainerInset.height * 2 + 10
+      let clamped = min(max(ceil(used), 44), 200)
+      heightChanged?(clamped)
+    }
+
     private func updateStopMonitor() {
-      if stop == nil || window == nil {
+      let needsEscapeMonitor = (stop != nil || suggestionKey != nil) && window != nil
+      if !needsEscapeMonitor {
         if let stopMonitor { NSEvent.removeMonitor(stopMonitor) }
         stopMonitor = nil
       } else if stopMonitor == nil {
@@ -420,6 +536,18 @@ struct ComposerEditor: NSViewRepresentable {
       return accepted
     }
 
+    override func paste(_ sender: Any?) {
+      let pasteboard = NSPasteboard.general
+      let hasPlainText = (pasteboard.string(forType: .string)?.isEmpty == false)
+      if isEditable, !hasPlainText, let pasteImage,
+        let image = NSImage(pasteboard: pasteboard),
+        image.isValid, image.size.width > 0, image.size.height > 0,
+        pasteImage(image) {
+        return
+      }
+      super.paste(sender)
+    }
+
     private static let fileDragTypes: [NSPasteboard.PasteboardType] =
       [.fileURL, .init("NSFilenamesPboardType")]
         + NSFilePromiseReceiver.readableDraggedTypes.map { .init($0) }
@@ -427,6 +555,24 @@ struct ComposerEditor: NSViewRepresentable {
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
       let standard = super.acceptableDragTypes
       return standard + Self.fileDragTypes.filter { !standard.contains($0) }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      if Self.isFileDrag(sender.draggingPasteboard), canAcceptFileDrop(sender) {
+        dragHighlightChanged?(true)
+        return .copy
+      }
+      return super.draggingEntered(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+      dragHighlightChanged?(false)
+      super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+      dragHighlightChanged?(false)
+      super.draggingEnded(sender)
     }
 
     override func dragOperation(for dragInfo: any NSDraggingInfo,
@@ -446,6 +592,7 @@ struct ComposerEditor: NSViewRepresentable {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      dragHighlightChanged?(false)
       let pasteboard = sender.draggingPasteboard
       guard Self.isFileDrag(pasteboard) else { return super.performDragOperation(sender) }
       // Only a concrete file URL, never a promise, text fallback or arbitrary URL.
@@ -478,6 +625,15 @@ struct ComposerEditor: NSViewRepresentable {
       // Let the input method select, commit or cancel its marked text first.
       guard !hasMarkedText() else { return false }
       let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      if modifiers.isEmpty, let suggestionKey {
+        switch event.keyCode {
+        case 126: if suggestionKey(.up) { return true }
+        case 125: if suggestionKey(.down) { return true }
+        case 48, 36, 76: if suggestionKey(.accept) { return true }
+        case 53: if suggestionKey(.dismiss) { return true }
+        default: break
+        }
+      }
       switch event.keyCode {
       case 53 where modifiers.isEmpty && stop != nil: stop?()
       case 48 where modifiers.isEmpty && queue != nil: queue?()

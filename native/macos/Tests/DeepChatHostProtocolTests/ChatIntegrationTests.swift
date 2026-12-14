@@ -776,6 +776,19 @@ private let approvalFixtureTool = "mcp_approval_fixtur_6LQn491bO5E_x3Kt37uXiByrz
 private func seedApprovalFixture(
   binaryPath: String, directory: URL, arguments: [String], sessionId: String
 ) throws {
+  try withRuntimeFixture(binaryPath: binaryPath, directory: directory, arguments: arguments) { rpc in
+    let permission = try rpc(2, "session.permission.update", [
+      "sessionId": sessionId, "branchId": "main", "expectedVersion": 0,
+      "policy": ["preset": "read-only", "allowedTools": [approvalFixtureTool]],
+    ])
+    try #require((permission["version"] as? Int ?? 0) > 0)
+  }
+}
+
+func withRuntimeFixture(
+  binaryPath: String, directory: URL, arguments: [String],
+  _ perform: ((Int, String, [String: Any]) throws -> [String: Any]) throws -> Void
+) throws {
   let seedPath = directory.appendingPathComponent("seed.sock").path
   let parent = Pipe()
   let seed = Process()
@@ -825,11 +838,7 @@ private func seedApprovalFixture(
     throw HostLauncherError("Oversized fixture RPC reply")
   }
   _ = try rpc(1, "hello", ["protocolVersion": 4, "clientKind": "other"])
-  let permission = try rpc(2, "session.permission.update", [
-    "sessionId": sessionId, "branchId": "main", "expectedVersion": 0,
-    "policy": ["preset": "read-only", "allowedTools": [approvalFixtureTool]],
-  ])
-  try #require((permission["version"] as? Int ?? 0) > 0)
+  try perform(rpc)
 }
 
 func runtimeFixtureSocket(_ runtime: String, readTimeout: Int = 5) throws -> FileHandle {

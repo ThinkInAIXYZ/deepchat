@@ -42,6 +42,17 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/R
 install -m 755 "$swift_bin_dir/DeepChatMac" "$bundle/Contents/MacOS/DeepChatMac"
 install -m 755 "$host_dir/deepchat-dim-host" "$bundle/Contents/Helpers/deepchat-dim-host"
 cp -R "$host_dir/licenses" "$bundle/Contents/Resources/"
+cp "$repo_dir/build/icon.icns" "$bundle/Contents/Resources/"
+for res_dir in BrandIcons ACPRegistry ACPRegistryIcons; do
+  if [ -d "$macos_dir/Sources/DeepChatMacApp/Resources/$res_dir" ]; then
+    cp -R "$macos_dir/Sources/DeepChatMacApp/Resources/$res_dir" "$bundle/Contents/Resources/"
+  fi
+done
+for res_bundle in "$swift_bin_dir"/*.bundle; do
+  if [ -d "$res_bundle" ]; then
+    cp -R "$res_bundle" "$bundle/Contents/Resources/"
+  fi
+done
 sips -Z 144 "$repo_dir/src/renderer/src/assets/logo-dark.png" \
   --out "$bundle/Contents/Resources/chat-logo.png" >/dev/null
 for notice in LICENSE NOTICE DEEPCHAT-NATIVE-NOTICE.txt; do
@@ -61,6 +72,7 @@ cat > "$bundle/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key><string>DeepChat Native Dev</string>
   <key>CFBundleExecutable</key><string>DeepChatMac</string>
   <key>CFBundleIdentifier</key><string>com.wefonk.deepchat.native-dev</string>
+  <key>CFBundleIconFile</key><string>icon.icns</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>DeepChat Native Dev</string>
   <key>CFBundlePackageType</key><string>APPL</string>

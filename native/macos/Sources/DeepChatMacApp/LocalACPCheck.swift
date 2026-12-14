@@ -3,12 +3,12 @@ import Darwin
 import Foundation
 
 /// Captured after an explicit file picker selection. Checking always requires a second user action.
-struct SelectedACPExecutable {
+struct SelectedACPExecutable: Codable, Equatable, Sendable {
   let url: URL
-  private let identity: Identity
+  let identity: Identity
 
-  private struct Identity: Equatable {
-    let device: dev_t
+  struct Identity: Codable, Equatable, Sendable {
+    let device: UInt32
     let inode: ino_t
     let size: off_t
     let changedSeconds: Int
@@ -42,7 +42,7 @@ struct SelectedACPExecutable {
       info.st_mode & (S_ISUID | S_ISGID) == 0, access(url.path, X_OK) == 0,
       fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0
     else { throw ACPCheckError.invalidSelection }
-    return try body(Identity(device: info.st_dev, inode: info.st_ino, size: info.st_size,
+    return try body(Identity(device: UInt32(bitPattern: info.st_dev), inode: info.st_ino, size: info.st_size,
       changedSeconds: info.st_ctimespec.tv_sec, changedNanoseconds: info.st_ctimespec.tv_nsec))
   }
 }
@@ -111,7 +111,7 @@ enum LocalACPCheck {
     try readResult(control, timeout: timeout, cancelled: cancelled)
   }
 
-  private static func socketPair() throws -> (FileHandle, FileHandle) {
+  static func socketPair() throws -> (FileHandle, FileHandle) {
     var sockets = [Int32](repeating: -1, count: 2)
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw ACPCheckError.failed }
     let handles = sockets.map { FileHandle(fileDescriptor: $0, closeOnDealloc: true) }
@@ -122,8 +122,8 @@ enum LocalACPCheck {
     return (handles[0], handles[1])
   }
 
-  private static func spawn(_ url: URL, arguments: [String], input: FileHandle,
-    output: FileHandle, cwd: URL) throws -> pid_t {
+  static func spawn(_ url: URL, arguments: [String], input: FileHandle,
+    output: FileHandle?, cwd: URL, ownProcessGroup: Bool = false) throws -> pid_t {
     var actions: posix_spawn_file_actions_t?
     var attributes: posix_spawnattr_t?
     guard posix_spawn_file_actions_init(&actions) == 0 else { throw ACPCheckError.failed }
@@ -137,10 +137,13 @@ enum LocalACPCheck {
     #else
       changeDirectory = posix_spawn_file_actions_addchdir_np(&actions, cwd.path)
     #endif
-    guard changeDirectory == 0,
-      posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
+    let flags = Int16(POSIX_SPAWN_CLOEXEC_DEFAULT) | (ownProcessGroup ? Int16(POSIX_SPAWN_SETPGROUP) : 0)
+    let redirectOutput = output.map { posix_spawn_file_actions_adddup2(&actions, $0.fileDescriptor, STDOUT_FILENO) }
+      ?? posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+    guard changeDirectory == 0, redirectOutput == 0,
+      !ownProcessGroup || posix_spawnattr_setpgroup(&attributes, 0) == 0,
+      posix_spawnattr_setflags(&attributes, flags) == 0,
       posix_spawn_file_actions_adddup2(&actions, input.fileDescriptor, STDIN_FILENO) == 0,
-      posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, STDOUT_FILENO) == 0,
       posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0
     else { throw ACPCheckError.failed }
     let environment = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=\(cwd.path)", "TMPDIR=\(cwd.path)", "LANG=C"]

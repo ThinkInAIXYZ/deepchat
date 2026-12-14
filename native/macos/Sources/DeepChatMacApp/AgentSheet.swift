@@ -35,7 +35,7 @@ struct AgentSheet: View {
               || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } else {
           if saving { ProgressView().controlSize(.small) }
-          Button("Check Local ACP Agent…") { showsACPCheck = true }
+          Button("Local ACP Agents…") { showsACPCheck = true }
             .disabled(saving)
           Button("New Agent…") {
             name = ""
@@ -51,7 +51,7 @@ struct AgentSheet: View {
     .padding(20)
     .frame(width: 520, height: 400)
     .interactiveDismissDisabled(saving)
-    .sheet(isPresented: $showsACPCheck) { ACPCheckSheet() }
+    .sheet(isPresented: $showsACPCheck) { ACPCheckSheet(chats: store.acp) }
   }
 
   private var editorTitle: LocalizedStringKey {

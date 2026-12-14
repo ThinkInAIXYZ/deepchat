@@ -6,7 +6,7 @@ import Foundation
 struct NewAgentDrafts {
   enum Key {
     case agent(String), session(String), submission(String), queuedEdit(String), queueChange(String), historyReplacement(String)
-    case sidebarPins, workspaceCatalog, workspaceChoice(String)
+    case sidebarPins, workspaceCatalog, workspaceChoice(String), localACPAgents, localACPPending
 
     var maximumBytes: Int {
       // Control characters can take six bytes each in the replacement's JSON envelope.
@@ -16,7 +16,7 @@ struct NewAgentDrafts {
 
     var syncsWrite: Bool {
       switch self {
-      case .historyReplacement, .queueChange, .workspaceCatalog, .workspaceChoice: return true
+      case .historyReplacement, .queueChange, .workspaceCatalog, .workspaceChoice, .localACPAgents, .localACPPending: return true
       default: return false
       }
     }
@@ -45,7 +45,7 @@ struct NewAgentDrafts {
       // A missing file is new. An existing empty journal or catalog has lost its contents.
       if text.isEmpty {
         switch key {
-        case .workspaceCatalog, .workspaceChoice, .queueChange: throw DraftError.unavailable
+        case .workspaceCatalog, .workspaceChoice, .queueChange, .localACPAgents, .localACPPending: throw DraftError.unavailable
         default: break
         }
       }
@@ -147,6 +147,8 @@ struct NewAgentDrafts {
     case .historyReplacement(let idValue): (prefix, id) = ("chat-history-replacement-", idValue)
     case .sidebarPins: return "sidebar-pins-v1.json"
     case .workspaceCatalog: return "workspace-catalog-v1.json"
+    case .localACPAgents: return "local-acp-agents-v1.json"
+    case .localACPPending: return "local-acp-pending-v1.json"
     case .workspaceChoice(let agentID): (prefix, id) = ("new-chat-workspace-", agentID)
     }
     return prefix + fingerprint(id)

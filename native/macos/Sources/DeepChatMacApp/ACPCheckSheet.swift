@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct ACPCheckSheet: View {
+  @ObservedObject var chats: ACPChatStore
   @Environment(\.dismiss) private var dismiss
   @State private var selection: SelectedACPExecutable?
   @State private var running: Progress?
@@ -9,14 +10,25 @@ struct ACPCheckSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text("Check Local ACP Agent").font(.title2.weight(.semibold))
+      Text("Local ACP Agents").font(.title2.weight(.semibold))
       Text("Choose an Agent executable that accepts ACP over standard input and output without arguments.")
+      ForEach(chats.agents) { agent in
+        HStack {
+          Text(verbatim: agent.executable.url.path).lineLimit(2).textSelection(.enabled)
+          Spacer()
+          Button("Remove") {
+            do { try chats.remove(agent); status = "Agent removed from New Chat." }
+            catch { status = "Could not remove this Agent." }
+          }
+          .disabled(running != nil || !chats.available)
+        }
+      }
       Button(selection == nil ? "Choose Executable…" : "Change Executable…", action: choose)
         .disabled(running != nil)
       if let selection {
         Text(verbatim: selection.url.path).font(.callout).textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
-        Text("Check Connection runs this program with your macOS user permissions. It can read or change files and access the network. Only run a program you trust.")
+        Text("Check Connection runs this program now. Add to New Chat saves it for use when you select this Agent and send a message. The program runs with your macOS user permissions and can access files and the network.")
       }
       if let status { Text(status).foregroundStyle(.secondary) }
       HStack {
@@ -28,6 +40,12 @@ struct ACPCheckSheet: View {
           Button("Cancel Check") { running.cancel() }
         } else {
           Button("Check Connection", action: check).disabled(selection == nil)
+          Button("Add to New Chat") {
+            guard let selection else { return }
+            do { try chats.register(selection); self.selection = nil; status = "Agent added. Select it in New Chat to start a conversation." }
+            catch { status = "Could not save the Agent. Choose its executable again." }
+          }
+          .disabled(selection == nil || !chats.available)
         }
       }
     }

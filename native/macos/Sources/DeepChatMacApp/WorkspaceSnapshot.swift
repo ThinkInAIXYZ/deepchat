@@ -29,6 +29,76 @@ final class WorkspaceSnapshot: @unchecked Sendable {
     let truncated: Bool
   }
 
+  struct SearchHit: Identifiable, Equatable, Sendable {
+    let name: String
+    let relativePath: String
+    let parents: [Entry]
+    let entry: Entry
+    var id: String { relativePath }
+  }
+
+  /// Bounded read-only workspace file search anchored to the open descriptor (respects symlink/hardlink/ignored boundaries).
+  func searchFiles(query: String, limit: Int = 12, maxDepth: Int = 6, maxScanned: Int = 600) throws -> [SearchHit] {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var queue: [(folders: [Entry], prefix: String, depth: Int)] = [([], "", 0)]
+    var scanned = 0
+    var hits: [(score: Int, hit: SearchHit)] = []
+    var head = 0
+
+    while head < queue.count, scanned < maxScanned {
+      let current = queue[head]
+      head += 1
+      let listing: Listing
+      do {
+        listing = try list(current.folders)
+      } catch {
+        continue
+      }
+      for entry in listing.entries {
+        scanned += 1
+        if scanned > maxScanned { break }
+        let relPath = current.prefix.isEmpty ? entry.name : "\(current.prefix)/\(entry.name)"
+        if entry.isDirectory {
+          if current.depth < maxDepth {
+            queue.append((current.folders + [entry], relPath, current.depth + 1))
+          }
+          continue
+        }
+        let score: Int
+        if needle.isEmpty {
+          score = current.depth * 10
+        } else {
+          let lowerName = entry.name.lowercased()
+          let lowerPath = relPath.lowercased()
+          if lowerName == needle {
+            score = 0
+          } else if lowerName.hasPrefix(needle) {
+            score = 10 + current.depth
+          } else if lowerName.contains(needle) {
+            score = 20 + current.depth
+          } else if lowerPath.contains(needle) {
+            score = 30 + current.depth
+          } else {
+            continue
+          }
+        }
+        hits.append((score, SearchHit(name: entry.name, relativePath: relPath, parents: current.folders, entry: entry)))
+        if needle.isEmpty, hits.count >= limit * 3 { break }
+      }
+    }
+
+    return hits
+      .sorted { a, b in
+        if a.score != b.score { return a.score < b.score }
+        if a.hit.relativePath.count != b.hit.relativePath.count {
+          return a.hit.relativePath.count < b.hit.relativePath.count
+        }
+        return a.hit.relativePath.localizedStandardCompare(b.hit.relativePath) == .orderedAscending
+      }
+      .prefix(limit)
+      .map(\.hit)
+  }
+
   private static let ignored: Set<String> = [
     "node_modules", "dist", "build", "__pycache__", "venv", "coverage", "out",
   ]

@@ -13,36 +13,181 @@ public struct ChatModel: Codable, Hashable, Sendable {
 public struct ChatProvider: Codable, Equatable, Sendable {
   public let id: String
   public let name: String
+  public let driverKind: String?
   public let baseURL: String
   public let modelId: String
   public let supportsImageInput: Bool
+  public let supportsToolCalling: Bool?
   public let contextWindow: UInt64?
   public var rowID: String { "\(id)/\(modelId)" }
+  public var effectiveDriverKind: String { driverKind ?? "openai-compatible" }
+  public var effectiveSupportsToolCalling: Bool { supportsToolCalling ?? false }
 }
 
 public struct ChatProviderDraft: Equatable, Sendable, CustomDebugStringConvertible {
   public let id: String?
   public let name: String
+  public let driverKind: String?
   public let baseURL: String
   public let modelId: String
   public let apiKey: String?
   public let supportsImageInput: Bool?
+  public let supportsToolCalling: Bool?
   public let contextWindow: UInt64?
 
   public init(
-    id: String? = nil, name: String, baseURL: String, modelId: String, apiKey: String? = nil,
-    supportsImageInput: Bool? = nil, contextWindow: UInt64? = nil
+    id: String? = nil, name: String, driverKind: String? = nil, baseURL: String, modelId: String,
+    apiKey: String? = nil, supportsImageInput: Bool? = nil, supportsToolCalling: Bool? = nil,
+    contextWindow: UInt64? = nil
   ) {
     self.id = id
     self.name = name
+    self.driverKind = driverKind
     self.baseURL = baseURL
     self.modelId = modelId
     self.apiKey = apiKey
     self.supportsImageInput = supportsImageInput
+    self.supportsToolCalling = supportsToolCalling
     self.contextWindow = contextWindow
   }
 
   public var debugDescription: String { "ChatProviderDraft(<redacted>)" }
+}
+
+public struct ChatProbedModel: Codable, Equatable, Identifiable, Sendable {
+  public let modelId: String
+  public let displayName: String?
+  public let supportsImageInput: Bool
+  public let supportsToolCalling: Bool
+  public let contextWindow: UInt64?
+  public var id: String { modelId }
+}
+
+public struct ChatProbeResult: Codable, Equatable, Sendable {
+  public let models: [ChatProbedModel]
+}
+
+public struct ChatCatalogModel: Codable, Equatable, Identifiable, Sendable {
+  public let modelId: String
+  public let displayName: String?
+  public let enabled: Bool
+  public let source: String
+  public let supportsImageInput: Bool
+  public let supportsToolCalling: Bool
+  public let supportsReasoning: Bool
+  public let contextWindow: UInt64?
+
+  public var id: String { modelId }
+  public var label: String {
+    if let displayName, !displayName.isEmpty { return displayName }
+    return modelId
+  }
+}
+
+public struct ChatCatalogProvider: Codable, Equatable, Identifiable, Sendable {
+  public let id: String
+  public let name: String
+  public let source: String
+  public let driverKind: String
+  public let baseURL: String
+  public let enabled: Bool
+  public let credentialConfigured: Bool
+  public let requiresApiKey: Bool
+  public let models: [ChatCatalogModel]
+
+  public var isCustom: Bool { source == "custom" }
+  public var enabledModelCount: Int { models.filter(\.enabled).count }
+}
+
+public struct ChatProviderConfigPatch: Equatable, Sendable, CustomDebugStringConvertible {
+  public var id: String
+  public var name: String?
+  public var baseURL: String?
+  public var apiKey: String?
+  public var clearApiKey: Bool
+  public var enabled: Bool?
+
+  public init(
+    id: String,
+    name: String? = nil,
+    baseURL: String? = nil,
+    apiKey: String? = nil,
+    clearApiKey: Bool = false,
+    enabled: Bool? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.baseURL = baseURL
+    self.apiKey = apiKey
+    self.clearApiKey = clearApiKey
+    self.enabled = enabled
+  }
+
+  public var debugDescription: String { "ChatProviderConfigPatch(id: \(id), apiKey: <redacted>)" }
+}
+
+public struct ChatElectronImportReport: Codable, Equatable, Sendable {
+  public let providersImported: UInt64
+  public let modelsImported: UInt64
+  public let mcpImported: UInt64
+  public let agentsImported: UInt64
+  public let sessionsImported: UInt64
+  public let messagesImported: UInt64
+  public let workspaces: [String]
+  public let skippedNotes: [String]
+}
+
+public struct ChatSessionSettings: Codable, Equatable, Sendable {
+  public var temperature: Double?
+  public var topP: Double?
+  public var maxTokens: UInt64?
+  public var reasoningEffort: String?
+  public var toolMode: String?
+  public var permissionMode: String?
+
+  public init(
+    temperature: Double? = nil,
+    topP: Double? = nil,
+    maxTokens: UInt64? = nil,
+    reasoningEffort: String? = nil,
+    toolMode: String? = nil,
+    permissionMode: String? = nil
+  ) {
+    self.temperature = temperature
+    self.topP = topP
+    self.maxTokens = maxTokens
+    self.reasoningEffort = reasoningEffort
+    self.toolMode = toolMode
+    self.permissionMode = permissionMode
+  }
+}
+
+public struct ChatSessionSettingsPatch: Equatable, Sendable {
+  public var temperature: Double?
+  public var topP: Double?
+  public var maxTokens: UInt64?
+  public var reasoningEffort: String?
+  public var toolMode: String?
+  public var permissionMode: String?
+  public var replace: Bool
+
+  public init(
+    temperature: Double? = nil,
+    topP: Double? = nil,
+    maxTokens: UInt64? = nil,
+    reasoningEffort: String? = nil,
+    toolMode: String? = nil,
+    permissionMode: String? = nil,
+    replace: Bool = false
+  ) {
+    self.temperature = temperature
+    self.topP = topP
+    self.maxTokens = maxTokens
+    self.reasoningEffort = reasoningEffort
+    self.toolMode = toolMode
+    self.permissionMode = permissionMode
+    self.replace = replace
+  }
 }
 
 public struct ChatAgent: Codable, Equatable, Identifiable, Sendable {
@@ -65,12 +210,36 @@ public struct ChatSession: Codable, Equatable, Identifiable, Sendable {
   public let id: String
   public let title: String
   public let cwd: String
+  public let projectDetached: Bool?
+  public var projectPath: String? { projectDetached == true || cwd.isEmpty ? nil : cwd }
   public let isArchived: Bool
   public let model: ChatModel?
   public let agentId: String?
   public let allowsQuestions: Bool?
   /// Nil when the host does not report a generation for this conversation.
   public let generation: UInt64?
+
+  public init(
+    id: String,
+    title: String,
+    cwd: String,
+    projectDetached: Bool?,
+    isArchived: Bool,
+    model: ChatModel?,
+    agentId: String?,
+    allowsQuestions: Bool?,
+    generation: UInt64?
+  ) {
+    self.id = id
+    self.title = title
+    self.cwd = cwd
+    self.projectDetached = projectDetached
+    self.isArchived = isArchived
+    self.model = model
+    self.agentId = agentId
+    self.allowsQuestions = allowsQuestions
+    self.generation = generation
+  }
 }
 
 public struct ChatResendDraft: Codable, Equatable, Sendable, CustomDebugStringConvertible {
@@ -133,6 +302,14 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
   public var canForkForResend: Bool? = nil
   /// A hint for completed assistant replies; the host rechecks the entire turn before forking.
   public var canBranchFromReply: Bool? = nil
+  public var isFailed: Bool? = nil
+  public var failureReason: String? = nil
+}
+
+extension ChatMessage {
+  public init(id: String, role: String, text: String, sequence: UInt64) {
+    self.init(id: id, role: role, text: text, sequence: sequence, imageCount: nil)
+  }
 }
 
 public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
@@ -144,6 +321,28 @@ public struct ChatToolActivity: Codable, Equatable, Identifiable, Sendable {
   public let callId: String
   public let kind: Kind
   public let name: String?
+  public var inputSummary: String? = nil
+  public var outputSummary: String? = nil
+
+  public init(
+    id: String,
+    sequence: UInt64,
+    requestId: String,
+    callId: String,
+    kind: Kind,
+    name: String?,
+    inputSummary: String? = nil,
+    outputSummary: String? = nil
+  ) {
+    self.id = id
+    self.sequence = sequence
+    self.requestId = requestId
+    self.callId = callId
+    self.kind = kind
+    self.name = name
+    self.inputSummary = inputSummary
+    self.outputSummary = outputSummary
+  }
 }
 
 public struct ChatPendingApproval: Codable, Equatable, Identifiable, Sendable {
@@ -213,6 +412,8 @@ public struct ChatHistory: Codable, Equatable, Sendable {
   public var queueSteerTurnId: String? = nil
   /// A published manual command that is still active, only on the tail page.
   public var compactionSequence: UInt64? = nil
+  /// Current durable session title reported on the tail page (e.g. from dim_session_title).
+  public var sessionTitle: String? = nil
 }
 
 public struct ChatContextUsage: Codable, Equatable, Sendable {
@@ -241,9 +442,11 @@ public struct ChatHistoryReplacement: Codable, Equatable, Sendable {
   public let submissionId: String?
   /// Available only if this generation is still current and its input was admitted.
   public let submissionReceipt: ChatSubmissionReceipt?
+  /// True once the host claimed this operation for durable submission.
+  public let submissionStarted: Bool?
 
   private enum CodingKeys: String, CodingKey {
-    case operationId, status, generation, messageId, submissionId, submissionReceipt
+    case operationId, status, generation, messageId, submissionId, submissionReceipt, submissionStarted
   }
 
   public init(from decoder: Decoder) throws {
@@ -259,6 +462,7 @@ public struct ChatHistoryReplacement: Codable, Equatable, Sendable {
     messageId = try wire.decodeIfPresent(String.self, forKey: .messageId)
     submissionId = try wire.decodeIfPresent(String.self, forKey: .submissionId)
     submissionReceipt = try wire.decodeIfPresent(ChatSubmissionReceipt.self, forKey: .submissionReceipt)
+    submissionStarted = try wire.decodeIfPresent(Bool.self, forKey: .submissionStarted)
     if status == .published {
       guard let generation, generation > 0, let messageId,
         UUID(uuidString: messageId)?.uuidString.lowercased() == messageId,
@@ -269,7 +473,8 @@ public struct ChatHistoryReplacement: Codable, Equatable, Sendable {
         throw DecodingError.dataCorruptedError(forKey: .status, in: wire,
           debugDescription: "Incomplete published history replacement")
       }
-    } else if generation != nil || messageId != nil || submissionId != nil || submissionReceipt != nil {
+    } else if generation != nil || messageId != nil || submissionId != nil || submissionReceipt != nil
+      || submissionStarted != nil {
       throw DecodingError.dataCorruptedError(forKey: .status, in: wire,
         debugDescription: "Unexpected unpublished history replacement metadata")
     }
@@ -283,6 +488,7 @@ public struct ChatHistoryReplacement: Codable, Equatable, Sendable {
     try wire.encodeIfPresent(messageId, forKey: .messageId)
     try wire.encodeIfPresent(submissionId, forKey: .submissionId)
     try wire.encodeIfPresent(submissionReceipt, forKey: .submissionReceipt)
+    try wire.encodeIfPresent(submissionStarted, forKey: .submissionStarted)
   }
 }
 
@@ -371,9 +577,34 @@ public final class DesktopChatClient {
 
   private static let acpHistoryError = HostLauncherError("Could not read ACP history.")
 
+  /// The ten most recent recorded manifests on this generation's main branch, newest first.
+  public func memoryViews(agentId: String, sessionId: String, generation: UInt64) throws -> [ChatMemoryView] {
+    guard case .listMemoryViews(let views) = try call(
+      .listMemoryViews(agentId: agentId, sessionId: sessionId, branchId: "main"), generation: generation),
+      views.count <= 10, views.allSatisfy({ $0.sequence > 0 }),
+      zip(views, views.dropFirst()).allSatisfy({ $0.sequence > $1.sequence }) else { throw unexpected() }
+    return views
+  }
+
   public func mcpServers() throws -> [ChatMCPServer] {
     guard case .listMcpServers(let servers) = try call(.listMcpServers) else { throw unexpected() }
     return servers
+  }
+
+  public func saveMcpServer(_ draft: ChatMCPServerDraft) throws -> ChatMCPServer {
+    guard case .saveMcpServer(let server) = try call(.saveMcpServer(draft)) else { throw unexpected() }
+    return server
+  }
+
+  public func setMcpServerEnabled(id: String, enabled: Bool) throws -> ChatMCPServer {
+    guard case .setMcpServerEnabled(let server) = try call(.setMcpServerEnabled(id: id, enabled: enabled)) else {
+      throw unexpected()
+    }
+    return server
+  }
+
+  public func deleteMcpServer(id: String) throws {
+    guard case .deleteMcpServer = try call(.deleteMcpServer(id: id)) else { throw unexpected() }
   }
 
   public func providers() throws -> [ChatProvider] {
@@ -384,6 +615,76 @@ public final class DesktopChatClient {
   public func saveProvider(_ draft: ChatProviderDraft) throws -> ChatProvider {
     guard case .saveProvider(let provider) = try call(.saveProvider(draft)) else { throw unexpected() }
     return provider
+  }
+
+  public func deleteProvider(id: String) throws {
+    guard case .deleteProvider = try call(.deleteProvider(id: id)) else { throw unexpected() }
+  }
+
+  public func deleteProviderModel(providerId: String, modelId: String) throws {
+    guard case .deleteProviderModel = try call(.deleteProviderModel(providerId: providerId, modelId: modelId)) else {
+      throw unexpected()
+    }
+  }
+
+  public func probeProvider(
+    id: String? = nil, driverKind: String? = nil, baseURL: String, apiKey: String? = nil
+  ) throws -> ChatProbeResult {
+    guard case .probeProvider(let result) = try call(
+      .probeProvider(id: id, driverKind: driverKind, baseURL: baseURL, apiKey: apiKey)
+    ) else { throw unexpected() }
+    return result
+  }
+
+  public func providerCatalog() throws -> [ChatCatalogProvider] {
+    guard case .listProviderCatalog(let items) = try call(.listProviderCatalog) else {
+      throw unexpected()
+    }
+    return items
+  }
+
+  public func updateProviderConfig(_ patch: ChatProviderConfigPatch) throws -> ChatCatalogProvider {
+    guard case .updateProviderConfig(let item) = try call(.updateProviderConfig(patch)) else {
+      throw unexpected()
+    }
+    return item
+  }
+
+  public func setProviderEnabledModels(providerId: String, modelIds: [String]) throws -> ChatCatalogProvider {
+    guard case .setProviderEnabledModels(let item) = try call(
+      .setProviderEnabledModels(providerId: providerId, modelIds: modelIds)
+    ) else { throw unexpected() }
+    return item
+  }
+
+  public func refreshProviderModels(providerId: String) throws -> ChatCatalogProvider {
+    guard case .refreshProviderModels(let item) = try call(
+      .refreshProviderModels(providerId: providerId)
+    ) else { throw unexpected() }
+    return item
+  }
+
+  public func importElectronData(
+    sourceDir: String,
+    includeProviders: Bool = true,
+    includeMcp: Bool = true,
+    includeAgents: Bool = true,
+    includeSessions: Bool = true,
+    maxSessions: UInt32? = 60
+  ) throws -> ChatElectronImportReport {
+    guard case .importElectronData(let report) = try call(
+      .importElectronData(
+        sourceDir: sourceDir,
+        includeProviders: includeProviders,
+        includeMcp: includeMcp,
+        includeAgents: includeAgents,
+        includeSessions: includeSessions,
+        maxSessions: maxSessions
+      ),
+      timeBudget: 120,
+      allowExtendedBudget: true
+    ) else { throw unexpected() }
+    return report
   }
 
   public func agents() throws -> [ChatAgent] {
@@ -435,6 +736,18 @@ public final class DesktopChatClient {
     return agent
   }
 
+  public func removeWorkspaceProject(id: UUID, path: String) throws {
+    guard case .removeWorkspaceProject = try call(.removeWorkspaceProject(workspaceID: id, path: path)) else {
+      throw unexpected()
+    }
+  }
+
+  public func removedWorkspaceProjects(ids: [UUID]) throws -> Set<UUID> {
+    guard case .removedWorkspaceProjects(let removed) = try call(.removedWorkspaceProjects(workspaceIDs: ids)),
+      Set(removed).isSubset(of: Set(ids)), Set(removed).count == removed.count else { throw unexpected() }
+    return Set(removed)
+  }
+
   public func sessions() throws -> [ChatSession] {
     guard case .listSessions(let sessions) = try call(.listSessions) else { throw unexpected() }
     return sessions
@@ -442,10 +755,11 @@ public final class DesktopChatClient {
 
   public func createSession(
     cwd: String, model: ChatModel? = nil, agentId: String? = nil, allowsQuestions: Bool = false,
-    workspaceListing: ChatWorkspaceListingIdentity? = nil
+    enableAgentTools: Bool = false, workspaceListing: ChatWorkspaceListingIdentity? = nil
   ) throws -> ChatSession {
     guard case .createSession(let session) = try call(.createSession(
-      cwd: cwd, model: model, agentId: agentId, allowsQuestions: allowsQuestions, workspaceListing: workspaceListing)),
+      cwd: cwd, model: model, agentId: agentId, allowsQuestions: allowsQuestions,
+      enableAgentTools: enableAgentTools, workspaceListing: workspaceListing)),
       (workspaceListing == nil || session.cwd.utf8.elementsEqual(cwd.utf8)),
       (agentId == nil || session.agentId == agentId),
       (session.allowsQuestions ?? false) == allowsQuestions else {
@@ -475,6 +789,24 @@ public final class DesktopChatClient {
       session.id == sessionId, session.model == model, !session.isArchived,
       generation == nil || (session.generation ?? 0) == generation else { throw unexpected() }
     return session
+  }
+
+  public func sessionSettings(
+    sessionId: String, branchId: String = "main", generation: UInt64? = nil
+  ) throws -> ChatSessionSettings {
+    guard case .sessionSettings(let settings) = try call(
+      .sessionSettings(sessionId: sessionId, branchId: branchId), timeBudget: 3, generation: generation
+    ) else { throw unexpected() }
+    return settings
+  }
+
+  public func configureSession(
+    sessionId: String, branchId: String = "main", patch: ChatSessionSettingsPatch, generation: UInt64? = nil
+  ) throws -> ChatSessionSettings {
+    guard case .configureSession(let settings) = try call(
+      .configureSession(sessionId: sessionId, branchId: branchId, patch: patch), generation: generation
+    ) else { throw unexpected() }
+    return settings
   }
 
   public func deleteSession(sessionId: String, generation: UInt64? = nil) throws {
@@ -797,6 +1129,16 @@ public final class DesktopChatClient {
       timeBudget: 3, generation: generation) else { throw unexpected() }
   }
 
+  /// Allow one live tool request in this conversation.
+  public func allowApproval(
+    sessionId: String, branchId: String = "main", approvalId: String, generation: UInt64? = nil
+  ) throws {
+    guard case .allowApproval = try call(
+      .allowApproval(sessionId: sessionId, branchId: branchId, approvalId: approvalId),
+      timeBudget: 3, generation: generation)
+    else { throw unexpected() }
+  }
+
   /// Decline one live tool request in this conversation. Does not change tool policy.
   public func denyApproval(
     sessionId: String, branchId: String = "main", approvalId: String, generation: UInt64? = nil
@@ -819,14 +1161,16 @@ public final class DesktopChatClient {
 
   // A failed or timed-out mutation may already have committed. Never replay it implicitly.
   private func call(
-    _ action: ChatAction, timeBudget: TimeInterval? = nil, requestID: UUID? = nil, generation: UInt64? = nil
+    _ action: ChatAction, timeBudget: TimeInterval? = nil, allowExtendedBudget: Bool = false,
+    requestID: UUID? = nil, generation: UInt64? = nil
   ) throws -> ChatResult {
     guard launcher.isRunning else { throw HostLauncherError("Host is not running") }
     let start = DispatchTime.now().uptimeNanoseconds
     func remaining() throws -> TimeInterval {
       guard let timeBudget else { return timeout }
       let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
-      let remaining = min(timeout, timeBudget) - elapsed
+      let limit = allowExtendedBudget ? max(timeout, timeBudget) : min(timeout, timeBudget)
+      let remaining = limit - elapsed
       guard remaining > 0 else { throw HostConnectionError.timedOut }
       return remaining
     }

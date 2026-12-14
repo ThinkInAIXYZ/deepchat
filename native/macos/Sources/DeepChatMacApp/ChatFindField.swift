@@ -44,7 +44,7 @@ struct ChatFindField: NSViewRepresentable {
     field.bezelStyle = .roundedBezel
     field.usesSingleLineMode = true
     field.font = .systemFont(ofSize: NSFont.systemFontSize)
-    let title = NSLocalizedString("Find in conversation", comment: "Conversation find field")
+    let title = AppPreferences.localized("Find in conversation", zh: "在当前对话中查找")
     field.placeholderString = title
     field.setAccessibilityLabel(title)
     field.delegate = context.coordinator
@@ -58,6 +58,11 @@ struct ChatFindField: NSViewRepresentable {
 
   func updateNSView(_ field: Field, context: Context) {
     context.coordinator.parent = self
+    let title = AppPreferences.localized("Find in conversation", zh: "在当前对话中查找")
+    if field.placeholderString != title {
+      field.placeholderString = title
+      field.setAccessibilityLabel(title)
+    }
     // Never replace the in-progress composition or field-editor selection.
     if field.currentEditor() == nil, field.stringValue != text { field.stringValue = text }
     context.coordinator.scheduleFocus(field)

@@ -1,3 +1,4 @@
+import CoreGraphics
 import DeepChatHostProtocol
 import Foundation
 
@@ -51,6 +52,13 @@ enum ChatAttachmentDraft: Equatable, Sendable {
     let image = try SelectedChatImage.load(from: url)
     let format: ChatImageAttachment.Format = image.mediaType == "image/png" ? .png : .jpeg
     return .image(ChatImageAttachment(data: image.data, format: format), name: url.lastPathComponent)
+  }
+
+  static func loadPastedImage(_ cgImage: CGImage) throws -> Self {
+    let image = try SelectedChatImage.load(cgImage: cgImage)
+    let format: ChatImageAttachment.Format = image.mediaType == "image/png" ? .png : .jpeg
+    let ext = format == .png ? "png" : "jpg"
+    return .image(ChatImageAttachment(data: image.data, format: format), name: "Pasted Image.\(ext)")
   }
 
   static func loadDocument(_ url: URL) throws -> Self {

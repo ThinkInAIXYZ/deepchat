@@ -2,12 +2,17 @@ import Foundation
 
 enum ChatOperation: String, Codable {
   case acpConversations, acpTurns
-  case listMcpServers, listProviders, saveProvider, listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
+  case listMcpServers, saveMcpServer, setMcpServerEnabled, deleteMcpServer
+  case listProviders, saveProvider, deleteProvider, deleteProviderModel, probeProvider
+  case listProviderCatalog, updateProviderConfig, setProviderEnabledModels, refreshProviderModels
+  case importElectronData
+  case listAgents, agentProfile, createAgent, updateAgent, setAgentEnabled
+  case removeWorkspaceProject, removedWorkspaceProjects
   case listSessions, createSession, renameSession, setSessionArchived
-  case setSessionModel, deleteSession, forkForResend, forkForRetry, branchFromReply, history, submit, stop, respondToQuestion
+  case setSessionModel, sessionSettings, configureSession, deleteSession, forkForResend, forkForRetry, branchFromReply, history, submit, stop, respondToQuestion
   case queueText, removeQueuedInput, editQueuedText, queuedEditStatus, moveQueuedText, queuedMoveStatus
   case steerQueuedText, queuedSteerStatus
-  case contextUsage, submissionReceipt, beginCompaction, compactionStatus, denyApproval
+  case contextUsage, listMemoryViews, submissionReceipt, beginCompaction, compactionStatus, allowApproval, denyApproval
   case reviewWorkspaceApproval, allowWorkspaceApproval
   case replaceHistory, historyReplacementStatus, submitHistoryReplacement
 }
@@ -25,8 +30,26 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case acpConversations(before: UInt64?)
   case acpTurns(conversationId: String, after: UInt64)
   case listMcpServers
+  case saveMcpServer(ChatMCPServerDraft)
+  case setMcpServerEnabled(id: String, enabled: Bool)
+  case deleteMcpServer(id: String)
   case listProviders
   case saveProvider(ChatProviderDraft)
+  case deleteProvider(id: String)
+  case deleteProviderModel(providerId: String, modelId: String)
+  case probeProvider(id: String?, driverKind: String?, baseURL: String, apiKey: String?)
+  case listProviderCatalog
+  case updateProviderConfig(ChatProviderConfigPatch)
+  case setProviderEnabledModels(providerId: String, modelIds: [String])
+  case refreshProviderModels(providerId: String)
+  case importElectronData(
+    sourceDir: String,
+    includeProviders: Bool = true,
+    includeMcp: Bool = true,
+    includeAgents: Bool = true,
+    includeSessions: Bool = true,
+    maxSessions: UInt32? = 60
+  )
   case listAgents
   case agentProfile(agentId: String)
   case createAgent(name: String, description: String, systemPrompt: String)
@@ -34,11 +57,15 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     defaultModel: ChatAgentDefaultModelUpdate = .preserve)
   case setAgentEnabled(agentId: String, enabled: Bool)
   case listSessions
+  case removeWorkspaceProject(workspaceID: UUID, path: String)
+  case removedWorkspaceProjects(workspaceIDs: [UUID])
   case createSession(cwd: String, model: ChatModel?, agentId: String? = nil, allowsQuestions: Bool = false,
-    workspaceListing: ChatWorkspaceListingIdentity? = nil)
+    enableAgentTools: Bool = false, workspaceListing: ChatWorkspaceListingIdentity? = nil)
   case renameSession(sessionId: String, title: String)
   case setSessionArchived(sessionId: String, archived: Bool)
   case setSessionModel(sessionId: String, model: ChatModel)
+  case sessionSettings(sessionId: String, branchId: String)
+  case configureSession(sessionId: String, branchId: String, patch: ChatSessionSettingsPatch)
   case deleteSession(sessionId: String)
   case forkForResend(sessionId: String, messageId: String, expectedHead: UInt64)
   case forkForRetry(sessionId: String, assistantMessageId: String, expectedHead: UInt64)
@@ -48,6 +75,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case submitHistoryReplacement(sessionId: String, operationID: UUID, text: String?)
   case history(sessionId: String, branchId: String, after: UInt64)
   case contextUsage(sessionId: String, branchId: String)
+  case listMemoryViews(agentId: String, sessionId: String, branchId: String)
   case beginCompaction(sessionId: String, branchId: String)
   case compactionStatus(sessionId: String, branchId: String, sequence: UInt64)
   case submissionReceipt(sessionId: String, branchId: String, submissionID: UUID, queued: Bool = false)
@@ -63,6 +91,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   case steerQueuedText(sessionId: String, target: ChatQueueSteer)
   case queuedSteerStatus(sessionId: String, target: ChatQueueSteer, operationID: UUID)
   case stop(sessionId: String, branchId: String)
+  case allowApproval(sessionId: String, branchId: String, approvalId: String)
   case denyApproval(sessionId: String, branchId: String, approvalId: String)
   case reviewWorkspaceApproval(sessionId: String, branchId: String, approvalId: String)
   case allowWorkspaceApproval(sessionId: String, branchId: String, approvalId: String, reviewId: String)
@@ -73,18 +102,33 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .acpConversations: return .acpConversations
     case .acpTurns: return .acpTurns
     case .listMcpServers: return .listMcpServers
+    case .saveMcpServer: return .saveMcpServer
+    case .setMcpServerEnabled: return .setMcpServerEnabled
+    case .deleteMcpServer: return .deleteMcpServer
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
+    case .deleteProvider: return .deleteProvider
+    case .deleteProviderModel: return .deleteProviderModel
+    case .probeProvider: return .probeProvider
+    case .listProviderCatalog: return .listProviderCatalog
+    case .updateProviderConfig: return .updateProviderConfig
+    case .setProviderEnabledModels: return .setProviderEnabledModels
+    case .refreshProviderModels: return .refreshProviderModels
+    case .importElectronData: return .importElectronData
     case .listAgents: return .listAgents
     case .agentProfile: return .agentProfile
     case .createAgent: return .createAgent
     case .updateAgent: return .updateAgent
     case .setAgentEnabled: return .setAgentEnabled
+    case .removeWorkspaceProject: return .removeWorkspaceProject
+    case .removedWorkspaceProjects: return .removedWorkspaceProjects
     case .listSessions: return .listSessions
     case .createSession: return .createSession
     case .renameSession: return .renameSession
     case .setSessionArchived: return .setSessionArchived
     case .setSessionModel: return .setSessionModel
+    case .sessionSettings: return .sessionSettings
+    case .configureSession: return .configureSession
     case .deleteSession: return .deleteSession
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
@@ -94,6 +138,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .submitHistoryReplacement: return .submitHistoryReplacement
     case .history: return .history
     case .contextUsage: return .contextUsage
+    case .listMemoryViews: return .listMemoryViews
     case .beginCompaction: return .beginCompaction
     case .compactionStatus: return .compactionStatus
     case .submissionReceipt: return .submissionReceipt
@@ -107,6 +152,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .steerQueuedText: return .steerQueuedText
     case .queuedSteerStatus: return .queuedSteerStatus
     case .stop: return .stop
+    case .allowApproval: return .allowApproval
     case .denyApproval: return .denyApproval
     case .reviewWorkspaceApproval: return .reviewWorkspaceApproval
     case .allowWorkspaceApproval: return .allowWorkspaceApproval
@@ -123,10 +169,14 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
 
   func allowsGeneration(_ generation: UInt64?) -> Bool {
     switch kind {
+    case .removeWorkspaceProject, .removedWorkspaceProjects: return generation == nil
     case .replaceHistory, .submitHistoryReplacement, .moveQueuedText, .queuedMoveStatus,
       .steerQueuedText, .queuedSteerStatus: return generation != nil
-    case .reviewWorkspaceApproval, .allowWorkspaceApproval: return generation != nil
-    case .historyReplacementStatus, .acpConversations, .acpTurns, .listMcpServers: return generation == nil
+    case .reviewWorkspaceApproval, .allowWorkspaceApproval, .listMemoryViews: return generation != nil
+    case .historyReplacementStatus, .acpConversations, .acpTurns, .listMcpServers,
+      .saveMcpServer, .setMcpServerEnabled, .deleteMcpServer, .deleteProvider,
+      .deleteProviderModel, .probeProvider, .listProviderCatalog, .updateProviderConfig,
+      .setProviderEnabledModels, .refreshProviderModels, .importElectronData: return generation == nil
     default: return true
     }
   }
@@ -134,11 +184,15 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
   public var debugDescription: String { "ChatAction(\(kind.rawValue))" }
 
   private enum Key: String, CodingKey {
-    case type, id, name, description, systemPrompt, baseUrl, modelId, apiKey, cwd, model, agentId, enabled
-    case sessionId, title, archived, branchId, after, text, allowsQuestions, requestId, callId, answers
+    case type, id, name, description, systemPrompt, driverKind, baseUrl, providerId, modelId, modelIds, apiKey, clearApiKey, cwd, model, agentId, enabled
+    case transport, command, args, env, url, headers, bearerToken
+    case temperature, topP, maxTokens, reasoningEffort, toolMode, permissionMode, replace
+    case sessionId, title, archived, branchId, after, text, allowsQuestions, enableAgentTools, requestId, callId, answers
+    case workspaceId, workspaceIds, path
     case before, conversationId
-    case messageId, assistantMessageId, expectedHead, supportsImageInput, contextWindow, attachment, document, inputId
+    case messageId, assistantMessageId, expectedHead, supportsImageInput, supportsToolCalling, contextWindow, attachment, document, inputId
     case submissionId, defaultModel, sequence, approvalId, queued, tracked, skill, operationId, workspaceListing, reviewId
+    case sourceDir, includeProviders, includeMcp, includeAgents, includeSessions, maxSessions
   }
 
   public init(from decoder: Decoder) throws {
@@ -150,9 +204,67 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .acpTurns(conversationId: try wire.decode(String.self, forKey: .conversationId),
         after: try wire.decode(UInt64.self, forKey: .after))
     case .listMcpServers: self = .listMcpServers
+    case .saveMcpServer:
+      self = .saveMcpServer(ChatMCPServerDraft(
+        id: try wire.decode(String.self, forKey: .id),
+        transport: try wire.decode(ChatMCPServer.Transport.self, forKey: .transport),
+        command: try wire.decodeIfPresent(String.self, forKey: .command),
+        args: try wire.decodeIfPresent([String].self, forKey: .args),
+        env: try wire.decodeIfPresent([String: String].self, forKey: .env),
+        cwd: try wire.decodeIfPresent(String.self, forKey: .cwd),
+        url: try wire.decodeIfPresent(String.self, forKey: .url),
+        headers: try wire.decodeIfPresent([String: String].self, forKey: .headers),
+        bearerToken: try wire.decodeIfPresent(String.self, forKey: .bearerToken),
+        enabled: try wire.decode(Bool.self, forKey: .enabled)))
+    case .setMcpServerEnabled:
+      self = .setMcpServerEnabled(
+        id: try wire.decode(String.self, forKey: .id),
+        enabled: try wire.decode(Bool.self, forKey: .enabled))
+    case .deleteMcpServer:
+      self = .deleteMcpServer(id: try wire.decode(String.self, forKey: .id))
     case .listProviders: self = .listProviders
+    case .deleteProvider:
+      self = .deleteProvider(id: try wire.decode(String.self, forKey: .id))
+    case .deleteProviderModel:
+      self = .deleteProviderModel(
+        providerId: try wire.decode(String.self, forKey: .providerId),
+        modelId: try wire.decode(String.self, forKey: .modelId))
+    case .probeProvider:
+      self = .probeProvider(
+        id: try wire.decodeIfPresent(String.self, forKey: .id),
+        driverKind: try wire.decodeIfPresent(String.self, forKey: .driverKind),
+        baseURL: try wire.decode(String.self, forKey: .baseUrl),
+        apiKey: try wire.decodeIfPresent(String.self, forKey: .apiKey))
+    case .listProviderCatalog: self = .listProviderCatalog
+    case .updateProviderConfig:
+      self = .updateProviderConfig(ChatProviderConfigPatch(
+        id: try wire.decode(String.self, forKey: .id),
+        name: try wire.decodeIfPresent(String.self, forKey: .name),
+        baseURL: try wire.decodeIfPresent(String.self, forKey: .baseUrl),
+        apiKey: try wire.decodeIfPresent(String.self, forKey: .apiKey),
+        clearApiKey: try wire.decodeIfPresent(Bool.self, forKey: .clearApiKey) ?? false,
+        enabled: try wire.decodeIfPresent(Bool.self, forKey: .enabled)))
+    case .setProviderEnabledModels:
+      self = .setProviderEnabledModels(
+        providerId: try wire.decode(String.self, forKey: .providerId),
+        modelIds: try wire.decode([String].self, forKey: .modelIds))
+    case .refreshProviderModels:
+      self = .refreshProviderModels(providerId: try wire.decode(String.self, forKey: .providerId))
+    case .importElectronData:
+      self = .importElectronData(
+        sourceDir: try wire.decode(String.self, forKey: .sourceDir),
+        includeProviders: try wire.decodeIfPresent(Bool.self, forKey: .includeProviders) ?? true,
+        includeMcp: try wire.decodeIfPresent(Bool.self, forKey: .includeMcp) ?? true,
+        includeAgents: try wire.decodeIfPresent(Bool.self, forKey: .includeAgents) ?? true,
+        includeSessions: try wire.decodeIfPresent(Bool.self, forKey: .includeSessions) ?? true,
+        maxSessions: try wire.decodeIfPresent(UInt32.self, forKey: .maxSessions))
     case .listAgents: self = .listAgents
     case .listSessions: self = .listSessions
+    case .removeWorkspaceProject:
+      self = .removeWorkspaceProject(workspaceID: try wire.decode(UUID.self, forKey: .workspaceId),
+        path: try wire.decode(String.self, forKey: .path))
+    case .removedWorkspaceProjects:
+      self = .removedWorkspaceProjects(workspaceIDs: try wire.decode([UUID].self, forKey: .workspaceIds))
     case .agentProfile: self = .agentProfile(agentId: try wire.decode(String.self, forKey: .agentId))
     case .updateAgent:
       self = .updateAgent(
@@ -175,10 +287,12 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .saveProvider(ChatProviderDraft(
         id: try wire.decodeIfPresent(String.self, forKey: .id),
         name: try wire.decode(String.self, forKey: .name),
+        driverKind: try wire.decodeIfPresent(String.self, forKey: .driverKind),
         baseURL: try wire.decode(String.self, forKey: .baseUrl),
         modelId: try wire.decode(String.self, forKey: .modelId),
         apiKey: try wire.decodeIfPresent(String.self, forKey: .apiKey),
         supportsImageInput: try wire.decodeIfPresent(Bool.self, forKey: .supportsImageInput),
+        supportsToolCalling: try wire.decodeIfPresent(Bool.self, forKey: .supportsToolCalling),
         contextWindow: try wire.decodeIfPresent(UInt64.self, forKey: .contextWindow)))
     case .createSession:
       self = .createSession(
@@ -186,6 +300,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
         model: try wire.decodeIfPresent(ChatModel.self, forKey: .model),
         agentId: try wire.decodeIfPresent(String.self, forKey: .agentId),
         allowsQuestions: try wire.decodeIfPresent(Bool.self, forKey: .allowsQuestions) ?? false,
+        enableAgentTools: try wire.decodeIfPresent(Bool.self, forKey: .enableAgentTools) ?? false,
         workspaceListing: try wire.decodeIfPresent(ChatWorkspaceListingIdentity.self, forKey: .workspaceListing))
     case .renameSession:
       self = .renameSession(
@@ -199,6 +314,22 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .setSessionModel(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         model: try wire.decode(ChatModel.self, forKey: .model))
+    case .sessionSettings:
+      self = .sessionSettings(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId))
+    case .configureSession:
+      self = .configureSession(
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId),
+        patch: ChatSessionSettingsPatch(
+          temperature: try wire.decodeIfPresent(Double.self, forKey: .temperature),
+          topP: try wire.decodeIfPresent(Double.self, forKey: .topP),
+          maxTokens: try wire.decodeIfPresent(UInt64.self, forKey: .maxTokens),
+          reasoningEffort: try wire.decodeIfPresent(String.self, forKey: .reasoningEffort),
+          toolMode: try wire.decodeIfPresent(String.self, forKey: .toolMode),
+          permissionMode: try wire.decodeIfPresent(String.self, forKey: .permissionMode),
+          replace: try wire.decodeIfPresent(Bool.self, forKey: .replace) ?? false))
     case .deleteSession:
       self = .deleteSession(sessionId: try wire.decode(String.self, forKey: .sessionId))
     case .forkForResend:
@@ -240,6 +371,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
         sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId),
         after: try wire.decode(UInt64.self, forKey: .after))
+    case .listMemoryViews:
+      self = .listMemoryViews(agentId: try wire.decode(String.self, forKey: .agentId),
+        sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId))
     case .contextUsage:
       self = .contextUsage(
         sessionId: try wire.decode(String.self, forKey: .sessionId),
@@ -320,6 +455,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       self = .allowWorkspaceApproval(sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId), approvalId: try wire.decode(String.self, forKey: .approvalId),
         reviewId: try wire.decode(String.self, forKey: .reviewId))
+    case .allowApproval:
+      self = .allowApproval(sessionId: try wire.decode(String.self, forKey: .sessionId),
+        branchId: try wire.decode(String.self, forKey: .branchId),
+        approvalId: try wire.decode(String.self, forKey: .approvalId))
     case .denyApproval:
       self = .denyApproval(sessionId: try wire.decode(String.self, forKey: .sessionId),
         branchId: try wire.decode(String.self, forKey: .branchId),
@@ -341,15 +480,67 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .acpTurns(let conversationId, let after):
       try wire.encode(conversationId, forKey: .conversationId)
       try wire.encode(after, forKey: .after)
-    case .listMcpServers, .listProviders, .listAgents, .listSessions: break
+    case .listMcpServers, .listProviders, .listProviderCatalog, .listAgents, .listSessions: break
+    case .removeWorkspaceProject(let id, let path):
+      try wire.encode(id.uuidString.lowercased(), forKey: .workspaceId)
+      try wire.encode(path, forKey: .path)
+    case .removedWorkspaceProjects(let ids):
+      try wire.encode(ids.map { $0.uuidString.lowercased() }, forKey: .workspaceIds)
+    case .saveMcpServer(let draft):
+      try wire.encode(draft.id, forKey: .id)
+      try wire.encode(draft.transport, forKey: .transport)
+      try wire.encodeIfPresent(draft.command, forKey: .command)
+      try wire.encodeIfPresent(draft.args, forKey: .args)
+      try wire.encodeIfPresent(draft.env, forKey: .env)
+      try wire.encodeIfPresent(draft.cwd, forKey: .cwd)
+      try wire.encodeIfPresent(draft.url, forKey: .url)
+      try wire.encodeIfPresent(draft.headers, forKey: .headers)
+      try wire.encodeIfPresent(draft.bearerToken, forKey: .bearerToken)
+      try wire.encode(draft.enabled, forKey: .enabled)
+    case .setMcpServerEnabled(let id, let enabled):
+      try wire.encode(id, forKey: .id)
+      try wire.encode(enabled, forKey: .enabled)
+    case .deleteMcpServer(let id):
+      try wire.encode(id, forKey: .id)
     case .saveProvider(let draft):
       try wire.encodeIfPresent(draft.id, forKey: .id)
       try wire.encode(draft.name, forKey: .name)
+      try wire.encodeIfPresent(draft.driverKind, forKey: .driverKind)
       try wire.encode(draft.baseURL, forKey: .baseUrl)
       try wire.encode(draft.modelId, forKey: .modelId)
       try wire.encodeIfPresent(draft.apiKey, forKey: .apiKey)
       try wire.encodeIfPresent(draft.supportsImageInput, forKey: .supportsImageInput)
+      try wire.encodeIfPresent(draft.supportsToolCalling, forKey: .supportsToolCalling)
       try wire.encodeIfPresent(draft.contextWindow, forKey: .contextWindow)
+    case .deleteProvider(let id):
+      try wire.encode(id, forKey: .id)
+    case .deleteProviderModel(let providerId, let modelId):
+      try wire.encode(providerId, forKey: .providerId)
+      try wire.encode(modelId, forKey: .modelId)
+    case .probeProvider(let id, let driverKind, let baseURL, let apiKey):
+      try wire.encodeIfPresent(id, forKey: .id)
+      try wire.encodeIfPresent(driverKind, forKey: .driverKind)
+      try wire.encode(baseURL, forKey: .baseUrl)
+      try wire.encodeIfPresent(apiKey, forKey: .apiKey)
+    case .updateProviderConfig(let patch):
+      try wire.encode(patch.id, forKey: .id)
+      try wire.encodeIfPresent(patch.name, forKey: .name)
+      try wire.encodeIfPresent(patch.baseURL, forKey: .baseUrl)
+      try wire.encodeIfPresent(patch.apiKey, forKey: .apiKey)
+      if patch.clearApiKey { try wire.encode(true, forKey: .clearApiKey) }
+      try wire.encodeIfPresent(patch.enabled, forKey: .enabled)
+    case .setProviderEnabledModels(let providerId, let modelIds):
+      try wire.encode(providerId, forKey: .providerId)
+      try wire.encode(modelIds, forKey: .modelIds)
+    case .refreshProviderModels(let providerId):
+      try wire.encode(providerId, forKey: .providerId)
+    case .importElectronData(let sourceDir, let includeProviders, let includeMcp, let includeAgents, let includeSessions, let maxSessions):
+      try wire.encode(sourceDir, forKey: .sourceDir)
+      try wire.encode(includeProviders, forKey: .includeProviders)
+      try wire.encode(includeMcp, forKey: .includeMcp)
+      try wire.encode(includeAgents, forKey: .includeAgents)
+      try wire.encode(includeSessions, forKey: .includeSessions)
+      try wire.encodeIfPresent(maxSessions, forKey: .maxSessions)
     case .agentProfile(let agentId):
       try wire.encode(agentId, forKey: .agentId)
     case .updateAgent(let agentId, let name, let description, let systemPrompt, let defaultModel):
@@ -365,12 +556,13 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(name, forKey: .name)
       try wire.encode(description, forKey: .description)
       try wire.encode(systemPrompt, forKey: .systemPrompt)
-    case .createSession(let cwd, let model, let agentId, let allowsQuestions, let workspaceListing):
+    case .createSession(let cwd, let model, let agentId, let allowsQuestions, let enableAgentTools, let workspaceListing):
       try wire.encodeIfPresent(workspaceListing, forKey: .workspaceListing)
       try wire.encode(cwd, forKey: .cwd)
       try wire.encodeIfPresent(model, forKey: .model)
       try wire.encodeIfPresent(agentId, forKey: .agentId)
       if allowsQuestions { try wire.encode(true, forKey: .allowsQuestions) }
+      if enableAgentTools { try wire.encode(true, forKey: .enableAgentTools) }
     case .renameSession(let sessionId, let title):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(title, forKey: .title)
@@ -380,6 +572,19 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
     case .setSessionModel(let sessionId, let model):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(model, forKey: .model)
+    case .sessionSettings(let sessionId, let branchId):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(branchId, forKey: .branchId)
+    case .configureSession(let sessionId, let branchId, let patch):
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(branchId, forKey: .branchId)
+      try wire.encodeIfPresent(patch.temperature, forKey: .temperature)
+      try wire.encodeIfPresent(patch.topP, forKey: .topP)
+      try wire.encodeIfPresent(patch.maxTokens, forKey: .maxTokens)
+      try wire.encodeIfPresent(patch.reasoningEffort, forKey: .reasoningEffort)
+      try wire.encodeIfPresent(patch.toolMode, forKey: .toolMode)
+      try wire.encodeIfPresent(patch.permissionMode, forKey: .permissionMode)
+      if patch.replace { try wire.encode(true, forKey: .replace) }
     case .deleteSession(let sessionId):
       try wire.encode(sessionId, forKey: .sessionId)
     case .forkForResend(let sessionId, let messageId, let expectedHead),
@@ -408,6 +613,10 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
       try wire.encode(after, forKey: .after)
+    case .listMemoryViews(let agentId, let sessionId, let branchId):
+      try wire.encode(agentId, forKey: .agentId)
+      try wire.encode(sessionId, forKey: .sessionId)
+      try wire.encode(branchId, forKey: .branchId)
     case .contextUsage(let sessionId, let branchId), .beginCompaction(let sessionId, let branchId):
       try wire.encode(sessionId, forKey: .sessionId)
       try wire.encode(branchId, forKey: .branchId)
@@ -459,6 +668,7 @@ public enum ChatAction: Equatable, Sendable, Codable, CustomDebugStringConvertib
       try wire.encode(branchId, forKey: .branchId)
     case .reviewWorkspaceApproval(let sessionId, let branchId, let approvalId),
       .allowWorkspaceApproval(let sessionId, let branchId, let approvalId, _),
+      .allowApproval(let sessionId, let branchId, let approvalId),
       .denyApproval(let sessionId, let branchId, let approvalId):
       if case .allowWorkspaceApproval(_, _, _, let reviewId) = self { try wire.encode(reviewId, forKey: .reviewId) }
       try wire.encode(sessionId, forKey: .sessionId)
@@ -477,18 +687,33 @@ public enum ChatResult: Equatable, Sendable {
   case acpConversations([ACPConversationSummary])
   case acpTurns([ACPHistoryTurn])
   case listMcpServers([ChatMCPServer])
+  case saveMcpServer(ChatMCPServer)
+  case setMcpServerEnabled(ChatMCPServer)
+  case deleteMcpServer
   case listProviders([ChatProvider])
   case saveProvider(ChatProvider)
+  case deleteProvider
+  case deleteProviderModel
+  case probeProvider(ChatProbeResult)
+  case listProviderCatalog([ChatCatalogProvider])
+  case updateProviderConfig(ChatCatalogProvider)
+  case setProviderEnabledModels(ChatCatalogProvider)
+  case refreshProviderModels(ChatCatalogProvider)
+  case importElectronData(ChatElectronImportReport)
   case listAgents([ChatAgent])
   case agentProfile(ChatAgentProfile)
   case createAgent(ChatAgent)
   case updateAgent(ChatAgent)
   case setAgentEnabled(ChatAgent)
   case listSessions([ChatSession])
+  case removeWorkspaceProject
+  case removedWorkspaceProjects([UUID])
   case createSession(ChatSession)
   case renameSession(ChatSession)
   case setSessionArchived(ChatSession)
   case setSessionModel(ChatSession)
+  case sessionSettings(ChatSessionSettings)
+  case configureSession(ChatSessionSettings)
   case deleteSession
   case forkForResend(ChatResendDraft)
   case forkForRetry(ChatResendDraft)
@@ -498,6 +723,7 @@ public enum ChatResult: Equatable, Sendable {
   case submitHistoryReplacement
   case history(ChatHistory)
   case contextUsage(ChatContextUsage?)
+  case listMemoryViews([ChatMemoryView])
   case beginCompaction(UInt64)
   case compactionStatus(ChatCompactionStatus)
   case submissionReceipt(ChatSubmissionReceipt?)
@@ -512,6 +738,7 @@ public enum ChatResult: Equatable, Sendable {
   case steerQueuedText(ChatQueuedSteerResult)
   case queuedSteerStatus(ChatQueuedSteerStatus)
   case stop
+  case allowApproval
   case denyApproval
   case reviewWorkspaceApproval(ChatWorkspaceApprovalReview)
   case allowWorkspaceApproval
@@ -522,18 +749,33 @@ public enum ChatResult: Equatable, Sendable {
     case .acpConversations: return .acpConversations
     case .acpTurns: return .acpTurns
     case .listMcpServers: return .listMcpServers
+    case .saveMcpServer: return .saveMcpServer
+    case .setMcpServerEnabled: return .setMcpServerEnabled
+    case .deleteMcpServer: return .deleteMcpServer
     case .listProviders: return .listProviders
     case .saveProvider: return .saveProvider
+    case .deleteProvider: return .deleteProvider
+    case .deleteProviderModel: return .deleteProviderModel
+    case .probeProvider: return .probeProvider
+    case .listProviderCatalog: return .listProviderCatalog
+    case .updateProviderConfig: return .updateProviderConfig
+    case .setProviderEnabledModels: return .setProviderEnabledModels
+    case .refreshProviderModels: return .refreshProviderModels
+    case .importElectronData: return .importElectronData
     case .listAgents: return .listAgents
     case .agentProfile: return .agentProfile
     case .createAgent: return .createAgent
     case .updateAgent: return .updateAgent
     case .setAgentEnabled: return .setAgentEnabled
+    case .removeWorkspaceProject: return .removeWorkspaceProject
+    case .removedWorkspaceProjects: return .removedWorkspaceProjects
     case .listSessions: return .listSessions
     case .createSession: return .createSession
     case .renameSession: return .renameSession
     case .setSessionArchived: return .setSessionArchived
     case .setSessionModel: return .setSessionModel
+    case .sessionSettings: return .sessionSettings
+    case .configureSession: return .configureSession
     case .deleteSession: return .deleteSession
     case .forkForResend: return .forkForResend
     case .forkForRetry: return .forkForRetry
@@ -543,6 +785,7 @@ public enum ChatResult: Equatable, Sendable {
     case .submitHistoryReplacement: return .submitHistoryReplacement
     case .history: return .history
     case .contextUsage: return .contextUsage
+    case .listMemoryViews: return .listMemoryViews
     case .beginCompaction: return .beginCompaction
     case .compactionStatus: return .compactionStatus
     case .submissionReceipt: return .submissionReceipt
@@ -556,6 +799,7 @@ public enum ChatResult: Equatable, Sendable {
     case .steerQueuedText: return .steerQueuedText
     case .queuedSteerStatus: return .queuedSteerStatus
     case .stop: return .stop
+    case .allowApproval: return .allowApproval
     case .denyApproval: return .denyApproval
     case .reviewWorkspaceApproval: return .reviewWorkspaceApproval
     case .allowWorkspaceApproval: return .allowWorkspaceApproval
@@ -572,24 +816,36 @@ public enum ChatResult: Equatable, Sendable {
     case .acpConversations: self = .acpConversations(try value.decode([ACPConversationSummary].self))
     case .acpTurns: self = .acpTurns(try value.decode([ACPHistoryTurn].self))
     case .listMcpServers: self = .listMcpServers(try value.decode([ChatMCPServer].self))
+    case .saveMcpServer: self = .saveMcpServer(try value.decode(ChatMCPServer.self))
+    case .setMcpServerEnabled: self = .setMcpServerEnabled(try value.decode(ChatMCPServer.self))
     case .listProviders: self = .listProviders(try value.decode([ChatProvider].self))
     case .saveProvider: self = .saveProvider(try value.decode(ChatProvider.self))
+    case .probeProvider: self = .probeProvider(try value.decode(ChatProbeResult.self))
+    case .listProviderCatalog: self = .listProviderCatalog(try value.decode([ChatCatalogProvider].self))
+    case .updateProviderConfig: self = .updateProviderConfig(try value.decode(ChatCatalogProvider.self))
+    case .setProviderEnabledModels: self = .setProviderEnabledModels(try value.decode(ChatCatalogProvider.self))
+    case .refreshProviderModels: self = .refreshProviderModels(try value.decode(ChatCatalogProvider.self))
+    case .importElectronData: self = .importElectronData(try value.decode(ChatElectronImportReport.self))
     case .listAgents: self = .listAgents(try value.decode([ChatAgent].self))
     case .agentProfile: self = .agentProfile(try value.decode(ChatAgentProfile.self))
     case .createAgent: self = .createAgent(try value.decode(ChatAgent.self))
     case .updateAgent: self = .updateAgent(try value.decode(ChatAgent.self))
     case .setAgentEnabled: self = .setAgentEnabled(try value.decode(ChatAgent.self))
     case .listSessions: self = .listSessions(try value.decode([ChatSession].self))
+    case .removedWorkspaceProjects: self = .removedWorkspaceProjects(try value.decode([UUID].self))
     case .createSession: self = .createSession(try value.decode(ChatSession.self))
     case .renameSession: self = .renameSession(try value.decode(ChatSession.self))
     case .setSessionArchived: self = .setSessionArchived(try value.decode(ChatSession.self))
     case .setSessionModel: self = .setSessionModel(try value.decode(ChatSession.self))
+    case .sessionSettings: self = .sessionSettings(try value.decode(ChatSessionSettings.self))
+    case .configureSession: self = .configureSession(try value.decode(ChatSessionSettings.self))
     case .forkForResend: self = .forkForResend(try value.decode(ChatResendDraft.self))
     case .forkForRetry: self = .forkForRetry(try value.decode(ChatResendDraft.self))
     case .branchFromReply: self = .branchFromReply(try value.decode(ChatBranchedSession.self))
     case .replaceHistory: self = .replaceHistory(try value.decode(ChatHistoryReplacement.self))
     case .historyReplacementStatus: self = .historyReplacementStatus(try value.decode(ChatHistoryReplacement.self))
     case .history: self = .history(try value.decode(ChatHistory.self))
+    case .listMemoryViews: self = .listMemoryViews(try value.decode([ChatMemoryView].self))
     case .contextUsage: self = .contextUsage(value.decodeNil() ? nil : try value.decode(ChatContextUsage.self))
     case .beginCompaction:
       self = .beginCompaction(try decoder.container(keyedBy: ReceiptKey.self).decode(UInt64.self, forKey: .sequence))
@@ -638,16 +894,22 @@ public enum ChatResult: Equatable, Sendable {
       self = kind == .editQueuedText ? .editQueuedText(status) : .queuedEditStatus(status)
     case .reviewWorkspaceApproval:
       self = .reviewWorkspaceApproval(try value.decode(ChatWorkspaceApprovalReview.self))
-    case .deleteSession, .submit, .submitHistoryReplacement, .removeQueuedInput, .stop, .denyApproval,
+    case .removeWorkspaceProject, .deleteMcpServer, .deleteProvider, .deleteProviderModel,
+      .deleteSession, .submit, .submitHistoryReplacement, .removeQueuedInput, .stop, .allowApproval, .denyApproval,
       .allowWorkspaceApproval, .respondToQuestion:
       guard value.decodeNil() else {
         throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected null result")
       }
       switch kind {
+      case .removeWorkspaceProject: self = .removeWorkspaceProject
+      case .deleteMcpServer: self = .deleteMcpServer
+      case .deleteProvider: self = .deleteProvider
+      case .deleteProviderModel: self = .deleteProviderModel
       case .deleteSession: self = .deleteSession
       case .submit: self = .submit
       case .submitHistoryReplacement: self = .submitHistoryReplacement
       case .removeQueuedInput: self = .removeQueuedInput
+      case .allowApproval: self = .allowApproval
       case .denyApproval: self = .denyApproval
       case .allowWorkspaceApproval: self = .allowWorkspaceApproval
       case .respondToQuestion: self = .respondToQuestion
@@ -662,21 +924,33 @@ public enum ChatResult: Equatable, Sendable {
     case .acpConversations(let conversations): try value.encode(conversations)
     case .acpTurns(let turns): try value.encode(turns)
     case .listMcpServers(let servers): try value.encode(servers)
+    case .saveMcpServer(let server), .setMcpServerEnabled(let server): try value.encode(server)
     case .listProviders(let providers): try value.encode(providers)
     case .saveProvider(let provider): try value.encode(provider)
+    case .probeProvider(let result): try value.encode(result)
+    case .listProviderCatalog(let items): try value.encode(items)
+    case .updateProviderConfig(let item), .setProviderEnabledModels(let item),
+      .refreshProviderModels(let item):
+      try value.encode(item)
+    case .importElectronData(let report):
+      try value.encode(report)
     case .listAgents(let agents): try value.encode(agents)
     case .agentProfile(let profile): try value.encode(profile)
     case .createAgent(let agent), .updateAgent(let agent), .setAgentEnabled(let agent):
       try value.encode(agent)
     case .listSessions(let sessions): try value.encode(sessions)
+    case .removedWorkspaceProjects(let ids): try value.encode(ids)
     case .createSession(let session), .renameSession(let session), .setSessionArchived(let session),
       .setSessionModel(let session):
       try value.encode(session)
+    case .sessionSettings(let settings), .configureSession(let settings):
+      try value.encode(settings)
     case .forkForResend(let draft), .forkForRetry(let draft): try value.encode(draft)
     case .branchFromReply(let branch): try value.encode(branch)
     case .replaceHistory(let replacement), .historyReplacementStatus(let replacement):
       try value.encode(replacement)
     case .history(let history): try value.encode(history)
+    case .listMemoryViews(let views): try value.encode(views)
     case .contextUsage(let usage):
       if let usage { try value.encode(usage) } else { try value.encodeNil() }
     case .beginCompaction(let sequence):
@@ -711,7 +985,8 @@ public enum ChatResult: Equatable, Sendable {
       var wire = encoder.container(keyedBy: ReceiptKey.self)
       try wire.encode("rejected", forKey: .status)
       try wire.encode(message, forKey: .message)
-    case .deleteSession, .submit, .submitHistoryReplacement, .queueText, .removeQueuedInput, .stop, .denyApproval,
+    case .removeWorkspaceProject, .deleteMcpServer, .deleteProvider, .deleteProviderModel,
+      .deleteSession, .submit, .submitHistoryReplacement, .queueText, .removeQueuedInput, .stop, .allowApproval, .denyApproval,
       .allowWorkspaceApproval, .respondToQuestion: try value.encodeNil()
     case .reviewWorkspaceApproval(let review): try value.encode(review)
     }

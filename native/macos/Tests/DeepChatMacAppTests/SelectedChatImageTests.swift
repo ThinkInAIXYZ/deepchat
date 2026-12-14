@@ -84,6 +84,23 @@ import UniformTypeIdentifiers
   }
 }
 
+@Test func selectedChatImageReencodesPastedCGImageWithinBudget() throws {
+  let context = try #require(CGContext(
+    data: nil, width: 120, height: 80, bitsPerComponent: 8,
+    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+  ))
+  context.setFillColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1)
+  context.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+  let raster = try #require(context.makeImage())
+  let loaded = try SelectedChatImage.load(cgImage: raster)
+  #expect(loaded.mediaType == "image/png")
+  #expect(loaded.data.count <= SelectedChatImage.maxEncodedBytes)
+  let props = try imageProperties(loaded.data)
+  #expect(props[kCGImagePropertyPixelWidth] as? Int == 120)
+  #expect(props[kCGImagePropertyPixelHeight] as? Int == 80)
+}
+
 private func imageProperties(_ data: Data) throws -> [CFString: Any] {
   let image = try #require(CGImageSourceCreateWithData(data as CFData, nil))
   return try #require(CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any])

@@ -267,15 +267,15 @@ impl Chat {
             .at
             .checked_add(u64::from(intent.at != 0))
             .ok_or(UNAVAILABLE)?;
-        if store.head(&key).await.map_err(|_| UNAVAILABLE)? != expected_head {
+        if store.head(&key).await.map_err(|_| UNAVAILABLE)? < expected_head {
             return Err(STALE);
         }
         let mut runtime = Runtime::connect(&self.runtime).await?;
-        // Submit may cold-resume this private copy. Verify the only intervening
-        // durable events are the expected restore markers before claiming it.
-        let was_cold = self.index.session(&key.session_id).is_none();
+        // A read-only context-usage probe or this submit itself may reopen the
+        // private copy. Verify that every intervening durable event after the
+        // fork cut is strictly a benign restore marker before claiming it.
         let head = self
-            .idle_history_head(&mut runtime, &key, expected_head, was_cold, STALE, BUSY)
+            .idle_history_head(&mut runtime, &key, expected_head, true, STALE, BUSY)
             .await?;
         let mut input = InputMessageData::text(text, Some(InputMode::Queue));
         input.submission_id = Some(desktop_chat_history_id::submission_id(
@@ -440,6 +440,7 @@ fn replacement_status(operation: Uuid, intent: Option<&DesktopHistoryIntent>) ->
             replacement.message_id,
             operation
         ));
+        reply["submissionStarted"] = json!(intent.submission_started);
     }
     Ok(reply)
 }

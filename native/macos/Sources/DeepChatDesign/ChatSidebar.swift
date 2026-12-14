@@ -1,7 +1,15 @@
 import SwiftUI
 
-/// The conversation rail. The caller supplies presentation data and owns selection and actions.
+/// Native macOS conversation sidebar with unified vertical alignment, crisp card selection,
+/// hover quick-actions (Pin / Delete / Menu), collapsible groups, and status footer.
 public struct ChatSidebar: View {
+  public enum HostStatus: Equatable, Sendable {
+    case hidden
+    case connected(String)
+    case connecting(String)
+    case disconnected(String)
+  }
+
   public struct Row: Identifiable, Sendable {
     public enum Status: Sendable {
       case idle, working, completed, failed
@@ -11,12 +19,32 @@ public struct ChatSidebar: View {
     public let title: String
     public let icon: String?
     public let status: Status
+    public let isPinned: Bool
+    public let isArchived: Bool
+    public let shortcutHint: String?
+    public let subtitle: String?
+    public let allowsActions: Bool
 
-    public init(id: String, title: String, icon: String? = nil, status: Status = .idle) {
+    public init(
+      id: String,
+      title: String,
+      icon: String? = nil,
+      status: Status = .idle,
+      isPinned: Bool = false,
+      isArchived: Bool = false,
+      shortcutHint: String? = nil,
+      subtitle: String? = nil,
+      allowsActions: Bool = true
+    ) {
       self.id = id
       self.title = title
       self.icon = icon
       self.status = status
+      self.isPinned = isPinned
+      self.isArchived = isArchived
+      self.shortcutHint = shortcutHint
+      self.subtitle = subtitle
+      self.allowsActions = allowsActions
     }
   }
 
@@ -27,7 +55,13 @@ public struct ChatSidebar: View {
     public let rows: [Row]
     public let workspacePath: String?
 
-    public init(id: String, title: String, icon: String? = nil, rows: [Row], workspacePath: String? = nil) {
+    public init(
+      id: String,
+      title: String,
+      icon: String? = nil,
+      rows: [Row],
+      workspacePath: String? = nil
+    ) {
       self.id = id
       self.title = title
       self.icon = icon
@@ -40,13 +74,23 @@ public struct ChatSidebar: View {
   private let groups: [Group]
   @Binding private var selection: String?
   @State private var collapsedGroupIDs: Set<String> = []
-  @ChatUsesGlass private var usesGlass
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.chatIsChinese) private var isChinese
   private let canCreate: Bool
+  private let newChatTitle: String
+  private let searchTitle: String
+  private let emptyTitle: String
+  private let emptyDescription: String
+  private let topSafeInset: CGFloat
+  private let hostStatus: HostStatus
   private let onNewChat: () -> Void
   private let onNewWorkspaceChat: ((String) -> Void)?
+  private let onTogglePin: ((String) -> Void)?
+  private let onQuickRename: ((String) -> Void)?
+  private let onQuickDelete: ((String) -> Void)?
   private let rowActions: ((String) -> AnyView)?
   private let onSearch: (() -> Void)?
+  private let navigationFooter: AnyView?
   private let settingsMenu: AnyView?
   private let agentMenu: AnyView?
 
@@ -56,11 +100,21 @@ public struct ChatSidebar: View {
     selection: Binding<String?>,
     onNewChat: @escaping () -> Void,
     onSearch: (() -> Void)? = nil,
+    navigationFooter: AnyView? = nil,
     settingsMenu: AnyView? = nil,
     agentMenu: AnyView? = nil,
     canCreate: Bool = true,
     onNewWorkspaceChat: ((String) -> Void)? = nil,
-    rowActions: ((String) -> AnyView)? = nil
+    rowActions: ((String) -> AnyView)? = nil,
+    onTogglePin: ((String) -> Void)? = nil,
+    onQuickRename: ((String) -> Void)? = nil,
+    onQuickDelete: ((String) -> Void)? = nil,
+    topSafeInset: CGFloat = 0,
+    hostStatus: HostStatus = .hidden,
+    newChatTitle: String = "New Chat",
+    searchTitle: String = "Search",
+    emptyTitle: String = "No conversations yet",
+    emptyDescription: String = "Start a new chat to see it here."
   ) {
     self.agent = agent
     self.groups = groups
@@ -69,133 +123,230 @@ public struct ChatSidebar: View {
     self.canCreate = canCreate
     self.onNewWorkspaceChat = onNewWorkspaceChat
     self.rowActions = rowActions
+    self.onTogglePin = onTogglePin
+    self.onQuickRename = onQuickRename
+    self.onQuickDelete = onQuickDelete
     self.onSearch = onSearch
+    self.navigationFooter = navigationFooter
     self.settingsMenu = settingsMenu
     self.agentMenu = agentMenu
+    self.topSafeInset = topSafeInset
+    self.hostStatus = hostStatus
+    self.newChatTitle = newChatTitle
+    self.searchTitle = searchTitle
+    self.emptyTitle = emptyTitle
+    self.emptyDescription = emptyDescription
   }
 
   public var body: some View {
     VStack(spacing: 0) {
-      VStack(spacing: 3) {
+      if topSafeInset > 0 {
+        Color.clear.frame(height: topSafeInset)
+      }
+
+      // Top rail: Agent filter + New Chat + Command Search (all aligned to exact 10pt outer / 9pt inner rail)
+      VStack(spacing: 6) {
         if let agentMenu {
-          agentMenu.frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
+          agentMenu
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 30)
         } else {
-          agentLabel.padding(.horizontal, 8).frame(height: 32)
+          agentLabel
+            .padding(.horizontal, 9)
+            .frame(height: 30)
         }
 
-        Button(action: onNewChat) {
-          controlLabel("New Chat", icon: "square.and.pencil", weight: .semibold)
-        }
-        .buttonStyle(SidebarControlStyle(outlined: true))
-        .disabled(!canCreate)
-
-        if let onSearch {
-          Button(action: onSearch) {
-            controlLabel("Search", icon: "magnifyingglass")
+        VStack(spacing: 5) {
+          Button(action: onNewChat) {
+            HStack(spacing: 8) {
+              Image(systemName: "square.and.pencil")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ChatPalette.text)
+                .frame(width: 16)
+                .accessibilityHidden(true)
+              Text(verbatim: newChatTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ChatPalette.text)
+                .lineLimit(1)
+              Spacer(minLength: 4)
+              ShortcutCap("⌘N")
+            }
           }
-          .buttonStyle(SidebarControlStyle())
+          .buttonStyle(SidebarControlStyle(outlined: true))
+          .disabled(!canCreate)
+
+          if let onSearch {
+            Button(action: onSearch) {
+              HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                  .font(.system(size: 12.5, weight: .medium))
+                  .foregroundStyle(ChatPalette.secondaryText)
+                  .frame(width: 16)
+                  .accessibilityHidden(true)
+                Text(verbatim: searchTitle)
+                  .font(.system(size: 12.5, weight: .regular))
+                  .foregroundStyle(ChatPalette.secondaryText)
+                  .lineLimit(1)
+                Spacer(minLength: 4)
+                ShortcutCap("⌘K")
+              }
+            }
+            .buttonStyle(SidebarControlStyle(outlined: false))
+          }
         }
       }
-      .padding(.horizontal, usesGlass ? 12 : 10)
-      .padding(.top, usesGlass ? 12 : 10)
+      .padding(.horizontal, 10)
+      .padding(.top, topSafeInset > 0 ? 2 : 10)
       .padding(.bottom, 8)
 
+      // Session list or calm empty state
       if groups.allSatisfy({ $0.rows.isEmpty && ($0.workspacePath == nil || onNewWorkspaceChat == nil) }) {
-        VStack(spacing: 7) {
-          Image(systemName: "bubble.left.and.bubble.right")
-            .font(.system(size: 19))
-            .foregroundStyle(ChatPalette.secondaryText)
-            .accessibilityHidden(true)
-          Text("No conversations yet").font(.subheadline.weight(.medium))
-          Text("Start a new chat to see it here.")
+        VStack(spacing: 9) {
+          ZStack {
+            Circle()
+              .fill(ChatPalette.mutedSurface)
+              .frame(width: 42, height: 42)
+            Image(systemName: "bubble.left.and.bubble.right")
+              .font(.system(size: 17, weight: .medium))
+              .foregroundStyle(ChatPalette.secondaryText)
+          }
+          .accessibilityHidden(true)
+          Text(verbatim: emptyTitle)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(ChatPalette.text)
+          Text(verbatim: emptyDescription)
             .font(.caption)
             .foregroundStyle(ChatPalette.secondaryText)
             .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.horizontal, 16)
-        .padding(.top, 24)
-      } else if #available(macOS 13, *) {
-        sessions.scrollContentBackground(.hidden)
+        .padding(.horizontal, 20)
+        .padding(.top, 36)
       } else {
         sessions
       }
 
-      if let settingsMenu {
-        Divider()
-        settingsMenu
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .frame(height: 32)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 8)
+      // Footer rail matching Electron WindowSideBar.vue: Plugins + Theme + Settings & Status
+      if navigationFooter != nil || settingsMenu != nil || hostStatus != .hidden {
+        Divider().opacity(0.6)
+        VStack(spacing: 4) {
+          if let navigationFooter {
+            navigationFooter
+          }
+          if settingsMenu != nil || hostStatus != .hidden {
+            HStack(spacing: 8) {
+              if let settingsMenu {
+                settingsMenu
+              }
+              Spacer(minLength: 4)
+              statusPill
+            }
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
       }
     }
     .frame(maxHeight: .infinity)
-    .background {
-      if reduceTransparency {
-        ChatPalette.mutedSurface
-      } else {
-        Rectangle().fill(.regularMaterial)
+    .background(ChatPalette.sidebarSurface)
+  }
+
+  @ViewBuilder private var statusPill: some View {
+    switch hostStatus {
+    case .hidden:
+      EmptyView()
+    case .connected(let label):
+      HStack(spacing: 5) {
+        Circle()
+          .fill(ChatPalette.success)
+          .frame(width: 6.5, height: 6.5)
+        Text(verbatim: label)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(ChatPalette.secondaryText)
+          .lineLimit(1)
       }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3.5)
+      .background(ChatPalette.hoverFill.opacity(0.75), in: Capsule())
+      .help(label)
+    case .connecting(let label):
+      HStack(spacing: 5) {
+        ProgressView().controlSize(.mini).scaleEffect(0.7)
+        Text(verbatim: label)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(ChatPalette.secondaryText)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3.5)
+      .background(ChatPalette.hoverFill.opacity(0.75), in: Capsule())
+    case .disconnected(let label):
+      HStack(spacing: 5) {
+        Circle()
+          .fill(ChatPalette.danger)
+          .frame(width: 6.5, height: 6.5)
+        Text(verbatim: label)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(ChatPalette.danger)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3.5)
+      .background(ChatPalette.dangerSoft, in: Capsule())
+      .help(label)
     }
   }
 
   private var sessions: some View {
-    List(selection: $selection) {
-      ForEach(groups) { group in
-        let collapsed = collapsedGroupIDs.contains(group.id)
-        Section {
-          if !collapsed {
-            ForEach(group.rows) { row in
-              if let rowActions {
-                SidebarSessionRow(row: row)
-                  .contextMenu { rowActions(row.id) }
-                  .tag(row.id)
-              } else {
-                SidebarSessionRow(row: row)
-                  .tag(row.id)
-              }
-            }
-          }
-        } header: {
-          HStack(spacing: 6) {
-            Button {
-              if collapsed { collapsedGroupIDs.remove(group.id) }
-              else { collapsedGroupIDs.insert(group.id) }
-            } label: {
-              HStack(spacing: 6) {
-                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                  .font(.system(size: 8, weight: .semibold))
-                  .frame(width: 10)
-                  .accessibilityHidden(true)
-                if let icon = group.icon {
-                  Label(group.title, systemImage: icon)
-                } else {
-                  Text(verbatim: group.title)
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 10) {
+        ForEach(groups) { group in
+          let collapsed = collapsedGroupIDs.contains(group.id)
+          VStack(alignment: .leading, spacing: 2) {
+            SidebarSectionHeader(
+              group: group,
+              collapsed: collapsed,
+              canCreate: canCreate,
+              onToggle: {
+                let animation = reduceMotion ? nil : ChatMotion.control
+                withAnimation(animation) {
+                  if collapsed { collapsedGroupIDs.remove(group.id) }
+                  else { collapsedGroupIDs.insert(group.id) }
                 }
-                Spacer(minLength: 0)
+              },
+              onNewWorkspaceChat: onNewWorkspaceChat
+            )
+
+            if !collapsed {
+              ForEach(group.rows) { row in
+                let isSelected = selection == row.id
+                let item = SidebarSessionRow(
+                  row: row,
+                  isSelected: isSelected,
+                  onSelect: { selection = row.id },
+                  onTogglePin: (row.allowsActions && !row.isArchived && onTogglePin != nil)
+                    ? { onTogglePin?(row.id) } : nil,
+                  onQuickDelete: (row.allowsActions && onQuickDelete != nil)
+                    ? { onQuickDelete?(row.id) } : nil,
+                  menuContent: row.allowsActions ? rowActions.map { builder in { builder(row.id) } } : nil
+                )
+                if row.allowsActions, let rowActions {
+                  item
+                    .contextMenu { rowActions(row.id) }
+                    .simultaneousGesture(TapGesture(count: 2).onEnded {
+                      onQuickRename?(row.id)
+                    })
+                } else {
+                  item
+                }
               }
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityValue(collapsed ? Text("Collapsed") : Text("Expanded"))
-            .disabled(group.rows.isEmpty)
-            if let path = group.workspacePath, let onNewWorkspaceChat {
-              Button { onNewWorkspaceChat(path) } label: {
-                Image(systemName: "plus").padding(.horizontal, 4)
-              }
-              .buttonStyle(.borderless)
-              .help("New Chat in \(group.title)")
-              .accessibilityLabel("New Chat in \(group.title)")
-              .disabled(!canCreate)
             }
           }
-          .lineLimit(1)
-          .textCase(nil)
         }
-        // Older sidebar lists supply their own disclosure control. Keep only the header button.
-        .collapsible(false)
       }
+      .padding(.horizontal, 10)
+      .padding(.top, 2)
+      .padding(.bottom, 12)
     }
     .onChange(of: selectedGroupID) { id in
       if let id { collapsedGroupIDs.remove(id) }
@@ -206,9 +357,7 @@ public struct ChatSidebar: View {
     .onChange(of: groups.map(\.id)) { ids in
       collapsedGroupIDs.formIntersection(ids)
     }
-    .listStyle(.sidebar)
-    .environment(\.defaultMinListRowHeight, 30)
-    .accessibilityLabel("Conversations")
+    .accessibilityLabel(isChinese ? "对话列表" : "Conversations")
   }
 
   private var selectedGroupID: String? {
@@ -217,54 +366,238 @@ public struct ChatSidebar: View {
   }
 
   private var agentLabel: some View {
-    HStack(spacing: 9) {
-      Image(systemName: "square.stack")
-        .font(.system(size: 14, weight: .medium))
+    HStack(spacing: 8) {
+      Image(systemName: "square.stack.3d.up")
+        .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(ChatPalette.secondaryText)
         .frame(width: 16)
         .accessibilityHidden(true)
       Text(verbatim: agent)
         .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(ChatPalette.text)
         .lineLimit(1)
-      Spacer(minLength: 0)
-    }
-  }
-
-  private func controlLabel(
-    _ title: LocalizedStringKey, icon: String, weight: Font.Weight = .regular
-  ) -> some View {
-    HStack(spacing: 9) {
-      Image(systemName: icon)
-        .font(.system(size: 14, weight: .medium))
-        .foregroundStyle(ChatPalette.secondaryText)
-        .frame(width: 16)
-        .accessibilityHidden(true)
-      Text(title).font(.system(size: 13, weight: weight)).lineLimit(1)
       Spacer(minLength: 0)
     }
   }
 }
 
-private struct SidebarSessionRow: View {
-  let row: ChatSidebar.Row
+private struct SidebarSectionHeader: View {
+  let group: ChatSidebar.Group
+  let collapsed: Bool
+  let canCreate: Bool
+  let onToggle: () -> Void
+  let onNewWorkspaceChat: ((String) -> Void)?
+  @Environment(\.chatIsChinese) private var isChinese
+  @State private var hovering = false
 
   var body: some View {
-    HStack(spacing: 7) {
+    HStack(spacing: 6) {
+      Button(action: onToggle) {
+        HStack(spacing: 5) {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 8.5, weight: .bold))
+            .rotationEffect(.degrees(collapsed ? 0 : 90))
+            .foregroundStyle(ChatPalette.tertiaryText)
+            .frame(width: 10)
+            .accessibilityHidden(true)
+          if let icon = group.icon {
+            Image(systemName: icon)
+              .font(.system(size: 10.5, weight: .medium))
+              .foregroundStyle(ChatPalette.secondaryText)
+              .accessibilityHidden(true)
+          }
+          Text(verbatim: group.title)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(ChatPalette.secondaryText)
+            .lineLimit(1)
+          if collapsed && !group.rows.isEmpty {
+            Text("\(group.rows.count)")
+              .font(.system(size: 10, weight: .medium).monospacedDigit())
+              .foregroundStyle(ChatPalette.tertiaryText)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1)
+              .background(ChatPalette.hoverFill.opacity(0.75), in: Capsule())
+          }
+          Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityValue(collapsed ? Text(verbatim: isChinese ? "已折叠" : "Collapsed") : Text(verbatim: isChinese ? "已展开" : "Expanded"))
+      .disabled(group.rows.isEmpty)
+
+      if let path = group.workspacePath, let onNewWorkspaceChat {
+        Button { onNewWorkspaceChat(path) } label: {
+          Image(systemName: "plus")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(hovering ? ChatPalette.text : ChatPalette.secondaryText)
+            .frame(width: 20, height: 20)
+            .background(hovering ? ChatPalette.hoverFill : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .opacity(hovering || group.rows.isEmpty ? 1 : 0.45)
+        .help(isChinese ? "在「\(group.title)」中新建对话" : "New Chat in \(group.title)")
+        .accessibilityLabel(isChinese ? "在「\(group.title)」中新建对话" : "New Chat in \(group.title)")
+        .disabled(!canCreate)
+      }
+    }
+    .padding(.horizontal, 9)
+    .padding(.vertical, 3)
+    .onHover { hovering = $0 }
+  }
+}
+
+private struct SidebarSessionRow: View {
+  let row: ChatSidebar.Row
+  let isSelected: Bool
+  let onSelect: () -> Void
+  let onTogglePin: (() -> Void)?
+  let onQuickDelete: (() -> Void)?
+  let menuContent: (() -> AnyView)?
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.chatIsChinese) private var isChinese
+  @State private var hovering = false
+
+  private var hasActions: Bool {
+    onTogglePin != nil || onQuickDelete != nil || menuContent != nil
+  }
+
+  private var hasSubtitle: Bool {
+    if let subtitle = row.subtitle, !subtitle.isEmpty { return true }
+    return false
+  }
+
+  private var rowBackgroundColor: Color {
+    if isSelected {
+      return colorScheme == .dark ? ChatPalette.selection : ChatPalette.elevatedSurface
+    }
+    if hovering {
+      return ChatPalette.hoverFill.opacity(0.85)
+    }
+    return .clear
+  }
+
+  private var actionsSlotWidth: CGFloat {
+    var count = 0
+    if onTogglePin != nil { count += 1 }
+    if onQuickDelete != nil { count += 1 }
+    if menuContent != nil { count += 1 }
+    return CGFloat(count) * 24 + 10
+  }
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    let showActions = hovering && hasActions
+    HStack(spacing: 8) {
       if let icon = row.icon {
         Image(systemName: icon)
           .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(isSelected ? ChatPalette.text : ChatPalette.secondaryText)
+          .frame(width: 16)
           .accessibilityHidden(true)
       }
-      Text(verbatim: row.title)
-        .lineLimit(1)
-        .font(.system(size: 13))
-      Spacer(minLength: 4)
-      statusIcon.accessibilityHidden(true)
+
+      VStack(alignment: .leading, spacing: 1.5) {
+        Text(verbatim: row.title)
+          .lineLimit(1)
+          .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+          .foregroundStyle(isSelected ? ChatPalette.text : ChatPalette.text.opacity(0.88))
+        if let subtitle = row.subtitle, !subtitle.isEmpty {
+          Text(verbatim: subtitle)
+            .lineLimit(1)
+            .font(.system(size: 10.5))
+            .foregroundStyle(ChatPalette.secondaryText)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .mask {
+        if showActions {
+          HStack(spacing: 0) {
+            Rectangle().fill(Color.black)
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+              .frame(width: 22)
+            Color.clear.frame(width: max(actionsSlotWidth - 8, 0))
+          }
+        } else {
+          Rectangle().fill(Color.black)
+        }
+      }
+
+      HStack(spacing: 5) {
+        if let hint = row.shortcutHint, !hint.isEmpty {
+          Text(verbatim: hint)
+            .font(.system(size: 10, weight: .medium, design: .rounded))
+            .foregroundStyle(ChatPalette.tertiaryText)
+        }
+        statusIcon.accessibilityHidden(true)
+      }
+      .opacity(showActions ? 0 : 1)
     }
-    .font(.system(size: 11, weight: .medium))
+    .padding(.horizontal, 9)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(height: hasSubtitle ? 44 : 32)
+    .background {
+      shape.fill(rowBackgroundColor)
+    }
+    .overlay(alignment: .trailing) {
+      if showActions {
+        HStack(spacing: 2) {
+          if let onTogglePin {
+            SidebarRowActionButton(
+              systemImage: row.isPinned ? "pin.slash" : "pin",
+              help: row.isPinned
+                ? (isChinese ? "取消置顶" : "Unpin Chat")
+                : (isChinese ? "置顶对话" : "Pin Chat"),
+              action: onTogglePin
+            )
+          }
+          if let onQuickDelete {
+            SidebarRowActionButton(
+              systemImage: "trash",
+              help: isChinese ? "删除对话" : "Delete Chat",
+              isDestructive: true,
+              action: onQuickDelete
+            )
+          }
+          if let menuContent {
+            Menu {
+              menuContent()
+            } label: {
+              Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ChatPalette.secondaryText)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+          }
+        }
+        .padding(.trailing, 6)
+      }
+    }
+    .overlay {
+      if isSelected {
+        shape.strokeBorder(
+          colorScheme == .dark ? ChatPalette.separator.opacity(0.8) : ChatPalette.subtleBorder,
+          lineWidth: 1
+        )
+        .allowsHitTesting(false)
+      }
+    }
+    .shadow(
+      color: isSelected && colorScheme == .light ? ChatPalette.subtleShadow : .clear,
+      radius: 2,
+      y: 1
+    )
+    .contentShape(shape)
+    .onTapGesture(perform: onSelect)
+    .onHover { hovering = $0 }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(verbatim: row.title))
-    .accessibilityValue(Text(statusDescription))
+    .accessibilityValue(Text(verbatim: statusDescription))
+    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
   }
 
   @ViewBuilder private var statusIcon: some View {
@@ -272,68 +605,131 @@ private struct SidebarSessionRow: View {
     case .idle:
       EmptyView()
     case .working:
-      ProgressView().controlSize(.small).frame(width: 14, height: 14)
+      SidebarPulseDot()
     case .completed:
-      Image(systemName: "checkmark").foregroundStyle(.secondary)
+      Image(systemName: "checkmark.circle.fill")
+        .font(.system(size: 11))
+        .foregroundStyle(ChatPalette.success.opacity(0.85))
     case .failed:
-      Image(systemName: "exclamationmark.circle").foregroundStyle(ChatPalette.danger)
+      Image(systemName: "exclamationmark.circle.fill")
+        .font(.system(size: 11))
+        .foregroundStyle(ChatPalette.danger)
     }
   }
 
-  private var statusDescription: LocalizedStringKey {
+  private var statusDescription: String {
     switch row.status {
-    case .idle: ""
-    case .working: "Generating response"
-    case .completed: "Response complete"
-    case .failed: "Response failed"
+    case .idle: return ""
+    case .working: return isChinese ? "正在生成回复" : "Generating response"
+    case .completed: return isChinese ? "回复已完成" : "Response complete"
+    case .failed: return isChinese ? "回复失败" : "Response failed"
     }
+  }
+}
+
+private struct SidebarRowActionButton: View {
+  let systemImage: String
+  let help: String
+  var isDestructive: Bool = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: systemImage)
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(
+          hovering
+            ? (isDestructive ? ChatPalette.danger : ChatPalette.text)
+            : ChatPalette.secondaryText
+        )
+        .frame(width: 22, height: 22)
+        .background(
+          hovering ? ChatPalette.hoverFill : .clear,
+          in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering = $0 }
+    .help(help)
+  }
+}
+
+private struct SidebarPulseDot: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var pulsing = false
+
+  var body: some View {
+    Circle()
+      .fill(Color.accentColor)
+      .frame(width: 7, height: 7)
+      .scaleEffect(pulsing ? 1.25 : 0.78)
+      .opacity(pulsing ? 1.0 : 0.45)
+      .onAppear {
+        guard !reduceMotion else { return }
+        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+          pulsing = true
+        }
+      }
+  }
+}
+
+public struct ShortcutCap: View {
+  let keys: String
+
+  public init(_ keys: String) {
+    self.keys = keys
+  }
+
+  public var body: some View {
+    Text(verbatim: keys)
+      .font(.system(size: 10, weight: .medium, design: .rounded))
+      .foregroundStyle(ChatPalette.tertiaryText)
+      .padding(.horizontal, 5)
+      .padding(.vertical, 1.5)
+      .background(ChatPalette.hoverFill.opacity(0.85), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
   }
 }
 
 private struct SidebarControlStyle: ButtonStyle {
   @Environment(\.isEnabled) private var isEnabled
-  @ChatUsesGlass private var usesGlass
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.chatIsChinese) private var isChinese
   @State private var hovering = false
   var outlined = false
 
   func makeBody(configuration: Configuration) -> some View {
-    let glass = outlined && usesGlass
-    let shape = RoundedRectangle(cornerRadius: glass ? 16 : 7, style: .continuous)
+    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     configuration.label
       .foregroundStyle(ChatPalette.text)
-      .padding(.horizontal, 8)
-      .frame(height: glass ? 36 : 32)
+      .padding(.horizontal, 9)
+      .frame(height: 32)
+      .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(shape)
       .background {
-        if !glass {
-          shape.fill(
-            isEnabled && (configuration.isPressed || hovering)
-              ? ChatPalette.selection : outlined ? ChatPalette.surface : .clear
-          )
-        }
+        shape.fill(
+          isEnabled && configuration.isPressed
+            ? ChatPalette.selection
+            : isEnabled && hovering
+              ? ChatPalette.hoverFill
+              : outlined ? ChatPalette.elevatedSurface : ChatPalette.hoverFill.opacity(0.45)
+        )
       }
       .overlay {
-        if outlined && !glass { shape.strokeBorder(ChatPalette.separator, lineWidth: 1) }
+        if outlined {
+          shape.strokeBorder(ChatPalette.subtleBorder, lineWidth: 1)
+        }
       }
-      .modifier(SidebarGlassControl(shape: shape, glass: glass, interactive: isEnabled && !reduceMotion))
-      .scaleEffect(glass && !reduceMotion && configuration.isPressed ? 0.985 : 1)
-      .animation(glass && !reduceMotion ? ChatMotion.control : nil, value: configuration.isPressed)
-      .opacity(isEnabled ? 1 : 0.55)
+      .shadow(
+        color: outlined && colorScheme == .light ? ChatPalette.subtleShadow : .clear,
+        radius: 2,
+        y: 1
+      )
+      .scaleEffect(!reduceMotion && configuration.isPressed ? 0.985 : 1)
+      .animation(!reduceMotion ? ChatMotion.control : nil, value: configuration.isPressed)
+      .opacity(isEnabled ? 1 : 0.5)
       .onHover { hovering = $0 }
-  }
-}
-
-private struct SidebarGlassControl: ViewModifier {
-  let shape: RoundedRectangle
-  let glass: Bool
-  let interactive: Bool
-
-  func body(content: Content) -> some View {
-    if glass {
-      content.chatGlass(in: shape, interactive: interactive)
-    } else {
-      content
-    }
   }
 }

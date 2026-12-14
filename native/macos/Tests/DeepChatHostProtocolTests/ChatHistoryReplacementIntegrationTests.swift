@@ -208,3 +208,72 @@ func replacesHistoryThenSubmitsOnceAcrossRestart() throws {
   #expect(try client.historyReplacementStatus(sessionId: source.id, operationID: retry).submissionReceipt == nil)
   #expect(fixture.modelCallCount == afterEdit + 1)
 }
+
+@Test(.enabled(if: replacementHostPath != nil))
+func submitsReplacementAfterContextUsageWarmsPublishedGeneration() throws {
+  let directory = URL(fileURLWithPath: "/tmp/dc-replace-warm-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let reply = "Warm replacement reply"
+  let fixture = try LocalChatModel(inspectRequest: { _ in reply })
+  let launcher = HostLauncher(binaryPath: try #require(replacementHostPath),
+    socketPath: directory.appendingPathComponent("desktop.sock").path,
+    appServerArguments: ["--unix", directory.appendingPathComponent("runtime.sock").path,
+      "--home", directory.appendingPathComponent("state").path,
+      "--product-home", directory.appendingPathComponent("profile").path])
+  defer { launcher.stop() }
+  try launcher.start(timeout: 15).close()
+  let client = DesktopChatClient(launcher: launcher)
+  let provider = try client.saveProvider(ChatProviderDraft(
+    name: "Fixture", baseURL: "http://127.0.0.1:\(fixture.port)/v1", modelId: "fixture"))
+  let model = ChatModel(providerId: provider.id, modelId: provider.modelId)
+  let session = try client.createSession(cwd: directory.path, model: model)
+  _ = try client.contextUsage(sessionId: session.id)
+
+  try client.submit(sessionId: session.id, text: "First prompt")
+  let turn1 = try awaitHistory(client, sessionId: session.id, after: 0) {
+    !$0.hasMore && !$0.isRunning && $0.messages.contains { $0.role == "assistant" }
+  }
+  let original = try #require(turn1.messages.first { $0.role == "user" })
+
+  let operation = UUID()
+  let edited = "Edited after warm resume"
+  let published = try client.replaceHistory(
+    sessionId: session.id, operationID: operation, expectedHead: turn1.through,
+    messageId: original.id, text: edited, generation: 0)
+  #expect(published.status == .published)
+  #expect(published.generation == 1)
+  #expect(published.submissionStarted == false)
+
+  // Simulate watch() measuring context usage on generation 1 before submit arrives,
+  // which wakes the forked copy and appends benign resume/state events.
+  _ = try client.contextUsage(sessionId: session.id, generation: 1)
+
+  try client.submitHistoryReplacement(
+    sessionId: session.id, operationID: operation, text: edited, generation: 1)
+  let deadline = ProcessInfo.processInfo.systemUptime + 12
+  var settledMessages: [ChatMessage] = []
+  while true {
+    var page = try client.history(sessionId: session.id, after: 0, generation: 1)
+    var messages = page.messages
+    while page.hasMore {
+      page = try client.history(sessionId: session.id, after: page.through, generation: 1)
+      messages += page.messages
+    }
+    if !page.isRunning
+      && messages.contains(where: { $0.role == "user" && $0.text == edited })
+      && messages.contains(where: { $0.role == "assistant" && $0.text == reply })
+    {
+      settledMessages = messages
+      break
+    }
+    try #require(ProcessInfo.processInfo.systemUptime < deadline,
+      "Warm replacement did not settle (running=\(page.isRunning), rows=\(messages.count))")
+    Thread.sleep(forTimeInterval: 0.08)
+  }
+  #expect(settledMessages.contains { $0.role == "user" && $0.text == edited })
+  let status = try client.historyReplacementStatus(sessionId: session.id, operationID: operation)
+  #expect(status.submissionStarted == true)
+  #expect(status.submissionReceipt != nil)
+}

@@ -5,6 +5,7 @@ import SwiftUI
 struct ConversationSearchSheet: View {
   let sessions: [ChatSession]
   let onSelect: (ChatSession) -> Void
+  @ObservedObject private var prefs = AppPreferences.shared
   @Environment(\.dismiss) private var dismiss
   @FocusState private var focused: Bool
   @State private var query = ""
@@ -20,12 +21,12 @@ struct ConversationSearchSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Search Conversations").font(.headline)
-      TextField("Conversation title or workspace", text: $query)
+      Text(verbatim: prefs.text("Search Conversations", zh: "搜索对话")).font(.headline)
+      TextField(prefs.text("Conversation title or workspace", zh: "按对话标题或工作区路径搜索"), text: $query)
         .focused($focused)
         .onSubmit(openSelected)
       if results.isEmpty {
-        Text("No matching conversations")
+        Text(verbatim: prefs.text("No matching conversations", zh: "没有匹配的对话"))
           .foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -47,12 +48,12 @@ struct ConversationSearchSheet: View {
         .listStyle(.inset)
       }
       HStack {
-        Text("To search messages, open a conversation and press ⌘F.")
+        Text(verbatim: prefs.text("To search messages, open a conversation and press ⌘F.", zh: "如需检索消息正文，请打开对话后按 ⌘F。"))
           .font(.caption)
           .foregroundStyle(.secondary)
         Spacer()
-        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-        Button("Open", action: openSelected).disabled(results.isEmpty)
+        Button(prefs.text("Cancel", zh: "取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(prefs.text("Open", zh: "打开"), action: openSelected).disabled(results.isEmpty)
       }
     }
     .padding(20)
@@ -73,6 +74,6 @@ struct ConversationSearchSheet: View {
 
 extension ChatSession {
   var displayTitle: String {
-    title.isEmpty ? NSLocalizedString("New chat", comment: "Untitled conversation") : title
+    title.isEmpty ? AppPreferences.localized("New chat", zh: "新对话") : title
   }
 }

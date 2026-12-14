@@ -492,6 +492,8 @@ for (const [filename, extensions] of [
       expected += '\n' + (await readFile(path.join(root, 'resources/dim-sdk', extension), 'utf8'))
     }
     accepted.push(expected)
+    expected += '\n' + (await readFile(path.join(root, 'resources/dim-sdk/desktop-workspace-projects.rs'), 'utf8'))
+    accepted.push(expected)
   }
   const current = await readFile(path.join(directory, filename), 'utf8')
   if (!accepted.includes(current))

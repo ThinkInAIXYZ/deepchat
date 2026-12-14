@@ -57,15 +57,35 @@ struct SelectedChatImage: Sendable {
     else { throw SelectionError.invalidImage }
 
     let longestEdge = max(thumbnail.width, thumbnail.height)
+    return try normalize(cgImage: thumbnail, longestEdge: longestEdge, as: type, mediaType: mediaType)
+  }
+
+  /// Re-encodes an in-memory CGImage (e.g. from clipboard paste) into a clean sRGB PNG within size limits.
+  static func load(cgImage: CGImage) throws -> SelectedChatImage {
+    guard cgImage.width > 0, cgImage.height > 0 else { throw SelectionError.invalidImage }
+    guard cgImage.width <= maxSourceDimension, cgImage.height <= maxSourceDimension,
+      cgImage.width <= maxSourcePixels / cgImage.height
+    else { throw SelectionError.tooLarge }
+    let longestEdge = max(cgImage.width, cgImage.height)
+    // Try crisp PNG first; fall back to JPEG if PNG exceeds 1 MiB for large photographic screenshots.
+    if let png = try? normalize(cgImage: cgImage, longestEdge: longestEdge, as: .png, mediaType: "image/png") {
+      return png
+    }
+    return try normalize(cgImage: cgImage, longestEdge: longestEdge, as: .jpeg, mediaType: "image/jpeg")
+  }
+
+  private static func normalize(
+    cgImage: CGImage, longestEdge: Int, as type: UTType, mediaType: String
+  ) throws -> SelectedChatImage {
     var previous = Int.max
     for limit in [2048, 1536, 1024, 768, 512, 384] {
       let edge = min(limit, longestEdge)
       guard edge < previous else { continue }
       previous = edge
       let scale = Double(edge) / Double(longestEdge)
-      let width = max(1, Int((Double(thumbnail.width) * scale).rounded()))
-      let height = max(1, Int((Double(thumbnail.height) * scale).rounded()))
-      let normalized = try encode(thumbnail, width: width, height: height, as: type)
+      let width = max(1, Int((Double(cgImage.width) * scale).rounded()))
+      let height = max(1, Int((Double(cgImage.height) * scale).rounded()))
+      let normalized = try encode(cgImage, width: width, height: height, as: type)
       if normalized.count <= maxEncodedBytes {
         return SelectedChatImage(data: normalized, mediaType: mediaType)
       }

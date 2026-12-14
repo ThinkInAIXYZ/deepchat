@@ -104,7 +104,7 @@ final class LocalHost: @unchecked Sendable {
         self.workspace = workspace
         let generation = UUID()
         self.generation = generation
-        let connection = try launcher.start(timeout: 15) { [weak self] in
+        let connection = try launcher.start(timeout: 30) { [weak self] in
           self?.queue.async { [weak self] in self?.hostExited(generation) }
         }
         defer { connection.close() }
@@ -201,17 +201,35 @@ private enum LocalHostError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .missingBinary:
-      return NSLocalizedString("The DeepChat host executable is missing. For a development build, set DEEPCHAT_DIM_HOST to its absolute path.", comment: "")
+      return AppPreferences.localized(
+        "The DeepChat host executable is missing. For a development build, set DEEPCHAT_DIM_HOST to its absolute path.",
+        zh: "缺少 DeepChat 本地宿主程序。开发环境下请将 DEEPCHAT_DIM_HOST 指向其绝对路径。"
+      )
     case .profileUnavailable:
-      return NSLocalizedString("The preview profile could not be opened as a private directory.", comment: "")
+      return AppPreferences.localized(
+        "The preview profile could not be opened as a private directory.",
+        zh: "无法将当前数据目录作为私有目录打开。"
+      )
     case .profileInUse:
-      return NSLocalizedString("Another DeepChat preview is using this profile. Quit it and try again.", comment: "")
+      return AppPreferences.localized(
+        "Another DeepChat preview is using this profile. Quit it and try again.",
+        zh: "另一个 DeepChat 实例正在占用此配置目录，请先退出后再试。"
+      )
     case .invalidTestProfile:
-      return NSLocalizedString("DEEPCHAT_NATIVE_TEST_PROFILE must be an absolute path inside /private/tmp.", comment: "")
+      return AppPreferences.localized(
+        "DEEPCHAT_NATIVE_TEST_PROFILE must be an absolute path inside /private/tmp.",
+        zh: "DEEPCHAT_NATIVE_TEST_PROFILE 必须是 /private/tmp 下的绝对路径。"
+      )
     case .socketDirectoryUnavailable:
-      return NSLocalizedString("Could not create a private connection directory for the host.", comment: "")
+      return AppPreferences.localized(
+        "Could not create a private connection directory for the host.",
+        zh: "无法为本地宿主创建私有通信目录。"
+      )
     case .hostNotRunning:
-      return NSLocalizedString("The DeepChat host has stopped. Reconnect to continue.", comment: "")
+      return AppPreferences.localized(
+        "The DeepChat host has stopped. Reconnect to continue.",
+        zh: "DeepChat 本地宿主已停止运行，请点击重新连接。"
+      )
     }
   }
 }
