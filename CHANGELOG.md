@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.0-beta.7 (2026-12-14)
+- Completed Korean translations for cloud backup and Device sync screens, including pairing, sharing consent, sync status, and errors.
+- Fixed Kimi K3/K3.1 request policies to omit unsupported temperature and top-P parameters across built-in and gateway providers, including audio transcription requests.
+- 补全韩语云备份与设备同步界面的翻译，包括配对、共享授权、同步状态和错误提示。
+- 修复 Kimi K3/K3.1 请求策略，在内置及网关服务商中省略不支持的 temperature 与 top-P 参数，并覆盖音频转写请求。
+
 ## v1.2.0-beta.6 (2026-12-13)
 - Added XiuAI as a built-in OpenAI-compatible provider with chat model discovery and custom proxy support.
 - Preserved the first terminal Dim reader error so repeated waits report the original failure instead of a generic projection error.
