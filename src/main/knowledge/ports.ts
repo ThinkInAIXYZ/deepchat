@@ -10,6 +10,7 @@ import type {
   KnowledgeVectorInsert,
   QueryResult
 } from '@shared/types/knowledge'
+import type { ProviderRuntimePort } from '@shared/types/provider'
 
 export type KnowledgeTask = {
   id: string
@@ -74,14 +75,7 @@ export interface KnowledgeFilePort {
   getSupportedExtensions(): string[]
 }
 
-export interface KnowledgeEmbeddingPort {
-  getEmbeddings(
-    providerId: string,
-    modelId: string,
-    texts: string[],
-    signal?: AbortSignal
-  ): Promise<number[][]>
-}
+export type KnowledgeEmbeddingPort = Pick<ProviderRuntimePort, 'getEmbeddings'>
 
 export interface KnowledgeDialogPort {
   showDialog(request: {

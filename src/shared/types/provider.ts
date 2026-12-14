@@ -135,6 +135,11 @@ export type LLM_PROVIDER_BASE = Omit<
   }
 }
 
+export type EmbeddingOptions = {
+  inputType?: 'query' | 'document'
+  dimensions?: number
+}
+
 export type LLM_EMBEDDING_ATTRS = {
   dimensions: number
   normalized: boolean
@@ -307,7 +312,8 @@ export interface ProviderRuntimePort {
     providerId: string,
     modelId: string,
     texts: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: EmbeddingOptions
   ): Promise<number[][]>
   getDimensions(
     providerId: string,

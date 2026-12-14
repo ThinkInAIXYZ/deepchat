@@ -476,8 +476,16 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
 
     const spy = vi.spyOn(memoryRuntimeForTests(presenter).embeddingService, 'reindexEmbeddings')
     await presenter.recall('a', 'redis')
-    expect(getEmbeddings).not.toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal))
-    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['memory warmup'], expect.any(AbortSignal))
+    expect(getEmbeddings).not.toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal), {
+      inputType: 'query'
+    })
+    expect(getEmbeddings).toHaveBeenCalledWith(
+      'p',
+      'm',
+      ['memory warmup'],
+      expect.any(AbortSignal),
+      { inputType: 'document' }
+    )
     await waitForMemoryCondition(() => spy.mock.calls.length > 0)
     expect(spy).toHaveBeenCalledWith('a', true)
     await spy.mock.results[0]?.value
@@ -487,7 +495,9 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
     getEmbeddings.mockClear()
     const querySpy = vi.spyOn(usable, 'query')
     await presenter.recall('a', 'redis')
-    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal))
+    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal), {
+      inputType: 'query'
+    })
     expect(querySpy).toHaveBeenCalled()
   })
 })

@@ -10,6 +10,7 @@ import type {
   MemoryAuditRepositoryPort,
   MemoryDirectiveRepositoryPort,
   MemoryPerfObserver,
+  MemoryProviderGatewayDeps,
   MemoryRepositoryPort
 } from './ports'
 
@@ -130,12 +131,7 @@ export interface MemoryServiceDeps {
     providerId: string,
     options: { signal: AbortSignal; purpose: string }
   ) => Promise<void>
-  getEmbeddings: (
-    providerId: string,
-    modelId: string,
-    texts: string[],
-    signal?: AbortSignal
-  ) => Promise<number[][]>
+  getEmbeddings: MemoryProviderGatewayDeps['getEmbeddings']
   getDimensions: (
     providerId: string,
     modelId: string,

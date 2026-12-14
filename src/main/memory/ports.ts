@@ -1,5 +1,5 @@
 import type { DeepChatAgentConfig } from '@shared/types/agent-interface'
-import type { LLM_EMBEDDING_ATTRS } from '@shared/types/provider'
+import type { LLM_EMBEDDING_ATTRS, ProviderRuntimePort } from '@shared/types/provider'
 import type { MemoryUpdateReason } from '@shared/contracts/events/memory.events'
 
 import type {
@@ -420,12 +420,7 @@ export interface MemoryProviderGatewayDeps {
     providerId: string,
     options: { signal: AbortSignal; purpose: string }
   ): Promise<void>
-  getEmbeddings(
-    providerId: string,
-    modelId: string,
-    texts: string[],
-    signal?: AbortSignal
-  ): Promise<number[][]>
+  getEmbeddings: ProviderRuntimePort['getEmbeddings']
   getDimensions(
     providerId: string,
     modelId: string,

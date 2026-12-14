@@ -657,6 +657,37 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(completions).not.toHaveBeenCalled()
     })
 
+    it('only forwards embedding options explicitly enabled by the preset', async () => {
+      const embed = vi.fn().mockResolvedValue({ vectors: [[1, 0]] })
+      const admit = vi.fn().mockResolvedValue({ providerId: 'native', modelId: 'm' })
+      providerRuntime.setNativeEmbedding(
+        new DimEmbeddingModels({ models: { admit }, bridge: { embed } })
+      )
+      const definition = resolveAiSdkProviderDefinition({ ...mockProvider, id: 'openai' })!
+      const original = definition.embeddingOptions
+      const request = (id: string) =>
+        providerRuntime.getEmbeddings(id, 'm', ['search'], undefined, {
+          inputType: 'query',
+          dimensions: 2
+        })
+      try {
+        definition.embeddingOptions = { inputType: true }
+        await request(' OpenAI ')
+        expect(admit).toHaveBeenCalledWith(' OpenAI ', 'm')
+        definition.embeddingOptions = { dimensions: true }
+        await request('openai')
+        await request('mock-openai-api')
+        expect(embed.mock.calls.map((call) => call[3])).toEqual([
+          { inputType: 'query' },
+          { dimensions: 2 },
+          undefined
+        ])
+      } finally {
+        if (original) definition.embeddingOptions = original
+        else delete definition.embeddingOptions
+      }
+    })
+
     it('routes knowledge embeddings and dimension failures exclusively through dim', async () => {
       const legacy = legacyInferenceTrap(
         providerRuntime.getProviderInstance('mock-openai-api'),

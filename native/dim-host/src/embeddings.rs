@@ -1,6 +1,8 @@
 use aimux_core::embedding_model::{EmbeddingCallOptions, embed};
+use aimux_core::shared::provider_namespace;
 use aimux_core::{AbortSignal, AiMuxError};
 use aimux_provider_utils::Resolvable;
+use aimux_provider_utils::fetch::{Fetch, FetchError, FetchFunction, FetchRequest, FetchResponse};
 use aimux_providers::PresetSettings;
 use dim_agent_aimux::MediaTransport;
 use dim_agent_capabilities::host::{
@@ -38,6 +40,14 @@ impl Embeddings {
 struct Input {
     model: ModelId,
     values: Vec<String>,
+    input_type: Option<InputType>,
+    dimensions: Option<u32>,
+}
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum InputType {
+    Query,
+    Document,
 }
 impl DynPlugin for Embeddings {
     fn name(&self) -> &str {
@@ -70,6 +80,14 @@ impl DynPlugin for Embeddings {
                         if input.values.is_empty() || input.values.len() > 32 {
                             return Err(RpcError::invalid(
                                 "Embedding page requires 1 to 32 values",
+                            ));
+                        }
+                        if input
+                            .dimensions
+                            .is_some_and(|value| value == 0 || value > 65_536)
+                        {
+                            return Err(RpcError::invalid(
+                                "Embedding dimensions must be 1 to 65536",
                             ));
                         }
                         let closed = async move {
@@ -150,7 +168,18 @@ async fn run(
             ModelProtocol::Gemini => "google",
             _ => "openai",
         });
-    let (base_url, fetch) = MediaTransport::new().resolve(&http.network, &http.base_url);
+    if name != "openai" && (input.input_type.is_some() || input.dimensions.is_some()) {
+        return Err(RpcError::invalid(
+            "Unsupported embedding options for this driver",
+        ));
+    }
+    let (base_url, mut fetch) = MediaTransport::new().resolve(&http.network, &http.base_url);
+    if let Some(input_type) = input.input_type {
+        fetch = Arc::new(EmbeddingInputType {
+            inner: fetch,
+            input_type,
+        });
+    }
     let provider = aimux_providers::create_provider(
         name,
         PresetSettings {
@@ -188,6 +217,12 @@ async fn run(
         let mut options = EmbeddingCallOptions::new("");
         options.values = input.values[offset..end].to_vec();
         options.abort_signal = Some(signal.clone());
+        if let Some(dimensions) = input.dimensions {
+            options.provider_options = Some(
+                provider_namespace("openai", json!({ "dimensions": dimensions }))
+                    .map_err(|_| failed())?,
+            );
+        }
         let operation = embed(model.as_ref(), options);
         tokio::pin!(operation);
         let result = tokio::select! {
@@ -227,6 +262,26 @@ async fn run(
 fn failed() -> RpcError {
     RpcError::service("embedding_failed", "Native embedding request failed")
 }
+
+// The OpenAI driver handles dimensions but does not expose input_type.
+struct EmbeddingInputType {
+    inner: FetchFunction,
+    input_type: InputType,
+}
+
+#[async_trait::async_trait]
+impl Fetch for EmbeddingInputType {
+    async fn fetch(&self, mut request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        let invalid = || FetchError::Other("Invalid embedding request body".into());
+        let mut body: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&request.body).map_err(|_| invalid())?;
+        body.insert("input_type".into(), json!(self.input_type));
+        request.body = serde_json::to_vec(&body).map_err(|_| invalid())?.into();
+        request.headers.remove("content-length");
+        self.inner.fetch(request).await
+    }
+}
+
 fn batch_rejected(error: &AiMuxError) -> bool {
     let AiMuxError::ApiCall(error) = error else {
         return false;
