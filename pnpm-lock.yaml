@@ -340,8 +340,8 @@ importers:
         specifier: ^0.18.7
         version: 0.18.7
       markstream-vue:
-        specifier: 2.0.32
-        version: 2.0.32(@antv/infographic@0.2.20)(katex@0.18.7)(mermaid@11.17.2)(stream-diffs@0.0.5(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue-i18n@11.4.17(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
+        specifier: 2.0.37
+        version: 2.0.37(@antv/infographic@0.2.20)(katex@0.18.7)(mermaid@11.17.2)(stream-diffs@0.0.7(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue-i18n@11.4.17(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
       mermaid:
         specifier: ^11.17.2
         version: 11.17.2
@@ -364,8 +364,8 @@ importers:
         specifier: ^2.10.4
         version: 2.10.4(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
       stream-diffs:
-        specifier: 0.0.5
-        version: 0.0.5(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
+        specifier: 0.0.7
+        version: 0.0.7(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
       tailwind-merge:
         specifier: ^3.6.0
         version: 3.6.0
@@ -2283,8 +2283,8 @@ packages:
       react-dom:
         optional: true
 
-  '@pierre/diffs@1.7.1':
-    resolution: {integrity: sha512-saKteoCq9tWbRqLruIixV6sKgxIcY0OK6RkKcr8lYv7r4iJhXQJbmVPN3VBmjBHivgMIG2Att6tV/AOXXzEvvg==}
+  '@pierre/diffs@1.7.3':
+    resolution: {integrity: sha512-hWrOIKrfivPdzGsimfV5aCNXvaIH6OkI9LKUbSKEf9jNCb89zL5OI2NOOEEaHnZH2CzwtlEXgjPs1QGn4Oy3fQ==}
     peerDependencies:
       react: ^18.3.1 || ^19.0.0
       react-dom: ^18.3.1 || ^19.0.0
@@ -2294,8 +2294,8 @@ packages:
       react-dom:
         optional: true
 
-  '@pierre/highlights@0.5.2':
-    resolution: {integrity: sha512-CV+yFa8dodaU3w7U42FR+AfoavrsfcH0/n3rckDu1A/UXan1Dzo6OdM/MPOAAsGM/EbKhDxD6k+qMcNUtnLfsg==}
+  '@pierre/highlights@0.7.0':
+    resolution: {integrity: sha512-ALiK8nPxIRwgJbQonY4xNxIpakVidT9WYsYZ55JQVlI9jGGdpWB/tvllzseU1TMQTxfmJhOT2UISFz2agL2fEw==}
 
   '@pierre/patches@0.0.1':
     resolution: {integrity: sha512-NycJQVQNuqmBdr7u1LsUcmkiIz1fRm9xhWZyRbm21oJYd0MVVCa45t9Lsuj5IKrTMBonxOuh4LMv+R3BpL4bmQ==}
@@ -5292,11 +5292,11 @@ packages:
     engines: {node: '>= 20'}
     hasBin: true
 
-  markstream-core@2.0.32:
-    resolution: {integrity: sha512-4cEb5vwcy3/kZO9PT8XpxFhP+OUAYbtUXXOKh8bJsCDB2RgLZqKx3+NZKwDTuD2H9xDBnceLfQGuNx+NWmTXcw==}
+  markstream-core@2.0.37:
+    resolution: {integrity: sha512-1ZeHK7AtPLqCACIl+7bmoKzCJZ2HIqzdqPDm+wH5jOixpKDmijLm7B0QLXfktAh+eG7T24jk2JWwkmb6NDrQXQ==}
 
-  markstream-vue@2.0.32:
-    resolution: {integrity: sha512-4vLacyQZPLFVi+hFkHcwt/HZRCjSzDiHoWnb3Ngp1vRl6fzE/gtRxqobPKsO7I3DHBmh60TKuNa6JikhlwoSjA==}
+  markstream-vue@2.0.37:
+    resolution: {integrity: sha512-S421hDq83kQrZ1og8EjE77q33sfdJikGltZFRzp5guTwGgunD/2irXsDg9fJD4Sf2luktegQmKVXKTQB25YfKA==}
     peerDependencies:
       '@antv/infographic': ^0.2.3
       '@terrastruct/d2': '>=0.1.33'
@@ -6300,16 +6300,17 @@ packages:
   std-env@4.2.0:
     resolution: {integrity: sha512-oCUKSupKTHX53EyjDtuZQ64pjLJ6yYCtpmEw0goYxtjG9KpbRe8KAsl2tBUGU9DyMcJ0RwJ8GqJAFzMXcXW1Rw==}
 
-  stream-diffs@0.0.5:
-    resolution: {integrity: sha512-cjR31urlo6i2VeJevhN46GHR8GNzKZZ3dX6Cx/l6D1SMvrsOMSVitN1QOsltpWHnjwwH5Bcu8RqJvVlUAwSXyw==}
+  stream-diffs@0.0.7:
+    resolution: {integrity: sha512-f+/GRyZ/Gko7Y8MQyXBd+QQGItdJEg3N98qH+/ypctcGyQc/BmTKkOOGiyOzLCwTIRlLr14BcoecUOLoS+AQHQ==}
+    engines: {node: '>=20.19.0'}
     peerDependencies:
       vue: ^3.3.0
     peerDependenciesMeta:
       vue:
         optional: true
 
-  stream-markdown-parser@1.2.31:
-    resolution: {integrity: sha512-RwyPkPTNYjfbKhQns93L5IyPnxU7ZRZy1ope4iXVKedksTFVwX0P7Xs0Pgjq8Gbz0BlfUHJwX7v+6kV2To3miA==}
+  stream-markdown-parser@1.2.35:
+    resolution: {integrity: sha512-/0UTsx+S38zlOJs6O6S15rLSBNuKuhYc9dTCGxCZViebYcKuSGKXd8F+ajdZWlXLQfoJ2Z1cBIX2LwNh0kGmDA==}
 
   strictdom@1.0.1:
     resolution: {integrity: sha512-cEmp9QeXXRmjj/rVp9oyiqcvyocWab/HaoN4+bwFeZ7QzykJD6L3yD4v12K1x0tHpqRqVpJevN3gW7kyM39Bqg==}
@@ -8832,9 +8833,9 @@ snapshots:
     transitivePeerDependencies:
       - '@shikijs/themes'
 
-  '@pierre/diffs@1.7.1(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+  '@pierre/diffs@1.7.3(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
-      '@pierre/highlights': 0.5.2
+      '@pierre/highlights': 0.7.0
       '@pierre/patches': 0.0.1
       '@pierre/theme': 2.1.0
       '@pierre/theming': 1.0.2(@pierre/theme@2.1.0)(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(shiki@4.3.1)
@@ -8848,7 +8849,7 @@ snapshots:
     transitivePeerDependencies:
       - '@shikijs/themes'
 
-  '@pierre/highlights@0.5.2': {}
+  '@pierre/highlights@0.7.0': {}
 
   '@pierre/patches@0.0.1': {}
 
@@ -12098,20 +12099,20 @@ snapshots:
 
   marked@16.4.2: {}
 
-  markstream-core@2.0.32: {}
+  markstream-core@2.0.37: {}
 
-  markstream-vue@2.0.32(@antv/infographic@0.2.20)(katex@0.18.7)(mermaid@11.17.2)(stream-diffs@0.0.5(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue-i18n@11.4.17(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)):
+  markstream-vue@2.0.37(@antv/infographic@0.2.20)(katex@0.18.7)(mermaid@11.17.2)(stream-diffs@0.0.7(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue-i18n@11.4.17(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)))(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)):
     dependencies:
       '@chenglou/pretext': 1.0.0
       '@floating-ui/dom': 1.8.0
-      markstream-core: 2.0.32
-      stream-markdown-parser: 1.2.31
+      markstream-core: 2.0.37
+      stream-markdown-parser: 1.2.35
       vue: 3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)
     optionalDependencies:
       '@antv/infographic': 0.2.20
       katex: 0.18.7
       mermaid: 11.17.2
-      stream-diffs: 0.0.5(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
+      stream-diffs: 0.0.7(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
       vue-i18n: 11.4.17(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2))
 
   matcher@3.0.0:
@@ -13198,9 +13199,9 @@ snapshots:
 
   std-env@4.2.0: {}
 
-  stream-diffs@0.0.5(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)):
+  stream-diffs@0.0.7(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)):
     dependencies:
-      '@pierre/diffs': 1.7.1(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@pierre/diffs': 1.7.3(@shikijs/themes@4.3.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
     optionalDependencies:
       vue: 3.5.42(typescript-native-bridge@6.0.3-bridge.16.tsgo.7.0.2)
     transitivePeerDependencies:
@@ -13208,7 +13209,7 @@ snapshots:
       - react
       - react-dom
 
-  stream-markdown-parser@1.2.31:
+  stream-markdown-parser@1.2.35:
     dependencies:
       markdown-it-container: 4.0.0
       markdown-it-footnote: 4.0.0
