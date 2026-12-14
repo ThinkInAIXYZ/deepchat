@@ -467,7 +467,8 @@ const DEFAULT_MCP_SERVERS = {
       icons: '🔎',
       disable: false,
       type: 'http' as MCPServerType,
-      baseUrl: 'https://revenuescout.ai/api/mcp'
+      baseUrl: 'https://revenuescout.ai/api/mcp',
+      authorization: { mode: 'interactive', scopes: ['leads:read', 'evidence:read'] }
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
