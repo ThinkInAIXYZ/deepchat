@@ -50,7 +50,8 @@ function parseFrame(text: string): Record<string, unknown> {
 export class DimPluginClient extends EventEmitter {
   private readonly pending = new Map<number, PendingCall>()
   private nextId = 0
-  private buffer = Buffer.alloc(0)
+  private readonly frameParts: Buffer[] = []
+  private frameBytes = 0
   private closed = false
   private constructor(private readonly socket: Socket) {
     super()
@@ -131,6 +132,8 @@ export class DimPluginClient extends EventEmitter {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.frameParts.length = 0
+    this.frameBytes = 0
     this.socket.destroy()
     for (const call of this.pending.values()) {
       clearTimeout(call.timer)
@@ -146,14 +149,22 @@ export class DimPluginClient extends EventEmitter {
   }
 
   private receive(data: Buffer): void {
-    this.buffer = Buffer.concat([this.buffer, data])
     try {
-      let end: number
-      while ((end = this.buffer.indexOf(10)) !== -1) {
-        if (end > 16 * 1024 * 1024) throw new Error('Oversized dim frame')
-        const line = this.buffer.subarray(0, end).toString('utf8')
-        this.buffer = this.buffer.subarray(end + 1)
-        const message = parseFrame(line)
+      // Scan each chunk once. Large history replies can span thousands of socket reads.
+      let start = 0
+      while (start < data.length) {
+        const end = data.indexOf(10, start)
+        const part = data.subarray(start, end === -1 ? data.length : end)
+        this.frameBytes += part.length
+        if (this.frameBytes > 16 * 1024 * 1024) throw new Error('Oversized dim frame')
+        this.frameParts.push(part)
+        if (end === -1) return
+        const frame =
+          this.frameParts.length === 1 ? part : Buffer.concat(this.frameParts, this.frameBytes)
+        this.frameParts.length = 0
+        this.frameBytes = 0
+        start = end + 1
+        const message = parseFrame(frame.toString('utf8'))
         if (message.jsonrpc !== '2.0') throw new Error('Invalid dim protocol')
         if (typeof message.id === 'number') {
           const call = this.pending.get(message.id)
@@ -169,7 +180,6 @@ export class DimPluginClient extends EventEmitter {
           this.emit('notification', { method: message.method, params: message.params })
         } else throw new Error('Invalid dim message')
       }
-      if (this.buffer.length > 16 * 1024 * 1024) throw new Error('Oversized dim frame')
     } catch {
       this.close()
     }
