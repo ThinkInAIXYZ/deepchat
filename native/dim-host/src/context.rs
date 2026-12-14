@@ -3,7 +3,9 @@ use dim_agent_capabilities::host::{
 };
 use dim_agent_capabilities::prompt_guide::{GuideEntries, GuideEntry, GuideScope};
 use dim_agent_runtime::{AgentBuilder, Feature};
-use dim_agent_types::{Message, MessageContent, MessagePart, ModelRequest, Role};
+use dim_agent_types::{
+    Message, MessageContent, MessagePart, ModelRequest, Role, ToolDefinition, ToolSource,
+};
 use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
 use serde::Deserialize;
@@ -51,6 +53,45 @@ impl DynPlugin for ContextGuide {
 struct DesktopContext {
     session_id: String,
 }
+
+const MODEL_GUIDANCE: &str = "
+When delegating with agent, respect the user's model policy. Keep the default unless a specific
+model is requested or benefits the task. Before setting profile.model, call agent with action=models
+and copy an exact providerId and modelId pair from the result. Check contextWindow, maxOutputTokens,
+vision and reasoning. Report an unavailable requested model before substituting another.
+Among available GPT models, use gpt-6.3-astra for complex debugging and high-risk reviews,
+gpt-6.2-sol for routine implementation and tests, gpt-6.1-terra for visual inspection,
+and gpt-6-luna for repetitive extraction or classification.";
+
+fn request_tools(tools: &[ToolDefinition], code: bool) -> Vec<ToolDefinition> {
+    let can_select = tools.iter().any(|tool| {
+        tool.name == "agent"
+            && tool.source == ToolSource::Builtin
+            && tool
+                .input_schema
+                .properties
+                .as_ref()
+                .and_then(|fields| fields.get("action"))
+                .and_then(|action| action.enum_values.as_ref())
+                .is_some_and(|actions| actions.iter().any(|action| action == "models"))
+    });
+    let mut visible: Vec<_> = tools
+        .iter()
+        .filter(|tool| (tool.name == dim_codemode::CODEMODE_TOOL) == code)
+        .cloned()
+        .collect();
+    // Code mode exposes the same agent through tools.call, behind a single declaration.
+    let target = if code {
+        dim_codemode::CODEMODE_TOOL
+    } else {
+        "agent"
+    };
+    if can_select && let Some(tool) = visible.iter_mut().find(|tool| tool.name == target) {
+        tool.description.push_str(MODEL_GUIDANCE);
+    }
+    visible
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ContextReply {
@@ -76,13 +117,7 @@ impl PrepareContext for DesktopContext {
                 .and_then(Value::as_str)
                 == Some("code");
             if let Some(tools) = &request.tools {
-                request.tools = Some(Arc::new(
-                    tools
-                        .iter()
-                        .filter(|tool| (tool.name == dim_codemode::CODEMODE_TOOL) == code)
-                        .cloned()
-                        .collect(),
-                ));
+                request.tools = Some(Arc::new(request_tools(tools, code)));
             }
             let request = Arc::new(request);
             if !super::CONTEXT_ENABLED.get().copied().unwrap_or(false) {
@@ -172,5 +207,40 @@ impl PrepareContext for DesktopContext {
             }
             Ok(Arc::new(prepared))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dim_agent_capabilities::tool_registry::definition;
+
+    #[test]
+    fn model_guidance_follows_the_builtin_models_action_in_both_modes() {
+        let tools = |actions: &[&str]| {
+            vec![
+                definition(
+                    "agent",
+                    "Team",
+                    json!({"properties":{"action":{"enum":actions}}}),
+                ),
+                definition(dim_codemode::CODEMODE_TOOL, "Code", json!({})),
+            ]
+        };
+        for code in [false, true] {
+            let mut leader = tools(&["request", "models"]);
+            let visible = request_tools(&leader, code);
+            assert_eq!(visible.len(), 1);
+            assert_eq!(visible[0].name, leader[usize::from(code)].name);
+            assert!(visible[0].description.contains("profile.model"));
+            assert!(visible[0].description.contains("action=models"));
+            leader[0].source = ToolSource::Extension;
+            for other in [leader, tools(&["request"]), tools(&["list", "message"])] {
+                assert_eq!(
+                    request_tools(&other, code),
+                    [other[usize::from(code)].clone()]
+                );
+            }
+        }
     }
 }

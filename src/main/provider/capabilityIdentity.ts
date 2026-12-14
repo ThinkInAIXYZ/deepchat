@@ -428,7 +428,7 @@ export const buildResolvedCapabilitySnapshot = (
   let supportsReasoningEffort = catalog.supportsReasoningEffort
   let reasoningEffortDefault = catalog.reasoningEffortDefault
 
-  if (discoveredEffortOptions.length > 0) {
+  if (options.reasoningEffortOptions !== undefined) {
     const supportsDiscoveredReasoning = discoveredEffortOptions.some((effort) => effort !== 'none')
     if (supportsDiscoveredReasoning) {
       const existingEffort = catalog.reasoningPortrait?.effort
