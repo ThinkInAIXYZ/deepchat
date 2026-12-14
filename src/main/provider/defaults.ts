@@ -8,6 +8,7 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
+export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -815,6 +816,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://router.xiu.ai/console/token',
       docs: 'https://docs.xiu.ai/en/router/integrations/',
       models: 'https://xiu.ai/pricing'
+    }
+  },
+  {
+    id: 'heabsy',
+    name: 'Heabsy',
+    baseUrl: HEABSY_BASE_URL,
+    websites: {
+      official: 'https://heabsy.com',
+      apiKey: 'https://platform.heabsy.com/keys',
+      docs: 'https://api.heabsy.com/docs',
+      models: 'https://heabsy.com/models'
     }
   },
   {
