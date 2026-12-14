@@ -37,6 +37,15 @@ Native or runtime source changes may require the repository's preparation step a
 - Put user-facing renderer copy through the existing i18n workflow.
 - Do not commit generated build output, credentials, tokens, or private user data.
 
+### Provider presets
+
+Use the shipped driver for a new preset. Keep discovery, credential checks and endpoint defaults in
+`src/main/provider/`. Include the model ID and the result of a native request in the PR.
+
+If the driver lacks a required capability, submit that capability separately and land it first.
+PR Check rejects new presets bundled with changes to the Dim bridge, native host, SDK patches,
+source preparation or runtime locks. Keep inference on the native path.
+
 ## Code Style and Validation
 
 - Use TypeScript, Vue 3 Composition API, and the repository's existing UI primitives.

@@ -57,6 +57,9 @@ Choose the code owner based on the required behavior:
 
 ## Guardrails
 
+- Keep provider onboarding separate from changes to `src/main/agent/dim/`, `native/dim-host/`,
+  `resources/dim-sdk/`, `scripts/prepare-dim-source.mjs` and the Dim runtime locks. Land required
+  driver or bridge support in a separate infrastructure PR first. Keep inference on the native path.
 - Do not introduce `ProviderRuntimeDefinition`, generated runtime manifests, or runtime package-name
   inference.
 - Do not install provider SDK packages automatically.

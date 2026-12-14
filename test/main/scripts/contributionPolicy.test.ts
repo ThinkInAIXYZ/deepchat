@@ -43,6 +43,34 @@ beforeAll(() => {
 const aiTrailer = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
 
 describe('contribution policy', () => {
+  it('separates new presets from runtime changes without treating models as presets', () => {
+    const commit = (parent: string | null, presets: string, runtime: string) => {
+      for (const [path, content] of [
+        ['src/main/provider/defaults.ts', `const PROVIDER_DEFAULTS = [${presets}]`],
+        ['native/dim-host/src/embeddings.rs', runtime]
+      ]) {
+        const blob = git(['hash-object', '-w', '--stdin'], content)
+        git(['update-index', '--add', '--cacheinfo', '100644', blob, path])
+      }
+      return git(['commit-tree', git(['write-tree']), ...(parent ? ['-p', parent] : [])], 'fixture')
+    }
+    const preset = "{id: 'existing'}"
+    const added = preset + ", {id: 'new'}"
+    const base = commit(null, preset, 'old')
+    const check = (head: string) =>
+      spawnSync(process.execPath, [resolve('scripts/ci/check-provider-scope.mjs'), base, head], {
+        cwd: directory,
+        env: gitEnv,
+        encoding: 'utf8'
+      })
+
+    expect(check(commit(base, added, 'old')).status).toBe(0)
+    expect(check(commit(base, "{id: 'existing', models: [{id: 'm'}]}", 'new')).status).toBe(0)
+    const mixed = check(commit(base, added, 'new'))
+    expect(mixed.status).toBe(1)
+    expect(mixed.stderr).toContain('New presets: new')
+  })
+
   it('limits the parsed subject and preserves human co-authors and quoted examples', () => {
     const body = [
       aiTrailer,
