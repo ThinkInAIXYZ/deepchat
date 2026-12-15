@@ -21,12 +21,8 @@ use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashSet,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(35);
@@ -119,12 +115,19 @@ impl CommandApprovals {
                     "The command shell changed. Reject this request and retry the command.",
                 )
             })?;
+        // Dispatch releases the tool before respond wakes. A repeat must wait
+        // for the accepted grant, but a rejected response must publish nothing.
+        let remembered = if remember {
+            Some(self.remembered.lock().await)
+        } else {
+            None
+        };
         approval
             .respond(request_id, ApprovalDecision::Allow)
             .await
             .map_err(|error| RpcError::invalid(error.to_string()))?;
-        if remember {
-            self.remembered.lock().unwrap().insert(grant);
+        if let Some(mut remembered) = remembered {
+            remembered.insert(grant);
         }
         Ok(())
     }
@@ -252,15 +255,13 @@ impl AdviseTool for Advice {
                 && matches!(request.source, BranchSource::Tool { .. })
                 && let Some(grant) = self.commands.identify(&request.call).await
             {
-                return Ok(
-                    if self.commands.remembered.lock().unwrap().contains(&grant) {
-                        ToolAdviceReply::Allow
-                    } else {
-                        ToolAdviceReply::Ask {
-                            reason: grant.reason(),
-                        }
-                    },
-                );
+                return Ok(if self.commands.remembered.lock().await.contains(&grant) {
+                    ToolAdviceReply::Allow
+                } else {
+                    ToolAdviceReply::Ask {
+                        reason: grant.reason(),
+                    }
+                });
             }
             Ok(ToolAdviceReply::Ask {
                 reason: format!("DeepChat requires consent to use {}", request.call.name),
@@ -496,12 +497,65 @@ mod tests {
         check_scope(ShellEdition::Wsl, ShellEdition::GitBash).await;
     }
 
-    async fn check_scope(active: ShellEdition, other: ShellEdition) {
+    async fn start_host() -> MinimalHost {
         let mut builder = AgentBuilder::new(AgentConfig::default());
         defaults::install(&mut builder);
         defaults::mock_hosts(&mut builder);
         install(&mut builder);
-        let host = MinimalHost::start(&builder).await.unwrap();
+        MinimalHost::start(&builder).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_repeat_after_dispatch_sees_only_an_accepted_grant() {
+        use futures_util::poll;
+        use std::pin::pin;
+
+        let host = start_host().await;
+        host.root().provide(windows(ShellEdition::Cmd)).unwrap();
+        let mut config = SessionConfig::default();
+        config.permission_policy.preset = PermissionPreset::WorkspaceWrite;
+        let session = host.create_session(config).await.unwrap();
+        let approval = session.service::<Approval>("main").unwrap();
+        let commands = session.service::<CommandApprovals>("main").unwrap();
+        let command = "git status";
+        for denied in [true, false] {
+            let mut call = pin!(approval.admit(
+                exec(command),
+                Some("execute_process"),
+                CancellationToken::new(),
+            ));
+            assert!(poll!(&mut call).is_pending());
+            let mut id = None;
+            approval.replay(|request| id = Some(request.approval_id.clone()));
+            let id = id.unwrap();
+            // Queue a competing denial first to exercise a rejected response.
+            let mut deny = pin!(approval.respond(&id, ApprovalDecision::Deny));
+            if denied {
+                assert!(poll!(&mut deny).is_pending());
+            }
+            let mut reply = pin!(commands.approve(&approval, &id, true));
+            assert!(poll!(&mut reply).is_pending());
+            // Let the tool finish while the RPC future remains suspended.
+            let result = tokio::time::timeout(Duration::from_secs(5), call)
+                .await
+                .unwrap();
+            let (repeat, response) = tokio::join!(biased; decision(&session, command), reply);
+            if denied {
+                deny.await.unwrap();
+                assert!(result.is_err() && response.is_err());
+                assert!(matches!(repeat, Decision::Ask { .. }));
+            } else {
+                result.unwrap();
+                response.unwrap();
+                assert_eq!(repeat, Decision::Allow);
+            }
+        }
+        session.close().await.unwrap();
+        host.close().await.unwrap();
+    }
+
+    async fn check_scope(active: ShellEdition, other: ShellEdition) {
+        let host = start_host().await;
         let mut platform = host.root().provide(windows(active)).unwrap();
         let mut config = SessionConfig::default();
         config.permission_policy.preset = PermissionPreset::WorkspaceWrite;
