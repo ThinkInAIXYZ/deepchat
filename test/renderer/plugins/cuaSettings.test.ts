@@ -54,7 +54,10 @@ describe('CUA plugin settings', () => {
     delete (window as CuaSettingsWindow).deepchatPlugin
   })
 
-  it('shows clear permission guidance after a successful permission check', async () => {
+  it.each([
+    { missing: 'Screen Recording', screenRecording: 'denied', inputMonitoring: true },
+    { missing: 'Input Monitoring', screenRecording: 'granted', inputMonitoring: false }
+  ])('shows permission guidance when $missing is denied', async (permissions) => {
     const pluginWindow = window as CuaSettingsWindow
 
     pluginWindow.deepchatPlugin = {
@@ -80,7 +83,8 @@ describe('CUA plugin settings', () => {
         ok: true,
         data: {
           accessibility: 'granted',
-          screenRecording: 'denied'
+          screenRecording: permissions.screenRecording,
+          diagnostics: { input_monitoring: permissions.inputMonitoring }
         }
       }),
       disable: vi.fn()
@@ -93,7 +97,11 @@ describe('CUA plugin settings', () => {
     await flushPromises()
 
     expect(document.getElementById('diagnostics-title')?.textContent).toBe('macOS Permissions')
-    expect(getDiagnosticRows()).toEqual(['Accessibility:Granted', 'Screen Recording:Denied'])
+    expect(getDiagnosticRows()).toEqual([
+      'Accessibility:Granted',
+      `Screen Recording:${permissions.screenRecording === 'denied' ? 'Denied' : 'Granted'}`,
+      `Input Monitoring:${permissions.inputMonitoring ? 'Yes' : 'No'}`
+    ])
     expect(document.getElementById('message')?.textContent).toBe(
       'Grant the missing permissions, then check again.'
     )
