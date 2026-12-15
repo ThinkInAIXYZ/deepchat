@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.2.0 (2026-12-15)
+- Refreshed the desktop interface with the affectUI Clean visual language, and aligned the settings window with the main window. Added Arabic (ar-SA) as a right-to-left interface language and improved Korean translations.
+- Added built-in providers: AssetFeed, Heabsy, XiuAI, Airub, Amux AI, Brocoding, API Store, Cysuo, GenMagic, Inference.net, Impact Relay, RuAPI, TopxAI, bf16.ai, and Lunomi. Refreshed the bundled model catalog.
+- Added MCP Center presets for Perplexity, TinyFish, Yir, LogBrew, WebRouter, Revenue Scout, SearchApi, and Eventtia, with browser OAuth sign-in where supported.
+- Added WebDAV as a cloud backup destination, and chat export to Obsidian vaults.
+- Added opt-in retrieval options for embeddings.
+- Chat shows context compaction activity and its outcome. Retrying a reply now clears the old reply as soon as the retry starts. Vision chats recover from provider image-count limits by trimming older images and retrying.
+- Applied model-specific temperature and top-P policies across chat, auxiliary, and transcription requests, and unified Anthropic and MiniMax thinking policies.
+- Improved reliability for long sessions by paging large histories and fragmenting oversized native bridge frames. Fixed scheduled jobs to keep pinned agent snapshots and catch up overdue run-once jobs.
+- Prevented YoBrowser agent commands from stalling, fixed Vertex AI and LM Studio connection checks, and made repair backups include rows held in SQLite WAL files.
+- Hardened floating, plugin-settings, and splash windows to fail closed without Electron context isolation, and prevented toolchain cleanup from deleting runtimes referenced through custom symlinks.
+- Removed the withdrawn Agoragentic ACP registry entry.
+- 桌面界面改用 affectUI Clean 视觉语言，设置窗口与主窗口保持一致。新增阿拉伯语（ar-SA）从右到左界面语言，并改进韩语翻译。
+- 新增内置服务商：AssetFeed、Heabsy、XiuAI、Airub、Amux AI、Brocoding、API Store、Cysuo、GenMagic、Inference.net、Impact Relay、RuAPI、TopxAI、bf16.ai 和 Lunomi，并刷新内置模型目录。
+- MCP 中心新增 Perplexity、TinyFish、Yir、LogBrew、WebRouter、Revenue Scout、SearchApi 和 Eventtia 预设，支持的服务可通过浏览器 OAuth 登录。
+- 新增 WebDAV 云备份目标，以及将会话导出到 Obsidian 知识库的功能。
+- 嵌入模型新增可选择开启的检索选项。
+- 对话现在会显示上下文压缩活动及其结果；重试回复时会立即清除旧回复；视觉对话遇到服务商图片数量限制时，会移除较旧图片并重试。
+- 在聊天、辅助模型和转写请求中应用模型专属的 temperature 与 top-P 策略，并统一 Anthropic 与 MiniMax 的 thinking 策略。
+- 通过分页加载大型会话历史并拆分超大原生桥接帧，提升长会话可靠性。修复定时任务丢失固定 Agent 快照、逾期的一次性任务不补跑的问题。
+- 避免 YoBrowser Agent 命令卡死，修复 Vertex AI 与 LM Studio 的连接检查，修复备份现在会包含保存在 SQLite WAL 文件中的数据行。
+- 加强悬浮窗、插件设置窗口和启动窗口的安全边界，在 Electron 上下文隔离不可用时默认拒绝暴露 API；防止工具链清理删除通过自定义符号链接引用的运行时。
+- 移除已下架的 Agoragentic ACP 注册项。
+
 ## v1.2.0-beta.8 (2026-12-15)
 - Added Heabsy as a built-in OpenAI-compatible provider with chat model discovery and custom proxy support.
 - Added optional Revenue Scout, SearchApi, and Eventtia MCP server presets with browser OAuth support.
