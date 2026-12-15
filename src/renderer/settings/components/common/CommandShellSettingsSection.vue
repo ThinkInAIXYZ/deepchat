@@ -247,9 +247,8 @@ const persistConfig = async (next: AgentCommandShellConfig): Promise<boolean> =>
       ) {
         operationError.value += ' ' + t('settings.common.commandShell.wslUnavailable')
       }
-      // A stored Git Bash path may have disappeared while another shell was in use.
-      editRejectedOverride.value =
-        next.preference === 'git-bash' && !!config.value.gitBashExecutableOverride
+      // Discovery can fail before the user has ever entered a custom path.
+      editRejectedOverride.value = next.preference === 'git-bash'
     }
     return false
   } finally {

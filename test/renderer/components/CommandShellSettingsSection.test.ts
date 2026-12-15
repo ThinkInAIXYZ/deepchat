@@ -254,6 +254,25 @@ describe('CommandShellSettingsSection', () => {
     }
   })
 
+  it('lets the user browse for Git Bash after the first selection fails', async () => {
+    const executable = 'D:\\Portable Git\\bin\\bash.exe'
+    const { wrapper, settingsClient } = await setup({ selectedFile: executable })
+    settingsClient.updateCommandShell.mockRejectedValueOnce(new Error('Git Bash is unavailable'))
+    await wrapper.get('[data-value="git-bash"]').trigger('click')
+    await flushPromises()
+    const select = wrapper.findComponent({ name: 'Select' })
+    expect(select.props('modelValue')).toBe('auto')
+    expect(wrapper.find('[data-testid="command-shell-executable"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="command-shell-browse"]').trigger('click')
+    await flushPromises()
+    expect(settingsClient.updateCommandShell).toHaveBeenLastCalledWith({
+      preference: 'git-bash',
+      gitBashExecutableOverride: executable
+    })
+    expect(select.props('modelValue')).toBe('git-bash')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('rechecks a saved Git Bash path without forcing a WSL probe', async () => {
     const executable = 'D:\\Portable Git\\bin\\bash.exe'
     const { wrapper, settingsClient, deviceClient } = await setup({
