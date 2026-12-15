@@ -347,6 +347,7 @@ async function stageRuntime(targetPlatform, targetArch, extractDir) {
   await fs.mkdir(runtimeDir, { recursive: true })
 
   if (targetPlatform === 'darwin') {
+    await fs.rm(`${runtimeDir}.dev.sha256`, { force: true })
     await fs.cp(
       path.join(extractDir, darwinHelperAppDirName),
       path.join(runtimeDir, darwinHelperAppDirName),
@@ -627,23 +628,42 @@ async function signDarwinHelper(runtimeDir, targetPlatform, packagePurpose) {
   })
 }
 
+async function darwinDevFingerprint() {
+  const inputs = [
+    fileURLToPath(import.meta.url),
+    ...[
+      'sign-cua-helper.mjs',
+      'cua-macos-contract.mjs',
+      'cua-tool-catalog-contract.mjs',
+      'package-plugin.mjs',
+      'macos-release-contract.mjs',
+      'ci/package-contract.mjs'
+    ].map((name) => path.join(__dirname, name)),
+    path.join(pluginDir, 'plugin.json'),
+    path.join(pluginDir, 'build/entitlements.plist'),
+    ...(await collectFiles(path.join(pluginDir, 'build/macos'))).sort()
+  ]
+  const hash = createHash('sha256')
+  for (const file of inputs) {
+    hash.update(path.relative(rootDir, file)).update('\0')
+    hash.update(createHash('sha256').update(await fs.readFile(file)).digest())
+  }
+  return hash.digest('hex')
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
+  let devFingerprint
   if (args.has('dev')) {
     if (process.platform !== 'darwin') return
     // Source installs read the local runtime directly. A fresh checkout has no
     // executable or catalog, and switching branches can leave the old driver here.
     const runtime = path.join(pluginDir, 'runtime', 'darwin', process.arch)
-    const descriptor = await fs.stat(path.join(runtime, 'integrity.json')).catch(() => null)
-    const inputs = [
-      fileURLToPath(import.meta.url),
-      path.join(pluginDir, 'build/entitlements.plist'),
-      ...(await collectFiles(path.join(pluginDir, 'build/macos')))
-    ]
-    const sources = await Promise.all(inputs.map((file) => fs.stat(file)))
+    devFingerprint = await darwinDevFingerprint()
+    const cached = await fs.readFile(`${runtime}.dev.sha256`, 'utf8').catch(() => null)
     if (
-      descriptor?.isFile() &&
-      sources.every((file) => file.mtimeMs <= descriptor.mtimeMs) &&
+      cached === devFingerprint &&
+      (await pathExists(path.join(runtime, 'integrity.json'))) &&
       (await pathExists(path.join(runtime, executableByTarget.darwin))) &&
       (await pathExists(path.join(runtime, 'tool-catalog.json')))
     ) {
@@ -715,6 +735,8 @@ async function main() {
       targetArch,
       purpose: signingResult?.purpose ?? packagePurpose
     })
+    // Keep dev bookkeeping outside the runtime's exact integrity file set.
+    if (devFingerprint) await fs.writeFile(`${runtimeDir}.dev.sha256`, devFingerprint)
     console.log(
       `Generated CUA runtime integrity descriptor: ${path.relative(rootDir, descriptorPath)}`
     )
