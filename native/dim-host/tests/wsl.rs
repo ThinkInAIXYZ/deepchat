@@ -225,6 +225,8 @@ printf '%s\n' "$TARGET"
                 std::env::join_paths([root, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
             )
             .env("SOURCE", root)
+            .env("HOME", root)
+            .env("BASH_ENV", root.join("profile"))
             .env("TARGET", target.unwrap_or(Path::new("")))
             .env("MARKER", root.join("ran"))
             .output()
@@ -258,6 +260,20 @@ printf '%s\n' "$TARGET"
     #[tokio::test]
     async fn never_runs_the_command_when_cd_fails() {
         let root = TempDir::new();
+        assert_refused(&root.0, Some(&root.0.join("missing"))).await;
+    }
+
+    #[tokio::test]
+    async fn a_profile_cd_function_cannot_redirect_workspace_entry() {
+        let root = TempDir::new();
+        let target = root.0.join("workspace");
+        fs::create_dir(&target).unwrap();
+        fs::write(root.0.join("profile"), r#"cd() { builtin cd "$1"; }"#).unwrap();
+        let output = run_bash(&root.0, Some(&target), "type -t cd && pwd").await;
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("function\n{}\n", target.display())
+        );
         assert_refused(&root.0, Some(&root.0.join("missing"))).await;
     }
 
