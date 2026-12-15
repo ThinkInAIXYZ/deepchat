@@ -1,4 +1,6 @@
 import { getUnqualifiedModelId, normalizeCanonicalModelId, normalizeModelIdText } from './modelId'
+import type { SessionGenerationSettings } from './types/agent-interface'
+import type { ReasoningEffort, ReasoningPortrait } from './types/model-db'
 
 const THINKING_SUFFIX = ':thinking'
 const MINIMAX_ADAPTIVE_THINKING_PROVIDER_IDS = new Set(['minimax', 'minimax-cn', 'minimax-global'])
@@ -96,6 +98,45 @@ export const isMiniMaxM3AdaptiveThinkingModel = (
   }
 
   return getUnqualifiedModelId(modelId) === 'minimax-m3'
+}
+
+export function resolveAnthropicThinking(
+  modelId: string | undefined,
+  portrait: ReasoningPortrait | null | undefined,
+  settings: Pick<
+    SessionGenerationSettings,
+    'reasoningEffort' | 'thinkingBudget' | 'reasoningVisibility'
+  >
+): {
+  thinking?: { type: 'adaptive' | 'disabled' } | { type: 'enabled'; budgetTokens: number }
+  effort?: ReasoningEffort
+} {
+  const { reasoningEffort: effort, thinkingBudget: budget, reasoningVisibility } = settings
+  const id = getUnqualifiedModelId(modelId)
+  // M4 requires adaptive thinking even when a gateway has no reasoning metadata.
+  if (id === 'minimax-m4') {
+    return { thinking: { type: 'adaptive' }, effort: effort === 'none' ? undefined : effort }
+  }
+
+  const adaptiveByDefault = /^minimax-m3(?:[.-]|$)/.test(id)
+  const adaptive = adaptiveByDefault || portrait?.mode === 'effort'
+  const alwaysOn =
+    adaptive &&
+    portrait?.defaultEnabled === true &&
+    portrait.effortOptions?.includes('none') === false
+  if (effort === 'none' || budget === 0) {
+    return alwaysOn
+      ? { thinking: { type: 'adaptive' }, effort: effort ? portrait?.effort : undefined }
+      : { thinking: { type: 'disabled' } }
+  }
+  if (adaptive) {
+    return adaptiveByDefault || alwaysOn || effort || budget || reasoningVisibility
+      ? { thinking: { type: 'adaptive' }, effort }
+      : {}
+  }
+  return budget !== undefined && budget > 0
+    ? { thinking: { type: 'enabled', budgetTokens: budget }, effort }
+    : { effort }
 }
 
 export const getMoonshotKimiTemperaturePolicy = (
