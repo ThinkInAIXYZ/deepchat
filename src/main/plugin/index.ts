@@ -60,6 +60,8 @@ const CUA_RUNTIME_OWNERSHIP_MIGRATION = 'cua-runtime-ownership'
 const CUA_RUNTIME_OWNERSHIP_MIGRATION_VERSION = 2
 const MACOS_ACCESSIBILITY_SETTINGS =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+const MACOS_INPUT_MONITORING_SETTINGS =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent'
 const MACOS_SCREEN_CAPTURE_SETTINGS =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
 
@@ -506,7 +508,11 @@ export class PluginService implements PluginServicePort {
           await this.openRuntimeGuide(pluginId)
           return { ok: true }
         case 'runtime.openProject':
-          await shell.openExternal('https://github.com/trycua/cua')
+          await shell.openExternal(
+            this.platform === 'darwin'
+              ? 'https://github.com/ThinkInAIXYZ/deepchat'
+              : 'https://github.com/trycua/cua'
+          )
           return { ok: true }
         case 'runtime.uninstallHelper':
           return {
@@ -1311,9 +1317,12 @@ export class PluginService implements PluginServicePort {
     if (this.platform === 'darwin' && plugin.manifest.runtime?.adapter === 'cua-embedded-v1') {
       const permissions = await this.checkRuntimePermissions(pluginId)
       const settingsUrl =
-        permissions.accessibility === 'granted'
-          ? MACOS_SCREEN_CAPTURE_SETTINGS
-          : MACOS_ACCESSIBILITY_SETTINGS
+        permissions.accessibility !== 'granted'
+          ? MACOS_ACCESSIBILITY_SETTINGS
+          : permissions.screenRecording === 'granted' &&
+              permissions.diagnostics?.input_monitoring === false
+            ? MACOS_INPUT_MONITORING_SETTINGS
+            : MACOS_SCREEN_CAPTURE_SETTINGS
       await shell.openExternal(settingsUrl)
       return
     }
@@ -1495,9 +1504,12 @@ export class PluginService implements PluginServicePort {
   }
 
   private readManifest(manifestPath: string): DeepChatPluginManifest {
-    const parsed = this.hydrateManifestPlaceholders(
-      JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as DeepChatPluginManifest
-    )
+    const source = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as DeepChatPluginManifest
+    if (!this.isPackaged && this.platform === 'darwin' && source.id === CUA_PLUGIN_ID) {
+      const mac = path.join(path.dirname(manifestPath), 'build/macos/manifest.json')
+      if (fs.existsSync(mac)) Object.assign(source, JSON.parse(fs.readFileSync(mac, 'utf8')))
+    }
+    const parsed = this.hydrateManifestPlaceholders(source)
     if (!parsed.id || !parsed.name || !parsed.version || !parsed.source) {
       throw new Error(`Invalid plugin manifest: ${manifestPath}`)
     }
@@ -1862,6 +1874,13 @@ export class PluginService implements PluginServicePort {
       this.extractPluginPackage(plugin.sourcePath, installRoot)
     } else {
       this.copyPluginDirectory(plugin.sourcePath, installRoot)
+      // Source installations skip build/, including the Mac manifest overlay.
+      if (plugin.manifest.runtime?.adapterContract?.contractVersion === 'deepchat-stdio-v1') {
+        fs.writeFileSync(
+          path.join(installRoot, 'plugin.json'),
+          JSON.stringify(plugin.manifest, null, 2)
+        )
+      }
     }
 
     this.writeInstalledPluginConfig(installRoot, preservedConfig)

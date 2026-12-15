@@ -390,6 +390,24 @@ describe('PluginService', () => {
     await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
   })
 
+  it('keeps the selected macOS Computer Use manifest when installing from source', async () => {
+    const fixture = await createDirectoryFixture({ pluginId: 'com.deepchat.plugins.cua' })
+    const source = path.join(originalCwd, 'plugins/cua')
+    const overlay = path.join(fixture.pluginRoot, 'build/macos')
+    await mkdir(overlay, { recursive: true })
+    for (const file of ['plugin.json', 'build/macos/manifest.json']) {
+      await writeFile(path.join(fixture.pluginRoot, file), await readFile(path.join(source, file)))
+    }
+    const presenter = await createPluginService('darwin', fixture.appPath)
+    await presenter.enablePlugin(fixture.pluginId)
+    const installed = JSON.parse(
+      await readFile(path.join(fixture.installedRoot, 'plugin.json'), 'utf8')
+    )
+    expect(installed.runtime.adapterContract.contractVersion).toBe('deepchat-stdio-v1')
+    expect(installed.toolPolicies[0].tools).toMatchObject({ click: 'ask', get_window_state: 'ask' })
+    expect(fs.existsSync(path.join(fixture.installedRoot, 'build'))).toBe(false)
+  })
+
   it('isolates invalid directories and packages while restoring a healthy plugin', async () => {
     const fixture = await createDirectoryFixture()
     const presenter = await createPluginService('darwin', fixture.appPath)

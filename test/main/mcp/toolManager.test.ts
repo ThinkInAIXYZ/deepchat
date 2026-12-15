@@ -458,6 +458,48 @@ describe('ToolManager', () => {
     )
   })
 
+  it.each([false, true])(
+    'rechecks the first Computer Use target after startup invalidates the registry (replaced=%s)',
+    async (replaced) => {
+      const serverName = 'cua-driver'
+      const tool = {
+        name: 'check_permissions',
+        description: 'Check permissions',
+        inputSchema: { type: 'object', properties: {}, required: [] }
+      }
+      const client = createClient(serverName, [tool])
+      const servers = createServerManager([])
+      servers.getClient.mockReturnValue(client)
+      const tools = [tool]
+      const manager = createToolManager(
+        createProviderSettings(serverName),
+        servers,
+        { [serverName]: CUA_PLUGIN_ID },
+        {
+          catalogs: [
+            {
+              pluginId: CUA_PLUGIN_ID,
+              serverName,
+              displayName: 'Computer Use',
+              toolCatalog: { version: '1.0.0', tools }
+            }
+          ],
+          ensureRunning: async () => {
+            if (replaced) tools[0] = { ...tool, description: 'Changed tool' }
+            manager.invalidateRegistry()
+          }
+        }
+      )
+      const response = await manager.callTool({
+        id: 'first-call',
+        type: 'function',
+        function: { name: tool.name, arguments: '{}' }
+      })
+      expect(response.isError).toBe(replaced)
+      expect(client.callTool).toHaveBeenCalledTimes(replaced ? 0 : 1)
+    }
+  )
+
   it('fails closed when a catalog runtime becomes unavailable before dispatch', async () => {
     const serverName = 'quarantined-catalog-server'
     const unavailableServers = new Set<string>()

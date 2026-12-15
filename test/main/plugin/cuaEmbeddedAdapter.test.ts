@@ -132,6 +132,29 @@ describe('CuaEmbeddedRuntimeAdapter', () => {
     }
   })
 
+  it('launches the macOS stdio helper without a CUA daemon or an endpoint', async () => {
+    const spawnProcess = vi.fn()
+    const adapter = new CuaEmbeddedRuntimeAdapter(
+      {
+        binaryPath: '/app/deepchat-cua-driver',
+        platform: 'darwin',
+        contract: { ...contract, driverVersion: '1.0.0', contractVersion: 'deepchat-stdio-v1' },
+        environment: cuaEnvironment
+      },
+      { spawnProcess }
+    )
+    await expect(adapter.start('tool')).resolves.toEqual({
+      configOverride: {
+        command: '/app/deepchat-cua-driver',
+        args: ['mcp', '--embedded'],
+        env: cuaEnvironment,
+        inheritEnv: 'minimal'
+      }
+    })
+    expect(spawnProcess).not.toHaveBeenCalled()
+    await adapter.stop()
+  })
+
   it('keeps the daemon warm and routes the MCP proxy to its verified endpoint', async () => {
     const child = fakeChild()
     const spawnProcess = vi.fn(() => child)

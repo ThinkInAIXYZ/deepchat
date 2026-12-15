@@ -352,6 +352,21 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
     _reason: PluginRuntimeStartReason,
     safetyHooks?: PluginRuntimeSafetyHooks
   ): Promise<{ configOverride: Partial<MCPServerConfig> }> {
+    // The first-party Mac helper owns one stdio connection. The supervisor still
+    // verifies the executable and catalog, and can recover an older daemon sentinel.
+    if (
+      this.options.platform === 'darwin' &&
+      this.options.contract.contractVersion === 'deepchat-stdio-v1'
+    ) {
+      return {
+        configOverride: {
+          command: this.options.binaryPath,
+          args: ['mcp', '--embedded'],
+          env: this.environment,
+          inheritEnv: 'minimal'
+        }
+      }
+    }
     if (this.stopPromise) {
       await this.stopPromise
     }

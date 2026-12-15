@@ -21,6 +21,7 @@ import { SyncPeerService } from '../sync/peer'
 import { createSyncPeerRoutes } from '../sync/peer/routes'
 import { NowledgeMemConnections } from '@/nowledgeMem'
 import { NOWLEDGE_PLUGIN_ID } from '@shared/types/nowledgeMemPlugin'
+import { CUA_PLUGIN_ID } from '@shared/types/plugin'
 import logger from '@shared/logger'
 import {
   mainLogger,
@@ -2342,17 +2343,23 @@ export async function createMainProcessControl(dependencies: {
       cacheImage: agentToolDependencies.cacheImage,
       supportsVision: async (nativeSessionId) => {
         const { model } = await dimScopes.describe(nativeSessionId)
-        return providerSettings.getModelConfig(model.modelId, model.providerId).vision
+        const source = sessionData.database.dimProviderGrantsTable.get(model.providerId) ?? model
+        return providerSettings.getModelConfig(source.modelId, source.providerId).vision
       },
       selection: async (id) => {
         const session = appSessionService.get(id)
         if (!session) throw new Error('Desktop session is unavailable')
-        const config = await agentSettings.resolveDeepChatAgentConfig(session.agentId)
+        const { bridgeServerNames } = await dimMcpConfiguration(id)
+        // Computer Use is enabled by its plugin. Its on-demand MCP process stays disabled
+        // in ordinary MCP settings so only the runtime supervisor can launch it.
+        const computerUseServer = pluginRuntimeSupervisor
+          .getAvailableToolCatalogs()
+          .find((catalog) => catalog.pluginId === CUA_PLUGIN_ID)?.serverName
         return {
           agentId: session.agentId,
           disabled: sessionData.settings.getDisabledAgentTools(id),
-          enabledServerIds: config.enabledMcpServerIds,
-          bridgeServerNames: (await dimMcpConfiguration(id)).bridgeServerNames
+          computerUseServer,
+          bridgeServerNames
         }
       }
     })

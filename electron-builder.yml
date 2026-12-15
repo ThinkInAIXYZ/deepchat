@@ -103,6 +103,7 @@ afterSign: scripts/notarize.js
 artifactBuildCompleted: scripts/notarize-dmg.js
 afterPack: scripts/afterPack.js
 mac:
+  minimumSystemVersion: '14.0'
   signIgnore:
     - '/Contents/Helpers/DeepChat Computer Use[.]app(?:/|$)'
     - '/Contents/Resources/app[.]asar[.]unpacked/runtime/dim/native/[^/]+/deepchat-dim-host$'

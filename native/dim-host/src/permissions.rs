@@ -57,20 +57,24 @@ impl AdviseTool for Advice {
         cancel: CancellationToken,
     ) -> HostFuture<'_, ToolAdviceReply> {
         let snapshot = self.prompt.get();
+        let full_access = self.policy.get().policy.preset == PermissionPreset::FullAccess;
         let mode = snapshot
             .configuration
             .as_ref()
             .and_then(|configuration| configuration.metadata.as_ref())
             .and_then(|metadata| metadata.extensions.get("deepchatPermissionMode"))
             .and_then(serde_json::Value::as_str)
-            .unwrap_or_else(|| {
-                if self.policy.get().policy.preset == PermissionPreset::FullAccess {
-                    "full_access"
-                } else {
-                    "default"
-                }
+            .unwrap_or(if full_access {
+                "full_access"
+            } else {
+                "default"
             });
-        if request.risk.as_deref() == Some("product_approval") {
+        // Only the active branch's full-access grant covers desktop interaction.
+        // During a mode change, keep asking until the preset and settings agree.
+        if request.risk.as_deref() == Some("product_approval")
+            || (request.risk.as_deref() == Some("computer_use")
+                && !(full_access && mode == "full_access"))
+        {
             return Box::pin(async move {
                 Ok(ToolAdviceReply::Ask {
                     reason: format!("DeepChat requires consent to use {}", request.call.name),

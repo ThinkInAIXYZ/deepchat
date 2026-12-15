@@ -167,6 +167,9 @@ export function buildCuaWindowStateProjection(
   const rawSnapshotId = readNonEmptyString(structuredContent.snapshot_id)
   const snapshotId =
     rawSnapshotId && CUA_SNAPSHOT_ID_PATTERN.test(rawSnapshotId) ? rawSnapshotId : undefined
+  if (snapshotId && structuredContent.coordinate_space === 'snapshot_pixels') {
+    return 'Use the screenshot pixel coordinates and this snapshot_id for one action in this window.'
+  }
   const tokenByIndex = new Map<number, string>()
   let tokenProjectionTruncated = false
   if (Array.isArray(structuredContent.elements)) {

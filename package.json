@@ -44,7 +44,7 @@
     "typecheck:web": "vue-tsc --noEmit -p tsconfig.app.json --composite false --incremental --tsBuildInfoFile node_modules/.cache/tsc-web.tsbuildinfo",
     "typecheck": "pnpm run typecheck:node && pnpm run typecheck:web",
     "start": "electron-vite preview",
-    "prepare:dev": "node scripts/prepare-dev-runtime.mjs",
+    "prepare:dev": "node scripts/prepare-dev-runtime.mjs && node scripts/build-cua-plugin-runtime.mjs --dev",
     "dev": "pnpm run prepare:dev && electron-vite dev --watch",
     "dev:trace": "pnpm run prepare:dev && cross-env DEEPCHAT_VUE_DEVTOOLS_OVERLAY=0 electron-vite dev --watch",
     "dev:inspect": "pnpm run prepare:dev && electron-vite dev --watch --inspect=9229",

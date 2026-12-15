@@ -93,7 +93,7 @@ You can install DeepChat using one of the following methods:
 Download the latest version for your system from the [GitHub Releases](https://github.com/ThinkInAIXYZ/deepchat/releases) page:
 
 - Windows: `.exe` installation file
-- macOS: `.dmg` installation file
+- macOS 14+: `.dmg` installation file
 - Linux: `.AppImage` or `.deb` installation file
 
 On Linux, bundled Light OCR on amd64 and arm64 requires glibc 2.38 and libstdc++ with `GLIBCXX_3.4.32`. S3-compatible cloud backup on amd64 also requires glibc 2.38.

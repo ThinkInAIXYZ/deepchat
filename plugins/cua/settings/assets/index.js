@@ -146,7 +146,8 @@ function renderInitialDiagnostics(platform) {
   if (platform === 'darwin') {
     renderDiagnostics('macOS Permissions', [
       { label: 'Accessibility', value: 'Run Check' },
-      { label: 'Screen Recording', value: 'Run Check' }
+      { label: 'Screen Recording', value: 'Run Check' },
+      { label: 'Input Monitoring', value: 'Run Check' }
     ])
     return
   }
@@ -212,7 +213,8 @@ function renderPermissionResult(data) {
   if (platform === 'darwin') {
     renderDiagnostics('macOS Permissions', [
       { label: 'Accessibility', value: record.accessibility },
-      { label: 'Screen Recording', value: record.screenRecording }
+      { label: 'Screen Recording', value: record.screenRecording },
+      { label: 'Input Monitoring', value: formatBoolean(diagnostics.input_monitoring) }
     ])
     return
   }
@@ -255,6 +257,7 @@ function updatePermissionMessage(data) {
   const hasMissing =
     isMissingPermission(record.accessibility) ||
     isMissingPermission(record.screenRecording) ||
+    asRecord(record.diagnostics).input_monitoring === false ||
     isMissingPermission(record.uia) ||
     isMissingPermission(record.postMessage)
 
@@ -273,6 +276,10 @@ async function refreshStatus() {
   const status = await getPluginApi().getStatus()
   currentPlatform = status.platform || 'unknown'
   currentArch = status.arch || 'unknown'
+  if (currentPlatform === 'darwin' && projectLinkNode) {
+    projectLinkNode.href = 'https://github.com/ThinkInAIXYZ/deepchat'
+    projectLinkNode.textContent = 'ThinkInAIXYZ/deepchat'
+  }
 
   setState(status.enabled)
   setStatusNode(runtimeStateNode, status.runtime?.state)
@@ -376,7 +383,7 @@ async function runRuntimeAction(actionId, progressMessage, successMessage) {
 testRuntimeNode?.addEventListener('click', async () => {
   await runRuntimeAction(
     'runtime.test',
-    'Testing the CUA runtime...',
+    currentPlatform === 'darwin' ? 'Testing Computer Use...' : 'Testing the CUA runtime...',
     'Runtime test completed successfully.'
   )
 })
@@ -384,7 +391,9 @@ testRuntimeNode?.addEventListener('click', async () => {
 retryRuntimeNode?.addEventListener('click', async () => {
   await runRuntimeAction(
     'runtime.retry',
-    'Retrying the quarantined CUA runtime...',
+    currentPlatform === 'darwin'
+      ? 'Retrying Computer Use...'
+      : 'Retrying the quarantined CUA runtime...',
     'Runtime retry completed and the quarantine was cleared.'
   )
 })

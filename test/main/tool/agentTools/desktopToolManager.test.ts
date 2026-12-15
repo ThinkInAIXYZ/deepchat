@@ -151,3 +151,90 @@ it('keeps desktop MCP and settings navigation behind native consent', async () =
     sqlite.close()
   }
 })
+
+it.each([true, false])(
+  'carries approved Mac snapshots only to vision models (vision=%s)',
+  async (vision) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
+    const policy = vi
+      .spyOn(toolPolicyStore, 'resolvePluginToolPolicy')
+      .mockReturnValue({ managed: true, decision: 'ask' })
+    const { data, sqlite } = dimDatabase()
+    try {
+      const callTool = vi.fn().mockResolvedValue({
+        content: 'snapshot_id=s00000000',
+        rawData: {
+          ownerPluginId: 'com.deepchat.plugins.cua',
+          content: [{ type: 'image', mimeType: 'image/jpeg', data: 'YWJj' }]
+        }
+      })
+      const catalog = createDimDesktopTools({
+        desktop: { getAllToolDefinitions: async () => [], callTool: vi.fn() },
+        mcp: {
+          getAllToolDefinitions: async () => [
+            {
+              type: 'function',
+              execution: TOOL_EXECUTION.read.parallel,
+              function: {
+                name: 'get_window_state',
+                description: '',
+                parameters: { type: 'object', properties: {} }
+              },
+              server: { name: 'cua-driver', icons: '', description: '' }
+            }
+          ],
+          callTool
+        },
+        cacheImage: vi.fn(),
+        supportsVision: async () => vision,
+        selection: async () => ({
+          agentId: 'deepchat',
+          disabled: [],
+          bridgeServerNames: [],
+          computerUseServer: 'cua-driver'
+        })
+      })
+      const [tool] = await catalog(data.dimSessionBindingsTable.bind('root', 'native'))
+      expect(tool.definition.function.name).toBe('deepchat_mcp_cua_get_window_state')
+      expect(tool.risk).toBe('computer_use')
+      const result = await tool.execute(
+        {
+          sessionId: 'native',
+          branchId: 'main',
+          turnId: 'turn',
+          callId: 'observe',
+          name: tool.definition.function.name,
+          arguments: { include_screenshot: true }
+        },
+        new AbortController().signal
+      )
+      expect(callTool).toHaveBeenCalledWith(
+        expect.objectContaining({ conversationId: 'root' }),
+        expect.objectContaining({ runId: 'turn' })
+      )
+      const dispatch = callTool.mock.calls[0][1].assertCurrentToolDefinition
+      const current = {
+        ...tool.definition,
+        function: { ...tool.definition.function, name: 'get_window_state' },
+        source: 'mcp'
+      }
+      expect(() => dispatch(current)).not.toThrow()
+      expect(() => dispatch({ ...current, server: { ...current.server, name: 'other' } })).toThrow(
+        'Desktop MCP capability changed'
+      )
+      expect(result.content).toEqual(
+        vision
+          ? [
+              { type: 'text', text: 'snapshot_id=s00000000' },
+              { type: 'image', source: { type: 'base64', mediaType: 'image/jpeg', data: 'YWJj' } }
+            ]
+          : expect.stringContaining('cannot view')
+      )
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      policy.mockRestore()
+      sqlite.close()
+    }
+  }
+)

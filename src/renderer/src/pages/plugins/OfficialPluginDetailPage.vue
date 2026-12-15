@@ -304,6 +304,7 @@ import { NOWLEDGE_PLUGIN_ID } from '@shared/types/nowledgeMemPlugin'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useDeviceVersion } from '@/composables/useDeviceVersion'
 import { Icon } from '@iconify/vue'
 import { DcSectionCard } from '@dc-ui/components/section-card'
 import { Alert, AlertDescription, AlertTitle } from '@shadcn/components/ui/alert'
@@ -322,6 +323,7 @@ import {
 } from '@shared/types/plugin'
 
 const { t } = useI18n()
+const { isMacOS } = useDeviceVersion()
 const route = useRoute()
 const router = useRouter()
 const pluginClient = createPluginClient()
@@ -411,7 +413,7 @@ const pluginTitle = computed(() =>
 const pluginDescription = computed(() => {
   if (isNowledgePlugin.value) return t('settings.nowledgePlugin.summary')
   if (isCuaPlugin.value) {
-    return t('settings.pluginsHub.cuaDescription')
+    return isMacOS.value ? 'macOS 14+' : t('settings.pluginsHub.cuaDescription')
   }
   if (isFeishuPlugin.value) {
     return t('settings.remote.feishu.description')

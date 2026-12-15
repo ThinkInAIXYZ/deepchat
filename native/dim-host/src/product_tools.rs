@@ -238,6 +238,7 @@ async fn refresh_source(
                             | "execute_process"
                             | "network"
                             | "session"
+                            | "computer_use"
                             | "product_approval"
                     )
                 )

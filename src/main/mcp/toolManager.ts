@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import logger from '@shared/logger'
 import {
   TOOL_EXECUTION,
@@ -1013,6 +1014,12 @@ export class ToolManager {
       }
       const targetClient = await this.resolveToolClient(targetInfo, access?.signal)
       access?.signal?.throwIfAborted()
+      // Starting an on-demand server invalidates the registry before the first call.
+      // Rebuild the targets before dispatch, without replaying any tool invocation.
+      if (targetInfo.catalogBacked && !this.toolNameToTargetMap) {
+        await this.getAllToolDefinitions(undefined, { signal: access?.signal })
+        access?.signal?.throwIfAborted()
+      }
       const preparedArgs = await this.prepareToolArguments(
         targetClient,
         originalName,
@@ -1043,7 +1050,13 @@ export class ToolManager {
         finalMismatch ||
         !currentTarget ||
         !currentConfig ||
-        (access?.expectedTarget && this.serverManager.getClient(toolServerName) !== targetClient)
+        (targetInfo.catalogBacked &&
+          (!currentTarget.catalogBacked ||
+            currentTarget.serverName !== toolServerName ||
+            currentTarget.catalogTool !== targetInfo.catalogTool ||
+            !this.pluginOwnership.isServerAvailable(toolServerName))) ||
+        ((access?.expectedTarget || targetInfo.catalogBacked) &&
+          this.serverManager.getClient(toolServerName) !== targetClient)
       ) {
         return this.createTargetChangedResponse(
           toolCall.id,
@@ -1088,14 +1101,21 @@ export class ToolManager {
         previewStarted = true
       }
 
-      const result = access?.signal
-        ? await targetClient.callTool(originalName, preparedArgs.args, {
-            signal: access.signal,
-            toolDefinition: currentTarget.catalogTool
-          })
-        : await targetClient.callTool(originalName, preparedArgs.args, {
-            toolDefinition: currentTarget.catalogTool
-          })
+      // Bind a macOS observation to its originating turn outside model-controlled arguments.
+      const computerUseScope =
+        process.platform === 'darwin' &&
+        ownerPluginId === CUA_PLUGIN_ID &&
+        toolCall.conversationId &&
+        access?.runId
+          ? createHash('sha256')
+              .update(JSON.stringify([toolCall.conversationId, access.runId]))
+              .digest('hex')
+          : undefined
+      const result = await targetClient.callTool(originalName, preparedArgs.args, {
+        ...(access?.signal ? { signal: access.signal } : {}),
+        ...(computerUseScope ? { computerUseScope } : {}),
+        toolDefinition: currentTarget.catalogTool
+      })
       const formattedResponse = this.formatToolResponse(toolCall.id, result)
       const mcpResult = currentTarget.catalogTool
         ? createPersistedMcpToolResult({

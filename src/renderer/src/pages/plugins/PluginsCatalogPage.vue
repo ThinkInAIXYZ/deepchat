@@ -119,6 +119,7 @@ import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useDeviceVersion } from '@/composables/useDeviceVersion'
 import { Icon } from '@iconify/vue'
 import { DcButton } from '@dc-ui/components/button'
 import { ScrollArea } from '@shadcn/components/ui/scroll-area'
@@ -192,6 +193,7 @@ const pluginIcon = (plugin: PluginListItem): string =>
       : 'lucide:puzzle'
 
 const { t } = useI18n()
+const { isMacOS } = useDeviceVersion()
 const router = useRouter()
 const ocrClient = createOcrClient()
 const pluginClient = createPluginClient()
@@ -214,7 +216,10 @@ const pluginDescription = (plugin: PluginListItem): string => {
   if (isFeishuOfficialPlugin(plugin)) {
     return t('settings.remote.feishu.description')
   }
-  return plugin.id === CUA_PLUGIN_ID ? t('settings.pluginsHub.cuaDescription') : plugin.publisher
+  if (plugin.id === CUA_PLUGIN_ID) {
+    return isMacOS.value ? 'macOS 14+' : t('settings.pluginsHub.cuaDescription')
+  }
+  return plugin.publisher
 }
 const officialPluginEnabled = (plugin: PluginListItem): boolean =>
   plugin.enabled ||

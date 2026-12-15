@@ -2811,7 +2811,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve))
     let version = 'one'
     const bridgedName = 'deepchat_mcp_6b942ad9ca21c86f0874f7eec309113c'
-    let names = [bridgedName, 'deepchat_hold']
+    const computerUse = 'deepchat_mcp_cua_list_windows'
+    let names = [bridgedName, computerUse, 'deepchat_hold']
     const calls: DimProductToolCall[] = []
     let cancelled = false
     const gateway = new DimProductGateway({
@@ -2822,7 +2823,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           description: 'DeepChat native bridge fixture',
           inputSchema: { type: 'object' },
           source: 'extension',
-          risk: name === bridgedName ? 'product_approval' : 'session',
+          risk:
+            name === bridgedName
+              ? 'product_approval'
+              : name === computerUse
+                ? 'computer_use'
+                : 'session',
           ...(name === bridgedName
             ? { metadata: { deepchatServer: 'Computer Use', deepchatMcpTool: 'click' } }
             : {})
@@ -2987,6 +2993,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           })
         })
       )
+      // The same full-access branch still requires the explicit approval above.
+      await send(`tool:${computerUse} {}`)
+      await expect.poll(() => calls.at(-1)?.name, { timeout: 10_000 }).toBe(computerUse)
+      await client.call('deepchat.host.idle', ref)
       version = 'refused-native-shadow'
       names = ['read']
       await expect(client.call('session.deepchat_tools.refresh', ref)).rejects.toThrow(

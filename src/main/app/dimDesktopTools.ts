@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
+import { CUA_PLUGIN_ID } from '@shared/types/plugin'
 import type { JsonValue } from '@shared/contracts/json'
 import type { AgentToolManager } from '@/tool/agentTools/agentToolManager'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
+import type { DimProductToolResult } from '@/agent/dim/productGateway'
 import type { DimDesktopTool } from '@/agent/dim/productTools'
 import type { McpService } from '@/mcp'
 import type { MCPToolDefinition } from '@shared/types/mcp'
@@ -22,7 +24,7 @@ interface DesktopToolsOptions {
   selection(sessionId: string): Promise<{
     agentId: string
     disabled: string[]
-    enabledServerIds?: string[] | null
+    computerUseServer?: string
     bridgeServerNames: string[]
   }>
 }
@@ -99,6 +101,7 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
       }
     }))
     const bridges = new Set(selection.bridgeServerNames)
+    if (selection.computerUseServer) bridges.add(selection.computerUseServer)
     if (bridges.size) {
       const definitions = await options.mcp.getAllToolDefinitions({
         agentId: selection.agentId,
@@ -110,17 +113,25 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
         const originalMcpName = definition.raw?.name ?? definition.function.name
         const policy = () => resolvePluginToolPolicy(definition.server.name, originalMcpName)
         const { managed, decision } = policy()
+        const computerUse = definition.server.name === selection.computerUseServer
+        if (computerUse && !managed) continue
         if (managed && decision !== 'allow' && decision !== 'ask') continue
-        const pinnedDefinition = JSON.stringify(definition)
-        const name = `deepchat_mcp_${createHash('sha256')
-          .update(JSON.stringify([definition.server.name, definition.function.name]))
-          .digest('hex')
-          .slice(0, 32)}`
+        // The native branch evaluates its current permission mode at each call.
+        const macComputerUse = computerUse && process.platform === 'darwin'
+        const approvalRisk = macComputerUse ? 'computer_use' : 'product_approval'
+        // ToolManager attaches the MCP source to its immutable dispatch target.
+        const pinnedDefinition = JSON.stringify({ ...definition, source: 'mcp' })
+        const name = macComputerUse
+          ? `deepchat_mcp_cua_${originalMcpName}`
+          : `deepchat_mcp_${createHash('sha256')
+              .update(JSON.stringify([definition.server.name, definition.function.name]))
+              .digest('hex')
+              .slice(0, 32)}`
         tools.push({
           definition: { ...definition, function: { ...definition.function, name } },
           originalMcpName,
-          risk: decision === 'ask' ? 'product_approval' : managed ? 'session' : 'network',
-          execute: async (call, signal) => {
+          risk: decision === 'ask' ? approvalRisk : managed ? 'session' : 'network',
+          execute: async (call, signal): Promise<DimProductToolResult> => {
             const result = await options.mcp.callTool(
               {
                 id: call.callId,
@@ -133,6 +144,7 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
               },
               {
                 signal,
+                runId: call.turnId,
                 agentId: selection.agentId,
                 enabledServerIds: [...bridges],
                 assertCurrentToolDefinition: (current) => {
@@ -147,6 +159,43 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
                 }
               }
             )
+            if (
+              process.platform === 'darwin' &&
+              result.rawData.ownerPluginId === CUA_PLUGIN_ID &&
+              !result.rawData.isError &&
+              call.arguments.include_screenshot === true &&
+              Array.isArray(result.rawData.content)
+            ) {
+              const image = result.rawData.content.find((item) => item.type === 'image')
+              if (image?.mimeType === 'image/jpeg') {
+                const vision = await options.supportsVision(call.sessionId)
+                signal.throwIfAborted()
+                return {
+                  content: vision
+                    ? dimContentBlocks([
+                        { type: 'text', text: result.content },
+                        {
+                          type: 'image_url',
+                          image_url: { url: 'data:image/jpeg;base64,' + image.data }
+                        }
+                      ])
+                    : 'The current model cannot view this window. Stop before sending input.',
+                  structuredContent: {
+                    deepchatDisplay: {
+                      response: result.content,
+                      imagePreviews: (result.rawData.imagePreviews ?? [])
+                        .filter((preview) => preview.data?.startsWith('imgcache://'))
+                        .map(({ id, data, mimeType, source }) => ({
+                          id,
+                          data: data!,
+                          mimeType,
+                          source
+                        }))
+                    }
+                  }
+                }
+              }
+            }
             return {
               content: result.content,
               isError: result.rawData.isError,

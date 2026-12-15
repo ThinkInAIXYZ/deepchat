@@ -93,7 +93,7 @@ DeepChatのセッションとAgentプロセスはTape.systemsの哲学に基づ�
 [GitHub Releases](https://github.com/ThinkInAIXYZ/deepchat/releases)ページからお使いのシステム用の最新バージョンをダウンロードしてください：
 
 - Windows: `.exe`インストールファイル
-- macOS: `.dmg`インストールファイル
+- macOS 14+: `.dmg`インストールファイル
 - Linux: `.AppImage`または`.deb`インストールファイル
 
 **方法2：公式ウェブサイト**

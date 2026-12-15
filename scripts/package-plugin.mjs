@@ -168,9 +168,14 @@ function readPlistString(plistContents, key) {
   return match?.[1]
 }
 
-function readManifest(pluginDir) {
+function readManifest(pluginDir, targetPlatform) {
   const manifestPath = assertFile(pluginDir, 'plugin.json', 'manifest')
-  return JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  const mac = path.join(pluginDir, 'build/macos/manifest.json')
+  if (manifest.id === CUA_PLUGIN_ID && targetPlatform === 'darwin' && fs.existsSync(mac)) {
+    Object.assign(manifest, JSON.parse(fs.readFileSync(mac, 'utf8')))
+  }
+  return manifest
 }
 
 function validateManifest(pluginDir, manifest) {
@@ -214,6 +219,9 @@ function shouldSkipPackageEntry(relativePath, manifest, args) {
   }
 
   const parts = relativePath.split('/')
+  if (parts[0] === 'skills' && ['computer-use', 'computer-use-macos'].includes(parts[1])) {
+    return !manifest.skills?.some((skill) => skill.path.startsWith(`skills/${parts[1]}/`))
+  }
   if (parts[0] === 'runtime' && parts[1] && parts[2]) {
     return parts[1] !== args.targetPlatform || parts[2] !== args.targetArch
   }
@@ -425,13 +433,16 @@ function validateCuaRuntime(pluginDir, manifest, args) {
     }
   }
 
+  const localMac =
+    targetPlatform === 'darwin' &&
+    manifest.runtime?.adapterContract?.contractVersion === 'deepchat-stdio-v1'
   const expectedDetect = [
     CUA_DARWIN_MANAGED_HELPER_DETECT,
     `plugin:runtime/darwin/${args.targetArch}/${CUA_DARWIN_HELPER_APP}/Contents/MacOS/${CUA_DARWIN_HELPER_EXECUTABLE}`,
     `plugin:runtime/win32/${args.targetArch}/cua-driver.exe`,
     `plugin:runtime/linux/${args.targetArch}/cua-driver`
   ]
-  for (const detectPath of expectedDetect) {
+  for (const detectPath of localMac ? expectedDetect.slice(0, 2) : expectedDetect) {
     if (!manifest.runtime?.detect?.includes(detectPath)) {
       throw new Error(`CUA runtime detect paths must include ${detectPath}`)
     }
@@ -460,9 +471,12 @@ function validateCuaRuntime(pluginDir, manifest, args) {
   if (manifest.runtime.integrityDescriptor !== expectedIntegrityDescriptor) {
     throw new Error(`CUA runtime integrityDescriptor must be ${expectedIntegrityDescriptor}`)
   }
-  if (!flatRecordEquals(manifest.runtime.adapterContract, CUA_EMBEDDED_ADAPTER_CONTRACT)) {
+  const contract = localMac
+    ? { ...CUA_EMBEDDED_ADAPTER_CONTRACT, driverVersion: '1.0.0', contractVersion: 'deepchat-stdio-v1' }
+    : CUA_EMBEDDED_ADAPTER_CONTRACT
+  if (!flatRecordEquals(manifest.runtime.adapterContract, contract)) {
     throw new Error(
-      `CUA runtime adapter contract must be ${JSON.stringify(CUA_EMBEDDED_ADAPTER_CONTRACT)}`
+      `CUA runtime adapter contract must be ${JSON.stringify(contract)}`
     )
   }
   const expectedArgs = ['mcp', '--embedded']
@@ -489,9 +503,9 @@ function validateCuaRuntime(pluginDir, manifest, args) {
 
   const catalogFile = assertFile(pluginDir, expectedCatalogPath, `CUA MCP tool catalog ${key}`)
   const catalog = readCuaToolCatalog(catalogFile)
-  if (catalog.version !== CUA_EMBEDDED_ADAPTER_CONTRACT.driverVersion) {
+  if (catalog.version !== contract.driverVersion) {
     throw new Error(
-      `CUA MCP tool catalog version must be ${CUA_EMBEDDED_ADAPTER_CONTRACT.driverVersion}`
+      `CUA MCP tool catalog version must be ${contract.driverVersion}`
     )
   }
   validateCuaToolPolicies(manifest, catalog)
@@ -656,7 +670,7 @@ export function createCuaRuntimeIntegrityDescriptor(files, manifest, args) {
 }
 
 export function writeCuaRuntimeIntegrityDescriptor(pluginDir, args) {
-  const sourceManifest = readManifest(pluginDir)
+  const sourceManifest = readManifest(pluginDir, args.targetPlatform)
   const manifest = createPackageManifest(sourceManifest, {
     version: sourceManifest.version,
     releaseVersionFromRoot: false,
@@ -716,6 +730,12 @@ function packagePlugin(pluginDir, outDir, manifest, args) {
     mode: 0o644
   }
   if (manifest.id === CUA_PLUGIN_ID) {
+    if (manifest.runtime.adapterContract.contractVersion === 'deepchat-stdio-v1') {
+      files['mcp/cua-driver.json'] = {
+        content: new TextEncoder().encode(JSON.stringify(manifest.mcpServers[0], null, 2) + '\n'),
+        mode: 0o644
+      }
+    }
     const policy = manifest.toolPolicies.find((item) => item.serverId === 'cua-driver')
     files['policies/tool-policy.json'] = {
       content: new TextEncoder().encode(`${JSON.stringify(policy, null, 2)}\n`),
@@ -744,7 +764,7 @@ function packagePlugin(pluginDir, outDir, manifest, args) {
 function main() {
   try {
     const args = parseArgs(process.argv.slice(2))
-    const sourceManifest = readManifest(args.pluginDir)
+    const sourceManifest = readManifest(args.pluginDir, args.targetPlatform)
     const manifest = createPackageManifest(sourceManifest, args)
     validateManifest(args.pluginDir, manifest)
     if (!isManifestTargetSupported(manifest, args.targetPlatform, args.targetArch)) {
