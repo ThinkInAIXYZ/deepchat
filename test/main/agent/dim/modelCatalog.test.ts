@@ -140,6 +140,14 @@ it.each([
     'https://proxy.test/xiuai/v1',
     'fixture'
   ],
+  ['heabsy', 'openai-completions', ' ', 'https://api.heabsy.com/v1', 'fixture'],
+  [
+    'heabsy',
+    'openai-completions',
+    'https://proxy.test/heabsy/v1/',
+    'https://proxy.test/heabsy/v1',
+    'fixture'
+  ],
   ['amuxai', 'openai-completions', '', 'https://gateway.amux.ai/v1', 'fixture'],
   ['amuxai', 'openai-completions', '   ', 'https://gateway.amux.ai/v1', 'fixture'],
   [
