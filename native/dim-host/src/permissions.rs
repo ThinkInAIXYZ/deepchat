@@ -1,7 +1,7 @@
 use dim_agent_capabilities::{
     approval::Approval,
     host::HostFuture,
-    host_platform::{HostPlatform, Os, ShellStatus},
+    host_platform::{ExecShellRuntime, HostPlatform, Os, ShellStatus, bind_exec_shell},
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
     permission::{
         AdmissionDecision, AdviseTool, Permission, PermissionState, ToolAdviceReply,
@@ -72,7 +72,7 @@ struct CommandApprovals {
 }
 impl PublicService for CommandApprovals {}
 impl CommandApprovals {
-    async fn identify(&self, call: &ApprovalCallData) -> Option<CommandGrant> {
+    async fn identify(&self, call: &ApprovalCallData) -> Option<(CommandGrant, ExecShellRuntime)> {
         if call.name != "exec" || !call.input.get("command")?.is_string() {
             return None;
         }
@@ -83,11 +83,12 @@ impl CommandApprovals {
         let ShellStatus::Available(shell) = platform.exec_shell().await else {
             return None;
         };
-        Some(CommandGrant {
+        let grant = CommandGrant {
             profile: shell.edition.name(),
-            executable: shell.executable_path,
+            executable: shell.executable_path.clone(),
             arguments: Sha256::digest(serde_json::to_vec(&call.input).ok()?).into(),
-        })
+        };
+        Some((grant, shell))
     }
 
     async fn approve(
@@ -106,10 +107,10 @@ impl CommandApprovals {
         });
         let request =
             pending.ok_or_else(|| RpcError::invalid("Command approval is no longer pending"))?;
-        let grant = self
+        let (grant, _) = self
             .identify(&request.call)
             .await
-            .filter(|grant| request.reason == grant.reason())
+            .filter(|(grant, _)| request.reason == grant.reason())
             .ok_or_else(|| {
                 RpcError::invalid(
                     "The command shell changed. Reject this request and retry the command.",
@@ -253,8 +254,9 @@ impl AdviseTool for Advice {
         Box::pin(async move {
             if request.risk.as_deref() == Some("execute_process")
                 && matches!(request.source, BranchSource::Tool { .. })
-                && let Some(grant) = self.commands.identify(&request.call).await
+                && let Some((grant, shell)) = self.commands.identify(&request.call).await
             {
+                bind_exec_shell(shell);
                 return Ok(if self.commands.remembered.lock().await.contains(&grant) {
                     ToolAdviceReply::Allow
                 } else {
@@ -488,6 +490,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reused_grant_pins_the_shell_through_process_construction() {
+        use dim_agent_capabilities::{
+            host::{ToolDriver, ToolExecutionContext},
+            tool_registry::definition,
+        };
+        use dim_agent_types::{InputMode, ToolCall, ToolDefinition, ToolResult};
+
+        // Simulate a preference change after the repeat has passed admission.
+        // Build the actual process spec, without spawning a process.
+        #[derive(Default)]
+        struct ExecProbe(std::sync::Mutex<Vec<PathBuf>>);
+        impl ToolDriver for ExecProbe {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![ToolDefinition {
+                    risk: Some("execute_process".into()),
+                    ..definition("exec", "Check shell", json!({"type":"object"}))
+                }]
+            }
+
+            fn execute(
+                &self,
+                call: ToolCall,
+                _: ToolExecutionContext,
+                _: CancellationToken,
+            ) -> HostFuture<'_, ToolResult> {
+                Box::pin(async move {
+                    let current = if self.0.lock().unwrap().is_empty() {
+                        ShellEdition::Cmd
+                    } else {
+                        ShellEdition::Wsl
+                    };
+                    let command = call.input["command"].as_str().unwrap();
+                    let (spec, _) = windows(current)
+                        .build_process_spec(command, &std::env::temp_dir())
+                        .await
+                        .unwrap();
+                    self.0.lock().unwrap().push(spec.executable);
+                    Ok(ToolResult::text("ok"))
+                })
+            }
+        }
+
+        let mut builder = AgentBuilder::new(AgentConfig::default());
+        defaults::install(&mut builder);
+        defaults::mock_model_hosts(&mut builder);
+        let tools = Arc::new(ExecProbe::default());
+        defaults::tool_host(&mut builder, tools.clone());
+        install(&mut builder);
+        let host = MinimalHost::start(&builder).await.unwrap();
+        let platform = host.root().provide(windows(ShellEdition::Cmd)).unwrap();
+        let mut config = SessionConfig::default();
+        config.tools = Some(vec!["exec".into()]);
+        config.permission_policy.preset = PermissionPreset::WorkspaceWrite;
+        let session = host.create_session(config).await.unwrap();
+        let approval = session.service::<Approval>("main").unwrap();
+        let run = async |ask: bool| {
+            session
+                .submit(
+                    r#"tool:exec {"command":"git status"}"#.into(),
+                    InputMode::Queue,
+                    "main",
+                )
+                .await
+                .unwrap();
+            if ask {
+                let id = pending_id(&approval).await;
+                approve(&session, &id, true).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(5), session.idle("main"))
+                .await
+                .unwrap()
+                .unwrap();
+        };
+        run(true).await;
+        run(false).await;
+        platform.dispose().await.unwrap();
+        host.root().provide(windows(ShellEdition::Wsl)).unwrap();
+        run(true).await;
+        assert_eq!(
+            *tools.0.lock().unwrap(),
+            ["cmd.exe", "cmd.exe", "wsl.exe"].map(PathBuf::from)
+        );
+        session.close().await.unwrap();
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn cmd_approval_does_not_cover_wsl() {
         check_scope(ShellEdition::Cmd, ShellEdition::Wsl).await;
     }
@@ -554,6 +643,21 @@ mod tests {
         host.close().await.unwrap();
     }
 
+    async fn pending_id(approval: &Approval) -> String {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut id = None;
+                approval.replay(|request| id = Some(request.approval_id.clone()));
+                if let Some(id) = id {
+                    break id;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     async fn check_scope(active: ShellEdition, other: ShellEdition) {
         let host = start_host().await;
         let mut platform = host.root().provide(windows(active)).unwrap();
@@ -579,18 +683,7 @@ mod tests {
                         .await
                 }
             });
-            let id = tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let mut id = None;
-                    approval.replay(|request| id = Some(request.approval_id.clone()));
-                    if let Some(id) = id {
-                        break id;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
+            let id = pending_id(&approval).await;
             platform.dispose().await.unwrap();
             let switched = host.root().provide(windows(other)).unwrap();
             assert!(approve(&session, &id, remember).await.is_err());

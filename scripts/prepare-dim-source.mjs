@@ -179,6 +179,7 @@ const temporaryMcpFile = 'crates/dim-app-server/src/mcp/temporary.rs'
 const titleFile = 'crates/dim-session-title/src/lib.rs'
 const decisionFile = 'vendor/aimux/aimux-providers/src/jev.rs'
 const commandFile = 'crates/dim-agent-capabilities/src/host_platform.rs'
+const executorFile = 'crates/dim-agent-capabilities/src/tool_executor.rs'
 const digest = (content) => createHash('sha256').update(content).digest('hex')
 const googleOptionsFile = 'vendor/aimux/aimux-providers/src/google/language_model_options.rs'
 const googleOptionsOriginal = git(['show', `HEAD:${googleOptionsFile}`]) + '\n'
@@ -259,6 +260,10 @@ for (const [before, after] of [
   ['    GitBash,\n    Pwsh,', '    GitBash,\n    Wsl,\n    Pwsh,'],
   ['Self::GitBash => "git-bash",', 'Self::GitBash => "git-bash",\n            Self::Wsl => "wsl",'],
   [
+    '        let shell = match self.exec_shell().await {',
+    '        let shell = match self.process_shell().await {'
+  ],
+  [
     '        let mut env = build_env(self);',
     `        let mut env = build_env(self);
         if self.os == Os::Windows && shell.edition == ShellEdition::Wsl {
@@ -335,11 +340,45 @@ printf 'DIMCODE_GIT_BASH:MSYS'"#,`
 }
 commandExpected +=
   '\n' + (await readFile(path.join(root, 'resources/dim-sdk/windows-wsl.rs'), 'utf8'))
+commandExpected +=
+  '\n' + (await readFile(path.join(root, 'resources/dim-sdk/exec-shell-approval.rs'), 'utf8'))
 const commandCurrent = await readFile(path.join(directory, commandFile), 'utf8')
 if (![commandOriginal, commandPrevious, commandExpected].includes(commandCurrent))
   throw new Error('Pinned native command argument handling has unexpected changes')
 if (commandCurrent !== commandExpected)
   await writeFile(path.join(directory, commandFile), commandExpected)
+const executorOriginal = git(['show', `HEAD:${executorFile}`]) + '\n'
+const admit = '    approval\n        .admit('
+const execute = '    tool.handler.execute(call, context, cancel).await'
+if (
+  executorOriginal.split(admit).length !== 2 ||
+  executorOriginal.split(execute).length !== 2 ||
+  executorOriginal.indexOf(admit) >= executorOriginal.indexOf(execute)
+)
+  throw new Error('Native tool admission seam changed')
+const invocation = executorOriginal.slice(
+  executorOriginal.indexOf(admit),
+  executorOriginal.indexOf(execute) + execute.length
+)
+const executorExpected = executorOriginal.replace(
+  invocation,
+  `    let is_exec = call.name == "exec";
+    let run = async {
+${invocation.replace(/^/gm, '    ')}
+    };
+    if is_exec {
+        crate::host_platform::EXEC_CALL_SHELL
+            .scope(Default::default(), run)
+            .await
+    } else {
+        run.await
+    }`
+)
+const executorCurrent = await readFile(path.join(directory, executorFile), 'utf8')
+if (executorCurrent !== executorOriginal && executorCurrent !== executorExpected)
+  throw new Error('Pinned native tool admission has unexpected changes')
+if (executorCurrent !== executorExpected)
+  await writeFile(path.join(directory, executorFile), executorExpected)
 const promptFile = 'crates/dim-agent-capabilities/src/prompt_sources.rs'
 const promptOriginal = git(['show', `HEAD:${promptFile}`]) + '\n'
 const guidance = 'fn shell_guidance(edition: ShellEdition)'
@@ -409,6 +448,7 @@ git([
   `:!${titleFile}`,
   `:!${decisionFile}`,
   `:!${commandFile}`,
+  `:!${executorFile}`,
   `:!${promptFile}`,
   `:!${historyFile}`,
   `:!${googleOptionsFile}`,
@@ -1082,6 +1122,7 @@ export const nativeSource = {
     { path: titleFile, sha256: createHash('sha256').update(titleExpected).digest('hex') },
     { path: decisionFile, sha256: digest(decisionExpected) },
     { path: commandFile, sha256: digest(commandExpected) },
+    { path: executorFile, sha256: digest(executorExpected) },
     { path: promptFile, sha256: digest(promptExpected) },
     { path: historyFile, sha256: digest(historyExpected) },
     { path: googleOptionsFile, sha256: digest(googleOptionsExpected) },
