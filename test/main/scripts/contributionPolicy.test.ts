@@ -8,7 +8,11 @@ const { mkdtempSync, readFileSync, rmSync, writeFileSync } =
 const { join, resolve } = await vi.importActual<typeof import('node:path')>('node:path')
 
 const directory = mkdtempSync(join(tmpdir(), 'deepchat-contribution-'))
-const gitEnv = { ...process.env, GIT_DIR: join(directory, 'fixture.git') }
+const gitEnv = {
+  ...process.env,
+  GIT_DIR: join(directory, 'fixture.git'),
+  GIT_INDEX_FILE: join(directory, 'fixture.index')
+}
 afterAll(() => rmSync(directory, { recursive: true, force: true }))
 
 const hook = (message: string) => {
