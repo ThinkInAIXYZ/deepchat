@@ -540,7 +540,10 @@ export class ProviderRuntime
       scope?: 'provider' | 'acp-direct'
     }
   ): Promise<void> {
-    await this.rateLimitManager.executeWithRateLimit(providerId, options)
+    await this.rateLimitManager.executeWithRateLimit(
+      this.resolveEmbeddingProviderId(providerId),
+      options
+    )
   }
 
   async generateCompletion(
@@ -1052,6 +1055,18 @@ export class ProviderRuntime
   pullOllamaModels(providerId: string, modelName: string): Promise<boolean> {
     return this.ollamaManager.pullOllamaModels(providerId, modelName)
   }
+
+  private resolveEmbeddingProviderId(providerId: string): string {
+    const presetId = providerId.trim().toLowerCase()
+    if (presetId === providerId || !getSupportedEmbeddingOptions(presetId)) return providerId
+
+    // Never switch accounts when a separate case variant exists, even if it is disabled.
+    const hasVariant = this.providerSettings
+      .getProviders()
+      .some(({ id }) => id !== presetId && id.trim().toLowerCase() === presetId)
+    return hasVariant ? providerId : presetId
+  }
+
   async getEmbeddings(
     providerId: string,
     modelId: string,
@@ -1059,13 +1074,14 @@ export class ProviderRuntime
     signal?: AbortSignal,
     options?: EmbeddingOptions
   ): Promise<number[][]> {
-    const supported = getSupportedEmbeddingOptions(providerId)
+    const id = this.resolveEmbeddingProviderId(providerId)
+    const supported = getSupportedEmbeddingOptions(id)
     const request = options &&
       supported && {
         inputType: supported.inputType ? options.inputType : undefined,
         dimensions: supported.dimensions ? options.dimensions : undefined
       }
-    return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal, request)
+    return this.requireNativeEmbedding().getEmbeddings(id, modelId, texts, signal, request)
   }
 
   async getDimensions(
@@ -1073,7 +1089,11 @@ export class ProviderRuntime
     modelId: string,
     signal?: AbortSignal
   ): Promise<{ data: LLM_EMBEDDING_ATTRS; errorMsg?: string }> {
-    return this.requireNativeEmbedding().getDimensions(providerId, modelId, signal)
+    return this.requireNativeEmbedding().getDimensions(
+      this.resolveEmbeddingProviderId(providerId),
+      modelId,
+      signal
+    )
   }
 
   async syncModelScopeMcpServers(

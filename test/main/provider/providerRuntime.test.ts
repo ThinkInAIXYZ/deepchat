@@ -5,8 +5,10 @@ import { DimDecisions } from '@/agent/dim/decisions'
 import { DimEmbeddingModels } from '@/agent/dim/embeddingModels'
 import { DimMediaModels } from '@/agent/dim/mediaModels'
 import { DimMediaSubmissionError } from '@/agent/dim/modality'
+import { DimModelCatalog } from '@/agent/dim/modelCatalog'
 import { DEFAULT_PROVIDERS } from '@/provider/defaults'
 import { ProviderInstanceManager } from '@/provider/managers/providerInstanceManager'
+import { ProviderHelper } from '@/provider/providerHelper'
 import { resolveAiSdkProviderDefinition } from '@/provider/providerRegistry'
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -657,12 +659,24 @@ describe('ProviderRuntime Integration Tests', () => {
       expect(completions).not.toHaveBeenCalled()
     })
 
-    it('only forwards embedding options explicitly enabled by the preset', async () => {
+    it('resolves opted-in embedding presets without switching accounts', async () => {
+      const providers = [mockProvider, { ...mockProvider, id: 'openai' }]
+      const helper = new ProviderHelper({
+        store: { store: {}, get: vi.fn(() => providers), set: vi.fn(), delete: vi.fn() },
+        defaultProviders: [],
+        setSetting: vi.fn(),
+        publishEvent: vi.fn()
+      })
+      mockProviderSettings.getProviders = () => helper.getProviders()
+      mockProviderSettings.getProviderById = (id) => helper.getProviderById(id)
+      const models = new DimModelCatalog({
+        settings: mockProviderSettings,
+        models: { configure: async () => ({ providerId: 'native', modelId: 'm' }) },
+        grants: { get: vi.fn(), put: vi.fn() },
+        credential: async (provider) => provider.apiKey
+      })
       const embed = vi.fn().mockResolvedValue({ vectors: [[1, 0]] })
-      const admit = vi.fn().mockResolvedValue({ providerId: 'native', modelId: 'm' })
-      providerRuntime.setNativeEmbedding(
-        new DimEmbeddingModels({ models: { admit }, bridge: { embed } })
-      )
+      providerRuntime.setNativeEmbedding(new DimEmbeddingModels({ models, bridge: { embed } }))
       const definition = resolveAiSdkProviderDefinition({ ...mockProvider, id: 'openai' })!
       const original = definition.embeddingOptions
       const request = (id: string) =>
@@ -672,14 +686,25 @@ describe('ProviderRuntime Integration Tests', () => {
         })
       try {
         definition.embeddingOptions = { inputType: true }
+        await providerRuntime.executeWithRateLimit(' OpenAI ')
+        expect(
+          providerRuntime.getProviderRateLimitStatus('openai').lastRequestTime
+        ).toBeGreaterThan(0)
         await request(' OpenAI ')
-        expect(admit).toHaveBeenCalledWith(' OpenAI ', 'm')
         definition.embeddingOptions = { dimensions: true }
         await request('openai')
         await request('mock-openai-api')
+        await expect(request('Mock-OpenAI-API')).rejects.toThrow('Provider is unavailable')
+        await expect(providerRuntime.getDimensions('OpenAI', 'm')).resolves.toMatchObject({
+          data: { dimensions: 2 }
+        })
+        providers.push({ ...mockProvider, id: 'OpenAI', enable: false })
+        await expect(request('OpenAI')).rejects.toThrow('Provider is unavailable')
+        await expect(request(' OPENAI ')).rejects.toThrow('Provider is unavailable')
         expect(embed.mock.calls.map((call) => call[3])).toEqual([
           { inputType: 'query' },
           { dimensions: 2 },
+          undefined,
           undefined
         ])
       } finally {
