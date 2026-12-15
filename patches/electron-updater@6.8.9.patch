@@ -1,0 +1,148 @@
+diff --git a/out/providers/GitHubProvider.js b/out/providers/GitHubProvider.js
+index e768d24e7a957caf32a4b8ca6c68cb50eb5865ee..561302719e78cb636bde1d94d0f813ed119b2ea1 100644
+--- a/out/providers/GitHubProvider.js
++++ b/out/providers/GitHubProvider.js
+@@ -46,46 +46,34 @@ class GitHubProvider extends BaseGitHubProvider {
+         const feed = (0, builder_util_runtime_1.parseXml)(feedXml);
+         // noinspection TypeScriptValidateJSTypes
+         let latestRelease = feed.element("entry", false, `No published versions on GitHub`);
++        const releaseCandidates = [];
+         let tag = null;
+         try {
+             if (this.updater.allowPrerelease) {
+                 const currentChannel = ((_a = this.updater) === null || _a === void 0 ? void 0 : _a.channel) || ((_b = semver.prerelease(this.updater.currentVersion)) === null || _b === void 0 ? void 0 : _b[0]) || null;
+-                if (currentChannel === null) {
+-                    // allowPrerelease=true with no explicit channel and stable current version:
+-                    // pick the first entry from the Atom feed, which may be a prerelease
++                for (const element of feed.getElements("entry")) {
+                     // noinspection TypeScriptValidateJSTypes
+-                    tag = hrefRegExp.exec(latestRelease.element("link").attribute("href"))[1];
+-                }
+-                else {
+-                    for (const element of feed.getElements("entry")) {
+-                        // noinspection TypeScriptValidateJSTypes
+-                        const hrefElement = hrefRegExp.exec(element.element("link").attribute("href"));
+-                        // If this is null then something is wrong and skip this release
+-                        if (hrefElement === null) {
+-                            continue;
+-                        }
+-                        // This Release's Tag
+-                        const hrefTag = hrefElement[1];
+-                        if (!semver.valid(hrefTag)) {
+-                            continue;
+-                        }
+-                        //Get Channel from this release's tag
+-                        const hrefChannel = ((_c = semver.prerelease(hrefTag)) === null || _c === void 0 ? void 0 : _c[0]) || null;
+-                        const shouldFetchVersion = !currentChannel || ["alpha", "beta"].includes(currentChannel);
+-                        const isCustomChannel = hrefChannel !== null && !["alpha", "beta"].includes(String(hrefChannel));
+-                        // Allow moving from alpha to beta but not down
+-                        const channelMismatch = currentChannel === "beta" && hrefChannel === "alpha";
+-                        if (shouldFetchVersion && !isCustomChannel && !channelMismatch) {
+-                            tag = hrefTag;
+-                            latestRelease = element;
+-                            break;
+-                        }
+-                        const isNextPreRelease = hrefChannel && hrefChannel === currentChannel;
+-                        if (isNextPreRelease) {
+-                            tag = hrefTag;
+-                            latestRelease = element;
+-                            break;
+-                        }
++                    const hrefElement = hrefRegExp.exec(element.element("link").attribute("href"));
++                    // If this is null then something is wrong and skip this release
++                    if (hrefElement === null) {
++                        continue;
++                    }
++                    // This Release's Tag
++                    const hrefTag = hrefElement[1];
++                    if (!semver.valid(hrefTag)) {
++                        continue;
++                    }
++                    //Get Channel from this release's tag
++                    const hrefChannel = ((_c = semver.prerelease(hrefTag)) === null || _c === void 0 ? void 0 : _c[0]) || null;
++                    const shouldFetchVersion = !currentChannel || ["alpha", "beta"].includes(currentChannel);
++                    const isCustomChannel = hrefChannel !== null && !["alpha", "beta"].includes(String(hrefChannel));
++                    // Allow moving from alpha to beta but not down
++                    const channelMismatch = currentChannel === "beta" && hrefChannel === "alpha";
++                    if (
++                        (shouldFetchVersion && !isCustomChannel && !channelMismatch) ||
++                        (hrefChannel && hrefChannel === currentChannel)
++                    ) {
++                        releaseCandidates.push({ element, tag: hrefTag });
+                     }
+                 }
+             }
+@@ -107,13 +95,15 @@ class GitHubProvider extends BaseGitHubProvider {
+         catch (e) {
+             throw (0, builder_util_runtime_1.newError)(`Cannot parse releases feed: ${e.stack || e.message},\nXML:\n${feedXml}`, "ERR_UPDATER_INVALID_RELEASE_FEED");
+         }
+-        if (tag == null) {
++        if (!this.updater.allowPrerelease && tag == null) {
+             throw (0, builder_util_runtime_1.newError)(`No published versions on GitHub`, "ERR_UPDATER_NO_PUBLISHED_VERSIONS");
+         }
+         let rawData;
+         let channelFile = "";
+         let channelFileUrl = "";
+-        const fetchData = async (channelName) => {
++        const fetchData = async (candidate, channelName) => {
++            tag = candidate.tag;
++            latestRelease = candidate.element;
+             channelFile = (0, util_1.getChannelFilename)(channelName);
+             channelFileUrl = (0, util_1.newUrlFromBase)(this.getBaseDownloadPath(String(tag), channelFile), this.baseUrl);
+             const requestOptions = this.createRequestOptions(channelFileUrl);
+@@ -127,22 +117,43 @@ class GitHubProvider extends BaseGitHubProvider {
+                 throw e;
+             }
+         };
+-        try {
+-            let channel = this.channel;
+-            if (this.updater.allowPrerelease && ((_d = semver.prerelease(tag)) === null || _d === void 0 ? void 0 : _d[0])) {
+-                channel = this.getCustomChannelName(String((_e = semver.prerelease(tag)) === null || _e === void 0 ? void 0 : _e[0]));
++        const getChannelName = candidateTag => {
++            const prerelease = semver.prerelease(candidateTag);
++            if (this.updater.allowPrerelease && (prerelease === null || prerelease === void 0 ? void 0 : prerelease[0])) {
++                return this.getCustomChannelName(String(prerelease[0]));
+             }
+-            rawData = await fetchData(channel);
+-        }
+-        catch (e) {
+-            if (this.updater.allowPrerelease) {
+-                // Allow fallback to `latest.yml`
+-                rawData = await fetchData(this.getDefaultChannelName());
++            return this.channel;
++        };
++        const candidates = this.updater.allowPrerelease
++            ? releaseCandidates
++            : [{ element: latestRelease, tag }];
++        let lastError = null;
++        for (const candidate of candidates) {
++            const channel = getChannelName(candidate.tag);
++            try {
++                rawData = await fetchData(candidate, channel);
++                break;
+             }
+-            else {
+-                throw e;
++            catch (e) {
++                if (!this.updater.allowPrerelease || e?.code !== "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND") {
++                    throw e;
++                }
++                try {
++                    // Keep the existing beta-to-latest fallback before moving to an older release.
++                    rawData = await fetchData(candidate, this.getDefaultChannelName());
++                    break;
++                }
++                catch (fallbackError) {
++                    if (fallbackError?.code !== "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND") {
++                        throw fallbackError;
++                    }
++                    lastError = fallbackError;
++                }
+             }
+         }
++        if (rawData == null) {
++            throw lastError || (0, builder_util_runtime_1.newError)(`No published versions on GitHub`, "ERR_UPDATER_NO_PUBLISHED_VERSIONS");
++        }
+         const result = (0, Provider_1.parseUpdateInfo)(rawData, channelFile, channelFileUrl);
+         if (result.releaseName == null) {
+             result.releaseName = latestRelease.elementValueOrEmpty("title");

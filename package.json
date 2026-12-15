@@ -291,7 +291,8 @@
       "@electron/notarize@3.1.1": "patches/@electron__notarize@3.1.1.patch",
       "glob@10.5.0": "patches/glob@10.5.0.patch",
       "minimatch@10.2.6": "patches/minimatch@10.2.6.patch",
-      "minimatch@9.0.9": "patches/minimatch@9.0.9.patch"
+      "minimatch@9.0.9": "patches/minimatch@9.0.9.patch",
+      "electron-updater@6.8.9": "patches/electron-updater@6.8.9.patch"
     }
   }
 }
