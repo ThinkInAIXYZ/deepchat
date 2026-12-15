@@ -660,12 +660,12 @@ describe('ProviderRuntime Integration Tests', () => {
     })
 
     it('resolves opted-in embedding presets without switching accounts', async () => {
-      const assetFeed = DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!
-      const providers = [
-        mockProvider,
-        { ...mockProvider, id: 'openai' },
-        { ...assetFeed, apiKey: 'fixture-key', enable: true }
-      ]
+      const assetFeed = {
+        ...DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!,
+        apiKey: 'fixture-key',
+        enable: true
+      }
+      const providers = [mockProvider, { ...mockProvider, id: 'openai' }, assetFeed]
       const helper = new ProviderHelper({
         store: { store: {}, get: vi.fn(() => providers), set: vi.fn(), delete: vi.fn() },
         defaultProviders: [],
@@ -689,10 +689,24 @@ describe('ProviderRuntime Integration Tests', () => {
           inputType: 'query',
           dimensions: 2
         })
-      try {
+      const checkAssetFeed = async () => {
         await expect(request('AssetFeed')).resolves.toEqual([[1, 0]])
-        providers.push({ ...assetFeed, id: 'AssetFeed', enable: false })
-        await expect(request('AssetFeed')).rejects.toThrow('Provider is unavailable')
+        expect(embed.mock.lastCall?.[3]).toEqual({ inputType: 'query', dimensions: 2 })
+        await expect(providerRuntime.getDimensions('AssetFeed', 'm')).resolves.toMatchObject({
+          data: { dimensions: 2 }
+        })
+        expect(embed.mock.lastCall?.[3]).toBeUndefined()
+      }
+      await checkAssetFeed()
+      const custom = { ...assetFeed, id: 'AssetFeed', enable: false }
+      providers.push(custom)
+      await expect(request('AssetFeed')).rejects.toThrow('Provider is unavailable')
+      assetFeed.enable = false
+      custom.enable = true
+      await checkAssetFeed()
+      embed.mockClear()
+
+      try {
         definition.embeddingOptions = { inputType: true }
         await providerRuntime.executeWithRateLimit(' OpenAI ')
         expect(
@@ -710,7 +724,6 @@ describe('ProviderRuntime Integration Tests', () => {
         await expect(request('OpenAI')).rejects.toThrow('Provider is unavailable')
         await expect(request(' OPENAI ')).rejects.toThrow('Provider is unavailable')
         expect(embed.mock.calls.map((call) => call[3])).toEqual([
-          { inputType: 'query', dimensions: 2 },
           { inputType: 'query' },
           { dimensions: 2 },
           undefined,
