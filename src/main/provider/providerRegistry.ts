@@ -84,6 +84,7 @@ export interface AiSdkProviderDefinition {
   keyStatusStrategy?: AiSdkKeyStatusStrategy
   routeStrategy?: AiSdkRouteStrategy
   embeddingStrategy?: AiSdkEmbeddingStrategy
+  embeddingOptions?: { inputType?: boolean; dimensions?: boolean }
   providerDbGroup?: string
   providerDbSourceId?: string
   checkModelId?: string
@@ -1301,4 +1302,8 @@ export function isProviderDbBackedProvider(providerId: string | undefined | null
 
 export function isTextOnlyInputProvider(providerId: string | undefined | null): boolean {
   return PROVIDER_ID_REGISTRY.get(providerId?.trim().toLowerCase() ?? '')?.textOnlyInput === true
+}
+
+export function getSupportedEmbeddingOptions(providerId: string) {
+  return PROVIDER_ID_REGISTRY.get(providerId.trim().toLowerCase())?.embeddingOptions
 }

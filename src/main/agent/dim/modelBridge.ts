@@ -1,6 +1,7 @@
 import type { LLMCoreStreamEvent } from '@shared/types/core/llm-events'
 import type { JsonValue } from '@shared/contracts/json'
 import type { JevJudgmentRequest, JevJudgmentResult } from '@shared/jevProtocol'
+import type { EmbeddingOptions } from '@shared/types/provider'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 import { prepareDimPayload } from './payload'
 
@@ -87,7 +88,8 @@ export class DimModelBridge {
   async embed(
     model: DimModelId,
     values: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options: EmbeddingOptions = {}
   ): Promise<{ vectors: number[][] }> {
     signal?.throwIfAborted()
     const client = await this.host.openConnection()
@@ -97,7 +99,12 @@ export class DimModelBridge {
       signal?.throwIfAborted()
       return await client.call(
         'deepchat.native_embeddings.embed',
-        { model: { ...model }, values },
+        {
+          model: { ...model },
+          values,
+          ...(options.inputType ? { inputType: options.inputType } : {}),
+          ...(options.dimensions !== undefined ? { dimensions: options.dimensions } : {})
+        },
         30 * 60 * 1000
       )
     } catch (error) {

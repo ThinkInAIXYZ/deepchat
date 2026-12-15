@@ -44,7 +44,9 @@ describe('MemoryService.processPendingEmbeddings (batch + fairness)', () => {
 
     expect(repo.getById('b-1')?.status).toBe('embedded')
     expect(repo.getById('a-0')?.status).toBe('pending_embedding')
-    expect(getEmbeddings.mock.calls[0][2]).toEqual(['b redis'])
+    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['b redis'], expect.any(AbortSignal), {
+      inputType: 'document'
+    })
   })
 })
 
@@ -476,8 +478,16 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
 
     const spy = vi.spyOn(memoryRuntimeForTests(presenter).embeddingService, 'reindexEmbeddings')
     await presenter.recall('a', 'redis')
-    expect(getEmbeddings).not.toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal))
-    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['memory warmup'], expect.any(AbortSignal))
+    expect(getEmbeddings).not.toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal), {
+      inputType: 'query'
+    })
+    expect(getEmbeddings).toHaveBeenCalledWith(
+      'p',
+      'm',
+      ['memory warmup'],
+      expect.any(AbortSignal),
+      { inputType: 'query' }
+    )
     await waitForMemoryCondition(() => spy.mock.calls.length > 0)
     expect(spy).toHaveBeenCalledWith('a', true)
     await spy.mock.results[0]?.value
@@ -487,7 +497,9 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
     getEmbeddings.mockClear()
     const querySpy = vi.spyOn(usable, 'query')
     await presenter.recall('a', 'redis')
-    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal))
+    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['redis'], expect.any(AbortSignal), {
+      inputType: 'query'
+    })
     expect(querySpy).toHaveBeenCalled()
   })
 })
