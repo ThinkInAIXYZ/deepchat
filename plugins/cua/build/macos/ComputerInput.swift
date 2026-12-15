@@ -1,13 +1,115 @@
 import AppKit
 import Carbon.HIToolbox
+import os
 
 /// One approved action. Build all events before delivering any of them.
-final class ComputerInput {
+final class ComputerInput: @unchecked Sendable {
+  private struct InterruptState {
+    var interrupted = false
+    var recentMoves: [CGEventTimestamp] = []
+  }
+
+  /// Dedicated run loop so synchronous AX/Quartz calls on the main actor cannot starve interrupt observation.
+  final class Monitor {
+    private let tap: CFMachPort
+    private let runLoop: CFRunLoop
+    private let stopped = DispatchSemaphore(value: 0)
+    private let stopping = OSAllocatedUnfairLock(initialState: false)
+    private let owner: ComputerInput
+
+    init(owner: ComputerInput) throws {
+      self.owner = owner
+      let types: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown,
+        .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .mouseMoved]
+      let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+      let ready = DispatchSemaphore(value: 0)
+      let signaled = OSAllocatedUnfairLock(initialState: false)
+      func signalReady() {
+        let shouldSignal = signaled.withLock { already in
+          if already { return false }
+          already = true
+          return true
+        }
+        if shouldSignal { ready.signal() }
+      }
+      let created = OSAllocatedUnfairLock<(tap: CFMachPort?, runLoop: CFRunLoop?)>(initialState: (nil, nil))
+      let stopped = self.stopped
+      let stopping = self.stopping
+      let thread = Thread {
+        let loop = CFRunLoopGetCurrent()!
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+          options: .listenOnly, eventsOfInterest: mask, callback: { _, type, event, context in
+            if let context {
+              Unmanaged<ComputerInput>.fromOpaque(context).takeUnretainedValue().observe(type, event)
+            }
+            return Unmanaged.passUnretained(event)
+          }, userInfo: Unmanaged.passUnretained(owner).toOpaque()),
+          let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        else {
+          signalReady()
+          stopped.signal()
+          return
+        }
+        CFRunLoopAddSource(loop, source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        created.withLock { $0 = (tap, loop) }
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) {
+          signalReady()
+        }
+        CFRunLoopRun()
+        if !stopping.withLock({ $0 }) {
+          owner.markInterrupted()
+        }
+        CGEvent.tapEnable(tap: tap, enable: false)
+        CFRunLoopRemoveSource(loop, source, .commonModes)
+        CFMachPortInvalidate(tap)
+        signalReady()
+        stopped.signal()
+      }
+      thread.name = "deepchat.cua.input-monitor"
+      thread.qualityOfService = .userInteractive
+      thread.start()
+      ready.wait()
+      let result = created.withLock { $0 }
+      guard let tap = result.tap, let runLoop = result.runLoop else {
+        stopped.wait()
+        throw ComputerUseError.inputMonitoring
+      }
+      self.tap = tap
+      self.runLoop = runLoop
+    }
+
+    var isEnabled: Bool {
+      CGEvent.tapIsEnabled(tap: tap)
+    }
+
+    func stop() {
+      let shouldStop = stopping.withLock { already in
+        if already { return false }
+        already = true
+        return true
+      }
+      guard shouldStop else { return }
+      CGEvent.tapEnable(tap: tap, enable: false)
+      let loop = runLoop
+      CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) {
+        CFRunLoopStop(loop)
+      }
+      CFRunLoopWakeUp(loop)
+      CFRunLoopStop(loop)
+      stopped.wait()
+    }
+
+    deinit {
+      stop()
+    }
+  }
+
   private(set) var events: [CGEvent] = []
-  private(set) var interrupted = false
+  private let interruptState = OSAllocatedUnfairLock(initialState: InterruptState())
+  var interrupted: Bool { interruptState.withLock(\.interrupted) }
   private let action: InputRequest.Action
   private let tag = Int64.random(in: 1...Int64.max)
-  private var recentMoves: [CGEventTimestamp] = []
 
   @MainActor
   init(_ request: InputRequest, windowID: CGWindowID, bounds: CGRect, width: Int, height: Int) throws {
@@ -204,38 +306,30 @@ final class ComputerInput {
     }
   }
 
-  /// Listen only during this action. Losing the monitor also cancels dispatch.
-  @MainActor
-  func monitor() throws -> CFMachPort {
-    let types: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown,
-      .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .mouseMoved]
-    let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-    guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
-      options: .listenOnly, eventsOfInterest: mask, callback: { _, type, event, context in
-        if let context {
-          Unmanaged<ComputerInput>.fromOpaque(context).takeUnretainedValue().observe(type, event)
-        }
-        return Unmanaged.passUnretained(event)
-      }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
-      let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-    else { throw ComputerUseError.inputMonitoring }
-    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-    CGEvent.tapEnable(tap: tap, enable: true)
-    return tap
+  /// Listen only during this action on a dedicated thread/run loop. Losing the monitor also cancels dispatch.
+  func monitor() throws -> Monitor {
+    try Monitor(owner: self)
+  }
+
+  func markInterrupted() {
+    interruptState.withLock { $0.interrupted = true }
   }
 
   func observe(_ type: CGEventType, _ event: CGEvent) {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      interrupted = true
+      markInterrupted()
       return
     }
-    guard !interrupted, event.getIntegerValueField(.eventSourceUserData) != tag else { return }
-    if type == .mouseMoved {
-      let now = event.timestamp
-      recentMoves.removeAll { $0 > now || now - $0 > 250_000_000 }
-      recentMoves.append(now)
-      if recentMoves.count < 3 { return }
+    guard event.getIntegerValueField(.eventSourceUserData) != tag else { return }
+    interruptState.withLock { state in
+      guard !state.interrupted else { return }
+      if type == .mouseMoved {
+        let now = event.timestamp
+        state.recentMoves.removeAll { $0 > now || now - $0 > 250_000_000 }
+        state.recentMoves.append(now)
+        if state.recentMoves.count < 3 { return }
+      }
+      state.interrupted = true
     }
-    interrupted = true
   }
 }

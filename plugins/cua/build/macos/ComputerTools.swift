@@ -100,6 +100,45 @@ struct InputRequest: Decodable {
   let prompt: Bool?
 }
 
+struct PendingPreviewStore<Value> {
+  private struct Entry {
+    let created: ContinuousClock.Instant
+    let value: Value
+  }
+
+  private var entries: [String: Entry] = [:]
+  private let ttl: Duration
+  private let capacity: Int
+
+  init(ttl: Duration = .seconds(15), capacity: Int = 8) {
+    self.ttl = ttl
+    self.capacity = capacity
+  }
+
+  mutating func prune(now: ContinuousClock.Instant = .now) {
+    entries = entries.filter { $0.value.created.duration(to: now) < ttl }
+  }
+
+  mutating func record(_ value: Value, for scope: String, now: ContinuousClock.Instant = .now) {
+    prune(now: now)
+    if entries[scope] == nil, entries.count >= capacity,
+      let oldest = entries.min(by: { $0.value.created < $1.value.created }) {
+      entries.removeValue(forKey: oldest.key)
+    }
+    entries[scope] = Entry(created: now, value: value)
+  }
+
+  mutating func consume(for scope: String, now: ContinuousClock.Instant = .now) -> Value? {
+    prune(now: now)
+    return entries.removeValue(forKey: scope)?.value
+  }
+
+  mutating func clear(for scope: String, now: ContinuousClock.Instant = .now) {
+    prune(now: now)
+    entries.removeValue(forKey: scope)
+  }
+}
+
 @MainActor
 final class ComputerTools {
   private struct Snapshot {
@@ -109,7 +148,7 @@ final class ComputerTools {
   }
 
   private var snapshots: [String: Snapshot] = [:]
-  private var pendingPreview: (scope: String, window: ComputerWindow)?
+  private var pendingPreviews = PendingPreviewStore<ComputerWindow>()
 
   private func result(_ fields: JSON, image: Data? = nil) throws -> JSON {
     let text = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
@@ -173,17 +212,17 @@ final class ComputerTools {
       let scope = meta?["deepchat.dev/scope"] as? String,
       scope.utf8.count == 64, scope.allSatisfy(\.isHexDigit)
     else { throw ComputerUseError.invalid }
-    // A private preview can only read the window just clicked. It cannot issue a snapshot.
-    let preview = pendingPreview
-    pendingPreview = nil
+    // A private preview can only read the window just clicked in this scope. It cannot issue a snapshot.
     if isPreview {
+      let preview = pendingPreviews.consume(for: scope)
       guard request.include_screenshot == true,
-        let preview, preview.scope == scope, preview.window.pid == pid, preview.window.id == id
+        let preview, preview.pid == pid, preview.id == id
       else { throw ComputerUseError.changed }
       try await Task.sleep(for: .milliseconds(220))
-      let image = try await preview.window.capture().image
+      let image = try await preview.capture().image
       return try result(["pid": pid, "window_id": id], image: image)
     }
+    pendingPreviews.clear(for: scope)
     snapshots = snapshots.filter { $0.value.created.duration(to: .now) < .seconds(120) }
     let previous = snapshots.removeValue(forKey: scope)
     var fields: JSON = ["pid": pid, "window_id": id]
@@ -209,7 +248,7 @@ final class ComputerTools {
         fields["message"] = "Input events were posted. Verify state before any further input."
         return try result(fields)
       case nil:
-        if action == .click { pendingPreview = (scope, previous.frame.window) }
+        if action == .click { pendingPreviews.record(previous.frame.window, for: scope) }
         return try result(fields)
       }
     }

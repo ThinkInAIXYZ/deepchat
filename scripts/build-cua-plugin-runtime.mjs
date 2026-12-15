@@ -16,7 +16,15 @@ import {
 } from './cua-macos-contract.mjs'
 import { signMacHelper } from './sign-cua-helper.mjs'
 import { parseCuaToolCatalog } from './cua-tool-catalog-contract.mjs'
-import { writeCuaRuntimeIntegrityDescriptor } from './package-plugin.mjs'
+import {
+  verifyCuaRuntimeIntegrity,
+  writeCuaRuntimeIntegrityDescriptor
+} from './package-plugin.mjs'
+import {
+  assertCuaEntitlements,
+  assertCuaMachOLoadPaths,
+  inspectCuaHelperBundle
+} from './ci/verify-cua-macos-helper.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = process.env.DEEPCHAT_ROOT_DIR
@@ -637,7 +645,8 @@ async function darwinDevFingerprint() {
       'cua-tool-catalog-contract.mjs',
       'package-plugin.mjs',
       'macos-release-contract.mjs',
-      'ci/package-contract.mjs'
+      'ci/package-contract.mjs',
+      'ci/verify-cua-macos-helper.mjs'
     ].map((name) => path.join(__dirname, name)),
     path.join(pluginDir, 'plugin.json'),
     path.join(pluginDir, 'build/entitlements.plist'),
@@ -651,6 +660,67 @@ async function darwinDevFingerprint() {
   return hash.digest('hex')
 }
 
+function verifyDarwinCodesignContract(helperAppPath, macosContract) {
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', helperAppPath], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  const display = spawnSync('/usr/bin/codesign', ['--display', '--verbose=4', helperAppPath], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  if (display.status !== 0) {
+    throw new Error(
+      `codesign --display failed for ${helperAppPath}: ${(display.stderr || display.stdout || '').trim()}`
+    )
+  }
+  const output = `${display.stdout ?? ''}\n${display.stderr ?? ''}`
+  const identifierMatch = output.match(/^Identifier=(.+)$/m)
+  if (!identifierMatch || identifierMatch[1].trim() !== macosContract.bundleIdentifier) {
+    throw new Error(
+      `Unexpected helper bundle identifier in codesign output: ${identifierMatch?.[1]?.trim() ?? 'missing'}`
+    )
+  }
+  if (!/^CodeDirectory\b.*\bflags=.*\([^)]*\bruntime\b[^)]*\)/m.test(output)) {
+    throw new Error(`Helper signature is missing hardened runtime flag: ${helperAppPath}`)
+  }
+  if (macosContract.signatureType === 'ad-hoc') {
+    if (!/^Signature=adhoc$/m.test(output)) {
+      throw new Error(`Expected ad-hoc signature for dev helper: ${helperAppPath}`)
+    }
+  } else {
+    const teamMatch = output.match(/^TeamIdentifier=(.+)$/m)
+    if (!teamMatch || teamMatch[1].trim() !== macosContract.teamId) {
+      throw new Error(
+        `Unexpected helper TeamIdentifier in codesign output: ${teamMatch?.[1]?.trim() ?? 'missing'}`
+      )
+    }
+  }
+}
+
+export async function validateCachedDarwinDevRuntime({
+  targetPluginDir = pluginDir,
+  targetArch = process.arch,
+  purpose = 'verification'
+} = {}) {
+  const descriptor = verifyCuaRuntimeIntegrity(targetPluginDir, {
+    targetPlatform: 'darwin',
+    targetArch,
+    purpose
+  })
+  const runtimeDir = path.join(targetPluginDir, 'runtime', 'darwin', targetArch)
+  const executable = path.join(runtimeDir, executableByTarget.darwin)
+  validateDarwinArchitecture(executable, 'darwin', targetArch)
+  const helperAppPath = path.join(runtimeDir, CUA_DARWIN_HELPER_APP_NAME)
+  if (process.platform === 'darwin') {
+    verifyDarwinCodesignContract(helperAppPath, descriptor.macos)
+    const { entitlements, inspections } = await inspectCuaHelperBundle(helperAppPath)
+    assertCuaEntitlements(entitlements)
+    assertCuaMachOLoadPaths(inspections)
+  }
+  return descriptor
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   let devFingerprint
@@ -661,13 +731,21 @@ async function main() {
     const runtime = path.join(pluginDir, 'runtime', 'darwin', process.arch)
     devFingerprint = await darwinDevFingerprint()
     const cached = await fs.readFile(`${runtime}.dev.sha256`, 'utf8').catch(() => null)
-    if (
-      cached === devFingerprint &&
-      (await pathExists(path.join(runtime, 'integrity.json'))) &&
-      (await pathExists(path.join(runtime, executableByTarget.darwin))) &&
-      (await pathExists(path.join(runtime, 'tool-catalog.json')))
-    ) {
-      return
+    if (cached === devFingerprint) {
+      try {
+        await validateCachedDarwinDevRuntime({
+          targetPluginDir: pluginDir,
+          targetArch: process.arch,
+          purpose: 'verification'
+        })
+        return
+      } catch (error) {
+        console.warn(
+          `Cached CUA dev runtime failed verification, rebuilding: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
+      }
     }
     args.set('platform', 'darwin')
     args.set('arch', process.arch)

@@ -1,6 +1,6 @@
 import AppKit
 
-/// The Electron plugin starts exactly one stdio peer. Keep input and event taps on the main run loop.
+/// The Electron plugin starts exactly one stdio peer. Keep input on the main run loop and interrupt monitoring on its own run loop.
 @main
 @MainActor
 final class ComputerUse {
@@ -44,17 +44,102 @@ final class ComputerUse {
     }
   }
 
+  private static func validRequestID(_ value: Any?) -> NSObject? {
+    if let string = value as? NSString { return string }
+    if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number }
+    return nil
+  }
+
+  static func extractRequestID(from line: String) -> NSObject? {
+    let bytes = Array(line.utf8)
+    var index = 0
+    func skipWhitespace() {
+      while index < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[index]) { index += 1 }
+    }
+    func readStringRange() -> Range<Int>? {
+      guard index < bytes.count, bytes[index] == 0x22 else { return nil }
+      let start = index
+      index += 1
+      while index < bytes.count {
+        if bytes[index] == 0x5C { index += 2; continue }
+        if bytes[index] == 0x22 { index += 1; return start..<index }
+        index += 1
+      }
+      return nil
+    }
+    skipWhitespace()
+    guard index < bytes.count, bytes[index] == 0x7B else { return nil }
+    index += 1
+    var depth = 1
+    var expectingKey = true
+    while index < bytes.count, depth > 0 {
+      skipWhitespace()
+      guard index < bytes.count else { break }
+      let byte = bytes[index]
+      if depth == 1, expectingKey {
+        if byte == 0x7D { return nil }
+        guard let keyRange = readStringRange() else { return nil }
+        skipWhitespace()
+        guard index < bytes.count, bytes[index] == 0x3A else { return nil }
+        index += 1
+        skipWhitespace()
+        expectingKey = false
+        let isID = keyRange.count == 4 && bytes[keyRange.lowerBound + 1] == 0x69 && bytes[keyRange.lowerBound + 2] == 0x64
+        if isID {
+          guard index < bytes.count else { return nil }
+          let valueStart = index
+          if bytes[index] == 0x22 {
+            guard let valueRange = readStringRange(), valueRange.count <= 256 else { return nil }
+            let fragment = try? JSONSerialization.jsonObject(
+              with: Data(bytes[valueRange]), options: .fragmentsAllowed)
+            return validRequestID(fragment)
+          }
+          while index < bytes.count, ![0x2C, 0x7D, 0x20, 0x09, 0x0A, 0x0D].contains(bytes[index]) {
+            index += 1
+          }
+          guard index > valueStart, index - valueStart <= 64 else { return nil }
+          let fragment = try? JSONSerialization.jsonObject(
+            with: Data(bytes[valueStart..<index]), options: .fragmentsAllowed)
+          return validRequestID(fragment)
+        }
+        continue
+      }
+      if byte == 0x22 {
+        guard readStringRange() != nil else { return nil }
+      } else if byte == 0x7B || byte == 0x5B {
+        depth += 1
+        index += 1
+      } else if byte == 0x7D || byte == 0x5D {
+        depth -= 1
+        index += 1
+      } else if byte == 0x2C, depth == 1 {
+        expectingKey = true
+        index += 1
+      } else {
+        index += 1
+      }
+    }
+    return nil
+  }
+
   private func receive(_ line: String) {
-    guard line.utf8.count <= 65536,
-      let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON,
-      message["jsonrpc"] as? String == "2.0", let method = message["method"] as? String
-    else {
+    if line.utf8.count > 65536 {
+      Self.write(["jsonrpc": "2.0", "id": Self.extractRequestID(from: line) ?? NSNull(),
+        "error": ["code": -32600, "message": "Request exceeds maximum size"] as JSON])
+      return
+    }
+    guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON else {
       Self.write(["jsonrpc": "2.0", "id": NSNull(),
         "error": ["code": -32600, "message": "Invalid request"] as JSON])
       return
     }
+    guard message["jsonrpc"] as? String == "2.0", let method = message["method"] as? String else {
+      Self.write(["jsonrpc": "2.0", "id": Self.validRequestID(message["id"]) ?? NSNull(),
+        "error": ["code": -32600, "message": "Invalid request"] as JSON])
+      return
+    }
     let params = message["params"] as? JSON ?? [:]
-    guard let id = message["id"] as? NSObject, id is NSString || id is NSNumber else {
+    guard let id = Self.validRequestID(message["id"]) else {
       if method == "notifications/cancelled", let active, active.id.isEqual(params["requestId"]) {
         active.task.cancel()
       }

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { zipSync } from 'fflate'
 import { readCuaToolCatalog } from './cua-tool-catalog-contract.mjs'
 import { CUA_DARWIN_ALLOWED_ENTITLEMENTS } from './cua-macos-contract.mjs'
@@ -759,6 +760,67 @@ function packagePlugin(pluginDir, outDir, manifest, args) {
   const outPath = path.join(outDir, artifactFileName(manifest, args.targetPlatform, args.targetArch))
   fs.writeFileSync(outPath, Buffer.from(zipSync(createZipInput(files), { level: 6 })))
   return outPath
+}
+
+function assertNoSymlinks(dirPath, rootDir) {
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const fullPath = path.join(dirPath, entry.name)
+    const relativePath = path.relative(rootDir, fullPath).split(path.sep).join('/')
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Symlink is not allowed in CUA runtime: ${relativePath}`)
+    }
+    if (entry.isDirectory()) {
+      assertNoSymlinks(fullPath, rootDir)
+    }
+  }
+}
+
+export function verifyCuaRuntimeIntegrity(pluginDir, args) {
+  const targetPlatform = args.targetPlatform ?? process.platform
+  const targetArch = args.targetArch ?? process.arch
+  const purpose = args.purpose
+  const sourceManifest = readManifest(pluginDir, targetPlatform)
+  const manifest = createPackageManifest(sourceManifest, {
+    version: sourceManifest.version,
+    releaseVersionFromRoot: false,
+    targetPlatform,
+    targetArch
+  })
+  const runtimeArgs = {
+    ...args,
+    pluginDir,
+    targetPlatform,
+    targetArch,
+    purpose
+  }
+  validateManifest(pluginDir, manifest)
+  if (!isManifestTargetSupported(manifest, targetPlatform, targetArch)) {
+    throw new Error(
+      `Plugin ${manifest.id} does not support ${targetKey(targetPlatform, targetArch)}`
+    )
+  }
+  scopeCuaToolPolicyToTarget(pluginDir, manifest, runtimeArgs)
+  validateCuaRuntime(pluginDir, manifest, runtimeArgs)
+
+  const runtimeRoot = path.join(pluginDir, 'runtime', targetPlatform, targetArch)
+  assertNoSymlinks(runtimeRoot, pluginDir)
+
+  const descriptorRelativePath = assertSafeRelativePath(
+    manifest.runtime.integrityDescriptor,
+    'CUA runtime integrity descriptor'
+  )
+  const descriptorPath = assertFile(
+    pluginDir,
+    descriptorRelativePath,
+    'CUA runtime integrity descriptor'
+  )
+  const actual = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'))
+  const files = collectFiles(pluginDir, pluginDir, {}, manifest, runtimeArgs)
+  const expected = createCuaRuntimeIntegrityDescriptor(files, manifest, runtimeArgs)
+  if (!isDeepStrictEqual(actual, expected)) {
+    throw new Error(`CUA runtime integrity descriptor mismatch: ${descriptorRelativePath}`)
+  }
+  return expected
 }
 
 function main() {

@@ -235,6 +235,10 @@ jobs:
           pnpm run plugin:verify -- --name nowledge-mem --platform darwin --arch "${TARGET_ARCH}" --plugin-root "${plugin_root}"
           pnpm run plugin:verify -- --name memcode --platform darwin --arch "${TARGET_ARCH}" --plugin-root "${plugin_root}"
 
+      - name: Run macOS CUA native runtime security checks
+        if: inputs.artifact-purpose == 'verification'
+        run: pnpm exec vitest run --config vitest.config.ts test/main/scripts/buildCuaPluginRuntime.test.ts
+
       - name: Compare installer sizes
         if: inputs.enforce-installer-size
         run: |

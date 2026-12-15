@@ -1355,10 +1355,15 @@ export class ToolManager {
     if (!clickCall || pid == null || windowId == null) {
       return
     }
-    // An eligible, same-window preview stays in the host. Explicit model reads still require consent.
+    // Private preview snapshots require get_window_state to be allowed, unless reusing an image
+    // already returned by an approved click with include_screenshot: true.
     const policy = resolvePluginToolPolicy(input.client.serverName, 'get_window_state')
     const scope = input.computerUseScope
-    if (policy.decision !== 'allow' && !(scope && policy.managed && policy.decision === 'ask')) {
+    const reuseApprovedImage =
+      Boolean(scope) &&
+      input.args.include_screenshot === true &&
+      this.hasInlineImageContent(input.response)
+    if (policy.decision !== 'allow' && !(reuseApprovedImage && policy.decision !== 'deny')) {
       return
     }
 
@@ -1385,7 +1390,7 @@ export class ToolManager {
         ...(scope ? { include_screenshot: true } : {})
       }
     }
-    if (scope && input.args.include_screenshot === true) {
+    if (reuseApprovedImage) {
       if (!input.signal?.aborted) {
         this.notifyComputerUsePreview('started', snapshotCall)
         this.notifyComputerUsePreview('completed', snapshotCall, input.response)
@@ -1393,6 +1398,20 @@ export class ToolManager {
       return
     }
     void this.captureComputerUsePreviewSnapshot(input.client, snapshotCall, input.signal, scope)
+  }
+
+  private hasInlineImageContent(response: MCPToolResponse): boolean {
+    return (
+      Array.isArray(response.content) &&
+      response.content.some(
+        (item) =>
+          item.type === 'image' &&
+          typeof item.data === 'string' &&
+          item.data.length > 0 &&
+          typeof item.mimeType === 'string' &&
+          item.mimeType.startsWith('image/')
+      )
+    )
   }
 
   private async captureComputerUsePreviewSnapshot(

@@ -1,8 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.unmock('fs')
+vi.unmock('node:fs')
+vi.unmock('path')
+vi.unmock('node:path')
 
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
@@ -53,6 +58,11 @@ async function loadBuildRuntime() {
       tools: Array<{ name: string }>
     }>
     buildDarwinRuntime: (outputDir: string, arch: string) => Promise<string>
+    validateCachedDarwinDevRuntime: (options?: {
+      targetPluginDir?: string
+      targetArch?: string
+      purpose?: string
+    }) => Promise<{ target: string }>
     stageWindowsRuntime: (extractDir: string, runtimeDir: string) => Promise<void>
   }
 }
@@ -110,11 +120,84 @@ describe('build-cua-plugin-runtime', () => {
         expect(await client.callTool({
           ...click, arguments: { ...click.arguments, _meta: scope }
         })).toMatchObject({ isError: true })
+        await expect(
+          client.callTool({
+            name: 'type_text',
+            arguments: {
+              pid: 1,
+              window_id: 2,
+              snapshot_id: 's00000000',
+              text: 'a'.repeat(70_000)
+            },
+            _meta: scope
+          })
+        ).rejects.toMatchObject({
+          code: -32600,
+          message: expect.stringContaining('Request exceeds maximum size')
+        })
       } finally {
         await client.close()
       }
     },
     90000
+  )
+
+  it.runIf(process.platform === 'darwin')(
+    'rebuilds cached darwin --dev runtime when integrity, files, or signature are tampered',
+    async () => {
+      const runtime = await loadBuildRuntime()
+      const pluginCopy = path.join(tempRoot, 'cua-plugin')
+      await cp(path.resolve('plugins/cua'), pluginCopy, {
+        recursive: true,
+        filter: (src) => !src.includes(`${path.sep}runtime${path.sep}`) && !src.endsWith(`${path.sep}runtime`)
+      })
+      const env = { ...process.env, DEEPCHAT_CUA_PLUGIN_DIR: pluginCopy }
+      const runtimeDir = path.join(pluginCopy, 'runtime', 'darwin', process.arch)
+      const helperApp = path.join(runtimeDir, runtime.darwinHelperAppDirName)
+      const catalogPath = path.join(runtimeDir, 'tool-catalog.json')
+
+      execFileSync(process.execPath, ['scripts/build-cua-plugin-runtime.mjs', '--dev'], { env })
+      await expect(
+        runtime.validateCachedDarwinDevRuntime({
+          targetPluginDir: pluginCopy,
+          targetArch: process.arch
+        })
+      ).resolves.toMatchObject({ target: `darwin/${process.arch}` })
+
+      // Extra unexpected file in runtime must fail validation and trigger rebuild.
+      const extraFile = path.join(runtimeDir, 'unexpected.txt')
+      await writeFile(extraFile, 'tampered')
+      await expect(
+        runtime.validateCachedDarwinDevRuntime({
+          targetPluginDir: pluginCopy,
+          targetArch: process.arch
+        })
+      ).rejects.toThrow(/integrity descriptor mismatch/i)
+
+      execFileSync(process.execPath, ['scripts/build-cua-plugin-runtime.mjs', '--dev'], { env })
+      await expect(readFile(extraFile, 'utf8')).rejects.toThrow()
+
+      // Tampered catalog content must fail validation.
+      const originalCatalog = await readFile(catalogPath, 'utf8')
+      await writeFile(catalogPath, `${originalCatalog}\n`)
+      await expect(
+        runtime.validateCachedDarwinDevRuntime({
+          targetPluginDir: pluginCopy,
+          targetArch: process.arch
+        })
+      ).rejects.toThrow(/integrity descriptor mismatch/i)
+      await writeFile(catalogPath, originalCatalog)
+
+      // Stripped signature must fail validation.
+      execFileSync('/usr/bin/codesign', ['--remove-signature', helperApp])
+      await expect(
+        runtime.validateCachedDarwinDevRuntime({
+          targetPluginDir: pluginCopy,
+          targetArch: process.arch
+        })
+      ).rejects.toThrow()
+    },
+    180000
   )
 
   it.runIf(process.platform === 'darwin')(

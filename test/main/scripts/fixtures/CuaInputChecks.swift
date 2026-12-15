@@ -42,5 +42,64 @@ struct CuaInputChecks {
       _ = try ComputerInput(request, windowID: 1, bounds: bounds, width: 300, height: 200)
       fatalError("Oversized grapheme accepted")
     } catch ComputerUseError.graphemeTooLong {}
+
+    // Subrole lookup: absent attributes pass, secure fields and AX errors fail closed.
+    let searchSubrole = try ComputerWindow.validateSubrole((.success, "AXSearchField" as CFString))
+    precondition(searchSubrole == "AXSearchField")
+    let unsupportedSubrole = try ComputerWindow.validateSubrole((.attributeUnsupported, nil))
+    precondition(unsupportedSubrole == nil)
+    let emptySubrole = try ComputerWindow.validateSubrole((.noValue, nil))
+    precondition(emptySubrole == nil)
+    for bad: (AXError, CFTypeRef?) in [
+      (.success, kAXSecureTextFieldSubrole as CFString),
+      (.success, nil),
+      (.success, NSNumber(value: 1)),
+      (.cannotComplete, nil),
+      (.apiDisabled, nil),
+      (.invalidUIElement, nil),
+      (.failure, nil)
+    ] {
+      do {
+        _ = try ComputerWindow.validateSubrole(bad)
+        fatalError("Unsafe subrole lookup accepted: \(bad.0.rawValue)")
+      } catch ComputerUseError.changed {}
+    }
+
+    // Captured keyboard focus must be present at capture time and match at dispatch.
+    try ComputerFrame.validateCapturedFocus(captured: "field-a", current: "field-a", matches: ==)
+    for pair: (String?, String?) in [(nil, "field-a"), ("field-a", nil), ("field-a", "field-b")] {
+      do {
+        try ComputerFrame.validateCapturedFocus(captured: pair.0, current: pair.1, matches: ==)
+        fatalError("Unverified or mismatched focus accepted")
+      } catch ComputerUseError.changed {}
+    }
+
+    // Interrupt state must be observable from a background thread while the main thread blocks.
+    let clickRequest = try InputRequest.Action.click.decode([
+      "pid": 42, "window_id": 1, "snapshot_id": "s00000000", "x": 10, "y": 10
+    ])
+    let input = try ComputerInput(clickRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+    precondition(!input.interrupted)
+    let posted = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInteractive).async {
+      if let keyEvent = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
+        input.observe(.keyDown, keyEvent)
+      }
+      posted.signal()
+    }
+    posted.wait()
+    precondition(input.interrupted)
+
+    // Preview eligibility is keyed by scope, single-use, and expires after TTL.
+    var previews = PendingPreviewStore<Int>(ttl: .seconds(5), capacity: 8)
+    let t0 = ContinuousClock.now
+    previews.record(101, for: "scope-a", now: t0)
+    previews.record(202, for: "scope-b", now: t0)
+    previews.clear(for: "scope-b", now: t0)
+    precondition(previews.consume(for: "scope-b", now: t0) == nil)
+    precondition(previews.consume(for: "scope-a", now: t0) == 101)
+    precondition(previews.consume(for: "scope-a", now: t0) == nil)
+    previews.record(303, for: "scope-c", now: t0)
+    precondition(previews.consume(for: "scope-c", now: t0.advanced(by: .seconds(6))) == nil)
   }
 }
