@@ -187,6 +187,10 @@ describe('fail-closed release assembly', () => {
     ])
     expect(macOS.files.every(({ url }) => !url.endsWith('.dmg'))).toBe(true)
     expect(macOS.path).toBe(macOS.files[0].url)
+    expect(macOS).toHaveProperty('minimumSystemVersion', '23.0.0')
+    for (const metadata of [windows, linuxX64, linuxArm64]) {
+      expect(metadata).not.toHaveProperty('minimumSystemVersion')
+    }
 
     expect(linuxX64.files).toHaveLength(2)
     expect(linuxX64.files[0].url).toMatch(/-linux-x64\.AppImage$/)
@@ -210,6 +214,16 @@ describe('fail-closed release assembly', () => {
       macZipDistribution: 'passed',
       macDmgDistribution: 'passed'
     })
+  })
+
+  it.each([
+    ['darwin-x64', undefined],
+    ['darwin-arm64', '14.0.0']
+  ] as const)('rejects an invalid Darwin update gate on %s', async (target, minimum) => {
+    await updateRawMetadata(target, (metadata) => {
+      metadata.minimumSystemVersion = minimum
+    })
+    await expect(assemble()).rejects.toThrow(/requires minimumSystemVersion 23\.0\.0/)
   })
 
   it('rejects string fields whose type changes under the updater consumer', async () => {
@@ -556,6 +570,7 @@ async function createOnePackageArtifact(
     stringify({
       version,
       files: updateFiles,
+      ...(definition.platform === 'darwin' ? { minimumSystemVersion: '23.0.0' } : {}),
       path: updateFiles[0].url,
       sha512: updateFiles[0].sha512,
       releaseDate: generatedAt

@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { stringify } from 'yaml'
 
 import { validateAppleTeamId, validateStapledTicket } from '../apple-notarization.js'
 import { verifyDmgDistribution } from '../notarize-dmg.js'
@@ -29,6 +30,8 @@ import { findRoleFile, inspectRegularFile, parseYamlObject } from './package-fil
 
 const execFileAsync = promisify(execFile)
 const COMMAND_OUTPUT_LIMIT = 4 * 1024 * 1024
+// electron-updater compares os.release() (Darwin), while the app bundle requires macOS 14.
+const MINIMUM_DARWIN_VERSION = '23.0.0'
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -334,6 +337,9 @@ export function validateRawUpdateMetadata({
   ) {
     throw new Error(`Updater metadata stagingPercentage is invalid for ${definition.id}`)
   }
+  if (definition.platform === 'darwin' && metadata.minimumSystemVersion !== MINIMUM_DARWIN_VERSION) {
+    throw new Error(`${label} requires minimumSystemVersion ${MINIMUM_DARWIN_VERSION}`)
+  }
   if (
     metadata.minimumSystemVersion !== undefined &&
     (typeof metadata.minimumSystemVersion !== 'string' ||
@@ -614,6 +620,13 @@ export async function createPackageManifest({
       roleDefinition.directory === 'metadata' ? metadataDirectory : filesDirectory
     const stagedPath = path.join(outputSubdirectory, discovered.name)
     await copyFile(discovered.path, stagedPath)
+    if (definition.platform === 'darwin' && roleDefinition.name === 'update-metadata') {
+      const metadata = parseYamlObject(await readFile(stagedPath, 'utf8'), discovered.name)
+      if (metadata.minimumSystemVersion === undefined) {
+        metadata.minimumSystemVersion = MINIMUM_DARWIN_VERSION
+        await writeFile(stagedPath, stringify(metadata))
+      }
+    }
     const staged = await inspectRegularFile(stagedPath, resolvedOutputDirectory)
     discoveredFiles.push({
       role: roleDefinition.name,

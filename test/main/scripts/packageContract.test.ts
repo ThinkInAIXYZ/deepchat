@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { stringify } from 'yaml'
+import { parse, stringify } from 'yaml'
 
 import {
   comparePackageSize,
@@ -1041,6 +1041,8 @@ describe('package manifest staging', () => {
     expect(verifyMacZip).toHaveBeenCalledWith(path.join(outputDirectory, 'files', zipName), {
       teamId: 'Y7P5QLKLYG'
     })
+    const metadata = await readFile(path.join(outputDirectory, 'metadata/latest-mac.yml'), 'utf8')
+    expect(parse(metadata).minimumSystemVersion).toBe('23.0.0')
     expect(manifest.checks).toMatchObject({
       cuaMacHelperDistribution: 'passed',
       macAppDistribution: 'passed',
