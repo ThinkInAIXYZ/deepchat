@@ -1058,7 +1058,14 @@ export class ProviderRuntime
     // Only AssetFeed reads input_type and dimensions; other APIs may reject unknown fields.
     const isAssetFeed = providerId.trim().toLowerCase() === 'assetfeed'
     const options = isAssetFeed ? { inputType: purpose, dimensions } : undefined
-    return this.requireNativeEmbedding().getEmbeddings(providerId, modelId, texts, signal, options)
+    // The native lookup compares IDs exactly; AssetFeed is stored as 'assetfeed'.
+    return this.requireNativeEmbedding().getEmbeddings(
+      isAssetFeed ? 'assetfeed' : providerId,
+      modelId,
+      texts,
+      signal,
+      options
+    )
   }
 
   async getDimensions(

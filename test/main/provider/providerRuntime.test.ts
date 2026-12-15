@@ -3,13 +3,15 @@ import { AcpSessionPersistence } from '@/agent/acp/runtime'
 import { DimAuxiliaryModels } from '@/agent/dim/auxiliaryModels'
 import { DimDecisions } from '@/agent/dim/decisions'
 import { DimEmbeddingModels } from '@/agent/dim/embeddingModels'
+import { DimModelCatalog } from '@/agent/dim/modelCatalog'
+import { dimDatabase } from '../agent/dim/fixtures/database'
 import { DimMediaModels } from '@/agent/dim/mediaModels'
 import { DimMediaSubmissionError } from '@/agent/dim/modality'
 import { DEFAULT_PROVIDERS } from '@/provider/defaults'
 import { ProviderInstanceManager } from '@/provider/managers/providerInstanceManager'
 import { resolveAiSdkProviderDefinition } from '@/provider/providerRegistry'
 import { AiSdkProvider } from '@/provider/providers/aiSdkProvider'
-import type { LLM_PROVIDER } from '@shared/types/provider'
+import type { LLM_PROVIDER, ModelConfig } from '@shared/types/provider'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainDatabase } from '../../../src/main/data/mainDatabase'
 import { ProviderRuntime } from '../../../src/main/provider/index'
@@ -678,6 +680,46 @@ describe('ProviderRuntime Integration Tests', () => {
       ).rejects.toThrow('Invalid native embedding dimensions')
       expect(send).not.toHaveBeenCalled()
       send.mockRestore()
+    })
+
+    it('admits a mixed-case AssetFeed ID through the real native catalog', async () => {
+      const db = dimDatabase()
+      const embed = vi.fn().mockResolvedValue({ vectors: [[1, 0]] })
+      const configure = vi.fn(async () => ({ providerId: 'native', modelId: 'm' }))
+      const provider: LLM_PROVIDER = {
+        id: 'assetfeed',
+        name: 'AssetFeed',
+        apiType: 'openai-completions',
+        baseUrl: 'https://assetfeed.com/api/v1',
+        apiKey: 'fixture-key',
+        enable: true
+      }
+      const catalog = new DimModelCatalog({
+        settings: {
+          getProviderById: (id) => (id === provider.id ? provider : undefined),
+          getModelStatus: () => true,
+          getModelConfig: () => ({ contextLength: 8192, maxTokens: 1024 }) as ModelConfig,
+          getProviderModelRouteMetadata: () => null,
+          getCapabilitySnapshot: () =>
+            ({ supportsAudioInput: false, supportsReasoning: false }) as ReturnType<
+              ProviderSettings['getCapabilitySnapshot']
+            >
+        },
+        grants: db.data.dimProviderGrantsTable,
+        models: { configure },
+        credential: async () => 'fixture-key'
+      })
+      try {
+        providerRuntime.setNativeEmbedding(
+          new DimEmbeddingModels({ models: catalog, bridge: { embed } })
+        )
+        await expect(
+          providerRuntime.getEmbeddings('AssetFeed', 'm', ['q'], undefined, 'query', 2)
+        ).resolves.toEqual([[1, 0]])
+        expect(embed.mock.calls[0][3]).toEqual({ inputType: 'query', dimensions: 2 })
+      } finally {
+        db.sqlite.close()
+      }
     })
 
     it('routes knowledge embeddings and dimension failures exclusively through dim', async () => {
