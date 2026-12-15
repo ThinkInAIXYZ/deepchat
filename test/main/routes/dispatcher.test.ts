@@ -1042,6 +1042,7 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
       settings.agentCommandShell = value
       return value
     }),
+    resolveGitBashOverride: vi.fn(async (path: string) => path),
     checkGitBash: vi.fn(async () => ({
       supported: true as const,
       available: false as const,

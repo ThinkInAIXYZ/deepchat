@@ -14,7 +14,7 @@ const shells = [
   { name: 'wsl', executablePath: 'D:\\Windows\\System32\\wsl.exe' }
 ]
 
-function setup() {
+function setup(identity = 'deepchat-bash:5.2:msys') {
   const call = vi.fn().mockResolvedValue({ revision: 'rev', shells })
   const start = vi.fn(async () => ({ call }))
   const publishEvent = vi.fn()
@@ -23,8 +23,14 @@ function setup() {
   const set = vi.fn((_key: string, config: AgentCommandShellConfig) => {
     saved = config
   })
+  const runCommand = vi.fn(async (_file: string, args: readonly string[]) => ({
+    stdout: args[0] === '--version' ? 'GNU bash' : identity,
+    stderr: ''
+  }))
   const commandShell = new CommandShellService({
-    settings: { get: () => saved, set } as never
+    settings: { get: () => saved, set } as never,
+    statFile: (file) => (file.includes('missing') ? null : ({} as fs.Stats)),
+    runCommand
   })
   const routes = createAppSettingsRoutes({
     dimHost: { start },
@@ -36,7 +42,7 @@ function setup() {
   const save = (config: AgentCommandShellConfig) =>
     routes.get('settings.commandShell.update')!({ config }, context)
   const read = () => routes.get('settings.commandShell.get')!({}, context)
-  return { start, call, set, read, save, publishEvent, recordActivity }
+  return { start, call, set, read, save, publishEvent, recordActivity, runCommand }
 }
 
 describe('Windows command shell settings', () => {
@@ -128,17 +134,51 @@ describe('Windows command shell settings', () => {
     }
   )
 
+  it('rejects a missing WSL candidate without replacing the preference', async () => {
+    const { call, save, set } = setup()
+    call.mockResolvedValue({ revision: 'rev', shells: shells.slice(0, -1) })
+    await expect(save({ preference: 'wsl' })).rejects.toThrow(/unavailable/i)
+    expect(call).toHaveBeenCalledOnce()
+    expect(set).not.toHaveBeenCalled()
+  })
+
+  it('validates and saves a Git Bash override outside the discovered shells', async () => {
+    const { call, save, set, runCommand } = setup()
+    const config = {
+      preference: 'git-bash',
+      gitBashExecutableOverride: 'D:/Portable Git/bin/bash.exe'
+    } as const
+    const executablePath = 'D:\\Portable Git\\bin\\bash.exe'
+    call.mockResolvedValue({ revision: 'rev', shells: [] })
+    await expect(save(config)).resolves.toEqual({ config })
+    expect(runCommand.mock.calls.map(([file, args]) => [file, args[0]])).toEqual([
+      [executablePath, '--version'],
+      [executablePath, '-c']
+    ])
+    expect(call).toHaveBeenLastCalledWith('host.exec_shell.update', {
+      expectedRevision: 'rev',
+      executablePath
+    })
+    expect(call.mock.invocationCallOrder[1]).toBeLessThan(set.mock.invocationCallOrder[0])
+  })
+
   it.each([
-    { preference: 'wsl' },
-    { preference: 'git-bash', gitBashExecutableOverride: 'C:\\missing\\bash.exe' }
-  ] as const)(
-    'rejects a missing dim candidate for %j without replacing the preference',
-    async (config) => {
-      const { call, save, set } = setup()
-      call.mockResolvedValue({ revision: 'rev', shells: shells.slice(0, -1) })
-      await expect(save(config)).rejects.toThrow(/unavailable/i)
-      expect(call).toHaveBeenCalledOnce()
+    ['C:\\missing\\bash.exe', 'deepchat-bash:5.2:msys'],
+    ['relative\\bash.exe', 'deepchat-bash:5.2:msys'],
+    ['C:\\Git\\bin\\sh.exe', 'deepchat-bash:5.2:msys'],
+    ['C:\\Git\\bin\\bash.exe', 'deepchat-bash:5.2:linux-gnu'],
+    ['C:\\Git\\bin\\bash.exe', 'deepchat-bash:5.2:cygwin:Cygwin']
+  ])(
+    'rejects invalid overrides (%s, %s) even with a discovered Git Bash',
+    async (path, identity) => {
+      const { call, save, set, publishEvent, recordActivity } = setup(identity)
+      await expect(
+        save({ preference: 'git-bash', gitBashExecutableOverride: path })
+      ).rejects.toThrow(/unavailable/i)
+      expect(call).not.toHaveBeenCalledWith('host.exec_shell.update', expect.anything())
       expect(set).not.toHaveBeenCalled()
+      expect(publishEvent).not.toHaveBeenCalled()
+      expect(recordActivity).not.toHaveBeenCalled()
     }
   )
 })

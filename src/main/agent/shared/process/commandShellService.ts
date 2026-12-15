@@ -25,7 +25,10 @@ const WSL_PROBE = 'printf \'DEEPCHAT_WSL:%s\' "$WSL_DISTRO_NAME"'
 const GIT_BASH_DISCOVERY_TIMEOUT_MS = 15_000
 const GIT_BASH_FAILURE_CACHE_TTL_MS = 30_000
 const COMMAND_PROBE_MAX_BUFFER_BYTES = 64 * 1_024
-const GIT_BASH_IDENTITY_PROBE = 'printf "deepchat-bash:%s:%s" "$BASH_VERSION" "$OSTYPE"'
+// Some Git for Windows builds report cygwin. Ask their own uname for the runtime.
+const GIT_BASH_IDENTITY_PROBE =
+  'printf "deepchat-bash:%s:%s" "$BASH_VERSION" "$OSTYPE"; ' +
+  'if [[ $OSTYPE == cygwin ]]; then printf ":%s" "$(/usr/bin/uname.exe -o)"; fi'
 const POWERSHELL_CORE_IDENTITY_PROBE =
   '[Console]::Out.Write("deepchat-pwsh:" + $PSVersionTable.PSVersion.ToString())'
 const POWERSHELL_CORE_IDENTITY_PREFIX = 'deepchat-pwsh:'
@@ -564,15 +567,27 @@ export class CommandShellService {
     return promise
   }
 
+  async resolveGitBashOverride(override: string): Promise<string> {
+    // Validate the draft without saving it or using a cached discovery result.
+    const availability = await this.discoverGitBash(
+      { preference: 'git-bash', gitBashExecutableOverride: override },
+      this.validationGeneration
+    )
+    if (!availability.available) {
+      throw new CommandShellUnavailableError('git-bash', availability.error)
+    }
+    return availability.executable
+  }
+
   private async discoverGitBash(
     config: AgentCommandShellConfig,
     generation: number
   ): Promise<SupportedGitBashAvailability> {
     const deadline = this.now() + GIT_BASH_DISCOVERY_TIMEOUT_MS
     const override = config.gitBashExecutableOverride
-    if (override) {
+    if (override !== undefined) {
       const normalized = normalizeWindowsExecutable(override)
-      if (!normalized || !this.statFile(normalized)) {
+      if (!normalized || this.isWslLauncher(normalized) || !this.statFile(normalized)) {
         return { supported: true, available: false, error: 'override-invalid' }
       }
       const result = await this.validateCandidate(
@@ -615,6 +630,19 @@ export class CommandShellService {
       available: false,
       error: hasExistingCandidate || this.now() >= deadline ? 'validation-failed' : 'not-found'
     }
+  }
+
+  private isWslLauncher(executable: string): boolean {
+    const { SystemRoot, LOCALAPPDATA } = this.getEnvironment()
+    const directory = path.win32.dirname(executable).toLowerCase()
+    return (
+      (!!SystemRoot &&
+        ['System32', 'Sysnative', 'SysWOW64'].some(
+          (name) => directory === path.win32.join(SystemRoot, name).toLowerCase()
+        )) ||
+      (!!LOCALAPPDATA &&
+        directory === path.win32.join(LOCALAPPDATA, 'Microsoft', 'WindowsApps').toLowerCase())
+    )
   }
 
   private async findCandidatesFromGitPath(
@@ -700,7 +728,7 @@ export class CommandShellService {
             ['-c', GIT_BASH_IDENTITY_PROBE],
             identityTimeoutMs
           )
-          return /^deepchat-bash:[^:\r\n]+:msys2?$/i.test(identity.stdout.trim())
+          return /^deepchat-bash:[^:\r\n]+:(?:msys2?|cygwin:msys)$/i.test(identity.stdout.trim())
         })
         .catch(() => false)
       pending = { fileIdentity, generation, promise }

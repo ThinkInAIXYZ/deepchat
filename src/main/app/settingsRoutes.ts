@@ -42,7 +42,10 @@ export function createAppSettingsRoutes(deps: {
   logging: LoggingService
   ocr: OcrSettingsPort
   dimHost: Pick<DimRuntimeSupervisor, 'start'>
-  commandShell: Pick<CommandShellService, 'getConfig' | 'setConfig' | 'checkGitBash' | 'checkWsl'>
+  commandShell: Pick<
+    CommandShellService,
+    'getConfig' | 'setConfig' | 'checkGitBash' | 'checkWsl' | 'resolveGitBashOverride'
+  >
   publishEvent: DeepchatEventPublisher
   applyContentProtection(enabled: boolean): void
   recordActivity(input: SettingsActivityInput): void
@@ -255,7 +258,9 @@ export function createAppSettingsRoutes(deps: {
       settingsUpdateCommandShellRoute.name,
       async (rawInput) => {
         const input = settingsUpdateCommandShellRoute.input.parse(rawInput)
-        if (process.platform === 'win32') await updateDimExecShell(deps.dimHost, input.config)
+        if (process.platform === 'win32') {
+          await updateDimExecShell(deps.dimHost, deps.commandShell, input.config)
+        }
         const config = deps.commandShell.setConfig(input.config)
         const output = settingsUpdateCommandShellRoute.output.parse({ config })
         deps.recordActivity({

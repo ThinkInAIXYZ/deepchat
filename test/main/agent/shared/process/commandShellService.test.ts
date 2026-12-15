@@ -242,6 +242,29 @@ describe('CommandShellService', () => {
     expect(runCommand).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['C:\\Windows\\System32\\bash.exe', 'D:\\Local\\Microsoft\\WindowsApps\\bash.exe'])(
+    'does not launch a Windows WSL alias as Git Bash: %s',
+    async (executable) => {
+      const { service, runCommand } = createHarness({
+        config: { preference: 'git-bash', gitBashExecutableOverride: executable },
+        environment: { SystemRoot: 'C:\\Windows', LOCALAPPDATA: 'D:\\Local' },
+        files: { [executable]: fileStat() }
+      })
+      await expect(service.checkGitBash()).resolves.toMatchObject({ available: false })
+      expect(runCommand).not.toHaveBeenCalled()
+    }
+  )
+
+  it('recognizes Git for Windows reporting cygwin only with an MSYS runtime', async () => {
+    const executable = 'D:\\Portable Git\\bin\\bash.exe'
+    const { service } = createHarness({
+      config: { preference: 'git-bash', gitBashExecutableOverride: executable },
+      files: { [executable]: fileStat() },
+      runCommand: async () => ({ stdout: 'deepchat-bash:5.3.9(1)-release:cygwin:Msys', stderr: '' })
+    })
+    await expect(service.checkGitBash()).resolves.toMatchObject({ available: true, executable })
+  })
+
   it('caches discovery failures briefly and retries after the TTL', async () => {
     let now = 0
     let whereProbeCount = 0
@@ -438,7 +461,7 @@ describe('CommandShellService', () => {
     expect(runCommand).toHaveBeenNthCalledWith(
       3,
       executable,
-      ['-c', 'printf "deepchat-bash:%s:%s" "$BASH_VERSION" "$OSTYPE"'],
+      ['-c', expect.stringContaining('/usr/bin/uname.exe -o')],
       expect.any(Number)
     )
     expect(runCommand).toHaveBeenCalledTimes(3)

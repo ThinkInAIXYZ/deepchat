@@ -272,11 +272,38 @@ for (const [before, after] of [
         return status;
     }
     #[cfg(windows)]
-    let detected = native::detect(env).await;`
+    let detected = native::detect_with_preference(env, explicit.as_deref()).await;`
+  ],
+  [
+    String.raw`                "printf 'DIMCODE_GIT_BASH:%s' \"$MSYSTEM\"",`,
+    `                // usr/bin/bash.exe can run without MSYSTEM. Check the runtime itself.
+                r#"[[ -n $BASH_VERSION ]] || exit 1
+case "$OSTYPE" in
+  msys|msys2) ;;
+  cygwin) [[ $(/usr/bin/uname.exe -o) == Msys ]] || exit 1 ;;
+  *) exit 1 ;;
+esac
+printf 'DIMCODE_GIT_BASH:MSYS'"#,`
   ],
   [
     '        let collected = collect(env);',
-    `        let mut collected = collect(env);
+    `        detect_with_preference(env, None).await
+    }
+
+    pub(super) async fn detect_with_preference(
+        env: &[(OsString, OsString)],
+        explicit: Option<&str>,
+    ) -> Detection {
+        let mut collected = collect(env);
+        // An explicitly selected portable Git need not be on PATH. Apply the
+        // same Git installation checks and bounded probe as for discovered paths.
+        if let Some(path) = explicit.map(Path::new)
+            && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("bash.exe"))
+            && executable(path)
+            && !collected.iter().any(|(found, _)| paths_equal(found, path))
+        {
+            collected.push((path.to_owned(), Edition::GitBash));
+        }
         // A bash.exe on PATH can itself be a WSL launcher. Verify Git Bash
         // before probing it, so discovery never starts a distribution.
         collected.retain(|(path, edition)| {
