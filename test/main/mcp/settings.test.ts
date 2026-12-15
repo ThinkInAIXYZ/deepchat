@@ -193,6 +193,26 @@ describe('McpSettings', () => {
     })
   })
 
+  it('adds the disabled Revenue Scout preset with only read permissions', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    const expectReadOnlyPreset = async (): Promise<void> => {
+      const servers = await helper.getMcpServers()
+      expect(servers['revenue-scout']).toMatchObject({
+        type: 'http',
+        baseUrl: 'https://revenuescout.ai/api/mcp',
+        enabled: false,
+        authorization: { mode: 'interactive', scopes: ['evidence:read', 'leads:read'] }
+      })
+    }
+
+    await expectReadOnlyPreset()
+    mcpStore.set('mcpServers', {})
+    await expectReadOnlyPreset()
+  })
+
   it('keeps an upgraded WebRouter server enabled with its environment', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
