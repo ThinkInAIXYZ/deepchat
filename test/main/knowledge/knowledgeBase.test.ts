@@ -139,7 +139,13 @@ describe('KnowledgeBase file processing', () => {
     const { embeddings, store } = context
     await store.addFile('/tmp/notes.md')
     await vi.waitFor(() => expect(embeddings.getEmbeddings).toHaveBeenCalled())
-    expect(embeddings.getEmbeddings.mock.calls[0][4]).toBe('document')
+    expect(embeddings.getEmbeddings).toHaveBeenCalledWith(
+      'provider-1',
+      'embedding-1',
+      ['A short note.'],
+      expect.any(AbortSignal),
+      { inputType: 'document', dimensions: 2 }
+    )
 
     embeddings.getEmbeddings.mockClear()
     await store.similarityQuery('find me')
@@ -148,8 +154,7 @@ describe('KnowledgeBase file processing', () => {
       'embedding-1',
       ['find me'],
       undefined,
-      'query',
-      expect.any(Number)
+      { inputType: 'query', dimensions: 2 }
     )
   })
 })

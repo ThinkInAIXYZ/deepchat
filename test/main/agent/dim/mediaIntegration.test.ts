@@ -1049,15 +1049,42 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           )
         ).toHaveLength(1)
         const values = Array.from({ length: 35 }, (_, index) => `vector-${index}`)
+        const beforeDocuments = requests.length
         expect(
-          await embedding.getEmbeddings(provider.id, 'text-embedding-3-small', values)
+          await embedding.getEmbeddings(provider.id, 'text-embedding-3-small', values, undefined, {
+            inputType: 'document',
+            dimensions: 2
+          })
         ).toEqual(values.map((_, index) => [1, index]))
+        for (const request of requests
+          .slice(beforeDocuments)
+          .filter((r) => r.url === '/v1/embeddings')) {
+          expect(request.body).toMatchObject({ input_type: 'document', dimensions: 2 })
+        }
         expect(await embedding.getDimensions(provider.id, 'text-embedding-3-small')).toEqual({
           data: { dimensions: 2, normalized: true }
+        })
+        expect(requests.at(-1)?.body).not.toHaveProperty('input_type')
+        expect(requests.at(-1)?.body).not.toHaveProperty('dimensions')
+        await expect(
+          embedding.getEmbeddings(provider.id, 'text-embedding-3-small', ['search'], undefined, {
+            inputType: 'query',
+            dimensions: 3
+          })
+        ).rejects.toThrow('Invalid native embedding dimensions')
+        expect(requests.at(-1)?.body).toMatchObject({
+          input: ['search'],
+          input_type: 'query',
+          dimensions: 3
         })
         const beforeLongInput = requests.filter(
           (request) => request.url === '/v1/embeddings'
         ).length
+        await expect(
+          embedding.getEmbeddings(provider.id, 'text-embedding-3-small', ['invalid'], undefined, {
+            dimensions: 0
+          })
+        ).rejects.toThrow('Embedding dimensions')
         await expect(
           embedding.getEmbeddings(provider.id, 'text-embedding-3-small', ['input-too-long'])
         ).rejects.toThrow('Native embedding request failed')

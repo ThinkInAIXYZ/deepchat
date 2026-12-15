@@ -17,8 +17,7 @@ export function createMemoryProviderBindings(
   return {
     executeWithRateLimit: (providerId, options) =>
       providerRuntime.executeWithRateLimit(providerId, { signal: options.signal }),
-    getEmbeddings: (providerId, modelId, texts, signal, purpose) =>
-      providerRuntime.getEmbeddings(providerId, modelId, texts, signal, purpose),
+    getEmbeddings: (...args) => providerRuntime.getEmbeddings(...args),
     getDimensions: (providerId, modelId, signal) =>
       providerRuntime.getDimensions(providerId, modelId, signal),
     generateText: async (providerId, modelId, prompt, signal) =>

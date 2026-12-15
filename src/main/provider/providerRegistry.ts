@@ -1,7 +1,13 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
-import { LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
+import { DEFAULT_AMUX_BASE_URL, LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
-import { AIRUB_BASE_URL, RUAPI_BASE_URL, XIUAI_BASE_URL } from './defaults'
+import {
+  AIRUB_BASE_URL,
+  ASSETFEED_BASE_URL,
+  HEABSY_BASE_URL,
+  RUAPI_BASE_URL,
+  XIUAI_BASE_URL
+} from './defaults'
 
 export type AiSdkBehaviorPreset =
   | 'openai'
@@ -86,6 +92,7 @@ export interface AiSdkProviderDefinition {
   keyStatusStrategy?: AiSdkKeyStatusStrategy
   routeStrategy?: AiSdkRouteStrategy
   embeddingStrategy?: AiSdkEmbeddingStrategy
+  embeddingOptions?: { inputType?: boolean; dimensions?: boolean }
   providerDbGroup?: string
   providerDbSourceId?: string
   checkModelId?: string
@@ -813,10 +820,20 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'heabsy',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: HEABSY_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'amuxai',
     // /v1/models is public; verify credentials against authenticated GET /v1/usage.
     createDefinition({
       ...OPENAI_BASE,
+      defaultBaseUrl: DEFAULT_AMUX_BASE_URL,
       modelSource: 'amuxai',
       checkStrategy: 'key-status',
       keyStatusStrategy: 'amuxai',
@@ -885,7 +902,10 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     // GET /models is public, so the check sends one authenticated embeddings request instead.
     createDefinition({
       ...OPENAI_BASE,
+      defaultBaseUrl: ASSETFEED_BASE_URL,
+      embeddingOptions: { inputType: true, dimensions: true },
       checkStrategy: 'embed-probe',
+      checkModelId: 'assetfeed/assetfeed-embed-v1.3',
       modelSource: 'assetfeed',
       credentialStrategy: 'api-key'
     })
@@ -1303,4 +1323,8 @@ export function isProviderDbBackedProvider(providerId: string | undefined | null
 
 export function isTextOnlyInputProvider(providerId: string | undefined | null): boolean {
   return PROVIDER_ID_REGISTRY.get(providerId?.trim().toLowerCase() ?? '')?.textOnlyInput === true
+}
+
+export function getSupportedEmbeddingOptions(providerId: string) {
+  return PROVIDER_ID_REGISTRY.get(providerId.trim().toLowerCase())?.embeddingOptions
 }

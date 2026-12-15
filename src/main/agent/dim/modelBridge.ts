@@ -1,6 +1,7 @@
 import type { LLMCoreStreamEvent } from '@shared/types/core/llm-events'
 import type { JsonValue } from '@shared/contracts/json'
 import type { JevJudgmentRequest, JevJudgmentResult } from '@shared/jevProtocol'
+import type { EmbeddingOptions } from '@shared/types/provider'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 import { prepareDimPayload } from './payload'
 
@@ -26,10 +27,6 @@ export interface DimModelParameters {
   maxTokens?: number
   reasoning?: JsonObject
   providerOptions?: JsonObject
-}
-export interface DimEmbeddingOptions {
-  inputType?: 'query' | 'document'
-  dimensions?: number
 }
 export interface DimAuxiliaryReply {
   text: string
@@ -92,7 +89,7 @@ export class DimModelBridge {
     model: DimModelId,
     values: string[],
     signal?: AbortSignal,
-    options: DimEmbeddingOptions = {}
+    options: EmbeddingOptions = {}
   ): Promise<{ vectors: number[][] }> {
     signal?.throwIfAborted()
     const client = await this.host.openConnection()
@@ -106,7 +103,7 @@ export class DimModelBridge {
           model: { ...model },
           values,
           ...(options.inputType ? { inputType: options.inputType } : {}),
-          ...(options.dimensions ? { dimensions: options.dimensions } : {})
+          ...(options.dimensions !== undefined ? { dimensions: options.dimensions } : {})
         },
         30 * 60 * 1000
       )

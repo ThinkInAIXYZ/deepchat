@@ -1,7 +1,7 @@
-import type { LLM_EMBEDDING_ATTRS } from '@shared/types/provider'
+import type { EmbeddingOptions, LLM_EMBEDDING_ATTRS } from '@shared/types/provider'
 import { EMBEDDING_TEST_KEY, isNormalized } from '@/utils/vector'
 import type { DimModelCatalog } from './modelCatalog'
-import type { DimEmbeddingOptions, DimModelBridge } from './modelBridge'
+import type { DimModelBridge } from './modelBridge'
 
 export class DimEmbeddingModels {
   constructor(
@@ -16,7 +16,7 @@ export class DimEmbeddingModels {
     modelId: string,
     texts: string[],
     signal?: AbortSignal,
-    options?: DimEmbeddingOptions
+    options?: EmbeddingOptions
   ): Promise<number[][]> {
     signal?.throwIfAborted()
     if (!texts.length) return []

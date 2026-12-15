@@ -198,8 +198,7 @@ export class KnowledgeBase {
         this.config.embedding.modelId,
         [chunkMsg.content],
         signal,
-        'document',
-        this.config.dimensions
+        { inputType: 'document', dimensions: this.config.dimensions }
       )
 
       if (!vectors || vectors.length === 0) {
@@ -330,8 +329,7 @@ export class KnowledgeBase {
         this.config.embedding.modelId,
         [sanitizeText(key)],
         undefined,
-        'query',
-        this.config.dimensions
+        { inputType: 'query', dimensions: this.config.dimensions }
       )
 
       const queryResults = await this.database.similarityQuery(embedding[0], {

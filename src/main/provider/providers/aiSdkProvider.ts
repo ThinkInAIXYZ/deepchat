@@ -30,11 +30,7 @@ import { getGlobalChatGPTAuth } from '../../provider/auth/chatgpt'
 import { CHATGPT_API_BASE_URL } from '../../provider/auth/chatgpt/constants'
 import type { ProviderLocalePort } from '../ports'
 import type { ProviderTransportKind } from '../providerEndpoints'
-import {
-  normalizeAmuxBaseUrl,
-  normalizeAzureBaseUrl,
-  normalizeGeminiBaseUrl
-} from '../providerEndpoints'
+import { normalizeAzureBaseUrl, normalizeGeminiBaseUrl } from '../providerEndpoints'
 import {
   resolveAiSdkProviderDefinition,
   type AiSdkCredentialStrategy,
@@ -218,10 +214,6 @@ export class AiSdkProvider extends BaseLLMProvider {
 
     if (this.definition.defaultBaseUrl) {
       base.baseUrl = base.baseUrl?.trim() || this.definition.defaultBaseUrl
-    }
-
-    if (base.id.trim().toLowerCase() === 'amuxai') {
-      base.baseUrl = normalizeAmuxBaseUrl(base.baseUrl)
     }
 
     if (shouldUseXaiGrokOAuthFetch(base)) {
@@ -421,6 +413,15 @@ export class AiSdkProvider extends BaseLLMProvider {
       if (
         this.provider.id === 'xiuai' &&
         /image|seedance|minimax-h\d|video|embed/i.test(model.id)
+      ) {
+        continue
+      }
+
+      // Heabsy marks embedding, rerank, speech and transcription models with `type`.
+      if (
+        this.provider.id.trim().toLowerCase() === 'heabsy' &&
+        typeof model.type === 'string' &&
+        model.type !== 'chat'
       ) {
         continue
       }
@@ -1644,13 +1645,7 @@ export class AiSdkProvider extends BaseLLMProvider {
   }
 
   private async fetchAmuxModels(): Promise<MODEL_META[]> {
-    const payload = await this.requestProviderJson<unknown>(
-      `${normalizeAmuxBaseUrl(this.provider.baseUrl)}/models`,
-      { method: 'GET' },
-      this.getModelFetchTimeout(),
-      { providerKind: this.definition.runtimeKind }
-    )
-    const records = toModelRecordArray(payload)
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
     for (const model of records) {
       const modelId = typeof model.id === 'string' ? model.id.trim() : ''
@@ -2140,12 +2135,13 @@ export class AiSdkProvider extends BaseLLMProvider {
         const credentialError = this.validateCredentials('api-key')
         if (credentialError) throw new Error(credentialError)
 
+        const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
         const usage = await this.requestProviderJson<{
           isValid?: unknown
           remaining?: unknown
           balance?: unknown
         } | null>(
-          `${normalizeAmuxBaseUrl(this.provider.baseUrl)}/usage`,
+          `${baseUrl.replace(/\/+$/, '')}/usage`,
           { method: 'GET' },
           this.getModelFetchTimeout()
         )
@@ -2254,56 +2250,37 @@ export class AiSdkProvider extends BaseLLMProvider {
     }
   }
 
-  // Key check only; knowledge-base and memory embeddings go through the native embedding host.
-  public async embedAssetFeed(
-    modelId: string,
-    texts: string[],
-    options: { inputType?: 'query' | 'document'; dimensions?: number; signal?: AbortSignal } = {}
-  ): Promise<number[][]> {
-    const credentialError = this.validateCredentials('api-key')
-    if (credentialError) throw new Error(credentialError)
-    const baseUrl = this.provider.baseUrl.replace(/\/+$/, '')
-    const payload = await this.requestProviderJson<{
-      data?: Array<{ index?: number; embedding?: number[] }>
-    }>(
-      `${baseUrl}/embeddings`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          model: modelId,
-          input: texts,
-          ...(options.dimensions ? { dimensions: options.dimensions } : {}),
-          ...(options.inputType ? { input_type: options.inputType } : {})
-        })
-      },
-      { timeout: 60_000, signal: options.signal }
-    )
-    const rows = [...(payload?.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-    if (rows.length !== texts.length || rows.some((row) => !Array.isArray(row.embedding))) {
-      throw new Error('Invalid AssetFeed embeddings response')
-    }
-    const vectors = rows.map((row) => row.embedding as number[])
-    const expected = options.dimensions ?? vectors[0]?.length
-    if (
-      vectors.some(
-        (vector) =>
-          !vector.length ||
-          vector.length !== expected ||
-          vector.some((value) => !Number.isFinite(value))
-      )
-    )
-      throw new Error('Invalid AssetFeed embedding dimensions')
-    return vectors
-  }
-
   public async check(): Promise<{ isOk: boolean; errorMsg: string | null }> {
     switch (this.definition.checkStrategy) {
-      case 'embed-probe':
+      case 'embed-probe': {
+        const credentialError = this.validateCredentials('api-key')
+        if (credentialError) return { isOk: false, errorMsg: credentialError }
+        const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
+        // Only the fixed credential probe runs here. User text goes through native embeddings.
+        const dimensions = 256
         try {
-          await this.embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['ping'], {
-            inputType: 'query',
-            dimensions: 256
-          })
+          const response = await this.requestProviderJson<{ data?: { embedding?: unknown }[] }>(
+            `${baseUrl.replace(/\/+$/, '')}/embeddings`,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                model: this.definition.checkModelId,
+                input: ['ping'],
+                input_type: 'query',
+                dimensions
+              })
+            },
+            this.getModelFetchTimeout()
+          )
+          const vector = response?.data?.[0]?.embedding
+          if (
+            response?.data?.length !== 1 ||
+            !Array.isArray(vector) ||
+            vector.length !== dimensions ||
+            !vector.every(Number.isFinite)
+          ) {
+            return { isOk: false, errorMsg: 'Invalid embedding response' }
+          }
           return { isOk: true, errorMsg: null }
         } catch (error) {
           const status = error instanceof ProviderHttpError ? error.status : undefined
@@ -2312,9 +2289,12 @@ export class AiSdkProvider extends BaseLLMProvider {
             errorMsg:
               status === 401 || status === 403
                 ? `Authentication failed (HTTP ${status}): check the API key`
-                : toErrorMessage(error, 'Provider check failed')
+                : status
+                  ? `Provider check failed (HTTP ${status})`
+                  : 'Provider check failed'
           }
         }
+      }
       case 'key-status':
         try {
           const keyStatus = await this.getKeyStatus()

@@ -1,6 +1,6 @@
 import { ModelType } from '@shared/model'
 import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
-import { LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
+import { DEFAULT_AMUX_BASE_URL, LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
@@ -8,6 +8,8 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
+export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
+export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -818,11 +820,22 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'heabsy',
+    name: 'Heabsy',
+    baseUrl: HEABSY_BASE_URL,
+    websites: {
+      official: 'https://heabsy.com',
+      apiKey: 'https://platform.heabsy.com/keys',
+      docs: 'https://api.heabsy.com/docs',
+      models: 'https://heabsy.com/models'
+    }
+  },
+  {
     id: 'amuxai',
     name: 'Amux AI',
     apiType: 'openai-completions',
     apiKey: '',
-    baseUrl: 'https://gateway.amux.ai/v1',
+    baseUrl: DEFAULT_AMUX_BASE_URL,
     websites: {
       official: 'https://amux.ai',
       apiKey: 'https://amux.ai/keys',
@@ -892,7 +905,7 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
   {
     id: 'assetfeed',
     name: 'AssetFeed',
-    baseUrl: 'https://api.assetfeed.com/api/v1/models',
+    baseUrl: ASSETFEED_BASE_URL,
     websites: {
       official: 'https://assetfeed.com',
       apiKey: 'https://assetfeed.com/api-keys',

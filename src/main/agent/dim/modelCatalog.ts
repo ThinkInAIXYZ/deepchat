@@ -1,5 +1,9 @@
 import { resolveOpenAICompatibleVideoRequestBodyShape } from '@shared/videoGenerationSettings'
-import { applyRequestParameterPolicy, type ModelRequestPolicy } from '@shared/modelRequestPolicy'
+import {
+  applyRequestParameterPolicy,
+  resolveAnthropicThinking,
+  type ModelRequestPolicy
+} from '@shared/modelRequestPolicy'
 import { createHash, randomUUID } from 'node:crypto'
 import type { JsonValue } from '@shared/contracts/json'
 import type {
@@ -8,7 +12,6 @@ import type {
   ModelConfig,
   VERTEX_PROVIDER
 } from '@shared/types/provider'
-import { getUnqualifiedModelId } from '@shared/modelId'
 import type { ReasoningPortrait } from '@shared/types/model-db'
 import type { SessionGenerationSettings } from '@shared/types/agent-interface'
 import { ModelType } from '@shared/model'
@@ -24,7 +27,6 @@ import { GITHUB_COPILOT_CHAT_HEADERS } from '@/provider/auth/githubCopilotProtoc
 import { resolveVertexSettings } from '@/provider/vertexSettings'
 import { CHATGPT_API_BASE_URL } from '@/provider/auth/chatgpt/constants'
 import {
-  normalizeAmuxBaseUrl,
   normalizeAnthropicBaseUrl,
   normalizeAzureBaseUrl,
   normalizeGeminiBaseUrl,
@@ -537,7 +539,6 @@ export class DimModelCatalog {
           : '')
     ).replace(/\/+$/, '')
     if (isChatGPT(provider)) baseUrl = CHATGPT_API_BASE_URL
-    if (isAmuxAi(provider)) baseUrl = normalizeAmuxBaseUrl(provider.baseUrl)
     if (kind === 'gemini') baseUrl = normalizeGeminiBaseUrl(provider.baseUrl)
     if (kind === 'anthropic' && !baseUrl.endsWith('/messages'))
       baseUrl = normalizeAnthropicBaseUrl(provider.baseUrl)
@@ -601,9 +602,6 @@ export class DimModelCatalog {
 
 function isChatGPT(provider: LLM_PROVIDER): boolean {
   return provider.id === 'chatgpt' || provider.apiType === 'chatgpt'
-}
-function isAmuxAi(provider: LLM_PROVIDER): boolean {
-  return provider.id.trim().toLowerCase() === 'amuxai'
 }
 function isBedrock(provider: LLM_PROVIDER): boolean {
   return provider.apiType === 'aws-bedrock' || provider.id === 'aws-bedrock'
@@ -760,41 +758,19 @@ export function dimModelParameters(
         ...(settings.topP === undefined ? {} : { topP: settings.topP }),
         maxTokens: settings.maxTokens
       }
-  const { reasoningEffort: effort, reasoningVisibility, thinkingBudget: budget } = settings
   if (providerKind === 'anthropic') {
-    const bareModelId = getUnqualifiedModelId(modelId)
-    const miniMaxM4 = bareModelId === 'minimax-m4'
-    const miniMax = miniMaxM4 || /^minimax-m3(?:[.-]|$)/.test(bareModelId)
-    const adaptive = miniMax || reasoningPortrait?.mode === 'effort'
-    const alwaysOn =
-      miniMaxM4 ||
-      (adaptive &&
-        reasoningPortrait?.defaultEnabled === true &&
-        reasoningPortrait.effortOptions?.includes('none') === false)
-    const disabled = effort === 'none' || (budget === 0 && !miniMaxM4)
-    const thinking: JsonObject | undefined =
-      disabled && !alwaysOn
-        ? { type: 'disabled' }
-        : adaptive && (miniMax || alwaysOn || effort || budget || reasoningVisibility)
-          ? { type: 'adaptive' }
-          : budget !== undefined && budget > 0
-            ? { type: 'enabled', budgetTokens: budget }
-            : undefined
-    const effectiveEffort = disabled
-      ? alwaysOn && effort && !miniMaxM4
-        ? reasoningPortrait?.effort
-        : undefined
-      : effort
+    const { thinking, effort } = resolveAnthropicThinking(modelId, reasoningPortrait, settings)
     return applyModelSamplingPolicy(
       {
         ...parameters,
-        ...(effectiveEffort ? { reasoning: { effort: effectiveEffort } } : {}),
+        ...(effort ? { reasoning: { effort } } : {}),
         ...(thinking ? { providerOptions: { anthropic: { thinking } } } : {})
       },
       requestPolicy
     )
   }
 
+  const { reasoningEffort: effort, reasoningVisibility, thinkingBudget: budget } = settings
   const gemini = providerKind === 'gemini' || providerKind === 'vertex'
   const bedrock = providerKind === 'aws-bedrock' || providerKind === 'amazon-bedrock'
   const reasoning: JsonObject = {}

@@ -447,6 +447,17 @@ const DEFAULT_MCP_SERVERS = {
         'User-Agent': 'deepchat-mcp'
       }
     },
+    eventtia: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Manage events, attendees, registrations, agendas, check-ins and payments in Eventtia. Sign in with your Eventtia account in the browser (OAuth); no API key needed. Docs: https://www.eventtia.com/mcp-server/',
+      icons: '📅',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://connect-mcp.eventtia.com/mcp'
+    },
     tinyfish: {
       command: '',
       args: [],
@@ -457,6 +468,29 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://agent.tinyfish.ai/mcp'
+    },
+    searchapi: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'SearchApi MCP: live search results from Google (web, Maps, Shopping, Flights, News, Scholar), Bing, YouTube, Amazon and other sources, one tool per source. Sign in with your SearchApi account in the browser (OAuth); no API key needed. Choose which sources to expose, or create a token for the X-MCP-Token header, at https://www.searchapi.io/mcp_integrations. Docs: https://www.searchapi.io/integrations/mcp',
+      icons: '🔍',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://www.searchapi.io/mcp'
+    },
+    'revenue-scout': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Revenue Scout MCP: read saved prospect records and evidence in your workspace. Sign in with your Revenue Scout account in the browser (OAuth). Prospect discovery can use credits. Docs: https://revenuescout.ai/product/agents',
+      icons: '🔎',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://revenuescout.ai/api/mcp',
+      authorization: { mode: 'interactive', scopes: ['leads:read', 'evidence:read'] }
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false

@@ -24,6 +24,7 @@ import type { ChatMessage } from '@shared/types/core/chat-message'
 import type { LLMCoreStreamEvent } from '@shared/types/core/llm-events'
 import type { MCPToolDefinition } from '@shared/types/core/mcp'
 import type {
+  EmbeddingOptions,
   KeyStatus,
   LLMResponse,
   LLM_EMBEDDING_ATTRS,
@@ -65,7 +66,11 @@ import type {
   AcpProviderAdminPort,
   ProviderLocalePort
 } from './ports'
-import { type AiSdkCheckStrategy, resolveAiSdkProviderDefinition } from './providerRegistry'
+import {
+  type AiSdkCheckStrategy,
+  getSupportedEmbeddingOptions,
+  resolveAiSdkProviderDefinition
+} from './providerRegistry'
 import { PROVIDER_CONNECTION_TIMEOUT_MS } from './providerService'
 import { AcpProvider } from './providers/acpProvider'
 import { checkVertexCredentials, vertexCredentialCheckUrl } from './vertexCheck'
@@ -535,7 +540,10 @@ export class ProviderRuntime
       scope?: 'provider' | 'acp-direct'
     }
   ): Promise<void> {
-    await this.rateLimitManager.executeWithRateLimit(providerId, options)
+    await this.rateLimitManager.executeWithRateLimit(
+      this.resolveEmbeddingProviderId(providerId),
+      options
+    )
   }
 
   async generateCompletion(
@@ -1047,25 +1055,33 @@ export class ProviderRuntime
   pullOllamaModels(providerId: string, modelName: string): Promise<boolean> {
     return this.ollamaManager.pullOllamaModels(providerId, modelName)
   }
+
+  private resolveEmbeddingProviderId(providerId: string): string {
+    const presetId = providerId.trim().toLowerCase()
+    if (presetId === providerId || !getSupportedEmbeddingOptions(presetId)) return providerId
+
+    // Never switch accounts when a separate case variant exists, even if it is disabled.
+    const hasVariant = this.providerSettings
+      .getProviders()
+      .some(({ id }) => id !== presetId && id.trim().toLowerCase() === presetId)
+    return hasVariant ? providerId : presetId
+  }
+
   async getEmbeddings(
     providerId: string,
     modelId: string,
     texts: string[],
     signal?: AbortSignal,
-    purpose?: 'query' | 'document',
-    dimensions?: number
+    options?: EmbeddingOptions
   ): Promise<number[][]> {
-    // Only AssetFeed reads input_type and dimensions; other APIs may reject unknown fields.
-    const isAssetFeed = providerId.trim().toLowerCase() === 'assetfeed'
-    const options = isAssetFeed ? { inputType: purpose, dimensions } : undefined
-    // The native lookup compares IDs exactly; AssetFeed is stored as 'assetfeed'.
-    return this.requireNativeEmbedding().getEmbeddings(
-      isAssetFeed ? 'assetfeed' : providerId,
-      modelId,
-      texts,
-      signal,
-      options
-    )
+    const id = this.resolveEmbeddingProviderId(providerId)
+    const supported = getSupportedEmbeddingOptions(id)
+    const request = options &&
+      supported && {
+        inputType: supported.inputType ? options.inputType : undefined,
+        dimensions: supported.dimensions ? options.dimensions : undefined
+      }
+    return this.requireNativeEmbedding().getEmbeddings(id, modelId, texts, signal, request)
   }
 
   async getDimensions(
@@ -1073,7 +1089,11 @@ export class ProviderRuntime
     modelId: string,
     signal?: AbortSignal
   ): Promise<{ data: LLM_EMBEDDING_ATTRS; errorMsg?: string }> {
-    return this.requireNativeEmbedding().getDimensions(providerId, modelId, signal)
+    return this.requireNativeEmbedding().getDimensions(
+      this.resolveEmbeddingProviderId(providerId),
+      modelId,
+      signal
+    )
   }
 
   async syncModelScopeMcpServers(

@@ -1695,6 +1695,50 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['heabsy', '', 'https://api.heabsy.com/v1/models'],
+    ['heabsy', 'https://proxy.test/heabsy/v1/', 'https://proxy.test/heabsy/v1/models'],
+    ['Heabsy', '', 'https://api.heabsy.com/v1/models']
+  ])('resolves the key-gated Heabsy chat catalog for %j %j', async (id, baseUrl, expectedUrl) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'heabsy')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'qwen38', object: 'model', owned_by: 'heabsy' },
+          { id: 'deepseek-v4.1-flash', object: 'model', owned_by: 'heabsy' },
+          { id: 'qwen3-embedding-8b', object: 'model', owned_by: 'heabsy', type: 'embedding' },
+          { id: 'qwen3-reranker-0.6b', object: 'model', owned_by: 'heabsy', type: 'rerank' },
+          { id: 'kokoro-82m', object: 'model', owned_by: 'heabsy', type: 'speech' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'qwen38', providerId: id }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: id })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()
@@ -1789,6 +1833,7 @@ describe('basic API-key provider registrations', () => {
     expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
       runtimeKind: 'openai-compatible',
       modelSource: 'assetfeed',
+      embeddingOptions: { inputType: true, dimensions: true },
       checkStrategy: 'embed-probe',
       credentialStrategy: 'api-key'
     })
@@ -1846,29 +1891,16 @@ describe('basic API-key provider registrations', () => {
       expect(JSON.parse(init.body as string)).toMatchObject({
         model: 'assetfeed/assetfeed-embed-v1.3',
         input: ['ping'],
+        input_type: 'query',
         dimensions: 256
       })
     })
 
-    it('rejects vectors of the wrong length, empty or non-finite', async () => {
-      const provider = makeProvider()
-      for (const embedding of [[1], [], [1, null]]) {
-        global.fetch = vi.fn(async () =>
-          Response.json({ data: [{ index: 0, embedding }] })
-        ) as unknown as typeof fetch
-        await expect(
-          provider.embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['x'], { dimensions: 2 })
-        ).rejects.toThrow('Invalid AssetFeed embedding dimensions')
+    it('rejects malformed credential probe responses', async () => {
+      for (const embedding of [[], [1], [...Array(255).fill(1), null]]) {
+        global.fetch = vi.fn(async () => Response.json({ data: [{ embedding }] }))
+        await expect(makeProvider().check()).resolves.toMatchObject({ isOk: false })
       }
-      const fetchMock = vi.fn(async () =>
-        Response.json({ data: [{ index: 0, embedding: [1, 2] }] })
-      )
-      global.fetch = fetchMock as unknown as typeof fetch
-      await provider.embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['x'], { dimensions: 2 })
-      const body = JSON.parse(
-        (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string
-      )
-      expect(body.dimensions).toBe(2)
     })
 
     it('reports an authentication error for an invalid key', async () => {
@@ -1880,26 +1912,6 @@ describe('basic API-key provider registrations', () => {
       expect(result.isOk).toBe(false)
       expect(result.errorMsg).toContain('Authentication failed')
       expect(result.errorMsg).toContain('401')
-    })
-
-    it.each([
-      ['query', 'query'],
-      ['document', 'document'],
-      [undefined, undefined]
-    ] as const)('sends input_type %s', async (purpose, expected) => {
-      const fetchMock = vi.fn(async () =>
-        Response.json({ data: [{ index: 0, embedding: [1, 2] }] })
-      )
-      global.fetch = fetchMock as unknown as typeof fetch
-
-      const vectors = await makeProvider().embedAssetFeed('assetfeed/assetfeed-embed-v1.3', ['x'], {
-        inputType: purpose
-      })
-      expect(vectors).toEqual([[1, 2]])
-      const body = JSON.parse(
-        (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string
-      )
-      expect(body.input_type).toBe(expected)
     })
   })
 

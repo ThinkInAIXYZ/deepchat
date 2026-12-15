@@ -24,7 +24,9 @@ describe('createMemoryProviderBindings', () => {
     const signal = new AbortController().signal
 
     await bindings.executeWithRateLimit('provider', { signal, purpose: 'decision' })
-    await bindings.getEmbeddings('provider', 'embedding-model', ['value'], signal, 'query')
+    await bindings.getEmbeddings('provider', 'embedding-model', ['value'], signal, {
+      inputType: 'query'
+    })
     await bindings.getDimensions('provider', 'embedding-model', signal)
     await expect(bindings.generateText('provider', 'text-model', 'prompt', signal)).resolves.toBe(
       'generated'
@@ -36,7 +38,7 @@ describe('createMemoryProviderBindings', () => {
       'embedding-model',
       ['value'],
       signal,
-      'query'
+      { inputType: 'query' }
     )
     expect(providerRuntime.getDimensions).toHaveBeenCalledWith(
       'provider',
