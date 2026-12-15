@@ -447,6 +447,17 @@ const DEFAULT_MCP_SERVERS = {
         'User-Agent': 'deepchat-mcp'
       }
     },
+    eventtia: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Manage events, attendees, registrations, agendas, check-ins and payments in Eventtia. Sign in with your Eventtia account in the browser (OAuth); no API key needed. Docs: https://www.eventtia.com/mcp-server/',
+      icons: '📅',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://connect-mcp.eventtia.com/mcp'
+    },
     tinyfish: {
       command: '',
       args: [],
