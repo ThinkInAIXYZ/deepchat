@@ -5,9 +5,17 @@
       class="sm:max-w-[500px] max-h-[80vh] overflow-hidden flex flex-col"
     >
       <DialogHeader>
-        <DialogTitle>{{ t('settings.provider.dialog.modelCheck.title') }}</DialogTitle>
+        <DialogTitle>{{
+          providerOnly
+            ? t('settings.provider.connectionEditor.test')
+            : t('settings.provider.dialog.modelCheck.title')
+        }}</DialogTitle>
         <DialogDescription>
-          {{ t('settings.provider.dialog.modelCheck.description') }}
+          {{
+            providerOnly
+              ? (providerStore.providers.find((p) => p.id === providerId)?.name ?? providerId)
+              : t('settings.provider.dialog.modelCheck.description')
+          }}
         </DialogDescription>
       </DialogHeader>
 
@@ -16,7 +24,7 @@
           isChecking
             ? t('settings.provider.dialog.modelCheck.checking')
             : result?.isOk
-              ? t('settings.provider.dialog.modelCheck.success')
+              ? successMessage
               : ''
         }}
       </p>
@@ -29,9 +37,7 @@
         >
           <div class="flex items-center">
             <Icon icon="lucide:check-circle" class="w-5 h-5 text-green-600 mr-2 shrink-0" />
-            <span class="text-green-800 font-medium">{{
-              t('settings.provider.dialog.modelCheck.success')
-            }}</span>
+            <span class="text-green-800 font-medium">{{ successMessage }}</span>
           </div>
         </div>
         <div
@@ -44,7 +50,13 @@
           <div class="flex items-start">
             <Icon icon="lucide:x-circle" class="w-5 h-5 text-red-600 mr-2 mt-0.5 shrink-0" />
             <div class="text-red-800 min-w-0 flex-1">
-              <div class="font-medium">{{ t('settings.provider.dialog.modelCheck.failed') }}</div>
+              <div class="font-medium">
+                {{
+                  providerOnly
+                    ? t('settings.provider.dialog.verify.failed')
+                    : t('settings.provider.dialog.modelCheck.failed')
+                }}
+              </div>
               <div class="text-sm mt-1 break-words whitespace-pre-wrap overflow-y-auto max-h-40">
                 {{ result.errorMsg }}
               </div>
@@ -54,7 +66,7 @@
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto">
-        <div v-if="!hasModels && !result" class="py-6">
+        <div v-if="!allModels.length && !result" class="py-6">
           <div class="text-center text-muted-foreground">
             <Icon icon="lucide:info" class="w-8 h-8 mx-auto mb-2" />
             <p>{{ t('settings.provider.dialog.modelCheck.noModels') }}</p>
@@ -151,9 +163,9 @@
         </DcButton>
         <DcButton
           data-testid="model-check-submit"
-          v-if="hasModels"
+          v-if="allModels.length"
           type="button"
-          :disabled="!selectedModelId || isChecking"
+          :disabled="(hasModels && !selectedModel) || isChecking"
           @click="handleCheck"
         >
           <Spinner v-if="isChecking" data-icon="inline-start" />
@@ -214,7 +226,7 @@ const enabledOnly = ref(true)
 const result = ref<{ isOk: boolean; errorMsg: string | null } | null>(null)
 let checkVersion = 0
 
-const availableModels = computed(() => {
+const allModels = computed(() => {
   const providerModels = modelStore.allProviderModels.find((p) => p.providerId === props.providerId)
   const customModels = modelStore.customModels.find((p) => p.providerId === props.providerId)
   const models = new Map(
@@ -223,15 +235,20 @@ const availableModels = computed(() => {
       model
     ])
   )
-  return [...models.values()].filter((model) => !model.type || model.type === ModelType.Chat)
+  return [...models.values()]
 })
 
-const hasEnabledModels = computed(
-  () =>
-    modelStore.allProviderModels
-      .find((provider) => provider.providerId === props.providerId)
-      ?.models.some((model) => model.enabled) ?? false
+const availableModels = computed(() =>
+  allModels.value.filter((model) => !model.type || model.type === ModelType.Chat)
 )
+const hasModels = computed(() => availableModels.value.length > 0)
+const providerOnly = computed(() => !hasModels.value && allModels.value.length > 0)
+const successMessage = computed(() =>
+  providerOnly.value
+    ? t('settings.provider.dialog.verify.success')
+    : t('settings.provider.dialog.modelCheck.success')
+)
+const hasEnabledModels = computed(() => availableModels.value.some((model) => model.enabled))
 
 const visibleModels = computed(() => {
   const query = keyword.value.trim().toLowerCase()
@@ -259,8 +276,6 @@ watch(
   () => props.providerId,
   () => resetDialog()
 )
-
-const hasModels = computed(() => availableModels.value.length > 0)
 
 watch(
   () => props.open,
@@ -302,18 +317,14 @@ const closeDialog = () => {
 }
 
 const handleCheck = async () => {
-  if (
-    isChecking.value ||
-    !availableModels.value.some((model) => model.id === selectedModelId.value)
-  )
-    return
+  if (isChecking.value || (!providerOnly.value && !selectedModel.value)) return
   const version = ++checkVersion
 
   try {
     isChecking.value = true
     result.value = null
 
-    const checkResult = await providerStore.checkProvider(props.providerId, selectedModelId.value)
+    const checkResult = await providerStore.checkProvider(props.providerId, selectedModel.value?.id)
     if (version === checkVersion) result.value = checkResult
   } catch (error) {
     if (version !== checkVersion) return

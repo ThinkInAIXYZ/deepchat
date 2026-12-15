@@ -8,6 +8,7 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
+export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
 export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 
 const xiaomiTokenPlanWebsites = {
@@ -899,6 +900,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://cysuo.com/docs/userguide/apikey',
       docs: 'https://cysuo.com/docs/api-reference/guide',
       models: 'https://cysuo.com/model-market'
+    }
+  },
+  {
+    id: 'assetfeed',
+    name: 'AssetFeed',
+    baseUrl: ASSETFEED_BASE_URL,
+    websites: {
+      official: 'https://assetfeed.com',
+      apiKey: 'https://assetfeed.com/api-keys',
+      docs: 'https://assetfeed.com/models/embeddings/api',
+      models: 'https://assetfeed.com/models'
     }
   },
   {

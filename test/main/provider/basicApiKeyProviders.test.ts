@@ -1826,6 +1826,95 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('lists only embedding and rerank models for AssetFeed', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'assetfeed',
+      embeddingOptions: { inputType: true, dimensions: true },
+      checkStrategy: 'embed-probe',
+      credentialStrategy: 'api-key'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'assetfeed/assetfeed-rerank-v1', object: 'model', owned_by: 'assetfeed' },
+          { id: 'assetfeed/assetfeed-ocr-v1', object: 'model', owned_by: 'assetfeed' },
+          { id: 'assetfeed/assetfeed-embed-v1.3', object: 'model', owned_by: 'assetfeed' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({
+        id: 'assetfeed/assetfeed-rerank-v1',
+        providerId: 'assetfeed',
+        type: 'rerank'
+      }),
+      expect.objectContaining({
+        id: 'assetfeed/assetfeed-embed-v1.3',
+        providerId: 'assetfeed',
+        type: 'embedding'
+      })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.assetfeed.com/api/v1/models/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
+  describe('AssetFeed embeddings', () => {
+    const makeProvider = () => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'assetfeed')!
+      return new AiSdkProvider({ ...defaults, apiKey: 'test-key' }, createProviderSettings())
+    }
+
+    it('checks the key with an authenticated embeddings request', async () => {
+      const fetchMock = vi.fn(async () =>
+        Response.json({ data: [{ index: 0, embedding: Array(256).fill(0.1) }] })
+      )
+      global.fetch = fetchMock as unknown as typeof fetch
+
+      await expect(makeProvider().check()).resolves.toEqual({ isOk: true, errorMsg: null })
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+      expect(url).toBe('https://api.assetfeed.com/api/v1/models/embeddings')
+      expect(init.method).toBe('POST')
+      expect(init.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer test-key' }))
+      expect(JSON.parse(init.body as string)).toMatchObject({
+        model: 'assetfeed/assetfeed-embed-v1.3',
+        input: ['ping'],
+        input_type: 'query',
+        dimensions: 256
+      })
+    })
+
+    it('rejects malformed credential probe responses', async () => {
+      for (const embedding of [[], [1], [...Array(255).fill(1), null]]) {
+        global.fetch = vi.fn(async () => Response.json({ data: [{ embedding }] }))
+        await expect(makeProvider().check()).resolves.toMatchObject({ isOk: false })
+      }
+    })
+
+    it('reports an authentication error for an invalid key', async () => {
+      global.fetch = vi.fn(
+        async () => new Response('{"error":"invalid api key"}', { status: 401 })
+      ) as unknown as typeof fetch
+
+      const result = await makeProvider().check()
+      expect(result.isOk).toBe(false)
+      expect(result.errorMsg).toContain('Authentication failed')
+      expect(result.errorMsg).toContain('401')
+    })
+  })
+
   it('checks scoped Lazu keys against the authenticated catalog without generating text', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'lazu')!
     const config = { ...defaults, apiKey: 'scoped-key' }

@@ -30,7 +30,9 @@ async function setup(
   vi.resetModules()
   const checkProvider = vi.fn().mockResolvedValue({ isOk: true, errorMsg: null })
   vi.doMock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-  vi.doMock('@/stores/providerStore', () => ({ useProviderStore: () => ({ checkProvider }) }))
+  vi.doMock('@/stores/providerStore', () => ({
+    useProviderStore: () => ({ providers: [{ id: 'p1', name: 'Fixture' }], checkProvider })
+  }))
   vi.doMock('@/stores/modelStore', () => ({
     useModelStore: () => ({
       allProviderModels: [{ providerId: 'p1', models: providerModels }],
@@ -127,5 +129,25 @@ describe('text model checks', () => {
     expect(optionIds()).toEqual(['gpt-4o-mini'])
     await wrapper.get('[data-testid="model-check-search"]').setValue('deepseek-chat')
     expect(optionIds()).toEqual(['deepseek-chat'])
+  })
+
+  it.each(['catalog', 'custom'])('checks the provider for non-chat %s models', async (source) => {
+    const models = [{ id: 'embed', name: 'Embedding', type: ModelType.Embedding }]
+    const { wrapper, checkProvider } =
+      source === 'catalog' ? await setup(models, []) : await setup([], models)
+    expect(wrapper.text()).toContain('Fixture')
+    expect(wrapper.find('[data-testid="model-check-select"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="model-check-submit"]').trigger('click')
+    await flushPromises()
+    expect(checkProvider).toHaveBeenLastCalledWith('p1', undefined)
+    expect(wrapper.get('[data-testid="model-check-result"]').text()).toContain(
+      'settings.provider.dialog.verify.success'
+    )
+  })
+
+  it('keeps the empty state when the provider has no models', async () => {
+    const { wrapper } = await setup([], [])
+    expect(wrapper.text()).toContain('settings.provider.dialog.modelCheck.noModels')
+    expect(wrapper.find('[data-testid="model-check-submit"]').exists()).toBe(false)
   })
 })

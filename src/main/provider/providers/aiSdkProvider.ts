@@ -755,6 +755,24 @@ export class AiSdkProvider extends BaseLLMProvider {
             description: typeof model.description === 'string' ? model.description : undefined
           }))
       }
+      case 'assetfeed': {
+        // The catalog also lists an OCR model served only through non-streaming
+        // chat completions; it cannot back a chat session, so it is not listed.
+        const response = await this.fetchOpenAIModelRecords({
+          timeout: this.getModelFetchTimeout()
+        })
+        return response.flatMap((model): MODEL_META[] => {
+          const id = typeof model.id === 'string' ? model.id : ''
+          const type = id.includes('embed')
+            ? ModelType.Embedding
+            : id.includes('rerank')
+              ? ModelType.Rerank
+              : undefined
+          return type
+            ? [{ id, name: id, group: type, providerId: this.provider.id, isCustom: false, type }]
+            : []
+        })
+      }
       case 'greenpt': {
         const response = await this.fetchOpenAIModelRecords({
           timeout: this.getModelFetchTimeout()
@@ -2234,6 +2252,49 @@ export class AiSdkProvider extends BaseLLMProvider {
 
   public async check(): Promise<{ isOk: boolean; errorMsg: string | null }> {
     switch (this.definition.checkStrategy) {
+      case 'embed-probe': {
+        const credentialError = this.validateCredentials('api-key')
+        if (credentialError) return { isOk: false, errorMsg: credentialError }
+        const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
+        // Only the fixed credential probe runs here. User text goes through native embeddings.
+        const dimensions = 256
+        try {
+          const response = await this.requestProviderJson<{ data?: { embedding?: unknown }[] }>(
+            `${baseUrl.replace(/\/+$/, '')}/embeddings`,
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                model: this.definition.checkModelId,
+                input: ['ping'],
+                input_type: 'query',
+                dimensions
+              })
+            },
+            this.getModelFetchTimeout()
+          )
+          const vector = response?.data?.[0]?.embedding
+          if (
+            response?.data?.length !== 1 ||
+            !Array.isArray(vector) ||
+            vector.length !== dimensions ||
+            !vector.every(Number.isFinite)
+          ) {
+            return { isOk: false, errorMsg: 'Invalid embedding response' }
+          }
+          return { isOk: true, errorMsg: null }
+        } catch (error) {
+          const status = error instanceof ProviderHttpError ? error.status : undefined
+          return {
+            isOk: false,
+            errorMsg:
+              status === 401 || status === 403
+                ? `Authentication failed (HTTP ${status}): check the API key`
+                : status
+                  ? `Provider check failed (HTTP ${status})`
+                  : 'Provider check failed'
+          }
+        }
+      }
       case 'key-status':
         try {
           const keyStatus = await this.getKeyStatus()

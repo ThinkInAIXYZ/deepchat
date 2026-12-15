@@ -1,7 +1,13 @@
 import type { LLM_PROVIDER } from '@shared/types/provider'
 import { DEFAULT_AMUX_BASE_URL, LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
-import { AIRUB_BASE_URL, HEABSY_BASE_URL, RUAPI_BASE_URL, XIUAI_BASE_URL } from './defaults'
+import {
+  AIRUB_BASE_URL,
+  ASSETFEED_BASE_URL,
+  HEABSY_BASE_URL,
+  RUAPI_BASE_URL,
+  XIUAI_BASE_URL
+} from './defaults'
 
 export type AiSdkBehaviorPreset =
   | 'openai'
@@ -20,6 +26,7 @@ export type AiSdkModelSourceStrategy =
   | 'cloudgpu'
   | 'obscurify'
   | 'genmagic'
+  | 'assetfeed'
   | 'lazu'
   | 'uncensoredlabs'
   | 'impact-relay'
@@ -68,6 +75,7 @@ export type AiSdkCheckStrategy =
   | 'key-status'
   | 'generate-text'
   | 'vertex-credentials'
+  | 'embed-probe'
 
 export type AiSdkCredentialStrategy = 'none' | 'api-key' | 'anthropic' | 'vertex' | 'bedrock'
 
@@ -887,6 +895,19 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       ...OPENAI_BASE,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'assetfeed',
+    // GET /models is public, so the check sends one authenticated embeddings request instead.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: ASSETFEED_BASE_URL,
+      embeddingOptions: { inputType: true, dimensions: true },
+      checkStrategy: 'embed-probe',
+      checkModelId: 'assetfeed/assetfeed-embed-v1.3',
+      modelSource: 'assetfeed',
+      credentialStrategy: 'api-key'
     })
   ],
   [
