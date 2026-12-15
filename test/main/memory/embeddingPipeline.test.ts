@@ -44,7 +44,9 @@ describe('MemoryService.processPendingEmbeddings (batch + fairness)', () => {
 
     expect(repo.getById('b-1')?.status).toBe('embedded')
     expect(repo.getById('a-0')?.status).toBe('pending_embedding')
-    expect(getEmbeddings.mock.calls[0][2]).toEqual(['b redis'])
+    expect(getEmbeddings).toHaveBeenCalledWith('p', 'm', ['b redis'], expect.any(AbortSignal), {
+      inputType: 'document'
+    })
   })
 })
 
@@ -484,7 +486,7 @@ describe('MemoryService embedding reindex (T5, AC-3.x)', () => {
       'm',
       ['memory warmup'],
       expect.any(AbortSignal),
-      { inputType: 'document' }
+      { inputType: 'query' }
     )
     await waitForMemoryCondition(() => spy.mock.calls.length > 0)
     expect(spy).toHaveBeenCalledWith('a', true)
