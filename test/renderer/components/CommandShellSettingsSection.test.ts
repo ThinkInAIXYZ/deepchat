@@ -192,6 +192,21 @@ describe('CommandShellSettingsSection', () => {
     expect(settingsClient.updateCommandShell).not.toHaveBeenCalled()
   })
 
+  it('distinguishes a failed WSL check from a confirmed unavailable distribution', async () => {
+    const { wrapper, settingsClient } = await setup({
+      config: { preference: 'wsl' },
+      checkError: new Error('Could not reach the host')
+    })
+    const status = wrapper.get('[data-testid="command-shell-status"]')
+    expect(status.text()).toBe('settings.common.commandShell.wslCheckFailed')
+    settingsClient.checkCommandShell.mockResolvedValue({
+      wsl: { supported: true, available: false, error: 'unavailable' }
+    })
+    await wrapper.get('[data-testid="command-shell-refresh"]').trigger('click')
+    await flushPromises()
+    expect(status.text()).toBe('settings.common.commandShell.wslUnavailable')
+  })
+
   it('keeps the Windows shell and shows the reason when dim rejects WSL', async () => {
     const { wrapper } = await setup({
       config: { preference: 'cmd' },

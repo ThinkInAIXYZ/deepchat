@@ -15,6 +15,7 @@
       "wslScope": "Yalnızca yerleşik ajan WSL kullanır. Harici ajanlar Windows’un otomatik olarak seçtiği kabuğu kullanır.",
       "wslChecking": "Varsayılan WSL dağıtımı denetleniyor…",
       "wslAvailable": "Varsayılan dağıtım ({distribution}) kullanılabilir.",
+      "wslCheckFailed": "WSL kullanılabilirliği kontrol edilemedi.",
       "wslUnavailable": "Varsayılan WSL dağıtımı kullanılamıyor. bash içeren bir dağıtım yükleyin veya bir Windows kabuğu seçin.",
       "bash": "Bash",
       "zsh": "Zsh",

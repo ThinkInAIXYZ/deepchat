@@ -15,6 +15,7 @@
       "wslScope": "Tylko wbudowany agent korzysta z WSL. Agenci zewnętrzni korzystają z powłoki wybranej automatycznie przez Windows.",
       "wslChecking": "Sprawdzanie domyślnej dystrybucji WSL…",
       "wslAvailable": "Domyślna dystrybucja ({distribution}) jest dostępna.",
+      "wslCheckFailed": "Nie udało się sprawdzić dostępności WSL.",
       "wslUnavailable": "Domyślna dystrybucja WSL jest niedostępna. Zainstaluj dystrybucję z bash lub wybierz powłokę Windows.",
       "bash": "Bash",
       "zsh": "Zsh",

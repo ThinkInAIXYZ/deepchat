@@ -15,6 +15,7 @@
       "wslScope": "يستخدم الوكيل المدمج وحده WSL. يستخدم الوكلاء الخارجيون الصدفة التي يختارها Windows تلقائيًا.",
       "wslChecking": "جارٍ التحقق من توزيعة WSL الافتراضية…",
       "wslAvailable": "التوزيعة الافتراضية ({distribution}) متاحة.",
+      "wslCheckFailed": "تعذّر التحقق من توفر WSL.",
       "wslUnavailable": "توزيعة WSL الافتراضية غير متاحة. ثبّت توزيعة تتضمن bash أو اختر صدفة Windows.",
       "bash": "Bash",
       "zsh": "Zsh",

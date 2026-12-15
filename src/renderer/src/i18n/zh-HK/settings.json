@@ -15,6 +15,7 @@
       "wslScope": "只有內置 Agent 會使用 WSL。外部 Agent 使用 Windows 自動選擇的 Shell。",
       "wslChecking": "正在檢查預設的 WSL 發行版…",
       "wslAvailable": "預設發行版 {distribution} 可用。",
+      "wslCheckFailed": "無法檢查 WSL 是否可用。",
       "wslUnavailable": "無法使用預設的 WSL 發行版。請安裝包含 bash 的發行版，或改用 Windows Shell。",
       "bash": "Bash",
       "zsh": "Zsh",

@@ -15,6 +15,7 @@
       "wslScope": "Hanya agen bawaan yang menggunakan WSL. Agen eksternal menggunakan shell yang dipilih Windows secara otomatis.",
       "wslChecking": "Memeriksa distribusi WSL bawaan…",
       "wslAvailable": "Distribusi bawaan ({distribution}) tersedia.",
+      "wslCheckFailed": "Ketersediaan WSL tidak dapat diperiksa.",
       "wslUnavailable": "Distribusi WSL bawaan tidak tersedia. Instal distribusi yang menyertakan bash atau pilih shell Windows.",
       "bash": "Bash",
       "zsh": "Zsh",

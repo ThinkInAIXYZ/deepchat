@@ -15,6 +15,7 @@
       "wslScope": "Apenas o agente integrado usa o WSL. Os agentes externos usam o shell que o Windows seleciona automaticamente.",
       "wslChecking": "Verificando a distribuição padrão do WSL…",
       "wslAvailable": "A distribuição padrão ({distribution}) está disponível.",
+      "wslCheckFailed": "Não foi possível verificar a disponibilidade do WSL.",
       "wslUnavailable": "A distribuição padrão do WSL não está disponível. Instale uma distribuição com bash ou escolha um shell do Windows.",
       "bash": "Bash",
       "zsh": "Zsh",

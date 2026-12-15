@@ -15,6 +15,7 @@
       "wslScope": "רק הסוכן המובנה משתמש ב-WSL. סוכנים חיצוניים משתמשים במעטפת שנבחרת אוטומטית על ידי Windows.",
       "wslChecking": "מתבצעת בדיקה של הפצת ברירת המחדל של WSL…",
       "wslAvailable": "הפצת ברירת המחדל ({distribution}) זמינה.",
+      "wslCheckFailed": "לא ניתן לבדוק את הזמינות של WSL.",
       "wslUnavailable": "הפצת ברירת המחדל של WSL אינה זמינה. יש להתקין הפצה שכוללת bash או לבחור מעטפת של Windows.",
       "bash": "Bash",
       "zsh": "Zsh",

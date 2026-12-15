@@ -15,6 +15,7 @@
       "wslScope": "ᠵᠥᠪᠬᠡᠨ ᠳᠣᠲᠣᠭᠠᠳᠤ Agent WSL ᠢ ᠬᠡᠷᠡᠭᠯᠡᠨ᠎ᠡ᠃ ᠭᠠᠳᠠᠭᠠᠳᠤ Agent Windows ᠤᠨ ᠠᠦᠢᠲ᠋ᠣ᠋ ᠪᠠᠷ ᠰᠣᠩᠭᠣᠭᠰᠠᠨ Shell ᠢ ᠬᠡᠷᠡᠭᠯᠡᠨ᠎ᠡ᠃",
       "wslChecking": "WSL ᠤᠨ ᠠᠩᠬᠠᠨ ᠤ ᠬᠤᠪᠢᠶᠠᠷᠢ ᠶᠢ ᠪᠠᠢᠴᠠᠭᠠᠵᠤ ᠪᠠᠶᠢᠨ᠎ᠠ…",
       "wslAvailable": "ᠠᠩᠬᠠᠨ ᠤ ᠬᠤᠪᠢᠶᠠᠷᠢ {distribution} ᠶᠢ ᠬᠡᠷᠡᠭᠯᠡᠵᠦ ᠪᠣᠯᠣᠨ᠎ᠠ᠃",
+      "wslCheckFailed": "WSL ᠶᠢᠨ ᠪᠠᠢ᠌ᠬᠤ ᠡᠰᠡᠬᠦ ᠶᠢ ᠰᠢᠯᠭᠠᠵᠤ ᠳᠡᠢᠯᠦᠭᠰᠡᠨ ᠦᠭᠡᠢ ᠃",
       "wslUnavailable": "WSL ᠤᠨ ᠠᠩᠬᠠᠨ ᠤ ᠬᠤᠪᠢᠶᠠᠷᠢ ᠶᠢ ᠬᠡᠷᠡᠭᠯᠡᠬᠦ ᠠᠷᠭ᠎ᠠ ᠦᠭᠡᠢ᠃ bash ᠲᠠᠢ ᠬᠤᠪᠢᠶᠠᠷᠢ ᠰᠠᠭᠤᠯᠭᠠᠬᠤ ᠪᠤᠶᠤ Windows ᠤᠨ Shell ᠢ ᠰᠣᠩᠭᠣᠨ᠎ᠠ ᠤᠤ᠃",
       "bash": "Bash",
       "zsh": "Zsh",
