@@ -1154,6 +1154,7 @@ export class ToolManager {
 
         this.scheduleComputerUsePreviewAfterClick({
           client: targetClient,
+          computerUseScope,
           toolCall,
           toolName: originalName,
           args: preparedArgs.args,
@@ -1332,6 +1333,7 @@ export class ToolManager {
 
   private scheduleComputerUsePreviewAfterClick(input: {
     client: McpClient
+    computerUseScope?: string
     toolCall: MCPToolCall
     toolName: string
     args: Record<string, unknown>
@@ -1342,7 +1344,6 @@ export class ToolManager {
     if (
       input.toolName !== 'click' ||
       input.response.isError === true ||
-      resolvePluginToolPolicy(input.client.serverName, 'get_window_state').decision !== 'allow' ||
       !this.computerUsePreviewObserver?.shouldCaptureAfterClick
     ) {
       return
@@ -1352,6 +1353,12 @@ export class ToolManager {
     const pid = this.readPositiveIntegerArg(input.args.pid)
     const windowId = this.readPositiveIntegerArg(input.args.window_id)
     if (!clickCall || pid == null || windowId == null) {
+      return
+    }
+    // An eligible, same-window preview stays in the host. Explicit model reads still require consent.
+    const policy = resolvePluginToolPolicy(input.client.serverName, 'get_window_state')
+    const scope = input.computerUseScope
+    if (policy.decision !== 'allow' && !(scope && policy.managed && policy.decision === 'ask')) {
       return
     }
 
@@ -1374,16 +1381,25 @@ export class ToolManager {
       toolName: 'get_window_state',
       args: {
         pid,
-        window_id: windowId
+        window_id: windowId,
+        ...(scope ? { include_screenshot: true } : {})
       }
     }
-    void this.captureComputerUsePreviewSnapshot(input.client, snapshotCall, input.signal)
+    if (scope && input.args.include_screenshot === true) {
+      if (!input.signal?.aborted) {
+        this.notifyComputerUsePreview('started', snapshotCall)
+        this.notifyComputerUsePreview('completed', snapshotCall, input.response)
+      }
+      return
+    }
+    void this.captureComputerUsePreviewSnapshot(input.client, snapshotCall, input.signal, scope)
   }
 
   private async captureComputerUsePreviewSnapshot(
     client: McpClient,
     call: ComputerUsePreviewCall,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    computerUseScope?: string
   ): Promise<void> {
     let started = false
     try {
@@ -1398,9 +1414,13 @@ export class ToolManager {
         this.getCatalogTool(client.serverName, 'get_window_state'),
         signal
       )
-      const result = signal
-        ? await client.callTool('get_window_state', call.args, { signal })
-        : await client.callTool('get_window_state', call.args)
+      const result =
+        signal || computerUseScope
+          ? await client.callTool('get_window_state', call.args, {
+              ...(signal ? { signal } : {}),
+              ...(computerUseScope ? { computerUseScope, computerUsePreview: true } : {})
+            })
+          : await client.callTool('get_window_state', call.args)
       signal?.throwIfAborted()
       this.notifyComputerUsePreview(
         'completed',

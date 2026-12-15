@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { CUA_PLUGIN_ID } from '@shared/types/plugin'
 import { ToolManager, type ComputerUsePreviewObserver } from '@/mcp/toolManager'
@@ -983,8 +983,14 @@ describe('ToolManager', () => {
     ])
   })
 
-  it('refreshes PiP after a trusted click without exposing or awaiting the private snapshot', async () => {
-    let snapshotPolicy: 'allow' | 'ask' = 'allow'
+  it.each(['darwin', 'linux'])('keeps trusted click previews private on %s', async (platform) => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { ...original, value: platform })
+    onTestFinished(() => {
+      Object.defineProperty(process, 'platform', original)
+    })
+    const mac = platform === 'darwin'
+    let snapshotPolicy: 'allow' | 'ask' | 'deny' = mac ? 'ask' : 'allow'
     vi.spyOn(toolPolicyStore, 'resolvePluginToolPolicy').mockImplementation(
       (_serverId, toolName) => ({
         managed: toolName === 'get_window_state',
@@ -1103,10 +1109,21 @@ describe('ToolManager', () => {
       })
     )
     await vi.waitFor(() => expect(client.callTool).toHaveBeenCalledTimes(2))
-    expect(client.callTool).toHaveBeenNthCalledWith(2, 'get_window_state', {
+    const snapshotArgs = {
       pid: 12,
-      window_id: 34
-    })
+      window_id: 34,
+      ...(mac ? { include_screenshot: true } : {})
+    }
+    if (mac) {
+      const scope = client.callTool.mock.calls[0][2].computerUseScope
+      expect(scope).toMatch(/^[a-f0-9]{64}$/)
+      expect(client.callTool).toHaveBeenNthCalledWith(2, 'get_window_state', snapshotArgs, {
+        computerUseScope: scope,
+        computerUsePreview: true
+      })
+    } else {
+      expect(client.callTool).toHaveBeenNthCalledWith(2, 'get_window_state', snapshotArgs)
+    }
     expect(observer.shouldCaptureAfterClick).toHaveBeenCalledWith(
       expect.objectContaining({
         toolCallId: 'cua-click-1',
@@ -1119,10 +1136,7 @@ describe('ToolManager', () => {
       expect.objectContaining({
         toolCallId: 'cua-click-1:pip-snapshot',
         toolName: 'get_window_state',
-        args: {
-          pid: 12,
-          window_id: 34
-        }
+        args: snapshotArgs
       })
     )
     expect(observer.completed).not.toHaveBeenCalled()
@@ -1188,7 +1202,7 @@ describe('ToolManager', () => {
     )
     expect(publishEvent).toHaveBeenCalledTimes(2)
 
-    snapshotPolicy = 'ask'
+    snapshotPolicy = mac ? 'deny' : 'ask'
     const guardedResult = await manager.callTool(
       {
         id: 'cua-click-3',

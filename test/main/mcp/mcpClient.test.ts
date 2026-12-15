@@ -685,6 +685,22 @@ describe('McpClient Runtime Command Processing Tests', () => {
       return client
     }
 
+    it('keeps private preview scope outside model-controlled tool arguments', async () => {
+      const call = vi.fn().mockResolvedValue({ content: [] })
+      const client = configureConnectedClient(call)
+      const args = { pid: 12, window_id: 34, include_screenshot: true }
+      const scope = 'a'.repeat(64)
+      await client.callTool('get_window_state', args, {
+        computerUseScope: scope,
+        computerUsePreview: true
+      })
+      expect(call.mock.calls[0][0]).toEqual({
+        name: 'get_window_state',
+        arguments: args,
+        _meta: { 'deepchat.dev/scope': scope, 'deepchat.dev/preview': true }
+      })
+    })
+
     it('rejects promptly when cancellation lands during connection setup', async () => {
       const sdkCallTool = vi.fn()
       const client = configureConnectedClient(sdkCallTool)

@@ -5,6 +5,11 @@ import ScreenCaptureKit
 
 enum ComputerUseError: String, Error {
   case recording, accessibility, inputMonitoring, unavailable, changed, ambiguousScroll, invalid, interrupted
+  case graphemeTooLong = "type_text exceeds 20 UTF-16 code units in one grapheme"
+}
+
+struct IncompleteInputCleanup: Error {
+  let cause: Error
 }
 
 /// Pin both the window number and process start time. Never re-resolve an app by name.
@@ -48,34 +53,62 @@ struct ComputerWindow: Sendable {
   var sameProcess: Bool { Self.startTime(pid) == launched }
 
   /// For a pointer event, also reject another window of this process covering the point.
-  func checkIdentity(at point: CGPoint? = nil, scrolling: Bool = false) throws {
-    let options: CGWindowListOption = point == nil ? .optionIncludingWindow : .optionOnScreenOnly
+  func checkIdentity(at point: CGPoint? = nil, scrolling: Bool = false, keyboard: Bool = false) throws {
+    let single = point == nil && !keyboard
+    let options: CGWindowListOption = single ? .optionIncludingWindow : .optionOnScreenOnly
     guard sameProcess,
-      let windows = CGWindowListCopyWindowInfo(options, point == nil ? id : kCGNullWindowID)
+      let windows = CGWindowListCopyWindowInfo(options, single ? id : kCGNullWindowID)
         as? [[String: Any]]
     else { throw ComputerUseError.changed }
-    try Self.validate(windows, pid: pid, id: id, bounds: bounds, at: point, scrolling: scrolling)
+    try Self.validate(windows, pid: pid, id: id, bounds: bounds, at: point, scrolling: scrolling, keyboard: keyboard)
   }
 
   static func validate(_ windows: [[String: Any]], pid: pid_t, id: CGWindowID, bounds: CGRect,
-    at point: CGPoint?, scrolling: Bool) throws {
+    at point: CGPoint?, scrolling: Bool, keyboard: Bool = false) throws {
     let owned = windows.filter { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
     // Scroll wheel events discard window-number fields. A process with two visible
     // windows could route the event to the other window even with a valid location.
     if scrolling, owned.contains(where: {
       $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowNumber as String] as? CGWindowID != id
     }) { throw ComputerUseError.ambiguousScroll }
+    var found = false
     for row in owned {
       guard let raw = row[kCGWindowBounds as String] as? NSDictionary,
         let rect = CGRect(dictionaryRepresentation: raw)
       else { throw ComputerUseError.changed }
+      if keyboard {
+        if row[kCGWindowNumber as String] as? CGWindowID == id {
+          found = rect == bounds && row[kCGWindowIsOnscreen as String] as? Bool == true
+        } else if rect == bounds {
+          throw ComputerUseError.changed
+        }
+        continue
+      }
       if let point, !rect.contains(point) { continue }
       guard row[kCGWindowNumber as String] as? CGWindowID == id, rect == bounds,
         row[kCGWindowIsOnscreen as String] as? Bool == true
       else { throw ComputerUseError.changed }
       return
     }
-    throw ComputerUseError.changed
+    guard found else { throw ComputerUseError.changed }
+  }
+
+  // The release is window-local. Only the original window may receive it, even after a move.
+  func checkMouseRelease(at local: CGPoint) throws {
+    guard sameProcess,
+      let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+    else { throw ComputerUseError.changed }
+    try Self.validateRelease(windows, pid: pid, id: id, local: local)
+  }
+
+  static func validateRelease(_ windows: [[String: Any]], pid: pid_t, id: CGWindowID, local: CGPoint) throws {
+    guard let target = windows.first(where: {
+      $0[kCGWindowNumber as String] as? CGWindowID == id && $0[kCGWindowOwnerPID as String] as? pid_t == pid
+    }), let raw = target[kCGWindowBounds as String] as? NSDictionary,
+      let current = CGRect(dictionaryRepresentation: raw)
+    else { throw ComputerUseError.changed }
+    let point = CGPoint(x: current.minX + local.x, y: current.minY + local.y)
+    try validate(windows, pid: pid, id: id, bounds: current, at: point, scrolling: false)
   }
 
   func capture() async throws -> (frame: ComputerFrame, image: Data) {
@@ -124,9 +157,15 @@ struct ComputerWindow: Sendable {
       let parent = focused.child(kAXWindowAttribute), CFEqual(parent, window),
       let windows = app.attribute(kAXWindowsAttribute) as? [AXUIElement]
     else { throw ComputerUseError.changed }
-    let matches = windows.filter { $0.windowFrame == bounds }
-    guard matches.count == 1, CFEqual(matches[0], window) else { throw ComputerUseError.changed }
+    try Self.validateFocus(windows.map(\.windowFrame), focused: windows.firstIndex { CFEqual($0, window) },
+      bounds: bounds)
     return focused
+  }
+
+  static func validateFocus(_ frames: [CGRect?], focused: Int?, bounds: CGRect) throws {
+    // An unreadable AX window could be the selected Quartz window. Do not discard it.
+    guard let focused, !frames.contains(nil), frames.indices.filter({ frames[$0] == bounds }) == [focused]
+    else { throw ComputerUseError.changed }
   }
 }
 
@@ -160,7 +199,7 @@ struct ComputerFrame: Sendable {
   let height: Int
 
   @MainActor
-  func apply(_ request: InputRequest) async throws -> (frame: ComputerFrame, image: Data)? {
+  func apply(_ request: InputRequest) async throws -> Result<(frame: ComputerFrame, image: Data), Error>? {
     let input = try ComputerInput(request, windowID: window.id, bounds: window.bounds,
       width: width, height: height)
     guard AXIsProcessTrusted(), CGPreflightPostEventAccess()
@@ -185,44 +224,52 @@ struct ComputerFrame: Sendable {
       if event.type == .scrollWheel { return event.location }
       return CGPoint(x: window.bounds.minX + event.location.x, y: window.bounds.minY + event.location.y)
     }
-    defer {
-      if delivered < input.events.count, window.sameProcess {
-        for release in input.releases(after: delivered) {
+    do {
+      for event in input.events {
+        try check()
+        switch event.type {
+        case .keyDown, .keyUp, .flagsChanged:
+          if event.type == .keyDown || focus == nil {
+            let current = try window.keyboardFocus()
+            if let focus, !CFEqual(focus, current) { throw ComputerUseError.changed }
+            focus = current
+          }
+          try window.checkIdentity(keyboard: true)
+        default:
+          try window.checkIdentity(at: screenPoint(event), scrolling: request.action == .scroll)
+        }
+        try check()
+        event.postToPid(window.pid)
+        delivered += 1
+        if request.action == .drag, event.type == .leftMouseDown || event.type == .leftMouseDragged {
+          try await Task.sleep(for: .milliseconds(event.type == .leftMouseDown ? 50 : 12))
+        } else {
+          await Task.yield()
+        }
+      }
+    } catch let cause {
+      do {
+        for release in try input.releases(after: delivered) {
+          guard window.sameProcess else { throw ComputerUseError.changed }
           if release.type == .leftMouseUp || release.type == .rightMouseUp {
-            guard (try? window.checkIdentity(at: screenPoint(release))) != nil else { continue }
+            try window.checkMouseRelease(at: release.location)
           }
           release.postToPid(window.pid)
         }
+      } catch {
+        throw IncompleteInputCleanup(cause: cause)
       }
-    }
-
-    for event in input.events {
-      try check()
-      switch event.type {
-      case .keyDown, .keyUp, .flagsChanged:
-        if event.type == .keyDown || focus == nil {
-          let current = try window.keyboardFocus()
-          if let focus, !CFEqual(focus, current) { throw ComputerUseError.changed }
-          focus = current
-        }
-        try window.checkIdentity()
-      default:
-        try window.checkIdentity(at: screenPoint(event), scrolling: request.action == .scroll)
-      }
-      try check()
-      event.postToPid(window.pid)
-      delivered += 1
-      if request.action == .drag, event.type == .leftMouseDown || event.type == .leftMouseDragged {
-        try await Task.sleep(for: .milliseconds(event.type == .leftMouseDown ? 50 : 12))
-      } else {
-        await Task.yield()
-      }
+      throw cause
     }
     guard request.include_screenshot == true else { return nil }
-    try await Task.sleep(for: .milliseconds(220))
-    try check()
-    let after = try await window.capture()
-    try check()
-    return after
+    do {
+      try await Task.sleep(for: .milliseconds(220))
+      try check()
+      let after = try await window.capture()
+      try check()
+      return .success(after)
+    } catch {
+      return .failure(error)
+    }
   }
 }

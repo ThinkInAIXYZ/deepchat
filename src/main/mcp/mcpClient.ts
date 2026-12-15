@@ -1499,7 +1499,12 @@ export class McpClient {
   async callTool(
     toolName: string,
     args: Record<string, unknown>,
-    options?: { signal?: AbortSignal; toolDefinition?: Tool; computerUseScope?: string }
+    options?: {
+      signal?: AbortSignal
+      toolDefinition?: Tool
+      computerUseScope?: string
+      computerUsePreview?: boolean
+    }
   ): Promise<ToolCallResult> {
     try {
       options?.signal?.throwIfAborted()
@@ -1514,7 +1519,12 @@ export class McpClient {
         name: toolName,
         arguments: args,
         ...(options?.computerUseScope
-          ? { _meta: { 'deepchat.dev/scope': options.computerUseScope } }
+          ? {
+              _meta: {
+                'deepchat.dev/scope': options.computerUseScope,
+                ...(options.computerUsePreview ? { 'deepchat.dev/preview': true } : {})
+              }
+            }
           : {})
       }
       const toolDefinition =

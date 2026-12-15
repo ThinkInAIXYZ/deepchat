@@ -7,7 +7,7 @@ final class ComputerUse {
   private static let version = "1.0.0"
   private let tools = ComputerTools()
   private var initialized = false
-  private var active: (id: NSObject, task: Task<Void, Never>)?
+  private var active: (id: NSObject, task: Task<Void, Never>, preview: Bool)?
   private var closing = false
 
   private static func write(_ object: JSON) {
@@ -75,22 +75,35 @@ final class ComputerUse {
     case "tools/list" where initialized:
       reply(["tools": InputRequest.Action.allCases.map { $0.descriptor(live: true) }])
     case "tools/call" where initialized:
-      guard active == nil else { return fail(-32000, "Computer Use is busy") }
+      let preview = params["name"] as? String == InputRequest.Action.observe.rawValue &&
+        (params["_meta"] as? JSON)?["deepchat.dev/preview"] as? Bool == true
+      let previous = active
+      if let previous {
+        guard previous.preview, !preview, previous.id != id else { return fail(-32000, "Computer Use is busy") }
+        previous.task.cancel()
+      }
       active = (id, Task {
+        await previous?.task.value
         defer {
-          active = nil
-          if closing { exit(0) }
+          if active?.id == id {
+            active = nil
+            if closing { exit(0) }
+          }
         }
         do {
           let result = try await tools.call(params)
-          try Task.checkCancellation()
+          // A cancelled follow-up capture cannot undo an already posted action.
+          if (result["structuredContent"] as? JSON)?["delivery"] == nil { try Task.checkCancellation() }
           reply(result)
         } catch {
-          let code = Task.isCancelled ? "interrupted" : (error as? ComputerUseError)?.rawValue ?? "unavailable"
+          let cleanup = error as? IncompleteInputCleanup
+          let cause = cleanup?.cause ?? error
+          let code = Task.isCancelled ? "interrupted" : (cause as? ComputerUseError)?.rawValue ?? "unavailable"
+          let warning = cleanup == nil ? "" : " Input cleanup incomplete. A key or mouse button may still be pressed."
           reply(["isError": true, "content": [["type": "text",
-            "text": "Computer Use failed (\(code)). Verify state before any further input."]]])
+            "text": "Computer Use failed (\(code)).\(warning) Verify state before any further input."]]])
         }
-      })
+      }, preview)
     default: fail(-32601, "Unsupported method")
     }
   }

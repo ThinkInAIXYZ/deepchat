@@ -68,7 +68,7 @@ final class ComputerInput {
       }
       for character in text {
         let units = character.utf16
-        guard units.count <= 20 else { throw ComputerUseError.invalid }
+        guard units.count <= 20 else { throw ComputerUseError.graphemeTooLong }
         if buffer.count + units.count > 20 { try flush() }
         buffer.append(contentsOf: units)
       }
@@ -129,7 +129,7 @@ final class ComputerInput {
 
   /// A shortcut releases its keys in reverse order, including flagsChanged events.
   /// Unicode chunks are independent down/up pairs. Never finish an interrupted drag.
-  func releases(after count: Int) -> [CGEvent] {
+  func releases(after count: Int) throws -> [CGEvent] {
     guard count > 0, count < events.count else { return [] }
     switch action {
     case .press, .hotkey:
@@ -138,9 +138,8 @@ final class ComputerInput {
       return count.isMultiple(of: 2) ? [] : [events[count]]
     default:
       let last = events[count - 1]
-      guard [.leftMouseDown, .rightMouseDown, .leftMouseDragged].contains(last.type),
-        let release = last.copy()
-      else { return [] }
+      guard [.leftMouseDown, .rightMouseDown, .leftMouseDragged].contains(last.type) else { return [] }
+      guard let release = last.copy() else { throw ComputerUseError.unavailable }
       release.type = last.type == .rightMouseDown ? .rightMouseUp : .leftMouseUp
       return [release]
     }

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -112,6 +113,24 @@ describe('build-cua-plugin-runtime', () => {
       } finally {
         await client.close()
       }
+    },
+    90000
+  )
+
+  it.runIf(process.platform === 'darwin')(
+    'rejects ambiguous keyboard targets, unsafe releases and oversized graphemes',
+    () => {
+      const executable = path.join(tempRoot, 'cua-input-checks')
+      execFileSync('xcrun', [
+        '--sdk', 'macosx', 'swiftc', '-parse-as-library',
+        '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx14.0`,
+        'plugins/cua/build/macos/ComputerInput.swift',
+        'plugins/cua/build/macos/ComputerWindow.swift',
+        'plugins/cua/build/macos/ComputerTools.swift',
+        'test/main/scripts/fixtures/CuaInputChecks.swift',
+        '-o', executable
+      ])
+      execFileSync(executable)
     },
     90000
   )

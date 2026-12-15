@@ -30,7 +30,9 @@ struct InputRequest: Decodable {
       case .scroll:
         return ("Scroll by pixels at (x,y). Positive dx goes right and dy goes down.",
           point + ["dx", "dy"], image)
-      case .type: return ("Type up to 2000 UTF-8 bytes into the focused control.", input + ["text"], image)
+      case .type:
+        return ("Type up to 2000 UTF-8 bytes into the focused control. Each grapheme is limited to 20 UTF-16 code units.",
+          input + ["text"], image)
       case .press, .hotkey: return ("Press a key or chord, e.g. return or cmd+a.", input + ["keys"], image)
       }
     }
@@ -107,6 +109,7 @@ final class ComputerTools {
   }
 
   private var snapshots: [String: Snapshot] = [:]
+  private var pendingPreview: (scope: String, window: ComputerWindow)?
 
   private func result(_ fields: JSON, image: Data? = nil) throws -> JSON {
     let text = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
@@ -122,6 +125,9 @@ final class ComputerTools {
       let args = (params["arguments"] ?? JSON()) as? JSON
     else { throw ComputerUseError.invalid }
     let request = try action.decode(args)
+    let meta = params["_meta"] as? JSON
+    let isPreview = meta?["deepchat.dev/preview"] as? Bool == true
+    guard !isPreview || action == .observe else { throw ComputerUseError.invalid }
     try Task.checkCancellation()
     switch action {
     case .request, .check:
@@ -164,13 +170,24 @@ final class ComputerTools {
     }
 
     guard let pid = request.pid, let id = request.window_id,
-      let scope = (params["_meta"] as? JSON)?["deepchat.dev/scope"] as? String,
+      let scope = meta?["deepchat.dev/scope"] as? String,
       scope.utf8.count == 64, scope.allSatisfy(\.isHexDigit)
     else { throw ComputerUseError.invalid }
+    // A private preview can only read the window just clicked. It cannot issue a snapshot.
+    let preview = pendingPreview
+    pendingPreview = nil
+    if isPreview {
+      guard request.include_screenshot == true,
+        let preview, preview.scope == scope, preview.window.pid == pid, preview.window.id == id
+      else { throw ComputerUseError.changed }
+      try await Task.sleep(for: .milliseconds(220))
+      let image = try await preview.window.capture().image
+      return try result(["pid": pid, "window_id": id], image: image)
+    }
     snapshots = snapshots.filter { $0.value.created.duration(to: .now) < .seconds(120) }
     let previous = snapshots.removeValue(forKey: scope)
     var fields: JSON = ["pid": pid, "window_id": id]
-    let capture: (frame: ComputerFrame, image: Data)?
+    let capture: (frame: ComputerFrame, image: Data)
     if action == .observe {
       guard let window = try await ComputerWindow.choices().first(where: { $0.pid == pid && $0.id == id })
       else { throw ComputerUseError.unavailable }
@@ -180,14 +197,25 @@ final class ComputerTools {
     } else {
       guard let previous, previous.id == request.snapshot_id, previous.frame.window.pid == pid,
         previous.frame.window.id == id else { throw ComputerUseError.changed }
-      capture = try await previous.frame.apply(request)
+      let outcome = try await previous.frame.apply(request)
       fields["effect"] = "unverifiable"
       fields["route"] = "synthetic_events"
       fields["delivery"] = ["mode": "background", "delivered_count": 1] as JSON
+      switch outcome {
+      case .success(let after): capture = after
+      case .failure(let error):
+        fields["screenshot"] = ["status": "failed",
+          "reason": (error as? ComputerUseError)?.rawValue ?? "unavailable"]
+        fields["message"] = "Input events were posted. Verify state before any further input."
+        return try result(fields)
+      case nil:
+        if action == .click { pendingPreview = (scope, previous.frame.window) }
+        return try result(fields)
+      }
     }
 
     try Task.checkCancellation()
-    guard let (frame, image) = capture else { return try result(fields) }
+    let (frame, image) = capture
     if snapshots.count >= 8, let oldest = snapshots.min(by: { $0.value.created < $1.value.created }) {
       snapshots.removeValue(forKey: oldest.key)
     }
