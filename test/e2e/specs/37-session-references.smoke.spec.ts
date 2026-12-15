@@ -446,6 +446,8 @@ test('session references survive drafts and retrieve evidence without injecting 
     await app.page.screenshot({ path: resolve(artifacts, 'composer-review-edit-material.png') })
     await attachmentEditor.press('ControlOrMeta+Enter')
     await expect(attachmentEditor).toHaveCount(0)
+    // The editor closes optimistically. Wait for the replacement turn to finish before reading storage.
+    await expect(app.page.getByTestId('message-activity-indicator')).toHaveCount(0)
     await expect(app.page.getByTestId('chat-page-shell')).toHaveAttribute(
       'data-generating',
       'false'

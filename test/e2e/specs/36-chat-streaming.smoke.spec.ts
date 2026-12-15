@@ -96,13 +96,15 @@ test('local streaming preserves an editable composer and completes the response 
           choices: [{ index: 0, delta: { content }, finish_reason: finishReason }]
         })}\n\n`
       )
-    emit(markdown)
-    if (streamCount === 0) appendFirstResponse = emit
     streamedInputs.push(JSON.stringify(input.messages))
     streamCount += 1
-    if (streamCount === 1) await released
-    else if (streamCount === 2) await followupReleased
-    else if (streamCount === 3) await regenerationReleased
+    if (streamCount === 3) await regenerationReleased
+    if (response.destroyed) return
+    emit(markdown)
+    if (streamCount === 1) {
+      appendFirstResponse = emit
+      await released
+    } else if (streamCount === 2) await followupReleased
     else if (streamedInputs.at(-1)?.includes(backgroundPrompt)) await backgroundReleased
     if (!response.destroyed) {
       emit('\n\nStream complete.', 'stop')
@@ -281,6 +283,8 @@ test('local streaming preserves an editable composer and completes the response 
         ])
         expect(streamCount).toBe(3)
         await expect(shell.getByTestId('chat-message-assistant')).toHaveCount(2)
+        await expect(reply.getByTestId('message-activity-indicator')).toBeVisible()
+        await expect(reply.locator('[data-message-content]')).toHaveText('')
         releaseRegeneration()
       }
       await expect(reply).not.toHaveAttribute('data-message-id', previousReplyId)

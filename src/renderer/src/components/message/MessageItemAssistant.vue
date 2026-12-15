@@ -149,7 +149,7 @@
               @continue="handleGuardStopContinue"
             />
             <div
-              v-if="currentMessage.status === 'pending' || isRegenerating"
+              v-if="currentMessage.status === 'pending'"
               class="flex h-4 items-center self-start"
               data-testid="message-activity-indicator"
               aria-hidden="true"
@@ -162,7 +162,7 @@
             </div>
           </div>
           <MessageToolbar
-            :loading="message.status === 'pending' || isRegenerating"
+            :loading="message.status === 'pending'"
             :usage="message.usage"
             :is-assistant="true"
             :current-variant-index="currentVariantIndex"
@@ -312,7 +312,6 @@ const props = defineProps<{
   useLegacyActions?: boolean
   isInGeneratingThread?: boolean
   isStreamingMessage?: boolean
-  isRegenerating?: boolean
   showTrace?: boolean
   isReadOnly?: boolean
   disableMarkdownVirtualization?: boolean

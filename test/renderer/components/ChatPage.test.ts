@@ -389,6 +389,7 @@ const setup = async (options: SetupOptions = {}) => {
     default: defineComponent({
       name: 'MessageList',
       props: {
+        saveEdit: Function,
         messages: {
           type: Array,
           required: true
@@ -1151,10 +1152,46 @@ describe('ChatPage', () => {
       'false'
     )
     expect(status.text()).toBe('chat.toolCall.subagents.status.running')
+    expect(wrapper.getComponent({ name: 'MessageList' }).props('messages')).toMatchObject([
+      { role: 'assistant', status: 'pending', content: [] }
+    ])
 
     retry.resolve({ accepted: false })
     await flushPromises()
     expect(status.text()).toBe('chat.notify.generationComplete')
+    expect(wrapper.get('.message-list-stub').text()).toContain('thinking')
+    wrapper.unmount()
+  })
+
+  it('shows the edited prompt and one empty reply before saving or retrying finishes', async () => {
+    const { wrapper, sessionClient } = await setup({
+      activeSessionPatch: { providerId: 'openai' },
+      messages: [
+        { ...buildSteerMessage('Original'), status: 'sent', metadata: '{}' },
+        { ...buildAssistantMessage([{ type: 'content', content: 'Old reply' }]), orderSeq: 3 },
+        { ...buildSteerMessage('Later'), id: 'u2', orderSeq: 4 }
+      ]
+    })
+    const save = createDeferred<void>()
+    const retry = createDeferred<{ accepted: true }>()
+    sessionClient.editUserMessage.mockReturnValueOnce(save.promise)
+    sessionClient.retryMessage.mockReturnValueOnce(retry.promise)
+    const list = wrapper.getComponent({ name: 'MessageList' })
+    const result = list.props('saveEdit')({ messageId: 'steer-user-1', text: 'Edited' })
+    await flushPromises()
+    expect(sessionClient.retryMessage).not.toHaveBeenCalled()
+    expect(list.props('messages')).toMatchObject([
+      { role: 'user', content: { text: 'Edited' } },
+      { role: 'assistant', status: 'pending', content: [] }
+    ])
+    const pendingRow = list.get('.message-item-stub:last-child').element
+    save.resolve()
+    await flushPromises()
+    expect(sessionClient.retryMessage).toHaveBeenCalledWith('s1', 'steer-user-1')
+    expect(list.get('.message-item-stub:last-child').element).toBe(pendingRow)
+    expect(list.text()).toBe('Edited')
+    retry.resolve({ accepted: true })
+    expect(await result).toBe(true)
     wrapper.unmount()
   })
 

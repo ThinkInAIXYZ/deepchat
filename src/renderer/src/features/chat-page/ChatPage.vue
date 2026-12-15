@@ -125,8 +125,7 @@
               :conversation-id="props.sessionId"
               :ephemeral-rate-limit-block="ephemeralRateLimitBlock"
               :ephemeral-rate-limit-message-id="ephemeralRateLimitMessageId"
-              :is-generating="isGenerating || isRetryingAttachments"
-              :regenerating-message-id="regeneratingMessageId"
+              :is-generating="isGenerating || isRetryingAttachments || isRegenerating"
               :streaming-message-id="streamingMessageId"
               :trace-message-ids="traceMessageIds"
               :is-read-only="isReadOnlySession"
@@ -687,7 +686,7 @@ function connectChatGeometryObserver(): void {
   if (!viewport || !messageRoot) return
 
   viewportResizeObserver = new ResizeObserver(() => {
-    if (!regeneratingMessageId.value) chatScrollController.notifyViewportResize()
+    chatScrollController.notifyViewportResize()
     scheduleScrollMetricsRead()
   })
   viewportResizeObserver.observe(viewport)
@@ -699,7 +698,6 @@ function scrollDomToBottom(reason: ChatScrollReason): void {
 }
 
 function scrollToBottom(force = false, reason: ChatScrollReason = 'auto-follow') {
-  if (reason === 'auto-follow' && regeneratingMessageId.value) return
   if (!force && !isBottomFollowingMode()) {
     return
   }
@@ -967,7 +965,7 @@ const {
   ephemeralRateLimitMessageId,
   createPendingAssistantPlaceholder,
   clearPendingAssistantPlaceholder,
-  regeneratingMessageId,
+  isRegenerating,
   resetForSessionChange: resetDisplayMessagesForSessionChange
 } = useDisplayMessages({
   sessionId: () => props.sessionId,
@@ -1212,14 +1210,18 @@ const traceMessageIds = computed(() =>
 
 watch(
   [
+    isRegenerating,
     () => messageStore.messageIds.length,
     () => messageStore.currentStreamMessageId,
     () => (typeof ResizeObserver === 'undefined' ? messageStore.streamRevision : 0),
     () => messageStore.lastPersistedRevision,
-    () => ephemeralRateLimitMessageId.value,
-    () => regeneratingMessageId.value
+    () => ephemeralRateLimitMessageId.value
   ],
-  () => {
+  ([regenerating], [wasRegenerating]) => {
+    if (regenerating && !wasRegenerating) {
+      scrollToBottom(true, 'submit')
+      return
+    }
     if (spotlightStore.pendingMessageJump?.sessionId === props.sessionId) {
       void focusPendingSpotlightMessageJump()
       return
@@ -1358,7 +1360,7 @@ const generationAnnouncement = computed(() => {
       ? t('chat.toolCall.subagents.status.waiting_permission')
       : t('chat.toolCall.subagents.status.waiting_question')
   }
-  if (isGenerating.value || regeneratingMessageId.value) {
+  if (isGenerating.value || isRegenerating.value) {
     return t('chat.toolCall.subagents.status.running')
   }
   const latestResponse = displayMessages.value.find(

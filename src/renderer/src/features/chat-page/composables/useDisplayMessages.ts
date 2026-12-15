@@ -1,11 +1,12 @@
-import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import type { useMessageStore } from '@/stores/ui/message'
 import type { useSessionStore } from '@/stores/ui/session'
 import type { useModelStore } from '@/stores/modelStore'
 import type {
   DisplayAssistantMessageBlock,
   DisplayMessage,
-  DisplayMessageUsage
+  DisplayMessageUsage,
+  UserMessageEdit
 } from '@/features/chat-page/model/displayMessage'
 import {
   filterRenderableAssistantBlocks,
@@ -35,13 +36,13 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
   const { isSessionViewCommitted, isCurrentSessionStreaming } = options
   const currentSessionId = () => options.sessionId()
 
-  const pendingAssistantPlaceholder = ref<{
+  const pendingAssistantPlaceholder = shallowRef<{
     id: string
     sessionId: string
     baselineAssistantMessageIds: Set<string>
     baselineMessageOrderSeq: number
     baselineCreatedAt: number
-    retry?: { reply: DisplayMessage; messages: DisplayMessage[] }
+    retry?: { renderKey: string; messages: DisplayMessage[] }
   } | null>(null)
   const assistantRenderKeyByMessageId = ref<Record<string, string>>({})
   let pendingAssistantPlaceholderSeq = 0
@@ -265,16 +266,16 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     return Boolean(
       pending &&
       pending.sessionId === currentSessionId() &&
-      !regeneratingMessageId.value &&
+      !pending.retry &&
       !hasFirstStreamingContent.value &&
       !newAssistantMessageAfterPendingPlaceholder.value &&
       !ephemeralRateLimitBlock.value
     )
   })
 
-  const regeneratingMessageId = computed(() => {
+  const isRegenerating = computed(() => {
     const pending = pendingAssistantPlaceholder.value
-    return pending?.sessionId === currentSessionId() ? (pending.retry?.reply.id ?? null) : null
+    return pending?.sessionId === currentSessionId() && Boolean(pending.retry)
   })
 
   const hasPendingAssistantMessage = computed(() =>
@@ -318,7 +319,7 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     () =>
       Boolean(
         newAssistantMessageAfterPendingPlaceholder.value ||
-        (!regeneratingMessageId.value && hasFirstStreamingContent.value)
+        (!isRegenerating.value && hasFirstStreamingContent.value)
       ),
     (shouldClearPendingAssistant) => {
       if (shouldClearPendingAssistant) {
@@ -330,38 +331,56 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
 
   function createPendingAssistantPlaceholder(
     sessionId: string,
-    retryTargetMessageId?: string
+    retryTargetMessageId?: string,
+    edit?: UserMessageEdit
   ): string {
     const id = `__pending_assistant_${Date.now()}_${++pendingAssistantPlaceholderSeq}`
     const loadedMessages = messageStore.messages
     const baselineAssistantMessageIds = new Set(
       loadedMessages.filter((message) => message.role === 'assistant').map((message) => message.id)
     )
-    const baselineMessageOrderSeq = Math.max(
-      Number.NEGATIVE_INFINITY,
-      ...loadedMessages.map((message) =>
-        Number.isFinite(message.orderSeq) ? message.orderSeq : Number.NEGATIVE_INFINITY
+    const target = retryTargetMessageId
+      ? messageStore.messageCache.get(retryTargetMessageId)
+      : undefined
+    let baselineMessageOrderSeq: number
+    let retry
+    if (target?.sessionId === sessionId) {
+      const prompt = loadedMessages.findLast(
+        (message) => message.role === 'user' && message.orderSeq <= target.orderSeq
       )
-    )
-    const targetIndex = retryTargetMessageId
-      ? loadedMessages.findIndex((message) => message.id === retryTargetMessageId)
-      : -1
-    const target = loadedMessages[targetIndex]
-    const replacement =
-      target?.role === 'assistant'
-        ? target
-        : target?.role === 'user' && loadedMessages[targetIndex + 1]?.role === 'assistant'
-          ? loadedMessages[targetIndex + 1]
-          : undefined
+      baselineMessageOrderSeq = prompt?.orderSeq ?? target.orderSeq - 1
+      // Keep the prompt visible while the transcript is replaced, even during invalidation.
+      const history = displayMessages.value
+      const messages = history.filter((message) => message.orderSeq <= baselineMessageOrderSeq)
+      const user = messages.at(-1)
+      if (edit && user?.role === 'user' && user.id === edit.messageId) {
+        const content = { ...user.content, text: edit.text, inlineItems: edit.inlineItems }
+        if (content.content?.length) {
+          const firstText = content.content.findIndex((block) => block.type === 'text')
+          content.content = content.content.filter((block) => block.type !== 'text')
+          content.content.splice(Math.max(0, firstText), 0, { type: 'text', content: edit.text })
+        }
+        messages[messages.length - 1] = { ...user, content }
+      }
+      const reply = history[messages.length]
+      const renderKey = reply?.role === 'assistant' ? (reply.renderKey ?? reply.id) : id
+      messages.push({ ...toStreamingMessage([], id), renderKey })
+      retry = { renderKey, messages }
+    } else {
+      baselineMessageOrderSeq = Math.max(
+        Number.NEGATIVE_INFINITY,
+        ...loadedMessages.map((message) =>
+          Number.isFinite(message.orderSeq) ? message.orderSeq : Number.NEGATIVE_INFINITY
+        )
+      )
+    }
     pendingAssistantPlaceholder.value = {
       id,
       sessionId,
       baselineAssistantMessageIds,
-      baselineMessageOrderSeq: replacement ? replacement.orderSeq - 1 : baselineMessageOrderSeq,
+      baselineMessageOrderSeq,
       baselineCreatedAt: Date.now(),
-      ...(replacement
-        ? { retry: { reply: toDisplayMessage(replacement), messages: displayMessages.value } }
-        : {})
+      retry
     }
     return id
   }
@@ -393,7 +412,7 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     if (!pending || pending.sessionId !== currentSessionId() || !messageId) {
       return
     }
-    const renderKey = pending.retry?.reply.renderKey ?? pending.retry?.reply.id ?? pending.id
+    const renderKey = pending.retry?.renderKey ?? pending.id
     if (assistantRenderKeyByMessageId.value[messageId] === renderKey) return
     assistantRenderKeyByMessageId.value = {
       ...assistantRenderKeyByMessageId.value,
@@ -418,8 +437,11 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
       pending?.sessionId === currentSessionId() &&
       pending.retry &&
       !newAssistantMessageAfterPendingPlaceholder.value
-    )
-      return pending.retry.messages
+    ) {
+      return ephemeralRateLimitBlock.value
+        ? pending.retry.messages.slice(0, -1)
+        : pending.retry.messages
+    }
 
     const messages: DisplayMessage[] = []
     const activeMessageIds = new Set<string>()
@@ -494,7 +516,7 @@ export function useDisplayMessages(options: UseDisplayMessagesOptions) {
     hasFirstStreamingContent,
     hasInlineStreamingTarget,
     pendingAssistantPlaceholder,
-    regeneratingMessageId,
+    isRegenerating,
     createPendingAssistantPlaceholder,
     clearPendingAssistantPlaceholder,
     resetForSessionChange

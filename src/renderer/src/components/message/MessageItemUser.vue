@@ -45,7 +45,7 @@
           data-chat-search-exclude="true"
           @file-click="previewFile"
         />
-        <div v-if="isEditMode" class="w-full min-w-[40vw] text-sm">
+        <div v-if="isEditMode" v-show="showEditor" class="w-full min-w-[40vw] text-sm">
           <ReferenceEditor
             ref="referenceEditor"
             :text="editText"
@@ -56,7 +56,7 @@
             @cancel="cancelEdit"
           />
         </div>
-        <div v-else class="flex w-full min-w-0 flex-col items-end gap-1.5">
+        <div v-if="!showEditor" class="flex w-full min-w-0 flex-col items-end gap-1.5">
           <div
             data-user-message-content-body="true"
             :data-user-message-collapsible="String(isCollapsible)"
@@ -165,6 +165,7 @@ const props = defineProps<{
 
 const isEditMode = ref(false)
 const isSavingEdit = ref(false)
+const showEditor = computed(() => isEditMode.value && !isSavingEdit.value)
 const referenceEditor = ref<ReferenceEditorApi | null>(null)
 const contentMeasureRef = ref<HTMLElement | null>(null)
 const renderedContentHeight = ref(0)
@@ -231,13 +232,13 @@ const inlineFileKeys = computed(
 
 const standaloneActiveSkills = computed(() =>
   (props.message.content.activeSkills ?? []).filter(
-    (skillName) => isEditMode.value || !inlineSkillNames.value.has(skillName)
+    (skillName) => showEditor.value || !inlineSkillNames.value.has(skillName)
   )
 )
 
 const standaloneFiles = computed(() =>
   props.message.content.files.filter(
-    (file) => isEditMode.value || !inlineFileKeys.value.has(file.path || file.name)
+    (file) => showEditor.value || !inlineFileKeys.value.has(file.path || file.name)
   )
 )
 

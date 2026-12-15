@@ -151,7 +151,7 @@ describe('useDisplayMessages', () => {
     expect(display.displayMessages.value[1]?.renderKey).toBe(placeholderId)
   })
 
-  it('retains the old reply until regenerated content is ready and reuses its row', async () => {
+  it('clears the reply immediately and reuses its row through regeneration', async () => {
     const user = { ...assistantRecord('user', 1, 'Prompt'), role: 'user' as const }
     const oldReply = assistantRecord('old', 2, 'Previous answer')
     const { display, messageStore, records, streaming } = createHarness(
@@ -162,23 +162,19 @@ describe('useDisplayMessages', () => {
     messageStore.currentStreamMessageId = null
     messageStore.streamingBlocks = []
 
-    display.createPendingAssistantPlaceholder('s1', oldReply.id)
-    expect(display.regeneratingMessageId.value).toBe(oldReply.id)
-    expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id, oldReply.id])
+    const id = display.createPendingAssistantPlaceholder('s1', oldReply.id)
+    const placeholder = { id, renderKey: oldReply.id, status: 'pending', content: [] }
+    expect(display.displayMessages.value).toMatchObject([{ id: user.id }, placeholder])
 
     records.delete(oldReply.id)
     messageStore.messageIds = [user.id]
     await nextTick()
-    expect(display.displayMessages.value.at(-1)).toMatchObject({
-      id: oldReply.id,
-      status: 'sent',
-      content: [{ content: 'Previous answer' }]
-    })
+    expect(display.displayMessages.value).toMatchObject([{ id: user.id }, placeholder])
 
     records.set('new', { ...assistantRecord('new', 2, '', 'pending'), content: '[]' })
     messageStore.messageIds = ['user', 'new']
     await nextTick()
-    expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id, oldReply.id])
+    expect(display.displayMessages.value).toMatchObject([{ id: user.id }, placeholder])
 
     records.set('new', assistantRecord('new', 2, 'New answer', 'pending'))
     messageStore.messageIds = ['new']
@@ -203,21 +199,19 @@ describe('useDisplayMessages', () => {
     messageStore.currentStreamMessageId = null
     messageStore.streamingBlocks = []
 
-    display.createPendingAssistantPlaceholder('s1', oldReply.id)
+    const pendingId = display.createPendingAssistantPlaceholder('s1', oldReply.id)
     records.delete(oldReply.id)
     messageStore.messageIds = [user.id]
     await nextTick()
-    expect(display.regeneratingMessageId.value).toBe(oldReply.id)
-    expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id, oldReply.id])
+    expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id, pendingId])
 
     sessionStore.activeSession.status = 'working'
     await nextTick()
-    expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id, oldReply.id])
+    expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id, pendingId])
 
     sessionStore.activeSession.status = 'idle'
     await nextTick()
     expect(display.pendingAssistantPlaceholder.value).toBeNull()
-    expect(display.regeneratingMessageId.value).toBeNull()
     expect(display.displayMessages.value.map(({ id }) => id)).toEqual([user.id])
   })
 

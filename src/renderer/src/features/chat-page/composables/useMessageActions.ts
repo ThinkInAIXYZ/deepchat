@@ -53,7 +53,11 @@ type UseMessageActionsOptions = {
   currentRestoreRequestId: () => number
   canWriteSessionView: (sessionId: string, requestId: number) => boolean
   openModelPicker: () => void
-  createPendingAssistantPlaceholder?: (sessionId: string, retryTargetMessageId: string) => string
+  createPendingAssistantPlaceholder?: (
+    sessionId: string,
+    retryTargetMessageId: string,
+    edit?: UserMessageEdit
+  ) => string
   clearPendingAssistantPlaceholder?: (id: string) => void
   notify: RendererNotificationNotifier
   t: (key: string) => string
@@ -78,32 +82,50 @@ export function useMessageActions(options: UseMessageActionsOptions) {
   }
 
   async function retryMessage(
+    sessionId: string,
     messageId: string,
-    errorMessage: string,
-    blocksInteraction: boolean,
-    sessionId = options.sessionId(),
-    attachmentFallbackPolicy?: AttachmentFallbackPolicy
+    {
+      edit,
+      attachmentFallbackPolicy
+    }: {
+      edit?: UserMessageEdit
+      attachmentFallbackPolicy?: AttachmentFallbackPolicy
+    } = {}
   ) {
-    if (!messageId) return
-    if (sessionId === options.sessionId()) {
-      if (options.isReadOnlySession.value) return
-      if (blocksInteraction && options.hasBlockingInteraction()) return
-    }
-    if (activeRetrySessionIds.has(sessionId)) return
+    const isBlocked = () =>
+      sessionId === options.sessionId() &&
+      (options.isReadOnlySession.value || options.hasBlockingInteraction())
+    if (!messageId || activeRetrySessionIds.has(sessionId) || isBlocked()) return false
 
     const requestId = options.currentRestoreRequestId()
     const priorMessageCount = options.messageStore.messageIds.length
-    const optimisticTruncation =
-      options.canWriteSessionView(sessionId, requestId) &&
-      options.sessionStore.activeSession?.providerId === 'acp'
-    const placeholder =
-      !optimisticTruncation && options.canWriteSessionView(sessionId, requestId)
-        ? options.createPendingAssistantPlaceholder?.(sessionId, messageId)
-        : undefined
+    const placeholder = options.canWriteSessionView(sessionId, requestId)
+      ? options.createPendingAssistantPlaceholder?.(sessionId, messageId, edit)
+      : undefined
+    let editSaved = false
+    let optimisticTruncation = false
     let accepted = false
     try {
       activeRetrySessionIds.add(sessionId)
-      if (optimisticTruncation) {
+      if (edit) {
+        if (edit.inlineItems) {
+          await options.sessionClient.editUserMessage(
+            sessionId,
+            messageId,
+            edit.text,
+            edit.inlineItems
+          )
+        } else {
+          await options.sessionClient.editUserMessage(sessionId, messageId, edit.text)
+        }
+        editSaved = true
+        if (isBlocked()) return true
+      }
+      if (
+        options.canWriteSessionView(sessionId, requestId) &&
+        options.sessionStore.activeSession?.providerId === 'acp'
+      ) {
+        optimisticTruncation = true
         options.messageStore.clearStreamingState()
         const target = options.messageStore.messageCache.get(messageId)
         if (target) {
@@ -125,7 +147,7 @@ export function useMessageActions(options: UseMessageActionsOptions) {
           if (optimisticTruncation)
             await options.loadMessagesForSession(sessionId, priorMessageCount)
         }
-        return
+        return editSaved
       }
       accepted = true
       if (blockedRetryAttempt.value?.sessionId === sessionId) {
@@ -133,21 +155,28 @@ export function useMessageActions(options: UseMessageActionsOptions) {
         retryAttachmentPreparationSummary.value = null
       }
     } catch (error) {
-      console.error(errorMessage, error)
-      if (!options.canWriteSessionView(sessionId, requestId)) return
-      options.notify({
-        kind: 'error',
-        code: 'chat.message.retryFailed',
-        title: options.t('thread.toolbar.retry'),
-        description:
-          error instanceof Error ? error.message : options.t('common.error.requestFailed')
-      })
-      if (optimisticTruncation)
-        await refreshAfterRetryFailure(sessionId, requestId, priorMessageCount)
+      const savingEdit = edit && !editSaved
+      console.error(
+        savingEdit ? '[ChatPage] edit message failed:' : '[ChatPage] retry message failed:',
+        error
+      )
+      if (options.canWriteSessionView(sessionId, requestId)) {
+        options.notify({
+          kind: 'error',
+          code: savingEdit ? 'chat.message.editFailed' : 'chat.message.retryFailed',
+          title: options.t(savingEdit ? 'thread.toolbar.save' : 'thread.toolbar.retry'),
+          description:
+            error instanceof Error ? error.message : options.t('common.error.requestFailed')
+        })
+        if (optimisticTruncation)
+          await refreshAfterRetryFailure(sessionId, requestId, priorMessageCount)
+      }
     } finally {
       if (!accepted && placeholder) options.clearPendingAssistantPlaceholder?.(placeholder)
       activeRetrySessionIds.delete(sessionId)
     }
+    // A saved edit stays committed even if starting the new reply fails.
+    return accepted || editSaved
   }
 
   function fallbackPreparationSummary(): AttachmentPreparationSummary {
@@ -160,7 +189,7 @@ export function useMessageActions(options: UseMessageActionsOptions) {
 
   async function onMessageRetry(messageId: string, sessionId = options.sessionId()) {
     if (sessionId === options.sessionId() && options.isGenerating.value) return
-    await retryMessage(messageId, '[ChatPage] retry message failed:', true, sessionId)
+    await retryMessage(sessionId, messageId)
   }
 
   async function retryBlockedMessage(): Promise<void> {
@@ -172,12 +201,7 @@ export function useMessageActions(options: UseMessageActionsOptions) {
       cancelBlockedMessageRetry()
       return
     }
-    await retryMessage(
-      attempt.messageId,
-      '[ChatPage] retry message failed:',
-      true,
-      attempt.sessionId
-    )
+    await retryMessage(attempt.sessionId, attempt.messageId)
   }
 
   async function retryBlockedMessageWithoutImageContent(): Promise<void> {
@@ -189,13 +213,9 @@ export function useMessageActions(options: UseMessageActionsOptions) {
       cancelBlockedMessageRetry()
       return
     }
-    await retryMessage(
-      attempt.messageId,
-      '[ChatPage] retry message without image content failed:',
-      true,
-      attempt.sessionId,
-      'send_without_image_content'
-    )
+    await retryMessage(attempt.sessionId, attempt.messageId, {
+      attachmentFallbackPolicy: 'send_without_image_content'
+    })
   }
 
   function cancelBlockedMessageRetry(): void {
@@ -252,35 +272,12 @@ export function useMessageActions(options: UseMessageActionsOptions) {
   }
 
   async function onMessageEditSave(payload: UserMessageEdit): Promise<boolean> {
-    if (options.isReadOnlySession.value) return false
-    if (options.isGenerating.value || options.hasBlockingInteraction()) return false
+    if (options.isGenerating.value) return false
     const messageId = payload?.messageId
     const text = payload.inlineItems ? payload.text : payload.text?.trim()
     if (!messageId || (!payload.inlineItems && !text?.trim())) return false
 
-    const sessionId = options.sessionId()
-    const requestId = options.currentRestoreRequestId()
-    try {
-      if (payload.inlineItems) {
-        await options.sessionClient.editUserMessage(sessionId, messageId, text, payload.inlineItems)
-      } else {
-        await options.sessionClient.editUserMessage(sessionId, messageId, text)
-      }
-      await retryMessage(messageId, '[ChatPage] retry message failed:', true, sessionId)
-      return true
-    } catch (error) {
-      console.error('[ChatPage] edit message failed:', error)
-      if (options.canWriteSessionView(sessionId, requestId)) {
-        options.notify({
-          kind: 'error',
-          code: 'chat.message.editFailed',
-          title: options.t('thread.toolbar.save'),
-          description:
-            error instanceof Error ? error.message : options.t('common.error.requestFailed')
-        })
-      }
-      return false
-    }
+    return retryMessage(options.sessionId(), messageId, { edit: { ...payload, text } })
   }
 
   async function onMessageFork(messageId: string) {
