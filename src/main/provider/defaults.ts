@@ -526,10 +526,10 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     name: 'Atlas Cloud',
     baseUrl: 'https://api.atlascloud.ai/v1',
     websites: {
-      official: 'https://atlascloud.ai/',
-      apiKey: 'https://console.atlascloud.ai/api-keys',
+      official: 'https://atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=deepchat',
+      apiKey: 'https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=deepchat',
       docs: 'https://docs.atlascloud.ai/',
-      models: 'https://console.atlascloud.ai/models'
+      models: 'https://console.atlascloud.ai/models?utm_source=github&utm_medium=link&utm_campaign=deepchat'
     }
   },
   {
