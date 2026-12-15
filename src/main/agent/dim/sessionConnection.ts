@@ -62,6 +62,7 @@ export class DimSessionConnection {
   private started = false
   private refreshScheduled = false
   private stopped = false
+  private terminalError: unknown = null
   private through: bigint
   private work: Promise<void> = Promise.resolve()
   private needsCatchup = false
@@ -210,7 +211,10 @@ export class DimSessionConnection {
   }
   private async synchronizeCommitted(): Promise<void> {
     this.reading = true
-    if (this.stopped) throw new Error('dim reader stopped before completing its projection')
+    if (this.stopped) {
+      if (this.terminalError instanceof Error) throw this.terminalError
+      throw new Error('dim reader stopped before completing its projection')
+    }
     try {
       do {
         this.needsCatchup = false
@@ -242,9 +246,14 @@ export class DimSessionConnection {
   }
 
   private async catchUp(): Promise<void> {
+    // Native hosts register both methods together. Avoid relaying large pages through the JS plugin.
+    const historyMethod =
+      this.subscriptionNamespace === 'deepchat.native_events'
+        ? 'deepchat.native_storage.history'
+        : 'deepchat.storage.history'
     let through: string | undefined
     while (!this.stopped) {
-      const page = await this.client.call<HistoryPage>('deepchat.storage.history', {
+      const page = await this.client.call<HistoryPage>(historyMethod, {
         ...this.ref,
         after: this.cursor,
         limit: 200,
@@ -265,6 +274,7 @@ export class DimSessionConnection {
   private reportFailure(error: unknown): void {
     if (this.stopped) return
     this.stopped = true
+    if (this.terminalError === null) this.terminalError = error
     this.client.off('notification', this.notice)
     this.client.off('disconnected', this.disconnected)
     if (this.watchId) {

@@ -468,6 +468,18 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://www.searchapi.io/mcp'
+    },
+    'revenue-scout': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Revenue Scout MCP: read saved prospect records and evidence in your workspace. Sign in with your Revenue Scout account in the browser (OAuth). Prospect discovery can use credits. Docs: https://revenuescout.ai/product/agents',
+      icons: '🔎',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://revenuescout.ai/api/mcp',
+      authorization: { mode: 'interactive', scopes: ['leads:read', 'evidence:read'] }
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false

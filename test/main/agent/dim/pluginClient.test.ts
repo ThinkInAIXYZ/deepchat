@@ -64,6 +64,24 @@ describe('dim local plugin transport', () => {
     ])
   })
 
+  it('enforces the byte limit per fragmented frame and resets it at each newline', async () => {
+    const limit = 16 * 1024 * 1024
+    const client = await connect((socket) =>
+      socket.on('data', (request) => {
+        const { id } = JSON.parse(request.toString())
+        const reply = JSON.stringify({ jsonrpc: '2.0', id, result: '你好' })
+        const padding = limit - Buffer.byteLength(reply)
+        socket.write('{"jsonrpc":"2.0","method":"session.event"}\n')
+        socket.write(Buffer.alloc(padding, 32))
+        socket.write(id === 1 ? `${reply}\n` : `${reply} \n`)
+      })
+    )
+    await expect(client.call('deepchat.native_storage.history')).resolves.toBe('你好')
+    await expect(client.call('deepchat.native_storage.history')).rejects.toMatchObject({
+      outcome: 'unknown'
+    })
+  })
+
   it('rejects unsafe outgoing cursors before writing a request', async () => {
     let requests = 0
     const client = await connect((socket) =>

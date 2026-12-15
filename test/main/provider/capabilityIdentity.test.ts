@@ -386,6 +386,27 @@ describe('capability identity resolution', () => {
     })
   })
 
+  it('treats the Kimi K3.1 family as non-adjustable without a catalog flag', () => {
+    for (const [providerId, modelId] of [
+      ['aihubmix', 'kimi-k3.1-pro'],
+      ['aihubmix', 'coding-kimi-k3.1-pro-highspeed'],
+      ['openrouter', 'moonshotai/kimi-k3.1-pro'],
+      ['custom-relay', 'kimi-k3.1-pro']
+    ] as const) {
+      const snapshot = buildResolvedCapabilitySnapshot(
+        resolveCapabilityIdentity({ providerId, modelId })
+      )
+      expect(snapshot).toMatchObject({
+        temperatureCapability: false,
+        supportsTemperatureControl: false,
+        requestPolicy: {
+          temperature: { mode: 'omit' },
+          topP: { mode: 'omit' }
+        }
+      })
+    }
+  })
+
   it('does not choose an ambiguous global model by provider iteration order', () => {
     expect(
       resolveCapabilityIdentity({

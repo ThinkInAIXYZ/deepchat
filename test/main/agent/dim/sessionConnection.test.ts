@@ -127,14 +127,77 @@ it('catches up across byte-bounded partial history pages triggered by compact ho
   await reader.close()
 })
 
-it('prefers native desktop event subscriptions and falls back to host subscriptions on unknown_method', async () => {
+it('surfaces the first terminal error through later idle waits instead of a generic stop', async () => {
+  const original = new Error(
+    'dim request deepchat.storage.history timed out; query its outcome before retrying'
+  )
+  let failHistory = false
+  class Client extends EventEmitter {
+    async call<T>(method: string, params: JsonValue = {}): Promise<T> {
+      if (method === 'deepchat.host.subscribe') return { watchId: 'watch' } as T
+      if (method === 'deepchat.storage.history') {
+        if (failHistory) throw original
+        return { through: 0, events: [] } as T
+      }
+      return {} as T
+    }
+  }
+  const client = new Client()
+  const errors: unknown[] = []
+  const reader = new DimSessionConnection(
+    client,
+    { sessionId: 'session', branchId: 'main' },
+    () => {},
+    (error) => errors.push(error)
+  )
+  await reader.start()
+  failHistory = true
+  client.emit('notification', {
+    method: 'deepchat.host.event',
+    params: {
+      watchId: 'watch',
+      event: { id: 'event-1', sequence: 1, create_at: 1, type: 'step', name: 'text', data: {} }
+    }
+  })
+  await expect.poll(() => errors.length, { timeout: 5_000, interval: 20 }).toBeGreaterThan(0)
+  expect(errors).toEqual([original])
+  await expect(reader.waitIdle()).rejects.toBe(original)
+  await expect(reader.waitIdle()).rejects.toBe(original)
+  await reader.close()
+})
+
+it('keeps the generic stop error when the reader was closed without a terminal failure', async () => {
+  class Client extends EventEmitter {
+    async call<T>(method: string): Promise<T> {
+      if (method === 'deepchat.host.subscribe') return { watchId: 'watch' } as T
+      if (method === 'deepchat.storage.history') return { through: 0, events: [] } as T
+      return {} as T
+    }
+  }
+  const client = new Client()
+  const errors: unknown[] = []
+  const reader = new DimSessionConnection(
+    client,
+    { sessionId: 'session', branchId: 'main' },
+    () => {},
+    (error) => errors.push(error)
+  )
+  await reader.start()
+  await reader.close()
+  await expect(reader.waitIdle()).rejects.toThrow(
+    'dim reader stopped before completing its projection'
+  )
+  expect(errors).toEqual([])
+})
+
+it('reads native history directly and uses plugin history for legacy subscriptions', async () => {
   const history: DimEvent[] = []
   const methods: string[] = []
   class NativeClient extends EventEmitter {
     async call<T>(method: string, params: JsonValue = {}): Promise<T> {
       methods.push(method)
       if (method === 'deepchat.native_events.subscribe') return { watchId: 'native-watch' } as T
-      if (method === 'deepchat.storage.history') {
+      if (method === 'deepchat.native_storage.history') {
         const { after } = params as { after: string }
         return {
           through: history.at(-1)?.sequence ?? 0,
@@ -173,6 +236,8 @@ it('prefers native desktop event subscriptions and falls back to host subscripti
   expect(methods).toContain('deepchat.native_events.subscribe')
   expect(methods).toContain('deepchat.native_events.unsubscribe')
   expect(methods).not.toContain('deepchat.host.subscribe')
+  expect(methods).toContain('deepchat.native_storage.history')
+  expect(methods).not.toContain('deepchat.storage.history')
 
   const fallbackMethods: string[] = []
   class LegacyClient extends EventEmitter {
@@ -197,4 +262,6 @@ it('prefers native desktop event subscriptions and falls back to host subscripti
   expect(fallbackMethods).toContain('deepchat.native_events.subscribe')
   expect(fallbackMethods).toContain('deepchat.host.subscribe')
   expect(fallbackMethods).toContain('deepchat.host.unsubscribe')
+  expect(fallbackMethods).toContain('deepchat.storage.history')
+  expect(fallbackMethods).not.toContain('deepchat.native_storage.history')
 })

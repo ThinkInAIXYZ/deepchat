@@ -193,6 +193,21 @@ describe('MCP interactive OAuth', () => {
     }
   )
 
+  it('requests only configured scopes when the resource advertises broader access', async () => {
+    setup('https://auth.example')
+    config.authorization = { mode: 'interactive', scopes: ['evidence:read', 'leads:read'] }
+    discovery.resourceMetadata!.scopes_supported = [
+      'leads:read',
+      'evidence:read',
+      'automations:write',
+      'outreach:send',
+      'campaign:setup'
+    ]
+
+    expect((await manager.startAuth('example', config)).state).toBe('authenticating')
+    expect(latestAuthorization().searchParams.get('scope')).toBe('evidence:read leads:read')
+  })
+
   it('reuses the registered callback after denial with fresh state and PKCE', async () => {
     setup('https://auth.example')
     await manager.startAuth('example', config)
