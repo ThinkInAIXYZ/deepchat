@@ -1,3 +1,4 @@
+import type fs from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppSettingsRoutes } from '@/app/settingsRoutes'
 import { CommandShellService } from '@/agent/shared/process/commandShellService'
@@ -45,6 +46,35 @@ describe('Windows command shell settings', () => {
   })
   afterEach(() => {
     Object.defineProperty(process, 'platform', platform)
+  })
+
+  it('starts WSL on refresh only while it is selected', async () => {
+    const runCommand = vi.fn(async (file: string) => ({
+      stdout: file.endsWith('wsl.exe') ? 'DEEPCHAT_WSL:Ubuntu' : '',
+      stderr: ''
+    }))
+    const settings = { get: vi.fn(), set: vi.fn() }
+    const commandShell = new CommandShellService({
+      settings,
+      getEnvironment: () => ({ SystemRoot: 'C:\\Windows' }),
+      statFile: (file) => (file.endsWith('wsl.exe') ? ({} as fs.Stats) : null),
+      runCommand
+    })
+    const routes = createAppSettingsRoutes({ commandShell } as never)
+    const context = createRendererRouteContext(1, 1)
+    const refresh = () =>
+      routes.get('settings.commandShell.check')!({ forceRefresh: true }, context)
+    for (const preference of ['git-bash', 'auto', 'cmd']) {
+      settings.get.mockReturnValue({ preference })
+      await expect(refresh()).resolves.toMatchObject({ wsl: { available: false } })
+    }
+    const probes = () => runCommand.mock.calls.filter(([file]) => file.endsWith('wsl.exe'))
+    expect(probes()).toHaveLength(0)
+    settings.get.mockReturnValue({ preference: 'wsl' })
+    await expect(refresh()).resolves.toMatchObject({
+      wsl: { available: true, distribution: 'Ubuntu' }
+    })
+    expect(probes()).toHaveLength(1)
   })
 
   it.each([

@@ -342,7 +342,7 @@ const saveOverride = async (event?: FocusEvent) => {
   }
   availabilityRequestId += 1
   checks.value = null
-  // Saving already clears Git Bash's validation cache. A forced check would also launch WSL.
+  // Saving already clears Git Bash's validation cache.
   await refreshAvailability()
 }
 

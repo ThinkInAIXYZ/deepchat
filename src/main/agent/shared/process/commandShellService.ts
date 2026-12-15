@@ -420,7 +420,7 @@ export class CommandShellService {
         await this.assertPowerShellCoreAvailable()
         return resolvePowerShellCore()
       case 'wsl': {
-        const availability = await this.checkWsl({ forceRefresh: true })
+        const availability = await this.checkWsl()
         if (!availability.available) {
           throw new CommandShellUnavailableError(profile, availability.error)
         }
@@ -486,7 +486,7 @@ export class CommandShellService {
     return root && path.win32.isAbsolute(root) ? path.win32.join(root, 'System32', 'wsl.exe') : ''
   }
 
-  async checkWsl(options: { forceRefresh?: boolean } = {}): Promise<WslAvailability> {
+  async checkWsl(): Promise<WslAvailability> {
     if (this.getPlatform() !== 'win32') {
       return { supported: false, available: false, error: 'unsupported-platform' }
     }
@@ -496,7 +496,7 @@ export class CommandShellService {
     }
     // A launcher alone cannot establish availability. Only report a distribution after probing it.
     const unavailable = { supported: true, available: false, error: 'unavailable' } as const
-    if (!options.forceRefresh && this.getConfig().preference !== 'wsl') return unavailable
+    if (this.getConfig().preference !== 'wsl') return unavailable
     try {
       const { stdout } = await this.runCommand(
         executable,

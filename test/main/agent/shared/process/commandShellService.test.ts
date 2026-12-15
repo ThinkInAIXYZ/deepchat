@@ -90,7 +90,7 @@ describe('CommandShellService', () => {
     const config = { preference: 'wsl', gitBashExecutableOverride: 'D:\\Git\\bin\\bash.exe' }
     const { service, runCommand } = createHarness({ config, platform: 'linux' })
     expect(service.getConfig()).toEqual({ ...config, preference: 'auto' })
-    await expect(service.checkWsl({ forceRefresh: true })).resolves.toEqual({
+    await expect(service.checkWsl()).resolves.toEqual({
       supported: false,
       available: false,
       error: 'unsupported-platform'
@@ -98,7 +98,7 @@ describe('CommandShellService', () => {
     expect(runCommand).not.toHaveBeenCalled()
   })
 
-  it('lists WSL by checking only the system executable until a refresh is requested', async () => {
+  it('lists WSL by checking only the system executable until WSL is selected', async () => {
     const { service, statFile, runCommand, normalizedFiles } = createHarness({
       ...wsl,
       runCommand: async () => ({ stdout: 'DEEPCHAT_WSL:Ubuntu 24.04\r\n', stderr: 'warning' })
@@ -110,7 +110,8 @@ describe('CommandShellService', () => {
     })
     expect(statFile).toHaveBeenCalledWith(WSL_COMMAND_SHELL.executable)
     expect(runCommand).not.toHaveBeenCalled()
-    await expect(service.checkWsl({ forceRefresh: true })).resolves.toEqual({
+    service.setConfig({ preference: 'wsl' })
+    await expect(service.checkWsl()).resolves.toEqual({
       supported: true,
       available: true,
       distribution: 'Ubuntu 24.04'

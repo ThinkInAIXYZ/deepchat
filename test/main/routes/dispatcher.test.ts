@@ -2701,7 +2701,10 @@ describe('dispatchDeepchatRoute', () => {
       wsl: { supported: true, available: true, distribution: 'Ubuntu' }
     })
     expect(commandShell.checkGitBash).toHaveBeenCalledWith({ forceRefresh: true })
-    expect(commandShell.checkWsl).toHaveBeenCalledWith({ forceRefresh: true })
+    expect(commandShell.checkWsl).toHaveBeenCalledWith()
+    commandShell.setConfig({ preference: 'wsl' })
+    await dispatch('settings.commandShell.check', { forceRefresh: true })
+    expect(commandShell.checkGitBash).toHaveBeenLastCalledWith({ forceRefresh: false })
   })
 
   it('dispatches knowledge file routes through KnowledgeService', async () => {

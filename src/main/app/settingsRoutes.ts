@@ -279,9 +279,11 @@ export function createAppSettingsRoutes(deps: {
       settingsCheckCommandShellRoute.name,
       async (rawInput) => {
         const input = settingsCheckCommandShellRoute.input.parse(rawInput)
+        const refreshGitBash =
+          input.forceRefresh && deps.commandShell.getConfig().preference === 'git-bash'
         const [gitBash, wsl] = await Promise.all([
-          deps.commandShell.checkGitBash(input),
-          deps.commandShell.checkWsl(input)
+          deps.commandShell.checkGitBash({ forceRefresh: refreshGitBash }),
+          deps.commandShell.checkWsl()
         ])
         return settingsCheckCommandShellRoute.output.parse({ gitBash, wsl })
       }
