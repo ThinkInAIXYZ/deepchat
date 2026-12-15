@@ -42,7 +42,6 @@
           :use-legacy-actions="false"
           :is-in-generating-thread="isGenerating"
           :is-streaming-message="item.id === streamingMessageId"
-          :is-regenerating="item.id === regeneratingMessageId"
           :show-trace="traceMessageIdSet.has(item.id)"
           :is-capturing-image="isCapturing"
           :is-read-only="isReadOnly"
@@ -99,7 +98,6 @@ const props = withDefaults(
     ephemeralRateLimitBlock?: DisplayAssistantMessageBlock | null
     ephemeralRateLimitMessageId?: string | null
     isGenerating?: boolean
-    regeneratingMessageId?: string | null
     streamingMessageId?: string | null
     traceMessageIds?: string[]
     isReadOnly?: boolean
