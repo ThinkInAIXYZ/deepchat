@@ -30,11 +30,7 @@ import { getGlobalChatGPTAuth } from '../../provider/auth/chatgpt'
 import { CHATGPT_API_BASE_URL } from '../../provider/auth/chatgpt/constants'
 import type { ProviderLocalePort } from '../ports'
 import type { ProviderTransportKind } from '../providerEndpoints'
-import {
-  normalizeAmuxBaseUrl,
-  normalizeAzureBaseUrl,
-  normalizeGeminiBaseUrl
-} from '../providerEndpoints'
+import { normalizeAzureBaseUrl, normalizeGeminiBaseUrl } from '../providerEndpoints'
 import {
   resolveAiSdkProviderDefinition,
   type AiSdkCredentialStrategy,
@@ -218,10 +214,6 @@ export class AiSdkProvider extends BaseLLMProvider {
 
     if (this.definition.defaultBaseUrl) {
       base.baseUrl = base.baseUrl?.trim() || this.definition.defaultBaseUrl
-    }
-
-    if (base.id.trim().toLowerCase() === 'amuxai') {
-      base.baseUrl = normalizeAmuxBaseUrl(base.baseUrl)
     }
 
     if (shouldUseXaiGrokOAuthFetch(base)) {
@@ -1626,13 +1618,7 @@ export class AiSdkProvider extends BaseLLMProvider {
   }
 
   private async fetchAmuxModels(): Promise<MODEL_META[]> {
-    const payload = await this.requestProviderJson<unknown>(
-      `${normalizeAmuxBaseUrl(this.provider.baseUrl)}/models`,
-      { method: 'GET' },
-      this.getModelFetchTimeout(),
-      { providerKind: this.definition.runtimeKind }
-    )
-    const records = toModelRecordArray(payload)
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
     const models: MODEL_META[] = []
     for (const model of records) {
       const modelId = typeof model.id === 'string' ? model.id.trim() : ''
@@ -2122,12 +2108,13 @@ export class AiSdkProvider extends BaseLLMProvider {
         const credentialError = this.validateCredentials('api-key')
         if (credentialError) throw new Error(credentialError)
 
+        const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
         const usage = await this.requestProviderJson<{
           isValid?: unknown
           remaining?: unknown
           balance?: unknown
         } | null>(
-          `${normalizeAmuxBaseUrl(this.provider.baseUrl)}/usage`,
+          `${baseUrl.replace(/\/+$/, '')}/usage`,
           { method: 'GET' },
           this.getModelFetchTimeout()
         )

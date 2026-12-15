@@ -1,6 +1,6 @@
 import { ModelType } from '@shared/model'
 import type { LLM_PROVIDER_BASE } from '@shared/types/provider'
-import { LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
+import { DEFAULT_AMUX_BASE_URL, LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 
 type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'models' | 'websites'> &
   Partial<Pick<LLM_PROVIDER_BASE, 'apiType' | 'apiKey'>>
@@ -822,7 +822,7 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     name: 'Amux AI',
     apiType: 'openai-completions',
     apiKey: '',
-    baseUrl: 'https://gateway.amux.ai/v1',
+    baseUrl: DEFAULT_AMUX_BASE_URL,
     websites: {
       official: 'https://amux.ai',
       apiKey: 'https://amux.ai/keys',
