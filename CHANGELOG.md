@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.0-beta.8 (2026-12-15)
+- Added Heabsy as a built-in OpenAI-compatible provider with chat model discovery and custom proxy support.
+- Added optional Revenue Scout, SearchApi, and Eventtia MCP server presets with browser OAuth support.
+- Refreshed the bundled provider and model catalog, including GPT-6.3 Astra, and improved ChatGPT account model metadata, reasoning levels, and native model-selection guidance.
+- Unified Anthropic and MiniMax thinking policies across adaptive thinking, reasoning effort, and token budgets.
+- Made Amux AI use a consistent default gateway across setup, model discovery, usage checks, and native connections.
+- Fixed Dim native event history catch-up and fragmented large-frame handling to improve reliability for long sessions.
+- Updated markstream-vue and stream-diffs to refresh Markdown streaming and diff rendering.
+- 新增 Heabsy 内置 OpenAI 兼容服务商，支持聊天模型发现与自定义代理地址。
+- MCP 中心新增可选的 Revenue Scout、SearchApi 和 Eventtia 服务预设，支持浏览器 OAuth 登录。
+- 刷新内置服务商与模型目录（含 GPT-6.3 Astra），完善 ChatGPT 账号模型描述、上下文窗口、推理级别及原生 Agent 的模型选择指引。
+- 统一 Anthropic 与 MiniMax 的 thinking 策略，正确应用自适应思考、推理强度和 Token 预算。
+- 统一 Amux AI 在配置、模型发现、用量检查与原生连接中的默认网关地址。
+- 修复 Dim 原生事件历史补读与大型分片帧处理，提升长会话可靠性。
+- 更新 markstream-vue 与 stream-diffs，刷新 Markdown 流式渲染与 diff 渲染。
+
 ## v1.2.0-beta.7 (2026-12-14)
 - Completed Korean translations for cloud backup and Device sync screens, including pairing, sharing consent, sync status, and errors.
 - Fixed Kimi K3/K3.1 request policies to omit unsupported temperature and top-P parameters across built-in and gateway providers, including audio transcription requests.
