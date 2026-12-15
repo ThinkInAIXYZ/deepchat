@@ -10,6 +10,7 @@ export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
 export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
+export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -889,6 +890,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://bf16.ai/dashboard/keys',
       docs: 'https://bf16.ai/docs',
       models: 'https://bf16.ai/models'
+    }
+  },
+  {
+    id: 'kunavo',
+    name: 'Kunavo',
+    baseUrl: KUNAVO_BASE_URL,
+    websites: {
+      official: 'https://kunavo.com',
+      apiKey: 'https://kunavo.com/app/keys',
+      docs: 'https://kunavo.com/docs/chat',
+      models: 'https://kunavo.com/models'
     }
   },
   {
