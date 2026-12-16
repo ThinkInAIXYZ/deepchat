@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -171,6 +172,60 @@ describe('package-plugin', () => {
   afterEach(async () => {
     await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
   })
+
+  it.runIf(process.platform !== 'win32')(
+    'builds a cold Linux dev runtime and reuses it only for the pinned release',
+    async () => {
+      const { root, pluginDir } = await createCuaPluginFixture()
+      const runtimeDir = path.join(pluginDir, 'runtime', 'linux', 'x64')
+      const catalog = await readFile(path.join(runtimeDir, 'tool-catalog.json'), 'utf8')
+      await rm(runtimeDir, { recursive: true })
+
+      const upstreamFile = 'plugins/cua/vendor/cua-driver/upstream.json'
+      const metadata = JSON.parse(await readFile(upstreamFile, 'utf8'))
+      const asset = metadata.assets['linux-x64']
+      const archivedDriver = path.join(root, 'cua-driver')
+      const script = `#!/bin/sh\ncat <<'CATALOG'\n${catalog}CATALOG\n`
+      await writeFile(archivedDriver, script, { mode: 0o755 })
+      expect(spawnSync('tar', ['-czf', asset.name, 'cua-driver'], { cwd: root }).status).toBe(0)
+      const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
+      asset.sha256 = hash(await readFile(path.join(root, asset.name)))
+      const checksums = `${asset.sha256}  ${asset.name}\n`
+      metadata.checksumsSha256 = hash(checksums)
+      await writeFile(path.join(root, metadata.checksumsAsset), checksums)
+      const metadataFile = path.join(root, 'upstream.json')
+      await writeFile(metadataFile, JSON.stringify(metadata))
+
+      const host = path.join(root, 'host.cjs')
+      await writeFile(
+        host,
+        [
+          "Object.defineProperty(process, 'platform', { value: 'linux' })",
+          "Object.defineProperty(process, 'arch', { value: 'x64' })",
+          "global.fetch = () => { throw new Error('offline fixture') }"
+        ].join('\n')
+      )
+      const args = ['--require', host, 'scripts/build-cua-plugin-runtime.mjs', '--dev']
+      const prepare = () =>
+        spawnSync(process.execPath, args, {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            DEEPCHAT_CUA_PLUGIN_DIR: pluginDir,
+            DEEPCHAT_CUA_VENDOR_ROOT: root,
+            DEEPCHAT_CUA_DOWNLOAD_CACHE: root
+          }
+        })
+      const cold = prepare()
+      expect(cold.status, cold.stderr).toBe(0)
+      await rm(path.join(root, asset.name))
+      const warm = prepare()
+      expect(warm.status, warm.stderr).toBe(0)
+      asset.sha256 = '0'.repeat(64)
+      await writeFile(metadataFile, JSON.stringify(metadata))
+      expect(prepare().stderr).toContain('offline fixture')
+    }
+  )
 
   it.each(['', 'runtime', 'runtime/linux', 'runtime/linux/x64'])(
     'rejects cached runtimes reached through a linked directory at %j',

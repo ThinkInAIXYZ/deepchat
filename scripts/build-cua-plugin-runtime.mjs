@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,6 +16,7 @@ import {
 } from './computer-use-runtime-build.mjs'
 import {
   assertUnlinkedRuntimeDirectories,
+  verifyComputerUseRuntimeIntegrity,
   writeComputerUseRuntimeIntegrityDescriptor
 } from './package-plugin.mjs'
 
@@ -214,6 +215,7 @@ export async function stageWindowsRuntime(extractDir, runtimeDir) {
   }
   await fs.copyFile(driver, path.join(runtimeDir, 'cua-driver.exe'))
   await fs.rm(path.join(runtimeDir, 'cua-driver-uia.exe'), { force: true })
+  return driver
 }
 
 async function stageLinuxRuntime(extractDir, runtimeDir) {
@@ -227,6 +229,7 @@ async function stageLinuxRuntime(extractDir, runtimeDir) {
   const target = path.join(runtimeDir, 'cua-driver')
   await fs.copyFile(driver, target)
   await fs.chmod(target, 0o755)
+  return driver
 }
 
 async function stageRuntime(targetPlatform, targetArch, extractDir) {
@@ -234,13 +237,10 @@ async function stageRuntime(targetPlatform, targetArch, extractDir) {
   assertUnlinkedRuntimeDirectories(pluginDir, targetPlatform)
   await fs.rm(runtimeDir, { recursive: true, force: true })
   await fs.mkdir(runtimeDir, { recursive: true })
-  if (targetPlatform === 'win32') {
-    await stageWindowsRuntime(extractDir, runtimeDir)
-  } else if (targetPlatform === 'linux') {
-    await stageLinuxRuntime(extractDir, runtimeDir)
-  } else {
-    throw new Error(`Unsupported CUA runtime platform: ${targetPlatform}`)
-  }
+  const sourceExecutable =
+    targetPlatform === 'win32'
+      ? await stageWindowsRuntime(extractDir, runtimeDir)
+      : await stageLinuxRuntime(extractDir, runtimeDir)
 
   const executable = path.join(runtimeDir, executableByTarget[targetPlatform])
   if (!(await pathExists(executable))) {
@@ -249,7 +249,7 @@ async function stageRuntime(targetPlatform, targetArch, extractDir) {
   if (targetPlatform !== 'win32') {
     await fs.chmod(executable, 0o755)
   }
-  return { runtimeDir, executable }
+  return { runtimeDir, executable, sourceExecutable }
 }
 
 function canRunTarget(targetPlatform, targetArch) {
@@ -291,6 +291,11 @@ function smokeCheck(executable, targetPlatform, targetArch) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2))
+  if (args.has('dev')) {
+    if (!targetAssetKeys[`${process.platform}/${process.arch}`]) return
+    args.set('platform', process.platform)
+    args.set('arch', process.arch)
+  }
   const targetPlatform = String(
     args.get('platform') ?? process.env.TARGET_PLATFORM ?? process.platform
   ).toLowerCase()
@@ -305,11 +310,32 @@ async function main() {
       `CUA MCP tool catalog must be generated on its native target; host is ${process.platform}/${process.arch}, target is ${targetPlatform}/${targetArch}`
     )
   }
+  const metadata = await readUpstreamMetadata()
+  const target = getTarget(targetPlatform, targetArch, metadata)
+  const version = metadata.version
+  const assetHash = metadata.assets[target.assetKey].sha256
+  const stampPath = path.join(pluginDir, 'runtime', targetPlatform, `${targetArch}.dev.sha256`)
+  const stamp = (binaryHash) => [metadata.checksumsSha256, assetHash, binaryHash].join('\n')
+  if (args.has('dev')) {
+    assertUnlinkedRuntimeDirectories(pluginDir, targetPlatform, targetArch)
+    try {
+      const descriptor = verifyComputerUseRuntimeIntegrity(pluginDir, {
+        targetPlatform,
+        targetArch
+      })
+      const cachedStamp = await fs.readFile(stampPath, 'utf8')
+      if (
+        descriptor.runtimeVersion === version &&
+        cachedStamp === stamp(descriptor.files[descriptor.binaryPath])
+      ) {
+        return
+      }
+    } catch (error) {
+      console.log(`Preparing local CUA runtime: ${error instanceof Error ? error.message : error}`)
+    }
+  }
   await withBuildDirectory('cua', async (workRoot) => {
     const extractDir = path.join(workRoot, 'extract')
-    const metadata = await readUpstreamMetadata()
-    const target = getTarget(targetPlatform, targetArch, metadata)
-    const version = metadata.version
     const cacheDir = process.env.DEEPCHAT_CUA_DOWNLOAD_CACHE
       ? path.resolve(process.env.DEEPCHAT_CUA_DOWNLOAD_CACHE)
       : path.join(os.tmpdir(), 'deepchat-cua-driver-cache', metadata.tag)
@@ -323,10 +349,14 @@ async function main() {
       metadata.checksumsAsset
     )
     await downloadFile(downloadUrl(metadata, target.assetName), assetPath)
-    await verifyPinnedChecksum(assetPath, metadata.assets[target.assetKey].sha256, target.assetName)
+    await verifyPinnedChecksum(assetPath, assetHash, target.assetName)
     await verifyChecksum(checksumsPath, assetPath, target.assetName)
     await extractArchive(assetPath, extractDir)
-    const { runtimeDir, executable } = await stageRuntime(targetPlatform, targetArch, extractDir)
+    const { runtimeDir, executable, sourceExecutable } = await stageRuntime(
+      targetPlatform,
+      targetArch,
+      extractDir
+    )
     smokeCheck(executable, targetPlatform, targetArch)
     await generateComputerUseToolCatalog(
       executable,
@@ -345,6 +375,16 @@ async function main() {
       `Generated CUA runtime integrity descriptor: ${path.relative(rootDir, descriptorPath)}`
     )
 
+    if (args.has('dev')) {
+      const temporaryStamp = `${stampPath}.${randomUUID()}.tmp`
+      try {
+        const binaryHash = await sha256File(sourceExecutable)
+        await fs.writeFile(temporaryStamp, stamp(binaryHash), { flag: 'wx' })
+        await fs.rename(temporaryStamp, stampPath)
+      } finally {
+        await fs.rm(temporaryStamp, { force: true })
+      }
+    }
     const relativeRuntimePath = path.relative(rootDir, runtimeDir)
     console.log(`Computer Use ${version} staged at ${relativeRuntimePath}`)
   })

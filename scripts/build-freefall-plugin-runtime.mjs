@@ -459,7 +459,7 @@ async function canReuseDarwinRuntime(runtimeDir, targetArch, fingerprint) {
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   if (args.has('dev')) {
-    if (process.platform !== 'darwin') return
+    if (process.platform !== 'darwin' || !['arm64', 'x64'].includes(process.arch)) return
     args.set('platform', 'darwin')
     args.set('arch', process.arch)
     args.set('purpose', 'verification')
