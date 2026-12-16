@@ -74,6 +74,36 @@ struct CuaInputChecks {
       } catch ComputerUseError.changed {}
     }
 
+    // Monitor mask includes key/mouse release events; helper-tagged releases are ignored while user releases interrupt.
+    for requiredType: CGEventType in [.keyUp, .leftMouseUp, .rightMouseUp, .otherMouseUp] {
+      precondition(ComputerInput.Monitor.monitoredEventTypes.contains(requiredType))
+    }
+
+    // type_text key-up and cleanup release events must not carry Unicode text payload.
+    let typeRequest = try InputRequest.Action.type.decode([
+      "pid": 42, "window_id": 1, "snapshot_id": "s00000000", "text": "hello"
+    ])
+    let typeInput = try ComputerInput(typeRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+    precondition(typeInput.events.count == 2)
+    func unicodeLength(_ event: CGEvent) -> Int {
+      var length = 0
+      var chars = [UniChar](repeating: 0, count: 16)
+      event.keyboardGetUnicodeString(maxStringLength: chars.count, actualStringLength: &length, unicodeString: &chars)
+      return length
+    }
+    precondition(unicodeLength(typeInput.events[0]) == 5)
+    precondition(unicodeLength(typeInput.events[1]) == 0)
+    let cleanup = try typeInput.releases(after: 1)
+    precondition(cleanup.count == 1 && unicodeLength(cleanup[0]) == 0)
+
+    // Helper-tagged release event does not interrupt; untagged user release event interrupts.
+    typeInput.observe(.keyUp, typeInput.events[1])
+    precondition(!typeInput.interrupted)
+    if let userRelease = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+      typeInput.observe(.keyUp, userRelease)
+    }
+    precondition(typeInput.interrupted)
+
     // Interrupt state must be observable from a background thread while the main thread blocks.
     let clickRequest = try InputRequest.Action.click.decode([
       "pid": 42, "window_id": 1, "snapshot_id": "s00000000", "x": 10, "y": 10
@@ -82,8 +112,10 @@ struct CuaInputChecks {
     precondition(!input.interrupted)
     let posted = DispatchSemaphore(value: 0)
     DispatchQueue.global(qos: .userInteractive).async {
-      if let keyEvent = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
-        input.observe(.keyDown, keyEvent)
+      if let mouseUp = CGEvent(
+        mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left
+      ) {
+        input.observe(.leftMouseUp, mouseUp)
       }
       posted.signal()
     }

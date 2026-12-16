@@ -138,6 +138,25 @@ describe('build-cua-plugin-runtime', () => {
       } finally {
         await client.close()
       }
+      // Oversized requests with escaped "id" key or >256-char string ID still correlate errors.
+      const longId = `req-${'x'.repeat(300)}`
+      const oversizedLines = [
+        `{"jsonrpc":"2.0","params":{"text":"${'a'.repeat(70_000)}"},"\\u0069d":"escaped-id"}`,
+        `{"jsonrpc":"2.0","id":"${longId}","params":{"text":"${'a'.repeat(70_000)}"}}`
+      ]
+      const rawOutput = execFileSync(command, ['mcp', '--embedded'], {
+        input: `${oversizedLines.join('\n')}\n`,
+        encoding: 'utf8',
+        env: { ...process.env, DEEPCHAT_PLUGIN_ID: 'com.deepchat.plugins.cua' }
+      })
+      const responses = rawOutput
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { id: unknown; error?: { code: number } })
+      expect(responses).toEqual([
+        expect.objectContaining({ id: 'escaped-id', error: expect.objectContaining({ code: -32600 }) }),
+        expect.objectContaining({ id: longId, error: expect.objectContaining({ code: -32600 }) })
+      ])
     },
     90000
   )
@@ -164,9 +183,9 @@ describe('build-cua-plugin-runtime', () => {
         })
       ).resolves.toMatchObject({ target: `darwin/${process.arch}` })
 
-      // Extra unexpected file in runtime must fail validation and trigger rebuild.
-      const extraFile = path.join(runtimeDir, 'unexpected.txt')
-      await writeFile(extraFile, 'tampered')
+      // Extra unexpected file (including .DS_Store) in runtime must fail validation and trigger rebuild.
+      const extraFile = path.join(runtimeDir, '.DS_Store')
+      await writeFile(extraFile, 'finder-metadata')
       await expect(
         runtime.validateCachedDarwinDevRuntime({
           targetPluginDir: pluginCopy,
@@ -188,14 +207,27 @@ describe('build-cua-plugin-runtime', () => {
       ).rejects.toThrow(/integrity descriptor mismatch/i)
       await writeFile(catalogPath, originalCatalog)
 
-      // Stripped signature must fail validation.
+      // Stripped signature with updated descriptor hashes must fail codesign verification specifically.
       execFileSync('/usr/bin/codesign', ['--remove-signature', helperApp])
+      const { writeCuaRuntimeIntegrityDescriptor } = (await import(
+        '../../../scripts/package-plugin.mjs'
+      )) as {
+        writeCuaRuntimeIntegrityDescriptor: (
+          dir: string,
+          args: { targetPlatform: string; targetArch: string; purpose: string }
+        ) => unknown
+      }
+      writeCuaRuntimeIntegrityDescriptor(pluginCopy, {
+        targetPlatform: 'darwin',
+        targetArch: process.arch,
+        purpose: 'verification'
+      })
       await expect(
         runtime.validateCachedDarwinDevRuntime({
           targetPluginDir: pluginCopy,
           targetArch: process.arch
         })
-      ).rejects.toThrow()
+      ).rejects.toThrow(/codesign|not signed/i)
     },
     180000
   )

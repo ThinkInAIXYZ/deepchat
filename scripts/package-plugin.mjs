@@ -762,17 +762,27 @@ function packagePlugin(pluginDir, outDir, manifest, args) {
   return outPath
 }
 
-function assertNoSymlinks(dirPath, rootDir) {
-  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
-    const fullPath = path.join(dirPath, entry.name)
-    const relativePath = path.relative(rootDir, fullPath).split(path.sep).join('/')
+function collectRuntimeFiles(pluginDir, currentDir, files = {}) {
+  for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+    const absolutePath = path.join(currentDir, entry.name)
+    const relativePath = path.relative(pluginDir, absolutePath).split(path.sep).join('/')
     if (entry.isSymbolicLink()) {
       throw new Error(`Symlink is not allowed in CUA runtime: ${relativePath}`)
     }
     if (entry.isDirectory()) {
-      assertNoSymlinks(fullPath, rootDir)
+      collectRuntimeFiles(pluginDir, absolutePath, files)
+      continue
+    }
+    if (!entry.isFile()) {
+      throw new Error(`Unsupported file type in CUA runtime: ${relativePath}`)
+    }
+    const stat = fs.lstatSync(absolutePath)
+    files[relativePath] = {
+      content: new Uint8Array(fs.readFileSync(absolutePath)),
+      mode: stat.mode
     }
   }
+  return files
 }
 
 export function verifyCuaRuntimeIntegrity(pluginDir, args) {
@@ -803,7 +813,7 @@ export function verifyCuaRuntimeIntegrity(pluginDir, args) {
   validateCuaRuntime(pluginDir, manifest, runtimeArgs)
 
   const runtimeRoot = path.join(pluginDir, 'runtime', targetPlatform, targetArch)
-  assertNoSymlinks(runtimeRoot, pluginDir)
+  const files = collectRuntimeFiles(pluginDir, runtimeRoot)
 
   const descriptorRelativePath = assertSafeRelativePath(
     manifest.runtime.integrityDescriptor,
@@ -815,7 +825,6 @@ export function verifyCuaRuntimeIntegrity(pluginDir, args) {
     'CUA runtime integrity descriptor'
   )
   const actual = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'))
-  const files = collectFiles(pluginDir, pluginDir, {}, manifest, runtimeArgs)
   const expected = createCuaRuntimeIntegrityDescriptor(files, manifest, runtimeArgs)
   if (!isDeepStrictEqual(actual, expected)) {
     throw new Error(`CUA runtime integrity descriptor mismatch: ${descriptorRelativePath}`)

@@ -67,6 +67,15 @@ final class ComputerUse {
       }
       return nil
     }
+    func isIDKey(_ range: Range<Int>) -> Bool {
+      if range.count == 4, bytes[range.lowerBound + 1] == 0x69, bytes[range.lowerBound + 2] == 0x64 {
+        return true
+      }
+      // Longest valid JSON encoding of "id" is "\u0069\u0064" (14 bytes).
+      guard range.count <= 14, bytes[range].contains(0x5C) else { return false }
+      return (try? JSONSerialization.jsonObject(
+        with: Data(bytes[range]), options: .fragmentsAllowed)) as? String == "id"
+    }
     skipWhitespace()
     guard index < bytes.count, bytes[index] == 0x7B else { return nil }
     index += 1
@@ -84,12 +93,11 @@ final class ComputerUse {
         index += 1
         skipWhitespace()
         expectingKey = false
-        let isID = keyRange.count == 4 && bytes[keyRange.lowerBound + 1] == 0x69 && bytes[keyRange.lowerBound + 2] == 0x64
-        if isID {
+        if isIDKey(keyRange) {
           guard index < bytes.count else { return nil }
           let valueStart = index
           if bytes[index] == 0x22 {
-            guard let valueRange = readStringRange(), valueRange.count <= 256 else { return nil }
+            guard let valueRange = readStringRange(), valueRange.count <= 4096 else { return nil }
             let fragment = try? JSONSerialization.jsonObject(
               with: Data(bytes[valueRange]), options: .fragmentsAllowed)
             return validRequestID(fragment)

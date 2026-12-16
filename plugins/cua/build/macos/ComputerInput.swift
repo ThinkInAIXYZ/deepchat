@@ -17,11 +17,15 @@ final class ComputerInput: @unchecked Sendable {
     private let stopping = OSAllocatedUnfairLock(initialState: false)
     private let owner: ComputerInput
 
+    static let monitoredEventTypes: [CGEventType] = [
+      .keyDown, .keyUp, .flagsChanged,
+      .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+      .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .mouseMoved
+    ]
+
     init(owner: ComputerInput) throws {
       self.owner = owner
-      let types: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown,
-        .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .mouseMoved]
-      let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+      let mask = Self.monitoredEventTypes.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
       let ready = DispatchSemaphore(value: 0)
       let signaled = OSAllocatedUnfairLock(initialState: false)
       func signalReady() {
@@ -145,11 +149,11 @@ final class ComputerInput: @unchecked Sendable {
       events.append(event)
     }
 
-    func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = [], text: [UniChar] = []) throws {
+    func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = [], text: [UniChar]? = nil) throws {
       guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
       else { throw ComputerUseError.invalid }
       event.flags = flags
-      if !text.isEmpty {
+      if let text {
         event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text)
       }
       events.append(event)
@@ -165,7 +169,7 @@ final class ComputerInput: @unchecked Sendable {
       var buffer: [UniChar] = []
       func flush() throws {
         try key(0, down: true, text: buffer)
-        try key(0, down: false, text: buffer)
+        try key(0, down: false, text: [])
         buffer.removeAll(keepingCapacity: true)
       }
       for character in text {

@@ -219,7 +219,7 @@ final class ComputerTools {
         let preview, preview.pid == pid, preview.id == id
       else { throw ComputerUseError.changed }
       try await Task.sleep(for: .milliseconds(220))
-      let image = try await preview.capture().image
+      let image = try await preview.capture(captureFocus: false).image
       return try result(["pid": pid, "window_id": id], image: image)
     }
     pendingPreviews.clear(for: scope)

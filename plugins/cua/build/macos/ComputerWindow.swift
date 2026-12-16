@@ -111,7 +111,7 @@ struct ComputerWindow: Sendable {
     try validate(windows, pid: pid, id: id, bounds: current, at: point, scrolling: false)
   }
 
-  func capture() async throws -> (frame: ComputerFrame, image: Data) {
+  func capture(captureFocus: Bool = true) async throws -> (frame: ComputerFrame, image: Data) {
     guard CGPreflightScreenCaptureAccess() else { throw ComputerUseError.recording }
     try checkIdentity()
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -127,10 +127,10 @@ struct ComputerWindow: Sendable {
     config.ignoreShadowsSingleWindow = true
     config.showsCursor = false
     config.shouldBeOpaque = true
-    let focusBefore = try? keyboardFocus()
+    let focusBefore = captureFocus ? (try? keyboardFocus()) : nil
     let raster = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     try checkIdentity()
-    let focusAfter = try? keyboardFocus()
+    let focusAfter = captureFocus ? (try? keyboardFocus()) : nil
     let capturedFocus: KeyboardFocus? =
       if let before = focusBefore, let after = focusAfter, before.matches(after) { after } else { nil }
     guard let bytes = CFDataCreateMutable(nil, 0),
@@ -173,10 +173,17 @@ struct ComputerWindow: Sendable {
     let subrole = try Self.validateSubrole(focused.rawAttribute(kAXSubroleAttribute))
     guard let window = app.child(kAXFocusedWindowAttribute),
       let parent = focused.child(kAXWindowAttribute), CFEqual(parent, window),
-      let windows = app.attribute(kAXWindowsAttribute) as? [AXUIElement]
+      let windows = app.attribute(kAXWindowsAttribute) as? [AXUIElement],
+      let focusedIndex = windows.firstIndex(where: { CFEqual($0, window) })
     else { throw ComputerUseError.changed }
-    try Self.validateFocus(windows.map(\.windowFrame), focused: windows.firstIndex { CFEqual($0, window) },
-      bounds: bounds)
+    var frames: [CGRect?] = []
+    frames.reserveCapacity(windows.count)
+    for item in windows {
+      AXUIElementSetMessagingTimeout(item, 0.5)
+      guard let frame = item.windowFrame else { throw ComputerUseError.changed }
+      frames.append(frame)
+    }
+    try Self.validateFocus(frames, focused: focusedIndex, bounds: bounds)
     return KeyboardFocus(element: focused, role: role, subrole: subrole)
   }
 
@@ -259,14 +266,15 @@ struct ComputerFrame: Sendable {
     }
 
     try check()
-    let fresh = try await window.capture().frame
+    let isKeyboard = [.type, .press, .hotkey].contains(request.action)
+    let fresh = try await window.capture(captureFocus: isKeyboard).frame
     guard fresh.width == width, fresh.height == height, fresh.digest == digest
     else { throw ComputerUseError.changed }
-    if [.type, .press, .hotkey].contains(request.action) {
+    if isKeyboard {
       try Self.validateCapturedFocus(captured: focus, current: fresh.focus) { $0.matches($1) }
     }
 
-    var focusVerified = false
+    var releasing = false
     var delivered = 0
     func screenPoint(_ event: CGEvent) -> CGPoint {
       if event.type == .scrollWheel { return event.location }
@@ -277,10 +285,12 @@ struct ComputerFrame: Sendable {
         try check()
         switch event.type {
         case .keyDown, .keyUp, .flagsChanged:
-          if event.type == .keyDown || !focusVerified {
+          if request.action == .type || event.type == .keyDown || !releasing {
             let current = try window.keyboardFocus()
             try Self.validateCapturedFocus(captured: focus, current: current) { $0.matches($1) }
-            focusVerified = true
+          }
+          if request.action != .type, event.type == .keyDown {
+            releasing = true
           }
           try window.checkIdentity(keyboard: true)
         default:
