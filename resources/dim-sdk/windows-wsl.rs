@@ -1,6 +1,7 @@
 // WSL can silently fall back to the Linux home directory with --cd. Convert
 // and enter the workspace in the same bash that evaluates the command.
-const WSL_SCRIPT: &str = r#"__d=$(wslpath -u -- "$1") && builtin cd -- "$__d" || { printf 'DeepChat: WSL cannot enter this workspace. The command was not run. Open a local workspace or choose a Windows shell.\n' >&2; exit 125; }
+// Bypass login profile functions and PATH for translation only.
+const WSL_SCRIPT: &str = r#"__d=$(builtin command /usr/bin/wslpath -u -- "$1") && builtin cd -- "$__d" || { printf 'DeepChat: WSL cannot enter this workspace. The command was not run. Open a local workspace or choose a Windows shell.\n' >&2; exit 125; }
 unset __d
 eval "set --
 $2""#;

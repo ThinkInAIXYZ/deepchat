@@ -213,10 +213,14 @@ WSL_DISTRO_NAME=Ubuntu exec /bin/bash --noprofile "$3" "$4"
 printf '%s\n' "$TARGET"
 "#,
         );
-        let (spec, _) = platform().build_process_spec(command, root).await.unwrap();
-        // Skip user profiles so a login shell cannot replace our wslpath on PATH.
+        let (mut spec, _) = platform().build_process_spec(command, root).await.unwrap();
+        // Unix CI has no WSL. Map only the system executable to the fixture.
+        spec.args[3] = spec.args[3]
+            .to_str()
+            .unwrap()
+            .replace("/usr/bin/wslpath", r#""$HOME/wslpath""#)
+            .into();
         Command::new("/bin/bash")
-            .arg("--noprofile")
             .args(&spec.args[2..])
             .current_dir(&spec.cwd)
             .env_clear()
@@ -226,7 +230,6 @@ printf '%s\n' "$TARGET"
             )
             .env("SOURCE", root)
             .env("HOME", root)
-            .env("BASH_ENV", root.join("profile"))
             .env("TARGET", target.unwrap_or(Path::new("")))
             .env("MARKER", root.join("ran"))
             .output()
@@ -268,13 +271,45 @@ printf '%s\n' "$TARGET"
         let root = TempDir::new();
         let target = root.0.join("workspace");
         fs::create_dir(&target).unwrap();
-        fs::write(root.0.join("profile"), r#"cd() { builtin cd "$1"; }"#).unwrap();
+        fs::write(root.0.join(".bash_profile"), r#"cd() { builtin cd "$1"; }"#).unwrap();
         let output = run_bash(&root.0, Some(&target), "type -t cd && pwd").await;
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             format!("function\n{}\n", target.display())
         );
         assert_refused(&root.0, Some(&root.0.join("missing"))).await;
+    }
+
+    #[tokio::test]
+    async fn a_login_profile_cannot_redirect_wslpath() {
+        let root = TempDir::new();
+        let target = root.0.join("workspace");
+        fs::create_dir(&target).unwrap();
+        let bin = root.0.join("bin");
+        fs::create_dir(&bin).unwrap();
+        executable(&bin.join("wslpath"), "#!/bin/sh\necho \"$HOME\"\n");
+        fs::write(
+            root.0.join(".bash_profile"),
+            r#"export PATH="$HOME/bin:$PATH"
+wslpath() { echo "$HOME"; }"#,
+        )
+        .unwrap();
+        let output = run_bash(
+            &root.0,
+            Some(&target),
+            "type -t wslpath && type -P wslpath && pwd",
+        )
+        .await;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "function\n{}/wslpath\n{}\n",
+                bin.display(),
+                target.display()
+            )
+        );
+        assert_refused(&root.0, None).await;
     }
 
     #[tokio::test]
