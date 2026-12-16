@@ -29,6 +29,7 @@ type ComputerUseFrame = {
 type PendingSnapshot = {
   call: ComputerUsePreviewCall
   image: MCPImageContent
+  click?: { x: number; y: number; width: number; height: number }
   epoch: number
   claimSequence: number
 }
@@ -41,6 +42,7 @@ type ComputerUsePreviewState = {
   runId: string | null
   toolCallId: string | null
   toolCallEpoch: number
+  dispatchSequence: number
   pid: number | null
   targetWindowId: number | null
   epoch: number
@@ -103,6 +105,7 @@ export class ComputerUsePreviewPresenter
       state.runId === call.runId &&
       state.pid === pid &&
       state.targetWindowId === targetWindowId &&
+      call.dispatchSequence > state.dispatchSequence &&
       state.dismissedRunId !== call.runId
     )
   }
@@ -139,6 +142,7 @@ export class ComputerUsePreviewPresenter
 
     state.runId = call.runId
     state.toolCallId = call.toolCallId
+    state.dispatchSequence = call.dispatchSequence
     state.toolCallEpoch = state.epoch
     state.pid = pid
     state.targetWindowId = targetWindowId
@@ -174,9 +178,23 @@ export class ComputerUsePreviewPresenter
     if (!image) {
       return
     }
+    // The click may have been superseded while its private screenshot was in flight.
+    // Match the consumed observation as well as the coordinates before marking this image.
+    const posted = call.postedClick
+    const evidence = result._meta?.['deepchat.dev/preview-click']
+    const click =
+      posted &&
+      evidence?.snapshot_id === posted.snapshotId &&
+      evidence.x === posted.x &&
+      evidence.y === posted.y &&
+      typeof evidence.width === 'number' &&
+      typeof evidence.height === 'number'
+        ? { x: posted.x, y: posted.y, width: evidence.width, height: evidence.height }
+        : undefined
     this.enqueueSnapshot(state, {
       call,
       image,
+      click,
       epoch: state.epoch,
       claimSequence: state.claimSequence
     })
@@ -271,6 +289,7 @@ export class ComputerUsePreviewPresenter
       runId: null,
       toolCallId: null,
       toolCallEpoch: 0,
+      dispatchSequence: 0,
       pid: null,
       targetWindowId: null,
       epoch: 0,
@@ -397,13 +416,34 @@ export class ComputerUsePreviewPresenter
         throw new Error('unsupported image metadata')
       }
 
+      const scale = Math.min(
+        1,
+        FRAME_MAX_WIDTH / metadata.width,
+        FRAME_MAX_HEIGHT / metadata.height
+      )
+      const width = Math.max(1, Math.round(metadata.width * scale))
+      const height = Math.max(1, Math.round(metadata.height * scale))
+      image.resize(width, height, { fit: 'fill' })
+      const click = snapshot.click
+      if (
+        click &&
+        click.width === metadata.width &&
+        click.height === metadata.height &&
+        click.x < click.width &&
+        click.y < click.height
+      ) {
+        // Draw only on the resized PiP frame. The source JPEG remains the model's observation.
+        const cx = ((click.x + 0.5) * width) / click.width
+        const cy = ((click.y + 0.5) * height) / click.height
+        const ring =
+          Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+          <g transform="translate(${cx} ${cy})" fill="none">
+            <circle r="7" stroke="white" stroke-width="4"/><circle r="7" stroke="#087dff" stroke-width="2"/>
+          </g>
+        </svg>`)
+        image.composite([{ input: ring }])
+      }
       const transformed = await image
-        .resize({
-          width: FRAME_MAX_WIDTH,
-          height: FRAME_MAX_HEIGHT,
-          fit: 'inside',
-          withoutEnlargement: true
-        })
         .jpeg({ quality: JPEG_QUALITY })
         .toBuffer({ resolveWithObject: true })
       if (

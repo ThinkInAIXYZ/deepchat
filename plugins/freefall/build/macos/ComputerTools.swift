@@ -147,16 +147,45 @@ final class ComputerTools {
     let frame: ComputerFrame
   }
 
-  private var snapshots: [String: Snapshot] = [:]
-  private var pendingPreviews = PendingPreviewStore<(window: ComputerWindow, monitor: ComputerInput.Monitor)>()
+  /// Keep only the click's provenance while the private preview is pending.
+  private struct PreviewClick: Sendable {
+    let window: ComputerWindow
+    let x, y, width, height: Int
+    private let snapshotID: String
+    private let title: String?
 
-  private func result(_ fields: JSON, image: Data? = nil) throws -> JSON {
+    init?(request: InputRequest, source: ComputerFrame) {
+      guard request.action == .click, let x = request.x, let y = request.y,
+        let snapshotID = request.snapshot_id else { return nil }
+      self.x = x
+      self.y = y
+      self.snapshotID = snapshotID
+      window = source.window
+      title = source.windowTitle
+      width = source.width
+      height = source.height
+    }
+
+    func metadata(for frame: ComputerFrame) -> JSON? {
+      guard frame.window.id == window.id, frame.window.pid == window.pid, frame.window.bounds == window.bounds,
+        frame.width == width, frame.height == height, let title, !title.isEmpty, frame.windowTitle == title
+      else { return nil }
+      return ["x": x, "y": y, "width": width, "height": height, "snapshot_id": snapshotID]
+    }
+  }
+
+  private var snapshots: [String: Snapshot] = [:]
+  private var pendingPreviews = PendingPreviewStore<(click: PreviewClick, monitor: ComputerInput.Monitor)>()
+
+  private func result(_ fields: JSON, image: Data? = nil, previewClick: JSON? = nil) throws -> JSON {
     let text = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
     var content: [JSON] = [["type": "text", "text": String(decoding: text, as: UTF8.self)]]
     if let image {
       content.append(["type": "image", "mimeType": "image/jpeg", "data": image.base64EncodedString()])
     }
-    return ["content": content, "structuredContent": fields]
+    var response: JSON = ["content": content, "structuredContent": fields]
+    if let previewClick, image != nil { response["_meta"] = ["deepchat.dev/preview-click": previewClick] }
+    return response
   }
 
   /// Called only after dispatch completed. A failed follow-up image must never cause an input replay.
@@ -233,23 +262,25 @@ final class ComputerTools {
     if isPreview {
       guard let preview = pendingPreviews.consume(for: scope) else { throw ComputerUseError.changed }
       defer { preview.monitor.stop() }
-      guard request.include_screenshot == true, preview.window.pid == pid, preview.window.id == id
+      let click = preview.click
+      guard request.include_screenshot == true, click.window.pid == pid, click.window.id == id
       else { throw ComputerUseError.changed }
-      let image = try await withTaskCancellationHandler {
-        try await ComputerFrame.captureAfterInput(check: preview.monitor.check) {
-          try await preview.window.capture(captureFocus: false).image
-        }
+      let frame = try await withTaskCancellationHandler {
+        try await click.window.captureAfterInput(x: click.x, y: click.y, width: click.width, height: click.height,
+          captureFocus: false, check: preview.monitor.check).frame
       } onCancel: {
         preview.monitor.stop()
       }
-      return try result(["pid": pid, "window_id": id], image: image)
+      return try result(["pid": pid, "window_id": id], image: frame.image, previewClick: click.metadata(for: frame))
     }
     pendingPreviews.clear(for: scope)
     snapshots = snapshots.filter { $0.value.created.duration(to: .now) < .seconds(120) }
     let previous = snapshots.removeValue(forKey: scope)
     var fields: JSON = ["pid": pid, "window_id": id]
     let capture: (frame: ComputerFrame, image: Data)
+    let previewClick: PreviewClick?
     if action == .observe {
+      previewClick = nil
       guard let window = try await ComputerWindow.choices().first(where: { $0.pid == pid && $0.id == id })
       else { throw ComputerUseError.unavailable }
       fields["title"] = window.title
@@ -258,10 +289,12 @@ final class ComputerTools {
     } else {
       guard let previous, previous.id == request.snapshot_id, previous.frame.window.pid == pid,
         previous.frame.window.id == id else { throw ComputerUseError.staleSnapshot }
+      previewClick = PreviewClick(request: request, source: previous.frame)
       let outcome = try await previous.frame.apply(request) { monitor in
+        guard let previewClick else { return }
         let now = ContinuousClock.now
         monitor.stopAfterPreviewDeadline(now.advanced(by: pendingPreviews.ttl))
-        pendingPreviews.record((previous.frame.window, monitor), for: scope, now: now)
+        pendingPreviews.record((previewClick, monitor), for: scope, now: now)
       }
       fields["effect"] = "unverifiable"
       fields["message"] = "Input events were posted. Verify the effect with a fresh window snapshot before further input."
@@ -292,6 +325,6 @@ final class ComputerTools {
     fields["coordinate_space"] = "snapshot_pixels"
     fields["width"] = frame.width
     fields["height"] = frame.height
-    return try result(fields, image: image)
+    return try result(fields, image: image, previewClick: previewClick?.metadata(for: frame))
   }
 }

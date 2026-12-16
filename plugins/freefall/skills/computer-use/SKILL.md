@@ -25,6 +25,8 @@ system permission yourself.
    latest single-use snapshot_id to one action. Use press_key or hotkey with a chord such as cmd+a.
    Keep text entry separate from shortcuts. Do not enter passwords or secrets.
 4. Request a resulting image explicitly with include_screenshot when needed to check the effect.
+   After a pointer action, the helper briefly samples the target area for animations. If the
+   result still shows a transition, take another observation before deciding on the next action.
    Delivery does not prove success. Keep actions serial. The user can work in other windows during
    background input. Refresh the snapshot if the target, its editor contents or selection changes.
    If a shortcut reports that no input was posted, inspect a fresh snapshot. For example, when

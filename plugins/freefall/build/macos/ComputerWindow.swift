@@ -72,7 +72,8 @@ struct ComputerWindow: Sendable {
   var sameProcess: Bool { Self.startTime(pid) == launched }
 
   /// For a pointer event, also reject another window of this process covering the point.
-  func checkIdentity(at point: CGPoint? = nil, scrolling: Bool = false, keyboard: Bool = false) throws {
+  @discardableResult
+  func checkIdentity(at point: CGPoint? = nil, scrolling: Bool = false, keyboard: Bool = false) throws -> [[String: Any]] {
     let single = point == nil && !keyboard
     let options: CGWindowListOption = single ? .optionIncludingWindow : .optionOnScreenOnly
     guard sameProcess,
@@ -80,6 +81,7 @@ struct ComputerWindow: Sendable {
         as? [[String: Any]]
     else { throw ComputerUseError.changed }
     try Self.validate(windows, pid: pid, id: id, bounds: bounds, at: point, scrolling: scrolling, keyboard: keyboard)
+    return windows
   }
 
   static func validate(_ windows: [[String: Any]], pid: pid_t, id: CGWindowID, bounds: CGRect,
@@ -130,7 +132,8 @@ struct ComputerWindow: Sendable {
     try validate(windows, pid: pid, id: id, bounds: current, at: point, scrolling: false)
   }
 
-  func capture(captureFocus: Bool = true, captureTextState: Bool = true) async throws -> (frame: ComputerFrame, image: Data) {
+  private func captureRaster(maxDimension: CGFloat, captureFocus: Bool, captureTextState: Bool) async throws
+    -> (raster: CGImage, title: String?, focus: KeyboardFocus?) {
     guard CGPreflightScreenCaptureAccess() else { throw ComputerUseError.recording }
     try checkIdentity()
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -139,7 +142,7 @@ struct ComputerWindow: Sendable {
     else { throw ComputerUseError.unavailable }
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let config = SCStreamConfiguration()
-    let scale = min(CGFloat(filter.pointPixelScale), 1280 / max(bounds.width, bounds.height))
+    let scale = min(CGFloat(filter.pointPixelScale), maxDimension / max(bounds.width, bounds.height))
     config.width = max(1, Int((bounds.width * scale).rounded()))
     config.height = max(1, Int((bounds.height * scale).rounded()))
     if #available(macOS 14.2, *) { config.includeChildWindows = false }
@@ -153,6 +156,13 @@ struct ComputerWindow: Sendable {
     let capturedFocus: KeyboardFocus? =
       if let before = focusBefore, let after = focusAfter, before.matches(after),
         before.textState == after.textState { after } else { nil }
+    return (raster, window.title, capturedFocus)
+  }
+
+  func capture(captureFocus: Bool = true, captureTextState: Bool = true, confirmAfterInput: Bool = false)
+    async throws -> (frame: ComputerFrame, image: Data) {
+    let (raster, title, focus) = try await captureRaster(maxDimension: 1280,
+      captureFocus: captureFocus, captureTextState: captureTextState)
     guard let bytes = CFDataCreateMutable(nil, 0),
       let destination = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil)
     else { throw ComputerUseError.unavailable }
@@ -161,9 +171,35 @@ struct ComputerWindow: Sendable {
     guard CGImageDestinationFinalize(destination), CFDataGetLength(bytes) <= 1_048_576
     else { throw ComputerUseError.unavailable }
     let image = bytes as Data
-    let frame = ComputerFrame(window: self, image: image, windowTitle: window.title,
-      width: raster.width, height: raster.height, focus: capturedFocus)
+    var observedTitle = title
+    if confirmAfterInput {
+      // Focus reads can outlast a window move or document switch. Keep the new image only for the
+      // original window, and allow click feedback only when the title also survived capture.
+      let current = try checkIdentity().first?[kCGWindowName as String] as? String
+      if current != title { observedTitle = nil }
+    }
+    let frame = ComputerFrame(window: self, image: image, windowTitle: observedTitle,
+      width: raster.width, height: raster.height, focus: focus)
     return (frame, image)
+  }
+
+  @MainActor
+  func captureAfterInput(x: Int?, y: Int?, width: Int, height: Int, captureFocus: Bool = true,
+    check: () throws -> Void) async throws -> (frame: ComputerFrame, image: Data) {
+    var sample: (() async throws -> MotionSample)?
+    if let x, let y {
+      let center = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width), y: (CGFloat(y) + 0.5) / CGFloat(height))
+      sample = { try await self.sampleMotion(around: center) }
+    }
+    return try await ComputerFrame.captureAfterInput(check: check, sample: sample) {
+      try await capture(captureFocus: captureFocus, confirmAfterInput: true)
+    }
+  }
+
+  // Intermediate samples stay in memory. Read editor state and encode the JPEG only for the final image.
+  private func sampleMotion(around center: CGPoint) async throws -> MotionSample {
+    let (raster, title, _) = try await captureRaster(maxDimension: 320, captureFocus: false, captureTextState: false)
+    return try MotionSample(raster, around: center, title: title)
   }
 
   struct TextState: Equatable {
@@ -301,6 +337,43 @@ private extension AXUIElement {
       AXValueGetValue(size as! AXValue, .cgSize, &rect.size)
     else { return nil }
     return rect
+  }
+}
+
+/// A coarse visual comparison only for choosing when to take a follow-up observation.
+struct MotionSample {
+  private let title: String?
+  private let size: CGSize
+  private let pixels: [UInt8]
+
+  init(_ image: CGImage, around center: CGPoint, title: String?) throws {
+    self.title = title
+    size = CGSize(width: image.width, height: image.height)
+    let frame = CGRect(origin: .zero, size: size)
+    let width = min(96, size.width * 0.6), height = min(96, size.height * 0.6)
+    let region = CGRect(x: center.x * size.width - width / 2, y: center.y * size.height - height / 2,
+      width: width, height: height).integral.intersection(frame)
+    guard let crop = image.cropping(to: region) else { throw ComputerUseError.unavailable }
+    let side = 48
+    var grayscale = [UInt8](repeating: 0, count: side * side)
+    try grayscale.withUnsafeMutableBytes { raw in
+      guard let context = CGContext(data: raw.baseAddress, width: side, height: side,
+        bitsPerComponent: 8, bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGImageAlphaInfo.none.rawValue) else { throw ComputerUseError.unavailable }
+      context.interpolationQuality = .medium
+      context.draw(crop, in: CGRect(x: 0, y: 0, width: side, height: side))
+    }
+    pixels = grayscale
+  }
+
+  func resembles(_ other: Self) -> Bool {
+    guard title == other.title, size == other.size else { return false }
+    var difference = 0
+    for i in pixels.indices {
+      difference += abs(Int(pixels[i]) - Int(other.pixels[i]))
+      if difference > pixels.count { return false }
+    }
+    return true
   }
 }
 
@@ -447,7 +520,9 @@ struct ComputerFrame: Sendable {
         delivered += 1
         switch event.type {
         case .keyDown, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel:
-          cursor.show(at: isKeyboard ? nil : screenPoint(event), windowID: window.id, bounds: window.bounds) {
+          let click = [.click, .doubleClick, .rightClick].contains(request.action)
+          cursor.show(at: isKeyboard ? nil : screenPoint(event), windowID: window.id, bounds: window.bounds,
+            click: click) {
             !input.interrupted && (try? window.checkIdentity()) != nil
           }
         default: break
@@ -483,7 +558,8 @@ struct ComputerFrame: Sendable {
       return nil
     }
     do {
-      let after = try await Self.captureAfterInput(check: monitor.check) { try await window.capture() }
+      let after = try await window.captureAfterInput(x: request.x2 ?? request.x, y: request.y2 ?? request.y,
+        width: width, height: height, check: monitor.check)
       return .success(after)
     } catch {
       cursor.hide()
@@ -492,9 +568,26 @@ struct ComputerFrame: Sendable {
   }
 
   @MainActor
-  static func captureAfterInput<Value>(check: () throws -> Void, capture: () async throws -> Value)
-    async throws -> Value {
-    try await Task.sleep(for: .milliseconds(220))
+  static func captureAfterInput<Value>(check: () throws -> Void, sample: (() async throws -> MotionSample)? = nil,
+    capture: () async throws -> Value) async throws -> Value {
+    if let sample {
+      let deadline = ContinuousClock.now.advanced(by: .milliseconds(750))
+      try await Task.sleep(for: .milliseconds(120))
+      var previous: MotionSample?
+      var quietIntervals = 0
+      // Allow time for a menu or scrolling animation to start. A busy window still yields a fresh observation.
+      while ContinuousClock.now < deadline {
+        try check()
+        let current = try await sample()
+        try check()
+        quietIntervals = previous.map { current.resembles($0) } == true ? quietIntervals + 1 : 0
+        if quietIntervals >= 2 || ContinuousClock.now.advanced(by: .milliseconds(90)) >= deadline { break }
+        previous = current
+        try await Task.sleep(for: .milliseconds(90))
+      }
+    } else {
+      try await Task.sleep(for: .milliseconds(220))
+    }
     try check()
     let value = try await capture()
     try check()

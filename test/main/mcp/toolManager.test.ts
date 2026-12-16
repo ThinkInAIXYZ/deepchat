@@ -996,7 +996,7 @@ describe('ToolManager', () => {
       ? {
           effect: 'unverifiable',
           route: 'synthetic_events',
-          delivery: { mode: 'background', delivered_count: 1 }
+          delivery: { status: 'posted', mode: 'background', delivered_count: 1 }
         }
       : createConfirmedCuaClickResult()
     const clickText = JSON.stringify(clickFields)
@@ -1158,6 +1158,7 @@ describe('ToolManager', () => {
       expect.objectContaining({
         toolCallId: 'cua-click-1:pip-snapshot',
         toolName: 'get_window_state',
+        postedClick: mac ? { x: 10, y: 20, snapshotId: 's01234567' } : undefined,
         args: snapshotArgs
       })
     )
@@ -1270,7 +1271,10 @@ describe('ToolManager', () => {
       expect(observer.shouldCaptureAfterClick).toHaveBeenCalledTimes(3)
       expect(observer.started).toHaveBeenCalledTimes(3)
       expect(observer.completed).toHaveBeenCalledWith(
-        expect.objectContaining({ toolCallId: 'cua-click-4:pip-snapshot' }),
+        expect.objectContaining({
+          toolCallId: 'cua-click-4:pip-snapshot',
+          postedClick: { x: 70, y: 80, snapshotId: 's01234567' }
+        }),
         expect.objectContaining({
           content: expect.arrayContaining([
             { type: 'image', mimeType: 'image/jpeg', data: 'Y2xpY2s=' }

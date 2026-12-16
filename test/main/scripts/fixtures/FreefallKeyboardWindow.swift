@@ -5,6 +5,7 @@ import AppKit
 final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate {
   private var openedEditor = false
   private var clicks = 0
+  private var animateNextClick = false
   private var window = NSWindow(contentRect: CGRect(x: 100, y: 140, width: 430, height: 200),
     styleMask: [.titled, .closable], backing: .buffered, defer: false)
   private let editor = NSTextView(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
@@ -44,7 +45,13 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate {
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(other ? editor : nil)
     NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
-      if event.windowNumber == self.window.windowNumber { self.clicks += 1 }
+      if event.windowNumber == self.window.windowNumber {
+        self.clicks += 1
+        if self.animateNextClick {
+          self.animateNextClick = false
+          self.animatePatch(at: event.locationInWindow)
+        }
+      }
       return event
     }
     send("window \(window.windowNumber)")
@@ -61,13 +68,15 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate {
     var foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
     // The operator can use the physical mouse during this opt-in smoke. A position change
     // without any corresponding hardware movement would indicate a programmatic cursor warp.
+    let movementEvents: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     func hardwareMoves() -> UInt64 {
-      let events: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-      return events.reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) }
+      movementEvents.reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) }
     }
     var previousMoves = hardwareMoves()
     var systemPointer = NSEvent.mouseLocation
     var positions: [CGFloat] = []
+    var clickRings: [CGFloat] = []
+    let clicksAtStart = clicks
     var keptFocus = true
     var keptPointer = true
     let until = ContinuousClock.now.advanced(by: .seconds(1))
@@ -78,7 +87,11 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate {
       if above.count < rows.count, let panel = above.first(where: {
         $0[kCGWindowOwnerPID as String] as? pid_t == helper && $0[kCGWindowLayer as String] as? Int == 0
       }), let raw = panel[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: raw) {
-        positions.append((frame.minX + 2 - window.frame.minX) / window.frame.width)
+        if frame.width > 32 {
+          if clicks > clicksAtStart { clickRings.append((frame.midX - window.frame.minX) / window.frame.width) }
+        } else {
+          positions.append((frame.minX + 2 - window.frame.minX) / window.frame.width)
+        }
       }
       let currentApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
       if currentApp != foreground {
@@ -89,15 +102,34 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate {
         keptFocus = keptFocus && idle < 0.5 && currentApp != helper && currentApp != getpid()
         foreground = currentApp
       }
-      let moves = hardwareMoves()
       let location = NSEvent.mouseLocation
-      if hardwareMoves() == previousMoves { keptPointer = keptPointer && location == systemPointer }
+      let moves = hardwareMoves()
+      if moves == previousMoves, location != systemPointer {
+        // AppKit and the HID counter can publish a physical move on adjacent sampling ticks.
+        keptPointer = keptPointer && movementEvents.contains {
+          CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < 0.025
+        }
+      }
       previousMoves = moves
       systemPointer = location
       try await Task.sleep(for: .milliseconds(12))
     } while ContinuousClock.now < until
-    let result: [String: Any] = ["positions": positions, "keptFocus": keptFocus, "keptPointer": keptPointer]
+    let result: [String: Any] = ["positions": positions, "clickRings": clickRings, "keptFocus": keptFocus,
+      "keptPointer": keptPointer, "reduceMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion]
     send(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
+  }
+
+  private func animatePatch(at point: CGPoint) {
+    let patch = NSView(frame: CGRect(x: point.x - 32, y: point.y - 32, width: 64, height: 64))
+    patch.wantsLayer = true
+    let green = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).cgColor
+    patch.layer?.backgroundColor = green
+    window.contentView?.addSubview(patch)
+    let transition = CABasicAnimation(keyPath: "backgroundColor")
+    transition.fromValue = NSColor.black.cgColor
+    transition.toValue = green
+    transition.duration = 0.48
+    patch.layer?.add(transition, forKey: "color")
   }
 
   private func handle(_ command: String) {
@@ -120,6 +152,9 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate {
       decoration.removeFromSuperview()
       window.displayIfNeeded()
       send("decoration removed")
+    case "animate-click":
+      animateNextClick = true
+      send("animation armed")
     case "click-count": send(String(clicks))
     case "change-text":
       editor.insertText("!", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))

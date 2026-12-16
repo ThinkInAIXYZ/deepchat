@@ -11,12 +11,14 @@ struct FreefallInputChecks {
     let imageSize = CGSize(width: 23, height: 26)
     for point in [CGPoint(x: secondary.minX, y: secondary.minY),
       CGPoint(x: secondary.maxX - 1, y: secondary.maxY - 1)] {
-      let layout = AgentCursor.layout(at: point, imageSize: imageSize, bounds: secondary, screenTop: 900)!
-      let clipped = CGRect(x: layout.panel.minX, y: 900 - layout.panel.maxY,
-        width: layout.panel.width, height: layout.panel.height)
-      precondition(secondary.contains(clipped))
-      precondition(layout.panel.minX + layout.image.minX + 2 == point.x)
-      precondition(900 - layout.panel.minY - layout.image.maxY + 2 == point.y)
+      for click in [false, true] {
+        let layout = AgentCursor.layout(at: point, imageSize: imageSize, bounds: secondary, screenTop: 900, click: click)!
+        let clipped = CGRect(x: layout.panel.minX, y: 900 - layout.panel.maxY,
+          width: layout.panel.width, height: layout.panel.height)
+        precondition(secondary.contains(clipped))
+        precondition(layout.panel.minX + layout.image.minX + 2 == point.x)
+        precondition(900 - layout.panel.minY - layout.image.maxY + 2 == point.y)
+      }
     }
 
     // Encode the same top-left-oriented screenshot pixels the driver receives. A distant caret
@@ -207,6 +209,53 @@ struct FreefallInputChecks {
       } catch ComputerUseError.userIntervened {}
       precondition(captured == duringCapture)
     }
+
+    // Only local motion delays the observation. Pixel coordinates start at the top left.
+    let top = CGPoint(x: 0.05, y: 0.05)
+    func sample(_ jpeg: Data, at center: CGPoint) throws -> MotionSample {
+      let source = CGImageSourceCreateWithData(jpeg as CFData, nil)!
+      return try MotionSample(CGImageSourceCreateImageAtIndex(source, 0, nil)!, around: center, title: "fixture")
+    }
+    let changed = screenshot(change: CGRect(x: 0, y: 0, width: 120, height: 120))
+    let before = try sample(observed, at: top)
+    let after = try sample(changed, at: top)
+    let distant = try sample(changed, at: CGPoint(x: 0.05, y: 0.95))
+    precondition(!before.resembles(after) && before.resembles(distant))
+    var samples = 0
+    let frameNumber = try await ComputerFrame.captureAfterInput(check: {}, sample: {
+      samples += 1
+      return samples == 1 ? before : after
+    }) { samples }
+    precondition(frameNumber == 4)
+
+    // Continuous motion still yields one fresh final capture. Failed samples never stand in for that image.
+    samples = 0
+    var finalCaptures = 0
+    _ = try await ComputerFrame.captureAfterInput(check: {}, sample: {
+      samples += 1
+      return samples.isMultiple(of: 2) ? before : after
+    }) { finalCaptures += 1 }
+    precondition(samples > 2 && samples <= 8 && finalCaptures == 1)
+    samples = 0
+    do {
+      _ = try await ComputerFrame.captureAfterInput(check: {}, sample: {
+        samples += 1
+        if samples == 1 { return before }
+        throw ComputerUseError.changed
+      }) { finalCaptures += 1 }
+      fatalError("Ignored failed follow-up sample")
+    } catch ComputerUseError.changed {}
+    var interrupted = false
+    do {
+      _ = try await ComputerFrame.captureAfterInput(check: {
+        if interrupted { throw ComputerUseError.userIntervened }
+      }, sample: {
+        interrupted = true
+        return before
+      }) { finalCaptures += 1 }
+      fatalError("Returned an observation after user intervention")
+    } catch ComputerUseError.userIntervened {}
+    precondition(finalCaptures == 1)
 
     // Losing a follow-up screenshot preserves completed delivery but cannot authorize another action.
     let delivered: JSON = ["delivery": ["mode": "background", "delivered_count": 1] as JSON, "effect": "unverifiable"]

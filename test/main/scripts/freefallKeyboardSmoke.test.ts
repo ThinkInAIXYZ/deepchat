@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import sharp from 'sharp'
 import { expect, it, vi } from 'vitest'
 
 vi.unmock('fs')
@@ -250,8 +251,11 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
         expect((await clickAt(next, 0.85)).isError).toBeFalsy()
         const trace = JSON.parse((await output.next()).value)
         expect(trace).toMatchObject({ keptFocus: true, keptPointer: true })
-        expect(trace.positions.some((x: number) => x > 0.2 && x < 0.4)).toBe(true)
-        expect(trace.positions.some((x: number) => x > 0.5 && x < 0.75)).toBe(true)
+        if (!trace.reduceMotion) {
+          expect(trace.positions.some((x: number) => x > 0.2 && x < 0.4)).toBe(true)
+          expect(trace.positions.some((x: number) => x > 0.5 && x < 0.75)).toBe(true)
+        }
+        expect(trace.clickRings.some((x: number) => Math.abs(x - 0.85) < 0.02)).toBe(true)
         expect(trace.positions.at(-1)).toBeCloseTo(0.85, 2)
 
         const countClicks = async () => {
@@ -282,6 +286,32 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
             })
           }
           expect(await countClicks()).toBe(clicksBefore + 1)
+        }
+
+        for (const inline of [true, false]) {
+          const before = await observe()
+          const x = Math.floor(before.width * (inline ? 0.35 : 0.65))
+          const y = Math.floor(before.height / 2)
+          const count = await countClicks()
+          app.stdin.write('animate-click\n')
+          expect((await output.next()).value).toBe('animation armed')
+          const click = await call('click', { snapshot_id: before.id, x, y, include_screenshot: inline })
+          expect(click.structuredContent?.delivery).toMatchObject({ status: 'posted' })
+          const imageResult = inline ? click : await client.callTool({
+            name: 'get_window_state', arguments: { ...target, include_screenshot: true },
+            _meta: { 'deepchat.dev/scope': scope, 'deepchat.dev/preview': true }
+          })
+          expect(imageResult._meta?.['deepchat.dev/preview-click']).toEqual({
+            x, y, width: before.width, height: before.height, snapshot_id: before.id
+          })
+          const image = imageResult.content.find((item) => item.type === 'image')
+          if (image?.type !== 'image') throw new Error('Missing post-click observation')
+          const pixel = await sharp(Buffer.from(image.data, 'base64'))
+            .extract({ left: x, top: y, width: 1, height: 1 }).removeAlpha().raw().toBuffer()
+          expect(pixel[1]).toBeGreaterThan(240)
+          expect(pixel[0]).toBeLessThan(20)
+          if (!inline) expect(imageResult.structuredContent).not.toHaveProperty('snapshot_id')
+          expect(await countClicks()).toBe(count + 1)
         }
       } finally {
         app.kill()

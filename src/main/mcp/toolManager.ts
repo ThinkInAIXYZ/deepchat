@@ -103,6 +103,8 @@ export type ComputerUsePreviewCall = {
   toolCallId: string
   toolName: string
   args: Record<string, unknown>
+  dispatchSequence: number
+  postedClick?: { x: number; y: number; snapshotId: string }
   source: {
     serverName: string
     ownerPluginId?: string
@@ -333,6 +335,7 @@ export class ToolManager {
   private toolNameToTargetMap: Map<string, ToolTarget> | null = null
   private catalogValidationPromises = new WeakMap<McpClient, Promise<CatalogValidationState>>()
   private toolDefinitionsCacheGeneration = 0
+  private nextPreviewDispatchSequence = 0
   private activeToolDefinitionsRefresh: ActiveToolDefinitionsRefresh | null = null
 
   constructor(
@@ -1059,7 +1062,7 @@ export class ToolManager {
       }
 
       previewCall =
-        originalName === 'get_window_state'
+        originalName === 'get_window_state' || originalName === 'click'
           ? this.createComputerUsePreviewCall({
               client: targetClient,
               toolCall,
@@ -1089,7 +1092,7 @@ export class ToolManager {
         dispatchBoundaryFailed = true
         throw error
       }
-      if (previewCall) {
+      if (previewCall?.toolName === 'get_window_state') {
         this.notifyComputerUsePreview('started', previewCall)
         previewStarted = true
       }
@@ -1134,7 +1137,7 @@ export class ToolManager {
       }
 
       const projectOutcome = () => {
-        if (previewCall) {
+        if (previewCall && previewStarted) {
           this.notifyComputerUsePreview('completed', previewCall, response)
           previewTerminalNotified = true
         }
@@ -1145,16 +1148,15 @@ export class ToolManager {
           version: Date.now()
         })
 
-        this.scheduleComputerUsePreviewAfterClick({
-          client: targetClient,
-          computerUseScope,
-          toolCall,
-          toolName: originalName,
-          args: preparedArgs.args,
-          runId: access?.runId,
-          response,
-          signal: access?.signal
-        })
+        if (previewCall?.toolName === 'click') {
+          this.scheduleComputerUsePreviewAfterClick({
+            client: targetClient,
+            computerUseScope,
+            clickCall: previewCall,
+            response,
+            signal: access?.signal
+          })
+        }
       }
       if (dispatchCommitted && access?.registerOutcomeProjection) {
         access.registerOutcomeProjection(projectOutcome)
@@ -1320,6 +1322,7 @@ export class ToolManager {
       conversationId,
       runId,
       toolCallId: input.toolCall.id,
+      dispatchSequence: ++this.nextPreviewDispatchSequence,
       toolName: input.toolName,
       args: { ...input.args },
       source: {
@@ -1332,25 +1335,24 @@ export class ToolManager {
   private scheduleComputerUsePreviewAfterClick(input: {
     client: McpClient
     computerUseScope?: string
-    toolCall: MCPToolCall
-    toolName: string
-    args: Record<string, unknown>
-    runId?: string
+    clickCall: ComputerUsePreviewCall
     response: MCPToolResponse
     signal?: AbortSignal
   }): void {
+    const { clickCall } = input
     if (
-      input.toolName !== 'click' ||
       input.response.isError === true ||
+      !this.pluginOwnership.isServerAvailable(input.client.serverName) ||
+      this.pluginOwnership.getOwnerPluginId(input.client.serverName) !==
+        clickCall.source.ownerPluginId ||
       !this.computerUsePreviewObserver?.shouldCaptureAfterClick
     ) {
       return
     }
 
-    const clickCall = this.createComputerUsePreviewCall(input)
-    const pid = this.readPositiveIntegerArg(input.args.pid)
-    const windowId = this.readPositiveIntegerArg(input.args.window_id)
-    if (!clickCall || pid == null || windowId == null) {
+    const pid = this.readPositiveIntegerArg(clickCall.args.pid)
+    const windowId = this.readPositiveIntegerArg(clickCall.args.window_id)
+    if (pid == null || windowId == null) {
       return
     }
     // Private preview snapshots require get_window_state to be allowed, unless reusing an image
@@ -1359,7 +1361,7 @@ export class ToolManager {
     const scope = input.computerUseScope
     const reuseApprovedImage =
       Boolean(scope) &&
-      input.args.include_screenshot === true &&
+      clickCall.args.include_screenshot === true &&
       this.hasInlineImageContent(input.response)
     if (policy.decision !== 'allow' && !(reuseApprovedImage && policy.decision !== 'deny')) {
       return
@@ -1378,8 +1380,26 @@ export class ToolManager {
       return
     }
 
+    const { x, y, snapshot_id: snapshotId } = clickCall.args
+    const fields = input.response.structuredContent
+    const postedClick =
+      scope &&
+      clickCall.source.ownerPluginId === FREEFALL_PLUGIN_ID &&
+      isRecord(fields) &&
+      isRecord(fields.delivery) &&
+      fields.delivery.status === 'posted' &&
+      typeof snapshotId === 'string' &&
+      typeof x === 'number' &&
+      Number.isSafeInteger(x) &&
+      x >= 0 &&
+      typeof y === 'number' &&
+      Number.isSafeInteger(y) &&
+      y >= 0
+        ? { x, y, snapshotId }
+        : undefined
     const snapshotCall: ComputerUsePreviewCall = {
       ...clickCall,
+      postedClick,
       toolCallId: `${clickCall.toolCallId}:pip-snapshot`,
       toolName: 'get_window_state',
       args: {
