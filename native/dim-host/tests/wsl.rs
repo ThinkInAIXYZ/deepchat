@@ -218,7 +218,7 @@ printf '%s\n' "$TARGET"
         spec.args[3] = spec.args[3]
             .to_str()
             .unwrap()
-            .replace("/usr/bin/wslpath", r#""$HOME/wslpath""#)
+            .replace("/bin/wslpath", r#""$HOME/wslpath""#)
             .into();
         Command::new("/bin/bash")
             .args(&spec.args[2..])
