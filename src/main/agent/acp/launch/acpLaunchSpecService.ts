@@ -36,6 +36,16 @@ type DownloadedArchive = {
 const SAFE_INSTALL_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/
 const SHA256_PATTERN = /^[a-f0-9]{64}$/i
 const ACP_BINARY_DOWNLOAD_TIMEOUT_MS = 2 * 60_000
+const TAR_ARCHIVE_EXTENSIONS = [
+  '.tar.gz',
+  '.tgz',
+  '.tar.xz',
+  '.txz',
+  '.tar.bz2',
+  '.tbz2',
+  '.tar.zst',
+  '.tar'
+]
 
 const sanitizeRelativePath = (input: string): string => {
   const trimmed = input.replace(/^\.\/+/, '').trim()
@@ -258,7 +268,7 @@ export class AcpLaunchSpecService {
         binaryConfig.sha256
       )
       try {
-        await this.extractArchive(downloadedArchive.archivePath, installDir)
+        await this.extractArchive(downloadedArchive.archivePath, installDir, binaryConfig.cmd)
       } finally {
         fs.rmSync(downloadedArchive.tempDir, { recursive: true, force: true })
       }
@@ -500,7 +510,7 @@ export class AcpLaunchSpecService {
     }
   }
 
-  private async extractArchive(archivePath: string, targetDir: string): Promise<void> {
+  private async extractArchive(archivePath: string, targetDir: string, cmd: string): Promise<void> {
     const lowerName = archivePath.toLowerCase()
 
     if (lowerName.endsWith('.zip')) {
@@ -534,10 +544,22 @@ export class AcpLaunchSpecService {
       return
     }
 
-    this.validateTarEntries(archivePath)
-    execFileSync('tar', ['-xf', archivePath, '-C', targetDir], {
-      stdio: 'ignore'
-    })
+    if (TAR_ARCHIVE_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+      this.validateTarEntries(archivePath)
+      execFileSync('tar', ['-xf', archivePath, '-C', targetDir], {
+        stdio: 'ignore'
+      })
+      return
+    }
+
+    const normalizedCmd = sanitizeRelativePath(cmd)
+    const outputPath = path.join(targetDir, normalizedCmd)
+    ensureDir(path.dirname(outputPath))
+    fs.rmSync(outputPath, { force: true })
+    fs.copyFileSync(archivePath, outputPath)
+    if (process.platform !== 'win32') {
+      fs.chmodSync(outputPath, 0o755)
+    }
   }
 
   private validateTarEntries(archivePath: string): void {
