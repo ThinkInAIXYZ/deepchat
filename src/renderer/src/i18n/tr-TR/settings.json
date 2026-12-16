@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "DeepChat'in trycua/cua projesi temel alınarak uygulanmış ComputerUse eklentisi.",
+    "freefallDescription": "Freefall ile macOS 14 ve sonraki sürümlerde pencerelerin ekran görüntüsünü alabilir ve pencerelerle etkileşime geçebilirsiniz.",
     "acpUnavailableTitle": "Eklentiler ACP ajanları için kullanılamaz",
     "acpUnavailableDescription": "ACP ajanları araçları ve uzantıları kendi çalışma ortamlarında yönetir. Eklentileri kullanmak için bir DeepChat ajanı seçin.",
     "agentScopeUnsupported": "Ajan düzeyindeki uzantılar yalnızca DeepChat ajanları tarafından kullanılabilir.",

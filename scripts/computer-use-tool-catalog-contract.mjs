@@ -6,10 +6,10 @@ const isRecord = (value) =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 const fail = (source, detail) => {
-  throw new Error(`Invalid CUA MCP tool catalog "${source}": ${detail}`)
+  throw new Error(`Invalid Computer Use MCP tool catalog "${source}": ${detail}`)
 }
 
-export function parseCuaToolCatalog(input, source = '<in-memory>') {
+export function parseComputerUseToolCatalog(input, source = '<in-memory>') {
   if (!isRecord(input)) {
     fail(source, 'root must be an object')
   }
@@ -81,12 +81,12 @@ export function parseCuaToolCatalog(input, source = '<in-memory>') {
   return { version, tools }
 }
 
-export function readCuaToolCatalog(catalogPath) {
+export function readComputerUseToolCatalog(catalogPath) {
   let parsed
   try {
     parsed = JSON.parse(fs.readFileSync(catalogPath, 'utf8'))
   } catch (error) {
     fail(catalogPath, `cannot read JSON: ${error instanceof Error ? error.message : error}`)
   }
-  return parseCuaToolCatalog(parsed, catalogPath)
+  return parseComputerUseToolCatalog(parsed, catalogPath)
 }

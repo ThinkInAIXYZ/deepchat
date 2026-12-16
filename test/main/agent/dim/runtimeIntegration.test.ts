@@ -2811,7 +2811,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve))
     let version = 'one'
     const bridgedName = 'deepchat_mcp_6b942ad9ca21c86f0874f7eec309113c'
-    const computerUse = 'deepchat_mcp_cua_list_windows'
+    const computerUse = 'deepchat_mcp_freefall_list_windows'
     let names = [bridgedName, computerUse, 'deepchat_hold']
     const calls: DimProductToolCall[] = []
     let cancelled = false

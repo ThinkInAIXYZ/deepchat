@@ -3082,6 +3082,7 @@
     "pluginNotFound": "قوللىنىش تېپىلمىدى.",
     "actionResult": "ئامال نەتېجىسى",
     "cuaDescription": "DeepChat trycua/cua تۈرلەردىن قۇرۇلغان ComputerUse قوللىنىشى",
+    "freefallDescription": "macOS 14 ۋە ئۇنىڭدىن كېيىنكى نەشرلەردە Freefall ئارقىلىق كۆزنەكلەرنىڭ ئېكران رەسىمىنى تارتالايسىز ۋە كۆزنەكلەرنى كونترول قىلالايسىز.",
     "acpUnavailableTitle": "ACP Agent قوللىنىشنى ئىشلىتەلمەيدۇ",
     "acpUnavailableDescription": "ACP Agent ئۆزىنىڭ رىچتا يۈرگۈزۈش قوراللىرى ۋە كېڭەيتىش ئارقىلىق. قوللىنىش ئىشلىتىشتىن بۇرۇن DeepChat Agent نى تاللاڭ.",
     "agentScopeUnsupported": "Agent دەرىجىلىك كېڭەيتىش تەڭشىكى پەقەت DeepChat Agent نى قوللايدۇ.",

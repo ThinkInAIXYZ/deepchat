@@ -12,10 +12,17 @@ const nativeNames: Readonly<Record<string, readonly string[]>> = {
   str_replace_editor: ['read', 'write', 'edit']
 }
 
+// The old macOS plugin used this name in persisted session and agent tool preferences.
+export function currentComputerUseToolName(name: string): string {
+  return name.replace(/^deepchat_mcp_cua_/, 'deepchat_mcp_freefall_')
+}
+
 export function dimDisabledTools(names: readonly string[]): string[] {
   return [
     ...new Set(
-      names.flatMap((name) => (Object.hasOwn(nativeNames, name) ? nativeNames[name] : [name]))
+      names.flatMap((name) =>
+        Object.hasOwn(nativeNames, name) ? nativeNames[name] : [currentComputerUseToolName(name)]
+      )
     )
   ].sort()
 }

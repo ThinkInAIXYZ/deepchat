@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "افزونه ComputerUse DeepChat که بر پایه پروژه trycua/cua پیاده‌سازی شده است.",
+    "freefallDescription": "با Freefall در macOS 14 و نسخه‌های جدیدتر می‌توانید از پنجره‌ها عکس بگیرید و با آن‌ها کار کنید.",
     "acpUnavailableTitle": "افزونه‌ها برای عامل‌های ACP در دسترس نیستند",
     "acpUnavailableDescription": "عامل‌های ACP ابزارها و افزونه‌ها را در محیط اجرای خود مدیریت می‌کنند. برای استفاده از افزونه‌ها، یک عامل DeepChat را انتخاب کنید.",
     "agentScopeUnsupported": "افزونه‌های ویژهٔ هر عامل فقط برای عامل‌های DeepChat در دسترس هستند.",

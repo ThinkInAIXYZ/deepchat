@@ -25,7 +25,7 @@ import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import type { SemanticNotificationPublisher } from '@/notifications'
 import { awaitWithAbort } from '@/lib/awaitWithAbort'
 import type { McpSettings } from './settings'
-import { CUA_PLUGIN_ID } from '@shared/types/plugin'
+import { CUA_PLUGIN_ID, FREEFALL_PLUGIN_ID, isComputerUsePluginId } from '@shared/types/plugin'
 import {
   appendCuaResultProjections,
   normalizeCuaToolArguments,
@@ -415,13 +415,6 @@ export class ToolManager {
 
   private isPluginOwnedClient(client: McpClient): boolean {
     return this.pluginOwnership.ownsServer(client.serverName)
-  }
-
-  private isCuaComputerUseServer(client: McpClient): boolean {
-    return (
-      this.pluginOwnership.isServerAvailable(client.serverName) &&
-      this.pluginOwnership.getOwnerPluginId(client.serverName) === CUA_PLUGIN_ID
-    )
   }
 
   public async getRunningClients(): Promise<McpClient[]> {
@@ -1104,7 +1097,7 @@ export class ToolManager {
       // Bind a macOS observation to its originating turn outside model-controlled arguments.
       const computerUseScope =
         process.platform === 'darwin' &&
-        ownerPluginId === CUA_PLUGIN_ID &&
+        ownerPluginId === FREEFALL_PLUGIN_ID &&
         toolCall.conversationId &&
         access?.runId
           ? createHash('sha256')
@@ -1313,11 +1306,16 @@ export class ToolManager {
   }): ComputerUsePreviewCall | null {
     const conversationId = input.toolCall.conversationId?.trim()
     const runId = input.runId?.trim()
-    if (!conversationId || !runId || !this.isCuaComputerUseServer(input.client)) {
+    const ownerPluginId = this.pluginOwnership.getOwnerPluginId(input.client.serverName)
+    if (
+      !conversationId ||
+      !runId ||
+      !this.pluginOwnership.isServerAvailable(input.client.serverName) ||
+      !isComputerUsePluginId(ownerPluginId)
+    ) {
       return null
     }
 
-    const ownerPluginId = this.pluginOwnership.getOwnerPluginId(input.client.serverName)
     return {
       conversationId,
       runId,
@@ -1552,7 +1550,10 @@ export class ToolManager {
       }
     }
 
-    if (!this.isCuaComputerUseServer(client)) {
+    if (
+      !this.pluginOwnership.isServerAvailable(client.serverName) ||
+      this.pluginOwnership.getOwnerPluginId(client.serverName) !== CUA_PLUGIN_ID
+    ) {
       return { ok: true, args: resolvedArgs }
     }
 

@@ -1,0 +1,11 @@
+{
+  "id": "freefall",
+  "displayName": "Freefall",
+  "transport": "stdio",
+  "command": "${runtime.freefall.command}",
+  "args": ["mcp", "--embedded"],
+  "startMode": "onDemand",
+  "surfaces": ["tools"],
+  "toolCatalog": "runtime/${target.platform}/${arch}/tool-catalog.json",
+  "inheritEnv": "minimal"
+}

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { CUA_PLUGIN_ID } from '@shared/types/plugin'
+import { CUA_PLUGIN_ID, FREEFALL_PLUGIN_ID } from '@shared/types/plugin'
 import { ToolManager, type ComputerUsePreviewObserver } from '@/mcp/toolManager'
 import { McpPreDispatchError } from '@/mcp/errors'
 import { validateAndCloneMcpTool } from '@/mcp/schemaValidation'
@@ -990,6 +990,17 @@ describe('ToolManager', () => {
       Object.defineProperty(process, 'platform', original)
     })
     const mac = platform === 'darwin'
+    const serverName = mac ? 'freefall' : 'cua-driver'
+    const ownerPluginId = mac ? FREEFALL_PLUGIN_ID : CUA_PLUGIN_ID
+    const clickFields = mac
+      ? {
+          effect: 'unverifiable',
+          route: 'synthetic_events',
+          delivery: { mode: 'background', delivered_count: 1 }
+        }
+      : createConfirmedCuaClickResult()
+    const clickText = JSON.stringify(clickFields)
+    const expectedText = mac ? clickText : '## CUA action result'
     let snapshotPolicy: 'allow' | 'ask' | 'deny' = 'allow'
     const makeClickArgs = (x: number, y: number, extra: Record<string, unknown> = {}) => ({
       pid: 12,
@@ -1023,10 +1034,7 @@ describe('ToolManager', () => {
         }
       }
     ]
-    const client = createClient('cua-driver', tools, {
-      source: 'plugin',
-      ownerPluginId: CUA_PLUGIN_ID
-    })
+    const client = createClient(serverName, tools, { source: 'plugin', ownerPluginId })
     const privateSnapshots = [
       deferred<{
         content: Array<{ type: string; mimeType: string; data: string }>
@@ -1043,16 +1051,16 @@ describe('ToolManager', () => {
         if (args.include_screenshot === true) {
           return Promise.resolve({
             content: [
-              { type: 'text', text: 'clicked' },
+              { type: 'text', text: clickText },
               { type: 'image', mimeType: 'image/jpeg', data: 'Y2xpY2s=' }
             ],
-            structuredContent: createConfirmedCuaClickResult(),
+            structuredContent: clickFields,
             isError: false
           })
         }
         return Promise.resolve({
-          content: 'clicked',
-          structuredContent: createConfirmedCuaClickResult(),
+          content: clickText,
+          structuredContent: clickFields,
           isError: false
         })
       }
@@ -1065,7 +1073,7 @@ describe('ToolManager', () => {
       completed: vi.fn(),
       failed: vi.fn()
     }
-    const providerSettings = createProviderSettings('cua-driver')
+    const providerSettings = createProviderSettings(serverName)
     const manager = new ToolManager(
       providerSettings as never,
       providerSettings as never,
@@ -1073,21 +1081,21 @@ describe('ToolManager', () => {
       semanticNotifications,
       publishEvent,
       {
-        ownsServer: (serverName) => serverName === 'cua-driver',
-        isServerAvailable: (serverName) => serverName === 'cua-driver',
-        getOwnerPluginId: (serverName) => (serverName === 'cua-driver' ? CUA_PLUGIN_ID : undefined),
+        ownsServer: (name) => name === serverName,
+        isServerAvailable: (name) => name === serverName,
+        getOwnerPluginId: (name) => (name === serverName ? ownerPluginId : undefined),
         getAvailableToolCatalogs: () => [
           {
-            pluginId: CUA_PLUGIN_ID,
-            serverName: 'cua-driver',
-            displayName: 'CUA Driver',
+            pluginId: ownerPluginId,
+            serverName,
+            displayName: serverName,
             toolCatalog: {
               version: '1',
               tools
             }
           }
         ],
-        getAvailableToolServerNames: () => ['cua-driver'],
+        getAvailableToolServerNames: () => [serverName],
         ensureRunning: vi.fn().mockResolvedValue(undefined)
       },
       observer
@@ -1109,10 +1117,10 @@ describe('ToolManager', () => {
 
     expect(result).toMatchObject({
       toolCallId: 'cua-click-1',
-      content: expect.stringContaining('## CUA action result'),
+      content: expect.stringContaining(expectedText),
       isError: false,
-      ownerPluginId: CUA_PLUGIN_ID,
-      structuredContent: expect.objectContaining({ effect: 'confirmed' })
+      ownerPluginId,
+      structuredContent: clickFields
     })
     expect(client.callTool).toHaveBeenNthCalledWith(
       1,
@@ -1159,7 +1167,7 @@ describe('ToolManager', () => {
       'mcp.toolCall.result',
       expect.objectContaining({
         functionName: 'click',
-        content: expect.stringContaining('## CUA action result')
+        content: expect.stringContaining(expectedText)
       })
     )
 
@@ -1203,7 +1211,7 @@ describe('ToolManager', () => {
       },
       { runId: 'run-1' }
     )
-    expect(laterResult.content).toContain('## CUA action result')
+    expect(laterResult.content).toContain(expectedText)
     expect(publishEvent).toHaveBeenCalledTimes(2)
 
     const privateFailure = new Error('private snapshot failed')
@@ -1231,7 +1239,7 @@ describe('ToolManager', () => {
       { runId: 'run-1' }
     )
 
-    expect(askResult.content).toContain('## CUA action result')
+    expect(askResult.content).toContain(expectedText)
     expect(client.callTool).toHaveBeenCalledTimes(5)
     expect(observer.shouldCaptureAfterClick).toHaveBeenCalledTimes(2)
     expect(observer.started).toHaveBeenCalledTimes(2)
@@ -1253,7 +1261,7 @@ describe('ToolManager', () => {
       expect.arrayContaining([
         expect.objectContaining({
           type: 'text',
-          text: expect.stringContaining('## CUA action result')
+          text: expect.stringContaining(expectedText)
         })
       ])
     )

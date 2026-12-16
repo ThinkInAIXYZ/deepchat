@@ -10,7 +10,7 @@ import { stringify } from 'yaml'
 
 import { validateAppleTeamId, validateStapledTicket } from '../apple-notarization.js'
 import { verifyDmgDistribution } from '../notarize-dmg.js'
-import { verifyCuaMacHelperDistribution } from './verify-cua-macos-helper.mjs'
+import { verifyFreefallMacHelperDistribution } from './verify-freefall-macos-helper.mjs'
 import {
   createDefaultPackageSizePolicy,
   DARWIN_DISTRIBUTION_CHECK_NAMES,
@@ -146,7 +146,7 @@ export async function verifyMacZipDistribution(
     teamId,
     runCommand = execFileAsync,
     verifyMacApp = verifyMacAppDistribution,
-    verifyCuaMacHelper = verifyCuaMacHelperDistribution
+    verifyFreefallMacHelper = verifyFreefallMacHelperDistribution
   } = {}
 ) {
   const zipEntries = await runDistributionCommand(runCommand, '/usr/bin/unzip', ['-Z1', zipPath])
@@ -170,7 +170,7 @@ export async function verifyMacZipDistribution(
     if (appStat.isSymbolicLink() || !appStat.isDirectory()) {
       throw new Error('macOS updater ZIP root DeepChat.app must be a real application directory')
     }
-    await verifyCuaMacHelper(extractedAppPath, { teamId, runCommand })
+    await verifyFreefallMacHelper(extractedAppPath, { teamId, runCommand })
     await verifyMacApp(extractedAppPath, { teamId, runCommand })
   } catch (error) {
     verificationError = error
@@ -576,7 +576,7 @@ export async function createPackageManifest({
   macAppPath,
   appleTeamId,
   verifyMacApp = verifyMacAppDistribution,
-  verifyCuaMacHelper = verifyCuaMacHelperDistribution,
+  verifyFreefallMacHelper = verifyFreefallMacHelperDistribution,
   verifyMacZip = verifyMacZipDistribution,
   verifyMacDmg = verifyDmgDistribution
 }) {
@@ -690,7 +690,7 @@ export async function createPackageManifest({
     const resolvedDmgPath = path.join(resolvedDistDirectory, dmg.name)
     const zip = discoveredFiles.find(({ role }) => role === 'updater-payload')
     const resolvedZipPath = path.join(resolvedOutputDirectory, zip.storagePath)
-    await verifyCuaMacHelper(resolvedAppPath, { teamId: appleTeamId })
+    await verifyFreefallMacHelper(resolvedAppPath, { teamId: appleTeamId })
     await verifyMacApp(resolvedAppPath, { teamId: appleTeamId })
     await verifyMacZip(resolvedZipPath, { teamId: appleTeamId })
     await verifyMacDmg(resolvedDmgPath, { teamId: appleTeamId })

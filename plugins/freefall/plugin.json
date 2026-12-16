@@ -1,10 +1,32 @@
 {
-  "name": "DeepChat Computer Use",
+  "id": "com.deepchat.plugins.freefall",
+  "name": "Freefall",
+  "version": "1.0.0",
+  "publisher": "DeepChat",
+  "engines": {
+    "deepchat": ">=${app.version}",
+    "platforms": ["darwin"],
+    "targets": ["darwin/arm64", "darwin/x64"]
+  },
+  "activationEvents": ["onEnable"],
+  "capabilities": [
+    "runtime.manage",
+    "mcp.register",
+    "skills.register",
+    "settings.contribute",
+    "shell.openExternal",
+    "process.execDeclared"
+  ],
+  "source": {
+    "type": "deepchat-official",
+    "url": "${github.release.download}/deepchat-plugin-freefall-${app.version}-${target.platform}-${arch}.dcplugin",
+    "publisher": "DeepChat"
+  },
   "runtime": {
-    "id": "cua-driver",
+    "id": "freefall",
     "type": "external-helper",
-    "displayName": "DeepChat Computer Use",
-    "adapter": "cua-embedded-v1",
+    "displayName": "Freefall",
+    "adapter": "freefall-stdio-v1",
     "integrityDescriptor": "runtime/${target.platform}/${arch}/integrity.json",
     "adapterContract": {
       "hostBundleId": "com.wefonk.deepchat",
@@ -15,8 +37,8 @@
       "mcpProtocolVersion": "2025-06-18"
     },
     "detect": [
-      "app-helper:DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver",
-      "plugin:runtime/darwin/${arch}/DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver"
+      "app-helper:DeepChat Freefall.app/Contents/MacOS/deepchat-freefall",
+      "plugin:runtime/darwin/${arch}/DeepChat Freefall.app/Contents/MacOS/deepchat-freefall"
     ],
     "install": {
       "mode": "user-confirmed",
@@ -26,10 +48,10 @@
   },
   "mcpServers": [
     {
-      "id": "cua-driver",
-      "displayName": "DeepChat Computer Use",
+      "id": "freefall",
+      "displayName": "Freefall",
       "transport": "stdio",
-      "command": "${runtime.cua-driver.command}",
+      "command": "${runtime.freefall.command}",
       "args": ["mcp", "--embedded"],
       "startMode": "onDemand",
       "surfaces": ["tools"],
@@ -37,13 +59,11 @@
       "inheritEnv": "minimal"
     }
   ],
-  "skills": [
-    { "id": "computer-use", "path": "skills/computer-use-macos/SKILL.md", "scope": "agent" }
-  ],
+  "skills": [{ "id": "computer-use", "path": "skills/computer-use/SKILL.md", "scope": "agent" }],
   "settingsContributions": [
     {
-      "id": "cua-runtime-settings",
-      "title": "DeepChat Computer Use",
+      "id": "freefall-runtime-settings",
+      "title": "Freefall",
       "placement": "plugins",
       "entry": "settings/index.html",
       "preloadTypes": "types/settings-preload.d.ts"
@@ -51,7 +71,7 @@
   ],
   "toolPolicies": [
     {
-      "serverId": "cua-driver",
+      "serverId": "freefall",
       "tools": {
         "check_permissions": "allow",
         "request_permissions": "ask",

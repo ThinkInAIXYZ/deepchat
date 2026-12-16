@@ -165,10 +165,11 @@ it.each([true, false])(
       const callTool = vi.fn().mockResolvedValue({
         content: 'snapshot_id=s00000000',
         rawData: {
-          ownerPluginId: 'com.deepchat.plugins.cua',
+          ownerPluginId: 'com.deepchat.plugins.freefall',
           content: [{ type: 'image', mimeType: 'image/jpeg', data: 'YWJj' }]
         }
       })
+      const disabled = ['deepchat_mcp_cua_get_window_state']
       const catalog = createDimDesktopTools({
         desktop: { getAllToolDefinitions: async () => [], callTool: vi.fn() },
         mcp: {
@@ -181,7 +182,7 @@ it.each([true, false])(
                 description: '',
                 parameters: { type: 'object', properties: {} }
               },
-              server: { name: 'cua-driver', icons: '', description: '' }
+              server: { name: 'freefall', icons: '', description: '' }
             }
           ],
           callTool
@@ -190,13 +191,16 @@ it.each([true, false])(
         supportsVision: async () => vision,
         selection: async () => ({
           agentId: 'deepchat',
-          disabled: [],
+          disabled,
           bridgeServerNames: [],
-          computerUseServer: 'cua-driver'
+          computerUseServer: 'freefall'
         })
       })
-      const [tool] = await catalog(data.dimSessionBindingsTable.bind('root', 'native'))
-      expect(tool.definition.function.name).toBe('deepchat_mcp_cua_get_window_state')
+      const binding = data.dimSessionBindingsTable.bind('root', 'native')
+      expect(await catalog(binding)).toEqual([])
+      disabled.pop()
+      const [tool] = await catalog(binding)
+      expect(tool.definition.function.name).toBe('deepchat_mcp_freefall_get_window_state')
       expect(tool.risk).toBe('computer_use')
       const result = await tool.execute(
         {

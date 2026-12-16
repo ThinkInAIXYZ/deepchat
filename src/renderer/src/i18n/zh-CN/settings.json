@@ -3082,6 +3082,7 @@
     "pluginNotFound": "未找到插件。",
     "actionResult": "操作结果",
     "cuaDescription": "DeepChat 基于 trycua/cua 项目实现的 ComputerUse 插件",
+    "freefallDescription": "使用 Freefall 可在 macOS 14 及更高版本上截取窗口画面并操作窗口。",
     "acpUnavailableTitle": "ACP Agent 无法使用插件",
     "acpUnavailableDescription": "ACP Agent 通过自己的运行时管理工具和扩展。请选择一个 DeepChat Agent 后再使用插件。",
     "agentScopeUnsupported": "Agent 级扩展配置仅支持 DeepChat Agent。",

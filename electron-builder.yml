@@ -59,9 +59,6 @@ extraResources:
   - from: ./resources/skills/
     to: app.asar.unpacked/resources/skills
     filter: ['**/*']
-  - from: ./build/bundled-plugins/
-    to: app.asar.unpacked/plugins
-    filter: ['**/*.dcplugin']
 electronLanguages:
   - zh-CN
   - zh-TW
@@ -91,6 +88,12 @@ electronLanguages:
   - ar
 win:
   executableName: DeepChat
+  extraResources:
+    - from: ./build/bundled-plugins/
+      to: app.asar.unpacked/plugins
+      filter:
+        - '*-${version}-win32-${arch}.dcplugin'
+        - '!deepchat-plugin-freefall-${version}-win32-${arch}.dcplugin'
 nsis:
   artifactName: ${name}-${version}-windows-${arch}.${ext}
   shortcutName: ${productName}
@@ -105,14 +108,20 @@ afterPack: scripts/afterPack.js
 mac:
   minimumSystemVersion: '14.0'
   signIgnore:
-    - '/Contents/Helpers/DeepChat Computer Use[.]app(?:/|$)'
+    - '/Contents/Helpers/DeepChat Freefall[.]app(?:/|$)'
     - '/Contents/Resources/app[.]asar[.]unpacked/runtime/dim/native/[^/]+/deepchat-dim-host$'
     - '/Contents/Resources/app[.]asar[.]unpacked/runtime/node/bin/node$'
   entitlementsInherit: build/entitlements.mac.plist
+  extraResources:
+    - from: ./build/bundled-plugins/
+      to: app.asar.unpacked/plugins
+      filter:
+        - '*-${version}-darwin-${arch}.dcplugin'
+        - '!deepchat-plugin-cua-${version}-darwin-${arch}.dcplugin'
   extraFiles:
     - from: ./build/managed-helpers/
       to: Helpers
-      filter: ['**/*']
+      filter: ['DeepChat Freefall.app/**/*']
   extendInfo:
     - NSCameraUsageDescription: Application requests access to the device's camera.
     - NSMicrophoneUsageDescription: Application requests access to the device's microphone.
@@ -139,6 +148,13 @@ dmg:
   sign: true
   writeUpdateInfo: false
 linux:
+  extraResources:
+    - from: ./build/bundled-plugins/
+      to: app.asar.unpacked/plugins
+      filter:
+        - '*-${version}-linux-${arch}.dcplugin'
+        - '!deepchat-plugin-freefall-${version}-linux-${arch}.dcplugin'
+        - '!deepchat-plugin-cua-${version}-linux-!(x64).dcplugin'
   target:
     - AppImage
     - tar.gz

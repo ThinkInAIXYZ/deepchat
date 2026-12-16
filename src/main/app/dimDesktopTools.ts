@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { CUA_PLUGIN_ID } from '@shared/types/plugin'
+import { FREEFALL_PLUGIN_ID } from '@shared/types/plugin'
+import { currentComputerUseToolName } from '@shared/lib/nativeToolPreferences'
 import type { JsonValue } from '@shared/contracts/json'
 import type { AgentToolManager } from '@/tool/agentTools/agentToolManager'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
@@ -122,7 +123,7 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
         // ToolManager attaches the MCP source to its immutable dispatch target.
         const pinnedDefinition = JSON.stringify({ ...definition, source: 'mcp' })
         const name = macComputerUse
-          ? `deepchat_mcp_cua_${originalMcpName}`
+          ? `deepchat_mcp_freefall_${originalMcpName}`
           : `deepchat_mcp_${createHash('sha256')
               .update(JSON.stringify([definition.server.name, definition.function.name]))
               .digest('hex')
@@ -161,7 +162,7 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
             )
             if (
               process.platform === 'darwin' &&
-              result.rawData.ownerPluginId === CUA_PLUGIN_ID &&
+              result.rawData.ownerPluginId === FREEFALL_PLUGIN_ID &&
               !result.rawData.isError &&
               call.arguments.include_screenshot === true &&
               Array.isArray(result.rawData.content)
@@ -207,7 +208,7 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
         })
       }
     }
-    const disabled = new Set(selection.disabled)
+    const disabled = new Set(selection.disabled.map(currentComputerUseToolName))
     return tools.filter((tool) => !disabled.has(tool.definition.function.name))
   }
 }

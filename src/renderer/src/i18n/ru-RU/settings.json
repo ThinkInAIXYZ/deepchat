@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "Плагин ComputerUse от DeepChat, реализованный на базе проекта trycua/cua.",
+    "freefallDescription": "С Freefall можно делать снимки окон и взаимодействовать с ними в macOS 14 и более новых версиях.",
     "acpUnavailableTitle": "Плагины недоступны для агентов ACP",
     "acpUnavailableDescription": "Агенты ACP управляют инструментами и расширениями в собственной среде выполнения. Выберите агента DeepChat, чтобы использовать плагины.",
     "agentScopeUnsupported": "Расширения на уровне агента доступны только агентам DeepChat.",

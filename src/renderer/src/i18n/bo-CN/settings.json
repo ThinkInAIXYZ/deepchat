@@ -3082,6 +3082,7 @@
     "pluginNotFound": "ཟུར་སྣོན་མ་རྙེད།",
     "actionResult": "བཀོལ་སྤྱོད་བྱས་འབྲས་",
     "cuaDescription": "DeepChat ཡིས་ trycua/cua ལས་གཞི་ལ་གཞི་བཅོལ་ནས་བཟོས་པའི་ ComputerUse བསྒར་ལྷུ།",
+    "freefallDescription": "macOS 14 དང་དེ་ལས་གསར་བའི་པར་གཞིའི་ཐོག་ Freefall སྤྱད་ནས་སྒེའུ་ཁུང་གི་པར་ལེན་པ་དང་སྒེའུ་ཁུང་བཀོལ་སྤྱོད་བྱེད་ཐུབ།",
     "acpUnavailableTitle": "ACP Agent ཟུར་སྣོན་བཀོལ་སྤྱོད་བྱེད་མི་ཉན།",
     "acpUnavailableDescription": "ACP Agent རང་གི་འཁོར་སྐྱོད་དུས་ཚོད་བརྒྱུད་ནས་ལག་ཆ་དང་རྒྱ་བསྐྱེད་ལ་དོ་དམ་བྱེད་པ་ཡིན།ཟུར་སྣོན་མ་བཀོལ་གོང་ལ་DeepChat Agent ཞིག་འདེམས་རོགས།",
     "agentScopeUnsupported": "Agent རིམ་བསྲིངས་བཀོད་སྒྲིག་གིས་DeepChat Agent ཁོ་ནར་རྒྱབ་སྐྱོར་བྱེད་པ་ཡིན།",

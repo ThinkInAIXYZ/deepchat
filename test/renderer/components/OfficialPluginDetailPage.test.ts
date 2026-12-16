@@ -56,6 +56,7 @@ const translations: Record<string, string> = {
   'settings.pluginsHub.actionResult': 'Action result',
   'settings.pluginsHub.capabilities': 'Capabilities',
   'settings.pluginsHub.cuaDescription': 'CUA localized description',
+  'settings.pluginsHub.freefallDescription': 'Freefall localized description',
   'settings.plugins.runtime': 'Runtime',
   'settings.plugins.runtimeState': 'State',
   'settings.plugins.version': 'Version',
@@ -109,8 +110,13 @@ async function mountDetail(
   const pluginId = options.pluginId ?? 'com.deepchat.plugins.feishu'
   const remoteChannel = pluginId.startsWith('remote:') ? pluginId.slice('remote:'.length) : 'feishu'
   let remoteEnabled = options.remoteEnabled ?? false
-  const pluginName =
-    pluginId === 'com.deepchat.plugins.cua' ? 'CUA Computer Use Runtime' : 'Feishu/Lark Integration'
+  const freefall = pluginId === 'com.deepchat.plugins.freefall'
+  const runtimeId = freefall ? 'freefall' : 'cua-driver'
+  const pluginName = freefall
+    ? 'Freefall'
+    : pluginId === 'com.deepchat.plugins.cua'
+      ? 'CUA Computer Use Runtime'
+      : 'Feishu/Lark Integration'
   const pluginRecord = {
     id: pluginId,
     name: pluginName,
@@ -121,15 +127,15 @@ async function mountDetail(
     capabilities: ['runtime.manage'],
     runtime: options.runtimeState
       ? {
-          runtimeId: 'cua-driver',
-          displayName: 'CUA Driver',
+          runtimeId,
+          displayName: pluginName,
           state: options.runtimeState
         }
       : undefined,
     mcpServers: options.mcpServer
       ? [
           {
-            serverId: 'cua-driver',
+            serverId: runtimeId,
             enabled: options.enabled ?? false,
             running: false,
             ...options.mcpServer
@@ -236,31 +242,39 @@ async function mountDetail(
 }
 
 describe('OfficialPluginDetailPage', () => {
-  it('exposes retry only for a quarantined CUA runtime', async () => {
-    const { wrapper, pluginClient } = await mountDetail({
-      pluginId: 'com.deepchat.plugins.cua',
-      enabled: true,
-      mcpServer: {
-        lifecycleState: 'quarantined',
-        lastError: 'unclean exit'
-      }
-    })
+  it.each(['com.deepchat.plugins.cua', 'com.deepchat.plugins.freefall'])(
+    'can retry the quarantined runtime for %s',
+    async (pluginId) => {
+      const { wrapper, pluginClient } = await mountDetail({
+        pluginId,
+        enabled: true,
+        mcpServer: {
+          lifecycleState: 'quarantined',
+          lastError: 'unclean exit'
+        }
+      })
 
-    expect(wrapper.text()).toContain('Quarantined')
-    expect(wrapper.text()).toContain('Runtime was quarantined after an unclean exit.')
-    expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain(
+        pluginId.endsWith('.freefall')
+          ? 'Freefall localized description'
+          : 'CUA localized description'
+      )
+      expect(wrapper.text()).toContain('Quarantined')
+      expect(wrapper.text()).toContain('Runtime was quarantined after an unclean exit.')
+      expect(wrapper.find('[data-testid="runtime-test"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="runtime-retry"]').exists()).toBe(true)
 
-    await wrapper.find('[data-testid="cua-runtime-retry"]').trigger('click')
-    await flushPromises()
+      await wrapper.find('[data-testid="runtime-retry"]').trigger('click')
+      await flushPromises()
 
-    expect(pluginClient.invokeAction).toHaveBeenCalledWith({
-      pluginId: 'com.deepchat.plugins.cua',
-      actionId: 'runtime.retry'
-    })
-    expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(true)
-  })
+      expect(pluginClient.invokeAction).toHaveBeenCalledWith({
+        pluginId,
+        actionId: 'runtime.retry'
+      })
+      expect(wrapper.find('[data-testid="runtime-retry"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="runtime-test"]').exists()).toBe(true)
+    }
+  )
 
   it('refreshes action eligibility when retry discovers an integrity block', async () => {
     const { wrapper, pluginClient } = await mountDetail({
@@ -281,13 +295,13 @@ describe('OfficialPluginDetailPage', () => {
       }))
     })
 
-    await wrapper.find('[data-testid="cua-runtime-retry"]').trigger('click')
+    await wrapper.find('[data-testid="runtime-retry"]').trigger('click')
     await flushPromises()
 
     expect(pluginClient.getPlugin).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('CUA runtime integrity mismatch')
-    expect(wrapper.find('[data-testid="cua-runtime-test"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="cua-runtime-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="runtime-test"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="runtime-retry"]').exists()).toBe(false)
   })
 
   it('uses the plugin enable button to start Feishu remote too', async () => {

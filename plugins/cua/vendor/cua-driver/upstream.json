@@ -9,17 +9,9 @@
   "releaseUrl": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.19.2",
   "checksumsAsset": "checksums.txt",
   "checksumsSha256": "2aa497943793980bba915ebd6ebfab3aae9b7837064464055804862fd03068b4",
-  "supportedTargets": ["darwin/arm64", "darwin/x64", "win32/x64", "win32/arm64", "linux/x64"],
+  "supportedTargets": ["win32/x64", "win32/arm64", "linux/x64"],
   "unsupportedTargets": ["linux/arm64"],
   "assets": {
-    "darwin-arm64": {
-      "name": "cua-driver-rs-0.19.2-darwin-arm64.tar.gz",
-      "sha256": "c30a81f6b5cfd44d40653f7549d7d714b445e9cbd0ed012c4c524f1c43d2872b"
-    },
-    "darwin-x64": {
-      "name": "cua-driver-rs-0.19.2-darwin-x86_64.tar.gz",
-      "sha256": "a9c0ae771f984077dfaddde50f340e52e8b9919f2b8f5917f44334bce92e92de"
-    },
     "windows-x64": {
       "name": "cua-driver-rs-0.19.2-windows-x86_64-binary.zip",
       "sha256": "9868b60999e64ed1028a0f65082624dab7523b06f33b68d582fa0a187d1bf618"

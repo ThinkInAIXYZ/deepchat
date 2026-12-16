@@ -28,7 +28,8 @@ const sharedPackagePaths = new Set([
   'scripts/package-dim-runtime.mjs',
   'scripts/prepare-dim-source.mjs',
   'scripts/smoke-dim-runtime.mjs',
-  'scripts/build-cua-plugin-runtime.mjs',
+  'scripts/computer-use-runtime-build.mjs',
+  'scripts/computer-use-tool-catalog-contract.mjs',
   'scripts/compare-light-ocr-package-size.mjs',
   'scripts/install-runtime.mjs',
   'scripts/install-sharp-for-platform.js',
@@ -79,12 +80,24 @@ const macosPackagePaths = new Set([
   'scripts/macos-release-contract.mjs',
   'scripts/notarize-dmg.js',
   'scripts/notarize.js',
-  'scripts/cua-macos-contract.mjs',
-  'scripts/ci/verify-cua-macos-helper.mjs',
-  'scripts/sign-cua-helper.mjs'
+  'scripts/build-freefall-plugin-runtime.mjs',
+  'scripts/freefall-macos-contract.mjs',
+  'scripts/ci/verify-freefall-macos-helper.mjs',
+  'scripts/sign-macos-helper.mjs'
 ])
 
 const packageImpactRules = Object.freeze([
+  {
+    id: 'freefall-plugin',
+    platforms: ['macos'],
+    matches: (changedPath) => changedPath.startsWith('plugins/freefall/')
+  },
+  {
+    id: 'cua-plugin',
+    platforms: ['windows', 'linux'],
+    matches: (changedPath) =>
+      changedPath.startsWith('plugins/cua/') || changedPath === 'scripts/build-cua-plugin-runtime.mjs'
+  },
   {
     id: 'shared-package-contract',
     platforms: allPlatforms,

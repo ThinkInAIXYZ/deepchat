@@ -21,7 +21,7 @@ import { SyncPeerService } from '../sync/peer'
 import { createSyncPeerRoutes } from '../sync/peer/routes'
 import { NowledgeMemConnections } from '@/nowledgeMem'
 import { NOWLEDGE_PLUGIN_ID } from '@shared/types/nowledgeMemPlugin'
-import { CUA_PLUGIN_ID } from '@shared/types/plugin'
+import { CUA_PLUGIN_ID, FREEFALL_PLUGIN_ID } from '@shared/types/plugin'
 import logger from '@shared/logger'
 import {
   mainLogger,
@@ -2352,9 +2352,11 @@ export async function createMainProcessControl(dependencies: {
         const { bridgeServerNames } = await dimMcpConfiguration(id)
         // Computer Use is enabled by its plugin. Its on-demand MCP process stays disabled
         // in ordinary MCP settings so only the runtime supervisor can launch it.
+        const computerUsePluginId =
+          process.platform === 'darwin' ? FREEFALL_PLUGIN_ID : CUA_PLUGIN_ID
         const computerUseServer = pluginRuntimeSupervisor
           .getAvailableToolCatalogs()
-          .find((catalog) => catalog.pluginId === CUA_PLUGIN_ID)?.serverName
+          .find((catalog) => catalog.pluginId === computerUsePluginId)?.serverName
         return {
           agentId: session.agentId,
           disabled: sessionData.settings.getDisabledAgentTools(id),

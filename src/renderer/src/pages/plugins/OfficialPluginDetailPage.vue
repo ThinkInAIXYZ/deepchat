@@ -198,13 +198,13 @@
           <AlertDescription class="break-all">{{ plugin.activationError }}</AlertDescription>
         </Alert>
 
-        <Alert v-else-if="cuaRuntimeIntegrityError" variant="destructive">
+        <Alert v-else-if="runtimeIntegrityError" variant="destructive">
           <Icon icon="lucide:shield-alert" />
           <AlertTitle>{{ t('settings.plugins.runtimeStates.error') }}</AlertTitle>
-          <AlertDescription class="break-all">{{ cuaRuntimeIntegrityError }}</AlertDescription>
+          <AlertDescription class="break-all">{{ runtimeIntegrityError }}</AlertDescription>
         </Alert>
 
-        <Alert v-else-if="cuaRuntimeQuarantined" variant="destructive">
+        <Alert v-else-if="runtimeQuarantined" variant="destructive">
           <Icon icon="lucide:shield-alert" />
           <AlertTitle>{{ t('settings.plugins.runtimeStates.quarantined') }}</AlertTitle>
           <AlertDescription>
@@ -218,25 +218,25 @@
 
         <DcSectionCard v-else :title="t('settings.plugins.runtime')">
           <template #actions>
-            <div v-if="showCuaRuntimeActions" class="flex flex-wrap gap-2">
+            <div v-if="showRuntimeActions" class="flex flex-wrap gap-2">
               <DcButton
-                v-if="cuaRuntimeQuarantined && !cuaRuntimeIntegrityError"
-                data-testid="cua-runtime-retry"
+                v-if="runtimeQuarantined && !runtimeIntegrityError"
+                data-testid="runtime-retry"
                 size="sm"
                 variant="outline"
                 :disabled="pending"
-                @click="runCuaRuntimeAction('runtime.retry')"
+                @click="runRuntimeAction('runtime.retry')"
               >
                 <Icon icon="lucide:rotate-ccw" class="mr-2 size-4" />
                 {{ t('settings.plugins.retryRuntime') }}
               </DcButton>
               <DcButton
                 v-else
-                data-testid="cua-runtime-test"
+                data-testid="runtime-test"
                 size="sm"
                 variant="outline"
                 :disabled="pending"
-                @click="runCuaRuntimeAction('runtime.test')"
+                @click="runRuntimeAction('runtime.test')"
               >
                 <Icon icon="lucide:play" class="mr-2 size-4" />
                 {{ t('settings.plugins.testRuntime') }}
@@ -304,7 +304,6 @@ import { NOWLEDGE_PLUGIN_ID } from '@shared/types/nowledgeMemPlugin'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useDeviceVersion } from '@/composables/useDeviceVersion'
 import { Icon } from '@iconify/vue'
 import { DcSectionCard } from '@dc-ui/components/section-card'
 import { Alert, AlertDescription, AlertTitle } from '@shadcn/components/ui/alert'
@@ -317,13 +316,14 @@ import RemoteSettings from '../../../settings/components/RemoteSettings.vue'
 import type { ChannelSettingsMap, RemoteChannel } from '@shared/types/remote'
 import {
   CUA_PLUGIN_ID,
+  FREEFALL_PLUGIN_ID,
+  isComputerUsePluginId,
   type PluginActionResult,
   type PluginMcpRuntimeStatus,
   type PluginRuntimeState
 } from '@shared/types/plugin'
 
 const { t } = useI18n()
-const { isMacOS } = useDeviceVersion()
 const route = useRoute()
 const router = useRouter()
 const pluginClient = createPluginClient()
@@ -359,7 +359,7 @@ const remoteIconClassByChannel: Record<RemoteChannel, string> = {
   discord: 'text-indigo-500',
   'weixin-ilink': 'text-green-500'
 }
-const CUA_PLUGIN_ICON = 'lucide:laptop-minimal-check'
+const COMPUTER_USE_ICON = 'lucide:laptop-minimal-check'
 
 const pluginId = computed(() => String(route.params.pluginId ?? ''))
 const remoteChannel = computed<RemoteChannel | null>(() => {
@@ -380,7 +380,7 @@ const remoteStatus = computed(() => {
 })
 const isFeishuPlugin = computed(() => pluginId.value === FEISHU_PLUGIN_ID)
 const isNowledgePlugin = computed(() => pluginId.value === NOWLEDGE_PLUGIN_ID)
-const isCuaPlugin = computed(() => pluginId.value === CUA_PLUGIN_ID)
+const isComputerUsePlugin = computed(() => isComputerUsePluginId(pluginId.value))
 const remoteEnabled = computed(() => Boolean(remoteStatus.value?.enabled))
 const remoteTitle = computed(() => {
   const channel = remoteChannel.value
@@ -402,7 +402,7 @@ const pluginIcon = computed(() => {
   if (isFeishuPlugin.value) {
     return remoteIconByChannel.feishu
   }
-  return isCuaPlugin.value ? CUA_PLUGIN_ICON : 'lucide:puzzle'
+  return isComputerUsePlugin.value ? COMPUTER_USE_ICON : 'lucide:puzzle'
 })
 const pluginIconClass = computed(() =>
   isFeishuPlugin.value ? remoteIconClassByChannel.feishu : undefined
@@ -412,30 +412,30 @@ const pluginTitle = computed(() =>
 )
 const pluginDescription = computed(() => {
   if (isNowledgePlugin.value) return t('settings.nowledgePlugin.summary')
-  if (isCuaPlugin.value) {
-    return isMacOS.value ? 'macOS 14+' : t('settings.pluginsHub.cuaDescription')
-  }
+  if (pluginId.value === FREEFALL_PLUGIN_ID) return t('settings.pluginsHub.freefallDescription')
+  if (pluginId.value === CUA_PLUGIN_ID) return t('settings.pluginsHub.cuaDescription')
   if (isFeishuPlugin.value) {
     return t('settings.remote.feishu.description')
   }
   if (plugin.value?.userPlugin) return plugin.value.userPlugin.package.description
   return plugin.value ? `${plugin.value.publisher} · ${plugin.value.id}` : ''
 })
-const cuaMcpRuntime = computed(() =>
-  plugin.value?.mcpServers?.find((server) => server.serverId === 'cua-driver')
+// Each official Computer Use plugin declares exactly one on-demand MCP server.
+const computerUseServer = computed(() =>
+  isComputerUsePlugin.value ? plugin.value?.mcpServers?.[0] : undefined
 )
-const cuaRuntimeQuarantined = computed(() => cuaMcpRuntime.value?.lifecycleState === 'quarantined')
-const cuaRuntimeIntegrityError = computed(() => cuaMcpRuntime.value?.integrityError)
-const cuaRuntimeUnavailable = computed(
+const runtimeQuarantined = computed(() => computerUseServer.value?.lifecycleState === 'quarantined')
+const runtimeIntegrityError = computed(() => computerUseServer.value?.integrityError)
+const runtimeUnavailable = computed(
   () => plugin.value?.runtime?.state === 'missing' || plugin.value?.runtime?.state === 'error'
 )
-const showCuaRuntimeActions = computed(
+const showRuntimeActions = computed(
   () =>
-    isCuaPlugin.value &&
+    isComputerUsePlugin.value &&
     plugin.value?.enabled === true &&
     !plugin.value.activationError &&
-    !cuaRuntimeUnavailable.value &&
-    Boolean(cuaMcpRuntime.value)
+    !runtimeUnavailable.value &&
+    Boolean(computerUseServer.value)
 )
 
 function formatRuntimeState(state?: PluginRuntimeState): string {
@@ -455,13 +455,13 @@ function formatMcpRuntimeState(server: PluginMcpRuntimeStatus): string {
   if (!server.enabled) {
     return t('common.disabled')
   }
-  if (isCuaPlugin.value && cuaRuntimeUnavailable.value) {
+  if (isComputerUsePlugin.value && runtimeUnavailable.value) {
     return formatRuntimeState(plugin.value?.runtime?.state)
   }
   if (server.lifecycleState === 'error') {
     return t('settings.plugins.runtimeStates.error')
   }
-  if (isCuaPlugin.value && server.serverId === 'cua-driver') {
+  if (computerUseServer.value?.serverId === server.serverId) {
     return t('settings.plugins.runtimeStates.readyOnDemand')
   }
   return t('settings.plugins.runtimeStates.installed')
@@ -554,7 +554,7 @@ async function runPluginAction(
   }
 }
 
-async function runCuaRuntimeAction(actionId: 'runtime.test' | 'runtime.retry'): Promise<void> {
+async function runRuntimeAction(actionId: 'runtime.test' | 'runtime.retry'): Promise<void> {
   const currentPlugin = plugin.value
   if (!currentPlugin) {
     return

@@ -2,7 +2,6 @@
 name: computer-use
 description: Drive native desktop apps through DeepChat's built-in Computer Use tools. Use when the user asks to operate, inspect, automate, or perform a GUI task in a real desktop application.
 platforms:
-  - darwin
   - win32
   - linux
 metadata:
@@ -20,12 +19,8 @@ bundled DeepChat plugin.
 - Plugin id: `${OWNER_PLUGIN_ID}`.
 - Plugin root: `${PLUGIN_ROOT}`.
 - Process arch: `${PROCESS_ARCH}`.
-- Supported targets: `darwin/arm64`, `darwin/x64`, `win32/x64`, `win32/arm64`,
-  `linux/x64`.
+- Supported targets: `win32/x64`, `win32/arm64`, `linux/x64`.
 - Unsupported targets: `linux/arm64`.
-- macOS runtime bundle: packaged builds prefer
-  `DeepChat.app/Contents/Helpers/DeepChat Computer Use.app`; the plugin-local fallback is
-  `${PLUGIN_ROOT}/runtime/darwin/${PROCESS_ARCH}/DeepChat Computer Use.app`.
 - Windows helper binary: `${PLUGIN_ROOT}/runtime/win32/${PROCESS_ARCH}/cua-driver.exe`.
 - Linux helper binary: `${PLUGIN_ROOT}/runtime/linux/${PROCESS_ARCH}/cua-driver`.
 
@@ -113,12 +108,8 @@ screen asks for it.
 
 ## Platform Notes
 
-- macOS: use `check_permissions` for Accessibility and Screen Recording status. The embedded
-  daemon is a direct child of DeepChat, so the grants belong to the signed DeepChat host app. Do
-  not ask the user to grant a second helper identity.
 - Windows: prefer background dispatch when available. Resolve targets with `list_apps`, then call
-  `launch_app` with a Windows `name`, `path`, `launch_path`, or `aumid`. Do not use macOS bundle
-  ids on Windows. Use `bring_to_front` only when foreground interaction is necessary for the task.
+  `launch_app` with a Windows `name`, `path`, `launch_path`, or `aumid`. Use `bring_to_front` only when foreground interaction is necessary for the task.
 - Linux: support is pre-release. Some compositors, sessions, and background interactions may be
   unavailable. Native Wayland may reject semantic window framing or modified pointer input. Use
   extra snapshots and report platform limits clearly when a tool cannot complete.
@@ -154,8 +145,7 @@ target is outside the current visible window.
 
 - For app launch: use `launch_app`.
 - For app exit: use the platform's cooperative close path and verify the process/window exited.
-  On macOS prefer the app's Quit action or `hotkey` with Command-Q; on Windows prefer its close
-  control.
+  On Windows prefer the app's close control.
 - For opening files or URLs in an app: use `launch_app` with the platform-supported file or URL
   arguments.
 - For supported browser page content: prefer `get_browser_state` plus the typed `browser_*` tools.

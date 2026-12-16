@@ -70,7 +70,7 @@ final class ComputerInput: @unchecked Sendable {
         signalReady()
         stopped.signal()
       }
-      thread.name = "deepchat.cua.input-monitor"
+      thread.name = "deepchat.freefall.input-monitor"
       thread.qualityOfService = .userInteractive
       thread.start()
       ready.wait()

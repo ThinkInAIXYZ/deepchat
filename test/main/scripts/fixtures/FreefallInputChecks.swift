@@ -2,7 +2,7 @@ import AppKit
 
 // Exercise routing and event construction without posting input to the desktop.
 @main
-struct CuaInputChecks {
+struct FreefallInputChecks {
   @MainActor
   static func main() throws {
     let bounds = CGRect(x: 10, y: 20, width: 300, height: 200)

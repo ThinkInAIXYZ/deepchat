@@ -1,16 +1,16 @@
 ---
 name: computer-use
-description: Inspect and operate a specific macOS application window through DeepChat's desktop tools.
+description: Inspect and operate a specific macOS application window through DeepChat's Freefall tools.
 platforms:
   - darwin
 metadata:
   deepchatFeature: computer-use
 ---
 
-# Computer Use on macOS
+# Freefall Computer Use on macOS
 
-Use the supplied Computer Use tools directly. In chat, each name below has the `deepchat_mcp_cua_`
-prefix. Start with `deepchat_mcp_cua_check_permissions` without prompting. If it is missing,
+Use the supplied Computer Use tools directly. In chat, each name below has the `deepchat_mcp_freefall_`
+prefix. Start with `deepchat_mcp_freefall_check_permissions` without prompting. If it is missing,
 stop and report that Computer Use is unavailable. Do not use `plugin config` to find it.
 Screen Recording is needed for window capture. Input also needs Accessibility and Input Monitoring.
 If access is missing, explain which permission the task needs before requesting it. Never grant a

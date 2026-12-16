@@ -110,8 +110,8 @@ describe('macOS distribution notarization', () => {
         DEEPCHAT_APPLE_NOTARY_TEAM_ID: 'INVALID"00'
       })
     ).toThrow(/10-character Apple team ID/)
-    expect(() => validateAppleTeamId(undefined, 'CUA helper Team ID')).toThrow(
-      /CUA helper Team ID/
+    expect(() => validateAppleTeamId(undefined, 'Freefall helper Team ID')).toThrow(
+      /Freefall helper Team ID/
     )
 
     const notarizeImpl = vi.fn().mockResolvedValue(undefined)

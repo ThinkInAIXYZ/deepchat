@@ -119,14 +119,19 @@ import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useDeviceVersion } from '@/composables/useDeviceVersion'
 import { Icon } from '@iconify/vue'
 import { DcButton } from '@dc-ui/components/button'
 import { ScrollArea } from '@shadcn/components/ui/scroll-area'
 import { createOcrClient } from '@api/OcrClient'
 import { createPluginClient } from '@api/PluginClient'
 import { createRemoteControlClient } from '@api/RemoteControlClient'
-import { CUA_PLUGIN_ID, type PluginActionResult, type PluginListItem } from '@shared/types/plugin'
+import {
+  CUA_PLUGIN_ID,
+  FREEFALL_PLUGIN_ID,
+  isComputerUsePluginId,
+  type PluginActionResult,
+  type PluginListItem
+} from '@shared/types/plugin'
 import type { RemoteChannel } from '@shared/types/remote'
 import { usePluginCatalogStore } from '@/stores/pluginCatalog'
 
@@ -182,18 +187,17 @@ const remoteIconClassByChannel: Record<RemoteChannel, string> = {
   'weixin-ilink': 'text-green-500'
 }
 const FEISHU_PLUGIN_ID = 'com.deepchat.plugins.feishu'
-const CUA_PLUGIN_ICON = 'lucide:laptop-minimal-check'
+const COMPUTER_USE_ICON = 'lucide:laptop-minimal-check'
 const remotePluginId = (channel: RemoteChannel): string => `remote:${channel}`
 const isFeishuOfficialPlugin = (plugin: PluginListItem): boolean => plugin.id === FEISHU_PLUGIN_ID
 const pluginIcon = (plugin: PluginListItem): string =>
   isFeishuOfficialPlugin(plugin)
     ? remoteIconByChannel.feishu
-    : plugin.id === CUA_PLUGIN_ID
-      ? CUA_PLUGIN_ICON
+    : isComputerUsePluginId(plugin.id)
+      ? COMPUTER_USE_ICON
       : 'lucide:puzzle'
 
 const { t } = useI18n()
-const { isMacOS } = useDeviceVersion()
 const router = useRouter()
 const ocrClient = createOcrClient()
 const pluginClient = createPluginClient()
@@ -216,9 +220,8 @@ const pluginDescription = (plugin: PluginListItem): string => {
   if (isFeishuOfficialPlugin(plugin)) {
     return t('settings.remote.feishu.description')
   }
-  if (plugin.id === CUA_PLUGIN_ID) {
-    return isMacOS.value ? 'macOS 14+' : t('settings.pluginsHub.cuaDescription')
-  }
+  if (plugin.id === FREEFALL_PLUGIN_ID) return t('settings.pluginsHub.freefallDescription')
+  if (plugin.id === CUA_PLUGIN_ID) return t('settings.pluginsHub.cuaDescription')
   return plugin.publisher
 }
 const officialPluginEnabled = (plugin: PluginListItem): boolean =>

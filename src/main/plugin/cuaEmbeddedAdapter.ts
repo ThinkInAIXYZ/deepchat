@@ -157,12 +157,12 @@ const validateCuaEnvironment = (
 const validateStaleDaemonIdentity = (
   metadata: CuaDaemonMetadata,
   expectedPid: number,
-  contract: CuaEmbeddedRuntimeContract
+  hostBundleId: string
 ): void => {
   if (
     metadata.pid !== expectedPid ||
     metadata.embedded !== true ||
-    metadata.host_bundle_id !== contract.hostBundleId ||
+    metadata.host_bundle_id !== hostBundleId ||
     typeof metadata.driver_version !== 'string' ||
     !metadata.driver_version
   ) {
@@ -330,6 +330,83 @@ const defaultDependencies: AdapterDependencies = {
   delay: async (milliseconds) => await delay(milliseconds)
 }
 
+function assertManagedEndpoint(
+  endpoint: string | undefined,
+  platform: NodeJS.Platform
+): asserts endpoint is string {
+  if (!endpoint) {
+    throw new Error('CUA embedded launch context is missing its endpoint')
+  }
+  if (platform === 'win32') {
+    if (!CUA_PIPE_NAME_PATTERN.test(endpoint)) {
+      throw new Error(`CUA embedded named pipe is outside the managed namespace: ${endpoint}`)
+    }
+    return
+  }
+  const resolved = path.resolve(endpoint)
+  const allowedDirectories = new Set([path.resolve(os.tmpdir()), '/tmp'])
+  if (
+    !path.isAbsolute(endpoint) ||
+    resolved !== endpoint ||
+    Buffer.byteLength(endpoint) >= UNIX_SOCKET_PATH_LIMIT ||
+    !allowedDirectories.has(path.dirname(endpoint)) ||
+    !CUA_ENDPOINT_NAME_PATTERN.test(path.basename(endpoint))
+  ) {
+    throw new Error(`CUA embedded socket is outside the managed namespace: ${endpoint}`)
+  }
+}
+
+function parseDaemonPid(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new Error('CUA stale daemon PID is invalid')
+  }
+  return Number(value)
+}
+
+export async function recoverStaleCuaLaunch(
+  context: PluginRuntimeLaunchContext,
+  platform: NodeJS.Platform,
+  hostBundleId: string,
+  dependencies = defaultDependencies,
+  shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS
+): Promise<void> {
+  const endpoint = context.endpoint
+  assertManagedEndpoint(endpoint, platform)
+  const daemonPid = parseDaemonPid(context.daemonPid)
+  try {
+    const metadata = await dependencies.requestMetadata(endpoint, HANDSHAKE_ATTEMPT_TIMEOUT_MS)
+    if (daemonPid === undefined) {
+      throw new Error(
+        'CUA stale endpoint is still reachable but launch evidence has no daemon PID; refusing unattested cleanup'
+      )
+    }
+    validateStaleDaemonIdentity(metadata, daemonPid, hostBundleId)
+    const terminated = await dependencies.terminateStaleProcess(daemonPid, {
+      graceMs: shutdownTimeoutMs
+    })
+    if (!terminated) throw new Error(`CUA stale daemon ${daemonPid} could not be terminated`)
+  } catch (error) {
+    if (!(error instanceof CuaDaemonHandshakeUnavailableError)) throw error
+    if (!isMissingStaleEndpoint(error)) {
+      throw new Error(
+        daemonPid === undefined
+          ? 'CUA stale endpoint is still reachable or unresponsive but launch evidence has no daemon PID; refusing unattested cleanup'
+          : `CUA stale daemon ${daemonPid} is still reachable or unresponsive but its identity cannot be attested; refusing PID-based termination`,
+        { cause: error }
+      )
+    }
+  }
+  if (platform === 'win32') return
+  const device = context.endpointDevice
+  const inode = context.endpointInode
+  if (device === undefined && inode === undefined) return
+  if (!/^\d+$/.test(device ?? '') || !/^\d+$/.test(inode ?? '')) {
+    throw new Error('CUA stale endpoint identity is invalid')
+  }
+  dependencies.cleanupEndpoint(endpoint, platform, { device: BigInt(device), inode: BigInt(inode) })
+}
+
 export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
   private readonly dependencies: AdapterDependencies
   private readonly startupTimeoutMs: number
@@ -352,21 +429,6 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
     _reason: PluginRuntimeStartReason,
     safetyHooks?: PluginRuntimeSafetyHooks
   ): Promise<{ configOverride: Partial<MCPServerConfig> }> {
-    // The first-party Mac helper owns one stdio connection. The supervisor still
-    // verifies the executable and catalog, and can recover an older daemon sentinel.
-    if (
-      this.options.platform === 'darwin' &&
-      this.options.contract.contractVersion === 'deepchat-stdio-v1'
-    ) {
-      return {
-        configOverride: {
-          command: this.options.binaryPath,
-          args: ['mcp', '--embedded'],
-          env: this.environment,
-          inheritEnv: 'minimal'
-        }
-      }
-    }
     if (this.stopPromise) {
       await this.stopPromise
     }
@@ -531,57 +593,14 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
     }
   }
 
-  async recoverStaleLaunch(context: PluginRuntimeLaunchContext): Promise<void> {
-    const endpoint = context.endpoint
-    this.assertManagedEndpoint(endpoint)
-    const daemonPid = this.parseDaemonPid(context.daemonPid)
-    try {
-      const metadata = await this.dependencies.requestMetadata(
-        endpoint,
-        HANDSHAKE_ATTEMPT_TIMEOUT_MS
-      )
-      if (daemonPid === undefined) {
-        throw new Error(
-          'CUA stale endpoint is still reachable but launch evidence has no daemon PID; refusing unattested cleanup'
-        )
-      }
-      validateStaleDaemonIdentity(metadata, daemonPid, this.options.contract)
-      const terminated = await this.dependencies.terminateStaleProcess(daemonPid, {
-        graceMs: this.shutdownTimeoutMs
-      })
-      if (!terminated) {
-        throw new Error(`CUA stale daemon ${daemonPid} could not be terminated`)
-      }
-    } catch (error) {
-      if (!(error instanceof CuaDaemonHandshakeUnavailableError)) {
-        throw error
-      }
-      if (!isMissingStaleEndpoint(error)) {
-        throw new Error(
-          daemonPid === undefined
-            ? 'CUA stale endpoint is still reachable or unresponsive but launch evidence has no daemon PID; refusing unattested cleanup'
-            : `CUA stale daemon ${daemonPid} is still reachable or unresponsive but its identity cannot be attested; refusing PID-based termination`,
-          { cause: error }
-        )
-      }
-    }
-
-    if (this.options.platform === 'win32') {
-      return
-    }
-
-    const device = context.endpointDevice
-    const inode = context.endpointInode
-    if (device === undefined && inode === undefined) {
-      return
-    }
-    if (!/^\d+$/.test(device ?? '') || !/^\d+$/.test(inode ?? '')) {
-      throw new Error('CUA stale endpoint identity is invalid')
-    }
-    this.dependencies.cleanupEndpoint(endpoint, this.options.platform, {
-      device: BigInt(device),
-      inode: BigInt(inode)
-    })
+  recoverStaleLaunch(context: PluginRuntimeLaunchContext): Promise<void> {
+    return recoverStaleCuaLaunch(
+      context,
+      this.options.platform,
+      this.options.contract.hostBundleId,
+      this.dependencies,
+      this.shutdownTimeoutMs
+    )
   }
 
   private async verifyRunningDaemon(running: RunningDaemon): Promise<void> {
@@ -656,7 +675,7 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
   }
 
   private assertEndpointAvailable(endpoint: string): void {
-    this.assertManagedEndpoint(endpoint)
+    assertManagedEndpoint(endpoint, this.options.platform)
     if (this.options.platform === 'win32') {
       return
     }
@@ -669,30 +688,6 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
       throw error
     }
     throw new Error(`CUA embedded endpoint already exists: ${endpoint}`)
-  }
-
-  private assertManagedEndpoint(endpoint: string | undefined): asserts endpoint is string {
-    if (!endpoint) {
-      throw new Error('CUA embedded launch context is missing its endpoint')
-    }
-    if (this.options.platform === 'win32') {
-      if (!CUA_PIPE_NAME_PATTERN.test(endpoint)) {
-        throw new Error(`CUA embedded named pipe is outside the managed namespace: ${endpoint}`)
-      }
-      return
-    }
-
-    const resolved = path.resolve(endpoint)
-    const allowedDirectories = new Set([path.resolve(os.tmpdir()), '/tmp'])
-    if (
-      !path.isAbsolute(endpoint) ||
-      resolved !== endpoint ||
-      Buffer.byteLength(endpoint) >= UNIX_SOCKET_PATH_LIMIT ||
-      !allowedDirectories.has(path.dirname(endpoint)) ||
-      !CUA_ENDPOINT_NAME_PATTERN.test(path.basename(endpoint))
-    ) {
-      throw new Error(`CUA embedded socket is outside the managed namespace: ${endpoint}`)
-    }
   }
 
   private persistLaunchContext(
@@ -714,20 +709,6 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
           }
         : {})
     })
-  }
-
-  private parseDaemonPid(value: string | undefined): number | undefined {
-    if (value === undefined) {
-      return undefined
-    }
-    if (!/^[1-9]\d*$/.test(value)) {
-      throw new Error('CUA stale daemon PID is invalid')
-    }
-    const pid = Number(value)
-    if (!Number.isSafeInteger(pid)) {
-      throw new Error('CUA stale daemon PID is invalid')
-    }
-    return pid
   }
 
   private createDaemonEnvironment(): Record<string, string> {

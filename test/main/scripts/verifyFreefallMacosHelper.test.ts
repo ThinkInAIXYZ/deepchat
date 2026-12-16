@@ -4,23 +4,23 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  assertCuaDeveloperIdMetadata,
-  assertCuaEntitlements,
-  assertCuaMachOLoadPaths,
-  extractCuaEntitlements,
-  inspectCuaHelperBundle,
-  verifyCuaMacHelperDistribution
-} from '../../../scripts/ci/verify-cua-macos-helper.mjs'
+  assertFreefallDeveloperIdMetadata,
+  assertFreefallEntitlements,
+  assertFreefallMachOLoadPaths,
+  extractFreefallEntitlements,
+  inspectFreefallHelperBundle,
+  verifyFreefallMacHelperDistribution
+} from '../../../scripts/ci/verify-freefall-macos-helper.mjs'
 import {
-  CUA_DARWIN_ALLOWED_ENTITLEMENTS,
-  CUA_DARWIN_HELPER_APP_NAME,
-  CUA_DARWIN_HELPER_EXECUTABLE_NAME
-} from '../../../scripts/cua-macos-contract.mjs'
+  FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS,
+  FREEFALL_DARWIN_HELPER_APP_NAME,
+  FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME
+} from '../../../scripts/freefall-macos-contract.mjs'
 
 const validMetadata = {
   stdout: '',
   stderr: [
-    'Identifier=com.deepchat.computeruse.helper',
+    'Identifier=com.deepchat.freefall.helper',
     'CodeDirectory v=20500 size=123 flags=0x10000(runtime) hashes=1+1 location=embedded',
     'Authority=Developer ID Application: ThinkInAIXYZ (Y7P5QLKLYG)',
     'TeamIdentifier=Y7P5QLKLYG',
@@ -28,11 +28,11 @@ const validMetadata = {
   ].join('\n')
 }
 
-describe('verify-cua-macos-helper', () => {
+describe('verify-freefall-macos-helper', () => {
   let tempRoot: string
 
   beforeEach(async () => {
-    tempRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cua-verify-test-'))
+    tempRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-freefall-verify-test-'))
   })
 
   afterEach(async () => {
@@ -40,7 +40,7 @@ describe('verify-cua-macos-helper', () => {
   })
 
   it('requires Developer ID, timestamp, hardened runtime, and the managed bundle ID', () => {
-    expect(() => assertCuaDeveloperIdMetadata(validMetadata)).not.toThrow()
+    expect(() => assertFreefallDeveloperIdMetadata(validMetadata)).not.toThrow()
     for (const invalid of [
       validMetadata.stderr.replace(
         'Authority=Developer ID Application: ThinkInAIXYZ (Y7P5QLKLYG)',
@@ -49,37 +49,37 @@ describe('verify-cua-macos-helper', () => {
       validMetadata.stderr.replace('Timestamp=Jul 26, 2026 at 12:00:00', 'Timestamp=none'),
       validMetadata.stderr.replace('(runtime)', '()'),
       validMetadata.stderr.replace(
-        'Identifier=com.deepchat.computeruse.helper',
+        'Identifier=com.deepchat.freefall.helper',
         'Identifier=com.trycua.driver'
       )
     ]) {
-      expect(() => assertCuaDeveloperIdMetadata({ stdout: '', stderr: invalid })).toThrow()
+      expect(() => assertFreefallDeveloperIdMetadata({ stdout: '', stderr: invalid })).toThrow()
     }
   })
 
   it('compares helper entitlements as an exact allowlist', () => {
-    expect(CUA_DARWIN_ALLOWED_ENTITLEMENTS).toEqual({
+    expect(FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS).toEqual({
       'com.apple.security.automation.apple-events': true,
       'com.apple.security.device.screen-capture': true
     })
-    expect(() => assertCuaEntitlements({ ...CUA_DARWIN_ALLOWED_ENTITLEMENTS })).not.toThrow()
+    expect(() => assertFreefallEntitlements({ ...FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS })).not.toThrow()
     expect(() =>
-      assertCuaEntitlements({
-        ...CUA_DARWIN_ALLOWED_ENTITLEMENTS,
+      assertFreefallEntitlements({
+        ...FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS,
         'com.apple.security.cs.disable-library-validation': true
       })
     ).toThrow(/must exactly match/)
     expect(() =>
-      assertCuaEntitlements({
+      assertFreefallEntitlements({
         'com.apple.security.automation.apple-events': false
       })
     ).toThrow(/must exactly match/)
-    expect(() => assertCuaEntitlements({})).toThrow(/must exactly match/)
+    expect(() => assertFreefallEntitlements({})).toThrow(/must exactly match/)
   })
 
   it('rejects disallowed RPATHs and linked libraries in any Mach-O', () => {
     expect(() =>
-      assertCuaMachOLoadPaths([
+      assertFreefallMachOLoadPaths([
         {
           filePath: '/tmp/helper',
           rpaths: ['/usr/lib/swift'],
@@ -88,7 +88,7 @@ describe('verify-cua-macos-helper', () => {
       ])
     ).not.toThrow()
     expect(() =>
-      assertCuaMachOLoadPaths([
+      assertFreefallMachOLoadPaths([
         {
           filePath: '/tmp/helper',
           rpaths: ['/Applications/Xcode.app/Contents/Developer/usr/lib/swift/macosx'],
@@ -97,7 +97,7 @@ describe('verify-cua-macos-helper', () => {
       ])
     ).toThrow(/non-system RPATHs/)
     expect(() =>
-      assertCuaMachOLoadPaths([
+      assertFreefallMachOLoadPaths([
         {
           filePath: '/tmp/helper',
           rpaths: ['/usr/lib/swift'],
@@ -108,12 +108,12 @@ describe('verify-cua-macos-helper', () => {
   })
 
   it('recursively inspects regular Mach-O files and requires the managed executable', async () => {
-    const helperAppPath = path.join(tempRoot, CUA_DARWIN_HELPER_APP_NAME)
+    const helperAppPath = path.join(tempRoot, FREEFALL_DARWIN_HELPER_APP_NAME)
     const executablePath = path.join(
       helperAppPath,
       'Contents',
       'MacOS',
-      CUA_DARWIN_HELPER_EXECUTABLE_NAME
+      FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME
     )
     const resourcePath = path.join(helperAppPath, 'Contents', 'Resources', 'AppIcon.icns')
     await mkdir(path.dirname(executablePath), { recursive: true })
@@ -146,12 +146,12 @@ describe('verify-cua-macos-helper', () => {
     })
 
     await expect(
-      inspectCuaHelperBundle(helperAppPath, {
+      inspectFreefallHelperBundle(helperAppPath, {
         runCommand,
-        readEntitlements: async () => ({ ...CUA_DARWIN_ALLOWED_ENTITLEMENTS })
+        readEntitlements: async () => ({ ...FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS })
       })
     ).resolves.toMatchObject({
-      entitlements: CUA_DARWIN_ALLOWED_ENTITLEMENTS,
+      entitlements: FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS,
       inspections: [
         {
           filePath: executablePath,
@@ -171,7 +171,7 @@ describe('verify-cua-macos-helper', () => {
     const runCommand = vi.fn(async () => ({ stdout: '', stderr: '' }))
 
     await expect(
-      extractCuaEntitlements(path.join(tempRoot, CUA_DARWIN_HELPER_APP_NAME), {
+      extractFreefallEntitlements(path.join(tempRoot, FREEFALL_DARWIN_HELPER_APP_NAME), {
         runCommand
       })
     ).rejects.toThrow(/does not contain entitlements/)
@@ -183,12 +183,12 @@ describe('verify-cua-macos-helper', () => {
   })
 
   it('rejects symbolic links that escape the helper bundle', async () => {
-    const helperAppPath = path.join(tempRoot, CUA_DARWIN_HELPER_APP_NAME)
+    const helperAppPath = path.join(tempRoot, FREEFALL_DARWIN_HELPER_APP_NAME)
     const executablePath = path.join(
       helperAppPath,
       'Contents',
       'MacOS',
-      CUA_DARWIN_HELPER_EXECUTABLE_NAME
+      FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME
     )
     const resourcesPath = path.join(helperAppPath, 'Contents', 'Resources')
     const outsidePath = path.join(tempRoot, 'outside')
@@ -201,9 +201,9 @@ describe('verify-cua-macos-helper', () => {
     await symlink(outsidePath, path.join(resourcesPath, 'External.framework'))
 
     await expect(
-      inspectCuaHelperBundle(helperAppPath, {
+      inspectFreefallHelperBundle(helperAppPath, {
         runCommand: async () => ({ stdout: 'data\n', stderr: '' }),
-        readEntitlements: async () => ({ ...CUA_DARWIN_ALLOWED_ENTITLEMENTS })
+        readEntitlements: async () => ({ ...FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS })
       })
     ).rejects.toThrow(/symbolic link escapes the bundle/)
   })
@@ -214,7 +214,7 @@ describe('verify-cua-macos-helper', () => {
       appPath,
       'Contents',
       'Helpers',
-      CUA_DARWIN_HELPER_APP_NAME
+      FREEFALL_DARWIN_HELPER_APP_NAME
     )
     const runCommand = vi.fn(async (command: string, args: string[]) => {
       if (command === '/usr/bin/codesign' && args[0] === '--display') {
@@ -226,7 +226,7 @@ describe('verify-cua-macos-helper', () => {
       helperAppPath,
       'Contents',
       'MacOS',
-      CUA_DARWIN_HELPER_EXECUTABLE_NAME
+      FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME
     )
     const nestedMachOPath = path.join(
       helperAppPath,
@@ -236,7 +236,7 @@ describe('verify-cua-macos-helper', () => {
       'Nested'
     )
     const inspectBundle = vi.fn(async () => ({
-      entitlements: { ...CUA_DARWIN_ALLOWED_ENTITLEMENTS },
+      entitlements: { ...FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS },
       inspections: [
         {
           filePath: helperExecutablePath,
@@ -252,7 +252,7 @@ describe('verify-cua-macos-helper', () => {
     }))
 
     await expect(
-      verifyCuaMacHelperDistribution(appPath, {
+      verifyFreefallMacHelperDistribution(appPath, {
         teamId: 'Y7P5QLKLYG',
         runCommand,
         inspectBundle

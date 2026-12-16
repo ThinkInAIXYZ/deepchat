@@ -304,7 +304,7 @@ describe('native package reusable workflows', () => {
       "build_for_release: ${{ inputs.artifact-purpose == 'distribution' && '2' || '' }}"
     )
     expect(source).toContain(
-      'plugin:bundle -- --name cua --platform darwin --arch "${TARGET_ARCH}" --purpose "${PACKAGE_PURPOSE}"'
+      'plugin:bundle -- --name freefall --platform darwin --arch "${TARGET_ARCH}" --purpose "${PACKAGE_PURPOSE}"'
     )
     expect(
       getStep(workflow, 'Create package manifest and verify distribution evidence').run

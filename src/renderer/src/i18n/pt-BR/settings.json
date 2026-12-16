@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "Plugin ComputerUse do DeepChat implementado com base no projeto trycua/cua.",
+    "freefallDescription": "Com o Freefall, você pode fazer capturas de tela das janelas e interagir com elas no macOS 14 ou posterior.",
     "acpUnavailableTitle": "Os plugins não estão disponíveis para agentes ACP",
     "acpUnavailableDescription": "Os agentes ACP gerenciam ferramentas e extensões no próprio ambiente de execução. Selecione um agente DeepChat para usar plugins.",
     "agentScopeUnsupported": "As extensões por agente estão disponíveis apenas para agentes DeepChat.",

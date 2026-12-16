@@ -21,11 +21,11 @@ final class ComputerUse {
     signal(SIGPIPE, SIG_IGN)
     switch Array(CommandLine.arguments.dropFirst()) {
     case ["--version"]:
-      print("DeepChat Computer Use \(version)")
+      print("DeepChat Freefall \(version)")
     case ["dump-docs", "--type", "mcp", "--pretty"]:
       write(["version": version, "tools": InputRequest.Action.allCases.map { $0.descriptor(live: false) }])
     case ["mcp", "--embedded"]:
-      guard ProcessInfo.processInfo.environment["DEEPCHAT_PLUGIN_ID"] == "com.deepchat.plugins.cua"
+      guard ProcessInfo.processInfo.environment["DEEPCHAT_PLUGIN_ID"] == "com.deepchat.plugins.freefall"
       else { exit(64) }
       NSApplication.shared.setActivationPolicy(.prohibited)
       let server = ComputerUse()
@@ -46,8 +46,16 @@ final class ComputerUse {
 
   private static func validRequestID(_ value: Any?) -> NSObject? {
     if let string = value as? NSString { return string }
-    if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number }
-    return nil
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+      number.doubleValue.isFinite, number.doubleValue.rounded() == number.doubleValue else { return nil }
+    // Foundation preserves high-precision JSON numbers as decimals, even when Double loses the fraction.
+    if let precise = number as? NSDecimalNumber {
+      var decimal = precise.decimalValue
+      var integral = Decimal()
+      NSDecimalRound(&integral, &decimal, 0, .down)
+      if integral != decimal { return nil }
+    }
+    return number
   }
 
   static func extractRequestID(from line: String) -> NSObject? {
@@ -136,19 +144,23 @@ final class ComputerUse {
         "error": ["code": -32600, "message": "Request exceeds maximum size"] as JSON])
       return
     }
-    guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON else {
+    guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8), options: .fragmentsAllowed) else {
       Self.write(["jsonrpc": "2.0", "id": NSNull(),
-        "error": ["code": -32600, "message": "Invalid request"] as JSON])
+        "error": ["code": -32700, "message": "Parse error"] as JSON])
       return
     }
-    guard message["jsonrpc"] as? String == "2.0", let method = message["method"] as? String else {
-      Self.write(["jsonrpc": "2.0", "id": Self.validRequestID(message["id"]) ?? NSNull(),
+    let message = object as? JSON
+    let id = Self.validRequestID(message?["id"])
+    guard let message, message["jsonrpc"] as? String == "2.0", let method = message["method"] as? String,
+      message["id"] == nil || id != nil else {
+      Self.write(["jsonrpc": "2.0", "id": id ?? NSNull(),
         "error": ["code": -32600, "message": "Invalid request"] as JSON])
       return
     }
     let params = message["params"] as? JSON ?? [:]
-    guard let id = Self.validRequestID(message["id"]) else {
-      if method == "notifications/cancelled", let active, active.id.isEqual(params["requestId"]) {
+    guard let id else {
+      if method == "notifications/cancelled", let active, let target = Self.validRequestID(params["requestId"]),
+        active.id.isEqual(target) {
         active.task.cancel()
       }
       return
@@ -163,7 +175,7 @@ final class ComputerUse {
     case "initialize" where !initialized:
       initialized = true
       reply(["protocolVersion": "2025-06-18", "capabilities": ["tools": JSON()],
-        "serverInfo": ["name": "deepchat-computer-use", "version": Self.version]])
+        "serverInfo": ["name": "freefall", "version": Self.version]])
     case "ping": reply([:])
     case "tools/list" where initialized:
       reply(["tools": InputRequest.Action.allCases.map { $0.descriptor(live: true) }])

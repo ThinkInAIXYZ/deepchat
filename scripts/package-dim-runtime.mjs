@@ -3,7 +3,7 @@ import { access, lstat, readFile, readdir, rm, writeFile } from 'node:fs/promise
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertDimBinary, dimRustTarget } from './dim-native-contract.mjs'
-import { signMacHelper } from './sign-cua-helper.mjs'
+import { signMacHelper } from './sign-macos-helper.mjs'
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const json = async (file) => JSON.parse(await readFile(file, 'utf8'))

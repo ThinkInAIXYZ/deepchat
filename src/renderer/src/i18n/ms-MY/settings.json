@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "Plugin ComputerUse DeepChat yang dilaksanakan berdasarkan projek trycua/cua.",
+    "freefallDescription": "Dengan Freefall, anda boleh mengambil tangkapan skrin tetingkap dan berinteraksi dengan tetingkap tersebut pada macOS 14 atau lebih baharu.",
     "acpUnavailableTitle": "Pemalam tidak tersedia untuk ejen ACP",
     "acpUnavailableDescription": "Ejen ACP mengurus alat dan sambungan dalam persekitaran masa jalan mereka sendiri. Pilih ejen DeepChat untuk menggunakan pemalam.",
     "agentScopeUnsupported": "Sambungan khusus ejen hanya tersedia untuk ejen DeepChat.",

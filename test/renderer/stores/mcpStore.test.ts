@@ -176,17 +176,17 @@ describe('useMcpStore', () => {
           type: 'stdio',
           enabled: true
         },
-        'cua-driver': {
-          command: '/Applications/DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver',
+        freefall: {
+          command: '/Applications/DeepChat Freefall.app/Contents/MacOS/deepchat-freefall',
           args: ['mcp', '--embedded'],
-          descriptions: 'Computer Use',
+          descriptions: 'Freefall',
           icons: 'plugin',
           disable: false,
           type: 'stdio',
           enabled: true,
           source: 'plugin',
-          sourceId: 'com.deepchat.plugins.cua',
-          ownerPluginId: 'com.deepchat.plugins.cua',
+          sourceId: 'com.deepchat.plugins.freefall',
+          ownerPluginId: 'com.deepchat.plugins.freefall',
           inheritEnv: 'minimal'
         }
       },
@@ -195,11 +195,11 @@ describe('useMcpStore', () => {
     }
 
     expect(store.serverList.map((server) => server.name)).toEqual(['demo'])
-    expect(store.pluginServerList.map((server) => server.name)).toEqual(['cua-driver'])
+    expect(store.pluginServerList.map((server) => server.name)).toEqual(['freefall'])
     expect(store.enabledServers.map((server) => server.name)).toEqual(['demo'])
-    expect(store.enabledPluginServers.map((server) => server.name)).toEqual(['cua-driver'])
+    expect(store.enabledPluginServers.map((server) => server.name)).toEqual(['freefall'])
     expect(store.enabledServerCount).toBe(1)
-    expect(store.config.mcpServers['cua-driver']).toBeDefined()
+    expect(store.config.mcpServers['freefall']).toBeDefined()
   })
 
   it('keeps server mutation results truthful when follow-up refreshes fail', async () => {

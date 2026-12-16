@@ -22,7 +22,7 @@ struct InputRequest: Decodable {
       case .launch: return ("Open an installed app by bundle ID without activating it.", ["bundle_id"], [])
       case .windows: return ("List visible windows, optionally for one PID.", [], ["pid"])
       case .observe:
-        return ("Inspect one window. Set include_screenshot to get a single-use snapshot.", target, image)
+        return ("Inspect one window. Set include_screenshot to receive snapshot_id for one action. Coordinates are screenshot pixels measured from the top left.", target, image)
       case .click: return ("Click a snapshot pixel.", point, image)
       case .doubleClick: return ("Double-click a snapshot pixel.", point, image)
       case .rightClick: return ("Right-click a snapshot pixel.", point, image)
@@ -238,6 +238,7 @@ final class ComputerTools {
         previous.frame.window.id == id else { throw ComputerUseError.changed }
       let outcome = try await previous.frame.apply(request)
       fields["effect"] = "unverifiable"
+      fields["message"] = "Input events were posted. Verify the effect with a fresh window snapshot before further input."
       fields["route"] = "synthetic_events"
       fields["delivery"] = ["mode": "background", "delivered_count": 1] as JSON
       switch outcome {
@@ -245,7 +246,6 @@ final class ComputerTools {
       case .failure(let error):
         fields["screenshot"] = ["status": "failed",
           "reason": (error as? ComputerUseError)?.rawValue ?? "unavailable"]
-        fields["message"] = "Input events were posted. Verify state before any further input."
         return try result(fields)
       case nil:
         if action == .click { pendingPreviews.record(previous.frame.window, for: scope) }

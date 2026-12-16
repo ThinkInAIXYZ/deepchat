@@ -209,7 +209,7 @@ describe('fail-closed release assembly', () => {
     expect(windowsTarget?.checks).not.toHaveProperty('signed')
     expect(windowsTarget?.checks).not.toHaveProperty('macAppDistribution')
     expect(macTarget?.checks).toMatchObject({
-      cuaMacHelperDistribution: 'passed',
+      freefallMacHelperDistribution: 'passed',
       macAppDistribution: 'passed',
       macZipDistribution: 'passed',
       macDmgDistribution: 'passed'
@@ -280,7 +280,7 @@ describe('fail-closed release assembly', () => {
     const macTarget = releaseIndex.targets.find(
       ({ id }: { id: string }) => id === 'darwin-arm64'
     )
-    delete macTarget.checks.cuaMacHelperDistribution
+    delete macTarget.checks.freefallMacHelperDistribution
     await writeFile(releaseIndexPath, JSON.stringify(releaseIndex))
     try {
       await expect(
@@ -291,7 +291,7 @@ describe('fail-closed release assembly', () => {
           workflowRunId,
           workflowRunAttempt
         })
-      ).rejects.toThrow(/cuaMacHelperDistribution/)
+      ).rejects.toThrow(/freefallMacHelperDistribution/)
     } finally {
       await writeFile(releaseIndexPath, originalReleaseIndex)
     }
@@ -478,9 +478,9 @@ describe('fail-closed release assembly', () => {
 
     await resetFixtures()
     await updateManifest('darwin-arm64', (manifest) => {
-      delete manifest.checks.cuaMacHelperDistribution
+      delete manifest.checks.freefallMacHelperDistribution
     })
-    await expect(assemble()).rejects.toThrow(/cuaMacHelperDistribution did not pass/)
+    await expect(assemble()).rejects.toThrow(/freefallMacHelperDistribution did not pass/)
 
     await resetFixtures()
     await updateManifest('darwin-arm64', (manifest) => {
@@ -665,7 +665,7 @@ async function createOnePackageArtifact(
     installerSize: 'passed'
   }
   if (definition.platform === 'darwin') {
-    checks.cuaMacHelperDistribution = 'passed'
+    checks.freefallMacHelperDistribution = 'passed'
     checks.macAppDistribution = 'passed'
     checks.macZipDistribution = 'passed'
     checks.macDmgDistribution = 'passed'

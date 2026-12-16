@@ -1,7 +1,7 @@
-export const CUA_DARWIN_HELPER_APP_NAME = 'DeepChat Computer Use.app'
-export const CUA_DARWIN_HELPER_EXECUTABLE_NAME = 'deepchat-cua-driver'
-export const CUA_DARWIN_HELPER_BUNDLE_IDENTIFIER = 'com.deepchat.computeruse.helper'
-export const CUA_DARWIN_ALLOWED_ENTITLEMENTS = Object.freeze({
+export const FREEFALL_DARWIN_HELPER_APP_NAME = 'DeepChat Freefall.app'
+export const FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME = 'deepchat-freefall'
+export const FREEFALL_DARWIN_HELPER_BUNDLE_IDENTIFIER = 'com.deepchat.freefall.helper'
+export const FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS = Object.freeze({
   'com.apple.security.automation.apple-events': true,
   'com.apple.security.device.screen-capture': true
 })
