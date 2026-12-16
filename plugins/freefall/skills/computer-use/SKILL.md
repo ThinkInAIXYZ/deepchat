@@ -25,7 +25,8 @@ system permission yourself.
    latest single-use snapshot_id to one action. Use press_key or hotkey with a chord such as cmd+a.
    Keep text entry separate from shortcuts. Do not enter passwords or secrets.
 4. Request a resulting image explicitly with include_screenshot when needed to check the effect.
-   Delivery does not prove success. Keep actions serial. Refresh the snapshot if the window changes.
+   Delivery does not prove success. Keep actions serial. The user can work in other windows during
+   background input. Refresh the snapshot if the target, its editor contents or selection changes.
    If a shortcut reports that no input was posted, inspect a fresh snapshot. For example, when
    creating a note, click the visible New Note button if the keyboard target cannot be verified.
    If New opens a separate window, list the app's windows again and inspect the new editor.
@@ -35,8 +36,8 @@ system permission yourself.
 5. If `delivery.status` is `posted` and `screenshot.status` is `failed`, the input has already been
    sent. Never repeat it to obtain an image. For a missing or changed window, use `list_windows`
    for that PID and `get_window_state` with `include_screenshot` to verify the outcome. Continue
-   from the observed state. If input monitoring detected user activity, the request was cancelled,
-   or access was lost, pause and explain what happened. Also stop on permission denial or partial
+   from the observed state. If the user is interacting with the target window, let them finish
+   there. Pause on cancellation or lost access. Also stop on permission denial or partial
    delivery. On resuming, inspect before sending input.
 
 The driver posts background input to the chosen process. Scrolling requires a single visible

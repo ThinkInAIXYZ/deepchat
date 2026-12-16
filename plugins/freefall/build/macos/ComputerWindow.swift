@@ -5,7 +5,7 @@ import ScreenCaptureKit
 
 enum ComputerUseError: String, Error {
   case recording, accessibility, inputMonitoring, unavailable, changed, ambiguousScroll, invalid, interrupted
-  case staleSnapshot, appearanceChanged, keyboardFocusChanged, userIntervened, previewExpired
+  case staleSnapshot, appearanceChanged, keyboardFocusChanged, editorChanged, userIntervened, previewExpired
   case graphemeTooLong = "type_text exceeds 20 UTF-16 code units in one grapheme"
 
   var guidance: String {
@@ -13,8 +13,9 @@ enum ComputerUseError: String, Error {
     case .staleSnapshot: return "The snapshot expired, was consumed, or belongs to a different target. Get a fresh window state."
     case .appearanceChanged: return "The window image changed since the snapshot. Inspect a fresh window state."
     case .keyboardFocusChanged: return "The same non-secure keyboard target could not be verified. Inspect a fresh window state and select the intended control."
+    case .editorChanged: return "The observed editor content, selection or document could not be confirmed. Inspect the current insertion point before typing."
     case .changed: return "The target window or its ownership could not be verified. Inspect a fresh window state."
-    case .userIntervened: return "Other input was detected. Wait for the user before continuing."
+    case .userIntervened: return "Input in the target window conflicted with this action. Inspect the window after the user finishes there."
     case .interrupted: return "The request was interrupted. Wait for the user before continuing."
     case .inputMonitoring: return "Input monitoring is unavailable. Stop and check Input Monitoring access."
     case .recording: return "Screen capture is unavailable. Stop and check Screen Recording access."
@@ -129,7 +130,7 @@ struct ComputerWindow: Sendable {
     try validate(windows, pid: pid, id: id, bounds: current, at: point, scrolling: false)
   }
 
-  func capture(captureFocus: Bool = true) async throws -> (frame: ComputerFrame, image: Data) {
+  func capture(captureFocus: Bool = true, captureTextState: Bool = true) async throws -> (frame: ComputerFrame, image: Data) {
     guard CGPreflightScreenCaptureAccess() else { throw ComputerUseError.recording }
     try checkIdentity()
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -145,12 +146,13 @@ struct ComputerWindow: Sendable {
     config.ignoreShadowsSingleWindow = true
     config.showsCursor = false
     config.shouldBeOpaque = true
-    let focusBefore = captureFocus ? (try? keyboardFocus()) : nil
+    let focusBefore = captureFocus ? (try? keyboardFocus(captureTextState: captureTextState)) : nil
     let raster = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     try checkIdentity()
-    let focusAfter = captureFocus ? (try? keyboardFocus()) : nil
+    let focusAfter = captureFocus ? (try? keyboardFocus(captureTextState: captureTextState)) : nil
     let capturedFocus: KeyboardFocus? =
-      if let before = focusBefore, let after = focusAfter, before.matches(after) { after } else { nil }
+      if let before = focusBefore, let after = focusAfter, before.matches(after),
+        before.textState == after.textState { after } else { nil }
     guard let bytes = CFDataCreateMutable(nil, 0),
       let destination = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil)
     else { throw ComputerUseError.unavailable }
@@ -159,24 +161,41 @@ struct ComputerWindow: Sendable {
     guard CGImageDestinationFinalize(destination), CFDataGetLength(bytes) <= 1_048_576
     else { throw ComputerUseError.unavailable }
     let image = bytes as Data
-    let frame = ComputerFrame(window: self, digest: SHA256.hash(data: image),
+    let frame = ComputerFrame(window: self, image: image, windowTitle: window.title,
       width: raster.width, height: raster.height, focus: capturedFocus)
     return (frame, image)
+  }
+
+  struct TextState: Equatable {
+    let digest: SHA256.Digest
+    let selection: NSRange
+    let document: String?
+    let windowTitle: String?
   }
 
   struct KeyboardFocus: @unchecked Sendable {
     let element: AXUIElement
     let role: String
     let subrole: String?
+    let textState: TextState?
 
     func matches(_ other: Self) -> Bool {
       role == other.role && subrole == other.subrole && CFEqual(element, other.element)
     }
   }
 
+  /// Resolve a numberless keyboard event from this process's tap without reading its keys or text.
+  func receivesKeyboardInput() -> Bool {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.1)
+    guard let focused = app.child(kAXFocusedWindowAttribute) else { return false }
+    AXUIElementSetMessagingTimeout(focused, 0.1)
+    return focused.windowFrame == bounds && (try? checkIdentity(keyboard: true)) != nil
+  }
+
   /// Keyboard events are addressed to a process. Require one unambiguous focused window
   /// and the same non-secure control for the entire action.
-  func keyboardFocus(forDispatch: Bool = false) throws -> KeyboardFocus {
+  func keyboardFocus(forDispatch: Bool = false, captureTextState: Bool = false) throws -> KeyboardFocus {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var focusedPID: pid_t = 0
@@ -203,11 +222,13 @@ struct ComputerWindow: Sendable {
       !CFEqual(focused, window) || role == kAXWindowRole
     else { throw ComputerUseError.keyboardFocusChanged }
     let subrole = try Self.validateSubrole(focused.rawAttribute(kAXSubroleAttribute))
+    let textState = captureTextState && [kAXTextAreaRole, kAXTextFieldRole].contains(role)
+      ? focused.textState(in: window) : nil
     if forDispatch { try checkIdentity(keyboard: true) }
     guard let currentWindow = app.child(kAXFocusedWindowAttribute), CFEqual(currentWindow, window),
       let current = app.child(kAXFocusedUIElementAttribute), CFEqual(current, focused)
     else { throw ComputerUseError.keyboardFocusChanged }
-    return KeyboardFocus(element: current, role: role, subrole: subrole)
+    return KeyboardFocus(element: current, role: role, subrole: subrole, textState: textState)
   }
 
   static func validateSubrole(_ lookup: (status: AXError, value: CFTypeRef?)) throws -> String? {
@@ -249,6 +270,29 @@ private extension AXUIElement {
     return (value as! AXUIElement)
   }
 
+  // Only called for an identified, non-secure text control. Keep the fingerprint in memory
+  // for this snapshot. Very large documents and multi-selection editors use visual verification.
+  func textState(in window: AXUIElement) -> ComputerWindow.TextState? {
+    guard let count = attribute(kAXNumberOfCharactersAttribute) as? Int, (0...65_536).contains(count),
+      let value = attribute(kAXValueAttribute) as? String, value.utf16.count == count,
+      let selection = attribute(kAXSelectedTextRangeAttribute),
+      CFGetTypeID(selection) == AXValueGetTypeID() else { return nil }
+    let ranges = rawAttribute(kAXSelectedTextRangesAttribute)
+    switch ranges.status {
+    case .success: guard (ranges.value as? [Any])?.count == 1 else { return nil }
+    case .attributeUnsupported, .noValue: break
+    default: return nil
+    }
+    var range = CFRange()
+    guard AXValueGetValue(selection as! AXValue, .cfRange, &range),
+      (0...count).contains(range.location), (0...(count - range.location)).contains(range.length)
+    else { return nil }
+    return ComputerWindow.TextState(digest: SHA256.hash(data: Data(value.utf8)),
+      selection: NSRange(location: range.location, length: range.length),
+      document: window.attribute(kAXDocumentAttribute) as? String,
+      windowTitle: window.attribute(kAXTitleAttribute) as? String)
+  }
+
   var windowFrame: CGRect? {
     var rect = CGRect.zero
     guard let position = attribute(kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
@@ -262,10 +306,56 @@ private extension AXUIElement {
 
 struct ComputerFrame: Sendable {
   let window: ComputerWindow
-  let digest: SHA256.Digest
+  let image: Data
+  let windowTitle: String?
   let width: Int
   let height: Int
   let focus: ComputerWindow.KeyboardFocus?
+
+  /// A distant repaint may coexist with an unchanged click destination. Require every pixel of
+  /// the destination tile and its eight neighbors to match, and bound changes elsewhere to 1/8
+  /// of the frame. Decoding is only necessary when the two bounded JPEGs differ.
+  static func sameClickRegion(_ observed: Data, _ current: Data, width: Int, height: Int,
+    x: Int, y: Int, tile: Int) -> Bool {
+    guard (1...1280).contains(width), (1...1280).contains(height), (0..<width).contains(x),
+      (0..<height).contains(y), tile > 0, let color = CGColorSpace(name: CGColorSpace.sRGB)
+    else { return false }
+    let stride = width * 4
+    func pixels(_ jpeg: Data) -> Data? {
+      guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+        image.width == width, image.height == height else { return nil }
+      var data = Data(count: stride * height)
+      let drawn = data.withUnsafeMutableBytes { raw in
+        guard let ctx = CGContext(data: raw.baseAddress, width: width, height: height,
+          bitsPerComponent: 8, bytesPerRow: stride, space: color,
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return true
+      }
+      return drawn ? data : nil
+    }
+    guard let left = pixels(observed), let right = pixels(current) else { return false }
+    return left.withUnsafeBytes { a in right.withUnsafeBytes { b in
+      var changedArea = 0
+      for top in Swift.stride(from: 0, to: height, by: tile) {
+        let bottom = min(top + tile, height)
+        for start in Swift.stride(from: 0, to: width, by: tile) {
+          let columns = min(tile, width - start)
+          let changed = (top..<bottom).contains { row in
+            let offset = row * stride + start * 4
+            return memcmp(a.baseAddress! + offset, b.baseAddress! + offset, columns * 4) != 0
+          }
+          if changed {
+            if abs(start / tile - x / tile) <= 1, abs(top / tile - y / tile) <= 1 { return false }
+            changedArea += columns * (bottom - top)
+            if changedArea > width * height / 8 { return false }
+          }
+        }
+      }
+      return true
+    } }
+  }
 
   static func validateCapturedFocus<T>(captured: T?, current: T?, matches: (T, T) -> Bool) throws {
     guard let captured, let current, matches(captured, current) else {
@@ -277,9 +367,10 @@ struct ComputerFrame: Sendable {
   func apply(_ request: InputRequest, recordClick: (ComputerInput.Monitor) -> Void) async throws
     -> Result<(frame: ComputerFrame, image: Data), Error>? {
     let cursor = AgentCursor.shared
-    cursor.hide()
+    var delivered = 0
+    defer { if delivered == 0 { cursor.hide() } }
     let input = try ComputerInput(request, windowID: window.id, bounds: window.bounds,
-      width: width, height: height)
+      width: width, height: height, receivesKeyboardInput: { [window] in window.receivesKeyboardInput() })
     guard AXIsProcessTrusted(), CGPreflightPostEventAccess()
     else { throw ComputerUseError.accessibility }
     guard CGPreflightListenEventAccess() else { throw ComputerUseError.inputMonitoring }
@@ -289,41 +380,59 @@ struct ComputerFrame: Sendable {
 
     try monitor.check()
     let isKeyboard = [.type, .press, .hotkey].contains(request.action)
+    func screenPoint(_ event: CGEvent) -> CGPoint {
+      if event.type == .scrollWheel { return event.location }
+      return CGPoint(x: window.bounds.minX + event.location.x, y: window.bounds.minY + event.location.y)
+    }
+    if !isKeyboard, let first = input.events.first {
+      let point = screenPoint(first)
+      try window.checkIdentity(at: point, scrolling: request.action == .scroll)
+      try await cursor.move(to: point, windowID: window.id, bounds: window.bounds) {
+        try monitor.check()
+        try window.checkIdentity()
+      }
+    }
     // AppKit can make the window itself first responder for menu shortcuts. Text and
     // plain keys still need a verified child control to receive them.
     if isKeyboard, focus?.role == kAXWindowRole, !input.isCommandShortcut {
       throw ComputerUseError.keyboardFocusChanged
     }
-    // A blinking insertion caret can differ between two otherwise identical editor frames.
-    // Wait briefly for the exact captured image to recur before posting the first key.
-    let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-    while true {
-      let fresh = try await window.capture(captureFocus: isKeyboard).frame
-      try monitor.check()
-      guard fresh.width == width, fresh.height == height else { throw ComputerUseError.appearanceChanged }
-      if isKeyboard {
-        try Self.validateCapturedFocus(captured: focus, current: fresh.focus) { $0.matches($1) }
+    let textState = request.action == .type ? focus?.textState : nil
+    if textState == nil {
+      // For coordinate actions, shortcuts and opaque editors the observed pixels are the evidence.
+      // Give a blinking caret time to return to the captured phase for keyboard input.
+      let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+      while true {
+        let fresh = try await window.capture(captureFocus: isKeyboard, captureTextState: false).frame
+        try monitor.check()
+        guard fresh.width == width, fresh.height == height else { throw ComputerUseError.appearanceChanged }
+        if isKeyboard {
+          try Self.validateCapturedFocus(captured: focus, current: fresh.focus) { $0.matches($1) }
+        }
+        if fresh.image == image { break }
+        if [.click, .doubleClick, .rightClick].contains(request.action), let x = request.x, let y = request.y,
+          let windowTitle, !windowTitle.isEmpty, fresh.windowTitle == windowTitle,
+          Self.sameClickRegion(image, fresh.image, width: width, height: height, x: x, y: y,
+            tile: max(64, Int(ceil(64 * CGFloat(width) / window.bounds.width)))) { break }
+        guard isKeyboard, ContinuousClock.now < deadline else { throw ComputerUseError.appearanceChanged }
+        try await Task.sleep(for: .milliseconds(125))
+        try monitor.check()
       }
-      if fresh.digest == digest { break }
-      guard isKeyboard, ContinuousClock.now < deadline else { throw ComputerUseError.appearanceChanged }
-      try await Task.sleep(for: .milliseconds(125))
-      try monitor.check()
     }
 
     var releasing = false
-    var delivered = 0
-    func screenPoint(_ event: CGEvent) -> CGPoint {
-      if event.type == .scrollWheel { return event.location }
-      return CGPoint(x: window.bounds.minX + event.location.x, y: window.bounds.minY + event.location.y)
-    }
     do {
       for event in input.events {
         try monitor.check()
         switch event.type {
         case .keyDown, .keyUp, .flagsChanged:
           if request.action == .type || event.type == .keyDown || !releasing {
-            let current = try window.keyboardFocus(forDispatch: true)
+            // Typing goes to the editor. Changes to unrelated chrome, other windows and the
+            // caret's blink phase do not change a verified insertion point.
+            let verifyText = delivered == 0 && textState != nil
+            let current = try window.keyboardFocus(forDispatch: true, captureTextState: verifyText)
             try Self.validateCapturedFocus(captured: focus, current: current) { $0.matches($1) }
+            if verifyText, current.textState != textState { throw ComputerUseError.editorChanged }
           } else {
             try window.checkIdentity(keyboard: true)
           }

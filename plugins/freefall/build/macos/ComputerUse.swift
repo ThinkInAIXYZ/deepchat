@@ -210,7 +210,7 @@ final class ComputerUse {
           if let partial {
             detail = "Some input events were posted. Inspect the result before continuing. " + detail
             if partial.cleanupIncomplete { detail += " A key or mouse button may still be pressed." }
-          } else if [.staleSnapshot, .appearanceChanged, .keyboardFocusChanged].contains(reason) {
+          } else if [.staleSnapshot, .appearanceChanged, .keyboardFocusChanged, .editorChanged, .userIntervened].contains(reason) {
             detail = "No input was posted. " + detail
           }
           reply(["isError": true, "content": [["type": "text",

@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 // Exercise routing and event construction without posting input to the desktop.
 @main
@@ -17,6 +18,31 @@ struct FreefallInputChecks {
       precondition(layout.panel.minX + layout.image.minX + 2 == point.x)
       precondition(900 - layout.panel.minY - layout.image.maxY + 2 == point.y)
     }
+
+    // Encode the same top-left-oriented screenshot pixels the driver receives. A distant caret
+    // repaint is benign for a click, while a changed control, its neighbors or a new page is not.
+    func screenshot(change: CGRect = .zero) -> Data {
+      let ctx = CGContext(data: nil, width: 640, height: 512, bitsPerComponent: 8, bytesPerRow: 640 * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+      ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 512))
+      ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+      ctx.fill(CGRect(x: change.minX, y: 512 - change.maxY, width: change.width, height: change.height))
+      let bytes = NSMutableData()
+      let output = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil)!
+      CGImageDestinationAddImage(output, ctx.makeImage()!, nil)
+      precondition(CGImageDestinationFinalize(output))
+      return bytes as Data
+    }
+    let observed = screenshot()
+    func accepts(_ changed: Data, _ x: Int, _ y: Int) -> Bool {
+      ComputerFrame.sameClickRegion(observed, changed, width: 640, height: 512, x: x, y: y, tile: 64)
+    }
+    let blinking = screenshot(change: CGRect(x: 72, y: 72, width: 2, height: 16))
+    precondition(accepts(blinking, 72, 440))
+    precondition(!accepts(blinking, 72, 72) && !accepts(blinking, 0, 0))
+    precondition(!accepts(screenshot(change: CGRect(x: 320, y: 0, width: 320, height: 512)), 0, 0))
+    precondition(!accepts(Data(), 0, 0))
 
     let bounds = CGRect(x: 10, y: 20, width: 300, height: 200)
     func row(_ id: CGWindowID, _ rect: CGRect) -> JSON {
@@ -52,7 +78,7 @@ struct FreefallInputChecks {
       "text": "a" + String(repeating: "\u{0301}", count: 20)
     ])
     do {
-      _ = try ComputerInput(request, windowID: 1, bounds: bounds, width: 300, height: 200)
+      _ = try ComputerInput(request, windowID: 1, bounds: bounds, width: 300, height: 200) { true }
       fatalError("Oversized grapheme accepted")
     } catch ComputerUseError.graphemeTooLong {}
 
@@ -87,7 +113,8 @@ struct FreefallInputChecks {
       } catch ComputerUseError.keyboardFocusChanged {}
     }
 
-    // Monitor mask includes key/mouse release events; helper-tagged releases are ignored while user releases interrupt.
+    // Target-window key and mouse releases can take over an action. Pointer movement never does.
+    precondition(!ComputerInput.Monitor.monitoredEventTypes.contains(.mouseMoved))
     for requiredType: CGEventType in [.keyUp, .leftMouseUp, .rightMouseUp, .otherMouseUp] {
       precondition(ComputerInput.Monitor.monitoredEventTypes.contains(requiredType))
     }
@@ -96,7 +123,7 @@ struct FreefallInputChecks {
     let typeRequest = try InputRequest.Action.type.decode([
       "pid": 42, "window_id": 1, "snapshot_id": "s00000000", "text": "hello"
     ])
-    let typeInput = try ComputerInput(typeRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+    let typeInput = try ComputerInput(typeRequest, windowID: 1, bounds: bounds, width: 300, height: 200) { true }
     precondition(typeInput.events.count == 2)
     func unicodeLength(_ event: CGEvent) -> Int {
       var length = 0
@@ -109,7 +136,21 @@ struct FreefallInputChecks {
     let cleanup = try typeInput.releases(after: 1)
     precondition(cleanup.count == 1 && cleanup[0].type == .keyUp && unicodeLength(cleanup[0]) == 0)
 
-    // Helper-tagged release event does not interrupt; untagged user release event interrupts.
+    // Other windows of the same process can receive input without cancelling the target action.
+    let otherWindow = try ComputerInput(typeRequest, windowID: 1, bounds: bounds, width: 300, height: 200) { false }
+    let foreignKey = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+    otherWindow.observe(.keyDown, foreignKey)
+    let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0)!
+    otherWindow.observe(.scrollWheel, wheel)
+    let clickUp = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left)!
+    clickUp.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: 2)
+    otherWindow.observe(.leftMouseUp, clickUp)
+    precondition(!otherWindow.interrupted)
+    clickUp.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: 1)
+    otherWindow.observe(.leftMouseUp, clickUp)
+    precondition(otherWindow.interruptionReason == .userIntervened)
+
+    // Helper-tagged release event does not interrupt; untagged user release in the target interrupts.
     typeInput.observe(.keyUp, typeInput.events[1])
     precondition(!typeInput.interrupted)
     if let userRelease = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
@@ -121,7 +162,7 @@ struct FreefallInputChecks {
 
     // Losing visibility of input stops the action, even for a helper-tagged event.
     for reason: CGEventType in [.tapDisabledByTimeout, .tapDisabledByUserInput] {
-      let monitorLost = try ComputerInput(typeRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+      let monitorLost = try ComputerInput(typeRequest, windowID: 1, bounds: bounds, width: 300, height: 200) { true }
       monitorLost.observe(reason, monitorLost.events[0])
       precondition(monitorLost.interruptionReason == .inputMonitoring)
     }
@@ -130,7 +171,7 @@ struct FreefallInputChecks {
     let clickRequest = try InputRequest.Action.click.decode([
       "pid": 42, "window_id": 1, "snapshot_id": "s00000000", "x": 10, "y": 10
     ])
-    let input = try ComputerInput(clickRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+    let input = try ComputerInput(clickRequest, windowID: 1, bounds: bounds, width: 300, height: 200) { true }
     precondition(!input.interrupted)
     func observeWhileBlocked() {
       let posted = DispatchSemaphore(value: 0)
@@ -138,6 +179,7 @@ struct FreefallInputChecks {
         if let mouseUp = CGEvent(
           mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left
         ) {
+          mouseUp.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: 1)
           input.observe(.leftMouseUp, mouseUp)
         }
         posted.signal()
@@ -149,7 +191,7 @@ struct FreefallInputChecks {
 
     // A key during the delay prevents capture; a key during capture prevents returning the image.
     for duringCapture in [false, true] {
-      let click = try ComputerInput(clickRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+      let click = try ComputerInput(clickRequest, windowID: 1, bounds: bounds, width: 300, height: 200) { true }
       let userKey = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
       if !duringCapture { Task { @MainActor in click.observe(.keyDown, userKey) } }
       var captured = false

@@ -33,7 +33,7 @@ final class AgentCursor {
     return true
   }
   private var expiry: Task<Void, Never>?
-  private var deadline = ContinuousClock.now
+  private var lastPointer: (windowID: CGWindowID, bounds: CGRect, point: CGPoint)?
 
   private init() {
     panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
@@ -64,18 +64,52 @@ final class AgentCursor {
         width: drawing.width, height: drawing.height))
   }
 
-  /// `nil` marks keyboard delivery using a generic symbol without displaying the actual keys.
-  func show(at point: CGPoint?, windowID: CGWindowID, bounds: CGRect, targetIsCurrent: @escaping () -> Bool) {
+  private func draw(at point: CGPoint?, windowID: CGWindowID, bounds: CGRect) {
     let image = point == nil ? keyboard : pointer
-    guard targetIsCurrent(), let layout = Self.layout(at: point, imageSize: image.size, bounds: bounds,
+    guard let layout = Self.layout(at: point, imageSize: image.size, bounds: bounds,
       screenTop: CGDisplayBounds(CGMainDisplayID()).height) else { hide(); return }
     imageView.image = image
     imageView.imageScaling = .scaleNone
     if panel.frame != layout.panel { panel.setFrame(layout.panel, display: false) }
     imageView.frame = layout.image
     panel.order(.above, relativeTo: Int(windowID))
-    deadline = .now.advanced(by: .milliseconds(700))
-    guard expiry == nil else { return }
+  }
+
+  /// Travel in the target window's coordinate space. Only the panel moves.
+  func move(to point: CGPoint, windowID: CGWindowID, bounds: CGRect, check: () throws -> Void) async throws {
+    expiry?.cancel()
+    expiry = nil
+    let start: CGPoint
+    if let lastPointer, lastPointer.windowID == windowID, lastPointer.bounds == bounds {
+      start = lastPointer.point
+    } else {
+      // Approach the first target from inside the window, including when it is dead center.
+      let dx = min(96, bounds.width / 3) * (point.x < bounds.midX ? 1 : -1)
+      let dy = min(56, bounds.height / 3) * (point.y < bounds.midY ? 1 : -1)
+      start = CGPoint(x: point.x + dx, y: point.y + dy)
+    }
+    let distance = hypot(point.x - start.x, point.y - start.y)
+    let duration = min(0.40, max(0.16, distance / 1100))
+    let began = ProcessInfo.processInfo.systemUptime
+    while true {
+      try check()
+      let t = distance < 1 ? 1 : min(1, (ProcessInfo.processInfo.systemUptime - began) / duration)
+      let progress = t * t * (3 - 2 * t)
+      let current = CGPoint(x: start.x + (point.x - start.x) * progress,
+        y: start.y + (point.y - start.y) * progress)
+      draw(at: current, windowID: windowID, bounds: bounds)
+      if t == 1 { return }
+      try await Task.sleep(for: .milliseconds(16))
+    }
+  }
+
+  /// `nil` marks keyboard delivery using a generic symbol without displaying the actual keys.
+  func show(at point: CGPoint?, windowID: CGWindowID, bounds: CGRect, targetIsCurrent: @escaping () -> Bool) {
+    guard targetIsCurrent() else { hide(); return }
+    if let point { lastPointer = (windowID, bounds, point) }
+    draw(at: point, windowID: windowID, bounds: bounds)
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(1500))
+    expiry?.cancel()
     expiry = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(65)) } catch { return }

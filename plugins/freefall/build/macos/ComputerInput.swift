@@ -4,11 +4,6 @@ import os
 
 /// One approved action. Build all events before delivering any of them.
 final class ComputerInput: @unchecked Sendable {
-  private struct InterruptState {
-    var reason: ComputerUseError?
-    var recentMoves: [CGEventTimestamp] = []
-  }
-
   /// Dedicated run loop so synchronous AX/Quartz calls on the main actor cannot starve interrupt observation.
   final class Monitor {
     private let tap: CFMachPort
@@ -22,7 +17,7 @@ final class ComputerInput: @unchecked Sendable {
     static let monitoredEventTypes: [CGEventType] = [
       .keyDown, .keyUp, .flagsChanged,
       .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
-      .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .mouseMoved
+      .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel
     ]
 
     init(owner: ComputerInput) throws {
@@ -43,7 +38,8 @@ final class ComputerInput: @unchecked Sendable {
       let stopping = self.stopping
       let thread = Thread {
         let loop = CFRunLoopGetCurrent()!
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+        // WindowServer has already routed events to this process. Input in another app is unrelated.
+        guard let tap = CGEvent.tapCreateForPid(pid: owner.targetPID, place: .tailAppendEventTap,
           options: .listenOnly, eventsOfInterest: mask, callback: { _, type, event, context in
             if let context {
               Unmanaged<ComputerInput>.fromOpaque(context).takeUnretainedValue().observe(type, event)
@@ -112,7 +108,8 @@ final class ComputerInput: @unchecked Sendable {
         return true
       }
       guard shouldStop else { return }
-      CGEvent.tapEnable(tap: tap, enable: false)
+      // Disable the tap on its own thread after the loop stops. Disabling it here can enqueue
+      // tapDisabledByUserInput in the live callback and invalidate successful input feedback.
       let loop = runLoop
       CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) {
         CFRunLoopStop(loop)
@@ -130,17 +127,24 @@ final class ComputerInput: @unchecked Sendable {
 
   private(set) var events: [CGEvent] = []
   private(set) var isCommandShortcut = false
-  private let interruptState = OSAllocatedUnfairLock(initialState: InterruptState())
-  var interruptionReason: ComputerUseError? { interruptState.withLock(\.reason) }
+  private let interruptState = OSAllocatedUnfairLock<ComputerUseError?>(initialState: nil)
+  private let targetPID: pid_t
+  private let windowID: CGWindowID
+  private let receivesKeyboardInput: @Sendable () -> Bool
+  var interruptionReason: ComputerUseError? { interruptState.withLock { $0 } }
   var interrupted: Bool { interruptionReason != nil }
   private let action: InputRequest.Action
   private let tag = Int64.random(in: 1...Int64.max)
 
   @MainActor
-  init(_ request: InputRequest, windowID: CGWindowID, bounds: CGRect, width: Int, height: Int) throws {
-    guard windowID != kCGNullWindowID, !bounds.isEmpty, width > 0, height > 0,
+  init(_ request: InputRequest, windowID: CGWindowID, bounds: CGRect, width: Int, height: Int,
+    receivesKeyboardInput: @escaping @Sendable () -> Bool) throws {
+    guard let pid = request.pid, pid > 0, windowID != kCGNullWindowID, !bounds.isEmpty, width > 0, height > 0,
       let source = CGEventSource(stateID: .privateState)
     else { throw ComputerUseError.invalid }
+    targetPID = pid
+    self.windowID = windowID
+    self.receivesKeyboardInput = receivesKeyboardInput
     action = request.action
     source.userData = tag
     source.localEventsSuppressionInterval = 0
@@ -347,7 +351,7 @@ final class ComputerInput: @unchecked Sendable {
   }
 
   private func interrupt(with reason: ComputerUseError) {
-    interruptState.withLock { if $0.reason == nil { $0.reason = reason } }
+    interruptState.withLock { if $0 == nil { $0 = reason } }
   }
 
   func observe(_ type: CGEventType, _ event: CGEvent) {
@@ -355,16 +359,31 @@ final class ComputerInput: @unchecked Sendable {
       interrupt(with: .inputMonitoring)
       return
     }
-    guard event.getIntegerValueField(.eventSourceUserData) != tag else { return }
-    interruptState.withLock { state in
-      guard state.reason == nil else { return }
-      if type == .mouseMoved {
-        let now = event.timestamp
-        state.recentMoves.removeAll { $0 > now || now - $0 > 250_000_000 }
-        state.recentMoves.append(now)
-        if state.recentMoves.count < 3 { return }
-      }
-      state.reason = .userIntervened
+    guard Monitor.monitoredEventTypes.contains(type), !interrupted,
+      event.getIntegerValueField(.eventSourceUserData) != tag else { return }
+    if let destination = NSEvent(cgEvent: event)?.windowNumber, destination > 0 {
+      if destination == Int(windowID) { interrupt(with: .userIntervened) }
+      return
     }
+    if type == .keyDown || type == .keyUp || type == .flagsChanged {
+      // Raw keyboard events can arrive without an AppKit window number.
+      if receivesKeyboardInput() { interrupt(with: .userIntervened) }
+      return
+    }
+    let annotated = event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
+    if annotated > 0 {
+      if annotated == Int64(windowID) { interrupt(with: .userIntervened) }
+      return
+    }
+    // For a wheel or mouse event without a window number, use this process's front-to-back
+    // window stack at the event point, not just the rectangle of our window behind it.
+    guard let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+      let hit = rows.first(where: { row in
+        guard row[kCGWindowOwnerPID as String] as? pid_t == targetPID,
+          let raw = row[kCGWindowBounds as String] as? NSDictionary,
+          let frame = CGRect(dictionaryRepresentation: raw) else { return false }
+        return frame.contains(event.location)
+      }), hit[kCGWindowNumber as String] as? CGWindowID == windowID else { return }
+    interrupt(with: .userIntervened)
   }
 }

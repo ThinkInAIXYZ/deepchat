@@ -15,7 +15,7 @@ vi.unmock('node:path')
 
 // Build the verification bundle first. The helper needs its normal macOS input and capture grants.
 it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOKE === '1')(
-  'creates a document and writes text to its own AppKit window across a blinking caret',
+  'writes to a verified editor during other window activity and rejects a changed destination',
   async () => {
     const helper = path.resolve(
       'build/managed-helpers/DeepChat Freefall.app/Contents/MacOS/deepchat-freefall'
@@ -37,10 +37,23 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
         ],
         { timeout: 30000 }
       )
-      const app = spawn(executable, [], { stdio: ['pipe', 'pipe', 'inherit'], timeout: 30000 })
+      const app = spawn(executable, [], { stdio: ['pipe', 'pipe', 'inherit'], timeout: 55000 })
       const closed = once(app, 'close')
       const output = createInterface({ input: app.stdout })[Symbol.asyncIterator]()
       const client = new Client({ name: 'deepchat-keyboard-smoke', version: '1' })
+      const connect = async (client: Client) => {
+        const transport = new StdioClientTransport({
+          command: helper,
+          args: ['mcp', '--embedded'],
+          env: { DEEPCHAT_PLUGIN_ID: 'com.deepchat.plugins.freefall' }
+        })
+        await client.connect(transport)
+        return transport
+      }
+      const readText = async () => {
+        app.stdin.write('read-text\n')
+        return Buffer.from((await output.next()).value ?? '', 'base64').toString('utf8')
+      }
       try {
         const ready = /^window (\d+)$/.exec((await output.next()).value ?? '')
         if (!ready || !app.pid) throw new Error('The fixture did not publish its window')
@@ -52,20 +65,19 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
             arguments: { ...target, ...args },
             _meta: { 'deepchat.dev/scope': turn }
           })
-        await client.connect(
-          new StdioClientTransport({
-            command: helper,
-            args: ['mcp', '--embedded'],
-            env: { DEEPCHAT_PLUGIN_ID: 'com.deepchat.plugins.freefall' }
-          })
-        )
+        const transport = await connect(client)
         const observe = async (turn = scope) => {
           const observation = await call('get_window_state', { include_screenshot: true }, turn)
           const id = observation.structuredContent?.snapshot_id
           const image = observation.content.find((item) => item.type === 'image')
           if (typeof id !== 'string' || image?.type !== 'image')
             throw new Error('No fixture snapshot')
-          return { id, pixels: image.data }
+          return {
+            id,
+            pixels: image.data,
+            width: Number(observation.structuredContent?.width),
+            height: Number(observation.structuredContent?.height)
+          }
         }
         const shortcut = (id: string) => call('hotkey', { snapshot_id: id, keys: 'cmd+n' })
         // AppKit publishes its window number before ScreenCaptureKit can enumerate it.
@@ -84,17 +96,19 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
         expect((await output.next()).value).toBe('new document')
 
         // The command opened a different window. Locate the editor without sending New again.
-        const listed = await client.callTool({ name: 'list_windows', arguments: { pid: app.pid } })
-        const windows = listed.structuredContent?.windows
-        if (!Array.isArray(windows) || windows.length !== 1) throw new Error('Expected one editor')
-        const [editor] = windows
-        expect(editor).toMatchObject({
-          pid: app.pid,
-          window_id: expect.any(Number),
-          title: expect.stringContaining('Freefall keyboard smoke editor')
-        })
-        expect(editor.window_id).not.toBe(target.window_id)
-        target.window_id = editor.window_id
+        target.window_id = await vi.waitFor(async () => {
+          const listed = await client.callTool({ name: 'list_windows', arguments: { pid: app.pid } })
+          const windows = listed.structuredContent?.windows
+          if (!Array.isArray(windows) || windows.length !== 1) throw new Error('Expected one editor')
+          const [editor] = windows
+          expect(editor).toMatchObject({
+            pid: app.pid,
+            window_id: expect.any(Number),
+            title: expect.stringContaining('Freefall keyboard smoke editor')
+          })
+          expect(editor.window_id).not.toBe(target.window_id)
+          return editor.window_id
+        }, { timeout: 5000 })
         // The first newline begins a 20-unit Unicode event in the old event encoder.
         const note = 'Freefall 测试标题 123456\n第二段 Mixed English and 中文\r\n结尾。'
         const text = await call('type_text', {
@@ -103,9 +117,93 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
           include_screenshot: true
         })
         expect(text.isError).toBeFalsy()
-        app.stdin.write('read-text\n')
-        const actual = Buffer.from((await output.next()).value ?? '', 'base64').toString('utf8')
-        expect(actual).toBe(note.replace('\r\n', '\n'))
+        let expected = note.replace('\r\n', '\n')
+        expect(await readText()).toBe(expected)
+
+        // Both MCP clients post to their own fixture PID. No global keyboard events are sent.
+        const other = spawn(executable, ['--other-editor'], {
+          stdio: ['pipe', 'pipe', 'inherit'],
+          timeout: 20000
+        })
+        const otherClosed = once(other, 'close')
+        const otherOutput = createInterface({ input: other.stdout })[Symbol.asyncIterator]()
+        const otherClient = new Client({ name: 'freefall-other-window', version: '1' })
+        try {
+          const ready = /^window (\d+)$/.exec((await otherOutput.next()).value ?? '')
+          if (!other.pid || !ready) throw new Error('Missing second fixture window')
+          const otherCall = (name: string, args: Record<string, unknown>) =>
+            otherClient.callTool({
+              name,
+              arguments: { pid: other.pid, window_id: Number(ready[1]), ...args },
+              _meta: { 'deepchat.dev/scope': 'c'.repeat(64) }
+            })
+          await connect(otherClient)
+          const otherSnapshot = await vi.waitFor(
+            async () => {
+              const result = await otherCall('get_window_state', { include_screenshot: true })
+              const id = result.structuredContent?.snapshot_id
+              if (typeof id !== 'string') throw new Error('Missing second editor snapshot')
+              return id
+            },
+            { timeout: 5000 }
+          )
+          const before = await observe()
+          app.stdin.write('decorate\n')
+          expect((await output.next()).value).toBe('decorated')
+          await vi.waitFor(
+            async () => expect((await observe('b'.repeat(64))).pixels !== before.pixels).toBe(true),
+            { timeout: 3000 }
+          )
+          const paragraphs = '\n后台输入。 Verified independent editor. '.repeat(8)
+          const otherText = 'Concurrent editor input. '.repeat(8)
+          const [background, independent] = await Promise.all([
+            call('type_text', {
+              snapshot_id: before.id,
+              text: paragraphs,
+              include_screenshot: true
+            }),
+            otherCall('type_text', {
+              snapshot_id: otherSnapshot,
+              text: otherText,
+              include_screenshot: true
+            })
+          ])
+          for (const result of [background, independent]) {
+            const first = result.content[0]
+            expect(result.isError, first?.type === 'text' ? first.text : undefined).toBeFalsy()
+            expect(result.structuredContent?.delivery).toMatchObject({ status: 'posted' })
+            expect(result.structuredContent?.snapshot_id).toEqual(expect.any(String))
+          }
+          expected += paragraphs
+          expect(await readText()).toBe(expected)
+          other.stdin.write('read-text\n')
+          expect(
+            Buffer.from((await otherOutput.next()).value ?? '', 'base64').toString('utf8')
+          ).toBe(otherText)
+        } finally {
+          other.kill()
+          await Promise.all([otherClient.close(), otherClosed])
+        }
+
+        for (const [command, response] of [
+          ['change-text', 'text changed'],
+          ['change-selection', 'selection changed'],
+          ['change-focus', 'focus changed']
+        ]) {
+          const before = await observe()
+          app.stdin.write(`${command}\n`)
+          expect((await output.next()).value).toBe(response)
+          const result = await call('type_text', { snapshot_id: before.id, text: 'stale input' })
+          expect(result.isError).toBe(true)
+          const reason = command === 'change-focus' ? 'keyboardFocusChanged' : 'editorChanged'
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining(`(${reason}). No input was posted.`)
+          })
+          if (command === 'change-text') expected += '!'
+          expect(await readText()).toBe(expected)
+        }
+        app.stdin.write('reset-editor\n')
+        expect((await output.next()).value).toBe('editor reset')
 
         for (const blink of [true, false]) {
           const original = await observe()
@@ -121,7 +219,8 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
           if (blink) app.stdin.write('blink\n')
           const result = await shortcut(original.id)
           if (blink) {
-            expect(result.isError).toBeFalsy()
+            const first = result.content[0]
+            expect(result.isError, first?.type === 'text' ? first.text : undefined).toBeFalsy()
             expect((await output.next()).value).toBe('caret hidden')
             expect((await output.next()).value).toBe('new document')
           } else {
@@ -131,6 +230,58 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
               text: expect.stringContaining('(appearanceChanged). No input was posted.')
             })
           }
+        }
+
+        const clickAt = (
+          snapshot: Awaited<ReturnType<typeof observe>>,
+          xFraction: number,
+          yFraction = 0.5
+        ) =>
+          call('click', {
+            snapshot_id: snapshot.id,
+            x: Math.floor(xFraction * snapshot.width),
+            y: Math.floor(yFraction * snapshot.height),
+            include_screenshot: true
+          })
+        expect((await clickAt(await observe(), 0.15)).isError).toBeFalsy()
+        const next = await observe()
+        app.stdin.write(`watch-pointer ${transport.pid}\n`)
+        expect((await output.next()).value).toBe('watching pointer')
+        expect((await clickAt(next, 0.85)).isError).toBeFalsy()
+        const trace = JSON.parse((await output.next()).value)
+        expect(trace).toMatchObject({ keptFocus: true, keptPointer: true })
+        expect(trace.positions.some((x: number) => x > 0.2 && x < 0.4)).toBe(true)
+        expect(trace.positions.some((x: number) => x > 0.5 && x < 0.75)).toBe(true)
+        expect(trace.positions.at(-1)).toBeCloseTo(0.85, 2)
+
+        const countClicks = async () => {
+          app.stdin.write('click-count\n')
+          return Number((await output.next()).value)
+        }
+        const clicksBefore = await countClicks()
+        for (const [command, response] of [
+          ['decorate', 'decorated'],
+          ['undecorate', 'decoration removed']
+        ]) {
+          const before = await observe()
+          app.stdin.write(`${command}\n`)
+          expect((await output.next()).value).toBe(response)
+          await vi.waitFor(
+            async () => expect((await observe('b'.repeat(64))).pixels !== before.pixels).toBe(true),
+            { timeout: 3000 }
+          )
+          const distant = command === 'decorate'
+          // The changing orange square is at the top right. The left edge is stable.
+          const result = await clickAt(before, distant ? 0.15 : 0.96, 0.26)
+          if (distant) {
+            expect(result.structuredContent?.delivery).toMatchObject({ status: 'posted' })
+          } else {
+            expect(result.isError).toBe(true)
+            expect(result.content[0]).toMatchObject({
+              text: expect.stringContaining('(appearanceChanged). No input was posted.')
+            })
+          }
+          expect(await countClicks()).toBe(clicksBefore + 1)
         }
       } finally {
         app.kill()
