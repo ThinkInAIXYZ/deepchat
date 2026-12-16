@@ -75,6 +75,7 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
             throw new Error('No fixture snapshot')
           return {
             id,
+            pointer: observation._meta?.['deepchat.dev/preview-pointer'],
             pixels: image.data,
             width: Number(observation.structuredContent?.width),
             height: Number(observation.structuredContent?.height)
@@ -83,6 +84,14 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
         const shortcut = (id: string) => call('hotkey', { snapshot_id: id, keys: 'cmd+n' })
         // AppKit publishes its window number before ScreenCaptureKit can enumerate it.
         const first = await vi.waitFor(() => observe(), { timeout: 5000, interval: 100 })
+        expect(first.pointer).toEqual({
+          snapshot_id: first.id, x: Math.floor(first.width / 2), y: Math.floor(first.height / 2)
+        })
+        app.stdin.write(`watch-pointer ${transport.pid}\n`)
+        expect((await output.next()).value).toBe('watching pointer')
+        const resting = JSON.parse((await output.next()).value)
+        expect(resting.positions.some((x: number) => Math.abs(x - 0.5) < 0.025)).toBe(true)
+        expect(resting.clickRings).toEqual([])
         const created = await call('press_key', {
           snapshot_id: first.id,
           keys: 'cmd+n',

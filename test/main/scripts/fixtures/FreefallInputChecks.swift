@@ -8,16 +8,19 @@ struct FreefallInputChecks {
   static func main() async throws {
     // The cursor stays inside a target on a secondary display, even at its first or last pixel.
     let secondary = CGRect(x: -640, y: -300, width: 600, height: 200)
-    let imageSize = CGSize(width: 23, height: 26)
+    let imageSize = AgentCursor.pointerSize
     for point in [CGPoint(x: secondary.minX, y: secondary.minY),
+      CGPoint(x: secondary.maxX - 1, y: secondary.minY),
+      CGPoint(x: secondary.minX, y: secondary.maxY - 1),
       CGPoint(x: secondary.maxX - 1, y: secondary.maxY - 1)] {
       for click in [false, true] {
         let layout = AgentCursor.layout(at: point, imageSize: imageSize, bounds: secondary, screenTop: 900, click: click)!
         let clipped = CGRect(x: layout.panel.minX, y: 900 - layout.panel.maxY,
           width: layout.panel.width, height: layout.panel.height)
         precondition(secondary.contains(clipped))
-        precondition(layout.panel.minX + layout.image.minX + 2 == point.x)
-        precondition(900 - layout.panel.minY - layout.image.maxY + 2 == point.y)
+        precondition(clipped.width >= imageSize.width - 2 && clipped.height >= imageSize.height - 2)
+        precondition(layout.panel.minX + layout.image.minX + layout.hotspot.x == point.x)
+        precondition(900 - layout.panel.minY - layout.image.maxY + layout.hotspot.y == point.y)
       }
     }
 

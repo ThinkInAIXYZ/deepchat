@@ -300,7 +300,7 @@ describe('ComputerUsePreviewPresenter', () => {
   })
 
   it.each(['native-overlay', 'renderer-canvas'] as const)(
-    'marks only the matching click frame on %s, including near a resized window edge',
+    'shows the resting arrow and marks matching clicks on %s, including at the frame edges',
     async (surface) => {
       const { presenter, coordinator, windowPresenter } = await setup(surface)
       await presenter.setPreviewMode('session-1', 'eligible', 7)
@@ -319,28 +319,58 @@ describe('ComputerUsePreviewPresenter', () => {
               const frame = event as { name: string; payload: { data: Buffer } }
               return frame.name === 'computerUse.preview.frame' ? [frame.payload.data] : []
             })
+      const source = {
+        serverName: 'freefall-driver',
+        ownerPluginId: 'com.deepchat.plugins.freefall'
+      }
+      const observation = { ...call('observed'), source }
+      const initial = { ...observation, args: { ...observation.args, include_screenshot: true } }
+      presenter.started(initial)
+      presenter.completed(initial, {
+        toolCallId: initial.toolCallId,
+        content: [image],
+        structuredContent: {
+          ...initial.args,
+          width: 960,
+          height: 600,
+          snapshot_id: evidence.snapshot_id
+        },
+        _meta: {
+          'deepchat.dev/preview-pointer': { x: 5, y: 201, snapshot_id: evidence.snapshot_id }
+        }
+      })
+      await vi.waitFor(() => expect(frameData()).toHaveLength(1))
+      const [resting] = frameData()
       const cases = [
         { click: postedClick, metadata: evidence },
         { click: postedClick, metadata: { ...evidence, snapshot_id: 's11111111' } },
         { click: postedClick, metadata: { ...evidence, width: 480 } },
-        { click: undefined, metadata: evidence }
+        { click: undefined, metadata: evidence },
+        {
+          click: { ...postedClick, x: 959, y: 599 },
+          metadata: { ...evidence, x: 959, y: 599 }
+        }
       ]
       for (const [index, sample] of cases.entries()) {
-        const current = { ...call(`frame-${index}`), postedClick: sample.click }
+        const current = { ...call(`frame-${index}`), source, postedClick: sample.click }
         presenter.started(current)
         presenter.completed(current, {
           toolCallId: current.toolCallId,
           content: [image],
           _meta: { 'deepchat.dev/preview-click': sample.metadata }
         })
-        await vi.waitFor(() => expect(frameData()).toHaveLength(index + 1))
+        await vi.waitFor(() => expect(frameData()).toHaveLength(index + 2))
       }
-      const frames = frameData()
-      // The blue-and-white ring at (2.75, 100.75) is clipped at the left edge.
-      const inspectRing = (frame: Buffer) =>
-        sharp(frame).extract({ left: 0, top: 92, width: 12, height: 18 }).raw().toBuffer()
-      expect(Math.max(...(await inspectRing(frames[0])))).toBeGreaterThan(220)
-      expect(Math.max(...(await inspectRing(frames[1])))).toBeLessThan(80)
+      const frames = frameData().slice(1)
+      // These patches are on the arrow shaft, well outside the 7 px click ring.
+      const arrowPixels = (frame: Buffer, left: number, top: number) =>
+        sharp(frame).extract({ left, top, width: 4, height: 4 }).raw().toBuffer()
+      expect(Math.max(...(await arrowPixels(resting, 13, 116)))).toBeGreaterThan(220)
+      expect(Math.max(...(await arrowPixels(resting, 2, 92)))).toBeLessThan(80)
+      expect(Math.max(...(await arrowPixels(frames[0], 2, 92)))).toBeGreaterThan(220)
+      expect(Math.max(...(await arrowPixels(frames[0], 13, 116)))).toBeGreaterThan(220)
+      expect(Math.max(...(await arrowPixels(frames[1], 13, 116)))).toBeLessThan(80)
+      expect(Math.max(...(await arrowPixels(frames[4], 466, 281)))).toBeGreaterThan(220)
       expect(frames[1]).toEqual(frames[2])
       expect(frames[1]).toEqual(frames[3])
       expect(image.data).toBe(bytes.toString('base64'))

@@ -290,6 +290,7 @@ final class ComputerTools {
       guard let previous, previous.id == request.snapshot_id, previous.frame.window.pid == pid,
         previous.frame.window.id == id else { throw ComputerUseError.staleSnapshot }
       previewClick = PreviewClick(request: request, source: previous.frame)
+      AgentCursor.shared.begin(scope: scope)
       let outcome = try await previous.frame.apply(request) { monitor in
         guard let previewClick else { return }
         let now = ContinuousClock.now
@@ -325,6 +326,21 @@ final class ComputerTools {
     fields["coordinate_space"] = "snapshot_pixels"
     fields["width"] = frame.width
     fields["height"] = frame.height
-    return try result(fields, image: image, previewClick: previewClick?.metadata(for: frame))
+    var response = try result(fields, image: image, previewClick: previewClick?.metadata(for: frame))
+    if action == .observe {
+      let window = frame.window
+      let bounds = window.bounds
+      let cursor = AgentCursor.shared
+      cursor.begin(scope: scope)
+      if let point = cursor.observe(windowID: window.id, bounds: bounds, targetIsCurrent: {
+        (try? window.checkIdentity()) != nil
+      }) {
+        // The isolated capture excludes our panel. Project its actual hotspot into this preview only.
+        let x = Int((point.x - bounds.minX) * CGFloat(frame.width) / bounds.width)
+        let y = Int((point.y - bounds.minY) * CGFloat(frame.height) / bounds.height)
+        response["_meta"] = ["deepchat.dev/preview-pointer": ["snapshot_id": snapshot.id, "x": x, "y": y] as JSON]
+      }
+    }
+    return response
   }
 }

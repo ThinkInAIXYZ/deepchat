@@ -11,22 +11,34 @@ final class AgentCursor {
   private static let ringRadius: CGFloat = 18
   private static let ringDuration: TimeInterval = 0.32
   private var clickRing: CAShapeLayer?
-  private let pointer = NSImage(size: NSSize(width: 23, height: 26), flipped: true) { _ in
-    let path = NSBezierPath()
-    path.move(to: CGPoint(x: 2, y: 2))
-    for point in [CGPoint(x: 4, y: 21), CGPoint(x: 9, y: 15), CGPoint(x: 14, y: 24),
-      CGPoint(x: 18, y: 22), CGPoint(x: 13, y: 13), CGPoint(x: 21, y: 13)] {
-      path.line(to: point)
+  static let pointerSize = CGSize(width: 29, height: 33)
+  private static let tipInset: CGFloat = 2
+  private var lastPointerImage: (hotspot: CGPoint, image: NSImage)?
+
+  private func pointerImage(hotspot: CGPoint) -> NSImage {
+    if let lastPointerImage, lastPointerImage.hotspot == hotspot { return lastPointerImage.image }
+    let image = NSImage(size: Self.pointerSize, flipped: true) { _ in
+      let dx: CGFloat = hotspot.x == Self.tipInset ? 1 : -1
+      let dy: CGFloat = hotspot.y == Self.tipInset ? 1 : -1
+      let path = NSBezierPath()
+      path.move(to: hotspot)
+      for offset in [CGPoint(x: 3, y: 24), CGPoint(x: 9, y: 16), CGPoint(x: 15, y: 28),
+        CGPoint(x: 20, y: 25), CGPoint(x: 14, y: 14), CGPoint(x: 24, y: 14)] {
+        path.line(to: CGPoint(x: hotspot.x + dx * offset.x, y: hotspot.y + dy * offset.y))
+      }
+      path.close()
+      NSColor.systemBlue.setFill()
+      path.fill()
+      NSColor.white.setStroke()
+      path.lineWidth = 2
+      path.lineJoinStyle = .round
+      path.stroke()
+      return true
     }
-    path.close()
-    NSColor.systemBlue.setFill()
-    path.fill()
-    NSColor.white.setStroke()
-    path.lineWidth = 1.75
-    path.lineJoinStyle = .round
-    path.stroke()
-    return true
+    lastPointerImage = (hotspot, image)
+    return image
   }
+
   private let keyboard = NSImage(size: NSSize(width: 32, height: 24), flipped: false) { rect in
     NSColor.systemBlue.setFill()
     NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
@@ -36,6 +48,7 @@ final class AgentCursor {
     return true
   }
   private var expiry: Task<Void, Never>?
+  private var scope: String?
   private var lastPointer: (windowID: CGWindowID, bounds: CGRect, point: CGPoint)?
 
   private init() {
@@ -58,8 +71,18 @@ final class AgentCursor {
 
   static func layout(at point: CGPoint?, imageSize: CGSize, bounds: CGRect, screenTop: CGFloat,
     click: Bool = false)
-    -> (panel: CGRect, image: CGRect)? {
-    let origin = point.map { CGPoint(x: $0.x - 2, y: $0.y - 2) } ??
+    -> (panel: CGRect, image: CGRect, hotspot: CGPoint)? {
+    // Near the right or bottom edge, turn the shaft into the window while keeping the tip on the event.
+    var hotspot = CGPoint(x: tipInset, y: tipInset)
+    if let point {
+      if point.x > bounds.midX, point.x + imageSize.width - tipInset > bounds.maxX {
+        hotspot.x = imageSize.width - tipInset
+      }
+      if point.y > bounds.midY, point.y + imageSize.height - tipInset > bounds.maxY {
+        hotspot.y = imageSize.height - tipInset
+      }
+    }
+    let origin = point.map { CGPoint(x: $0.x - hotspot.x, y: $0.y - hotspot.y) } ??
       CGPoint(x: bounds.maxX - imageSize.width - 8, y: bounds.minY + 8)
     let drawing = CGRect(origin: origin, size: imageSize)
     var occupied = drawing
@@ -73,7 +96,7 @@ final class AgentCursor {
     // Clip the image at the window edge without moving its hotspot.
     return (CGRect(x: visible.minX, y: screenTop - visible.maxY, width: visible.width, height: visible.height),
       CGRect(x: drawing.minX - visible.minX, y: visible.maxY - drawing.maxY,
-        width: drawing.width, height: drawing.height))
+        width: drawing.width, height: drawing.height), hotspot)
   }
 
   private func showRing(at center: CGPoint) {
@@ -112,15 +135,38 @@ final class AgentCursor {
   private func draw(at point: CGPoint?, windowID: CGWindowID, bounds: CGRect, click: Bool = false) {
     clickRing?.removeFromSuperlayer()
     clickRing = nil
-    let image = point == nil ? keyboard : pointer
-    guard let layout = Self.layout(at: point, imageSize: image.size, bounds: bounds,
+    let size = point == nil ? keyboard.size : Self.pointerSize
+    guard let layout = Self.layout(at: point, imageSize: size, bounds: bounds,
       screenTop: CGDisplayBounds(CGMainDisplayID()).height, click: click) else { hide(); return }
-    imageView.image = image
+    imageView.image = point == nil ? keyboard : pointerImage(hotspot: layout.hotspot)
     imageView.imageScaling = .scaleNone
     if panel.frame != layout.panel { panel.setFrame(layout.panel, display: false) }
     imageView.frame = layout.image
-    if click { showRing(at: CGPoint(x: layout.image.minX + 2, y: layout.image.maxY - 2)) }
+    if click {
+      showRing(at: CGPoint(x: layout.image.minX + layout.hotspot.x, y: layout.image.maxY - layout.hotspot.y))
+    }
     panel.order(.above, relativeTo: Int(windowID))
+  }
+
+  func begin(scope: String) {
+    guard self.scope != scope else { return }
+    hide()
+    lastPointer = nil
+    self.scope = scope
+  }
+
+  private func previousPoint(for windowID: CGWindowID, bounds: CGRect) -> CGPoint? {
+    guard let lastPointer, lastPointer.windowID == windowID, lastPointer.bounds == bounds else { return nil }
+    return lastPointer.point
+  }
+
+  /// An observation parks the arrow without posting input or replaying a click animation.
+  func observe(windowID: CGWindowID, bounds: CGRect, targetIsCurrent: @escaping () -> Bool) -> CGPoint? {
+    let previous = previousPoint(for: windowID, bounds: bounds)
+    if let previous, clickRing != nil, panel.isVisible, targetIsCurrent() { return previous }
+    let point = previous ?? CGPoint(x: bounds.midX, y: bounds.midY)
+    show(at: point, windowID: windowID, bounds: bounds, click: false, targetIsCurrent: targetIsCurrent)
+    return panel.isVisible ? point : nil
   }
 
   /// Travel in the target window's coordinate space. Only the panel moves.
@@ -133,8 +179,8 @@ final class AgentCursor {
       return
     }
     let start: CGPoint
-    if let lastPointer, lastPointer.windowID == windowID, lastPointer.bounds == bounds {
-      start = lastPointer.point
+    if let previous = previousPoint(for: windowID, bounds: bounds) {
+      start = previous
     } else {
       // Approach the first target from inside the window, including when it is dead center.
       let dx = min(96, bounds.width / 3) * (point.x < bounds.midX ? 1 : -1)
