@@ -159,6 +159,23 @@ final class ComputerTools {
     return ["content": content, "structuredContent": fields]
   }
 
+  /// Called only after dispatch completed. A failed follow-up image must never cause an input replay.
+  func resultAfterScreenshotFailure(_ fields: JSON, reason: ComputerUseError) throws -> JSON {
+    var fields = fields
+    fields["screenshot"] = ["status": "failed", "reason": reason.rawValue]
+    let next: String
+    switch reason {
+    case .userIntervened, .interrupted:
+      next = "Pause until the user resumes, then inspect the window before sending more input."
+    case .recording, .accessibility, .inputMonitoring:
+      next = "Stop and check permissions and input monitoring before continuing."
+    default:
+      next = "Call list_windows for this PID, then get_window_state with include_screenshot=true for the intended window. Continue only after verifying the result."
+    }
+    fields["message"] = "The requested input was posted once. The follow-up screenshot failed (\(reason.rawValue)). The app's result is unknown. Do not repeat the input. \(next)"
+    return try result(fields)
+  }
+
   func call(_ params: JSON) async throws -> JSON {
     guard let name = params["name"] as? String, let action = InputRequest.Action(rawValue: name),
       let args = (params["arguments"] ?? JSON()) as? JSON
@@ -249,13 +266,13 @@ final class ComputerTools {
       fields["effect"] = "unverifiable"
       fields["message"] = "Input events were posted. Verify the effect with a fresh window snapshot before further input."
       fields["route"] = "synthetic_events"
-      fields["delivery"] = ["mode": "background", "delivered_count": 1] as JSON
+      fields["delivery"] = ["status": "posted", "mode": "background", "delivered_count": 1] as JSON
       switch outcome {
       case .success(let after): capture = after
       case .failure(let error):
-        fields["screenshot"] = ["status": "failed",
-          "reason": (error as? ComputerUseError)?.rawValue ?? "unavailable"]
-        return try result(fields)
+        let reason: ComputerUseError = error is CancellationError || Task.isCancelled ? .interrupted :
+          (error as? ComputerUseError ?? .unavailable)
+        return try resultAfterScreenshotFailure(fields, reason: reason)
       case nil: return try result(fields)
       }
     }
@@ -263,8 +280,7 @@ final class ComputerTools {
     if action == .observe {
       try Task.checkCancellation()
     } else if Task.isCancelled {
-      fields["screenshot"] = ["status": "failed", "reason": "interrupted"]
-      return try result(fields)
+      return try resultAfterScreenshotFailure(fields, reason: .interrupted)
     }
     let (frame, image) = capture
     if snapshots.count >= 8, let oldest = snapshots.min(by: { $0.value.created < $1.value.created }) {

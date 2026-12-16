@@ -5,7 +5,7 @@ import os
 /// One approved action. Build all events before delivering any of them.
 final class ComputerInput: @unchecked Sendable {
   private struct InterruptState {
-    var interrupted = false
+    var reason: ComputerUseError?
     var recentMoves: [CGEventTimestamp] = []
   }
 
@@ -64,7 +64,7 @@ final class ComputerInput: @unchecked Sendable {
         }
         CFRunLoopRun()
         if !stopping.withLock({ $0 }) {
-          owner.markInterrupted()
+          owner.interrupt(with: .inputMonitoring)
         }
         CGEvent.tapEnable(tap: tap, enable: false)
         CFRunLoopRemoveSource(loop, source, .commonModes)
@@ -87,10 +87,12 @@ final class ComputerInput: @unchecked Sendable {
 
     @MainActor
     func check() throws {
-      guard !Task.isCancelled, !owner.interrupted, CGEvent.tapIsEnabled(tap: tap),
-        previewDeadline.map({ ContinuousClock.now < $0 }) ?? true,
-        CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess()
-      else { throw ComputerUseError.interrupted }
+      if Task.isCancelled { throw ComputerUseError.interrupted }
+      if let reason = owner.interruptionReason { throw reason }
+      if let previewDeadline, ContinuousClock.now >= previewDeadline { throw ComputerUseError.previewExpired }
+      guard CGEvent.tapIsEnabled(tap: tap) else { throw ComputerUseError.inputMonitoring }
+      guard CGPreflightScreenCaptureAccess() else { throw ComputerUseError.recording }
+      guard CGPreflightPostEventAccess() else { throw ComputerUseError.accessibility }
     }
 
     @MainActor
@@ -129,7 +131,8 @@ final class ComputerInput: @unchecked Sendable {
   private(set) var events: [CGEvent] = []
   private(set) var isCommandShortcut = false
   private let interruptState = OSAllocatedUnfairLock(initialState: InterruptState())
-  var interrupted: Bool { interruptState.withLock(\.interrupted) }
+  var interruptionReason: ComputerUseError? { interruptState.withLock(\.reason) }
+  var interrupted: Bool { interruptionReason != nil }
   private let action: InputRequest.Action
   private let tag = Int64.random(in: 1...Int64.max)
 
@@ -186,11 +189,20 @@ final class ComputerInput: @unchecked Sendable {
       // Keep composed characters intact within the Unicode payload of a keyboard event.
       var buffer: [UniChar] = []
       func flush() throws {
+        guard !buffer.isEmpty else { return }
         try key(0, down: true, text: buffer)
         try key(0, down: false, text: [])
         buffer.removeAll(keepingCapacity: true)
       }
       for character in text {
+        // AppKit can interpret an event beginning with a newline as a single editing command,
+        // discarding every following character in that event. CRLF represents one paragraph break.
+        if character == "\n" || character == "\r" || character == "\r\n" {
+          try flush()
+          try key(0, down: true, text: [0x0A])
+          try key(0, down: false, text: [])
+          continue
+        }
         let units = character.utf16
         guard units.count <= 20 else { throw ComputerUseError.graphemeTooLong }
         if buffer.count + units.count > 20 { try flush() }
@@ -334,25 +346,25 @@ final class ComputerInput: @unchecked Sendable {
     try Monitor(owner: self)
   }
 
-  func markInterrupted() {
-    interruptState.withLock { $0.interrupted = true }
+  private func interrupt(with reason: ComputerUseError) {
+    interruptState.withLock { if $0.reason == nil { $0.reason = reason } }
   }
 
   func observe(_ type: CGEventType, _ event: CGEvent) {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      markInterrupted()
+      interrupt(with: .inputMonitoring)
       return
     }
     guard event.getIntegerValueField(.eventSourceUserData) != tag else { return }
     interruptState.withLock { state in
-      guard !state.interrupted else { return }
+      guard state.reason == nil else { return }
       if type == .mouseMoved {
         let now = event.timestamp
         state.recentMoves.removeAll { $0 > now || now - $0 > 250_000_000 }
         state.recentMoves.append(now)
         if state.recentMoves.count < 3 { return }
       }
-      state.interrupted = true
+      state.reason = .userIntervened
     }
   }
 }

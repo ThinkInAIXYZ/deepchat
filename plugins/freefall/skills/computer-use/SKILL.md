@@ -29,8 +29,15 @@ system permission yourself.
    If a shortcut reports that no input was posted, inspect a fresh snapshot. For example, when
    creating a note, click the visible New Note button if the keyboard target cannot be verified.
    If New opens a separate window, list the app's windows again and inspect the new editor.
-   Verify a selection before replacing any existing text, and check that the requested text appears.
-   Stop on denial, interruption or uncertain delivery. Never retry an input blindly.
+   If the app reuses the original window, look for the selected new note and its empty editor.
+   Confirm the intended destination before typing. Verify a selection before replacing existing
+   text, and check that all requested paragraphs appear.
+5. If `delivery.status` is `posted` and `screenshot.status` is `failed`, the input has already been
+   sent. Never repeat it to obtain an image. For a missing or changed window, use `list_windows`
+   for that PID and `get_window_state` with `include_screenshot` to verify the outcome. Continue
+   from the observed state. If input monitoring detected user activity, the request was cancelled,
+   or access was lost, pause and explain what happened. Also stop on permission denial or partial
+   delivery. On resuming, inspect before sending input.
 
 The driver posts background input to the chosen process. Scrolling requires a single visible
 standard window in that process. Never switch to global input, use shell automation, or install

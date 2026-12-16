@@ -115,7 +115,16 @@ struct FreefallInputChecks {
     if let userRelease = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
       typeInput.observe(.keyUp, userRelease)
     }
-    precondition(typeInput.interrupted)
+    precondition(typeInput.interruptionReason == .userIntervened)
+    typeInput.observe(.tapDisabledByTimeout, typeInput.events[1])
+    precondition(typeInput.interruptionReason == .userIntervened)
+
+    // Losing visibility of input stops the action, even for a helper-tagged event.
+    for reason: CGEventType in [.tapDisabledByTimeout, .tapDisabledByUserInput] {
+      let monitorLost = try ComputerInput(typeRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+      monitorLost.observe(reason, monitorLost.events[0])
+      precondition(monitorLost.interruptionReason == .inputMonitoring)
+    }
 
     // Interrupt state must be observable from a background thread while the main thread blocks.
     let clickRequest = try InputRequest.Action.click.decode([
@@ -146,15 +155,29 @@ struct FreefallInputChecks {
       var captured = false
       do {
         _ = try await ComputerFrame.captureAfterInput(check: {
-          if click.interrupted { throw ComputerUseError.interrupted }
+          if let reason = click.interruptionReason { throw reason }
         }) {
           captured = true
           if duringCapture { click.observe(.keyDown, userKey) }
           return Data([1])
         }
         fatalError("Interrupted preview returned an image")
-      } catch ComputerUseError.interrupted {}
+      } catch ComputerUseError.userIntervened {}
       precondition(captured == duringCapture)
+    }
+
+    // Losing a follow-up screenshot preserves completed delivery but cannot authorize another action.
+    let delivered: JSON = ["delivery": ["mode": "background", "delivered_count": 1] as JSON, "effect": "unverifiable"]
+    for (reason, next): (ComputerUseError, String) in [(.userIntervened, "Pause until the user resumes"),
+      (.interrupted, "Pause until the user resumes"), (.inputMonitoring, "Stop and check permissions"),
+      (.changed, "Call list_windows")] {
+      let result = try ComputerTools().resultAfterScreenshotFailure(delivered, reason: reason)
+      let fields = result["structuredContent"] as! JSON
+      precondition((fields["delivery"] as? JSON)?["delivered_count"] as? Int == 1)
+      precondition(fields["effect"] as? String == "unverifiable" && fields["snapshot_id"] == nil)
+      precondition((fields["screenshot"] as? [String: String]) == ["status": "failed", "reason": reason.rawValue])
+      precondition((fields["message"] as? String)?.contains(next) == true)
+      precondition((result["content"] as? [JSON])?.compactMap { $0["type"] as? String } == ["text"])
     }
 
     // Preview eligibility is keyed by scope, single-use, and expires after TTL.

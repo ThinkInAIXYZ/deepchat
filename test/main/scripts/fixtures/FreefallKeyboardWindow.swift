@@ -2,8 +2,9 @@ import AppKit
 
 @main
 @MainActor
-final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate, NSTextViewDelegate {
-  private let window = NSWindow(contentRect: CGRect(x: 100, y: 140, width: 430, height: 200),
+final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate {
+  private var openedEditor = false
+  private var window = NSWindow(contentRect: CGRect(x: 100, y: 140, width: 430, height: 200),
     styleMask: [.titled, .closable], backing: .buffered, defer: false)
   private let editor = NSTextView(frame: CGRect(x: 0, y: 0, width: 430, height: 200))
   private let caret = NSView(frame: CGRect(x: 55, y: 61, width: 1, height: 12))
@@ -32,7 +33,6 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate, NSTextViewD
 
     window.title = "Freefall keyboard smoke test"
     window.contentView?.addSubview(editor)
-    editor.delegate = self
     editor.insertionPointColor = .clear
     caret.wantsLayer = true
     caret.layer?.backgroundColor = NSColor.systemBlue.cgColor
@@ -49,6 +49,8 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate, NSTextViewD
 
   private func handle(_ command: String) {
     switch command {
+    case "read-text":
+      send(Data(editor.string.utf8).base64EncodedString())
     case "show":
       window.contentView?.addSubview(caret, positioned: .above, relativeTo: editor)
       window.displayIfNeeded()
@@ -66,10 +68,26 @@ final class FreefallKeyboardWindow: NSObject, NSApplicationDelegate, NSTextViewD
   @objc private func newDocument() {
     send(caret.superview == nil ? "new document" : "unexpected input while changed")
     editor.string = ""
-    window.makeFirstResponder(editor)
-  }
-
-  func textDidChange(_ notification: Notification) {
-    if editor.string == "Freefall 临时测试中文笔记" { send("text confirmed") }
+    if openedEditor {
+      window.makeFirstResponder(editor)
+      return
+    }
+    openedEditor = true
+    // Replace the launcher after the entire shortcut arrives, before its follow-up capture.
+    var monitor: Any?
+    monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+      guard !event.modifierFlags.contains(.command), let token = monitor else { return event }
+      NSEvent.removeMonitor(token)
+      monitor = nil
+      let frame = self.window.contentRect(forFrameRect: self.window.frame)
+      self.window.orderOut(nil)
+      self.window = NSWindow(contentRect: frame, styleMask: self.window.styleMask,
+        backing: .buffered, defer: false)
+      self.window.title = "Freefall keyboard smoke editor"
+      self.window.contentView?.addSubview(self.editor)
+      self.window.makeKeyAndOrderFront(nil)
+      self.window.makeFirstResponder(self.editor)
+      return event
+    }
   }
 }

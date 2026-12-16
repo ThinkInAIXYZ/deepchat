@@ -70,14 +70,42 @@ it.runIf(process.platform === 'darwin' && process.env.DEEPCHAT_FREEFALL_GUI_SMOK
         const shortcut = (id: string) => call('hotkey', { snapshot_id: id, keys: 'cmd+n' })
         // AppKit publishes its window number before ScreenCaptureKit can enumerate it.
         const first = await vi.waitFor(() => observe(), { timeout: 5000, interval: 100 })
-        expect((await shortcut(first.id)).isError).toBeFalsy()
+        const created = await call('press_key', {
+          snapshot_id: first.id,
+          keys: 'cmd+n',
+          include_screenshot: true
+        })
+        expect(created.isError).toBeFalsy()
+        expect(created.structuredContent).toMatchObject({
+          delivery: { delivered_count: 1 },
+          screenshot: { status: 'failed', reason: expect.stringMatching(/^(changed|unavailable)$/) }
+        })
+        expect(created.structuredContent).not.toHaveProperty('snapshot_id')
         expect((await output.next()).value).toBe('new document')
+
+        // The command opened a different window. Locate the editor without sending New again.
+        const listed = await client.callTool({ name: 'list_windows', arguments: { pid: app.pid } })
+        const windows = listed.structuredContent?.windows
+        if (!Array.isArray(windows) || windows.length !== 1) throw new Error('Expected one editor')
+        const [editor] = windows
+        expect(editor).toMatchObject({
+          pid: app.pid,
+          window_id: expect.any(Number),
+          title: expect.stringContaining('Freefall keyboard smoke editor')
+        })
+        expect(editor.window_id).not.toBe(target.window_id)
+        target.window_id = editor.window_id
+        // The first newline begins a 20-unit Unicode event in the old event encoder.
+        const note = 'Freefall 测试标题 123456\n第二段 Mixed English and 中文\r\n结尾。'
         const text = await call('type_text', {
           snapshot_id: (await observe()).id,
-          text: 'Freefall 临时测试中文笔记'
+          text: note,
+          include_screenshot: true
         })
         expect(text.isError).toBeFalsy()
-        expect((await output.next()).value).toBe('text confirmed')
+        app.stdin.write('read-text\n')
+        const actual = Buffer.from((await output.next()).value ?? '', 'base64').toString('utf8')
+        expect(actual).toBe(note.replace('\r\n', '\n'))
 
         for (const blink of [true, false]) {
           const original = await observe()

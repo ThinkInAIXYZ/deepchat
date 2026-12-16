@@ -5,7 +5,7 @@ import ScreenCaptureKit
 
 enum ComputerUseError: String, Error {
   case recording, accessibility, inputMonitoring, unavailable, changed, ambiguousScroll, invalid, interrupted
-  case staleSnapshot, appearanceChanged, keyboardFocusChanged
+  case staleSnapshot, appearanceChanged, keyboardFocusChanged, userIntervened, previewExpired
   case graphemeTooLong = "type_text exceeds 20 UTF-16 code units in one grapheme"
 
   var guidance: String {
@@ -14,7 +14,12 @@ enum ComputerUseError: String, Error {
     case .appearanceChanged: return "The window image changed since the snapshot. Inspect a fresh window state."
     case .keyboardFocusChanged: return "The same non-secure keyboard target could not be verified. Inspect a fresh window state and select the intended control."
     case .changed: return "The target window or its ownership could not be verified. Inspect a fresh window state."
-    case .interrupted: return "The action was interrupted. Wait for the user before continuing."
+    case .userIntervened: return "Other input was detected. Wait for the user before continuing."
+    case .interrupted: return "The request was interrupted. Wait for the user before continuing."
+    case .inputMonitoring: return "Input monitoring is unavailable. Stop and check Input Monitoring access."
+    case .recording: return "Screen capture is unavailable. Stop and check Screen Recording access."
+    case .accessibility: return "Posting input is unavailable. Stop and check Accessibility access."
+    case .previewExpired: return "The click preview expired."
     default: return "Verify state before any further input."
     }
   }
