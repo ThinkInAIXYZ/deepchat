@@ -27,7 +27,8 @@ final class ComputerUse {
     case ["mcp", "--embedded"]:
       guard ProcessInfo.processInfo.environment["DEEPCHAT_PLUGIN_ID"] == "com.deepchat.plugins.freefall"
       else { exit(64) }
-      NSApplication.shared.setActivationPolicy(.prohibited)
+      // The accessory helper can show a nonactivating input marker without a Dock icon.
+      NSApplication.shared.setActivationPolicy(.accessory)
       let server = ComputerUse()
       DispatchQueue.global().async {
         while let line = readLine() {
@@ -201,12 +202,18 @@ final class ComputerUse {
           if (result["structuredContent"] as? JSON)?["delivery"] == nil { try Task.checkCancellation() }
           reply(result)
         } catch {
-          let cleanup = error as? IncompleteInputCleanup
-          let cause = cleanup?.cause ?? error
-          let code = Task.isCancelled ? "interrupted" : (cause as? ComputerUseError)?.rawValue ?? "unavailable"
-          let warning = cleanup == nil ? "" : " Input cleanup incomplete. A key or mouse button may still be pressed."
+          let partial = error as? PartialInputDelivery
+          let reason = Task.isCancelled ? ComputerUseError.interrupted :
+            ((partial?.cause ?? error) as? ComputerUseError ?? .unavailable)
+          var detail = reason.guidance
+          if let partial {
+            detail = "Some input events were posted. Inspect the result before continuing. " + detail
+            if partial.cleanupIncomplete { detail += " A key or mouse button may still be pressed." }
+          } else if [.staleSnapshot, .appearanceChanged, .keyboardFocusChanged].contains(reason) {
+            detail = "No input was posted. " + detail
+          }
           reply(["isError": true, "content": [["type": "text",
-            "text": "Computer Use failed (\(code)).\(warning) Verify state before any further input."]]])
+            "text": "Computer Use failed (\(reason.rawValue)). \(detail)"]]])
         }
       }, preview)
     default: fail(-32601, "Unsupported method")

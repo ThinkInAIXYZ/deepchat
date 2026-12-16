@@ -127,6 +127,7 @@ final class ComputerInput: @unchecked Sendable {
   }
 
   private(set) var events: [CGEvent] = []
+  private(set) var isCommandShortcut = false
   private let interruptState = OSAllocatedUnfairLock(initialState: InterruptState())
   var interrupted: Bool { interruptState.withLock(\.interrupted) }
   private let action: InputRequest.Action
@@ -213,6 +214,7 @@ final class ComputerInput: @unchecked Sendable {
         flags.insert(flag)
         try key(keyCode, down: true, flags: flags)
       }
+      isCommandShortcut = flags.contains(.maskCommand)
       try key(code, down: true, flags: flags)
       try key(code, down: false, flags: flags)
       for (code, previous) in modifiers.reversed() { try key(code, down: false, flags: previous) }

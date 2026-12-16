@@ -26,6 +26,10 @@ system permission yourself.
    Keep text entry separate from shortcuts. Do not enter passwords or secrets.
 4. Request a resulting image explicitly with include_screenshot when needed to check the effect.
    Delivery does not prove success. Keep actions serial. Refresh the snapshot if the window changes.
+   If a shortcut reports that no input was posted, inspect a fresh snapshot. For example, when
+   creating a note, click the visible New Note button if the keyboard target cannot be verified.
+   If New opens a separate window, list the app's windows again and inspect the new editor.
+   Verify a selection before replacing any existing text, and check that the requested text appears.
    Stop on denial, interruption or uncertain delivery. Never retry an input blindly.
 
 The driver posts background input to the chosen process. Scrolling requires a single visible

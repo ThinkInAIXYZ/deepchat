@@ -109,7 +109,7 @@ describe('build-freefall-plugin-runtime', () => {
           isError: true, content: [{ text: expect.stringContaining('(invalid)') }]
         })
         expect(await client.callTool({ ...click, _meta: scope })).toMatchObject({
-          isError: true, content: [{ text: expect.stringContaining('(changed)') }]
+          isError: true, content: [{ text: expect.stringContaining('(staleSnapshot). No input was posted.') }]
         })
         expect(await client.callTool({
           ...click, arguments: { ...click.arguments, _meta: scope }
@@ -300,6 +300,7 @@ describe('build-freefall-plugin-runtime', () => {
       execFileSync('xcrun', [
         '--sdk', 'macosx', 'swiftc', '-parse-as-library',
         '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx14.0`,
+        'plugins/freefall/build/macos/AgentCursor.swift',
         'plugins/freefall/build/macos/ComputerInput.swift',
         'plugins/freefall/build/macos/ComputerWindow.swift',
         'plugins/freefall/build/macos/ComputerTools.swift',

@@ -5,6 +5,19 @@ import AppKit
 struct FreefallInputChecks {
   @MainActor
   static func main() async throws {
+    // The cursor stays inside a target on a secondary display, even at its first or last pixel.
+    let secondary = CGRect(x: -640, y: -300, width: 600, height: 200)
+    let imageSize = CGSize(width: 23, height: 26)
+    for point in [CGPoint(x: secondary.minX, y: secondary.minY),
+      CGPoint(x: secondary.maxX - 1, y: secondary.maxY - 1)] {
+      let layout = AgentCursor.layout(at: point, imageSize: imageSize, bounds: secondary, screenTop: 900)!
+      let clipped = CGRect(x: layout.panel.minX, y: 900 - layout.panel.maxY,
+        width: layout.panel.width, height: layout.panel.height)
+      precondition(secondary.contains(clipped))
+      precondition(layout.panel.minX + layout.image.minX + 2 == point.x)
+      precondition(900 - layout.panel.minY - layout.image.maxY + 2 == point.y)
+    }
+
     let bounds = CGRect(x: 10, y: 20, width: 300, height: 200)
     func row(_ id: CGWindowID, _ rect: CGRect) -> JSON {
       [kCGWindowOwnerPID as String: pid_t(42), kCGWindowNumber as String: id,
@@ -16,7 +29,7 @@ struct FreefallInputChecks {
       do {
         try ComputerWindow.validateFocus(frames, focused: 1, bounds: bounds)
         fatalError("Ambiguous focus accepted")
-      } catch ComputerUseError.changed {}
+      } catch ComputerUseError.keyboardFocusChanged {}
     }
     do {
       try ComputerWindow.validate([row(1, bounds), row(2, bounds)], pid: 42, id: 1,
@@ -62,7 +75,7 @@ struct FreefallInputChecks {
       do {
         _ = try ComputerWindow.validateSubrole(bad)
         fatalError("Unsafe subrole lookup accepted: \(bad.0.rawValue)")
-      } catch ComputerUseError.changed {}
+      } catch ComputerUseError.keyboardFocusChanged {}
     }
 
     // Captured keyboard focus must be present at capture time and match at dispatch.
@@ -71,7 +84,7 @@ struct FreefallInputChecks {
       do {
         try ComputerFrame.validateCapturedFocus(captured: pair.0, current: pair.1, matches: ==)
         fatalError("Unverified or mismatched focus accepted")
-      } catch ComputerUseError.changed {}
+      } catch ComputerUseError.keyboardFocusChanged {}
     }
 
     // Monitor mask includes key/mouse release events; helper-tagged releases are ignored while user releases interrupt.

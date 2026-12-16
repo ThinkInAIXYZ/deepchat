@@ -240,7 +240,7 @@ final class ComputerTools {
       capture = try await window.capture()
     } else {
       guard let previous, previous.id == request.snapshot_id, previous.frame.window.pid == pid,
-        previous.frame.window.id == id else { throw ComputerUseError.changed }
+        previous.frame.window.id == id else { throw ComputerUseError.staleSnapshot }
       let outcome = try await previous.frame.apply(request) { monitor in
         let now = ContinuousClock.now
         monitor.stopAfterPreviewDeadline(now.advanced(by: pendingPreviews.ttl))
@@ -260,7 +260,12 @@ final class ComputerTools {
       }
     }
 
-    try Task.checkCancellation()
+    if action == .observe {
+      try Task.checkCancellation()
+    } else if Task.isCancelled {
+      fields["screenshot"] = ["status": "failed", "reason": "interrupted"]
+      return try result(fields)
+    }
     let (frame, image) = capture
     if snapshots.count >= 8, let oldest = snapshots.min(by: { $0.value.created < $1.value.created }) {
       snapshots.removeValue(forKey: oldest.key)
