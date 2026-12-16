@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -301,6 +301,41 @@ describe('CuaEmbeddedRuntimeAdapter', () => {
     ).rejects.toThrow(/identity is invalid/)
     expect(cleanupEndpoint).toHaveBeenCalledTimes(1)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'retires missing macOS endpoints from a former temporary directory without touching it',
+    async () => {
+      const directory = await mkdtemp('/tmp/cua-old-')
+      const endpoint = path.join(directory, 'deepchat-cua-123-aabbccddeeff.sock')
+      const requestMetadata = vi.fn()
+      const cleanupEndpoint = vi.fn()
+      const terminateStaleProcess = vi.fn()
+      const adapter = new CuaEmbeddedRuntimeAdapter(
+        {
+          binaryPath: '/plugin/cua-driver',
+          platform: 'darwin',
+          contract,
+          environment: { ...cuaEnvironment }
+        },
+        { requestMetadata, cleanupEndpoint, terminateStaleProcess }
+      )
+      try {
+        await expect(adapter.recoverStaleLaunch({ endpoint })).resolves.toBeUndefined()
+        await expect(
+          adapter.recoverStaleLaunch({ endpoint, daemonPid: String(process.pid) })
+        ).rejects.toThrow(/still live/)
+        await writeFile(endpoint, 'unmanaged file')
+        await expect(adapter.recoverStaleLaunch({ endpoint })).rejects.toThrow(
+          /outside the managed namespace/
+        )
+        expect(requestMetadata).not.toHaveBeenCalled()
+        expect(cleanupEndpoint).not.toHaveBeenCalled()
+        expect(terminateStaleProcess).not.toHaveBeenCalled()
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+  )
 
   it('does not trust an unattested stale daemon PID for termination', async () => {
     const cleanupEndpoint = vi.fn()

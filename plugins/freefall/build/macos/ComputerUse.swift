@@ -5,6 +5,7 @@ import AppKit
 @MainActor
 final class ComputerUse {
   private static let version = "1.0.0"
+  private static let maximumRequestBytes = 65_536
   private let tools = ComputerTools()
   private var initialized = false
   private var active: (id: NSObject, task: Task<Void, Never>, preview: Bool)?
@@ -106,7 +107,7 @@ final class ComputerUse {
           guard index < bytes.count else { return nil }
           let valueStart = index
           if bytes[index] == 0x22 {
-            guard let valueRange = readStringRange(), valueRange.count <= 4096 else { return nil }
+            guard let valueRange = readStringRange(), valueRange.count <= maximumRequestBytes else { return nil }
             let fragment = try? JSONSerialization.jsonObject(
               with: Data(bytes[valueRange]), options: .fragmentsAllowed)
             return validRequestID(fragment)
@@ -114,7 +115,7 @@ final class ComputerUse {
           while index < bytes.count, ![0x2C, 0x7D, 0x20, 0x09, 0x0A, 0x0D].contains(bytes[index]) {
             index += 1
           }
-          guard index > valueStart, index - valueStart <= 64 else { return nil }
+          guard index > valueStart, index - valueStart <= maximumRequestBytes else { return nil }
           let fragment = try? JSONSerialization.jsonObject(
             with: Data(bytes[valueStart..<index]), options: .fragmentsAllowed)
           return validRequestID(fragment)
@@ -140,7 +141,7 @@ final class ComputerUse {
   }
 
   private func receive(_ line: String) {
-    if line.utf8.count > 65536 {
+    if line.utf8.count > Self.maximumRequestBytes {
       Self.write(["jsonrpc": "2.0", "id": Self.extractRequestID(from: line) ?? NSNull(),
         "error": ["code": -32600, "message": "Request exceeds maximum size"] as JSON])
       return

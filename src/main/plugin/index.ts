@@ -213,6 +213,7 @@ export class PluginService implements PluginServicePort {
     }
   }
   private computerUseMigrationPending = true
+  private computerUseMigration?: Promise<void>
   private officialPlugins = new Map<string, ResolvedOfficialPlugin>()
   private readonly activationErrors = new Map<string, string>()
 
@@ -255,9 +256,7 @@ export class PluginService implements PluginServicePort {
     this.computerUseMigrationPending = true
     await this.loadOfficialPlugins()
     try {
-      await this.applyRuntimeMigrations()
-      await this.migrateComputerUsePlatform()
-      this.computerUseMigrationPending = false
+      await this.finishComputerUseMigration()
     } catch (error) {
       console.warn('[PluginHost] Runtime migration failed and will be retried:', error)
     }
@@ -322,6 +321,18 @@ export class PluginService implements PluginServicePort {
   async retryPluginHook(pluginId: string, invocationId: string): Promise<void> {
     if (!this.contextHooks) throw new Error('User plugin host is unavailable')
     await this.contextHooks.retry(pluginId, invocationId)
+  }
+
+  private async finishComputerUseMigration(): Promise<void> {
+    if (!this.computerUseMigrationPending) return
+    this.computerUseMigration ??= (async () => {
+      await this.applyRuntimeMigrations()
+      await this.migrateComputerUsePlatform()
+      this.computerUseMigrationPending = false
+    })().finally(() => {
+      this.computerUseMigration = undefined
+    })
+    await this.computerUseMigration
   }
 
   private async applyRuntimeMigrations(): Promise<void> {
@@ -424,7 +435,7 @@ export class PluginService implements PluginServicePort {
       const plugin = this.getOfficialPluginOrThrow(pluginId)
       this.assertTrustedOfficialPlugin(plugin.manifest)
       this.assertPlatformSupported(plugin.manifest)
-      this.assertComputerUseMigrationComplete(pluginId)
+      if (isComputerUsePluginId(pluginId)) await this.finishComputerUseMigration()
       const installation = this.ensureOfficialPluginInstallation(plugin)
 
       const nextInstallation: PluginInstallationRecord = {
@@ -553,10 +564,13 @@ export class PluginService implements PluginServicePort {
           return { ok: true, status: await this.buildPluginListItem(pluginId) }
         }
         case 'runtime.retry': {
+          const retryMigration = this.computerUseMigrationPending && isComputerUsePluginId(pluginId)
+          if (retryMigration) await this.finishComputerUseMigration()
           const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
           if (!this.getInstallation(pluginId)?.enabled) {
             throw new Error(`Plugin ${pluginId} must be enabled before retrying its runtime`)
           }
+          if (retryMigration) return await this.enablePlugin(pluginId)
           const serverName = this.getRuntimeActionServerName(plugin)
           await this.runtimeSupervisor.retryRuntime(pluginId, serverName)
           return { ok: true, status: await this.buildPluginListItem(pluginId) }

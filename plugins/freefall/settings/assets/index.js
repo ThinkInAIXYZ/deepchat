@@ -24,6 +24,9 @@ async function refreshStatus() {
   const blocked = status.activationError || server?.integrityError
   const canTest = status.enabled && server && !status.activationError && !unavailable
 
+  node('check').disabled = !status.enabled
+  node('guide').disabled = !status.enabled
+  node('enable-first').hidden = status.enabled
   node('plugin-state').textContent = status.enabled ? 'Enabled' : 'Disabled'
   node('plugin-state').className = `state state-${status.enabled ? 'ok' : 'muted'}`
   const runtimeState = runtime?.state || 'unknown'
@@ -145,6 +148,13 @@ onClick('retry-runtime', () =>
   runRuntimeAction('runtime.retry', 'Retrying Freefall...', 'Runtime retry completed.')
 )
 
-refreshStatus().catch((error) =>
-  setMessage(error instanceof Error ? error.message : String(error), 'error')
-)
+function loadStatus() {
+  node('check').disabled = true
+  node('guide').disabled = true
+  refreshStatus().catch((error) =>
+    setMessage(error instanceof Error ? error.message : String(error), 'error')
+  )
+}
+
+window.addEventListener('focus', loadStatus)
+loadStatus()

@@ -12,6 +12,7 @@ const terminateProcessTreeMock = vi.hoisted(() => vi.fn().mockResolvedValue(true
 const childProcessRegistryMock = vi.hoisted(() => ({
   record: vi.fn(),
   clear: vi.fn(),
+  terminateOwnedProcess: vi.fn(),
   reapStaleOnce: vi.fn().mockResolvedValue(null)
 }))
 
@@ -372,6 +373,38 @@ describe('McpClient Runtime Command Processing Tests', () => {
   })
 
   describe('Child process registry', () => {
+    it('reports an incomplete Freefall disconnect until its original helper is confirmed stopped', async () => {
+      const pid = 765
+      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
+        this.stderr = { on: vi.fn() }
+        this.close = vi.fn().mockResolvedValue(undefined)
+        this.pid = pid
+      } as any)
+      const client = createMcpClient('freefall', {
+        type: 'stdio',
+        command: '/plugin/DeepChat Freefall',
+        args: [],
+        ownerPluginId: 'com.deepchat.plugins.freefall'
+      })
+      await client.connect()
+      const recordId = childProcessRegistryMock.record.mock.calls[0][0].recordId
+      childProcessRegistryMock.terminateOwnedProcess
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+      await expect(client.disconnect()).rejects.toThrow('shutdown is incomplete')
+      expect(client.isActive()).toBe(true)
+      await expect(client.connect()).rejects.toThrow('shutdown is incomplete')
+      expect(childProcessRegistryMock.clear).not.toHaveBeenCalled()
+      await expect(client.disconnect()).resolves.toBeUndefined()
+      expect(client.isActive()).toBe(false)
+      expect(childProcessRegistryMock.terminateOwnedProcess).toHaveBeenLastCalledWith(
+        'mcp-stdio',
+        recordId,
+        pid
+      )
+      expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('mcp-stdio', recordId)
+    })
+
     it('keeps the record when process-tree termination is unconfirmed on disconnect', async () => {
       const pid = 765
       vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {

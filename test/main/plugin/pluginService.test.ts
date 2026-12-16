@@ -1085,14 +1085,16 @@ describe('PluginService', () => {
     const adapter = await import('@/plugin/cuaEmbeddedAdapter')
     const recover = vi
       .spyOn(adapter, 'recoverStaleCuaLaunch')
-      .mockRejectedValueOnce(new Error('Cannot attest daemon identity'))
-      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error('Cannot attest daemon identity'))
     try {
       await presenter.initialize()
       expect(store.get('runtimeSentinels')).toEqual({ [key]: sentinel })
       expect(fs.existsSync(fixture.installedRoot)).toBe(true)
       const blocked = { ok: false, error: expect.stringContaining('migration') }
-      await expect(presenter.enablePlugin(freefallId)).resolves.toMatchObject(blocked)
+      await expect(presenter.enablePlugin(freefallId)).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('Cannot attest daemon identity')
+      })
       await expect(
         presenter.invokeAction(freefallId, 'runtime.checkPermissions')
       ).resolves.toMatchObject(blocked)
@@ -1102,7 +1104,8 @@ describe('PluginService', () => {
       expect(store.get('installations')).toEqual([
         expect.objectContaining({ pluginId, enabled: true })
       ])
-      await presenter.initialize()
+      recover.mockResolvedValue(undefined)
+      expect((await presenter.invokeAction(freefallId, 'runtime.retry')).ok).toBe(true)
       expect(recover).toHaveBeenCalledWith(sentinel.launchContext, 'darwin', 'com.wefonk.deepchat')
       expect(store.get('runtimeSentinels')).toEqual({})
       expect(fs.existsSync(fixture.installedRoot)).toBe(false)

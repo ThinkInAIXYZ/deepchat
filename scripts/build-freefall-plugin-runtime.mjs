@@ -45,8 +45,7 @@ const darwinHelperBundleName = 'DeepChat Freefall'
 
 const helperExecutablePath = path.join(darwinHelperAppDirName, 'Contents', 'MacOS', darwinHelperBinaryName)
 
-async function listSwiftSources() {
-  const sourceDir = path.join(pluginDir, 'build', 'macos')
+async function listSwiftSources(sourceDir) {
   const sources = []
   for (const entry of await fs.readdir(sourceDir, { withFileTypes: true })) {
     if (!entry.name.endsWith('.swift')) continue
@@ -57,16 +56,16 @@ async function listSwiftSources() {
   return sources.sort()
 }
 
-export async function buildDarwinRuntime(outputDir, targetArch, sources) {
+export async function buildDarwinRuntime(outputDir, targetArch, sources, targetPluginDir = pluginDir) {
   if (process.platform !== 'darwin' || !['arm64', 'x64'].includes(targetArch)) {
     throw new Error('DeepChat Freefall requires a macOS build host and arm64 or x64')
   }
-  const manifest = JSON.parse(await fs.readFile(path.join(pluginDir, 'plugin.json'), 'utf8'))
+  const manifest = JSON.parse(await fs.readFile(path.join(targetPluginDir, 'plugin.json'), 'utf8'))
   const version = manifest.runtime.adapterContract.driverVersion
   const contents = path.join(outputDir, darwinHelperAppDirName, 'Contents')
   const binary = path.join(contents, 'MacOS', darwinHelperBinaryName)
   const arch = targetArch === 'x64' ? 'x86_64' : targetArch
-  const inputs = sources ?? (await listSwiftSources())
+  const inputs = sources ?? (await listSwiftSources(path.join(targetPluginDir, 'build', 'macos')))
   await fs.mkdir(path.dirname(binary), { recursive: true })
   run('xcrun', [
     '--sdk',
@@ -272,10 +271,10 @@ export function enforceDarwinLoadPathContract(
   return { removedRpaths }
 }
 
-async function signDarwinHelper(runtimeDir, packagePurpose) {
+async function signDarwinHelper(runtimeDir, packagePurpose, targetPluginDir) {
   ensureTool('codesign', ['--version'])
   const helperAppPath = path.join(runtimeDir, darwinHelperAppDirName)
-  const entitlementsPath = path.join(pluginDir, 'build', 'entitlements.plist')
+  const entitlementsPath = path.join(targetPluginDir, 'build', 'entitlements.plist')
   return signMacHelper({
     appPath: helperAppPath,
     label: 'Freefall helper',
@@ -285,27 +284,53 @@ async function signDarwinHelper(runtimeDir, packagePurpose) {
   })
 }
 
-async function darwinDevFingerprint(sources) {
-  const inputs = [
-    fileURLToPath(import.meta.url),
-    ...[
-      'sign-macos-helper.mjs',
-      'freefall-macos-contract.mjs',
-      'computer-use-tool-catalog-contract.mjs',
-      'computer-use-runtime-build.mjs',
-      'package-plugin.mjs',
-      'macos-release-contract.mjs',
-      'ci/package-contract.mjs',
-      'ci/verify-freefall-macos-helper.mjs'
-    ].map((name) => path.join(__dirname, name)),
-    path.join(pluginDir, 'plugin.json'),
-    path.join(pluginDir, 'build/entitlements.plist'),
-    ...sources
+async function snapshotBuildInputs(buildDir) {
+  const sourceDir = path.join(pluginDir, 'build', 'macos')
+  const stagedSourceDir = path.join(buildDir, 'build', 'macos')
+  const sources = []
+  await fs.mkdir(stagedSourceDir, { recursive: true })
+  for (const file of await listSwiftSources(sourceDir)) {
+    const handle = await fs.open(file, fsSync.constants.O_RDONLY | fsSync.constants.O_NOFOLLOW)
+    try {
+      if (!(await handle.stat()).isFile()) {
+        throw new Error(`Expected a regular Swift source file: ${file}`)
+      }
+      const stagedFile = path.join(stagedSourceDir, path.basename(file))
+      await fs.writeFile(stagedFile, await handle.readFile())
+      sources.push(stagedFile)
+    } finally {
+      await handle.close()
+    }
+  }
+  for (const file of ['build/entitlements.plist', 'plugin.json']) {
+    await fs.copyFile(path.join(pluginDir, file), path.join(buildDir, file))
+  }
+  return sources
+}
+
+async function darwinDevFingerprint(buildDir, sources) {
+  const scripts = [
+    path.basename(fileURLToPath(import.meta.url)),
+    'sign-macos-helper.mjs',
+    'freefall-macos-contract.mjs',
+    'computer-use-tool-catalog-contract.mjs',
+    'computer-use-runtime-build.mjs',
+    'package-plugin.mjs',
+    'macos-release-contract.mjs',
+    'ci/package-contract.mjs',
+    'ci/verify-freefall-macos-helper.mjs'
+  ]
+  const pluginFiles = [
+    'plugin.json',
+    'build/entitlements.plist',
+    ...sources.map((file) => path.relative(buildDir, file))
   ]
   const hash = createHash('sha256')
-  for (const file of inputs) {
-    hash.update(path.relative(rootDir, file)).update('\0')
-    hash.update(createHash('sha256').update(await fs.readFile(file)).digest())
+  for (const [dir, files] of [[__dirname, scripts], [buildDir, pluginFiles]]) {
+    for (const file of files) {
+      hash.update(file).update('\0')
+      hash.update(createHash('sha256').update(await fs.readFile(path.join(dir, file))).digest())
+    }
   }
   return hash.digest('hex')
 }
@@ -371,18 +396,26 @@ export async function validateDarwinRuntime({
   return descriptor
 }
 
+// Cache readers and publishers must observe one runtime/fingerprint pair. Darwin releases
+// the directory's O_EXLOCK on close or process exit, including failed builds.
+async function withDarwinRuntimeLock(runtimeDir, action) {
+  const DARWIN_O_EXLOCK = 0x20
+  const flags = fsSync.constants.O_RDONLY | fsSync.constants.O_NOFOLLOW | DARWIN_O_EXLOCK
+  const lock = await fs.open(path.dirname(runtimeDir), flags)
+  try {
+    assertUnlinkedRuntimeDirectories(pluginDir, 'darwin')
+    return await action()
+  } finally {
+    await lock.close()
+  }
+}
+
 async function publishDarwinRuntime(stagedRuntime, runtimeDir, devFingerprint, buildDir) {
   const fingerprintPath = `${runtimeDir}.dev.sha256`
   const stagedFingerprint = path.join(buildDir, 'fingerprint')
   if (devFingerprint) await fs.writeFile(stagedFingerprint, devFingerprint)
-
-  // Darwin's open(2) O_EXLOCK is released on close or process exit. Serialize the
-  // runtime and fingerprint renames even when dev and packaging builds overlap.
-  const DARWIN_O_EXLOCK = 0x20
-  const lock = await fs.open(path.dirname(runtimeDir), fsSync.constants.O_RDONLY | DARWIN_O_EXLOCK)
   const previousRuntime = `${buildDir}.previous`
-  try {
-    assertUnlinkedRuntimeDirectories(pluginDir, 'darwin')
+  await withDarwinRuntimeLock(runtimeDir, async () => {
     const hadRuntime = fsSync.lstatSync(runtimeDir, { throwIfNoEntry: false }) !== undefined
     if (hadRuntime) await fs.rename(runtimeDir, previousRuntime)
     let installed = false
@@ -405,39 +438,28 @@ async function publishDarwinRuntime(stagedRuntime, runtimeDir, devFingerprint, b
       throw error
     }
     if (hadRuntime) await fs.rm(previousRuntime, { recursive: true, force: true })
-  } finally {
-    await lock.close()
-  }
+  })
+}
+
+async function canReuseDarwinRuntime(runtimeDir, targetArch, fingerprint) {
+  return withDarwinRuntimeLock(runtimeDir, async () => {
+    const cached = await fs.readFile(`${runtimeDir}.dev.sha256`, 'utf8').catch(() => null)
+    if (cached !== fingerprint) return false
+    try {
+      await validateDarwinRuntime({ targetArch, purpose: 'verification' })
+      return true
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      console.warn(`Cached Freefall dev runtime failed verification, rebuilding: ${reason}`)
+      return false
+    }
+  })
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2))
-  let devFingerprint
-  let sources
   if (args.has('dev')) {
     if (process.platform !== 'darwin') return
-    // Source installs read the local runtime directly. A fresh checkout has no
-    // executable or catalog, and switching branches can leave the old driver here.
-    const runtime = path.join(pluginDir, 'runtime', 'darwin', process.arch)
-    sources = await listSwiftSources()
-    devFingerprint = await darwinDevFingerprint(sources)
-    const cached = await fs.readFile(`${runtime}.dev.sha256`, 'utf8').catch(() => null)
-    if (cached === devFingerprint) {
-      try {
-        await validateDarwinRuntime({
-          targetPluginDir: pluginDir,
-          targetArch: process.arch,
-          purpose: 'verification'
-        })
-        return
-      } catch (error) {
-        console.warn(
-          `Cached Freefall dev runtime failed verification, rebuilding: ${
-            error instanceof Error ? error.message : String(error)
-          }`
-        )
-      }
-    }
     args.set('platform', 'darwin')
     args.set('arch', process.arch)
     args.set('purpose', 'verification')
@@ -463,16 +485,21 @@ async function main() {
     'freefall',
     async (buildDir) => {
       const stagedRuntime = path.join(buildDir, 'runtime', 'darwin', targetArch)
+      const sources = await snapshotBuildInputs(buildDir)
+      const devFingerprint = args.has('dev') ? await darwinDevFingerprint(buildDir, sources) : null
+      if (devFingerprint && (await canReuseDarwinRuntime(runtimeDir, targetArch, devFingerprint))) {
+        return
+      }
       for (const entry of await fs.readdir(pluginDir)) {
-        if (entry !== 'runtime' && entry !== 'build') {
+        if (entry !== 'runtime' && entry !== 'build' && entry !== 'plugin.json') {
           await fs.cp(path.join(pluginDir, entry), path.join(buildDir, entry), { recursive: true })
         }
       }
-      const version = await buildDarwinRuntime(stagedRuntime, targetArch, sources)
+      const version = await buildDarwinRuntime(stagedRuntime, targetArch, sources, buildDir)
       const executable = path.join(stagedRuntime, helperExecutablePath)
       validateDarwinArchitecture(executable, targetArch)
       enforceDarwinLoadPathContract(executable)
-      const { purpose } = await signDarwinHelper(stagedRuntime, packagePurpose)
+      const { purpose } = await signDarwinHelper(stagedRuntime, packagePurpose, buildDir)
       run(executable, ['--version'])
       await generateComputerUseToolCatalog(
         executable,

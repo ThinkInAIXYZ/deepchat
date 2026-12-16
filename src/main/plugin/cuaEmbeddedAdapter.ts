@@ -330,30 +330,37 @@ const defaultDependencies: AdapterDependencies = {
   delay: async (milliseconds) => await delay(milliseconds)
 }
 
-function assertManagedEndpoint(
-  endpoint: string | undefined,
-  platform: NodeJS.Platform
-): asserts endpoint is string {
-  if (!endpoint) {
-    throw new Error('CUA embedded launch context is missing its endpoint')
-  }
+function validateManagedEndpoint(
+  endpoint: string,
+  platform: NodeJS.Platform,
+  recoverFormerDirectory = false
+): 'managed' | 'absent' {
   if (platform === 'win32') {
     if (!CUA_PIPE_NAME_PATTERN.test(endpoint)) {
       throw new Error(`CUA embedded named pipe is outside the managed namespace: ${endpoint}`)
     }
-    return
+    return 'managed'
   }
   const resolved = path.resolve(endpoint)
-  const allowedDirectories = new Set([path.resolve(os.tmpdir()), '/tmp'])
   if (
     !path.isAbsolute(endpoint) ||
     resolved !== endpoint ||
     Buffer.byteLength(endpoint) >= UNIX_SOCKET_PATH_LIMIT ||
-    !allowedDirectories.has(path.dirname(endpoint)) ||
     !CUA_ENDPOINT_NAME_PATTERN.test(path.basename(endpoint))
   ) {
     throw new Error(`CUA embedded socket is outside the managed namespace: ${endpoint}`)
   }
+  if ([path.resolve(os.tmpdir()), '/tmp'].includes(path.dirname(endpoint))) return 'managed'
+  // A previous macOS launch could have used another TMPDIR. Absence permits retiring only
+  // the launch record. Never connect to, unlink, or terminate via an unmanaged endpoint.
+  if (
+    recoverFormerDirectory &&
+    platform === 'darwin' &&
+    !fs.lstatSync(endpoint, { throwIfNoEntry: false })
+  ) {
+    return 'absent'
+  }
+  throw new Error(`CUA embedded socket is outside the managed namespace: ${endpoint}`)
 }
 
 function parseDaemonPid(value: string | undefined): number | undefined {
@@ -372,8 +379,20 @@ export async function recoverStaleCuaLaunch(
   shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS
 ): Promise<void> {
   const endpoint = context.endpoint
-  assertManagedEndpoint(endpoint, platform)
+  if (!endpoint) throw new Error('CUA embedded launch context is missing its endpoint')
   const daemonPid = parseDaemonPid(context.daemonPid)
+  if (validateManagedEndpoint(endpoint, platform, true) === 'absent') {
+    if (daemonPid !== undefined) {
+      try {
+        process.kill(daemonPid, 0)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return
+        throw error
+      }
+      throw new Error('CUA stale daemon PID is still live; refusing unattested cleanup')
+    }
+    return
+  }
   try {
     const metadata = await dependencies.requestMetadata(endpoint, HANDSHAKE_ATTEMPT_TIMEOUT_MS)
     if (daemonPid === undefined) {
@@ -675,7 +694,7 @@ export class CuaEmbeddedRuntimeAdapter implements PluginRuntimeAdapterInstance {
   }
 
   private assertEndpointAvailable(endpoint: string): void {
-    assertManagedEndpoint(endpoint, this.options.platform)
+    validateManagedEndpoint(endpoint, this.options.platform)
     if (this.options.platform === 'win32') {
       return
     }

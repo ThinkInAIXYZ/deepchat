@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
-  appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile
+  cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile
 } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -132,11 +132,12 @@ describe('build-freefall-plugin-runtime', () => {
       } finally {
         await client.close()
       }
-      // Oversized requests with escaped "id" key or >256-char string ID still correlate errors.
-      const longId = `req-${'x'.repeat(300)}`
+      // Preserve the same request ID on either side of the request-size limit.
+      const longId = 'x'.repeat(4095)
+      const ping = { jsonrpc: '2.0', method: 'ping', id: longId }
       const oversizedLines = [
         `{"jsonrpc":"2.0","params":{"text":"${'a'.repeat(70_000)}"},"\\u0069d":"escaped-id"}`,
-        `{"jsonrpc":"2.0","id":"${longId}","params":{"text":"${'a'.repeat(70_000)}"}}`
+        JSON.stringify({ ...ping, params: { text: 'a'.repeat(70_000) } })
       ]
       const invalidRequests = [
         '[]',
@@ -146,6 +147,7 @@ describe('build-freefall-plugin-runtime', () => {
         )
       ]
       const lines = [
+        JSON.stringify(ping),
         ...oversizedLines,
         '{',
         ...invalidRequests,
@@ -162,6 +164,7 @@ describe('build-freefall-plugin-runtime', () => {
         .split('\n')
         .map((line) => JSON.parse(line) as { id: unknown; error?: { code: number } })
       expect(responses).toMatchObject([
+        { id: longId, result: {} },
         { id: 'escaped-id', error: { code: -32600 } },
         { id: longId, error: { code: -32600 } },
         { id: null, error: { code: -32700 } },
@@ -216,11 +219,25 @@ describe('build-freefall-plugin-runtime', () => {
       execFileSync(process.execPath, buildArgs, { env })
       expect((await stat(runtimeDir)).ino).toBe(originalInode)
 
-      await appendFile(path.join(sources, 'ComputerUse.swift'), '\n// changed input\n')
-      execFileSync(process.execPath, buildArgs, { env })
+      // Save a different source after fingerprinting, immediately before the real compiler runs.
+      const editedSource = path.join(sources, 'Edited.swift')
+      const saved = '// saved before the build\n'
+      await writeFile(editedSource, saved)
+      await writeFile(path.join(tempRoot, 'xcrun'), [
+        '#!/bin/sh',
+        'echo "#error(\\"saved during compilation\\")" > "$EDITED_SOURCE"',
+        'exec /usr/bin/xcrun "$@"'
+      ].join('\n'), { mode: 0o755 })
+      execFileSync(process.execPath, buildArgs, {
+        env: { ...env, EDITED_SOURCE: editedSource, PATH: `${tempRoot}:${process.env.PATH}` }
+      })
+      expect(await readFile(editedSource, 'utf8')).toContain('#error')
       expect(await readFile(fingerprintPath, 'utf8')).not.toBe(fingerprint)
       const rebuiltInode = (await stat(runtimeDir)).ino
       expect(rebuiltInode).not.toBe(originalInode)
+      await writeFile(editedSource, saved)
+      execFileSync(process.execPath, buildArgs, { env })
+      expect((await stat(runtimeDir)).ino).toBe(rebuiltInode)
 
       // Force the last publication rename to fail after the replacement runtime is in place.
       await rename(fingerprintPath, `${fingerprintPath}.saved`)

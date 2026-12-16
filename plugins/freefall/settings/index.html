@@ -42,9 +42,10 @@
             <p class="section-copy">
               macOS needs Screen Recording for window capture, plus Accessibility and Input
               Monitoring for input.
+              <span id="enable-first" hidden>Enable Freefall to check permissions.</span>
             </p>
           </div>
-          <button id="check" class="primary">Check Permissions</button>
+          <button id="check" class="primary" disabled>Check Permissions</button>
         </div>
         <div id="diagnostics-rows" class="diagnostics">
           <div class="row">
@@ -68,7 +69,7 @@
           <div class="runtime-actions">
             <button id="test-runtime" hidden>Test Runtime</button>
             <button id="retry-runtime" class="primary" hidden>Retry Runtime</button>
-            <button id="guide">Open Setup</button>
+            <button id="guide" disabled>Open Setup</button>
           </div>
         </div>
         <p id="message" class="message" role="status"></p>

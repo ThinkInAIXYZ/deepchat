@@ -329,6 +329,36 @@ export class ChildProcessRegistry {
     return records
   }
 
+  /** Retry a stop after the transport closed, when its original PID may have been reused. */
+  async terminateOwnedProcess(
+    subsystem: ChildProcessSubsystem,
+    recordId: string,
+    pid: number
+  ): Promise<boolean> {
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false
+    if (!this.isAlive(pid)) return true
+    let record: unknown
+    try {
+      record = JSON.parse(fs.readFileSync(this.recordPath(subsystem, recordId), 'utf-8'))
+    } catch {
+      return false
+    }
+    if (
+      !isLaunchRecord(record) ||
+      record.subsystem !== subsystem ||
+      record.recordId !== recordId ||
+      record.pid !== pid ||
+      record.ownerPid !== process.pid
+    )
+      return false
+    const observed = await this.observe(pid)
+    if (!observed.alive) return true
+    if (!Number.isFinite(record.startedAtMs) || !Number.isFinite(observed.startedAtMs)) return false
+    if (record.startedAtMs !== observed.startedAtMs) return true
+    if (!defaultChildProcessAttester(record, observed)) return false
+    return await this.terminate(pid, record)
+  }
+
   async reapStale(
     subsystem: ChildProcessSubsystem,
     options: ReapStaleChildProcessesOptions = {}
