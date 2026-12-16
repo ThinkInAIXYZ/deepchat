@@ -2,9 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 
+import {
+  FREEFALL_DARWIN_HELPER_APP_NAME,
+  FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME
+} from './freefall-macos-contract.mjs'
+import { isManifestTargetSupported } from './package-plugin.mjs'
+
 const OFFICIAL_PLUGIN_SOURCE = 'deepchat-official'
-const CUA_MANAGED_HELPER_APP = 'DeepChat Computer Use.app'
-const CUA_MANAGED_HELPER_EXECUTABLE = 'deepchat-cua-driver'
 
 function parseArgs(argv) {
   const args = {
@@ -81,31 +85,13 @@ function discoverOfficialPlugins() {
         if (manifest.source?.type !== OFFICIAL_PLUGIN_SOURCE) {
           return null
         }
-        return {
-          name: entry.name,
-          manifest,
-          platforms: manifest.engines?.platforms ?? [],
-          targets: manifest.engines?.targets ?? []
-        }
+        return { name: entry.name, manifest }
       } catch {
         return null
       }
     })
     .filter(Boolean)
     .sort((a, b) => a.name.localeCompare(b.name))
-}
-
-function isPluginSupported(plugin, targetPlatform, targetArch) {
-  const normalizedPlatform = String(targetPlatform).toLowerCase()
-  const normalizedArch = String(targetArch).toLowerCase()
-  const platforms = new Set(plugin.platforms.map((platform) => String(platform).toLowerCase()))
-  const aliases =
-    normalizedPlatform === 'darwin' ? ['darwin', 'macos', 'mac'] : [normalizedPlatform]
-  const targets = plugin.targets.map((target) => String(target).toLowerCase())
-  if (targets.length > 0) {
-    return aliases.some((platform) => targets.includes(`${platform}/${normalizedArch}`))
-  }
-  return aliases.some((platform) => platforms.has(platform))
 }
 
 function artifactBaseName(pluginId) {
@@ -131,7 +117,7 @@ function verifyArtifacts(options) {
   }
 
   const expected = selected.filter((plugin) =>
-    isPluginSupported(plugin, options.platform, options.arch)
+    isManifestTargetSupported(plugin.manifest, options.platform, options.arch)
   )
   if (expected.length === 0) {
     throw new Error(`No official plugins are expected for ${options.platform}/${options.arch}`)
@@ -147,23 +133,19 @@ function verifyArtifacts(options) {
   }
 }
 
-function stageCuaManagedHelper(pluginDir, targetPlatform, targetArch) {
-  if (targetPlatform !== 'darwin') {
-    return
-  }
-
-  const source = path.join(pluginDir, 'runtime', 'darwin', targetArch, CUA_MANAGED_HELPER_APP)
-  const executable = path.join(source, 'Contents', 'MacOS', CUA_MANAGED_HELPER_EXECUTABLE)
+function stageFreefallHelper(pluginDir, targetArch) {
+  const source = path.join(pluginDir, 'runtime', 'darwin', targetArch, FREEFALL_DARWIN_HELPER_APP_NAME)
+  const executable = path.join(source, 'Contents', 'MacOS', FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME)
   if (!existsSync(executable) || !statSync(executable).isFile()) {
-    throw new Error(`Missing CUA managed helper executable: ${executable}`)
+    throw new Error(`Missing Freefall helper executable: ${executable}`)
   }
 
   const outRoot = path.resolve('build', 'managed-helpers')
-  const target = path.join(outRoot, CUA_MANAGED_HELPER_APP)
+  const target = path.join(outRoot, FREEFALL_DARWIN_HELPER_APP_NAME)
   rmSync(target, { recursive: true, force: true })
   mkdirSync(outRoot, { recursive: true })
   cpSync(source, target, { recursive: true })
-  console.log(`Staged CUA managed helper: ${path.relative(process.cwd(), target)}`)
+  console.log(`Staged Freefall helper: ${path.relative(process.cwd(), target)}`)
 }
 
 try {
@@ -180,7 +162,10 @@ try {
     process.exit(0)
   }
 
-  const { pluginDir } = readPluginManifest(args.name)
+  const { pluginDir, manifest } = readPluginManifest(args.name)
+  if (!isManifestTargetSupported(manifest, args.platform, args.arch)) {
+    throw new Error(`Plugin ${manifest.id} does not support ${args.platform}/${args.arch}`)
+  }
 
   const nativeBuildScript = path.resolve(`scripts/build-${args.name}-plugin-runtime.mjs`)
   if (args.action === 'bundle' && existsSync(nativeBuildScript)) {
@@ -189,10 +174,6 @@ try {
     if (args.arch) buildArgs.push('--arch', args.arch)
     if (args.purpose) buildArgs.push('--purpose', args.purpose)
     execFileSync('node', buildArgs, { stdio: 'inherit' })
-  }
-
-  if (args.action === 'bundle' && args.name === 'cua') {
-    stageCuaManagedHelper(pluginDir, args.platform, args.arch)
   }
 
   const pkgArgs = [path.resolve('scripts/package-plugin.mjs')]
@@ -205,6 +186,9 @@ try {
   pkgArgs.push(pluginDir)
 
   execFileSync('node', pkgArgs, { stdio: 'inherit' })
+  if (args.action === 'bundle' && args.name === 'freefall') {
+    stageFreefallHelper(pluginDir, args.arch)
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)

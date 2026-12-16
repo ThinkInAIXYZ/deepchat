@@ -12,6 +12,7 @@ const terminateProcessTreeMock = vi.hoisted(() => vi.fn().mockResolvedValue(true
 const childProcessRegistryMock = vi.hoisted(() => ({
   record: vi.fn(),
   clear: vi.fn(),
+  terminateOwnedProcess: vi.fn(),
   reapStaleOnce: vi.fn().mockResolvedValue(null)
 }))
 
@@ -372,6 +373,38 @@ describe('McpClient Runtime Command Processing Tests', () => {
   })
 
   describe('Child process registry', () => {
+    it('reports an incomplete Freefall disconnect until its original helper is confirmed stopped', async () => {
+      const pid = 765
+      vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
+        this.stderr = { on: vi.fn() }
+        this.close = vi.fn().mockResolvedValue(undefined)
+        this.pid = pid
+      } as any)
+      const client = createMcpClient('freefall', {
+        type: 'stdio',
+        command: '/plugin/DeepChat Freefall',
+        args: [],
+        ownerPluginId: 'com.deepchat.plugins.freefall'
+      })
+      await client.connect()
+      const recordId = childProcessRegistryMock.record.mock.calls[0][0].recordId
+      childProcessRegistryMock.terminateOwnedProcess
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+      await expect(client.disconnect()).rejects.toThrow('shutdown is incomplete')
+      expect(client.isActive()).toBe(true)
+      await expect(client.connect()).rejects.toThrow('shutdown is incomplete')
+      expect(childProcessRegistryMock.clear).not.toHaveBeenCalled()
+      await expect(client.disconnect()).resolves.toBeUndefined()
+      expect(client.isActive()).toBe(false)
+      expect(childProcessRegistryMock.terminateOwnedProcess).toHaveBeenLastCalledWith(
+        'mcp-stdio',
+        recordId,
+        pid
+      )
+      expect(childProcessRegistryMock.clear).toHaveBeenCalledWith('mcp-stdio', recordId)
+    })
+
     it('keeps the record when process-tree termination is unconfirmed on disconnect', async () => {
       const pid = 765
       vi.mocked(StdioClientTransport).mockImplementationOnce(function (this: any) {
@@ -684,6 +717,22 @@ describe('McpClient Runtime Command Processing Tests', () => {
       ;(client as any).isConnected = true
       return client
     }
+
+    it('keeps private preview scope outside model-controlled tool arguments', async () => {
+      const call = vi.fn().mockResolvedValue({ content: [] })
+      const client = configureConnectedClient(call)
+      const args = { pid: 12, window_id: 34, include_screenshot: true }
+      const scope = 'a'.repeat(64)
+      await client.callTool('get_window_state', args, {
+        computerUseScope: scope,
+        computerUsePreview: true
+      })
+      expect(call.mock.calls[0][0]).toEqual({
+        name: 'get_window_state',
+        arguments: args,
+        _meta: { 'deepchat.dev/scope': scope, 'deepchat.dev/preview': true }
+      })
+    })
 
     it('rejects promptly when cancellation lands during connection setup', async () => {
       const sdkCallTool = vi.fn()

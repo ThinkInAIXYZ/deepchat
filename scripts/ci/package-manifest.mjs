@@ -6,10 +6,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { stringify } from 'yaml'
 
 import { validateAppleTeamId, validateStapledTicket } from '../apple-notarization.js'
 import { verifyDmgDistribution } from '../notarize-dmg.js'
-import { verifyCuaMacHelperDistribution } from './verify-cua-macos-helper.mjs'
+import { verifyFreefallMacHelperDistribution } from './verify-freefall-macos-helper.mjs'
 import {
   createDefaultPackageSizePolicy,
   DARWIN_DISTRIBUTION_CHECK_NAMES,
@@ -29,6 +30,8 @@ import { findRoleFile, inspectRegularFile, parseYamlObject } from './package-fil
 
 const execFileAsync = promisify(execFile)
 const COMMAND_OUTPUT_LIMIT = 4 * 1024 * 1024
+// electron-updater compares os.release() (Darwin), while the app bundle requires macOS 14.
+const MINIMUM_DARWIN_VERSION = '23.0.0'
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -143,7 +146,7 @@ export async function verifyMacZipDistribution(
     teamId,
     runCommand = execFileAsync,
     verifyMacApp = verifyMacAppDistribution,
-    verifyCuaMacHelper = verifyCuaMacHelperDistribution
+    verifyFreefallMacHelper = verifyFreefallMacHelperDistribution
   } = {}
 ) {
   const zipEntries = await runDistributionCommand(runCommand, '/usr/bin/unzip', ['-Z1', zipPath])
@@ -167,7 +170,7 @@ export async function verifyMacZipDistribution(
     if (appStat.isSymbolicLink() || !appStat.isDirectory()) {
       throw new Error('macOS updater ZIP root DeepChat.app must be a real application directory')
     }
-    await verifyCuaMacHelper(extractedAppPath, { teamId, runCommand })
+    await verifyFreefallMacHelper(extractedAppPath, { teamId, runCommand })
     await verifyMacApp(extractedAppPath, { teamId, runCommand })
   } catch (error) {
     verificationError = error
@@ -333,6 +336,9 @@ export function validateRawUpdateMetadata({
       metadata.stagingPercentage > 100)
   ) {
     throw new Error(`Updater metadata stagingPercentage is invalid for ${definition.id}`)
+  }
+  if (definition.platform === 'darwin' && metadata.minimumSystemVersion !== MINIMUM_DARWIN_VERSION) {
+    throw new Error(`${label} requires minimumSystemVersion ${MINIMUM_DARWIN_VERSION}`)
   }
   if (
     metadata.minimumSystemVersion !== undefined &&
@@ -570,7 +576,7 @@ export async function createPackageManifest({
   macAppPath,
   appleTeamId,
   verifyMacApp = verifyMacAppDistribution,
-  verifyCuaMacHelper = verifyCuaMacHelperDistribution,
+  verifyFreefallMacHelper = verifyFreefallMacHelperDistribution,
   verifyMacZip = verifyMacZipDistribution,
   verifyMacDmg = verifyDmgDistribution
 }) {
@@ -614,6 +620,13 @@ export async function createPackageManifest({
       roleDefinition.directory === 'metadata' ? metadataDirectory : filesDirectory
     const stagedPath = path.join(outputSubdirectory, discovered.name)
     await copyFile(discovered.path, stagedPath)
+    if (definition.platform === 'darwin' && roleDefinition.name === 'update-metadata') {
+      const metadata = parseYamlObject(await readFile(stagedPath, 'utf8'), discovered.name)
+      if (metadata.minimumSystemVersion === undefined) {
+        metadata.minimumSystemVersion = MINIMUM_DARWIN_VERSION
+        await writeFile(stagedPath, stringify(metadata))
+      }
+    }
     const staged = await inspectRegularFile(stagedPath, resolvedOutputDirectory)
     discoveredFiles.push({
       role: roleDefinition.name,
@@ -677,7 +690,7 @@ export async function createPackageManifest({
     const resolvedDmgPath = path.join(resolvedDistDirectory, dmg.name)
     const zip = discoveredFiles.find(({ role }) => role === 'updater-payload')
     const resolvedZipPath = path.join(resolvedOutputDirectory, zip.storagePath)
-    await verifyCuaMacHelper(resolvedAppPath, { teamId: appleTeamId })
+    await verifyFreefallMacHelper(resolvedAppPath, { teamId: appleTeamId })
     await verifyMacApp(resolvedAppPath, { teamId: appleTeamId })
     await verifyMacZip(resolvedZipPath, { teamId: appleTeamId })
     await verifyMacDmg(resolvedDmgPath, { teamId: appleTeamId })

@@ -86,6 +86,7 @@ describe('ComputerUsePreviewPresenter', () => {
     }
   }
 
+  let nextDispatchSequence = 0
   const call = (
     toolCallId: string,
     options: {
@@ -98,6 +99,7 @@ describe('ComputerUsePreviewPresenter', () => {
     conversationId: 'session-1',
     runId: options.runId ?? 'run-1',
     toolCallId,
+    dispatchSequence: ++nextDispatchSequence,
     toolName: options.toolName ?? 'get_window_state',
     args: {
       pid: options.pid ?? 12,
@@ -145,9 +147,11 @@ describe('ComputerUsePreviewPresenter', () => {
   it('allows post-click capture only for the eligible current non-dismissed target', async () => {
     const { presenter } = await setup()
     await presenter.setPreviewMode('session-1', 'eligible', 7)
+    const olderClick = call('delayed-outcome', { toolName: 'click' })
     presenter.started(call('snapshot'))
     const click = call('click', { toolName: 'click' })
 
+    expect(presenter.shouldCaptureAfterClick(olderClick)).toBe(false)
     expect(presenter.shouldCaptureAfterClick(click)).toBe(true)
     expect(
       presenter.shouldCaptureAfterClick(call('right-click', { toolName: 'right_click' }))
@@ -294,6 +298,84 @@ describe('ComputerUsePreviewPresenter', () => {
       )
     ).toHaveLength(1)
   })
+
+  it.each(['native-overlay', 'renderer-canvas'] as const)(
+    'shows the resting arrow and marks matching clicks on %s, including at the frame edges',
+    async (surface) => {
+      const { presenter, coordinator, windowPresenter } = await setup(surface)
+      await presenter.setPreviewMode('session-1', 'eligible', 7)
+      const bytes = await createPng()
+      const image = {
+        type: 'image' as const,
+        mimeType: 'image/png',
+        data: bytes.toString('base64')
+      }
+      const postedClick = { x: 5, y: 201, snapshotId: 's01234567' }
+      const evidence = { x: 5, y: 201, width: 960, height: 600, snapshot_id: 's01234567' }
+      const frameData = () =>
+        surface === 'native-overlay'
+          ? coordinator.present.mock.calls.map(([, data]) => data as Buffer)
+          : windowPresenter.sendToWindow.mock.calls.flatMap(([, , event]) => {
+              const frame = event as { name: string; payload: { data: Buffer } }
+              return frame.name === 'computerUse.preview.frame' ? [frame.payload.data] : []
+            })
+      const source = {
+        serverName: 'freefall-driver',
+        ownerPluginId: 'com.deepchat.plugins.freefall'
+      }
+      const observation = { ...call('observed'), source }
+      const initial = { ...observation, args: { ...observation.args, include_screenshot: true } }
+      presenter.started(initial)
+      presenter.completed(initial, {
+        toolCallId: initial.toolCallId,
+        content: [image],
+        structuredContent: {
+          ...initial.args,
+          width: 960,
+          height: 600,
+          snapshot_id: evidence.snapshot_id
+        },
+        _meta: {
+          'deepchat.dev/preview-pointer': { x: 5, y: 201, snapshot_id: evidence.snapshot_id }
+        }
+      })
+      await vi.waitFor(() => expect(frameData()).toHaveLength(1))
+      const [resting] = frameData()
+      const cases = [
+        { click: postedClick, metadata: evidence },
+        { click: postedClick, metadata: { ...evidence, snapshot_id: 's11111111' } },
+        { click: postedClick, metadata: { ...evidence, width: 480 } },
+        { click: undefined, metadata: evidence },
+        {
+          click: { ...postedClick, x: 959, y: 599 },
+          metadata: { ...evidence, x: 959, y: 599 }
+        }
+      ]
+      for (const [index, sample] of cases.entries()) {
+        const current = { ...call(`frame-${index}`), source, postedClick: sample.click }
+        presenter.started(current)
+        presenter.completed(current, {
+          toolCallId: current.toolCallId,
+          content: [image],
+          _meta: { 'deepchat.dev/preview-click': sample.metadata }
+        })
+        await vi.waitFor(() => expect(frameData()).toHaveLength(index + 2))
+      }
+      const frames = frameData().slice(1)
+      // These patches are on the arrow shaft, well outside the 7 px click ring.
+      const arrowPixels = (frame: Buffer, left: number, top: number) =>
+        sharp(frame).extract({ left, top, width: 4, height: 4 }).raw().toBuffer()
+      expect(Math.max(...(await arrowPixels(resting, 13, 116)))).toBeGreaterThan(220)
+      expect(Math.max(...(await arrowPixels(resting, 2, 92)))).toBeLessThan(80)
+      expect(Math.max(...(await arrowPixels(frames[0], 2, 92)))).toBeGreaterThan(220)
+      expect(Math.max(...(await arrowPixels(frames[0], 13, 116)))).toBeGreaterThan(220)
+      expect(Math.max(...(await arrowPixels(frames[1], 13, 116)))).toBeLessThan(80)
+      expect(Math.max(...(await arrowPixels(frames[4], 466, 281)))).toBeGreaterThan(220)
+      expect(frames[1]).toEqual(frames[2])
+      expect(frames[1]).toEqual(frames[3])
+      expect(image.data).toBe(bytes.toString('base64'))
+    }
+  )
 
   it('enforces image bounds without upscaling the last valid frame', async () => {
     const { presenter, windowPresenter } = await setup('renderer-canvas')

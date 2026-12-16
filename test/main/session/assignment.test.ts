@@ -263,7 +263,7 @@ describe('SessionAssignment', () => {
 
   it('owns permission, generation, orchestration, and disabled-tool settings', async () => {
     const harness = createHarness()
-    harness.sessions.getDisabledAgentTools.mockReturnValue(['read'])
+    harness.sessions.getDisabledAgentTools.mockReturnValue(['read', 'deepchat_mcp_cua_click'])
     harness.settings.getGenerationSettings.mockResolvedValue({ temperature: 0.7 })
 
     await expect(harness.coordinator.getPermissionMode('s1')).resolves.toBe('full_access')
@@ -274,7 +274,10 @@ describe('SessionAssignment', () => {
     await expect(
       harness.coordinator.updateSessionGenerationSettings('s1', { temperature: 0.2 })
     ).resolves.toEqual({ temperature: 0.2 })
-    await expect(harness.coordinator.getSessionDisabledAgentTools('s1')).resolves.toEqual(['read'])
+    await expect(harness.coordinator.getSessionDisabledAgentTools('s1')).resolves.toEqual([
+      'deepchat_mcp_freefall_click',
+      'read'
+    ])
     await expect(harness.coordinator.getOrchestrationPolicy('s1')).resolves.toBe('explicit')
     await expect(harness.coordinator.updateOrchestrationPolicy('s1', 'proactive')).resolves.toBe(
       'proactive'

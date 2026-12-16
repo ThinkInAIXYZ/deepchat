@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "Plugin ComputerUse của DeepChat được triển khai dựa trên dự án trycua/cua.",
+    "freefallDescription": "Freefall cho phép bạn chụp ảnh và tương tác với các cửa sổ trên macOS 14 trở lên.",
     "acpUnavailableTitle": "Plugin không khả dụng cho tác nhân ACP",
     "acpUnavailableDescription": "Tác nhân ACP quản lý công cụ và tiện ích mở rộng trong môi trường chạy riêng. Chọn một tác nhân DeepChat để sử dụng plugin.",
     "agentScopeUnsupported": "Tiện ích mở rộng theo từng tác nhân chỉ khả dụng cho tác nhân DeepChat.",

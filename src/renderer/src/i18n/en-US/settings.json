@@ -3082,6 +3082,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "DeepChat's ComputerUse plugin built on the trycua/cua project.",
+    "freefallDescription": "Freefall lets you take screenshots of windows and interact with them on macOS 14 or later.",
     "acpUnavailableTitle": "Plugins are unavailable for ACP agents",
     "acpUnavailableDescription": "ACP agents manage tools and extensions through their own runtime. Select a DeepChat agent to use Plugins.",
     "agentScopeUnsupported": "Agent-scoped extensions are only available for DeepChat agents.",

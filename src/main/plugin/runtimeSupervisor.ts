@@ -134,17 +134,16 @@ const parseLaunchContext = (value: unknown): PluginRuntimeLaunchContext | undefi
   return Object.freeze(Object.fromEntries(entries) as Record<string, string>)
 }
 
-const safetyKey = (registration: PluginOwnedServerRegistration): string =>
+type RuntimeIdentity = Pick<PluginOwnedServerRegistration, 'pluginId' | 'runtimeId' | 'serverName'>
+
+const safetyKey = (registration: RuntimeIdentity): string =>
   JSON.stringify([
     registration.pluginId,
     registration.runtimeId ?? registration.serverName,
     registration.serverName
   ])
 
-const parseSentinel = (
-  value: unknown,
-  registration: PluginOwnedServerRegistration
-): PluginRuntimeSentinel => {
+const parseSentinel = (value: unknown, registration: RuntimeIdentity): PluginRuntimeSentinel => {
   if (!isRecord(value) || !isRecord(value.fingerprint)) {
     throw new Error(
       `Plugin runtime safety evidence is corrupt for "${registration.serverName}"; runtime start is blocked`
@@ -200,6 +199,26 @@ const parseSentinel = (
     ...(launchContext ? { launchContext } : {}),
     recordedAt: value.recordedAt
   }
+}
+
+// Retired plugins no longer register with the supervisor, but a previous process may
+// have left an endpoint behind. Preserve the evidence if recovery fails or races a write.
+export async function retireRuntimeSentinel(
+  store: PluginRuntimeSafetyStore,
+  identity: RuntimeIdentity,
+  cleanup: (sentinel: PluginRuntimeSentinel) => Promise<void>
+): Promise<void> {
+  const key = safetyKey(identity)
+  const evidence = store.read(key)
+  if (evidence === undefined) return
+  const sentinel = parseSentinel(evidence, identity)
+  await cleanup(sentinel)
+  const current = store.read(key)
+  if (current === undefined) return
+  if (parseSentinel(current, identity).attemptId !== sentinel.attemptId) {
+    throw new Error(`Runtime safety evidence changed while retiring ${identity.serverName}`)
+  }
+  store.remove(key)
 }
 
 export class PluginRuntimeQuarantinedError extends Error {

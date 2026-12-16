@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, lstat, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { stringify } from 'yaml'
+import { parse, stringify } from 'yaml'
 
 import {
   comparePackageSize,
@@ -68,6 +69,44 @@ describe('CI package contract', () => {
     expect(SHA512_BASE64_PATTERN.test(Buffer.alloc(64).toString('base64'))).toBe(true)
   })
 
+  it('copies only matching official plugins from a mixed staging directory', async () => {
+    const requireBuilder = createRequire(import.meta.resolve('electron-builder'))
+    const { getFileMatchers, copyFiles } = requireBuilder('app-builder-lib/out/fileMatcher')
+    const { expandMacro } = requireBuilder('app-builder-lib/out/util/macroExpander')
+    const config = parse(await readFile('electron-builder.yml', 'utf8'))
+    const project = await mkdtemp(path.join(os.tmpdir(), 'deepchat-plugin-copies-'))
+    const staged = path.join(project, 'build', 'bundled-plugins')
+    const filename = (name: string, target: string) =>
+      `deepchat-plugin-${name}-${version}-${target}.dcplugin`
+    try {
+      await mkdir(staged, { recursive: true })
+      for (const { id } of TARGET_DEFINITIONS) {
+        for (const plugin of ['cua', 'freefall', 'feishu']) {
+          await writeFile(path.join(staged, filename(plugin, id)), '')
+        }
+        await writeFile(path.join(staged, `deepchat-plugin-feishu-0.1.0-${id}.dcplugin`), '')
+      }
+      for (const { id, platform, arch } of TARGET_DEFINITIONS) {
+        const configKey = platform === 'darwin' ? 'mac' : platform === 'win32' ? 'win' : 'linux'
+        const destination = path.join(project, 'dist', id)
+        const matchers = getFileMatchers(config, 'extraResources', destination, {
+          macroExpander: (pattern: string) => expandMacro(pattern, arch, { version }, { os: configKey }),
+          customBuildOptions: config[configKey],
+          globalOutDir: path.join(project, 'dist'),
+          defaultSrc: project
+        })
+        await copyFiles(matchers.filter((matcher: { from: string }) => matcher.from === staged))
+        const files = await readdir(path.join(destination, 'app.asar.unpacked', 'plugins'))
+        const plugins = ['feishu']
+        if (platform === 'darwin') plugins.push('freefall')
+        else if (id !== 'linux-arm64') plugins.push('cua')
+        expect(files.sort(), id).toEqual(plugins.map((name) => filename(name, id)).sort())
+      }
+    } finally {
+      await rm(project, { recursive: true, force: true })
+    }
+  })
+
   it('classifies shared and platform-owned package inputs with rule evidence', () => {
     expect(classifyPackageImpact(['electron-builder.yml'])).toEqual({
       required: true,
@@ -101,13 +140,20 @@ describe('CI package contract', () => {
       linux: false,
       macos: true
     })
-    for (const cuaMacosPath of [
-      'scripts/cua-macos-contract.mjs',
-      'scripts/ci/verify-cua-macos-helper.mjs',
+    expect(classifyPackageImpact(['plugins/cua/plugin.json'])).toMatchObject({
+      windows: true,
+      linux: true,
+      macos: false
+    })
+    for (const freefallMacosPath of [
+      'plugins/freefall/plugin.json',
+      'scripts/build-freefall-plugin-runtime.mjs',
+      'scripts/freefall-macos-contract.mjs',
+      'scripts/ci/verify-freefall-macos-helper.mjs',
       'scripts/macos-release-contract.mjs',
-      'scripts/sign-cua-helper.mjs'
+      'scripts/sign-macos-helper.mjs'
     ]) {
-      expect(classifyPackageImpact([cuaMacosPath])).toMatchObject({
+      expect(classifyPackageImpact([freefallMacosPath])).toMatchObject({
         required: true,
         windows: false,
         linux: false,
@@ -390,14 +436,14 @@ describe('CI package contract', () => {
       await mkdir(path.join(extractionRoot, 'DeepChat.app'))
       return { stdout: '', stderr: '' }
     })
-    const verifyCuaMacHelper = vi.fn(async () => {})
+    const verifyFreefallMacHelper = vi.fn(async () => {})
     const verifyMacApp = vi.fn(async () => {})
 
     await expect(
       verifyMacZipDistribution(zipPath, {
         teamId: 'Y7P5QLKLYG',
         runCommand,
-        verifyCuaMacHelper,
+        verifyFreefallMacHelper,
         verifyMacApp
       })
     ).resolves.toBe(true)
@@ -408,7 +454,7 @@ describe('CI package contract', () => {
     )
     expect(extractionRoot).not.toBe('')
     const extractedAppPath = path.join(extractionRoot, 'DeepChat.app')
-    expect(verifyCuaMacHelper).toHaveBeenCalledWith(extractedAppPath, {
+    expect(verifyFreefallMacHelper).toHaveBeenCalledWith(extractedAppPath, {
       teamId: 'Y7P5QLKLYG',
       runCommand
     })
@@ -420,7 +466,7 @@ describe('CI package contract', () => {
   })
 
   it('rejects updater ZIPs with an unexpected root payload', async () => {
-    const verifyCuaMacHelper = vi.fn(async () => {})
+    const verifyFreefallMacHelper = vi.fn(async () => {})
     const verifyMacApp = vi.fn(async () => {})
     let extractionRoot = ''
 
@@ -441,11 +487,11 @@ describe('CI package contract', () => {
           ])
           return { stdout: '', stderr: '' }
         },
-        verifyCuaMacHelper,
+        verifyFreefallMacHelper,
         verifyMacApp
       })
     ).rejects.toThrow(/exactly one root DeepChat.app/)
-    expect(verifyCuaMacHelper).not.toHaveBeenCalled()
+    expect(verifyFreefallMacHelper).not.toHaveBeenCalled()
     expect(verifyMacApp).not.toHaveBeenCalled()
     expect(extractionRoot).not.toBe('')
     await expect(lstat(extractionRoot)).rejects.toThrow()
@@ -1015,7 +1061,7 @@ describe('package manifest staging', () => {
   it('derives macOS ZIP evidence from the staged updater payload', async () => {
     const { zipName, smokePath, dimSmokePath } = await prepareMacPackage()
     const outputDirectory = path.join(tempDirectory, 'mac-output')
-    const verifyCuaMacHelper = vi.fn(async () => {})
+    const verifyFreefallMacHelper = vi.fn(async () => {})
     const verifyMacApp = vi.fn(async () => {})
     const verifyMacZip = vi.fn(async () => {})
     const verifyMacDmg = vi.fn(async () => {})
@@ -1032,7 +1078,7 @@ describe('package manifest staging', () => {
       actualSourceSha: sourceSha,
       macAppPath: '/tmp/DeepChat.app',
       appleTeamId: 'Y7P5QLKLYG',
-      verifyCuaMacHelper,
+      verifyFreefallMacHelper,
       verifyMacApp,
       verifyMacZip,
       verifyMacDmg
@@ -1041,8 +1087,10 @@ describe('package manifest staging', () => {
     expect(verifyMacZip).toHaveBeenCalledWith(path.join(outputDirectory, 'files', zipName), {
       teamId: 'Y7P5QLKLYG'
     })
+    const metadata = await readFile(path.join(outputDirectory, 'metadata/latest-mac.yml'), 'utf8')
+    expect(parse(metadata).minimumSystemVersion).toBe('23.0.0')
     expect(manifest.checks).toMatchObject({
-      cuaMacHelperDistribution: 'passed',
+      freefallMacHelperDistribution: 'passed',
       macAppDistribution: 'passed',
       macZipDistribution: 'passed',
       macDmgDistribution: 'passed'

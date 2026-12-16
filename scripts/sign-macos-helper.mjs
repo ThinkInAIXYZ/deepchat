@@ -135,8 +135,8 @@ async function prepareSigningKeychain({ cwd, env }) {
     }
   }
 
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'deepchat-cua-codesign-'))
-  const keychainFile = path.join(tempRoot, 'deepchat-cua.keychain')
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'deepchat-macos-codesign-'))
+  const keychainFile = path.join(tempRoot, 'deepchat-macos.keychain')
   const keychainPassword = randomBytes(32).toString('base64')
   const certificatePassword = env.CSC_KEY_PASSWORD ?? ''
   let existingKeychains = []
@@ -169,7 +169,7 @@ async function prepareSigningKeychain({ cwd, env }) {
       cleanupErrors.push(error)
     })
     if (cleanupErrors.length > 0) {
-      throw new AggregateError(cleanupErrors, 'Unable to fully clean the CUA signing keychain')
+      throw new AggregateError(cleanupErrors, 'Unable to fully clean the macOS signing keychain')
     }
   }
 
@@ -178,12 +178,12 @@ async function prepareSigningKeychain({ cwd, env }) {
     existingKeychains = await listUserKeychains()
     await runSensitiveSecurityCommand(
       ['create-keychain', '-p', keychainPassword, keychainFile],
-      'Unable to create the temporary CUA signing keychain'
+      'Unable to create the temporary macOS signing keychain'
     )
     keychainCreated = true
     await runSensitiveSecurityCommand(
       ['unlock-keychain', '-p', keychainPassword, keychainFile],
-      'Unable to unlock the temporary CUA signing keychain'
+      'Unable to unlock the temporary macOS signing keychain'
     )
     await run('/usr/bin/security', ['set-keychain-settings', keychainFile])
     await runSensitiveSecurityCommand(
@@ -197,7 +197,7 @@ async function prepareSigningKeychain({ cwd, env }) {
         '-P',
         certificatePassword
       ],
-      'Unable to import the CUA signing certificate'
+      'Unable to import the macOS signing certificate'
     )
     await runSensitiveSecurityCommand(
       [
@@ -209,7 +209,7 @@ async function prepareSigningKeychain({ cwd, env }) {
         keychainPassword,
         keychainFile
       ],
-      'Unable to configure access to the temporary CUA signing keychain'
+      'Unable to configure access to the temporary macOS signing keychain'
     )
     searchListChanged = true
     await run('/usr/bin/security', [
@@ -231,7 +231,7 @@ async function prepareSigningKeychain({ cwd, env }) {
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
-        'CUA signing keychain setup failed and cleanup was incomplete'
+        'macOS signing keychain setup failed and cleanup was incomplete'
       )
     }
     throw error
@@ -255,7 +255,7 @@ async function findDeveloperIdIdentity({ keychainFile, qualifier }) {
     )
   const match = identityLine?.match(/[A-Fa-f0-9]{40}/)
   if (!match) {
-    throw new Error('Unable to find a Developer ID Application identity for CUA helper signing')
+    throw new Error('Unable to find a Developer ID Application identity for macOS helper signing')
   }
 
   return match[0]
@@ -285,10 +285,10 @@ async function assertReleaseSignature(appPath) {
   const { stdout, stderr } = await run('/usr/bin/codesign', ['-dv', '--verbose=4', appPath])
   const details = `${stdout}\n${stderr}`
   if (!details.includes('Authority=Developer ID Application:')) {
-    throw new Error('CUA helper must be signed with a Developer ID Application certificate')
+    throw new Error('macOS helper must be signed with a Developer ID Application certificate')
   }
   if (!details.includes('Timestamp=')) {
-    throw new Error('CUA helper signature must include a secure timestamp')
+    throw new Error('macOS helper signature must include a secure timestamp')
   }
 }
 
@@ -299,15 +299,15 @@ function isCiEnvironment(env) {
   return value !== '' && value !== '0' && value !== 'false'
 }
 
-export function resolveCuaSigningPurpose(purpose, env = process.env) {
+export function resolveMacSigningPurpose(purpose, env = process.env) {
   if (purpose !== undefined && purpose !== null && typeof purpose !== 'string') {
-    throw new TypeError('CUA signing purpose must be a string')
+    throw new TypeError('macOS signing purpose must be a string')
   }
   const normalizedPurpose = purpose?.trim() ?? ''
   if (normalizedPurpose === '') {
     if (isCiEnvironment(env)) {
       throw new Error(
-        'CUA macOS packaging in CI requires an explicit distribution or verification purpose'
+        'macOS packaging in CI requires an explicit distribution or verification purpose'
       )
     }
     return DEVELOPMENT_SIGNING_PURPOSE
@@ -315,14 +315,14 @@ export function resolveCuaSigningPurpose(purpose, env = process.env) {
   return validateArtifactPurpose(normalizedPurpose)
 }
 
-export function validateCuaSigningContext({ purpose, env = process.env }) {
-  const resolvedPurpose = resolveCuaSigningPurpose(purpose, env)
+export function validateMacSigningContext({ purpose, env = process.env }) {
+  const resolvedPurpose = resolveMacSigningPurpose(purpose, env)
   const environmentPurpose = String(env.PACKAGE_PURPOSE ?? '').trim()
   if (environmentPurpose !== '') {
     const validatedEnvironmentPurpose = validateArtifactPurpose(environmentPurpose)
     if (validatedEnvironmentPurpose !== resolvedPurpose) {
       throw new Error(
-        `CUA signing purpose mismatch: argument=${resolvedPurpose}, PACKAGE_PURPOSE=${validatedEnvironmentPurpose}`
+        `macOS signing purpose mismatch: argument=${resolvedPurpose}, PACKAGE_PURPOSE=${validatedEnvironmentPurpose}`
       )
     }
   }
@@ -330,12 +330,12 @@ export function validateCuaSigningContext({ purpose, env = process.env }) {
   if (resolvedPurpose === 'distribution') {
     if (!releaseNotarizationEnabled) {
       throw new Error(
-        'CUA distribution signing requires build_for_release to enable release notarization'
+        'macOS distribution signing requires build_for_release to enable release notarization'
       )
     }
   } else if (releaseNotarizationEnabled) {
     throw new Error(
-      `CUA ${resolvedPurpose} signing must not enable release notarization`
+      `macOS ${resolvedPurpose} signing must not enable release notarization`
     )
   }
   return resolvedPurpose
@@ -363,11 +363,11 @@ export async function signMacHelper({
   appPath,
   entitlementsPath,
   purpose,
-  label = 'CUA helper',
+  label = 'macOS helper',
   cwd = process.cwd(),
   env = process.env
 }) {
-  const resolvedPurpose = validateCuaSigningContext({ purpose, env })
+  const resolvedPurpose = validateMacSigningContext({ purpose, env })
   if (resolvedPurpose !== 'distribution') {
     await signHelperAdHoc({ appPath, entitlementsPath })
     await verifyHelperSignature(appPath)
@@ -402,7 +402,7 @@ export async function signMacHelper({
     if (signingError) {
       throw new AggregateError(
         [signingError, cleanupError],
-        'CUA helper signing failed and keychain cleanup was incomplete'
+        'macOS helper signing failed and keychain cleanup was incomplete'
       )
     }
     throw cleanupError

@@ -1,4 +1,5 @@
 import { NOWLEDGE_PLUGIN_ID } from '@shared/types/nowledgeMemPlugin'
+import { FREEFALL_PLUGIN_ID } from '@shared/types/plugin'
 import { resolveMcpEnvironmentBinding } from './environmentBindings'
 import type { ProviderSettingsPort } from '@/provider/settings'
 import logger from '@shared/logger'
@@ -392,6 +393,7 @@ export class McpClient {
   }
 
   async connect(options: McpConnectOptions = {}): Promise<McpConnectResult> {
+    if (this.hasPendingHelperExit()) throw new Error('Freefall helper shutdown is incomplete')
     if (this.isConnected && this.client) {
       console.info(`MCP server ${this.serverName} is already running`)
       return 'connected'
@@ -843,16 +845,23 @@ export class McpClient {
   }
 
   async disconnect(): Promise<void> {
-    if (!this.client && !this.transport && !this.connectPromise) {
-      return
-    }
+    if (!this.isActive()) return
 
     this.connectAborted = true
-    this.emitServerStatusChanged('stopped', { phase: 'shutdown', reason: 'shutdown' })
+    if (this.serverConfig.ownerPluginId !== FREEFALL_PLUGIN_ID) {
+      this.emitServerStatusChanged('stopped', { phase: 'shutdown', reason: 'shutdown' })
+    }
 
     try {
       await this.internalDisconnect(undefined, 'shutdown')
     } catch (error) {
+      if (this.hasPendingHelperExit()) {
+        this.emitServerStatusChanged('failed', {
+          phase: 'shutdown',
+          reason: 'shutdown',
+          message: String(error)
+        })
+      }
       console.error(`Failed to disconnect from MCP server ${this.serverName}:`, error)
       throw error
     }
@@ -880,6 +889,11 @@ export class McpClient {
       } catch (error) {
         console.error(`Failed to close MCP transport:`, error)
       }
+    } else if (this.hasPendingHelperExit() && this.stdioPidForShutdown !== undefined) {
+      await this.terminateStdioProcessTreeAndClearRecord(
+        this.stdioPidForShutdown,
+        this.stdioRegistryRecordId
+      )
     }
 
     this.client = null
@@ -912,7 +926,13 @@ export class McpClient {
   ): Promise<boolean> {
     let terminated = false
     try {
-      terminated = await terminateProcessTreeByPid(pid, { graceMs: 2000 })
+      if (this.serverConfig.ownerPluginId === FREEFALL_PLUGIN_ID) {
+        terminated =
+          !!recordId &&
+          (await childProcessRegistry.terminateOwnedProcess('mcp-stdio', recordId, pid))
+      } else {
+        terminated = await terminateProcessTreeByPid(pid, { graceMs: 2000 })
+      }
     } catch (error) {
       console.error(`Failed to terminate MCP stdio process tree for ${this.serverName}:`, error)
     }
@@ -1469,8 +1489,15 @@ export class McpClient {
     return this.isConnected && !!this.client
   }
 
+  private hasPendingHelperExit(): boolean {
+    return (
+      this.serverConfig.ownerPluginId === FREEFALL_PLUGIN_ID &&
+      this.stdioPidForShutdown !== undefined
+    )
+  }
+
   isActive(): boolean {
-    return !!this.client || !!this.transport || !!this.connectPromise
+    return !!this.client || !!this.transport || !!this.connectPromise || this.hasPendingHelperExit()
   }
 
   getLifecycleStatus(): McpServerLifecycleStatus {
@@ -1486,6 +1513,7 @@ export class McpClient {
     statusReason: McpServerStatusReason = 'shutdown'
   ): Promise<void> {
     await this.cleanupResources()
+    if (this.hasPendingHelperExit()) throw new Error('Freefall helper shutdown is incomplete')
 
     const logMessage = reason
       ? `MCP service ${this.serverName} has been stopped due to ${reason}`
@@ -1499,7 +1527,12 @@ export class McpClient {
   async callTool(
     toolName: string,
     args: Record<string, unknown>,
-    options?: { signal?: AbortSignal; toolDefinition?: Tool }
+    options?: {
+      signal?: AbortSignal
+      toolDefinition?: Tool
+      computerUseScope?: string
+      computerUsePreview?: boolean
+    }
   ): Promise<ToolCallResult> {
     try {
       options?.signal?.throwIfAborted()
@@ -1512,7 +1545,15 @@ export class McpClient {
 
       const request = {
         name: toolName,
-        arguments: args
+        arguments: args,
+        ...(options?.computerUseScope
+          ? {
+              _meta: {
+                'deepchat.dev/scope': options.computerUseScope,
+                ...(options.computerUsePreview ? { 'deepchat.dev/preview': true } : {})
+              }
+            }
+          : {})
       }
       const toolDefinition =
         options?.toolDefinition?.outputSchema && this.getToolSchemaPolicy() === 'legacy'

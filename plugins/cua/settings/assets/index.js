@@ -3,7 +3,6 @@ const runtimeStateNode = document.getElementById('runtime-state')
 const runtimeVersionNode = document.getElementById('runtime-version')
 const runtimePlatformNode = document.getElementById('runtime-platform')
 const runtimeCommandNode = document.getElementById('runtime-command')
-const runtimeHelperAppNode = document.getElementById('runtime-helper-app')
 const mcpStateNode = document.getElementById('mcp-state')
 const diagnosticsTitleNode = document.getElementById('diagnostics-title')
 const diagnosticsRowsNode = document.getElementById('diagnostics-rows')
@@ -143,13 +142,6 @@ function renderDiagnostics(title, rows) {
 }
 
 function renderInitialDiagnostics(platform) {
-  if (platform === 'darwin') {
-    renderDiagnostics('macOS Permissions', [
-      { label: 'Accessibility', value: 'Run Check' },
-      { label: 'Screen Recording', value: 'Run Check' }
-    ])
-    return
-  }
   if (platform === 'win32') {
     renderDiagnostics('Windows Diagnostics', [
       { label: 'UI Automation', value: 'Run Check' },
@@ -209,14 +201,6 @@ function renderPermissionResult(data) {
   const platform = String(record.platform || currentPlatform)
   const diagnostics = asRecord(record.diagnostics)
 
-  if (platform === 'darwin') {
-    renderDiagnostics('macOS Permissions', [
-      { label: 'Accessibility', value: record.accessibility },
-      { label: 'Screen Recording', value: record.screenRecording }
-    ])
-    return
-  }
-
   if (platform === 'win32') {
     renderDiagnostics('Windows Diagnostics', [
       { label: 'UI Automation', value: record.uia },
@@ -252,11 +236,7 @@ function renderPermissionResult(data) {
 
 function updatePermissionMessage(data) {
   const record = asRecord(data)
-  const hasMissing =
-    isMissingPermission(record.accessibility) ||
-    isMissingPermission(record.screenRecording) ||
-    isMissingPermission(record.uia) ||
-    isMissingPermission(record.postMessage)
+  const hasMissing = isMissingPermission(record.uia) || isMissingPermission(record.postMessage)
 
   if (record.error) {
     setMessage(friendlyErrorMessage(record.error), 'warning', String(record.error))
@@ -279,7 +259,6 @@ async function refreshStatus() {
   setText(runtimeVersionNode, status.runtime?.version)
   setText(runtimePlatformNode, `${currentPlatform}/${currentArch}`)
   setText(runtimeCommandNode, status.runtime?.command)
-  setText(runtimeHelperAppNode, status.runtime?.helperAppPath || 'Not required on this platform')
   renderInitialDiagnostics(currentPlatform)
 
   const cuaMcp = status.mcpServers?.find((server) => server.serverId === 'cua-driver')

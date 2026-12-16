@@ -18,9 +18,9 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
-  CuaRuntimeIntegrityVerifier,
-  parseCuaRuntimeIntegrityDescriptor
-} from '@/plugin/cuaRuntimeIntegrity'
+  ComputerUseRuntimeIntegrityVerifier,
+  parseComputerUseRuntimeIntegrityDescriptor
+} from '@/plugin/computerUseRuntimeIntegrity'
 
 const tempRoots: string[] = []
 const execFileAsync = promisify(execFile)
@@ -59,7 +59,7 @@ const createLinuxFixture = async () => {
   await chmod(binaryPath, 0o755)
   await writeFile(catalogPath, '{"version":"0.14.1","tools":[]}\n')
   await writeFile(path.join(runtimeRoot, 'integrity.json'), '{}\n')
-  const descriptor = parseCuaRuntimeIntegrityDescriptor({
+  const descriptor = parseComputerUseRuntimeIntegrityDescriptor({
     schemaVersion: 1,
     pluginId: 'com.deepchat.plugins.cua',
     runtimeId: 'cua-driver',
@@ -77,7 +77,7 @@ const createLinuxFixture = async () => {
   return { pluginRoot, runtimeRoot, binaryPath, catalogPath, descriptor }
 }
 
-describe('CuaRuntimeIntegrityVerifier', () => {
+describe('ComputerUseRuntimeIntegrityVerifier', () => {
   afterEach(async () => {
     await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
   })
@@ -100,13 +100,13 @@ describe('CuaRuntimeIntegrityVerifier', () => {
     }
 
     expect(() =>
-      parseCuaRuntimeIntegrityDescriptor({
+      parseComputerUseRuntimeIntegrityDescriptor({
         ...base,
         runtimeRoot: '../runtime'
       })
     ).toThrow(/unsafe/)
     expect(() =>
-      parseCuaRuntimeIntegrityDescriptor({
+      parseComputerUseRuntimeIntegrityDescriptor({
         ...base,
         executablePaths: ['other']
       })
@@ -115,7 +115,7 @@ describe('CuaRuntimeIntegrityVerifier', () => {
 
   it('hard-blocks modified, linked, and unexpected executable artifacts', async () => {
     const modified = await createLinuxFixture()
-    const modifiedVerifier = new CuaRuntimeIntegrityVerifier({
+    const modifiedVerifier = new ComputerUseRuntimeIntegrityVerifier({
       pluginRoot: modified.pluginRoot,
       binaryPath: modified.binaryPath,
       platform: 'linux',
@@ -133,7 +133,7 @@ describe('CuaRuntimeIntegrityVerifier', () => {
     const linked = await createLinuxFixture()
     await rm(linked.catalogPath)
     await symlink('/dev/null', linked.catalogPath)
-    const linkedVerifier = new CuaRuntimeIntegrityVerifier({
+    const linkedVerifier = new ComputerUseRuntimeIntegrityVerifier({
       pluginRoot: linked.pluginRoot,
       binaryPath: linked.binaryPath,
       platform: 'linux',
@@ -147,7 +147,7 @@ describe('CuaRuntimeIntegrityVerifier', () => {
     const movedRuntimeRoot = `${linkedRoot.runtimeRoot}-real`
     await rename(linkedRoot.runtimeRoot, movedRuntimeRoot)
     await symlink(movedRuntimeRoot, linkedRoot.runtimeRoot, 'dir')
-    const linkedRootVerifier = new CuaRuntimeIntegrityVerifier({
+    const linkedRootVerifier = new ComputerUseRuntimeIntegrityVerifier({
       pluginRoot: linkedRoot.pluginRoot,
       binaryPath: path.join(linkedRoot.runtimeRoot, 'cua-driver'),
       platform: 'linux',
@@ -161,7 +161,7 @@ describe('CuaRuntimeIntegrityVerifier', () => {
     const extraExecutable = path.join(unexpected.runtimeRoot, 'extra-helper')
     await writeFile(extraExecutable, 'extra')
     await chmod(extraExecutable, 0o755)
-    const unexpectedVerifier = new CuaRuntimeIntegrityVerifier({
+    const unexpectedVerifier = new ComputerUseRuntimeIntegrityVerifier({
       pluginRoot: unexpected.pluginRoot,
       binaryPath: unexpected.binaryPath,
       platform: 'linux',
@@ -175,11 +175,13 @@ describe('CuaRuntimeIntegrityVerifier', () => {
   it.skipIf(process.platform !== 'darwin')(
     'verifies a real ad-hoc hardened signature and exact entitlement contract',
     async () => {
-      const pluginRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cua-signed-integrity-'))
+      const pluginRoot = await mkdtemp(
+        path.join(os.tmpdir(), 'deepchat-freefall-signed-integrity-')
+      )
       tempRoots.push(pluginRoot)
       const runtimeRoot = path.join(pluginRoot, 'runtime', 'darwin', process.arch)
-      const helperApp = path.join(runtimeRoot, 'DeepChat Computer Use.app')
-      const helperBinary = path.join(helperApp, 'Contents', 'MacOS', 'deepchat-cua-driver')
+      const helperApp = path.join(runtimeRoot, 'DeepChat Freefall.app')
+      const helperBinary = path.join(helperApp, 'Contents', 'MacOS', 'deepchat-freefall')
       const catalogPath = path.join(runtimeRoot, 'tool-catalog.json')
       await mkdir(path.dirname(helperBinary), { recursive: true })
       await copyFile('/usr/bin/true', helperBinary)
@@ -188,8 +190,8 @@ describe('CuaRuntimeIntegrityVerifier', () => {
         path.join(helperApp, 'Contents', 'Info.plist'),
         `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.deepchat.computeruse.helper</string>
-<key>CFBundleExecutable</key><string>deepchat-cua-driver</string>
+<key>CFBundleIdentifier</key><string>com.deepchat.freefall.helper</string>
+<key>CFBundleExecutable</key><string>deepchat-freefall</string>
 </dict></plist>
 `
       )
@@ -201,7 +203,7 @@ describe('CuaRuntimeIntegrityVerifier', () => {
           '--sign',
           '-',
           '--entitlements',
-          path.resolve('plugins/cua/build/entitlements.plist'),
+          path.resolve('plugins/freefall/build/entitlements.plist'),
           '--options',
           'runtime',
           '--timestamp=none',
@@ -210,23 +212,23 @@ describe('CuaRuntimeIntegrityVerifier', () => {
         { encoding: 'utf8' }
       )
       const files = {
-        ...(await collectFileHashes(helperApp, 'DeepChat Computer Use.app')),
+        ...(await collectFileHashes(helperApp, 'DeepChat Freefall.app')),
         'tool-catalog.json': await sha256(catalogPath)
       }
-      const descriptor = parseCuaRuntimeIntegrityDescriptor({
+      const descriptor = parseComputerUseRuntimeIntegrityDescriptor({
         schemaVersion: 1,
-        pluginId: 'com.deepchat.plugins.cua',
-        runtimeId: 'cua-driver',
+        pluginId: 'com.deepchat.plugins.freefall',
+        runtimeId: 'freefall',
         runtimeVersion: '0.14.1',
         target: `darwin/${process.arch}`,
         runtimeRoot: `runtime/darwin/${process.arch}`,
-        binaryPath: 'DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver',
+        binaryPath: 'DeepChat Freefall.app/Contents/MacOS/deepchat-freefall',
         catalogPath: 'tool-catalog.json',
         files,
-        executablePaths: ['DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver'],
+        executablePaths: ['DeepChat Freefall.app/Contents/MacOS/deepchat-freefall'],
         macos: {
-          bundlePath: 'DeepChat Computer Use.app',
-          bundleIdentifier: 'com.deepchat.computeruse.helper',
+          bundlePath: 'DeepChat Freefall.app',
+          bundleIdentifier: 'com.deepchat.freefall.helper',
           signatureType: 'ad-hoc',
           teamId: null,
           hardenedRuntime: true,
@@ -236,7 +238,7 @@ describe('CuaRuntimeIntegrityVerifier', () => {
           }
         }
       })
-      const verifier = new CuaRuntimeIntegrityVerifier({
+      const verifier = new ComputerUseRuntimeIntegrityVerifier({
         pluginRoot,
         binaryPath: helperBinary,
         platform: 'darwin',
@@ -248,6 +250,12 @@ describe('CuaRuntimeIntegrityVerifier', () => {
       await expect(verifier.verify()).resolves.toMatchObject({
         binarySha256: await sha256(helperBinary)
       })
+      expect(() =>
+        parseComputerUseRuntimeIntegrityDescriptor({
+          ...descriptor,
+          macos: { ...descriptor.macos, bundleIdentifier: 'com.deepchat.computeruse.helper' }
+        })
+      ).toThrow('wrong helper identity')
     }
   )
 })

@@ -14,14 +14,14 @@ import { promisify } from 'node:util'
 
 import { validateAppleTeamId } from '../apple-notarization.js'
 import {
-  CUA_DARWIN_ALLOWED_ENTITLEMENTS,
-  CUA_DARWIN_HELPER_APP_NAME,
-  CUA_DARWIN_HELPER_BUNDLE_IDENTIFIER,
-  CUA_DARWIN_HELPER_EXECUTABLE_NAME,
+  FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS,
+  FREEFALL_DARWIN_HELPER_APP_NAME,
+  FREEFALL_DARWIN_HELPER_BUNDLE_IDENTIFIER,
+  FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME,
   findDisallowedDarwinLoadPaths,
   parseDarwinLinkedLibraries,
   parseDarwinRpaths
-} from '../cua-macos-contract.mjs'
+} from '../freefall-macos-contract.mjs'
 
 const execFileAsync = promisify(execFile)
 const COMMAND_OUTPUT_LIMIT = 4 * 1024 * 1024
@@ -47,62 +47,62 @@ function commandOutput(result) {
   return `${result?.stdout ?? ''}\n${result?.stderr ?? ''}`
 }
 
-export function assertCuaDeveloperIdMetadata(result) {
+export function assertFreefallDeveloperIdMetadata(result) {
   const details = commandOutput(result)
   if (!/^Authority=Developer ID Application:/m.test(details)) {
-    throw new Error('CUA macOS helper is not signed with a Developer ID Application certificate')
+    throw new Error('Freefall macOS helper is not signed with a Developer ID Application certificate')
   }
   const timestamp = details.match(/^Timestamp=(.+)$/m)?.[1]?.trim()
   if (!timestamp || timestamp.toLowerCase() === 'none') {
-    throw new Error('CUA macOS helper Developer ID signature does not contain a secure timestamp')
+    throw new Error('Freefall macOS helper Developer ID signature does not contain a secure timestamp')
   }
   if (!/^CodeDirectory\b.*\bflags=.*\([^)]*\bruntime\b[^)]*\)/m.test(details)) {
-    throw new Error('CUA macOS helper signature does not enable hardened runtime')
+    throw new Error('Freefall macOS helper signature does not enable hardened runtime')
   }
   const identifier = details.match(/^Identifier=(.+)$/m)?.[1]?.trim()
-  if (identifier !== CUA_DARWIN_HELPER_BUNDLE_IDENTIFIER) {
+  if (identifier !== FREEFALL_DARWIN_HELPER_BUNDLE_IDENTIFIER) {
     throw new Error(
-      `CUA macOS helper bundle identifier mismatch: ${identifier || '<missing>'}`
+      `Freefall macOS helper bundle identifier mismatch: ${identifier || '<missing>'}`
     )
   }
 }
 
-export function assertCuaEntitlements(entitlements) {
+export function assertFreefallEntitlements(entitlements) {
   if (!entitlements || typeof entitlements !== 'object' || Array.isArray(entitlements)) {
-    throw new Error('CUA macOS helper entitlements must be a dictionary')
+    throw new Error('Freefall macOS helper entitlements must be a dictionary')
   }
 
-  const expectedKeys = Object.keys(CUA_DARWIN_ALLOWED_ENTITLEMENTS).sort()
+  const expectedKeys = Object.keys(FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS).sort()
   const actualKeys = Object.keys(entitlements).sort()
   const keysMatch =
     expectedKeys.length === actualKeys.length &&
     expectedKeys.every((key, index) => key === actualKeys[index])
   const valuesMatch = expectedKeys.every(
-    (key) => entitlements[key] === CUA_DARWIN_ALLOWED_ENTITLEMENTS[key]
+    (key) => entitlements[key] === FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS[key]
   )
   if (!keysMatch || !valuesMatch) {
     throw new Error(
-      `CUA macOS helper entitlements must exactly match ${JSON.stringify(CUA_DARWIN_ALLOWED_ENTITLEMENTS)}, received ${JSON.stringify(entitlements)}`
+      `Freefall macOS helper entitlements must exactly match ${JSON.stringify(FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS)}, received ${JSON.stringify(entitlements)}`
     )
   }
 }
 
-export function assertCuaMachOLoadPaths(inspections) {
+export function assertFreefallMachOLoadPaths(inspections) {
   if (!Array.isArray(inspections) || inspections.length === 0) {
-    throw new Error('CUA macOS helper does not contain an inspectable Mach-O executable')
+    throw new Error('Freefall macOS helper does not contain an inspectable Mach-O executable')
   }
 
   for (const inspection of inspections) {
     const disallowedRpaths = findDisallowedDarwinLoadPaths(inspection.rpaths)
     if (disallowedRpaths.length > 0) {
       throw new Error(
-        `CUA Mach-O contains non-system RPATHs (${disallowedRpaths.join(', ')}): ${inspection.filePath}`
+        `Freefall Mach-O contains non-system RPATHs (${disallowedRpaths.join(', ')}): ${inspection.filePath}`
       )
     }
     const disallowedLibraries = findDisallowedDarwinLoadPaths(inspection.linkedLibraries)
     if (disallowedLibraries.length > 0) {
       throw new Error(
-        `CUA Mach-O contains non-system linked libraries (${disallowedLibraries.join(', ')}): ${inspection.filePath}`
+        `Freefall Mach-O contains non-system linked libraries (${disallowedLibraries.join(', ')}): ${inspection.filePath}`
       )
     }
   }
@@ -144,25 +144,25 @@ async function collectRegularFiles(directory, bundleRootRealPath) {
       try {
         resolvedTarget = await realpath(entryPath)
       } catch {
-        throw new Error(`CUA macOS helper contains a broken symbolic link: ${entryPath}`)
+        throw new Error(`Freefall macOS helper contains a broken symbolic link: ${entryPath}`)
       }
       if (!isContainedPath(bundleRootRealPath, resolvedTarget)) {
         throw new Error(
-          `CUA macOS helper symbolic link escapes the bundle: ${entryPath} -> ${resolvedTarget}`
+          `Freefall macOS helper symbolic link escapes the bundle: ${entryPath} -> ${resolvedTarget}`
         )
       }
     } else {
-      throw new Error(`CUA macOS helper contains an unsupported file type: ${entryPath}`)
+      throw new Error(`Freefall macOS helper contains an unsupported file type: ${entryPath}`)
     }
   }
   return files
 }
 
-export async function extractCuaEntitlements(
+export async function extractFreefallEntitlements(
   helperAppPath,
   { runCommand = execFileAsync } = {}
 ) {
-  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cua-entitlements-'))
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-freefall-entitlements-'))
   const entitlementsPath = path.join(tempRoot, 'entitlements.plist')
   try {
     await runCommandWithOutput(runCommand, '/usr/bin/codesign', [
@@ -176,10 +176,10 @@ export async function extractCuaEntitlements(
     try {
       entitlementBytes = await readFile(entitlementsPath)
     } catch {
-      throw new Error('CUA macOS helper signature does not contain entitlements')
+      throw new Error('Freefall macOS helper signature does not contain entitlements')
     }
     if (entitlementBytes.length === 0) {
-      throw new Error('CUA macOS helper signature does not contain entitlements')
+      throw new Error('Freefall macOS helper signature does not contain entitlements')
     }
     const result = await runCommandWithOutput(runCommand, '/usr/bin/plutil', [
       '-convert',
@@ -195,18 +195,18 @@ export async function extractCuaEntitlements(
   }
 }
 
-export async function inspectCuaHelperBundle(
+export async function inspectFreefallHelperBundle(
   helperAppPath,
   {
     runCommand = execFileAsync,
-    readEntitlements = extractCuaEntitlements
+    readEntitlements = extractFreefallEntitlements
   } = {}
 ) {
   const helperExecutablePath = path.join(
     helperAppPath,
     'Contents',
     'MacOS',
-    CUA_DARWIN_HELPER_EXECUTABLE_NAME
+    FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME
   )
   for (const directory of [
     helperAppPath,
@@ -215,20 +215,20 @@ export async function inspectCuaHelperBundle(
   ]) {
     const directoryStat = await lstat(directory)
     if (directoryStat.isSymbolicLink()) {
-      throw new Error(`CUA macOS helper directory must not be a symbolic link: ${directory}`)
+      throw new Error(`Freefall macOS helper directory must not be a symbolic link: ${directory}`)
     }
     if (!directoryStat.isDirectory()) {
-      throw new Error(`CUA macOS helper path is not a directory: ${directory}`)
+      throw new Error(`Freefall macOS helper path is not a directory: ${directory}`)
     }
   }
   const executableStat = await lstat(helperExecutablePath)
   if (executableStat.isSymbolicLink()) {
     throw new Error(
-      `CUA macOS helper executable must not be a symbolic link: ${helperExecutablePath}`
+      `Freefall macOS helper executable must not be a symbolic link: ${helperExecutablePath}`
     )
   }
   if (!executableStat.isFile()) {
-    throw new Error(`CUA macOS helper executable is not a regular file: ${helperExecutablePath}`)
+    throw new Error(`Freefall macOS helper executable is not a regular file: ${helperExecutablePath}`)
   }
 
   const entitlements = await readEntitlements(helperAppPath, { runCommand })
@@ -254,25 +254,25 @@ export async function inspectCuaHelperBundle(
   }
 
   if (!inspections.some(({ filePath }) => filePath === helperExecutablePath)) {
-    throw new Error(`CUA macOS helper executable is not Mach-O: ${helperExecutablePath}`)
+    throw new Error(`Freefall macOS helper executable is not Mach-O: ${helperExecutablePath}`)
   }
   return { entitlements, inspections }
 }
 
-export async function verifyCuaMacHelperDistribution(
+export async function verifyFreefallMacHelperDistribution(
   macAppPath,
   {
     teamId,
     runCommand = execFileAsync,
-    inspectBundle = inspectCuaHelperBundle
+    inspectBundle = inspectFreefallHelperBundle
   } = {}
 ) {
-  const validatedTeamId = validateAppleTeamId(teamId, 'CUA helper Team ID')
+  const validatedTeamId = validateAppleTeamId(teamId, 'Freefall helper Team ID')
   const helperAppPath = path.join(
     macAppPath,
     'Contents',
     'Helpers',
-    CUA_DARWIN_HELPER_APP_NAME
+    FREEFALL_DARWIN_HELPER_APP_NAME
   )
   const teamRequirement =
     `=anchor apple generic and certificate leaf[subject.OU] = "${validatedTeamId}"`
@@ -289,7 +289,7 @@ export async function verifyCuaMacHelperDistribution(
     '--verbose=4',
     helperAppPath
   ])
-  assertCuaDeveloperIdMetadata(metadata)
+  assertFreefallDeveloperIdMetadata(metadata)
   await runCommandWithOutput(runCommand, '/usr/bin/codesign', [
     '--verify',
     '--strict',
@@ -299,8 +299,8 @@ export async function verifyCuaMacHelperDistribution(
   ])
 
   const { entitlements, inspections } = await inspectBundle(helperAppPath, { runCommand })
-  assertCuaEntitlements(entitlements)
-  assertCuaMachOLoadPaths(inspections)
+  assertFreefallEntitlements(entitlements)
+  assertFreefallMachOLoadPaths(inspections)
   for (const { filePath } of inspections) {
     await runCommandWithOutput(runCommand, '/usr/bin/codesign', [
       '--verify',

@@ -22,6 +22,7 @@ export interface DimProductToolDefinition {
     | 'execute_process'
     | 'network'
     | 'session'
+    | 'computer_use'
     | 'product_approval'
   metadata?: JsonObject
 }

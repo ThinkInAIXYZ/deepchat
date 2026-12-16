@@ -11,6 +11,7 @@ import type {
 } from '@shared/types/computerUse'
 import type { IComputerUsePreviewPresenter, IWindowPresenter } from '@shared/types/desktop'
 import type { MCPImageContent, MCPToolResponse } from '@shared/types/mcp'
+import { FREEFALL_PLUGIN_ID } from '@shared/types/plugin'
 import type { ComputerUsePreviewCall, ComputerUsePreviewObserver } from '@/mcp/toolManager'
 import {
   AgentPreviewCoordinator,
@@ -29,6 +30,7 @@ type ComputerUseFrame = {
 type PendingSnapshot = {
   call: ComputerUsePreviewCall
   image: MCPImageContent
+  pointer?: { x: number; y: number; width: number; height: number; clicked: boolean }
   epoch: number
   claimSequence: number
 }
@@ -41,6 +43,7 @@ type ComputerUsePreviewState = {
   runId: string | null
   toolCallId: string | null
   toolCallEpoch: number
+  dispatchSequence: number
   pid: number | null
   targetWindowId: number | null
   epoch: number
@@ -103,6 +106,7 @@ export class ComputerUsePreviewPresenter
       state.runId === call.runId &&
       state.pid === pid &&
       state.targetWindowId === targetWindowId &&
+      call.dispatchSequence > state.dispatchSequence &&
       state.dismissedRunId !== call.runId
     )
   }
@@ -139,6 +143,7 @@ export class ComputerUsePreviewPresenter
 
     state.runId = call.runId
     state.toolCallId = call.toolCallId
+    state.dispatchSequence = call.dispatchSequence
     state.toolCallEpoch = state.epoch
     state.pid = pid
     state.targetWindowId = targetWindowId
@@ -177,9 +182,51 @@ export class ComputerUsePreviewPresenter
     this.enqueueSnapshot(state, {
       call,
       image,
+      pointer: this.readPointer(call, result),
       epoch: state.epoch,
       claimSequence: state.claimSequence
     })
+  }
+
+  private readPointer(
+    call: ComputerUsePreviewCall,
+    result: MCPToolResponse
+  ): PendingSnapshot['pointer'] {
+    if (call.source.ownerPluginId !== FREEFALL_PLUGIN_ID) return
+    const posted = call.postedClick
+    if (posted) {
+      // A newer action can supersede a click while its private image is in flight.
+      const click = result._meta?.['deepchat.dev/preview-click']
+      if (
+        click?.snapshot_id === posted.snapshotId &&
+        click.x === posted.x &&
+        click.y === posted.y
+      ) {
+        return { x: posted.x, y: posted.y, width: click.width, height: click.height, clicked: true }
+      }
+      return
+    }
+    const pointer = result._meta?.['deepchat.dev/preview-pointer']
+    const fields = result.structuredContent as Record<string, unknown> | undefined
+    if (
+      call.args.include_screenshot === true &&
+      typeof pointer?.snapshot_id === 'string' &&
+      fields &&
+      fields.snapshot_id === pointer.snapshot_id &&
+      fields.pid === call.args.pid &&
+      fields.window_id === call.args.window_id &&
+      typeof fields.width === 'number' &&
+      typeof fields.height === 'number'
+    ) {
+      return {
+        x: pointer.x,
+        y: pointer.y,
+        width: fields.width,
+        height: fields.height,
+        clicked: false
+      }
+    }
+    return undefined
   }
 
   failed(_call: ComputerUsePreviewCall, _error: unknown): void {}
@@ -271,6 +318,7 @@ export class ComputerUsePreviewPresenter
       runId: null,
       toolCallId: null,
       toolCallEpoch: 0,
+      dispatchSequence: 0,
       pid: null,
       targetWindowId: null,
       epoch: 0,
@@ -397,13 +445,45 @@ export class ComputerUsePreviewPresenter
         throw new Error('unsupported image metadata')
       }
 
+      const scale = Math.min(
+        1,
+        FRAME_MAX_WIDTH / metadata.width,
+        FRAME_MAX_HEIGHT / metadata.height
+      )
+      const width = Math.max(1, Math.round(metadata.width * scale))
+      const height = Math.max(1, Math.round(metadata.height * scale))
+      image.resize(width, height, { fit: 'fill' })
+      const hotspot = snapshot.pointer
+      if (
+        hotspot &&
+        hotspot.width === metadata.width &&
+        hotspot.height === metadata.height &&
+        Number.isSafeInteger(hotspot.x) &&
+        hotspot.x >= 0 &&
+        hotspot.x < hotspot.width &&
+        Number.isSafeInteger(hotspot.y) &&
+        hotspot.y >= 0 &&
+        hotspot.y < hotspot.height
+      ) {
+        // Draw only on the resized PiP frame. The source JPEG remains the model's observation.
+        const cx = ((hotspot.x + 0.5) * width) / hotspot.width
+        const cy = ((hotspot.y + 0.5) * height) / hotspot.height
+        // Point at the same pixel from inside the frame when the click is near an edge.
+        const directionX = width - cx < 23 && cx > width / 2 ? -1 : 1
+        const directionY = height - cy < 26 && cy > height / 2 ? -1 : 1
+        const ring = hotspot.clicked
+          ? '<circle r="7" stroke="white" stroke-width="4"/><circle r="7" stroke="#087dff" stroke-width="2"/>'
+          : ''
+        const pointer =
+          Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+          <g transform="translate(${cx} ${cy}) scale(${directionX} ${directionY})" fill="none">
+            ${ring}<path d="M0 0 L2 19 L7 13 L12 22 L16 20 L11 11 L19 11 Z"
+              fill="#087dff" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+          </g>
+        </svg>`)
+        image.composite([{ input: pointer }])
+      }
       const transformed = await image
-        .resize({
-          width: FRAME_MAX_WIDTH,
-          height: FRAME_MAX_HEIGHT,
-          fit: 'inside',
-          withoutEnlargement: true
-        })
         .jpeg({ quality: JPEG_QUALITY })
         .toBuffer({ resolveWithObject: true })
       if (

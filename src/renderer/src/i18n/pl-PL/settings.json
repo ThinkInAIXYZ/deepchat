@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "Wtyczka ComputerUse DeepChat zaimplementowana na podstawie projektu trycua/cua.",
+    "freefallDescription": "Freefall umożliwia robienie zrzutów ekranu poszczególnych okien i obsługę tych okien w systemie macOS 14 lub nowszym.",
     "acpUnavailableTitle": "Wtyczki nie są dostępne dla agentów ACP",
     "acpUnavailableDescription": "Agenci ACP zarządzają narzędziami i rozszerzeniami we własnym środowisku uruchomieniowym. Wybierz agenta DeepChat, aby korzystać z wtyczek.",
     "agentScopeUnsupported": "Rozszerzenia na poziomie agenta są dostępne tylko dla agentów DeepChat.",

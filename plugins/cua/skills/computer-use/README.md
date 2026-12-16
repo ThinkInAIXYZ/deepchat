@@ -33,8 +33,6 @@ typed `browser_*` tools. The legacy `page` tool is compatibility-only.
 
 Supported bundled targets:
 
-- `darwin/arm64`
-- `darwin/x64`
 - `win32/x64`
 - `win32/arm64`
 - `linux/x64`

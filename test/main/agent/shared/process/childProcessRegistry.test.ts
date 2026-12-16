@@ -81,6 +81,33 @@ describe('ChildProcessRegistry', () => {
     fs.rmSync(rootDir, { recursive: true, force: true })
   })
 
+  it('only retries termination of its own attested launch and recognizes PID reuse', async () => {
+    const record = makeRecord({ subsystem: 'mcp-stdio', ownerPid: process.pid })
+    const check = () =>
+      registry.terminateOwnedProcess(record.subsystem, record.recordId, record.pid)
+    expect(await check()).toBe(true)
+    alivePids.add(record.pid)
+    expect(await check()).toBe(false)
+    writeRecord(record.subsystem, record)
+    expect(await check()).toBe(false)
+    observations.set(record.pid, { alive: true, startedAtMs: 10_000, commandLine: 'different' })
+    expect(await check()).toBe(true)
+    observations.set(record.pid, {
+      alive: true,
+      startedAtMs: record.startedAtMs,
+      commandLine: 'different'
+    })
+    expect(await check()).toBe(false)
+    expect(terminate).not.toHaveBeenCalled()
+    observations.set(record.pid, {
+      alive: true,
+      startedAtMs: record.startedAtMs,
+      commandLine: record.commandLine.join(' ')
+    })
+    expect(await check()).toBe(true)
+    expect(terminate).toHaveBeenCalledWith(record.pid, record)
+  })
+
   it('accepts a Windows creation time ahead of the clock only with the original child', async () => {
     const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'])
     await once(child, 'spawn')

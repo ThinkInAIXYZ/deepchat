@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Freefall</title>
+    <link rel="stylesheet" href="./assets/index.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div>
+          <p class="eyebrow">Official Runtime Plugin</p>
+          <h1>Freefall</h1>
+        </div>
+        <span id="plugin-state" class="state state-muted">Loading</span>
+      </header>
+
+      <section class="summary-grid" aria-label="Runtime status">
+        <div class="summary-item">
+          <span>Runtime</span>
+          <strong id="runtime-state">Unknown</strong>
+        </div>
+        <div class="summary-item">
+          <span>MCP</span>
+          <strong id="mcp-state">Unknown</strong>
+        </div>
+        <div class="summary-item">
+          <span>Platform</span>
+          <strong id="runtime-platform">Unknown</strong>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-heading">
+          <div>
+            <div class="section-title" id="diagnostics-title">macOS Permissions</div>
+            <p class="section-copy">
+              macOS needs Screen Recording for window capture, plus Accessibility and Input
+              Monitoring for input.
+              <span id="enable-first" hidden>Enable Freefall to check permissions.</span>
+            </p>
+          </div>
+          <button id="check" class="primary" disabled>Check Permissions</button>
+        </div>
+        <div id="diagnostics-rows" class="diagnostics">
+          <div class="row">
+            <span>Accessibility</span><strong id="accessibility">Run Check</strong>
+          </div>
+          <div class="row">
+            <span>Screen Recording</span><strong id="screen-recording">Run Check</strong>
+          </div>
+          <div class="row">
+            <span>Input Monitoring</span><strong id="input-monitoring">Run Check</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-heading">
+          <div>
+            <div class="section-title">Permission Setup</div>
+            <p class="section-copy">Review permissions for DeepChat Freefall in System Settings.</p>
+          </div>
+          <div class="runtime-actions">
+            <button id="test-runtime" hidden>Test Runtime</button>
+            <button id="retry-runtime" class="primary" hidden>Retry Runtime</button>
+            <button id="guide" disabled>Open Setup</button>
+          </div>
+        </div>
+        <p id="message" class="message" role="status"></p>
+        <details id="message-detail" class="details message-detail" hidden>
+          <summary>Message details</summary>
+          <pre id="message-detail-text"></pre>
+        </details>
+      </section>
+
+      <details class="panel details" id="technical-details">
+        <summary>Technical Details</summary>
+        <div class="row">
+          <span>Version</span>
+          <strong id="runtime-version">Unknown</strong>
+        </div>
+        <div class="row">
+          <span>Runtime Bundle</span>
+          <code id="runtime-helper-app">Unknown</code>
+        </div>
+        <div class="row">
+          <span>Command</span>
+          <code id="runtime-command">Unknown</code>
+        </div>
+      </details>
+
+      <footer class="footer">
+        <a id="project-link" href="https://github.com/walidboulanouar/freefall"
+          >walidboulanouar/freefall</a
+        >
+        <button id="disable" class="danger">Disable Plugin</button>
+      </footer>
+    </main>
+    <script src="./assets/index.js"></script>
+  </body>
+</html>

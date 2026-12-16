@@ -18,10 +18,10 @@ vi.mock('node:child_process', () => ({
 }))
 
 const loadSigner = async () => {
-  return await import('../../../scripts/sign-cua-helper.mjs')
+  return await import('../../../scripts/sign-macos-helper.mjs')
 }
 
-describe('sign-cua-helper', () => {
+describe('sign-macos-helper', () => {
   let tmpDir: string
 
   beforeEach(async () => {
@@ -47,7 +47,7 @@ describe('sign-cua-helper', () => {
       }
       return { stdout: '', stderr: '' }
     })
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cua-sign-test-'))
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'deepchat-macos-sign-test-'))
   })
 
   afterEach(async () => {
@@ -59,7 +59,7 @@ describe('sign-cua-helper', () => {
 
     await expect(
       signMacHelper({
-        appPath: path.join(tmpDir, 'DeepChat Computer Use.app'),
+        appPath: path.join(tmpDir, 'DeepChat Freefall.app'),
         entitlementsPath: path.join(tmpDir, 'entitlements.plist'),
         purpose: 'verification',
         cwd: tmpDir,
@@ -79,7 +79,7 @@ describe('sign-cua-helper', () => {
 
   it('imports the release certificate and signs the helper before plugin packaging', async () => {
     const { signMacHelper } = await loadSigner()
-    const appPath = path.join(tmpDir, 'DeepChat Computer Use.app')
+    const appPath = path.join(tmpDir, 'DeepChat Freefall.app')
     const entitlementsPath = path.join(tmpDir, 'entitlements.plist')
 
     await expect(
@@ -133,12 +133,12 @@ describe('sign-cua-helper', () => {
   })
 
   it('defaults to development signing only outside CI', async () => {
-    const { resolveCuaSigningPurpose, signMacHelper } = await loadSigner()
+    const { resolveMacSigningPurpose, signMacHelper } = await loadSigner()
 
-    expect(resolveCuaSigningPurpose(undefined, {})).toBe('development')
+    expect(resolveMacSigningPurpose(undefined, {})).toBe('development')
     await expect(
       signMacHelper({
-        appPath: path.join(tmpDir, 'DeepChat Computer Use.app'),
+        appPath: path.join(tmpDir, 'DeepChat Freefall.app'),
         entitlementsPath: path.join(tmpDir, 'entitlements.plist'),
         cwd: tmpDir,
         env: { CI: 'true' }
@@ -147,40 +147,40 @@ describe('sign-cua-helper', () => {
   })
 
   it('rejects contradictory package purpose and release mode combinations', async () => {
-    const { validateCuaSigningContext } = await loadSigner()
+    const { validateMacSigningContext } = await loadSigner()
 
     expect(() =>
-      validateCuaSigningContext({
+      validateMacSigningContext({
         purpose: 'distribution',
         env: {}
       })
     ).toThrow(/requires build_for_release to enable release notarization/)
     expect(
-      validateCuaSigningContext({
+      validateMacSigningContext({
         purpose: 'distribution',
         env: { build_for_release: '1' }
       })
     ).toBe('distribution')
     expect(() =>
-      validateCuaSigningContext({
+      validateMacSigningContext({
         purpose: 'verification',
         env: { build_for_release: '1' }
       })
     ).toThrow(/verification signing must not enable release notarization/)
     expect(() =>
-      validateCuaSigningContext({
+      validateMacSigningContext({
         purpose: 'unknown',
         env: {}
       })
     ).toThrow(/Unsupported artifact purpose/)
     expect(() =>
-      validateCuaSigningContext({
+      validateMacSigningContext({
         purpose: 'development',
         env: {}
       })
     ).toThrow(/Unsupported artifact purpose/)
     expect(() =>
-      validateCuaSigningContext({
+      validateMacSigningContext({
         purpose: 'distribution',
         env: {
           PACKAGE_PURPOSE: 'verification',
@@ -211,7 +211,7 @@ describe('sign-cua-helper', () => {
     )
 
     const signingError = await signMacHelper({
-      appPath: path.join(tmpDir, 'DeepChat Computer Use.app'),
+      appPath: path.join(tmpDir, 'DeepChat Freefall.app'),
       entitlementsPath: path.join(tmpDir, 'entitlements.plist'),
       purpose: 'distribution',
       cwd: tmpDir,
@@ -222,7 +222,7 @@ describe('sign-cua-helper', () => {
       }
     }).catch((error) => error)
     expect(signingError).toBeInstanceOf(Error)
-    expect(signingError.message).toContain('Unable to import the CUA signing certificate')
+    expect(signingError.message).toContain('Unable to import the macOS signing certificate')
     expect(signingError.message).toContain('code=36')
     expect(signingError.message).toContain('message=Command failed')
     expect(signingError.message).toContain('MAC verification failed')
@@ -258,7 +258,7 @@ describe('sign-cua-helper', () => {
 
     await expect(
       signMacHelper({
-        appPath: path.join(tmpDir, 'DeepChat Computer Use.app'),
+        appPath: path.join(tmpDir, 'DeepChat Freefall.app'),
         entitlementsPath: path.join(tmpDir, 'entitlements.plist'),
         purpose: 'distribution',
         cwd: tmpDir,

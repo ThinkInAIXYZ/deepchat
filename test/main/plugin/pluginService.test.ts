@@ -134,6 +134,7 @@ const createBundledFixture = async (
     packageRoot?: string
     pluginId?: string
     name?: string
+    platform?: NodeJS.Platform
     includeSettings?: boolean
     startMode?: 'eager' | 'onDemand'
   } = {}
@@ -156,7 +157,7 @@ const createBundledFixture = async (
     publisher: 'DeepChat',
     engines: {
       deepchat: '>=0.2.3',
-      platforms: ['darwin']
+      platforms: [options.platform ?? 'darwin']
     },
     activationEvents: ['onEnable'],
     capabilities: includeSettings
@@ -390,6 +391,37 @@ describe('PluginService', () => {
     await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
   })
 
+  it.each([
+    ['darwin', 'freefall', 'cua'],
+    ['linux', 'cua', 'freefall'],
+    ['win32', 'cua', 'freefall']
+  ] as const)(
+    'only exposes the supported Computer Use plugin on %s',
+    async (platform, supported, retired) => {
+      const retiredId = `com.deepchat.plugins.${retired}`
+      const fixture = await createDirectoryFixture({ pluginId: retiredId })
+      // A stale installed plugin can claim support even after its bundled package is gone.
+      const oldManifestPath = path.join(fixture.installedRoot, 'plugin.json')
+      const oldManifest = JSON.parse(await readFile(oldManifestPath, 'utf8'))
+      oldManifest.engines.platforms = ['darwin', 'win32', 'linux']
+      await writeFile(oldManifestPath, JSON.stringify(oldManifest))
+      const presenter = await createPluginService(platform, {
+        appPath: fixture.appPath,
+        arch: 'x64'
+      })
+      expect(await presenter.listPlugins()).toContainEqual(
+        expect.objectContaining({
+          id: `com.deepchat.plugins.${supported}`,
+          enabled: false
+        })
+      )
+      expect(await presenter.getPlugin(retiredId)).toBeUndefined()
+      expect((await presenter.enablePlugin(retiredId)).ok).toBe(false)
+      expect((await presenter.invokeAction(retiredId, 'runtime.checkPermissions')).ok).toBe(false)
+      expect(presenter.__mocks.runtimeSupervisor.registerServer).not.toHaveBeenCalled()
+    }
+  )
+
   it('isolates invalid directories and packages while restoring a healthy plugin', async () => {
     const fixture = await createDirectoryFixture()
     const presenter = await createPluginService('darwin', fixture.appPath)
@@ -560,12 +592,19 @@ describe('PluginService', () => {
     expect((await presenter.getPlugin(fixture.pluginId))?.activationError).toBeUndefined()
   })
 
-  it('binds the CUA embedded adapter to its plugin-owned server registration', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cua-adapter-registration-'))
+  it.each([
+    ['darwin', 'freefall'],
+    ['linux', 'cua']
+  ] as const)('registers the guarded %s Computer Use runtime', async (platform, name) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'deepchat-adapter-registration-'))
     tempRoots.push(root)
-    const catalogRelativePath = 'runtime/darwin/arm64/tool-catalog.json'
-    const integrityRelativePath = 'runtime/darwin/arm64/integrity.json'
-    await mkdir(path.join(root, 'runtime', 'darwin', 'arm64'), { recursive: true })
+    const presenter = await createPluginService(platform, { arch: 'x64' })
+    const manifest = (presenter as any).readManifest(
+      path.resolve(originalCwd, 'plugins', name, 'plugin.json')
+    )
+    const catalogRelativePath = manifest.mcpServers[0].toolCatalog
+    const runtimeRoot = path.dirname(catalogRelativePath)
+    await mkdir(path.join(root, runtimeRoot), { recursive: true })
     const catalogContents = `${JSON.stringify({
       version: '0.14.1',
       tools: [
@@ -580,42 +619,15 @@ describe('PluginService', () => {
       ]
     })}\n`
     await writeFile(path.join(root, catalogRelativePath), catalogContents)
-    const presenter = await createPluginService('darwin', { arch: 'arm64' })
     const { CuaEmbeddedRuntimeAdapter } = await import('@/plugin/cuaEmbeddedAdapter')
-    const { CuaRuntimeIntegrityVerifier } = await import('@/plugin/cuaRuntimeIntegrity')
-    const manifest = {
-      id: 'com.deepchat.plugins.cua',
-      runtime: {
-        id: 'cua-driver',
-        adapter: 'cua-embedded-v1',
-        integrityDescriptor: integrityRelativePath,
-        detect: [
-          'app-helper:DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver',
-          'plugin:runtime/darwin/${arch}/DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver'
-        ],
-        adapterContract: {
-          hostBundleId: 'com.wefonk.deepchat',
-          driverVersion: '0.14.1',
-          contractVersion: '0.2.0',
-          toolsListSchemaVersion: '1',
-          capabilityVersion: '1',
-          mcpProtocolVersion: '2025-06-18'
-        }
-      },
-      mcpServers: [
-        {
-          id: 'cua-driver',
-          displayName: 'CUA Driver',
-          transport: 'stdio',
-          command: '${runtime.cua-driver.command}',
-          args: ['mcp', '--embedded'],
-          startMode: 'onDemand',
-          surfaces: ['tools'],
-          toolCatalog: catalogRelativePath,
-          inheritEnv: 'minimal'
-        }
-      ]
-    }
+    const { FreefallStdioAdapter } = await import('@/plugin/freefallStdioAdapter')
+    const { ComputerUseRuntimeIntegrityVerifier } =
+      await import('@/plugin/computerUseRuntimeIntegrity')
+    const binaryPath =
+      platform === 'darwin'
+        ? 'DeepChat Freefall.app/Contents/MacOS/deepchat-freefall'
+        : 'cua-driver'
+    const command = path.join(root, runtimeRoot, binaryPath)
 
     await (presenter as any).registerMcpServers(
       {
@@ -625,48 +637,66 @@ describe('PluginService', () => {
         sourceType: 'directory',
         integrityDescriptor: {
           schemaVersion: 1,
-          pluginId: 'com.deepchat.plugins.cua',
-          runtimeId: 'cua-driver',
-          runtimeVersion: '0.14.1',
-          target: 'darwin/arm64',
-          runtimeRoot: 'runtime/darwin/arm64',
-          binaryPath: 'DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver',
+          pluginId: manifest.id,
+          runtimeId: manifest.runtime.id,
+          runtimeVersion: manifest.runtime.adapterContract.driverVersion,
+          target: `${platform}/x64`,
+          runtimeRoot,
+          binaryPath,
           catalogPath: 'tool-catalog.json',
           files: {
-            'DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver': 'a'.repeat(64),
+            [binaryPath]: 'a'.repeat(64),
             'tool-catalog.json': createHash('sha256').update(catalogContents).digest('hex')
           },
-          executablePaths: ['DeepChat Computer Use.app/Contents/MacOS/deepchat-cua-driver'],
-          macos: {
-            bundlePath: 'DeepChat Computer Use.app',
-            bundleIdentifier: 'com.deepchat.computeruse.helper',
-            signatureType: 'ad-hoc',
-            teamId: null,
-            hardenedRuntime: true,
-            entitlements: {
-              'com.apple.security.automation.apple-events': true,
-              'com.apple.security.device.screen-capture': true
+          executablePaths: [binaryPath],
+          ...(platform === 'darwin' && {
+            macos: {
+              bundlePath: 'DeepChat Freefall.app',
+              bundleIdentifier: 'com.deepchat.freefall.helper',
+              signatureType: 'ad-hoc',
+              teamId: null,
+              hardenedRuntime: true,
+              entitlements: {
+                'com.apple.security.automation.apple-events': true,
+                'com.apple.security.device.screen-capture': true
+              }
             }
-          }
+          })
         }
       },
       {
-        runtimeId: 'cua-driver',
-        displayName: 'CUA Driver',
-        state: 'available',
-        command: '/plugin/cua-driver'
+        runtimeId: manifest.runtime.id,
+        displayName: manifest.name,
+        state: 'installed',
+        command
       }
     )
 
     expect(presenter.__mocks.runtimeSupervisor.registerServer).toHaveBeenCalledWith(
       expect.objectContaining({
-        pluginId: 'com.deepchat.plugins.cua',
-        serverName: 'cua-driver',
-        adapter: expect.any(CuaEmbeddedRuntimeAdapter),
-        launchGuard: expect.any(CuaRuntimeIntegrityVerifier)
+        pluginId: manifest.id,
+        serverName: manifest.runtime.id,
+        adapter: expect.any(
+          platform === 'darwin' ? FreefallStdioAdapter : CuaEmbeddedRuntimeAdapter
+        ),
+        launchGuard: expect.any(ComputerUseRuntimeIntegrityVerifier)
       }),
       { ready: false }
     )
+    if (platform === 'darwin') {
+      const [{ adapter }] = presenter.__mocks.runtimeSupervisor.registerServer.mock.calls[0]
+      await expect((adapter as InstanceType<typeof FreefallStdioAdapter>).start()).resolves.toEqual(
+        {
+          configOverride: {
+            type: 'stdio',
+            command,
+            args: ['mcp', '--embedded'],
+            env: { DEEPCHAT_PLUGIN_ID: manifest.id },
+            inheritEnv: 'minimal'
+          }
+        }
+      )
+    }
   })
 
   it('removes persisted plugin state when discovery rejects an installed official plugin', async () => {
@@ -731,14 +761,16 @@ describe('PluginService', () => {
       appPath: path.join(root, 'app'),
       packageRoot: path.join(resourcesPath, 'plugins'),
       pluginId: 'com.deepchat.plugins.cua',
-      name: 'Legacy CUA'
+      name: 'Legacy CUA',
+      platform: 'linux'
     })
-    const presenter = await createPluginService('darwin', {
+    const presenter = await createPluginService('linux', {
       appPath: path.join(root, 'app'),
       isPackaged: true,
       resourcesPath
     })
 
+    await presenter.initialize()
     const result = await presenter.enablePlugin('com.deepchat.plugins.cua')
 
     expect(result).toMatchObject({
@@ -748,8 +780,8 @@ describe('PluginService', () => {
     expect(presenter.__mocks.runtimeSupervisor.registerServer).not.toHaveBeenCalled()
   })
 
-  it('checks CUA permissions through the supervised embedded runtime', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cua-permission-test-'))
+  it('checks Freefall permissions through its supervised helper', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'deepchat-freefall-permission-test-'))
     tempRoots.push(root)
     const userDataPath = path.join(root, 'userData')
     await mkdir(userDataPath, { recursive: true })
@@ -757,14 +789,14 @@ describe('PluginService', () => {
       name === 'userData' ? userDataPath : path.join(root, name)
     )
     const presenter = await createPluginService('darwin')
-    await presenter.listPlugins()
+    await presenter.initialize()
     const directCheck = vi.spyOn(presenter as any, 'runRuntimePermissionTool')
     ;(presenter as any).refreshRuntime = vi.fn().mockResolvedValue({
-      runtimeId: 'cua-driver',
-      displayName: 'CUA Driver',
+      runtimeId: 'freefall',
+      displayName: 'Freefall',
       state: 'installed',
-      command: '/plugin/cua-driver',
-      version: 'cua-driver 0.14.1'
+      command: '/plugin/deepchat-freefall',
+      version: '1.0.0'
     })
     presenter.__mocks.mcpService.checkPluginRuntimePermissions.mockResolvedValue({
       structuredContent: {
@@ -779,7 +811,7 @@ describe('PluginService', () => {
     })
 
     const action = await presenter.invokeAction(
-      'com.deepchat.plugins.cua',
+      'com.deepchat.plugins.freefall',
       'runtime.checkPermissions'
     )
 
@@ -789,18 +821,18 @@ describe('PluginService', () => {
         platform: 'darwin',
         accessibility: 'granted',
         screenRecording: 'missing',
-        command: '/plugin/cua-driver'
+        command: '/plugin/deepchat-freefall'
       }
     })
     expect(presenter.__mocks.mcpService.checkPluginRuntimePermissions).toHaveBeenCalledWith(
-      'cua-driver'
+      'freefall'
     )
     expect(directCheck).not.toHaveBeenCalled()
 
     vi.mocked(shell.openExternal).mockResolvedValue(undefined)
     vi.mocked(shell.openPath).mockResolvedValue('')
     const guide = await presenter.invokeAction(
-      'com.deepchat.plugins.cua',
+      'com.deepchat.plugins.freefall',
       'runtime.openPermissionGuide'
     )
     expect(guide).toMatchObject({ ok: true })
@@ -820,9 +852,9 @@ describe('PluginService', () => {
       'runtime',
       'darwin',
       process.arch,
-      'DeepChat Computer Use.app'
+      'Fixture.app'
     )
-    const helperCommand = path.join(helperAppPath, 'Contents', 'MacOS', 'deepchat-cua-driver')
+    const helperCommand = path.join(helperAppPath, 'Contents', 'MacOS', 'fixture-runtime')
     vi.mocked(shell.openPath).mockResolvedValue('')
     vi.mocked(shell.openExternal).mockResolvedValue(undefined)
     await presenter.enablePlugin(fixture.pluginId)
@@ -976,6 +1008,118 @@ describe('PluginService', () => {
     expect(presenter.__mocks.mcpServers).not.toHaveProperty('cua-driver')
   })
 
+  it.each([
+    { oldEnabled: true, freefallEnabled: undefined, expected: true },
+    { oldEnabled: false, freefallEnabled: undefined, expected: false },
+    { oldEnabled: true, freefallEnabled: false, expected: false },
+    { oldEnabled: false, freefallEnabled: true, expected: true }
+  ])(
+    'migrates CUA enabled=$oldEnabled with Freefall enabled=$freefallEnabled',
+    async ({ oldEnabled, freefallEnabled, expected }) => {
+      const oldId = 'com.deepchat.plugins.cua'
+      const newId = 'com.deepchat.plugins.freefall'
+      const fixture = await createDirectoryFixture({ pluginId: oldId })
+      const presenter = await createPluginService('darwin', fixture.appPath)
+      const store = (presenter as any).store
+      const old = { pluginId: oldId, enabled: oldEnabled, path: fixture.installedRoot }
+      store.set('installations', [
+        old,
+        ...(freefallEnabled === undefined
+          ? []
+          : [
+              {
+                pluginId: newId,
+                enabled: freefallEnabled,
+                path: path.join(fixture.userDataPath, 'plugins', newId)
+              }
+            ])
+      ])
+      store.set('resources', [{ pluginId: oldId, kind: 'mcpServer', key: 'cua-driver' }])
+      store.set('runtimes', [{ pluginId: oldId, runtimeId: 'cua-driver' }])
+      presenter.__mocks.mcpServers['cua-driver'] = { ownerPluginId: oldId }
+      await presenter.initialize()
+      await presenter.initialize()
+      const plugin = await presenter.getPlugin(newId)
+      expect(plugin?.enabled).toBe(expected)
+      expect(fs.existsSync(fixture.installedRoot)).toBe(false)
+      expect(store.get('installations')).not.toContainEqual(
+        expect.objectContaining({ pluginId: oldId })
+      )
+      expect(store.get('resources')).not.toContainEqual(
+        expect.objectContaining({ pluginId: oldId })
+      )
+      expect(store.get('runtimes')).not.toContainEqual(expect.objectContaining({ pluginId: oldId }))
+      expect(presenter.__mocks.mcpServers['cua-driver']).toBeUndefined()
+      expect(presenter.__mocks.skillService.unregisterPluginSkillsByOwner).toHaveBeenCalledWith(
+        oldId
+      )
+    }
+  )
+
+  it('retains the old installation and crash evidence until its daemon can be retired', async () => {
+    const pluginId = 'com.deepchat.plugins.cua'
+    const runtimeId = 'cua-driver'
+    const freefallId = 'com.deepchat.plugins.freefall'
+    const fixture = await createDirectoryFixture({ pluginId })
+    const presenter = await createPluginService('darwin', fixture.appPath)
+    const store = (presenter as any).store
+    store.set('installations', [{ pluginId, enabled: true, path: fixture.installedRoot }])
+    const key = JSON.stringify([pluginId, runtimeId, runtimeId])
+    const sentinel = {
+      schemaVersion: 1,
+      attemptId: '00000000-0000-4000-8000-000000000001',
+      pluginId,
+      runtimeId,
+      serverName: runtimeId,
+      recordedAt: 1,
+      fingerprint: {
+        value: 'a'.repeat(64),
+        pluginId,
+        runtimeId,
+        target: 'darwin/x64',
+        binarySha256: 'b'.repeat(64)
+      },
+      launchContext: { endpoint: '/tmp/deepchat-cua-42-000000000001.sock', daemonPid: '99' }
+    }
+    store.set('runtimeSentinels', { [key]: sentinel })
+    const adapter = await import('@/plugin/cuaEmbeddedAdapter')
+    const recover = vi
+      .spyOn(adapter, 'recoverStaleCuaLaunch')
+      .mockRejectedValue(new Error('Cannot attest daemon identity'))
+    try {
+      await presenter.initialize()
+      expect(store.get('runtimeSentinels')).toEqual({ [key]: sentinel })
+      expect(fs.existsSync(fixture.installedRoot)).toBe(true)
+      const blocked = { ok: false, error: expect.stringContaining('migration') }
+      await expect(presenter.enablePlugin(freefallId)).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('Cannot attest daemon identity')
+      })
+      await expect(
+        presenter.invokeAction(freefallId, 'runtime.checkPermissions')
+      ).resolves.toMatchObject(blocked)
+      expect(presenter.__mocks.mcpService.checkPluginRuntimePermissions).not.toHaveBeenCalled()
+      expect(presenter.__mocks.runtimeSupervisor.registerServer).not.toHaveBeenCalled()
+      expect((await presenter.invokeAction(freefallId, 'runtime.getStatus')).ok).toBe(true)
+      expect(store.get('installations')).toEqual([
+        expect.objectContaining({ pluginId, enabled: true })
+      ])
+      recover.mockResolvedValue(undefined)
+      expect((await presenter.invokeAction(freefallId, 'runtime.retry')).ok).toBe(true)
+      expect(recover).toHaveBeenCalledWith(sentinel.launchContext, 'darwin', 'com.wefonk.deepchat')
+      expect(store.get('runtimeSentinels')).toEqual({})
+      expect(fs.existsSync(fixture.installedRoot)).toBe(false)
+      expect((await presenter.getPlugin(freefallId))?.enabled).toBe(true)
+      expect((await presenter.invokeAction(freefallId, 'runtime.retry')).ok).toBe(true)
+      expect(presenter.__mocks.runtimeSupervisor.retryRuntime).toHaveBeenCalledWith(
+        freefallId,
+        'freefall'
+      )
+    } finally {
+      recover.mockRestore()
+    }
+  })
+
   it('retries a failed legacy migration without blocking unrelated plugins', async () => {
     const fixture = await createBundledFixture()
     const presenter = await createPluginService('darwin', {
@@ -1034,7 +1178,8 @@ describe('PluginService', () => {
         ([serverName]) => serverName === 'cua-driver'
       )
     ).toHaveLength(2)
-    expect(activatePlugin).toHaveBeenCalledWith('com.deepchat.plugins.cua')
+    expect(activatePlugin).toHaveBeenCalledWith('com.deepchat.plugins.freefall')
+    expect(activatePlugin).not.toHaveBeenCalledWith('com.deepchat.plugins.cua')
     expect(presenter.__mocks.mcpServers['cua-driver']).toBeUndefined()
     expect((presenter as any).store.get('migrations')).toMatchObject({
       'cua-runtime-ownership': 2

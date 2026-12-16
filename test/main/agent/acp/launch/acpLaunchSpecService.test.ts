@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { execFileSync } from 'child_process'
+import { createHash } from 'crypto'
 import { zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AcpLaunchSpecService } from '@/agent/acp/launch/acpLaunchSpecService'
@@ -194,6 +195,68 @@ describe('AcpLaunchSpecService', () => {
       expect(fs.statSync(command).mode & 0o777).toBe(0o555)
       expect(execFileSync(command, { encoding: 'utf-8' })).toBe('zip64-ok')
     }
+  })
+
+  it('installs standalone binary distributions directly and verifies SHA-256', async () => {
+    const service = createService()
+    const platformKey = getCurrentPlatformKey()
+    const payload = Buffer.from('#!/bin/sh\nprintf standalone-ok\n')
+    const sha256 = createHash('sha256').update(payload).digest('hex')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(payload))
+    )
+
+    const installed = await service.ensureRegistryAgentInstalled(
+      {
+        id: 'muse-code',
+        name: 'Muse Code',
+        version: '1.0.0',
+        distribution: {
+          binary: {
+            [platformKey]: {
+              archive:
+                'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.0.0&file=muse-aarch64-macos',
+              cmd: './muse',
+              sha256
+            }
+          }
+        },
+        source: 'registry',
+        enabled: false
+      },
+      null
+    )
+
+    expect(installed.status).toBe('installed')
+    const command = path.join(installed.installDir!, 'muse')
+    expect(fs.readFileSync(command, 'utf-8')).toBe('#!/bin/sh\nprintf standalone-ok\n')
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(command).mode & 0o777).toBe(0o755)
+      expect(execFileSync(command, { encoding: 'utf-8' })).toBe('standalone-ok')
+    }
+
+    const mismatched = await service.ensureRegistryAgentInstalled(
+      {
+        id: 'standalone-bad-hash',
+        name: 'Standalone Bad Hash',
+        version: '1.0.0',
+        distribution: {
+          binary: {
+            [platformKey]: {
+              archive: 'https://example.com/antigravity-acp.exe',
+              cmd: './antigravity-acp.exe',
+              sha256: '0'.repeat(64)
+            }
+          }
+        },
+        source: 'registry',
+        enabled: false
+      },
+      null
+    )
+    expect(mismatched.status).toBe('error')
+    expect(mismatched.error).toContain('SHA-256 checksum mismatch')
   })
 
   it('rejects uninstall paths outside the managed install root', async () => {

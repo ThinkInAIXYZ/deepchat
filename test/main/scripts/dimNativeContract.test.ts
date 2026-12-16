@@ -12,7 +12,7 @@ import { packageDimAssets, verifyDimRuntime } from '../../../scripts/package-dim
 
 vi.unmock('fs')
 vi.unmock('node:fs')
-vi.mock('../../../scripts/sign-cua-helper.mjs', () => ({
+vi.mock('../../../scripts/sign-macos-helper.mjs', () => ({
   signMacHelper: vi.fn(async ({ appPath }: { appPath: string }) => {
     await writeFile(appPath, Buffer.concat([await readFile(appPath), Buffer.from('signed')]))
   })

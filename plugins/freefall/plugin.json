@@ -1,0 +1,93 @@
+{
+  "id": "com.deepchat.plugins.freefall",
+  "name": "Freefall",
+  "version": "1.0.0",
+  "publisher": "DeepChat",
+  "engines": {
+    "deepchat": ">=${app.version}",
+    "platforms": ["darwin"],
+    "targets": ["darwin/arm64", "darwin/x64"]
+  },
+  "activationEvents": ["onEnable"],
+  "capabilities": [
+    "runtime.manage",
+    "mcp.register",
+    "skills.register",
+    "settings.contribute",
+    "shell.openExternal",
+    "process.execDeclared"
+  ],
+  "source": {
+    "type": "deepchat-official",
+    "url": "${github.release.download}/deepchat-plugin-freefall-${app.version}-${target.platform}-${arch}.dcplugin",
+    "publisher": "DeepChat"
+  },
+  "runtime": {
+    "id": "freefall",
+    "type": "external-helper",
+    "displayName": "Freefall",
+    "adapter": "freefall-stdio-v1",
+    "integrityDescriptor": "runtime/${target.platform}/${arch}/integrity.json",
+    "adapterContract": {
+      "hostBundleId": "com.wefonk.deepchat",
+      "driverVersion": "1.0.0",
+      "contractVersion": "deepchat-stdio-v1",
+      "toolsListSchemaVersion": "1",
+      "capabilityVersion": "1",
+      "mcpProtocolVersion": "2025-06-18"
+    },
+    "detect": [
+      "app-helper:DeepChat Freefall.app/Contents/MacOS/deepchat-freefall",
+      "plugin:runtime/darwin/${arch}/DeepChat Freefall.app/Contents/MacOS/deepchat-freefall"
+    ],
+    "install": {
+      "mode": "user-confirmed",
+      "provider": "DeepChat",
+      "strategy": "bundled-plugin-helper"
+    }
+  },
+  "mcpServers": [
+    {
+      "id": "freefall",
+      "displayName": "Freefall",
+      "transport": "stdio",
+      "command": "${runtime.freefall.command}",
+      "args": ["mcp", "--embedded"],
+      "startMode": "onDemand",
+      "surfaces": ["tools"],
+      "toolCatalog": "runtime/${target.platform}/${arch}/tool-catalog.json",
+      "inheritEnv": "minimal"
+    }
+  ],
+  "skills": [{ "id": "computer-use", "path": "skills/computer-use/SKILL.md", "scope": "agent" }],
+  "settingsContributions": [
+    {
+      "id": "freefall-runtime-settings",
+      "title": "Freefall",
+      "placement": "plugins",
+      "entry": "settings/index.html",
+      "preloadTypes": "types/settings-preload.d.ts"
+    }
+  ],
+  "toolPolicies": [
+    {
+      "serverId": "freefall",
+      "tools": {
+        "check_permissions": "allow",
+        "request_permissions": "ask",
+        "list_apps": "allow",
+        "launch_app": "ask",
+        "list_windows": "ask",
+        "get_window_state": "ask",
+        "click": "ask",
+        "right_click": "ask",
+        "double_click": "ask",
+        "drag": "ask",
+        "scroll": "ask",
+        "type_text": "ask",
+        "press_key": "ask",
+        "hotkey": "ask"
+      }
+    }
+  ]
+}

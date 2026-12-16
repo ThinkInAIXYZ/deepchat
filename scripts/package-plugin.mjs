@@ -2,17 +2,21 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { zipSync } from 'fflate'
-import { readCuaToolCatalog } from './cua-tool-catalog-contract.mjs'
-import { CUA_DARWIN_ALLOWED_ENTITLEMENTS } from './cua-macos-contract.mjs'
+import { readComputerUseToolCatalog } from './computer-use-tool-catalog-contract.mjs'
+import {
+  FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS,
+  FREEFALL_DARWIN_HELPER_APP_NAME,
+  FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME,
+  FREEFALL_DARWIN_HELPER_BUNDLE_IDENTIFIER
+} from './freefall-macos-contract.mjs'
 
 const OFFICIAL_PLUGIN_SOURCE = 'deepchat-official'
-const CUA_DARWIN_HELPER_APP = 'DeepChat Computer Use.app'
-const CUA_DARWIN_HELPER_EXECUTABLE = 'deepchat-cua-driver'
-const CUA_DARWIN_HELPER_BUNDLE_ID = 'com.deepchat.computeruse.helper'
-const CUA_DARWIN_MANAGED_HELPER_DETECT = `app-helper:${CUA_DARWIN_HELPER_APP}/Contents/MacOS/${CUA_DARWIN_HELPER_EXECUTABLE}`
+const FREEFALL_HELPER_BINARY = `${FREEFALL_DARWIN_HELPER_APP_NAME}/Contents/MacOS/${FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME}`
+const FREEFALL_PLUGIN_ID = 'com.deepchat.plugins.freefall'
 const CUA_PLUGIN_ID = 'com.deepchat.plugins.cua'
-const CUA_INTEGRITY_DESCRIPTOR_NAME = 'integrity.json'
+const INTEGRITY_DESCRIPTOR_NAME = 'integrity.json'
 const CUA_EMBEDDED_ADAPTER_CONTRACT = Object.freeze({
   hostBundleId: 'com.wefonk.deepchat',
   driverVersion: '0.19.2',
@@ -173,6 +177,10 @@ function readManifest(pluginDir) {
   return JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
 }
 
+function isComputerUsePlugin(pluginId) {
+  return pluginId === CUA_PLUGIN_ID || pluginId === FREEFALL_PLUGIN_ID
+}
+
 function validateManifest(pluginDir, manifest) {
   for (const field of ['id', 'name', 'version', 'publisher']) {
     if (typeof manifest[field] !== 'string' || manifest[field].trim().length === 0) {
@@ -209,7 +217,7 @@ function validateManifest(pluginDir, manifest) {
 }
 
 function shouldSkipPackageEntry(relativePath, manifest, args) {
-  if (manifest?.id !== 'com.deepchat.plugins.cua') {
+  if (!isComputerUsePlugin(manifest?.id)) {
     return false
   }
 
@@ -318,7 +326,7 @@ function scopeCuaToolPolicyToTarget(pluginDir, manifest, args) {
   const policy = policies[0]
   for (const [toolName, decision] of Object.entries(policy.tools)) {
     if (!['allow', 'ask', 'deny'].includes(decision)) {
-      throw new Error(`CUA tool policy ${toolName} has invalid decision: ${decision}`)
+      throw new Error(`Computer Use tool policy ${toolName} has invalid decision: ${decision}`)
     }
   }
 
@@ -329,9 +337,9 @@ function scopeCuaToolPolicyToTarget(pluginDir, manifest, args) {
   const catalogFile = assertFile(
     pluginDir,
     cuaServer.toolCatalog,
-    `CUA MCP tool catalog ${targetKey(args.targetPlatform, args.targetArch)}`
+    `Computer Use MCP tool catalog ${targetKey(args.targetPlatform, args.targetArch)}`
   )
-  const catalog = readCuaToolCatalog(catalogFile)
+  const catalog = readComputerUseToolCatalog(catalogFile)
   const catalogNames = catalog.tools.map((tool) => tool.name)
   const catalogNameSet = new Set(catalogNames)
   const policyNames = Object.keys(policy.tools)
@@ -355,7 +363,7 @@ function scopeCuaToolPolicyToTarget(pluginDir, manifest, args) {
   if (missing.length > 0 || invalidPlatformTools.length > 0 || invalidExtra.length > 0) {
     const extra = [...new Set([...invalidPlatformTools, ...invalidExtra])].sort()
     throw new Error(
-      `CUA tool policy/catalog mismatch (missing: ${missing.sort().join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'})`
+      `Computer Use tool policy/catalog mismatch (missing: ${missing.sort().join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'})`
     )
   }
 
@@ -364,9 +372,11 @@ function scopeCuaToolPolicyToTarget(pluginDir, manifest, args) {
   )
 }
 
-function isManifestTargetSupported(manifest, targetPlatform, targetArch) {
+export function isManifestTargetSupported(manifest, targetPlatform, targetArch) {
   const normalizedPlatform = String(targetPlatform).toLowerCase()
   const normalizedArch = String(targetArch).toLowerCase()
+  if (manifest.id === FREEFALL_PLUGIN_ID && normalizedPlatform !== 'darwin') return false
+  if (manifest.id === CUA_PLUGIN_ID && !['win32', 'linux'].includes(normalizedPlatform)) return false
   const aliases =
     normalizedPlatform === 'darwin' ? ['darwin', 'macos', 'mac'] : [normalizedPlatform]
   const targets = manifest.engines?.targets ?? []
@@ -381,128 +391,126 @@ function isManifestTargetSupported(manifest, targetPlatform, targetArch) {
   return aliases.some((platform) => platforms.has(platform))
 }
 
-function validateCuaRuntime(pluginDir, manifest, args) {
-  if (manifest.id !== CUA_PLUGIN_ID) {
+// A fresh checkout can have missing runtime directories. Existing directories must be real,
+// just as they must be for the host to load the tool catalog and launch the helper.
+export function assertUnlinkedRuntimeDirectories(pluginDir, ...targetSegments) {
+  let directory = pluginDir
+  for (const segment of ['', 'runtime', ...targetSegments]) {
+    directory = path.join(directory, segment)
+    const stat = fs.lstatSync(directory, { throwIfNoEntry: false })
+    if (!stat) return
+    if (!stat.isDirectory()) {
+      throw new Error(`Computer Use runtime requires a real directory: ${directory}`)
+    }
+  }
+}
+
+function validateComputerUseRuntime(pluginDir, manifest, args) {
+  if (!isComputerUsePlugin(manifest.id)) {
     return
   }
   const targetPlatform = args.targetPlatform ?? process.platform
   const key = targetKey(targetPlatform, args.targetArch)
-  if (!isManifestTargetSupported(manifest, targetPlatform, args.targetArch)) {
-    throw new Error(`CUA plugin does not support ${key}`)
-  }
-
-  const requiredByTarget = {
-    [`darwin/${args.targetArch}`]: [
-      `runtime/darwin/${args.targetArch}/${CUA_DARWIN_HELPER_APP}/Contents/MacOS/${CUA_DARWIN_HELPER_EXECUTABLE}`,
-      `runtime/darwin/${args.targetArch}/tool-catalog.json`
-    ],
-    [`win32/${args.targetArch}`]: [
-      `runtime/win32/${args.targetArch}/cua-driver.exe`,
-      `runtime/win32/${args.targetArch}/tool-catalog.json`
-    ],
-    [`linux/${args.targetArch}`]: [
-      `runtime/linux/${args.targetArch}/cua-driver`,
-      `runtime/linux/${args.targetArch}/tool-catalog.json`
-    ]
-  }
-  const requiredFiles = requiredByTarget[key]
-  if (!requiredFiles) {
-    throw new Error(`CUA plugin has no runtime validation rule for ${key}`)
-  }
-  for (const relativePath of requiredFiles) {
-    assertFile(pluginDir, relativePath, `CUA runtime binary ${key}`)
-  }
+  const freefall = manifest.id === FREEFALL_PLUGIN_ID
+  const serverId = freefall ? 'freefall' : 'cua-driver'
+  assertUnlinkedRuntimeDirectories(pluginDir, targetPlatform, args.targetArch)
+  scopeCuaToolPolicyToTarget(pluginDir, manifest, args)
+  assertFile(
+    pluginDir,
+    `runtime/${key}/${runtimeBinaryPath(targetPlatform)}`,
+    `Computer Use runtime binary ${key}`
+  )
   if (
     targetPlatform === 'win32' &&
     fileExists(pluginDir, `runtime/win32/${args.targetArch}/cua-driver-uia.exe`)
   ) {
     throw new Error(`CUA Windows runtime ${key} must not bundle cua-driver-uia.exe`)
   }
-  if (targetPlatform === 'darwin') {
-    validateCuaDarwinRuntime(pluginDir, args.targetArch)
-    if (manifest.runtime?.detect?.[0] !== CUA_DARWIN_MANAGED_HELPER_DETECT) {
-      throw new Error(`CUA macOS runtime detect path must prefer ${CUA_DARWIN_MANAGED_HELPER_DETECT}`)
-    }
+  if (freefall) validateFreefallRuntimeBundle(pluginDir, args.targetArch)
+  const expectedDetect = freefall
+    ? [
+        `app-helper:${FREEFALL_HELPER_BINARY}`,
+        `plugin:runtime/darwin/${args.targetArch}/${FREEFALL_HELPER_BINARY}`
+      ]
+    : [
+        `plugin:runtime/win32/${args.targetArch}/cua-driver.exe`,
+        `plugin:runtime/linux/${args.targetArch}/cua-driver`
+      ]
+  if (!isDeepStrictEqual(manifest.runtime?.detect, expectedDetect)) {
+    throw new Error(`${manifest.id} runtime detect paths must match ${expectedDetect.join(', ')}`)
   }
-
-  const expectedDetect = [
-    CUA_DARWIN_MANAGED_HELPER_DETECT,
-    `plugin:runtime/darwin/${args.targetArch}/${CUA_DARWIN_HELPER_APP}/Contents/MacOS/${CUA_DARWIN_HELPER_EXECUTABLE}`,
-    `plugin:runtime/win32/${args.targetArch}/cua-driver.exe`,
-    `plugin:runtime/linux/${args.targetArch}/cua-driver`
-  ]
-  for (const detectPath of expectedDetect) {
-    if (!manifest.runtime?.detect?.includes(detectPath)) {
-      throw new Error(`CUA runtime detect paths must include ${detectPath}`)
-    }
+  const [server] = manifest.mcpServers ?? []
+  if (
+    manifest.runtime?.id !== serverId ||
+    manifest.mcpServers?.length !== 1 ||
+    server.id !== serverId ||
+    server.command !== '${runtime.' + serverId + '.command}' ||
+    server.transport !== 'stdio'
+  ) {
+    throw new Error(`${manifest.id} must declare the ${serverId} stdio server and runtime`)
   }
-  const forbiddenDetect = [
-    `plugin:runtime/darwin/${args.targetArch}/CuaDriver.app/Contents/MacOS/cua-driver`,
-    '/Applications/CuaDriver.app/Contents/MacOS/cua-driver'
-  ]
-  for (const detectPath of forbiddenDetect) {
-    if (manifest.runtime?.detect?.includes(detectPath)) {
-      throw new Error(`CUA runtime detect paths must not include ${detectPath}`)
-    }
+  const adapter = freefall ? 'freefall-stdio-v1' : 'cua-embedded-v1'
+  if (manifest.runtime.adapter !== adapter) {
+    throw new Error(`${manifest.id} runtime must use the ${adapter} adapter`)
   }
-
-  const cuaServer = (manifest.mcpServers ?? []).find((server) => server.id === 'cua-driver')
-  if (!cuaServer) {
-    throw new Error('CUA plugin must declare the cua-driver MCP server')
-  }
-  if (cuaServer.command !== '${runtime.cua-driver.command}') {
-    throw new Error('CUA MCP server command must reference ${runtime.cua-driver.command}')
-  }
-  if (manifest.runtime?.adapter !== 'cua-embedded-v1') {
-    throw new Error('CUA runtime must use the cua-embedded-v1 adapter')
-  }
-  const expectedIntegrityDescriptor = `runtime/${targetPlatform}/${args.targetArch}/${CUA_INTEGRITY_DESCRIPTOR_NAME}`
+  const expectedIntegrityDescriptor = `runtime/${targetPlatform}/${args.targetArch}/${INTEGRITY_DESCRIPTOR_NAME}`
   if (manifest.runtime.integrityDescriptor !== expectedIntegrityDescriptor) {
-    throw new Error(`CUA runtime integrityDescriptor must be ${expectedIntegrityDescriptor}`)
+    throw new Error(`Computer Use runtime integrityDescriptor must be ${expectedIntegrityDescriptor}`)
   }
-  if (!flatRecordEquals(manifest.runtime.adapterContract, CUA_EMBEDDED_ADAPTER_CONTRACT)) {
+  const contract = freefall
+    ? {
+        ...CUA_EMBEDDED_ADAPTER_CONTRACT,
+        driverVersion: '1.0.0',
+        contractVersion: 'deepchat-stdio-v1'
+      }
+    : CUA_EMBEDDED_ADAPTER_CONTRACT
+  if (!flatRecordEquals(manifest.runtime.adapterContract, contract)) {
     throw new Error(
-      `CUA runtime adapter contract must be ${JSON.stringify(CUA_EMBEDDED_ADAPTER_CONTRACT)}`
+      `Computer Use runtime adapter contract must be ${JSON.stringify(contract)}`
     )
   }
   const expectedArgs = ['mcp', '--embedded']
-  if (JSON.stringify(cuaServer.args ?? []) !== JSON.stringify(expectedArgs)) {
-    throw new Error(`CUA MCP server args must be ${JSON.stringify(expectedArgs)}`)
+  if (JSON.stringify(server.args ?? []) !== JSON.stringify(expectedArgs)) {
+    throw new Error(`Computer Use MCP server args must be ${JSON.stringify(expectedArgs)}`)
   }
   if (
-    cuaServer.startMode !== 'onDemand' ||
-    JSON.stringify(cuaServer.surfaces) !== JSON.stringify(['tools']) ||
-    cuaServer.inheritEnv !== 'minimal'
+    server.startMode !== 'onDemand' ||
+    JSON.stringify(server.surfaces) !== JSON.stringify(['tools']) ||
+    server.inheritEnv !== 'minimal'
   ) {
     throw new Error(
-      'CUA MCP server must be on-demand, tools-only, and use minimal environment inheritance'
+      'Computer Use MCP server must be on-demand, tools-only, and use minimal environment inheritance'
     )
   }
   const expectedCatalogPath = `runtime/${targetPlatform}/${args.targetArch}/tool-catalog.json`
-  if (cuaServer.toolCatalog !== expectedCatalogPath) {
-    throw new Error(`CUA MCP server toolCatalog must be ${expectedCatalogPath}`)
+  if (server.toolCatalog !== expectedCatalogPath) {
+    throw new Error(`Computer Use MCP server toolCatalog must be ${expectedCatalogPath}`)
   }
-  const env = cuaServer.env ?? {}
+  const env = server.env ?? {}
   if (!flatRecordEquals(env, {})) {
-    throw new Error('CUA MCP server must not declare environment overrides')
+    throw new Error('Computer Use MCP server must not declare environment overrides')
   }
 
-  const catalogFile = assertFile(pluginDir, expectedCatalogPath, `CUA MCP tool catalog ${key}`)
-  const catalog = readCuaToolCatalog(catalogFile)
-  if (catalog.version !== CUA_EMBEDDED_ADAPTER_CONTRACT.driverVersion) {
+  const catalogFile = assertFile(pluginDir, expectedCatalogPath, `Computer Use MCP tool catalog ${key}`)
+  const catalog = readComputerUseToolCatalog(catalogFile)
+  if (catalog.version !== contract.driverVersion) {
     throw new Error(
-      `CUA MCP tool catalog version must be ${CUA_EMBEDDED_ADAPTER_CONTRACT.driverVersion}`
+      `Computer Use MCP tool catalog version must be ${contract.driverVersion}`
     )
   }
-  validateCuaToolPolicies(manifest, catalog)
+  validateToolPolicies(manifest, catalog)
 }
 
-function validateCuaToolPolicies(manifest, catalog) {
-  const policies = (manifest.toolPolicies ?? []).filter(
-    (policy) => policy.serverId === 'cua-driver'
-  )
-  if (policies.length !== 1 || !policies[0].tools || typeof policies[0].tools !== 'object') {
-    throw new Error('CUA must declare exactly one cua-driver tool policy')
+function validateToolPolicies(manifest, catalog) {
+  const policies = manifest.toolPolicies ?? []
+  if (
+    policies.length !== 1 ||
+    policies[0].serverId !== manifest.runtime.id ||
+    !policies[0].tools ||
+    typeof policies[0].tools !== 'object' ||
+    Array.isArray(policies[0].tools)
+  ) {
+    throw new Error(`${manifest.id} must declare exactly one ${manifest.runtime.id} tool policy`)
   }
   const catalogNames = catalog.tools.map((tool) => tool.name).sort()
   const policyNames = Object.keys(policies[0].tools).sort()
@@ -510,39 +518,39 @@ function validateCuaToolPolicies(manifest, catalog) {
     const missing = catalogNames.filter((name) => !policyNames.includes(name))
     const extra = policyNames.filter((name) => !catalogNames.includes(name))
     throw new Error(
-      `CUA tool policy/catalog mismatch (missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'})`
+      `Computer Use tool policy/catalog mismatch (missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'})`
     )
   }
   for (const [toolName, decision] of Object.entries(policies[0].tools)) {
     if (!['allow', 'ask', 'deny'].includes(decision)) {
-      throw new Error(`CUA tool policy ${toolName} has invalid decision: ${decision}`)
+      throw new Error(`Computer Use tool policy ${toolName} has invalid decision: ${decision}`)
     }
   }
 }
 
-function validateCuaDarwinRuntime(pluginDir, targetArch) {
-  const helperRoot = `runtime/darwin/${targetArch}/${CUA_DARWIN_HELPER_APP}`
+function validateFreefallRuntimeBundle(pluginDir, targetArch) {
+  const helperRoot = `runtime/darwin/${targetArch}/${FREEFALL_DARWIN_HELPER_APP_NAME}`
   const legacyExecutablePath = `runtime/darwin/${targetArch}/CuaDriver.app/Contents/MacOS/cua-driver`
   const legacyCodeResourcesPath = `${helperRoot}/Contents/CodeResources`
   if (fileExists(pluginDir, legacyExecutablePath)) {
-    throw new Error(`CUA macOS runtime must not stage legacy helper path ${legacyExecutablePath}`)
+    throw new Error(`Freefall macOS runtime must not stage legacy helper path ${legacyExecutablePath}`)
   }
   if (fileExists(pluginDir, legacyCodeResourcesPath)) {
-    throw new Error(`CUA macOS runtime must not stage legacy signature file ${legacyCodeResourcesPath}`)
+    throw new Error(`Freefall macOS runtime must not stage legacy signature file ${legacyCodeResourcesPath}`)
   }
 
   const infoPlistPath = `${helperRoot}/Contents/Info.plist`
-  const infoPlistFile = assertFile(pluginDir, infoPlistPath, `CUA macOS helper Info.plist ${targetArch}`)
+  const infoPlistFile = assertFile(pluginDir, infoPlistPath, `Freefall macOS helper Info.plist ${targetArch}`)
   const infoPlist = fs.readFileSync(infoPlistFile, 'utf8')
   const bundleIdentifier = readPlistString(infoPlist, 'CFBundleIdentifier')
-  if (bundleIdentifier !== CUA_DARWIN_HELPER_BUNDLE_ID) {
+  if (bundleIdentifier !== FREEFALL_DARWIN_HELPER_BUNDLE_IDENTIFIER) {
     throw new Error(
-      `CUA macOS helper CFBundleIdentifier must be ${CUA_DARWIN_HELPER_BUNDLE_ID}`
+      `Freefall macOS helper CFBundleIdentifier must be ${FREEFALL_DARWIN_HELPER_BUNDLE_IDENTIFIER}`
     )
   }
   const executable = readPlistString(infoPlist, 'CFBundleExecutable')
-  if (executable !== CUA_DARWIN_HELPER_EXECUTABLE) {
-    throw new Error(`CUA macOS helper CFBundleExecutable must be ${CUA_DARWIN_HELPER_EXECUTABLE}`)
+  if (executable !== FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME) {
+    throw new Error(`Freefall macOS helper CFBundleExecutable must be ${FREEFALL_DARWIN_HELPER_EXECUTABLE_NAME}`)
   }
 }
 
@@ -573,15 +581,15 @@ function createDarwinSigningContract(purpose) {
   const distribution = purpose === 'distribution'
   const teamId = distribution ? String(process.env.DEEPCHAT_APPLE_NOTARY_TEAM_ID ?? '') : null
   if (distribution && !/^[A-Z0-9]{10}$/.test(teamId)) {
-    throw new Error('CUA macOS distribution integrity descriptor requires a valid Apple Team ID')
+    throw new Error('Freefall macOS distribution integrity descriptor requires a valid Apple Team ID')
   }
   return {
-    bundlePath: CUA_DARWIN_HELPER_APP,
-    bundleIdentifier: CUA_DARWIN_HELPER_BUNDLE_ID,
+    bundlePath: FREEFALL_DARWIN_HELPER_APP_NAME,
+    bundleIdentifier: FREEFALL_DARWIN_HELPER_BUNDLE_IDENTIFIER,
     signatureType: distribution ? 'developer-id' : 'ad-hoc',
     teamId,
     hardenedRuntime: true,
-    entitlements: { ...CUA_DARWIN_ALLOWED_ENTITLEMENTS }
+    entitlements: { ...FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS }
   }
 }
 
@@ -594,27 +602,37 @@ function isPackagedExecutable(relativePath, file, targetPlatform) {
   return (file.mode & 0o111) !== 0
 }
 
-export function createCuaRuntimeIntegrityDescriptor(files, manifest, args) {
+function runtimeBinaryPath(platform) {
+  if (platform === 'darwin') return FREEFALL_HELPER_BINARY
+  if (platform === 'win32') return 'cua-driver.exe'
+  if (platform === 'linux') return 'cua-driver'
+  throw new Error(`Unsupported Computer Use runtime platform: ${platform}`)
+}
+
+export function createComputerUseRuntimeIntegrityDescriptor(files, manifest, args) {
+  if (
+    !isComputerUsePlugin(manifest.id) ||
+    !isManifestTargetSupported(manifest, args.targetPlatform, args.targetArch)
+  ) {
+    throw new Error(
+      `Cannot create Computer Use integrity descriptor for ${manifest.id} on ${args.targetPlatform}/${args.targetArch}`
+    )
+  }
   const runtimeRoot = `runtime/${args.targetPlatform}/${args.targetArch}`
   const runtimePrefix = `${runtimeRoot}/`
   const targetFiles = Object.entries(files)
     .filter(
       ([filePath]) =>
         filePath.startsWith(runtimePrefix) &&
-        filePath !== `${runtimeRoot}/${CUA_INTEGRITY_DESCRIPTOR_NAME}`
+        filePath !== `${runtimeRoot}/${INTEGRITY_DESCRIPTOR_NAME}`
     )
     .map(([filePath, file]) => [filePath.slice(runtimePrefix.length), file])
     .sort(([left], [right]) => left.localeCompare(right))
   if (targetFiles.length === 0) {
-    throw new Error(`CUA runtime integrity cannot describe an empty target: ${runtimeRoot}`)
+    throw new Error(`Computer Use runtime integrity cannot describe an empty target: ${runtimeRoot}`)
   }
 
-  const binaryPath =
-    args.targetPlatform === 'darwin'
-      ? `${CUA_DARWIN_HELPER_APP}/Contents/MacOS/${CUA_DARWIN_HELPER_EXECUTABLE}`
-      : args.targetPlatform === 'win32'
-        ? 'cua-driver.exe'
-        : 'cua-driver'
+  const binaryPath = runtimeBinaryPath(args.targetPlatform)
   const catalogPath = 'tool-catalog.json'
   const fileHashes = Object.fromEntries(
     targetFiles.map(([filePath, file]) => [
@@ -624,7 +642,7 @@ export function createCuaRuntimeIntegrityDescriptor(files, manifest, args) {
   )
   for (const requiredPath of [binaryPath, catalogPath]) {
     if (!fileHashes[requiredPath]) {
-      throw new Error(`CUA runtime integrity is missing required artifact: ${requiredPath}`)
+      throw new Error(`Computer Use runtime integrity is missing required artifact: ${requiredPath}`)
     }
   }
   const executablePaths = targetFiles
@@ -632,7 +650,7 @@ export function createCuaRuntimeIntegrityDescriptor(files, manifest, args) {
     .map(([filePath]) => filePath)
   if (executablePaths.length !== 1 || executablePaths[0] !== binaryPath) {
     throw new Error(
-      `CUA runtime integrity requires exactly one executable (${binaryPath}), received ${executablePaths.join(', ') || 'none'}`
+      `Computer Use runtime integrity requires exactly one executable (${binaryPath}), received ${executablePaths.join(', ') || 'none'}`
     )
   }
 
@@ -655,7 +673,8 @@ export function createCuaRuntimeIntegrityDescriptor(files, manifest, args) {
   }
 }
 
-export function writeCuaRuntimeIntegrityDescriptor(pluginDir, args) {
+export function writeComputerUseRuntimeIntegrityDescriptor(pluginDir, args) {
+  assertUnlinkedRuntimeDirectories(pluginDir, args.targetPlatform, args.targetArch)
   const sourceManifest = readManifest(pluginDir)
   const manifest = createPackageManifest(sourceManifest, {
     version: sourceManifest.version,
@@ -664,10 +683,10 @@ export function writeCuaRuntimeIntegrityDescriptor(pluginDir, args) {
     targetArch: args.targetArch
   })
   const files = collectFiles(pluginDir, pluginDir, {}, manifest, args)
-  const descriptor = createCuaRuntimeIntegrityDescriptor(files, manifest, args)
+  const descriptor = createComputerUseRuntimeIntegrityDescriptor(files, manifest, args)
   const descriptorRelativePath = assertSafeRelativePath(
     manifest.runtime.integrityDescriptor,
-    'CUA runtime integrity descriptor'
+    'Computer Use runtime integrity descriptor'
   )
   const descriptorPath = path.join(pluginDir, ...descriptorRelativePath.split('/'))
   const temporaryPath = path.join(
@@ -696,7 +715,7 @@ export function writeCuaRuntimeIntegrityDescriptor(pluginDir, args) {
         } catch (restoreError) {
           throw new AggregateError(
             [replacementError, restoreError],
-            'CUA runtime integrity descriptor replacement and rollback failed'
+            'Computer Use runtime integrity descriptor replacement and rollback failed'
           )
         }
         throw replacementError
@@ -715,13 +734,18 @@ function packagePlugin(pluginDir, outDir, manifest, args) {
     content: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
     mode: 0o644
   }
-  if (manifest.id === CUA_PLUGIN_ID) {
-    const policy = manifest.toolPolicies.find((item) => item.serverId === 'cua-driver')
+  if (isComputerUsePlugin(manifest.id)) {
+    const [server] = manifest.mcpServers
+    files[`mcp/${server.id}.json`] = {
+      content: new TextEncoder().encode(`${JSON.stringify(server, null, 2)}\n`),
+      mode: 0o644
+    }
+    const [policy] = manifest.toolPolicies
     files['policies/tool-policy.json'] = {
       content: new TextEncoder().encode(`${JSON.stringify(policy, null, 2)}\n`),
       mode: files['policies/tool-policy.json']?.mode ?? 0o644
     }
-    const descriptor = createCuaRuntimeIntegrityDescriptor(files, manifest, {
+    const descriptor = createComputerUseRuntimeIntegrityDescriptor(files, manifest, {
       ...args,
       pluginDir
     })
@@ -741,6 +765,75 @@ function packagePlugin(pluginDir, outDir, manifest, args) {
   return outPath
 }
 
+function collectRuntimeFiles(pluginDir, currentDir, files = {}) {
+  for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+    const absolutePath = path.join(currentDir, entry.name)
+    const relativePath = path.relative(pluginDir, absolutePath).split(path.sep).join('/')
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Symlink is not allowed in Computer Use runtime: ${relativePath}`)
+    }
+    if (entry.isDirectory()) {
+      collectRuntimeFiles(pluginDir, absolutePath, files)
+      continue
+    }
+    if (!entry.isFile()) {
+      throw new Error(`Unsupported file type in Computer Use runtime: ${relativePath}`)
+    }
+    const stat = fs.lstatSync(absolutePath)
+    files[relativePath] = {
+      content: new Uint8Array(fs.readFileSync(absolutePath)),
+      mode: stat.mode
+    }
+  }
+  return files
+}
+
+export function verifyComputerUseRuntimeIntegrity(pluginDir, args) {
+  const targetPlatform = args.targetPlatform ?? process.platform
+  const targetArch = args.targetArch ?? process.arch
+  const purpose = args.purpose
+  const sourceManifest = readManifest(pluginDir)
+  const manifest = createPackageManifest(sourceManifest, {
+    version: sourceManifest.version,
+    releaseVersionFromRoot: false,
+    targetPlatform,
+    targetArch
+  })
+  const runtimeArgs = {
+    ...args,
+    pluginDir,
+    targetPlatform,
+    targetArch,
+    purpose
+  }
+  validateManifest(pluginDir, manifest)
+  if (!isManifestTargetSupported(manifest, targetPlatform, targetArch)) {
+    throw new Error(
+      `Plugin ${manifest.id} does not support ${targetKey(targetPlatform, targetArch)}`
+    )
+  }
+  validateComputerUseRuntime(pluginDir, manifest, runtimeArgs)
+
+  const runtimeRoot = path.join(pluginDir, 'runtime', targetPlatform, targetArch)
+  const files = collectRuntimeFiles(pluginDir, runtimeRoot)
+
+  const descriptorRelativePath = assertSafeRelativePath(
+    manifest.runtime.integrityDescriptor,
+    'Computer Use runtime integrity descriptor'
+  )
+  const descriptorPath = assertFile(
+    pluginDir,
+    descriptorRelativePath,
+    'Computer Use runtime integrity descriptor'
+  )
+  const actual = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'))
+  const expected = createComputerUseRuntimeIntegrityDescriptor(files, manifest, runtimeArgs)
+  if (!isDeepStrictEqual(actual, expected)) {
+    throw new Error(`Computer Use runtime integrity descriptor mismatch: ${descriptorRelativePath}`)
+  }
+  return expected
+}
+
 function main() {
   try {
     const args = parseArgs(process.argv.slice(2))
@@ -752,8 +845,7 @@ function main() {
         `Plugin ${manifest.id} does not support ${targetKey(args.targetPlatform, args.targetArch)}`
       )
     }
-    scopeCuaToolPolicyToTarget(args.pluginDir, manifest, args)
-    validateCuaRuntime(args.pluginDir, manifest, args)
+    validateComputerUseRuntime(args.pluginDir, manifest, args)
     if (args.validateOnly) {
       console.log(`Plugin ${manifest.id}@${manifest.version} is valid`)
     } else {

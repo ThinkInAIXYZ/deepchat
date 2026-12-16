@@ -3082,6 +3082,7 @@
     "pluginNotFound": "لم يُعثر على الإضافة.",
     "actionResult": "نتيجة الإجراء",
     "cuaDescription": "إضافة ComputerUse في DeepChat المبنية على مشروع trycua/cua.",
+    "freefallDescription": "يتيح لك Freefall التقاط صور للنوافذ والتفاعل معها على macOS 14 أو أحدث.",
     "acpUnavailableTitle": "الإضافات غير متاحة لوكلاء ACP",
     "acpUnavailableDescription": "تدير وكلاء ACP الأدوات والإضافات عبر بيئة التشغيل الخاصة بها. اختر وكيل DeepChat لاستخدام الإضافات.",
     "agentScopeUnsupported": "الإضافات المحددة بنطاق الوكيل متاحة فقط لوكلاء DeepChat.",

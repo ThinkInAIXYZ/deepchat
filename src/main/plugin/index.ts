@@ -36,21 +36,28 @@ import type {
   PluginSettingsContribution,
   RuntimeDependencyRecord
 } from '@shared/types/plugin'
-import { CUA_PLUGIN_ID, OFFICIAL_PLUGIN_SOURCE } from '@shared/types/plugin'
+import {
+  CUA_PLUGIN_ID,
+  FREEFALL_PLUGIN_ID,
+  isComputerUsePluginId,
+  OFFICIAL_PLUGIN_SOURCE
+} from '@shared/types/plugin'
 import { registerPluginToolPolicy, unregisterPluginToolPolicies } from './toolPolicyStore'
-import type {
-  PluginRuntimeSafetyStore,
-  PluginRuntimeSentinel,
-  PluginRuntimeSupervisor
+import {
+  retireRuntimeSentinel,
+  type PluginRuntimeSafetyStore,
+  type PluginRuntimeSentinel,
+  type PluginRuntimeSupervisor
 } from './runtimeSupervisor'
 import { loadPluginToolCatalog, parsePluginToolCatalogJson } from './toolCatalog'
 import type { McpSettings } from '@/mcp/settings'
-import { CuaEmbeddedRuntimeAdapter } from './cuaEmbeddedAdapter'
+import { CuaEmbeddedRuntimeAdapter, recoverStaleCuaLaunch } from './cuaEmbeddedAdapter'
+import { FreefallStdioAdapter } from './freefallStdioAdapter'
 import {
-  CuaRuntimeIntegrityVerifier,
-  parseCuaRuntimeIntegrityDescriptor,
-  type CuaRuntimeIntegrityDescriptor
-} from './cuaRuntimeIntegrity'
+  ComputerUseRuntimeIntegrityVerifier,
+  parseComputerUseRuntimeIntegrityDescriptor,
+  type ComputerUseRuntimeIntegrityDescriptor
+} from './computerUseRuntimeIntegrity'
 
 const execFileAsync = promisify(execFile)
 
@@ -60,6 +67,8 @@ const CUA_RUNTIME_OWNERSHIP_MIGRATION = 'cua-runtime-ownership'
 const CUA_RUNTIME_OWNERSHIP_MIGRATION_VERSION = 2
 const MACOS_ACCESSIBILITY_SETTINGS =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+const MACOS_INPUT_MONITORING_SETTINGS =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent'
 const MACOS_SCREEN_CAPTURE_SETTINGS =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
 
@@ -118,7 +127,7 @@ type ResolvedOfficialPlugin = {
   root: string
   sourcePath: string
   sourceType: 'directory' | 'package'
-  integrityDescriptor?: CuaRuntimeIntegrityDescriptor
+  integrityDescriptor?: ComputerUseRuntimeIntegrityDescriptor
   integrityError?: string
 }
 
@@ -203,6 +212,8 @@ export class PluginService implements PluginServicePort {
       this.store.set('runtimeSentinels', next)
     }
   }
+  private computerUseMigrationPending = true
+  private computerUseMigration?: Promise<void>
   private officialPlugins = new Map<string, ResolvedOfficialPlugin>()
   private readonly activationErrors = new Map<string, string>()
 
@@ -242,19 +253,20 @@ export class PluginService implements PluginServicePort {
   }
 
   async initialize(): Promise<void> {
+    this.computerUseMigrationPending = true
     await this.loadOfficialPlugins()
-    let cuaRuntimeMigrationFailed = false
     try {
-      await this.applyRuntimeMigrations()
+      await this.finishComputerUseMigration()
     } catch (error) {
-      cuaRuntimeMigrationFailed = true
       console.warn('[PluginHost] Runtime migration failed and will be retried:', error)
     }
     await this.repairMissingPluginResources()
 
     for (const installation of this.getInstallations()) {
-      if (cuaRuntimeMigrationFailed && installation.pluginId === CUA_PLUGIN_ID) {
-        console.warn('[PluginHost] Skipping CUA activation until its runtime migration succeeds')
+      if (this.computerUseMigrationPending && isComputerUsePluginId(installation.pluginId)) {
+        console.warn(
+          '[PluginHost] Skipping Computer Use activation until its runtime migration succeeds'
+        )
         continue
       }
       if (installation.enabled) {
@@ -311,6 +323,18 @@ export class PluginService implements PluginServicePort {
     await this.contextHooks.retry(pluginId, invocationId)
   }
 
+  private async finishComputerUseMigration(): Promise<void> {
+    if (!this.computerUseMigrationPending) return
+    this.computerUseMigration ??= (async () => {
+      await this.applyRuntimeMigrations()
+      await this.migrateComputerUsePlatform()
+      this.computerUseMigrationPending = false
+    })().finally(() => {
+      this.computerUseMigration = undefined
+    })
+    await this.computerUseMigration
+  }
+
   private async applyRuntimeMigrations(): Promise<void> {
     const migrations = this.store.get('migrations') ?? {}
     if (
@@ -338,6 +362,41 @@ export class PluginService implements PluginServicePort {
       ...migrations,
       [CUA_RUNTIME_OWNERSHIP_MIGRATION]: CUA_RUNTIME_OWNERSHIP_MIGRATION_VERSION
     })
+  }
+
+  private async migrateComputerUsePlatform(): Promise<void> {
+    const mac = this.platform === 'darwin'
+    const retiredId = mac ? CUA_PLUGIN_ID : FREEFALL_PLUGIN_ID
+    const migrations = this.store.get('migrations') ?? {}
+    const migrationKey = `retire-${retiredId}`
+    const retired = this.getInstallation(retiredId)
+    if (!retired && migrations[migrationKey]) return
+
+    // Keep the old preference until the new installation has been persisted. If either
+    // cleanup or installation fails, the next launch can safely finish the migration.
+    await this.disableByOwner(retiredId)
+    const runtimeId = mac ? 'cua-driver' : 'freefall'
+    await retireRuntimeSentinel(
+      this.runtimeSafetyStore,
+      { pluginId: retiredId, runtimeId, serverName: runtimeId },
+      async (sentinel) => {
+        if (mac && sentinel.fingerprint.target.startsWith('darwin/') && sentinel.launchContext) {
+          await recoverStaleCuaLaunch(sentinel.launchContext, 'darwin', 'com.wefonk.deepchat')
+        }
+      }
+    )
+    if (
+      mac &&
+      retired?.enabled &&
+      !migrations[migrationKey] &&
+      !this.getInstallation(FREEFALL_PLUGIN_ID)
+    ) {
+      this.ensureOfficialPluginInstallation(this.getOfficialPluginOrThrow(FREEFALL_PLUGIN_ID), true)
+    }
+    fs.rmSync(this.getInstalledPluginRoot(retiredId), { recursive: true, force: true })
+    this.removeRuntimeRecordsByOwner(retiredId)
+    this.removeInstallationRecord(retiredId)
+    this.store.set('migrations', { ...migrations, [migrationKey]: 1 })
   }
 
   async shutdown(): Promise<void> {
@@ -376,6 +435,7 @@ export class PluginService implements PluginServicePort {
       const plugin = this.getOfficialPluginOrThrow(pluginId)
       this.assertTrustedOfficialPlugin(plugin.manifest)
       this.assertPlatformSupported(plugin.manifest)
+      if (isComputerUsePluginId(pluginId)) await this.finishComputerUseMigration()
       const installation = this.ensureOfficialPluginInstallation(plugin)
 
       const nextInstallation: PluginInstallationRecord = {
@@ -411,7 +471,14 @@ export class PluginService implements PluginServicePort {
   async disablePlugin(pluginId: string): Promise<PluginActionResult> {
     if (this.userPlugins?.has(pluginId)) return this.userPlugins.disable(pluginId)
     try {
-      const installation = this.getInstallation(pluginId)
+      let installation = this.getInstallation(pluginId)
+      if (!installation && pluginId === FREEFALL_PLUGIN_ID && this.getInstallation(CUA_PLUGIN_ID)) {
+        await this.loadOfficialPlugins()
+        installation = this.ensureOfficialPluginInstallation(
+          this.getOfficialPluginOrThrow(pluginId),
+          false
+        )
+      }
       if (!installation) {
         return { ok: true, status: await this.buildPluginListItem(pluginId) }
       }
@@ -435,6 +502,9 @@ export class PluginService implements PluginServicePort {
     _payload?: unknown
   ): Promise<PluginActionResult> {
     try {
+      if (!this.isPluginIdSupported(pluginId)) {
+        throw new Error(`Plugin ${pluginId} does not support ${this.platform}/${this.arch}`)
+      }
       if (pluginId === NOWLEDGE_PLUGIN_ID && actionId.startsWith('nowledge.')) {
         this.getInstalledOrOfficialPluginOrThrow(pluginId)
         if (!this.nowledgeMem) throw new Error('Nowledge Mem connections are unavailable')
@@ -494,10 +564,13 @@ export class PluginService implements PluginServicePort {
           return { ok: true, status: await this.buildPluginListItem(pluginId) }
         }
         case 'runtime.retry': {
+          const retryMigration = this.computerUseMigrationPending && isComputerUsePluginId(pluginId)
+          if (retryMigration) await this.finishComputerUseMigration()
           const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
           if (!this.getInstallation(pluginId)?.enabled) {
             throw new Error(`Plugin ${pluginId} must be enabled before retrying its runtime`)
           }
+          if (retryMigration) return await this.enablePlugin(pluginId)
           const serverName = this.getRuntimeActionServerName(plugin)
           await this.runtimeSupervisor.retryRuntime(pluginId, serverName)
           return { ok: true, status: await this.buildPluginListItem(pluginId) }
@@ -506,7 +579,11 @@ export class PluginService implements PluginServicePort {
           await this.openRuntimeGuide(pluginId)
           return { ok: true }
         case 'runtime.openProject':
-          await shell.openExternal('https://github.com/trycua/cua')
+          await shell.openExternal(
+            pluginId === FREEFALL_PLUGIN_ID
+              ? 'https://github.com/walidboulanouar/freefall'
+              : 'https://github.com/trycua/cua'
+          )
           return { ok: true }
         case 'runtime.uninstallHelper':
           return {
@@ -547,7 +624,14 @@ export class PluginService implements PluginServicePort {
     }
   }
 
+  private assertComputerUseMigrationComplete(pluginId: string): void {
+    if (this.computerUseMigrationPending && isComputerUsePluginId(pluginId)) {
+      throw new Error('Computer Use is unavailable until its runtime migration succeeds')
+    }
+  }
+
   private async activatePlugin(pluginId: string): Promise<void> {
+    this.assertComputerUseMigrationComplete(pluginId)
     this.activationErrors.delete(pluginId)
     try {
       await this.activatePluginResources(pluginId)
@@ -558,6 +642,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private getRuntimeActionServerName(plugin: ResolvedOfficialPlugin): string {
+    this.assertComputerUseMigrationComplete(plugin.manifest.id)
     const runtimeId = plugin.manifest.runtime?.id
     const server = runtimeId
       ? plugin.manifest.mcpServers?.find((candidate) => candidate.id === runtimeId)
@@ -575,6 +660,9 @@ export class PluginService implements PluginServicePort {
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     this.assertTrustedOfficialPlugin(plugin.manifest)
     this.assertPlatformSupported(plugin.manifest)
+    if (isComputerUsePluginId(pluginId) && !plugin.manifest.runtime) {
+      throw new Error(`Plugin ${pluginId} does not declare a runtime`)
+    }
     this.applyDeclaredExecutablePermissions(plugin.manifest, plugin.root)
 
     await this.disableByOwner(pluginId)
@@ -694,13 +782,12 @@ export class PluginService implements PluginServicePort {
         throw new Error(`MCP server "${serverName}" already exists and is not owned by this plugin`)
       }
 
-      const cuaIntegrityVerifier =
-        plugin.manifest.runtime?.adapter === 'cua-embedded-v1'
-          ? this.createCuaRuntimeIntegrityVerifier(plugin, command)
-          : undefined
+      const launchGuard = plugin.manifest.runtime?.adapter
+        ? this.createComputerUseRuntimeIntegrityVerifier(plugin, command)
+        : undefined
       const verifiedToolCatalogJson =
-        toolCatalogPath && cuaIntegrityVerifier
-          ? await cuaIntegrityVerifier.verifyCatalog(toolCatalogPath)
+        toolCatalogPath && launchGuard
+          ? await launchGuard.verifyCatalog(toolCatalogPath)
           : undefined
       const toolCatalog = toolCatalogPath
         ? verifiedToolCatalogJson !== undefined
@@ -742,9 +829,9 @@ export class PluginService implements PluginServicePort {
                 Object.entries(config.env).map(([key, value]) => [key, String(value)])
               )
             })
-          : undefined
-      const launchGuard =
-        plugin.manifest.runtime?.adapter === 'cua-embedded-v1' ? cuaIntegrityVerifier : undefined
+          : plugin.manifest.runtime?.adapter === 'freefall-stdio-v1'
+            ? new FreefallStdioAdapter(command)
+            : undefined
 
       this.runtimeSupervisor.registerServer(
         {
@@ -783,27 +870,27 @@ export class PluginService implements PluginServicePort {
     return registeredServerNames
   }
 
-  private createCuaRuntimeIntegrityVerifier(
+  private createComputerUseRuntimeIntegrityVerifier(
     plugin: ResolvedOfficialPlugin,
     binaryPath: string
-  ): CuaRuntimeIntegrityVerifier {
+  ): ComputerUseRuntimeIntegrityVerifier {
     if (plugin.integrityError) {
       throw new Error(
-        `CUA runtime integrity descriptor is unavailable: ${plugin.integrityError}. Reinstall DeepChat or the CUA plugin.`
+        `${plugin.manifest.name} runtime integrity descriptor is unavailable: ${plugin.integrityError}. Reinstall the plugin.`
       )
     }
     const descriptor = plugin.integrityDescriptor
     const runtime = plugin.manifest.runtime
     if (!descriptor || !runtime?.adapterContract) {
       throw new Error(
-        'CUA runtime integrity descriptor is missing. Reinstall DeepChat or the CUA plugin.'
+        `${plugin.manifest.name} runtime integrity descriptor is missing. Reinstall the plugin.`
       )
     }
     const descriptorPath = runtime.integrityDescriptor!
     const expectedRuntimeRoot = path.posix.dirname(descriptorPath.replaceAll('\\', '/'))
     if (descriptor.runtimeRoot !== expectedRuntimeRoot) {
       throw new Error(
-        `CUA runtime integrity root mismatch: expected ${expectedRuntimeRoot}, received ${descriptor.runtimeRoot}`
+        `Computer Use runtime integrity root mismatch: expected ${expectedRuntimeRoot}, received ${descriptor.runtimeRoot}`
       )
     }
     const appHelperCandidate = runtime.detect.find((candidate) =>
@@ -812,7 +899,7 @@ export class PluginService implements PluginServicePort {
     const externalBinaryPath = appHelperCandidate
       ? (this.resolveRuntimeCandidate(appHelperCandidate, plugin.root) ?? undefined)
       : undefined
-    return new CuaRuntimeIntegrityVerifier({
+    return new ComputerUseRuntimeIntegrityVerifier({
       pluginRoot: plugin.root,
       binaryPath,
       externalBinaryPath,
@@ -914,9 +1001,9 @@ export class PluginService implements PluginServicePort {
     if (!runtimeManifest) {
       throw new Error(`Plugin ${pluginId} does not declare a runtime`)
     }
-    if (pluginId === CUA_PLUGIN_ID && runtimeManifest.adapter !== 'cua-embedded-v1') {
+    if (isComputerUsePluginId(pluginId) && !runtimeManifest.adapter) {
       throw new Error(
-        'The installed CUA runtime uses an unsupported legacy lifecycle. Repair or reinstall DeepChat before enabling Computer Use.'
+        'The installed Computer Use runtime uses an unsupported legacy lifecycle. Repair or reinstall DeepChat before enabling Computer Use.'
       )
     }
 
@@ -951,7 +1038,7 @@ export class PluginService implements PluginServicePort {
         continue
       }
 
-      if (runtime.adapter === 'cua-embedded-v1') {
+      if (runtime.adapter) {
         if (!path.isAbsolute(command)) {
           continue
         }
@@ -964,7 +1051,7 @@ export class PluginService implements PluginServicePort {
             state: 'error',
             command,
             helperAppPath,
-            lastError: `CUA runtime candidate must be a regular file: ${command}`,
+            lastError: `Computer Use runtime candidate must be a regular file: ${command}`,
             checkedAt
           }
         }
@@ -1019,6 +1106,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private async checkRuntimePermissions(pluginId: string): Promise<RuntimePermissionCheckResult> {
+    this.assertComputerUseMigrationComplete(pluginId)
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     const runtime = await this.refreshRuntime(pluginId)
     if (!runtime.command) {
@@ -1036,7 +1124,7 @@ export class PluginService implements PluginServicePort {
       }
     }
 
-    if (plugin.manifest.runtime?.adapter === 'cua-embedded-v1') {
+    if (plugin.manifest.runtime?.adapter) {
       try {
         const response = await this.mcpService.checkPluginRuntimePermissions(
           plugin.manifest.runtime.id
@@ -1308,12 +1396,15 @@ export class PluginService implements PluginServicePort {
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     let helperOpenError: string | undefined
 
-    if (this.platform === 'darwin' && plugin.manifest.runtime?.adapter === 'cua-embedded-v1') {
+    if (plugin.manifest.runtime?.adapter === 'freefall-stdio-v1') {
       const permissions = await this.checkRuntimePermissions(pluginId)
       const settingsUrl =
-        permissions.accessibility === 'granted'
-          ? MACOS_SCREEN_CAPTURE_SETTINGS
-          : MACOS_ACCESSIBILITY_SETTINGS
+        permissions.accessibility !== 'granted'
+          ? MACOS_ACCESSIBILITY_SETTINGS
+          : permissions.screenRecording === 'granted' &&
+              permissions.diagnostics?.input_monitoring === false
+            ? MACOS_INPUT_MONITORING_SETTINGS
+            : MACOS_SCREEN_CAPTURE_SETTINGS
       await shell.openExternal(settingsUrl)
       return
     }
@@ -1369,9 +1460,13 @@ export class PluginService implements PluginServicePort {
       )
     })
     const sourceDirectories = directories.filter((plugin) => !installedDirectories.includes(plugin))
-    const plugins = this.isPackaged
-      ? [...packages, ...installedDirectories]
-      : [...sourceDirectories, ...packages, ...installedDirectories]
+    // Older installed CUA manifests also claim macOS. Ignore those independently of
+    // their engine declarations, leaving their preferences for startup migration.
+    const plugins = (
+      this.isPackaged
+        ? [...packages, ...installedDirectories]
+        : [...sourceDirectories, ...packages, ...installedDirectories]
+    ).filter((plugin) => this.isPluginIdSupported(plugin.manifest.id))
     const usablePluginIds = new Set<string>()
 
     for (const plugin of plugins) {
@@ -1495,9 +1590,8 @@ export class PluginService implements PluginServicePort {
   }
 
   private readManifest(manifestPath: string): DeepChatPluginManifest {
-    const parsed = this.hydrateManifestPlaceholders(
-      JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as DeepChatPluginManifest
-    )
+    const source = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as DeepChatPluginManifest
+    const parsed = this.hydrateManifestPlaceholders(source)
     if (!parsed.id || !parsed.name || !parsed.version || !parsed.source) {
       throw new Error(`Invalid plugin manifest: ${manifestPath}`)
     }
@@ -1529,10 +1623,9 @@ export class PluginService implements PluginServicePort {
     packagePath: string,
     files: Record<string, Uint8Array>
   ): Pick<ResolvedOfficialPlugin, 'integrityDescriptor' | 'integrityError'> {
-    const descriptorPath =
-      manifest.runtime?.adapter === 'cua-embedded-v1'
-        ? manifest.runtime.integrityDescriptor
-        : undefined
+    const descriptorPath = manifest.runtime?.adapter
+      ? manifest.runtime.integrityDescriptor
+      : undefined
     if (!descriptorPath) {
       return {}
     }
@@ -1541,7 +1634,7 @@ export class PluginService implements PluginServicePort {
       if (!descriptorFile) {
         throw new Error(`package is missing ${descriptorPath}`)
       }
-      const descriptor = parseCuaRuntimeIntegrityDescriptor(
+      const descriptor = parseComputerUseRuntimeIntegrityDescriptor(
         JSON.parse(Buffer.from(descriptorFile).toString('utf8')) as unknown,
         `${packagePath}:${descriptorPath}`
       )
@@ -1557,16 +1650,15 @@ export class PluginService implements PluginServicePort {
     manifest: DeepChatPluginManifest,
     pluginRoot: string
   ): Pick<ResolvedOfficialPlugin, 'integrityDescriptor' | 'integrityError'> {
-    const descriptorPath =
-      manifest.runtime?.adapter === 'cua-embedded-v1'
-        ? manifest.runtime.integrityDescriptor
-        : undefined
+    const descriptorPath = manifest.runtime?.adapter
+      ? manifest.runtime.integrityDescriptor
+      : undefined
     if (!descriptorPath) {
       return {}
     }
     try {
       const absolutePath = this.resolvePluginRelativePath(pluginRoot, descriptorPath)
-      const descriptor = parseCuaRuntimeIntegrityDescriptor(
+      const descriptor = parseComputerUseRuntimeIntegrityDescriptor(
         JSON.parse(fs.readFileSync(absolutePath, 'utf8')) as unknown,
         absolutePath
       )
@@ -1582,19 +1674,20 @@ export class PluginService implements PluginServicePort {
     if (manifest.id !== manifest.id.trim()) {
       throw new Error(`Plugin manifest id must not contain surrounding whitespace: ${manifest.id}`)
     }
-    if (manifest.runtime?.adapter && manifest.runtime.adapter !== 'cua-embedded-v1') {
-      throw new Error(
-        `Plugin ${manifest.id} declares unsupported runtime adapter: ${manifest.runtime.adapter}`
-      )
+    const adapter = manifest.runtime?.adapter
+    if (adapter && adapter !== 'cua-embedded-v1' && adapter !== 'freefall-stdio-v1') {
+      throw new Error(`Plugin ${manifest.id} declares unsupported runtime adapter: ${adapter}`)
     }
     if (manifest.runtime?.adapterContract && !manifest.runtime.adapter) {
       throw new Error(
         `Plugin ${manifest.id} declares an adapter contract without a runtime adapter`
       )
     }
-    if (manifest.runtime?.adapter === 'cua-embedded-v1') {
-      if (manifest.id !== CUA_PLUGIN_ID) {
-        throw new Error(`Runtime adapter cua-embedded-v1 is reserved for ${CUA_PLUGIN_ID}`)
+    if (manifest.runtime && adapter) {
+      const freefall = adapter === 'freefall-stdio-v1'
+      const owner = freefall ? FREEFALL_PLUGIN_ID : CUA_PLUGIN_ID
+      if (manifest.id !== owner || manifest.runtime.id !== (freefall ? 'freefall' : 'cua-driver')) {
+        throw new Error(`Runtime adapter ${adapter} is reserved for the ${owner} runtime`)
       }
       const contract = manifest.runtime.adapterContract
       const contractFields = [
@@ -1607,6 +1700,7 @@ export class PluginService implements PluginServicePort {
       ] as const
       if (
         !contract ||
+        (contract.contractVersion === 'deepchat-stdio-v1') !== freefall ||
         contractFields.some(
           (field) =>
             typeof contract[field] !== 'string' ||
@@ -1614,24 +1708,28 @@ export class PluginService implements PluginServicePort {
             contract[field] !== contract[field].trim()
         )
       ) {
-        throw new Error(`Plugin ${manifest.id} has an invalid cua-embedded-v1 adapter contract`)
+        throw new Error(`Plugin ${manifest.id} has an invalid ${adapter} adapter contract`)
       }
       const adapterServers = manifest.mcpServers ?? []
       if (
         adapterServers.length !== 1 ||
         adapterServers[0].id !== manifest.runtime.id ||
         adapterServers[0].startMode !== 'onDemand' ||
-        adapterServers[0].inheritEnv !== 'minimal'
+        adapterServers[0].inheritEnv !== 'minimal' ||
+        (freefall &&
+          (adapterServers[0].command !== '${runtime.freefall.command}' ||
+            JSON.stringify(adapterServers[0].args) !== JSON.stringify(['mcp', '--embedded']) ||
+            Object.keys(adapterServers[0].env ?? {}).length > 0))
       ) {
         throw new Error(
-          `Plugin ${manifest.id} cua-embedded-v1 requires one matching on-demand MCP server with minimal environment inheritance`
+          `Plugin ${manifest.id} ${adapter} requires one matching on-demand MCP server with minimal environment inheritance`
         )
       }
       if (
         typeof manifest.runtime.integrityDescriptor !== 'string' ||
         !manifest.runtime.integrityDescriptor
       ) {
-        throw new Error(`Plugin ${manifest.id} cua-embedded-v1 requires an integrity descriptor`)
+        throw new Error(`Plugin ${manifest.id} ${adapter} requires an integrity descriptor`)
       }
       this.assertSafeRelativePath(
         manifest.runtime.integrityDescriptor,
@@ -1770,7 +1868,8 @@ export class PluginService implements PluginServicePort {
   }
 
   private ensureOfficialPluginInstallation(
-    plugin: ResolvedOfficialPlugin
+    plugin: ResolvedOfficialPlugin,
+    initialEnabled?: boolean
   ): PluginInstallationRecord {
     const pluginId = plugin.manifest.id
     const existing = this.getInstallation(pluginId)
@@ -1814,13 +1913,20 @@ export class PluginService implements PluginServicePort {
       pluginId,
       version: installedManifest.version,
       path: installRoot,
-      enabled: existing?.enabled ?? false,
+      enabled: existing?.enabled ?? initialEnabled ?? false,
       trusted: true,
       source: OFFICIAL_PLUGIN_SOURCE,
       installedAt: existing?.installedAt ?? now,
       updatedAt: now
     }
-    this.upsertInstallation(next)
+    // Inspecting packaged settings can materialize Freefall while cleanup is awaiting a retry.
+    // Such reads must leave the legacy preference available until migration or a user toggle.
+    const awaitingFreefallPreference =
+      pluginId === FREEFALL_PLUGIN_ID &&
+      !existing &&
+      initialEnabled === undefined &&
+      this.getInstallation(CUA_PLUGIN_ID)
+    if (!awaitingFreefallPreference) this.upsertInstallation(next)
     this.officialPlugins.set(pluginId, {
       manifest: installedManifest,
       root: installRoot,
@@ -1838,7 +1944,14 @@ export class PluginService implements PluginServicePort {
     }
   }
 
+  private isPluginIdSupported(pluginId: string): boolean {
+    if (pluginId === FREEFALL_PLUGIN_ID) return this.platform === 'darwin'
+    if (pluginId === CUA_PLUGIN_ID) return this.platform === 'win32' || this.platform === 'linux'
+    return true
+  }
+
   private isPluginPlatformSupported(manifest: DeepChatPluginManifest): boolean {
+    if (!this.isPluginIdSupported(manifest.id)) return false
     const platforms = new Set(manifest.engines.platforms.map((platform) => platform.toLowerCase()))
     const aliases = this.platform === 'darwin' ? ['darwin', 'macos', 'mac'] : [this.platform]
     const targets = manifest.engines.targets?.map((target) => target.toLowerCase()) ?? []
@@ -2017,6 +2130,9 @@ export class PluginService implements PluginServicePort {
   }
 
   private getInstalledOrOfficialPluginOrThrow(pluginId: string): ResolvedOfficialPlugin {
+    if (!this.isPluginIdSupported(pluginId)) {
+      throw new Error(`Plugin ${pluginId} does not support ${this.platform}/${this.arch}`)
+    }
     const official = this.officialPlugins.get(pluginId)
     if (official) {
       const installation = this.ensureOfficialPluginInstallation(official)
@@ -2035,8 +2151,13 @@ export class PluginService implements PluginServicePort {
 
     const installation = this.getInstallation(pluginId)
     if (installation?.path && fs.existsSync(path.join(installation.path, 'plugin.json'))) {
+      const manifest = this.readManifest(path.join(installation.path, 'plugin.json'))
+      if (manifest.id !== pluginId)
+        throw new Error(`Installed manifest does not belong to ${pluginId}`)
+      this.assertPlatformSupported(manifest)
+      this.assertTrustedOfficialPlugin(manifest)
       return {
-        manifest: this.readManifest(path.join(installation.path, 'plugin.json')),
+        manifest,
         root: installation.path,
         sourcePath: installation.path,
         sourceType: 'directory'

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import logger from '@shared/logger'
 import {
   TOOL_EXECUTION,
@@ -24,7 +25,7 @@ import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import type { SemanticNotificationPublisher } from '@/notifications'
 import { awaitWithAbort } from '@/lib/awaitWithAbort'
 import type { McpSettings } from './settings'
-import { CUA_PLUGIN_ID } from '@shared/types/plugin'
+import { CUA_PLUGIN_ID, FREEFALL_PLUGIN_ID, isComputerUsePluginId } from '@shared/types/plugin'
 import {
   appendCuaResultProjections,
   normalizeCuaToolArguments,
@@ -102,6 +103,8 @@ export type ComputerUsePreviewCall = {
   toolCallId: string
   toolName: string
   args: Record<string, unknown>
+  dispatchSequence: number
+  postedClick?: { x: number; y: number; snapshotId: string }
   source: {
     serverName: string
     ownerPluginId?: string
@@ -332,6 +335,7 @@ export class ToolManager {
   private toolNameToTargetMap: Map<string, ToolTarget> | null = null
   private catalogValidationPromises = new WeakMap<McpClient, Promise<CatalogValidationState>>()
   private toolDefinitionsCacheGeneration = 0
+  private nextPreviewDispatchSequence = 0
   private activeToolDefinitionsRefresh: ActiveToolDefinitionsRefresh | null = null
 
   constructor(
@@ -414,13 +418,6 @@ export class ToolManager {
 
   private isPluginOwnedClient(client: McpClient): boolean {
     return this.pluginOwnership.ownsServer(client.serverName)
-  }
-
-  private isCuaComputerUseServer(client: McpClient): boolean {
-    return (
-      this.pluginOwnership.isServerAvailable(client.serverName) &&
-      this.pluginOwnership.getOwnerPluginId(client.serverName) === CUA_PLUGIN_ID
-    )
   }
 
   public async getRunningClients(): Promise<McpClient[]> {
@@ -1013,6 +1010,12 @@ export class ToolManager {
       }
       const targetClient = await this.resolveToolClient(targetInfo, access?.signal)
       access?.signal?.throwIfAborted()
+      // Starting an on-demand server invalidates the registry before the first call.
+      // Rebuild the targets before dispatch, without replaying any tool invocation.
+      if (targetInfo.catalogBacked && !this.toolNameToTargetMap) {
+        await this.getAllToolDefinitions(undefined, { signal: access?.signal })
+        access?.signal?.throwIfAborted()
+      }
       const preparedArgs = await this.prepareToolArguments(
         targetClient,
         originalName,
@@ -1043,7 +1046,13 @@ export class ToolManager {
         finalMismatch ||
         !currentTarget ||
         !currentConfig ||
-        (access?.expectedTarget && this.serverManager.getClient(toolServerName) !== targetClient)
+        (targetInfo.catalogBacked &&
+          (!currentTarget.catalogBacked ||
+            currentTarget.serverName !== toolServerName ||
+            currentTarget.catalogTool !== targetInfo.catalogTool ||
+            !this.pluginOwnership.isServerAvailable(toolServerName))) ||
+        ((access?.expectedTarget || targetInfo.catalogBacked) &&
+          this.serverManager.getClient(toolServerName) !== targetClient)
       ) {
         return this.createTargetChangedResponse(
           toolCall.id,
@@ -1053,7 +1062,7 @@ export class ToolManager {
       }
 
       previewCall =
-        originalName === 'get_window_state'
+        originalName === 'get_window_state' || originalName === 'click'
           ? this.createComputerUsePreviewCall({
               client: targetClient,
               toolCall,
@@ -1083,19 +1092,26 @@ export class ToolManager {
         dispatchBoundaryFailed = true
         throw error
       }
-      if (previewCall) {
+      if (previewCall?.toolName === 'get_window_state') {
         this.notifyComputerUsePreview('started', previewCall)
         previewStarted = true
       }
 
-      const result = access?.signal
-        ? await targetClient.callTool(originalName, preparedArgs.args, {
-            signal: access.signal,
-            toolDefinition: currentTarget.catalogTool
-          })
-        : await targetClient.callTool(originalName, preparedArgs.args, {
-            toolDefinition: currentTarget.catalogTool
-          })
+      // Bind a macOS observation to its originating turn outside model-controlled arguments.
+      const computerUseScope =
+        process.platform === 'darwin' &&
+        ownerPluginId === FREEFALL_PLUGIN_ID &&
+        toolCall.conversationId &&
+        access?.runId
+          ? createHash('sha256')
+              .update(JSON.stringify([toolCall.conversationId, access.runId]))
+              .digest('hex')
+          : undefined
+      const result = await targetClient.callTool(originalName, preparedArgs.args, {
+        ...(access?.signal ? { signal: access.signal } : {}),
+        ...(computerUseScope ? { computerUseScope } : {}),
+        toolDefinition: currentTarget.catalogTool
+      })
       const formattedResponse = this.formatToolResponse(toolCall.id, result)
       const mcpResult = currentTarget.catalogTool
         ? createPersistedMcpToolResult({
@@ -1121,7 +1137,7 @@ export class ToolManager {
       }
 
       const projectOutcome = () => {
-        if (previewCall) {
+        if (previewCall && previewStarted) {
           this.notifyComputerUsePreview('completed', previewCall, response)
           previewTerminalNotified = true
         }
@@ -1132,15 +1148,15 @@ export class ToolManager {
           version: Date.now()
         })
 
-        this.scheduleComputerUsePreviewAfterClick({
-          client: targetClient,
-          toolCall,
-          toolName: originalName,
-          args: preparedArgs.args,
-          runId: access?.runId,
-          response,
-          signal: access?.signal
-        })
+        if (previewCall?.toolName === 'click') {
+          this.scheduleComputerUsePreviewAfterClick({
+            client: targetClient,
+            computerUseScope,
+            clickCall: previewCall,
+            response,
+            signal: access?.signal
+          })
+        }
       }
       if (dispatchCommitted && access?.registerOutcomeProjection) {
         access.registerOutcomeProjection(projectOutcome)
@@ -1292,15 +1308,21 @@ export class ToolManager {
   }): ComputerUsePreviewCall | null {
     const conversationId = input.toolCall.conversationId?.trim()
     const runId = input.runId?.trim()
-    if (!conversationId || !runId || !this.isCuaComputerUseServer(input.client)) {
+    const ownerPluginId = this.pluginOwnership.getOwnerPluginId(input.client.serverName)
+    if (
+      !conversationId ||
+      !runId ||
+      !this.pluginOwnership.isServerAvailable(input.client.serverName) ||
+      !isComputerUsePluginId(ownerPluginId)
+    ) {
       return null
     }
 
-    const ownerPluginId = this.pluginOwnership.getOwnerPluginId(input.client.serverName)
     return {
       conversationId,
       runId,
       toolCallId: input.toolCall.id,
+      dispatchSequence: ++this.nextPreviewDispatchSequence,
       toolName: input.toolName,
       args: { ...input.args },
       source: {
@@ -1312,26 +1334,36 @@ export class ToolManager {
 
   private scheduleComputerUsePreviewAfterClick(input: {
     client: McpClient
-    toolCall: MCPToolCall
-    toolName: string
-    args: Record<string, unknown>
-    runId?: string
+    computerUseScope?: string
+    clickCall: ComputerUsePreviewCall
     response: MCPToolResponse
     signal?: AbortSignal
   }): void {
+    const { clickCall } = input
     if (
-      input.toolName !== 'click' ||
       input.response.isError === true ||
-      resolvePluginToolPolicy(input.client.serverName, 'get_window_state').decision !== 'allow' ||
+      !this.pluginOwnership.isServerAvailable(input.client.serverName) ||
+      this.pluginOwnership.getOwnerPluginId(input.client.serverName) !==
+        clickCall.source.ownerPluginId ||
       !this.computerUsePreviewObserver?.shouldCaptureAfterClick
     ) {
       return
     }
 
-    const clickCall = this.createComputerUsePreviewCall(input)
-    const pid = this.readPositiveIntegerArg(input.args.pid)
-    const windowId = this.readPositiveIntegerArg(input.args.window_id)
-    if (!clickCall || pid == null || windowId == null) {
+    const pid = this.readPositiveIntegerArg(clickCall.args.pid)
+    const windowId = this.readPositiveIntegerArg(clickCall.args.window_id)
+    if (pid == null || windowId == null) {
+      return
+    }
+    // Private preview snapshots require get_window_state to be allowed, unless reusing an image
+    // already returned by an approved click with include_screenshot: true.
+    const policy = resolvePluginToolPolicy(input.client.serverName, 'get_window_state')
+    const scope = input.computerUseScope
+    const reuseApprovedImage =
+      Boolean(scope) &&
+      clickCall.args.include_screenshot === true &&
+      this.hasInlineImageContent(input.response)
+    if (policy.decision !== 'allow' && !(reuseApprovedImage && policy.decision !== 'deny')) {
       return
     }
 
@@ -1348,22 +1380,63 @@ export class ToolManager {
       return
     }
 
+    const { x, y, snapshot_id: snapshotId } = clickCall.args
+    const fields = input.response.structuredContent
+    const postedClick =
+      scope &&
+      clickCall.source.ownerPluginId === FREEFALL_PLUGIN_ID &&
+      isRecord(fields) &&
+      isRecord(fields.delivery) &&
+      fields.delivery.status === 'posted' &&
+      typeof snapshotId === 'string' &&
+      typeof x === 'number' &&
+      Number.isSafeInteger(x) &&
+      x >= 0 &&
+      typeof y === 'number' &&
+      Number.isSafeInteger(y) &&
+      y >= 0
+        ? { x, y, snapshotId }
+        : undefined
     const snapshotCall: ComputerUsePreviewCall = {
       ...clickCall,
+      postedClick,
       toolCallId: `${clickCall.toolCallId}:pip-snapshot`,
       toolName: 'get_window_state',
       args: {
         pid,
-        window_id: windowId
+        window_id: windowId,
+        ...(scope ? { include_screenshot: true } : {})
       }
     }
-    void this.captureComputerUsePreviewSnapshot(input.client, snapshotCall, input.signal)
+    if (reuseApprovedImage) {
+      if (!input.signal?.aborted) {
+        this.notifyComputerUsePreview('started', snapshotCall)
+        this.notifyComputerUsePreview('completed', snapshotCall, input.response)
+      }
+      return
+    }
+    void this.captureComputerUsePreviewSnapshot(input.client, snapshotCall, input.signal, scope)
+  }
+
+  private hasInlineImageContent(response: MCPToolResponse): boolean {
+    return (
+      Array.isArray(response.content) &&
+      response.content.some(
+        (item) =>
+          item.type === 'image' &&
+          typeof item.data === 'string' &&
+          item.data.length > 0 &&
+          typeof item.mimeType === 'string' &&
+          item.mimeType.startsWith('image/')
+      )
+    )
   }
 
   private async captureComputerUsePreviewSnapshot(
     client: McpClient,
     call: ComputerUsePreviewCall,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    computerUseScope?: string
   ): Promise<void> {
     let started = false
     try {
@@ -1378,9 +1451,13 @@ export class ToolManager {
         this.getCatalogTool(client.serverName, 'get_window_state'),
         signal
       )
-      const result = signal
-        ? await client.callTool('get_window_state', call.args, { signal })
-        : await client.callTool('get_window_state', call.args)
+      const result =
+        signal || computerUseScope
+          ? await client.callTool('get_window_state', call.args, {
+              ...(signal ? { signal } : {}),
+              ...(computerUseScope ? { computerUseScope, computerUsePreview: true } : {})
+            })
+          : await client.callTool('get_window_state', call.args)
       signal?.throwIfAborted()
       this.notifyComputerUsePreview(
         'completed',
@@ -1493,7 +1570,10 @@ export class ToolManager {
       }
     }
 
-    if (!this.isCuaComputerUseServer(client)) {
+    if (
+      !this.pluginOwnership.isServerAvailable(client.serverName) ||
+      this.pluginOwnership.getOwnerPluginId(client.serverName) !== CUA_PLUGIN_ID
+    ) {
       return { ok: true, args: resolvedArgs }
     }
 

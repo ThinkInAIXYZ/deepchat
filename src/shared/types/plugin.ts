@@ -3,6 +3,11 @@ import type { UserPluginDetails } from './userPlugin'
 
 export const OFFICIAL_PLUGIN_SOURCE = 'deepchat-official'
 export const CUA_PLUGIN_ID = 'com.deepchat.plugins.cua'
+export const FREEFALL_PLUGIN_ID = 'com.deepchat.plugins.freefall'
+
+export function isComputerUsePluginId(id: string | undefined): boolean {
+  return id === FREEFALL_PLUGIN_ID || id === CUA_PLUGIN_ID
+}
 
 export type PluginCapability =
   | 'runtime.manage'
@@ -16,7 +21,7 @@ export type PluginCapability =
 export type PluginActivationEvent = 'onEnable'
 export type PluginResourceKind = 'runtime' | 'mcpServer' | 'skill' | 'settings' | 'toolPolicy'
 export type PluginRuntimeType = 'external-helper'
-export type PluginRuntimeAdapter = 'cua-embedded-v1'
+export type PluginRuntimeAdapter = 'cua-embedded-v1' | 'freefall-stdio-v1'
 export type PluginMcpStartMode = 'eager' | 'onDemand'
 export type PluginMcpSurface = 'tools' | 'prompts' | 'resources'
 export type PluginProcessEnvInheritance = 'legacy' | 'minimal'

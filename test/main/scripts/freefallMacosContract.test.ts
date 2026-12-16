@@ -6,9 +6,9 @@ import {
   findDisallowedDarwinLoadPaths,
   isAllowedDarwinLoadPath,
   parseDarwinRpaths
-} from '../../../scripts/cua-macos-contract.mjs'
+} from '../../../scripts/freefall-macos-contract.mjs'
 
-describe('cua-macos-contract', () => {
+describe('freefall-macos-contract', () => {
   it('deduplicates RPATHs reported for universal Mach-O slices', () => {
     const output = `
 driver (architecture x86_64):
@@ -75,18 +75,18 @@ driver (architecture arm64):
   it('excludes only helpers and runtimes signed by their managed owners', async () => {
     const config = parse(await readFile('electron-builder.yml', 'utf8'))
     expect(config.mac.signIgnore).toEqual([
-      '/Contents/Helpers/DeepChat Computer Use[.]app(?:/|$)',
+      '/Contents/Helpers/DeepChat Freefall[.]app(?:/|$)',
       '/Contents/Resources/app[.]asar[.]unpacked/runtime/dim/native/[^/]+/deepchat-dim-host$',
       '/Contents/Resources/app[.]asar[.]unpacked/runtime/node/bin/node$'
     ])
 
     const ignored = config.mac.signIgnore.map((pattern: string) => new RegExp(pattern))
     const matches = (filePath: string) => ignored.some((pattern: RegExp) => pattern.test(filePath))
-    const helperPath = '/tmp/DeepChat.app/Contents/Helpers/DeepChat Computer Use.app'
+    const helperPath = '/tmp/DeepChat.app/Contents/Helpers/DeepChat Freefall.app'
 
     expect(matches(helperPath)).toBe(true)
-    expect(matches(`${helperPath}/Contents/MacOS/deepchat-cua-driver`)).toBe(true)
-    expect(matches(`${helperPath}.backup/Contents/MacOS/deepchat-cua-driver`)).toBe(false)
+    expect(matches(`${helperPath}/Contents/MacOS/deepchat-freefall`)).toBe(true)
+    expect(matches(`${helperPath}.backup/Contents/MacOS/deepchat-freefall`)).toBe(false)
     expect(matches('/tmp/DeepChat.app/Contents/Helpers/DeepChat Helper.app')).toBe(false)
     const runtimes = '/tmp/DeepChat.app/Contents/Resources/app.asar.unpacked/runtime'
     expect(matches(`${runtimes}/dim/native/darwin-arm64/deepchat-dim-host`)).toBe(true)
@@ -95,7 +95,7 @@ driver (architecture arm64):
     expect(matches(`${runtimes}/node/bin/other`)).toBe(false)
 
     expect(
-      matches('/tmp/DeepChat.app/Contents/Resources/DeepChat Computer Use.app')
+      matches('/tmp/DeepChat.app/Contents/Resources/DeepChat Freefall.app')
     ).toBe(false)
   })
 })

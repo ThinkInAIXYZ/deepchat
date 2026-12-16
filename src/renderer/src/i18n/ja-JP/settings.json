@@ -3341,6 +3341,7 @@
     "pluginNotFound": "Plugin not found.",
     "actionResult": "Action result",
     "cuaDescription": "trycua/cua プロジェクトをベースに DeepChat が実装した ComputerUse プラグインです。",
+    "freefallDescription": "Freefall を使うと、macOS 14 以降でウインドウのスクリーンショットを撮影したり、ウインドウを操作したりできます。",
     "acpUnavailableTitle": "ACP エージェントではプラグインを利用できません",
     "acpUnavailableDescription": "ACP エージェントは独自のランタイムでツールと拡張機能を管理します。プラグインを使用するには DeepChat エージェントを選択してください。",
     "agentScopeUnsupported": "エージェント単位の拡張機能は DeepChat エージェントでのみ利用できます。",
