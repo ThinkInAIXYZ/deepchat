@@ -4,7 +4,7 @@ import AppKit
 @main
 struct FreefallInputChecks {
   @MainActor
-  static func main() throws {
+  static func main() async throws {
     let bounds = CGRect(x: 10, y: 20, width: 300, height: 200)
     func row(_ id: CGWindowID, _ rect: CGRect) -> JSON {
       [kCGWindowOwnerPID as String: pid_t(42), kCGWindowNumber as String: id,
@@ -92,9 +92,9 @@ struct FreefallInputChecks {
       return length
     }
     precondition(unicodeLength(typeInput.events[0]) == 5)
-    precondition(unicodeLength(typeInput.events[1]) == 0)
+    precondition(typeInput.events[1].type == .keyUp && unicodeLength(typeInput.events[1]) == 0)
     let cleanup = try typeInput.releases(after: 1)
-    precondition(cleanup.count == 1 && unicodeLength(cleanup[0]) == 0)
+    precondition(cleanup.count == 1 && cleanup[0].type == .keyUp && unicodeLength(cleanup[0]) == 0)
 
     // Helper-tagged release event does not interrupt; untagged user release event interrupts.
     typeInput.observe(.keyUp, typeInput.events[1])
@@ -110,17 +110,39 @@ struct FreefallInputChecks {
     ])
     let input = try ComputerInput(clickRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
     precondition(!input.interrupted)
-    let posted = DispatchSemaphore(value: 0)
-    DispatchQueue.global(qos: .userInteractive).async {
-      if let mouseUp = CGEvent(
-        mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left
-      ) {
-        input.observe(.leftMouseUp, mouseUp)
+    func observeWhileBlocked() {
+      let posted = DispatchSemaphore(value: 0)
+      DispatchQueue.global(qos: .userInteractive).async {
+        if let mouseUp = CGEvent(
+          mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left
+        ) {
+          input.observe(.leftMouseUp, mouseUp)
+        }
+        posted.signal()
       }
-      posted.signal()
+      posted.wait()
     }
-    posted.wait()
+    observeWhileBlocked()
     precondition(input.interrupted)
+
+    // A key during the delay prevents capture; a key during capture prevents returning the image.
+    for duringCapture in [false, true] {
+      let click = try ComputerInput(clickRequest, windowID: 1, bounds: bounds, width: 300, height: 200)
+      let userKey = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+      if !duringCapture { Task { @MainActor in click.observe(.keyDown, userKey) } }
+      var captured = false
+      do {
+        _ = try await ComputerFrame.captureAfterInput(check: {
+          if click.interrupted { throw ComputerUseError.interrupted }
+        }) {
+          captured = true
+          if duringCapture { click.observe(.keyDown, userKey) }
+          return Data([1])
+        }
+        fatalError("Interrupted preview returned an image")
+      } catch ComputerUseError.interrupted {}
+      precondition(captured == duringCapture)
+    }
 
     // Preview eligibility is keyed by scope, single-use, and expires after TTL.
     var previews = PendingPreviewStore<Int>(ttl: .seconds(5), capacity: 8)

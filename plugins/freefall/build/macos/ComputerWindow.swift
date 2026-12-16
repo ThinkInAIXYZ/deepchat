@@ -158,7 +158,7 @@ struct ComputerWindow: Sendable {
 
   /// Keyboard events are addressed to a process. Require one unambiguous focused window
   /// and the same non-secure control for the entire action.
-  func keyboardFocus() throws -> KeyboardFocus {
+  func keyboardFocus(forDispatch: Bool = false) throws -> KeyboardFocus {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var focusedPID: pid_t = 0
@@ -167,11 +167,7 @@ struct ComputerWindow: Sendable {
     }
     AXUIElementSetMessagingTimeout(focused, 0.5)
     guard AXUIElementGetPid(focused, &focusedPID) == .success, focusedPID == pid,
-      let role = focused.attribute(kAXRoleAttribute) as? String,
-      !role.isEmpty, role != kAXSecureTextFieldSubrole
-    else { throw ComputerUseError.changed }
-    let subrole = try Self.validateSubrole(focused.rawAttribute(kAXSubroleAttribute))
-    guard let window = app.child(kAXFocusedWindowAttribute),
+      let window = app.child(kAXFocusedWindowAttribute),
       let parent = focused.child(kAXWindowAttribute), CFEqual(parent, window),
       let windows = app.attribute(kAXWindowsAttribute) as? [AXUIElement],
       let focusedIndex = windows.firstIndex(where: { CFEqual($0, window) })
@@ -184,7 +180,15 @@ struct ComputerWindow: Sendable {
       frames.append(frame)
     }
     try Self.validateFocus(frames, focused: focusedIndex, bounds: bounds)
-    return KeyboardFocus(element: focused, role: role, subrole: subrole)
+    guard let role = focused.attribute(kAXRoleAttribute) as? String,
+      !role.isEmpty, role != kAXSecureTextFieldSubrole
+    else { throw ComputerUseError.changed }
+    let subrole = try Self.validateSubrole(focused.rawAttribute(kAXSubroleAttribute))
+    if forDispatch { try checkIdentity(keyboard: true) }
+    guard let currentWindow = app.child(kAXFocusedWindowAttribute), CFEqual(currentWindow, window),
+      let current = app.child(kAXFocusedUIElementAttribute), CFEqual(current, focused)
+    else { throw ComputerUseError.changed }
+    return KeyboardFocus(element: current, role: role, subrole: subrole)
   }
 
   static func validateSubrole(_ lookup: (status: AXError, value: CFTypeRef?)) throws -> String? {
@@ -251,21 +255,18 @@ struct ComputerFrame: Sendable {
   }
 
   @MainActor
-  func apply(_ request: InputRequest) async throws -> Result<(frame: ComputerFrame, image: Data), Error>? {
+  func apply(_ request: InputRequest, recordClick: (ComputerInput.Monitor) -> Void) async throws
+    -> Result<(frame: ComputerFrame, image: Data), Error>? {
     let input = try ComputerInput(request, windowID: window.id, bounds: window.bounds,
       width: width, height: height)
     guard AXIsProcessTrusted(), CGPreflightPostEventAccess()
     else { throw ComputerUseError.accessibility }
     guard CGPreflightListenEventAccess() else { throw ComputerUseError.inputMonitoring }
     let monitor = try input.monitor()
-    defer { monitor.stop() }
-    func check() throws {
-      guard !Task.isCancelled, !input.interrupted, monitor.isEnabled,
-        CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess()
-      else { throw ComputerUseError.interrupted }
-    }
+    var retainedForPreview = false
+    defer { if !retainedForPreview { monitor.stop() } }
 
-    try check()
+    try monitor.check()
     let isKeyboard = [.type, .press, .hotkey].contains(request.action)
     let fresh = try await window.capture(captureFocus: isKeyboard).frame
     guard fresh.width == width, fresh.height == height, fresh.digest == digest
@@ -282,21 +283,22 @@ struct ComputerFrame: Sendable {
     }
     do {
       for event in input.events {
-        try check()
+        try monitor.check()
         switch event.type {
         case .keyDown, .keyUp, .flagsChanged:
           if request.action == .type || event.type == .keyDown || !releasing {
-            let current = try window.keyboardFocus()
+            let current = try window.keyboardFocus(forDispatch: true)
             try Self.validateCapturedFocus(captured: focus, current: current) { $0.matches($1) }
+          } else {
+            try window.checkIdentity(keyboard: true)
           }
           if request.action != .type, event.type == .keyDown {
             releasing = true
           }
-          try window.checkIdentity(keyboard: true)
         default:
           try window.checkIdentity(at: screenPoint(event), scrolling: request.action == .scroll)
         }
-        try check()
+        try monitor.check()
         event.postToPid(window.pid)
         delivered += 1
         if request.action == .drag, event.type == .leftMouseDown || event.type == .leftMouseDragged {
@@ -319,15 +321,28 @@ struct ComputerFrame: Sendable {
       }
       throw cause
     }
-    guard request.include_screenshot == true else { return nil }
+    guard request.include_screenshot == true else {
+      if request.action == .click, (try? monitor.check()) != nil {
+        recordClick(monitor)
+        retainedForPreview = true
+      }
+      return nil
+    }
     do {
-      try await Task.sleep(for: .milliseconds(220))
-      try check()
-      let after = try await window.capture()
-      try check()
+      let after = try await Self.captureAfterInput(check: monitor.check) { try await window.capture() }
       return .success(after)
     } catch {
       return .failure(error)
     }
+  }
+
+  @MainActor
+  static func captureAfterInput<Value>(check: () throws -> Void, capture: () async throws -> Value)
+    async throws -> Value {
+    try await Task.sleep(for: .milliseconds(220))
+    try check()
+    let value = try await capture()
+    try check()
+    return value
   }
 }

@@ -770,6 +770,7 @@ describe('PluginService', () => {
       resourcesPath
     })
 
+    await presenter.initialize()
     const result = await presenter.enablePlugin('com.deepchat.plugins.cua')
 
     expect(result).toMatchObject({
@@ -788,7 +789,7 @@ describe('PluginService', () => {
       name === 'userData' ? userDataPath : path.join(root, name)
     )
     const presenter = await createPluginService('darwin')
-    await presenter.listPlugins()
+    await presenter.initialize()
     const directCheck = vi.spyOn(presenter as any, 'runRuntimePermissionTool')
     ;(presenter as any).refreshRuntime = vi.fn().mockResolvedValue({
       runtimeId: 'freefall',
@@ -1058,6 +1059,7 @@ describe('PluginService', () => {
   it('retains the old installation and crash evidence until its daemon can be retired', async () => {
     const pluginId = 'com.deepchat.plugins.cua'
     const runtimeId = 'cua-driver'
+    const freefallId = 'com.deepchat.plugins.freefall'
     const fixture = await createDirectoryFixture({ pluginId })
     const presenter = await createPluginService('darwin', fixture.appPath)
     const store = (presenter as any).store
@@ -1089,10 +1091,14 @@ describe('PluginService', () => {
       await presenter.initialize()
       expect(store.get('runtimeSentinels')).toEqual({ [key]: sentinel })
       expect(fs.existsSync(fixture.installedRoot)).toBe(true)
-      // Inspecting Freefall during the interruption must not create an explicit disabled preference.
-      expect(
-        (await presenter.invokeAction('com.deepchat.plugins.freefall', 'runtime.getStatus')).ok
-      ).toBe(true)
+      const blocked = { ok: false, error: expect.stringContaining('migration') }
+      await expect(presenter.enablePlugin(freefallId)).resolves.toMatchObject(blocked)
+      await expect(
+        presenter.invokeAction(freefallId, 'runtime.checkPermissions')
+      ).resolves.toMatchObject(blocked)
+      expect(presenter.__mocks.mcpService.checkPluginRuntimePermissions).not.toHaveBeenCalled()
+      expect(presenter.__mocks.runtimeSupervisor.registerServer).not.toHaveBeenCalled()
+      expect((await presenter.invokeAction(freefallId, 'runtime.getStatus')).ok).toBe(true)
       expect(store.get('installations')).toEqual([
         expect.objectContaining({ pluginId, enabled: true })
       ])
@@ -1100,7 +1106,12 @@ describe('PluginService', () => {
       expect(recover).toHaveBeenCalledWith(sentinel.launchContext, 'darwin', 'com.wefonk.deepchat')
       expect(store.get('runtimeSentinels')).toEqual({})
       expect(fs.existsSync(fixture.installedRoot)).toBe(false)
-      expect((await presenter.getPlugin('com.deepchat.plugins.freefall'))?.enabled).toBe(true)
+      expect((await presenter.getPlugin(freefallId))?.enabled).toBe(true)
+      expect((await presenter.invokeAction(freefallId, 'runtime.retry')).ok).toBe(true)
+      expect(presenter.__mocks.runtimeSupervisor.retryRuntime).toHaveBeenCalledWith(
+        freefallId,
+        'freefall'
+      )
     } finally {
       recover.mockRestore()
     }

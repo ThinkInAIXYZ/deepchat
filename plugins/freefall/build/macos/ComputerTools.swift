@@ -107,7 +107,7 @@ struct PendingPreviewStore<Value> {
   }
 
   private var entries: [String: Entry] = [:]
-  private let ttl: Duration
+  let ttl: Duration
   private let capacity: Int
 
   init(ttl: Duration = .seconds(15), capacity: Int = 8) {
@@ -148,7 +148,7 @@ final class ComputerTools {
   }
 
   private var snapshots: [String: Snapshot] = [:]
-  private var pendingPreviews = PendingPreviewStore<ComputerWindow>()
+  private var pendingPreviews = PendingPreviewStore<(window: ComputerWindow, monitor: ComputerInput.Monitor)>()
 
   private func result(_ fields: JSON, image: Data? = nil) throws -> JSON {
     let text = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
@@ -214,12 +214,17 @@ final class ComputerTools {
     else { throw ComputerUseError.invalid }
     // A private preview can only read the window just clicked in this scope. It cannot issue a snapshot.
     if isPreview {
-      let preview = pendingPreviews.consume(for: scope)
-      guard request.include_screenshot == true,
-        let preview, preview.pid == pid, preview.id == id
+      guard let preview = pendingPreviews.consume(for: scope) else { throw ComputerUseError.changed }
+      defer { preview.monitor.stop() }
+      guard request.include_screenshot == true, preview.window.pid == pid, preview.window.id == id
       else { throw ComputerUseError.changed }
-      try await Task.sleep(for: .milliseconds(220))
-      let image = try await preview.capture(captureFocus: false).image
+      let image = try await withTaskCancellationHandler {
+        try await ComputerFrame.captureAfterInput(check: preview.monitor.check) {
+          try await preview.window.capture(captureFocus: false).image
+        }
+      } onCancel: {
+        preview.monitor.stop()
+      }
       return try result(["pid": pid, "window_id": id], image: image)
     }
     pendingPreviews.clear(for: scope)
@@ -236,7 +241,11 @@ final class ComputerTools {
     } else {
       guard let previous, previous.id == request.snapshot_id, previous.frame.window.pid == pid,
         previous.frame.window.id == id else { throw ComputerUseError.changed }
-      let outcome = try await previous.frame.apply(request)
+      let outcome = try await previous.frame.apply(request) { monitor in
+        let now = ContinuousClock.now
+        monitor.stopAfterPreviewDeadline(now.advanced(by: pendingPreviews.ttl))
+        pendingPreviews.record((previous.frame.window, monitor), for: scope, now: now)
+      }
       fields["effect"] = "unverifiable"
       fields["message"] = "Input events were posted. Verify the effect with a fresh window snapshot before further input."
       fields["route"] = "synthetic_events"
@@ -247,9 +256,7 @@ final class ComputerTools {
         fields["screenshot"] = ["status": "failed",
           "reason": (error as? ComputerUseError)?.rawValue ?? "unavailable"]
         return try result(fields)
-      case nil:
-        if action == .click { pendingPreviews.record(previous.frame.window, for: scope) }
-        return try result(fields)
+      case nil: return try result(fields)
       }
     }
 

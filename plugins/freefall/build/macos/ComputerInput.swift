@@ -16,6 +16,8 @@ final class ComputerInput: @unchecked Sendable {
     private let stopped = DispatchSemaphore(value: 0)
     private let stopping = OSAllocatedUnfairLock(initialState: false)
     private let owner: ComputerInput
+    private var previewDeadline: ContinuousClock.Instant?
+    private var expiry: Task<Void, Never>?
 
     static let monitoredEventTypes: [CGEventType] = [
       .keyDown, .keyUp, .flagsChanged,
@@ -83,8 +85,22 @@ final class ComputerInput: @unchecked Sendable {
       self.runLoop = runLoop
     }
 
-    var isEnabled: Bool {
-      CGEvent.tapIsEnabled(tap: tap)
+    @MainActor
+    func check() throws {
+      guard !Task.isCancelled, !owner.interrupted, CGEvent.tapIsEnabled(tap: tap),
+        previewDeadline.map({ ContinuousClock.now < $0 }) ?? true,
+        CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess()
+      else { throw ComputerUseError.interrupted }
+    }
+
+    @MainActor
+    func stopAfterPreviewDeadline(_ deadline: ContinuousClock.Instant) {
+      previewDeadline = deadline
+      // The host may never request its preview. Release the event tap even if the helper stays idle.
+      expiry = Task { [weak self] in
+        do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+        self?.stop()
+      }
     }
 
     func stop() {
@@ -105,6 +121,7 @@ final class ComputerInput: @unchecked Sendable {
     }
 
     deinit {
+      expiry?.cancel()
       stop()
     }
   }
@@ -310,7 +327,7 @@ final class ComputerInput: @unchecked Sendable {
     }
   }
 
-  /// Listen only during this action on a dedicated thread/run loop. Losing the monitor also cancels dispatch.
+  /// Track intervention through input dispatch and its follow-up capture on a dedicated run loop.
   func monitor() throws -> Monitor {
     try Monitor(owner: self)
   }

@@ -1,5 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  appendFile, cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -43,7 +45,7 @@ async function loadBuildRuntime() {
       }
     ) => { removedRpaths: string[] }
     buildDarwinRuntime: (outputDir: string, arch: string) => Promise<string>
-    validateCachedDarwinDevRuntime: (options?: {
+    validateDarwinRuntime: (options?: {
       targetPluginDir?: string
       targetArch?: string
       purpose?: string
@@ -170,46 +172,96 @@ describe('build-freefall-plugin-runtime', () => {
     90000
   )
 
+  const buildArgs = ['scripts/build-freefall-plugin-runtime.mjs', '--dev']
+
+  async function buildDevPlugin() {
+    const pluginCopy = path.join(tempRoot, 'freefall-plugin')
+    const source = path.resolve('plugins/freefall')
+    await cp(source, pluginCopy, {
+      recursive: true,
+      filter: (filename) => filename !== path.join(source, 'runtime')
+    })
+    const env = { ...process.env, DEEPCHAT_FREEFALL_PLUGIN_DIR: pluginCopy }
+    const runtimeDir = path.join(pluginCopy, 'runtime', 'darwin', process.arch)
+    execFileSync(process.execPath, buildArgs, { env })
+    return { env, pluginCopy, runtimeDir }
+  }
+
+  it.runIf(process.platform === 'darwin')(
+    'reuses matching Swift inputs and preserves the current runtime when a rebuild fails',
+    async () => {
+      const { env, pluginCopy, runtimeDir } = await buildDevPlugin()
+      const fingerprintPath = `${runtimeDir}.dev.sha256`
+      const fingerprint = await readFile(fingerprintPath, 'utf8')
+      const originalInode = (await stat(runtimeDir)).ino
+      const manifestPath = path.join(pluginCopy, 'plugin.json')
+      const manifest = await readFile(manifestPath, 'utf8')
+      await writeFile(manifestPath, manifest.replace('"hotkey": "ask"', '"hot_key": "ask"'))
+      const invalid = spawnSync(process.execPath, buildArgs, { env, encoding: 'utf8' })
+      expect(invalid.status).toBe(1)
+      expect(invalid.stderr).toMatch(/policy\/catalog mismatch/i)
+      expect((await stat(runtimeDir)).ino).toBe(originalInode)
+      expect(await readFile(fingerprintPath, 'utf8')).toBe(fingerprint)
+      await writeFile(manifestPath, manifest)
+
+      const sources = path.join(pluginCopy, 'build', 'macos')
+      const linkedSource = path.join(sources, 'Linked.swift')
+      const externalSource = path.join(tempRoot, 'External.swift')
+      await writeFile(externalSource, '// external\n')
+      await symlink(externalSource, linkedSource)
+      const linked = spawnSync(process.execPath, buildArgs, { env, encoding: 'utf8' })
+      expect(linked.status).toBe(1)
+      expect(linked.stderr).toMatch(/regular Swift source file.*Linked\.swift/)
+      await rm(linkedSource)
+      execFileSync(process.execPath, buildArgs, { env })
+      expect((await stat(runtimeDir)).ino).toBe(originalInode)
+
+      await appendFile(path.join(sources, 'ComputerUse.swift'), '\n// changed input\n')
+      execFileSync(process.execPath, buildArgs, { env })
+      expect(await readFile(fingerprintPath, 'utf8')).not.toBe(fingerprint)
+      const rebuiltInode = (await stat(runtimeDir)).ino
+      expect(rebuiltInode).not.toBe(originalInode)
+
+      // Force the last publication rename to fail after the replacement runtime is in place.
+      await rename(fingerprintPath, `${fingerprintPath}.saved`)
+      await mkdir(fingerprintPath)
+      const failedPublish = spawnSync(process.execPath, buildArgs, { env, encoding: 'utf8' })
+      expect(failedPublish.status).toBe(1)
+      expect(failedPublish.stderr).toMatch(/EISDIR/)
+      expect((await stat(runtimeDir)).ino).toBe(rebuiltInode)
+    },
+    180000
+  )
+
   it.runIf(process.platform === 'darwin')(
     'rebuilds cached darwin --dev runtime when integrity, files, or signature are tampered',
     async () => {
       const runtime = await loadBuildRuntime()
-      const pluginCopy = path.join(tempRoot, 'freefall-plugin')
-      await cp(path.resolve('plugins/freefall'), pluginCopy, {
-        recursive: true,
-        filter: (src) => !src.includes(`${path.sep}runtime${path.sep}`) && !src.endsWith(`${path.sep}runtime`)
-      })
-      const env = { ...process.env, DEEPCHAT_FREEFALL_PLUGIN_DIR: pluginCopy }
-      const runtimeDir = path.join(pluginCopy, 'runtime', 'darwin', process.arch)
+      const { env, pluginCopy, runtimeDir } = await buildDevPlugin()
       const helperApp = path.join(runtimeDir, runtime.darwinHelperAppDirName)
       const catalogPath = path.join(runtimeDir, 'tool-catalog.json')
-
-      execFileSync(process.execPath, ['scripts/build-freefall-plugin-runtime.mjs', '--dev'], { env })
       await expect(
-        runtime.validateCachedDarwinDevRuntime({
-          targetPluginDir: pluginCopy,
-          targetArch: process.arch
-        })
+        runtime.validateDarwinRuntime({ targetPluginDir: pluginCopy, targetArch: process.arch })
       ).resolves.toMatchObject({ target: `darwin/${process.arch}` })
 
       // Extra unexpected file (including .DS_Store) in runtime must fail validation and trigger rebuild.
       const extraFile = path.join(runtimeDir, '.DS_Store')
       await writeFile(extraFile, 'finder-metadata')
       await expect(
-        runtime.validateCachedDarwinDevRuntime({
+        runtime.validateDarwinRuntime({
           targetPluginDir: pluginCopy,
           targetArch: process.arch
         })
       ).rejects.toThrow(/integrity descriptor mismatch/i)
 
-      execFileSync(process.execPath, ['scripts/build-freefall-plugin-runtime.mjs', '--dev'], { env })
+      execFileSync(process.execPath, buildArgs, { env })
       await expect(readFile(extraFile, 'utf8')).rejects.toThrow()
 
       // Tampered catalog content must fail validation.
       const originalCatalog = await readFile(catalogPath, 'utf8')
       await writeFile(catalogPath, `${originalCatalog}\n`)
       await expect(
-        runtime.validateCachedDarwinDevRuntime({
+        runtime.validateDarwinRuntime({
           targetPluginDir: pluginCopy,
           targetArch: process.arch
         })
@@ -232,7 +284,7 @@ describe('build-freefall-plugin-runtime', () => {
         purpose: 'verification'
       })
       await expect(
-        runtime.validateCachedDarwinDevRuntime({
+        runtime.validateDarwinRuntime({
           targetPluginDir: pluginCopy,
           targetArch: process.arch
         })

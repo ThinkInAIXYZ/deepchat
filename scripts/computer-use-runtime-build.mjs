@@ -10,8 +10,8 @@ export const rootDir = process.env.DEEPCHAT_ROOT_DIR
   ? path.resolve(process.env.DEEPCHAT_ROOT_DIR)
   : path.resolve(__dirname, '..')
 
-export async function withBuildDirectory(plugin, build) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), `deepchat-${plugin}-plugin-`))
+export async function withBuildDirectory(plugin, build, parentDir = os.tmpdir()) {
+  const directory = await fs.mkdtemp(path.join(parentDir, `deepchat-${plugin}-plugin-`))
   let buildError
   try {
     await build(directory)

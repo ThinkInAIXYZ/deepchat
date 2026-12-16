@@ -212,6 +212,7 @@ export class PluginService implements PluginServicePort {
       this.store.set('runtimeSentinels', next)
     }
   }
+  private computerUseMigrationPending = true
   private officialPlugins = new Map<string, ResolvedOfficialPlugin>()
   private readonly activationErrors = new Map<string, string>()
 
@@ -251,19 +252,19 @@ export class PluginService implements PluginServicePort {
   }
 
   async initialize(): Promise<void> {
+    this.computerUseMigrationPending = true
     await this.loadOfficialPlugins()
-    let computerUseMigrationFailed = false
     try {
       await this.applyRuntimeMigrations()
       await this.migrateComputerUsePlatform()
+      this.computerUseMigrationPending = false
     } catch (error) {
-      computerUseMigrationFailed = true
       console.warn('[PluginHost] Runtime migration failed and will be retried:', error)
     }
     await this.repairMissingPluginResources()
 
     for (const installation of this.getInstallations()) {
-      if (computerUseMigrationFailed && isComputerUsePluginId(installation.pluginId)) {
+      if (this.computerUseMigrationPending && isComputerUsePluginId(installation.pluginId)) {
         console.warn(
           '[PluginHost] Skipping Computer Use activation until its runtime migration succeeds'
         )
@@ -423,6 +424,7 @@ export class PluginService implements PluginServicePort {
       const plugin = this.getOfficialPluginOrThrow(pluginId)
       this.assertTrustedOfficialPlugin(plugin.manifest)
       this.assertPlatformSupported(plugin.manifest)
+      this.assertComputerUseMigrationComplete(pluginId)
       const installation = this.ensureOfficialPluginInstallation(plugin)
 
       const nextInstallation: PluginInstallationRecord = {
@@ -608,7 +610,14 @@ export class PluginService implements PluginServicePort {
     }
   }
 
+  private assertComputerUseMigrationComplete(pluginId: string): void {
+    if (this.computerUseMigrationPending && isComputerUsePluginId(pluginId)) {
+      throw new Error('Computer Use is unavailable until its runtime migration succeeds')
+    }
+  }
+
   private async activatePlugin(pluginId: string): Promise<void> {
+    this.assertComputerUseMigrationComplete(pluginId)
     this.activationErrors.delete(pluginId)
     try {
       await this.activatePluginResources(pluginId)
@@ -619,6 +628,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private getRuntimeActionServerName(plugin: ResolvedOfficialPlugin): string {
+    this.assertComputerUseMigrationComplete(plugin.manifest.id)
     const runtimeId = plugin.manifest.runtime?.id
     const server = runtimeId
       ? plugin.manifest.mcpServers?.find((candidate) => candidate.id === runtimeId)
@@ -1082,6 +1092,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private async checkRuntimePermissions(pluginId: string): Promise<RuntimePermissionCheckResult> {
+    this.assertComputerUseMigrationComplete(pluginId)
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     const runtime = await this.refreshRuntime(pluginId)
     if (!runtime.command) {
