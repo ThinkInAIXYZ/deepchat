@@ -228,6 +228,35 @@ function createHarness(initialSessions: SessionRecord[] = [createSession()]) {
 }
 
 describe('SessionAssignment', () => {
+  it('skips a conversation moved to another agent while checking a bulk deletion', async () => {
+    const harness = createHarness()
+    harness.deepchatHandle.snapshot.mockImplementationOnce(async () => {
+      await harness.coordinator.moveSessionToAgent('s1', 'target')
+      return { status: 'idle' }
+    })
+
+    await expect(harness.coordinator.deleteAgentSessions('source')).resolves.toEqual([])
+    expect(harness.sessions.get('s1')?.agentId).toBe('target')
+    expect(harness.deletion.deleteSessionTree).not.toHaveBeenCalled()
+  })
+
+  it('preserves a draft that received a message while another conversation moved', async () => {
+    const harness = createHarness([createSession(), createSession({ id: 'draft', isDraft: true })])
+    harness.hasMessages.set('draft', false)
+    harness.deepchat.setSessionAgentContext.mockImplementationOnce(async () => {
+      await harness.coordinator.runWithSessionOperationGate('draft', async () => {
+        harness.sessions.update('draft', { isDraft: false })
+        harness.hasMessages.set('draft', true)
+      })
+    })
+
+    await expect(harness.coordinator.moveAgentSessions('source', 'target')).rejects.toThrow(
+      'Partial transfer completed: 1 moved.'
+    )
+    expect(harness.deletion.deleteSessionTree).not.toHaveBeenCalled()
+    expect(harness.sessions.get('draft')?.agentId).toBe('source')
+  })
+
   it('keeps failed transcript and pending checks conservative', async () => {
     const harness = createHarness([
       createSession({ id: 'draft', isDraft: true }),

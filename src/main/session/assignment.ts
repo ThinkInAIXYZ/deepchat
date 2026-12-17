@@ -183,10 +183,20 @@ export class SessionAssignment implements SessionAgentAssignmentPort, SessionAss
 
       for (const sessionId of emptyDraftSessionIds) {
         if (deletedSessionIdSet.has(sessionId)) continue
-        if (!this.dependencies.sessions.get(sessionId)) {
-          throw new Error(`Session ${sessionId} is no longer available.`)
-        }
-        const deleted = await this.dependencies.deletion.deleteSessionTree(sessionId)
+        const deleted = await this.runWithSessionOperationGate(sessionId, async () => {
+          const current = this.dependencies.sessions.get(sessionId)
+          if (!current || current.agentId !== sourceAgentId) return []
+          const assessment = await this.assessTransferSession(current)
+          if (
+            !assessment.isEmptyDraft ||
+            assessment.blockReason ||
+            assessment.queuedInputIds.length ||
+            assessment.status === 'generating'
+          ) {
+            throw new Error(`Session ${sessionId} is no longer an empty draft.`)
+          }
+          return await this.dependencies.deletion.deleteSessionTree(sessionId)
+        })
         deleted.forEach((deletedSessionId) => deletedSessionIdSet.add(deletedSessionId))
         deletedSessionIds.push(...deleted)
       }
@@ -229,10 +239,11 @@ export class SessionAssignment implements SessionAgentAssignmentPort, SessionAss
     }
 
     for (const session of sessions) {
-      if (deletedSessionIdSet.has(session.id) || !this.dependencies.sessions.get(session.id)) {
-        continue
-      }
-      const deleted = await this.dependencies.deletion.deleteSessionTree(session.id)
+      if (deletedSessionIdSet.has(session.id)) continue
+      const deleted = await this.runWithSessionOperationGate(session.id, async () => {
+        if (this.dependencies.sessions.get(session.id)?.agentId !== normalizedAgentId) return []
+        return await this.dependencies.deletion.deleteSessionTree(session.id)
+      })
       deleted.forEach((sessionId) => deletedSessionIdSet.add(sessionId))
       deletedSessionIds.push(...deleted)
     }
