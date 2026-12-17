@@ -13,7 +13,7 @@ fn platform() -> HostPlatform {
     let mut host = HostPlatform::current(ShellStatus::Available(ExecShellRuntime {
         executable_path: WSL.into(),
         edition: ShellEdition::Wsl,
-        source: ShellSource::Explicit,
+        source: ShellSource::Wsl("Ubuntu".into()),
         output_encoding: OutputEncoding::Utf8,
     }))
     .unwrap();
@@ -53,11 +53,14 @@ async fn keeps_the_workspace_and_command_as_separate_arguments() {
     assert_eq!(shell.edition.kind(), ShellKind::Posix);
     assert_eq!(spec.executable, PathBuf::from(WSL));
     assert_eq!(spec.cwd, root.0);
-    assert_eq!(spec.args.len(), 7);
-    assert_eq!(&spec.args[..3], ["--exec", "bash", "-lc"]);
-    assert_eq!(spec.args[4], "bash");
-    assert_eq!(spec.args[5], root.0.as_os_str());
-    assert_eq!(spec.args[6], command);
+    assert_eq!(spec.args.len(), 9);
+    assert_eq!(
+        &spec.args[..5],
+        ["--distribution", "Ubuntu", "--exec", "bash", "-lc"]
+    );
+    assert_eq!(spec.args[6], "bash");
+    assert_eq!(spec.args[7], root.0.as_os_str());
+    assert_eq!(spec.args[8], command);
 }
 
 #[tokio::test]
@@ -149,7 +152,7 @@ mod unix {
             r#"#!/bin/sh
 set -eu
 printf x >> "$0.calls"
-[ "$WSL_UTF8" = 1 ] && [ "$#" = 4 ] && [ "$1" = --exec ] && [ "$2" = bash ] && [ "$3" = -lc ] || exit 1
+[ "$WSL_UTF8" = 1 ] && [ "$#" = 4 ] && [ "$1" = --exec ] && [ "$2" = bash ] && [ "$3" = -pc ] || exit 1
 WSL_DISTRO_NAME=Ubuntu exec /bin/bash --noprofile "$3" "$4"
 "#,
         );
@@ -170,7 +173,7 @@ WSL_DISTRO_NAME=Ubuntu exec /bin/bash --noprofile "$3" "$4"
             Some(ShellStatus::Available(ExecShellRuntime {
                 executable_path: path,
                 edition: ShellEdition::Wsl,
-                source: ShellSource::Explicit,
+                source: ShellSource::Wsl("Ubuntu".into()),
                 output_encoding: OutputEncoding::Utf8,
             }))
         );
@@ -215,13 +218,13 @@ printf '%s\n' "$TARGET"
         );
         let (mut spec, _) = platform().build_process_spec(command, root).await.unwrap();
         // Unix CI has no WSL. Map only the system executable to the fixture.
-        spec.args[3] = spec.args[3]
+        spec.args[5] = spec.args[5]
             .to_str()
             .unwrap()
             .replace("/bin/wslpath", r#""$HOME/wslpath""#)
             .into();
         Command::new("/bin/bash")
-            .args(&spec.args[2..])
+            .args(&spec.args[4..])
             .current_dir(&spec.cwd)
             .env_clear()
             .env(
@@ -251,7 +254,7 @@ printf '%s\n' "$TARGET"
         // A double slash hits the Windows share check but resolves locally on Linux.
         let share = PathBuf::from(format!("/{}", root.0.display()));
         let (spec, _) = platform().build_process_spec("pwd", &share).await.unwrap();
-        assert_eq!(spec.args[5], share.as_os_str());
+        assert_eq!(spec.args[7], share.as_os_str());
     }
 
     #[tokio::test]

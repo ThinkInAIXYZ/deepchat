@@ -503,7 +503,7 @@ export class CommandShellService {
     try {
       const { stdout } = await this.runCommand(
         executable,
-        [...WSL_ARGS, WSL_PROBE],
+        ['--exec', 'bash', '-pc', WSL_PROBE],
         WSL_PROBE_TIMEOUT_MS,
         {
           ...this.getEnvironment(),

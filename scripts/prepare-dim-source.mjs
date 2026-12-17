@@ -257,8 +257,18 @@ const commandPrevious = commandOriginal.replace(
 )
 let commandExpected = commandPrevious
 for (const [before, after] of [
+  [
+    '#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum ShellSource {',
+    '#[derive(Debug, Clone, PartialEq, Eq)]\npub enum ShellSource {\n    Wsl(String),'
+  ],
   ['    GitBash,\n    Pwsh,', '    GitBash,\n    Wsl,\n    Pwsh,'],
   ['Self::GitBash => "git-bash",', 'Self::GitBash => "git-bash",\n            Self::Wsl => "wsl",'],
+  [
+    '            if config != resolved.config',
+    `            // The WSL default can change without an exec-shell.json edit.
+            if config != resolved.config
+                || matches!(&resolved.status, ShellStatus::Available(shell) if shell.edition == ShellEdition::Wsl)`
+  ],
   [
     '        let shell = match self.exec_shell().await {',
     '        let shell = match self.process_shell().await {'
@@ -267,7 +277,7 @@ for (const [before, after] of [
     '        let mut env = build_env(self);',
     `        let mut env = build_env(self);
         if self.os == Os::Windows && shell.edition == ShellEdition::Wsl {
-            return Ok((wsl_process_spec(&shell.executable_path, cwd, command, env), shell));
+            return Ok((wsl_process_spec(&shell, cwd, command, env)?, shell));
         }`
   ],
   [

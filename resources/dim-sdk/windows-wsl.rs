@@ -29,7 +29,8 @@ pub async fn resolve_wsl(
         .args([
             "--exec",
             "bash",
-            "-lc",
+            // Read WSL_DISTRO_NAME before login profiles or BASH_ENV can override it.
+            "-pc",
             r#"printf 'DEEPCHAT_WSL:%s' "$WSL_DISTRO_NAME""#,
         ])
         .env("WSL_UTF8", "1")
@@ -50,7 +51,7 @@ pub async fn resolve_wsl(
         return Some(ShellStatus::Available(ExecShellRuntime {
             executable_path,
             edition: ShellEdition::Wsl,
-            source: ShellSource::Explicit,
+            source: ShellSource::Wsl(distro.into()),
             output_encoding: OutputEncoding::Utf8,
         }));
     }
@@ -61,11 +62,17 @@ pub async fn resolve_wsl(
 }
 
 fn wsl_process_spec(
-    executable: &Path,
+    shell: &ExecShellRuntime,
     cwd: &Path,
     command: &str,
     mut env: Vec<(OsString, OsString)>,
-) -> ProcessSpec {
+) -> Result<ProcessSpec, ProcessSpecError> {
+    let ShellSource::Wsl(distribution) = &shell.source else {
+        return Err(ProcessSpecError {
+            code: EXEC_SHELL_UNAVAILABLE,
+            reason: "Missing WSL distribution".into(),
+        });
+    };
     let mut forwarded = env_var(&env, "WSLENV").unwrap_or_default().to_owned();
     if !forwarded.is_empty() {
         forwarded.push(":");
@@ -76,9 +83,11 @@ fn wsl_process_spec(
     });
     env.push(("WSLENV".into(), forwarded));
     env.push(("WSL_UTF8".into(), "1".into()));
-    ProcessSpec {
-        executable: executable.to_owned(),
+    Ok(ProcessSpec {
+        executable: shell.executable_path.clone(),
         args: vec![
+            "--distribution".into(),
+            distribution.into(),
             "--exec".into(),
             "bash".into(),
             "-lc".into(),
@@ -89,5 +98,5 @@ fn wsl_process_spec(
         ],
         cwd: cwd.to_owned(),
         env,
-    }
+    })
 }

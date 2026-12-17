@@ -118,7 +118,7 @@ describe('CommandShellService', () => {
     })
     expect(runCommand).toHaveBeenCalledWith(
       WSL_COMMAND_SHELL.executable,
-      ['--exec', 'bash', '-lc', 'printf \'DEEPCHAT_WSL:%s\' "$WSL_DISTRO_NAME"'],
+      ['--exec', 'bash', '-pc', 'printf \'DEEPCHAT_WSL:%s\' "$WSL_DISTRO_NAME"'],
       20_000,
       expect.objectContaining({ WSL_UTF8: '1' })
     )

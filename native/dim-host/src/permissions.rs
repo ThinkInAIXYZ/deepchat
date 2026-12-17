@@ -1,7 +1,9 @@
 use dim_agent_capabilities::{
     approval::Approval,
     host::HostFuture,
-    host_platform::{ExecShellRuntime, HostPlatform, Os, ShellStatus, bind_exec_shell},
+    host_platform::{
+        ExecShellRuntime, HostPlatform, Os, ShellSource, ShellStatus, bind_exec_shell,
+    },
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
     permission::{
         AdmissionDecision, AdviseTool, Permission, PermissionState, ToolAdviceReply,
@@ -54,15 +56,20 @@ pub fn install(builder: &mut AgentBuilder) {
 struct CommandGrant {
     profile: &'static str,
     executable: PathBuf,
+    distribution: Option<String>,
     arguments: [u8; 32],
 }
 impl CommandGrant {
     fn reason(&self) -> String {
-        format!(
+        let mut reason = format!(
             "{EXEC_CONSENT}{} ({})",
             self.profile,
             self.executable.display()
-        )
+        );
+        if let Some(distribution) = &self.distribution {
+            reason.push_str(&format!(" in {distribution}"));
+        }
+        reason
     }
 }
 struct CommandApprovals {
@@ -86,6 +93,10 @@ impl CommandApprovals {
         let grant = CommandGrant {
             profile: shell.edition.name(),
             executable: shell.executable_path.clone(),
+            distribution: match &shell.source {
+                ShellSource::Wsl(name) => Some(name.clone()),
+                _ => None,
+            },
             arguments: Sha256::digest(serde_json::to_vec(&call.input).ok()?).into(),
         };
         Some((grant, shell))
@@ -434,10 +445,18 @@ mod tests {
     use dim_agent_types::ApprovalCallData;
 
     fn windows(edition: ShellEdition) -> HostPlatform {
+        let source = match edition {
+            ShellEdition::Wsl => ShellSource::Wsl("Ubuntu".into()),
+            _ => ShellSource::Explicit,
+        };
+        windows_shell(edition, source)
+    }
+
+    fn windows_shell(edition: ShellEdition, source: ShellSource) -> HostPlatform {
         let mut platform = HostPlatform::current(ShellStatus::Available(ExecShellRuntime {
             executable_path: format!("{}.exe", edition.name()).into(),
             edition,
-            source: ShellSource::Explicit,
+            source,
             output_encoding: OutputEncoding::Utf8,
         }))
         .unwrap();
@@ -517,15 +536,18 @@ mod tests {
             ) -> HostFuture<'_, ToolResult> {
                 Box::pin(async move {
                     let current = if self.0.lock().unwrap().is_empty() {
-                        ShellEdition::Cmd
+                        windows(ShellEdition::Cmd)
                     } else {
-                        ShellEdition::Wsl
+                        windows_shell(ShellEdition::Wsl, ShellSource::Wsl("Debian".into()))
                     };
                     let command = call.input["command"].as_str().unwrap();
-                    let (spec, _) = windows(current)
+                    let (spec, _) = current
                         .build_process_spec(command, &std::env::temp_dir())
                         .await
                         .unwrap();
+                    if spec.executable == PathBuf::from("wsl.exe") {
+                        assert_eq!(&spec.args[..2], ["--distribution", "Ubuntu"]);
+                    }
                     self.0.lock().unwrap().push(spec.executable);
                     Ok(ToolResult::text("ok"))
                 })
@@ -578,12 +600,21 @@ mod tests {
 
     #[tokio::test]
     async fn cmd_approval_does_not_cover_wsl() {
-        check_scope(ShellEdition::Cmd, ShellEdition::Wsl).await;
+        check_scope(windows(ShellEdition::Cmd), windows(ShellEdition::Wsl)).await;
     }
 
     #[tokio::test]
     async fn wsl_approval_does_not_cover_git_bash() {
-        check_scope(ShellEdition::Wsl, ShellEdition::GitBash).await;
+        check_scope(windows(ShellEdition::Wsl), windows(ShellEdition::GitBash)).await;
+    }
+
+    #[tokio::test]
+    async fn changing_the_default_distribution_invalidates_pending_and_saved_grants() {
+        check_scope(
+            windows(ShellEdition::Wsl),
+            windows_shell(ShellEdition::Wsl, ShellSource::Wsl("Debian".into())),
+        )
+        .await;
     }
 
     async fn start_host() -> MinimalHost {
@@ -658,9 +689,9 @@ mod tests {
         .unwrap()
     }
 
-    async fn check_scope(active: ShellEdition, other: ShellEdition) {
+    async fn check_scope(active: HostPlatform, other: HostPlatform) {
         let host = start_host().await;
-        let mut platform = host.root().provide(windows(active)).unwrap();
+        let mut platform = host.root().provide(active.clone()).unwrap();
         let mut config = SessionConfig::default();
         config.permission_policy.preset = PermissionPreset::WorkspaceWrite;
         let session = host.create_session(config).await.unwrap();
@@ -685,10 +716,10 @@ mod tests {
             });
             let id = pending_id(&approval).await;
             platform.dispose().await.unwrap();
-            let switched = host.root().provide(windows(other)).unwrap();
+            let switched = host.root().provide(other.clone()).unwrap();
             assert!(approve(&session, &id, remember).await.is_err());
             switched.dispose().await.unwrap();
-            platform = host.root().provide(windows(active)).unwrap();
+            platform = host.root().provide(active.clone()).unwrap();
             approve(&session, &id, remember).await.unwrap();
             pending.await.unwrap().unwrap();
             assert!(approve(&session, &id, true).await.is_err());
@@ -699,13 +730,13 @@ mod tests {
             Decision::Ask { .. }
         ));
         platform.dispose().await.unwrap();
-        let switched = host.root().provide(windows(other)).unwrap();
+        let switched = host.root().provide(other).unwrap();
         assert!(matches!(
             decision(&session, command).await,
             Decision::Ask { .. }
         ));
         switched.dispose().await.unwrap();
-        host.root().provide(windows(active)).unwrap();
+        host.root().provide(active).unwrap();
         assert_eq!(decision(&session, command).await, Decision::Allow);
         session.close().await.unwrap();
         host.close().await.unwrap();
