@@ -798,10 +798,7 @@ export class McpSettings {
 
   async getMcpServers(): Promise<Record<string, MCPServerConfig>> {
     const storedServers = this.removeDeprecatedBuiltInServers(
-      this.mcpStore.get<Record<string, MCPServerConfig>>(
-        'mcpServers',
-        this.buildDefaultServerConfigs()
-      )
+      this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {})
     )
     const legacyEnabledServers = this.resolveLegacyEnabledServers()
     const legacyKeysPresent =
