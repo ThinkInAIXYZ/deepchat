@@ -24,6 +24,9 @@ patchedDependencies:
   '@electron/notarize@3.1.1':
     hash: b2e4a3334f86d72808116962914a4a2062da8c99b2d5cb86e67b73eb5ce3ab87
     path: patches/@electron__notarize@3.1.1.patch
+  electron-updater@6.8.9:
+    hash: 58246f98141bc7e39859401506cc5b570e707e5d7c90c1f78cd9eaa9eeb46233
+    path: patches/electron-updater@6.8.9.patch
   glob@10.5.0:
     hash: 181caa5dc9cc2da79ef843bd0d516d35d1b2049a1414d5ebb5dc1c7c6245febd
     path: patches/glob@10.5.0.patch
@@ -109,7 +112,7 @@ importers:
         version: 11.0.2
       electron-updater:
         specifier: 6.8.9
-        version: 6.8.9
+        version: 6.8.9(patch_hash=58246f98141bc7e39859401506cc5b570e707e5d7c90c1f78cd9eaa9eeb46233)
       electron-window-state:
         specifier: ^5.0.3
         version: 5.0.3
@@ -10994,7 +10997,7 @@ snapshots:
 
   electron-to-chromium@1.5.395: {}
 
-  electron-updater@6.8.9:
+  electron-updater@6.8.9(patch_hash=58246f98141bc7e39859401506cc5b570e707e5d7c90c1f78cd9eaa9eeb46233):
     dependencies:
       builder-util-runtime: 9.7.0
       fs-extra: 10.1.0
