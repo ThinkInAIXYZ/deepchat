@@ -13,6 +13,8 @@ export type TextSplitterChunkHeaderOptions = {
   appendChunkOverlapHeader?: boolean
 }
 
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
 export abstract class TextSplitter extends BaseDocumentTransformer implements TextSplitterParams {
   chunkSize = 1000
   chunkOverlap = 200
@@ -50,7 +52,8 @@ export abstract class TextSplitter extends BaseDocumentTransformer implements Te
         splits = text.split(separator)
       }
     } else {
-      splits = text.split('')
+      // Split on grapheme clusters: split('') cuts surrogate pairs and combining sequences
+      splits = Array.from(graphemeSegmenter.segment(text), (part) => part.segment)
     }
     return splits.filter((s) => s !== '')
   }
