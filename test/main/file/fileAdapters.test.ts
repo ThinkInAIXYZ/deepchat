@@ -57,10 +57,7 @@ describe('file adapters', () => {
   })
 
   it('keeps the whitespace inside quoted cells and counts a row whose only cell is a space', async () => {
-    const filePath = await createTempFile(
-      'spaces.csv',
-      'Id,Note\n1,"  x  " \n2,plain \n" "\n'
-    )
+    const filePath = await createTempFile('spaces.csv', 'Id,Note\n1,"  x  " \n2,plain \n" "\n')
     const adapter = new CsvFileAdapter(filePath, 1024 * 1024)
 
     const content = await adapter.getLLMContent()
