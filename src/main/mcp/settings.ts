@@ -502,6 +502,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://embody-mcp.lambdatest.com/mcp'
+    },
+    'health-vietnam': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Health Vietnam clinical & nutrition MCP server (6 read-only tools: search medical guides, explore knowledge graph relationships, recommend & run 37 deterministic clinical calculators/screeners including WHO Asia-Pacific BMI/TDEE and CKD-EPI 2021 eGFR, and inspect clinical methodology & citations across 15 languages). Zero auth, no PHI, informational/non-diagnostic. Docs: https://github.com/healthvietnam/healthvietnam.com',
+      icons: '🩺',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://healthvietnam.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
