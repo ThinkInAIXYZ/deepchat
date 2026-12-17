@@ -75,7 +75,10 @@ export class AgentDatabase {
   }
 
   async deleteAcpSessions(conversationId: string): Promise<void> {
-    await this.acpSessionsTable.deleteByConversation(conversationId)
+    this.getDatabase().transaction(() => {
+      this.acpTurnsTable.deleteByConversation(conversationId)
+      this.acpSessionsTable.deleteByConversation(conversationId)
+    })()
   }
 
   async deleteAcpSession(conversationId: string, agentId: string): Promise<void> {
