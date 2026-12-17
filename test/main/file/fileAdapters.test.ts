@@ -40,6 +40,49 @@ describe('file adapters', () => {
     expect(content).toContain('| Ada | Engineer |')
   })
 
+  it('keeps quoted CSV fields with commas, quotes and line breaks in one cell', async () => {
+    const filePath = await createTempFile(
+      'people.csv',
+      '\uFEFFName,Notes,Age\r\n"Smith, John","said ""hi""\r\nthen left",42\r\nAda,plain,36\r\n'
+    )
+    const adapter = new CsvFileAdapter(filePath, 1024 * 1024)
+
+    const content = await adapter.getLLMContent()
+
+    expect(content).toContain('* **Total Rows:** 3')
+    expect(content).toContain('* **Total Columns:** 3')
+    expect(content).toContain('1. Name')
+    expect(content).toContain('| Smith, John | said "hi" then left | 42 |')
+    expect(content).toContain('| Ada | plain | 36 |')
+  })
+
+  it('keeps the whitespace inside quoted cells and counts a row whose only cell is a space', async () => {
+    const filePath = await createTempFile('spaces.csv', 'Id,Note\n1,"  x  " \n2,plain \n" "\n')
+    const adapter = new CsvFileAdapter(filePath, 1024 * 1024)
+
+    const content = await adapter.getLLMContent()
+
+    expect(content).toContain('* **Total Rows:** 4')
+    expect(content).toContain('| 1 |   x   |')
+    expect(content).toContain('| 2 | plain |')
+  })
+
+  it('keeps reading TSV rows after a quote that is never closed', async () => {
+    const filePath = await createTempFile(
+      'people.tsv',
+      'Name\tNotes\nAda\t"unfinished\nGrace\tEngineer\nAlan\t"two\nlines"\n'
+    )
+    const adapter = new CsvFileAdapter(filePath, 1024 * 1024)
+
+    const content = await adapter.getLLMContent()
+
+    expect(content).toContain('* **Total Rows:** 4')
+    expect(content).toContain('* **Total Columns:** 2')
+    expect(content).toContain('| Ada | "unfinished |')
+    expect(content).toContain('| Grace | Engineer |')
+    expect(content).toContain('| Alan | two lines |')
+  })
+
   it('extracts readable text from RTF files', async () => {
     const filePath = await createTempFile('note.rtf', '{\\rtf1\\ansi Hello\\par World}')
     const adapter = new RtfFileAdapter(filePath, 1024 * 1024)

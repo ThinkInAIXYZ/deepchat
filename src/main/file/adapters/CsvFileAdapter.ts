@@ -18,10 +18,102 @@ export class CsvFileAdapter extends BaseFileAdapter {
 
   private parseDelimitedContent(content: string): string[][] {
     const delimiter = path.extname(this.filePath).toLowerCase() === '.tsv' ? '\t' : ','
-    const rows = content
-      .split('\n')
-      .map((row) => row.split(delimiter).map((cell) => cell.trim().replace(/^["'](.*)["']$/, '$1')))
-    return rows.filter((row) => row.some((cell) => cell.length > 0))
+    // Characters that end a run of plain cell text
+    const special = delimiter === '\t' ? /[\t\r\n"]/g : /[,\r\n"]/g
+    const rows: string[][] = []
+    let row: string[] = []
+    let cell = ''
+    // Whether the current cell has only whitespace so far; a quote opens a quoted cell only then
+    let blank = true
+    // A quoted cell keeps its inner whitespace; only unquoted cells are trimmed
+    let quotedCell = false
+    // A leading BOM would otherwise become part of the first header name
+    const text = content.startsWith('\uFEFF') ? content.slice(1) : content
+
+    const endCell = () => {
+      // Line breaks inside a quoted cell would split the markdown table row
+      const value = cell.replace(/\r?\n|\r/g, ' ')
+      row.push(quotedCell ? value : value.trim())
+      cell = ''
+      blank = true
+      quotedCell = false
+    }
+    const endRow = () => {
+      endCell()
+      if (row.some((value) => value.length > 0)) rows.push(row)
+      row = []
+    }
+
+    let i = 0
+    while (i < text.length) {
+      special.lastIndex = i
+      const match = special.exec(text)
+      const end = match ? match.index : text.length
+      if (end > i) {
+        const run = text.slice(i, end)
+        // The only text allowed after a closing quote is spaces, which are not data
+        if (!quotedCell) cell += run
+        if (blank && /\S/.test(run)) blank = false
+      }
+      if (!match) break
+
+      const char = match[0]
+      i = end + 1
+      if (char === delimiter) {
+        endCell()
+      } else if (char === '\n' || char === '\r') {
+        if (char === '\r' && text[i] === '\n') i++
+        endRow()
+      } else if (!blank) {
+        // A quote inside unquoted text is data
+        cell += char
+      } else {
+        const quoted = this.readQuotedCell(text, i, delimiter)
+        if (quoted) {
+          cell = quoted.value
+          quotedCell = true
+          blank = false
+          i = quoted.next
+        } else {
+          // The quote is never closed: keep it as data so the rows that follow
+          // are still read as rows
+          cell += char
+          blank = false
+        }
+      }
+    }
+    if (cell !== '' || row.length > 0) endRow()
+    return rows
+  }
+
+  // Reads a quoted cell whose opening quote is just before `start`. A closing quote must be
+  // followed by the delimiter, a line break or the end of the text (spaces may come first).
+  // Returns undefined when the quote has no such closing quote, which means the cell was not
+  // really quoted.
+  private readQuotedCell(
+    text: string,
+    start: number,
+    delimiter: string
+  ): { value: string; next: number } | undefined {
+    const parts: string[] = []
+    let i = start
+    for (;;) {
+      const close = text.indexOf('"', i)
+      if (close === -1) return undefined
+      parts.push(text.slice(i, close))
+      if (text[close + 1] === '"') {
+        parts.push('"')
+        i = close + 2
+        continue
+      }
+      let after = close + 1
+      while (text[after] === ' ' || (text[after] === '\t' && delimiter !== '\t')) after++
+      const next = text[after]
+      if (next !== undefined && next !== delimiter && next !== '\n' && next !== '\r') {
+        return undefined
+      }
+      return { value: parts.join(''), next: close + 1 }
+    }
   }
 
   private generateTableMarkdown(rows: string[][]): string {
