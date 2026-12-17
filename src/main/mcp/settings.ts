@@ -491,6 +491,17 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://revenuescout.ai/api/mcp',
       authorization: { mode: 'interactive', scopes: ['leads:read', 'evidence:read'] }
+    },
+    'testmu-embody': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'TestMu Embody MCP: lease a real machine for the agent (a macOS VM with Xcode, an iOS Simulator, a Linux desktop, an Android emulator, a real Android phone or a real iPhone), then see the screen, tap, type, run shell commands, install builds and read device logs; the machine is wiped when the lease ends. Sign in with your TestMu AI account in the browser (OAuth). Leases are billed per minute in credits; the Free plan includes 500 credits. Docs: https://www.testmuai.com/support/docs/embody-overview/',
+      icons: '📱',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://embody-mcp.lambdatest.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
