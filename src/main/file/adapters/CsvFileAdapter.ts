@@ -25,14 +25,18 @@ export class CsvFileAdapter extends BaseFileAdapter {
     let cell = ''
     // Whether the current cell has only whitespace so far; a quote opens a quoted cell only then
     let blank = true
+    // A quoted cell keeps its inner whitespace; only unquoted cells are trimmed
+    let quotedCell = false
     // A leading BOM would otherwise become part of the first header name
     const text = content.startsWith('\uFEFF') ? content.slice(1) : content
 
     const endCell = () => {
       // Line breaks inside a quoted cell would split the markdown table row
-      row.push(cell.replace(/\r?\n|\r/g, ' ').trim())
+      const value = cell.replace(/\r?\n|\r/g, ' ')
+      row.push(quotedCell ? value : value.trim())
       cell = ''
       blank = true
+      quotedCell = false
     }
     const endRow = () => {
       endCell()
@@ -47,7 +51,8 @@ export class CsvFileAdapter extends BaseFileAdapter {
       const end = match ? match.index : text.length
       if (end > i) {
         const run = text.slice(i, end)
-        cell += run
+        // The only text allowed after a closing quote is spaces, which are not data
+        if (!quotedCell) cell += run
         if (blank && /\S/.test(run)) blank = false
       }
       if (!match) break
@@ -66,6 +71,7 @@ export class CsvFileAdapter extends BaseFileAdapter {
         const quoted = this.readQuotedCell(text, i, delimiter)
         if (quoted) {
           cell = quoted.value
+          quotedCell = true
           blank = false
           i = quoted.next
         } else {

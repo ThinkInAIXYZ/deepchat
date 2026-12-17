@@ -56,6 +56,20 @@ describe('file adapters', () => {
     expect(content).toContain('| Ada | plain | 36 |')
   })
 
+  it('keeps the whitespace inside quoted cells and counts a row whose only cell is a space', async () => {
+    const filePath = await createTempFile(
+      'spaces.csv',
+      'Id,Note\n1,"  x  " \n2,plain \n" "\n'
+    )
+    const adapter = new CsvFileAdapter(filePath, 1024 * 1024)
+
+    const content = await adapter.getLLMContent()
+
+    expect(content).toContain('* **Total Rows:** 4')
+    expect(content).toContain('| 1 |   x   |')
+    expect(content).toContain('| 2 | plain |')
+  })
+
   it('keeps reading TSV rows after a quote that is never closed', async () => {
     const filePath = await createTempFile(
       'people.tsv',
