@@ -64,8 +64,13 @@ export type CommandProbeRunner = (
 export interface CommandShellServiceDependencies {
   settings: Pick<SettingsStore, 'get' | 'set'>
   windowsShell?: {
+    exists(): boolean
     read(): AgentCommandShellConfig
-    update(config: AgentCommandShellConfig, override?: string): Promise<void>
+    update(
+      config: AgentCommandShellConfig,
+      override?: string,
+      onlyIfAbsent?: boolean
+    ): Promise<void>
   }
   getPlatform?: () => NodeJS.Platform
   getEnvironment?: () => NodeJS.ProcessEnv
@@ -299,19 +304,27 @@ export class CommandShellService {
     if (this.getPlatform() === 'win32' && this.dependencies.windowsShell) {
       return AgentCommandShellConfigSchema.parse(this.dependencies.windowsShell.read())
     }
+    return this.desktopConfig()
+  }
+
+  private desktopConfig(): AgentCommandShellConfig {
     return this.normalizeConfigForPlatform(
       normalizeAgentCommandShellConfig(this.dependencies.settings.get('agentCommandShell'))
     )
   }
 
+  async migrateWindowsShell(): Promise<void> {
+    const { windowsShell } = this.dependencies
+    if (this.getPlatform() !== 'win32' || !windowsShell || windowsShell.exists()) return
+    const legacy = this.desktopConfig()
+    if (legacy.preference === 'auto' && !legacy.gitBashExecutableOverride) return
+    await windowsShell.update(legacy, await this.resolveGitBashOverride(legacy), true)
+  }
+
   async setConfig(value: AgentCommandShellConfig): Promise<AgentCommandShellConfig> {
     const parsed = this.normalizeConfigForPlatform(AgentCommandShellConfigSchema.parse(value))
     if (this.getPlatform() === 'win32' && this.dependencies.windowsShell) {
-      const override =
-        parsed.preference === 'git-bash' && parsed.gitBashExecutableOverride
-          ? await this.resolveGitBashOverride(parsed.gitBashExecutableOverride)
-          : undefined
-      await this.dependencies.windowsShell.update(parsed, override)
+      await this.dependencies.windowsShell.update(parsed, await this.resolveGitBashOverride(parsed))
     } else {
       this.dependencies.settings.set('agentCommandShell', parsed)
     }
@@ -340,7 +353,16 @@ export class CommandShellService {
   }
 
   async resolveForTurn(agent: 'builtin' | 'acp' = 'builtin'): Promise<ResolvedCommandShell> {
-    const config = this.getConfig()
+    let config: AgentCommandShellConfig
+    try {
+      config = this.getConfig()
+    } catch (error) {
+      // ACP only needs a prompt hint. Keep Settings errors visible to the user.
+      if (agent === 'acp' && this.getPlatform() === 'win32') {
+        return resolveAutoWindowsShell(this.getEnvironment())
+      }
+      throw error
+    }
     if (this.getPlatform() !== 'win32') {
       switch (config.preference) {
         case 'auto':
@@ -582,12 +604,12 @@ export class CommandShellService {
     return promise
   }
 
-  private async resolveGitBashOverride(override: string): Promise<string> {
+  private async resolveGitBashOverride(
+    config: AgentCommandShellConfig
+  ): Promise<string | undefined> {
+    if (config.preference !== 'git-bash' || !config.gitBashExecutableOverride) return
     // Validate the draft without saving it or using a cached discovery result.
-    const availability = await this.discoverGitBash(
-      { preference: 'git-bash', gitBashExecutableOverride: override },
-      this.validationGeneration
-    )
+    const availability = await this.discoverGitBash(config, this.validationGeneration)
     if (!availability.available) {
       throw new CommandShellUnavailableError('git-bash', availability.error)
     }

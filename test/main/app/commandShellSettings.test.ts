@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppSettingsRoutes } from '@/app/settingsRoutes'
-import { readDimExecShell, updateDimExecShell } from '@/agent/dim/execShell'
+import { createDimShellSettings } from '@/agent/dim/execShell'
 import { CommandShellService } from '@/agent/shared/process/commandShellService'
 import { createRendererRouteContext } from '@/routes/routeRegistry'
 import type { AgentCommandShellConfig } from '@shared/commandShell'
@@ -30,22 +30,21 @@ function setup(identity = 'deepchat-bash:5.2:msys') {
       const { expectedRevision: _, ...selection } = params
       fs.writeFileSync(file, JSON.stringify({ version: 1, ...selection }))
     }
-    return { revision: 'rev', shells }
+    return { revision: fs.existsSync(file) ? 'rev' : 'absent', shells }
   })
   const start = vi.fn(async () => ({ call }))
   const publishEvent = vi.fn()
   const recordActivity = vi.fn()
+  const get = vi.fn()
   const set = vi.fn()
   const runCommand = vi.fn(async (_file: string, args: readonly string[]) => ({
     stdout: args[0] === '--version' ? 'GNU bash' : identity,
     stderr: ''
   }))
   const commandShell = new CommandShellService({
-    settings: { get: vi.fn(), set },
-    windowsShell: {
-      read: () => readDimExecShell(root),
-      update: (config, override) => updateDimExecShell({ start } as never, config, override)
-    },
+    settings: { get, set },
+    windowsShell: createDimShellSettings({ start } as never, root),
+    getEnvironment: () => ({}),
     statFile: (file) => (file.includes('missing') ? null : ({} as fs.Stats)),
     runCommand
   })
@@ -58,7 +57,19 @@ function setup(identity = 'deepchat-bash:5.2:msys') {
   const save = (config: AgentCommandShellConfig) =>
     routes.get('settings.commandShell.update')!({ config }, context)
   const read = () => routes.get('settings.commandShell.get')!({}, context)
-  return { start, call, set, read, save, publishEvent, recordActivity, runCommand }
+  return {
+    file,
+    commandShell,
+    start,
+    call,
+    get,
+    set,
+    read,
+    save,
+    publishEvent,
+    recordActivity,
+    runCommand
+  }
 }
 
 describe('Windows command shell settings', () => {
@@ -71,6 +82,73 @@ describe('Windows command shell settings', () => {
     Object.defineProperty(process, 'platform', platform)
     fs.rmSync(root, { recursive: true, force: true })
   })
+
+  it.each([
+    [{ preference: 'powershell-core' }, shells[1].executablePath, 'pwsh.exe'],
+    [
+      { preference: 'git-bash', gitBashExecutableOverride: 'D:/Portable Git/bin/bash.exe' },
+      'D:\\Portable Git\\bin\\bash.exe',
+      'D:\\Portable Git\\bin\\bash.exe'
+    ]
+  ] as const)(
+    'migrates %j once for Settings, ACP and the native host',
+    async (config, executablePath, executable) => {
+      const { file, commandShell, get, set, call, read, save, runCommand } = setup()
+      fs.unlinkSync(file)
+      get.mockReturnValue(config)
+      if (config.preference === 'powershell-core') {
+        runCommand.mockResolvedValue({ stdout: 'deepchat-pwsh:7.4.0', stderr: '' })
+      }
+
+      await commandShell.migrateWindowsShell()
+      await expect(read()).resolves.toEqual({ config })
+      await expect(commandShell.resolveForTurn('acp')).resolves.toMatchObject({
+        profile: config.preference,
+        executable
+      })
+      expect(call).toHaveBeenLastCalledWith(
+        'host.exec_shell.update',
+        expect.objectContaining({
+          expectedRevision: 'absent',
+          executablePath
+        })
+      )
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).executablePath).toBe(executablePath)
+      expect(set).not.toHaveBeenCalled()
+
+      await save({ preference: 'auto' })
+      await commandShell.migrateWindowsShell()
+      await expect(read()).resolves.toEqual({ config: { preference: 'auto' } })
+      expect(call).toHaveBeenCalledTimes(4)
+    }
+  )
+
+  it('keeps a newer host selection made during migration', async () => {
+    const { file, commandShell, get, start, call, read } = setup()
+    fs.unlinkSync(file)
+    get.mockReturnValue({ preference: 'powershell-core' })
+    start.mockImplementationOnce(async () => {
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ version: 1, executablePath: shells[0].executablePath })
+      )
+      return { call }
+    })
+    await commandShell.migrateWindowsShell()
+    expect(call).toHaveBeenCalledOnce()
+    await expect(read()).resolves.toEqual({ config: { preference: 'cmd' } })
+  })
+
+  it.each(['{', JSON.stringify({ version: 1, executablePath: 'unknown.exe' })])(
+    'keeps ACP usable when Settings cannot read %s',
+    async (contents) => {
+      const { file, commandShell, read } = setup()
+      fs.writeFileSync(file, contents)
+      await expect(read()).rejects.toThrow()
+      await expect(commandShell.resolveForTurn('acp')).resolves.toMatchObject({ profile: 'cmd' })
+      expect(fs.readFileSync(file, 'utf8')).toBe(contents)
+    }
+  )
 
   it('starts WSL on refresh only while it is selected', async () => {
     const runCommand = vi.fn(async (file: string) => ({

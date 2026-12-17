@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 import { z } from 'zod'
 import type { AgentCommandShellConfig } from '@shared/commandShell'
@@ -48,13 +48,28 @@ export function readDimExecShell(profileRoot: string): AgentCommandShellConfig {
   }
 }
 
-export async function updateDimExecShell(
+export function createDimShellSettings(
+  host: Pick<DimRuntimeSupervisor, 'start'>,
+  profileRoot: string
+) {
+  return {
+    exists: () => existsSync(join(profileRoot, 'dim', 'exec-shell.json')),
+    read: () => readDimExecShell(profileRoot),
+    update: (config: AgentCommandShellConfig, override?: string, onlyIfAbsent?: boolean) =>
+      updateDimExecShell(host, config, override, onlyIfAbsent)
+  }
+}
+
+async function updateDimExecShell(
   host: Pick<DimRuntimeSupervisor, 'start'>,
   config: AgentCommandShellConfig,
-  override?: string
+  override?: string,
+  onlyIfAbsent = false
 ): Promise<void> {
   const client = await host.start()
   const { revision, shells } = await client.call<ExecShellSettings>('host.exec_shell.get')
+  // A selection made after the startup check must win over the legacy preference.
+  if (onlyIfAbsent && revision !== 'absent') return
   const params = {
     expectedRevision: revision,
     ...(config.gitBashExecutableOverride && {

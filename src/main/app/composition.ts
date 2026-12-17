@@ -258,7 +258,7 @@ import { AgentRepository } from '../agent/repository'
 import { AgentDatabase } from '@/agent/data/database'
 import { DeepChatDefaults } from '@/agent/agentDefaults'
 import { CommandShellService } from '@/agent/shared/process/commandShellService'
-import { readDimExecShell, updateDimExecShell } from '@/agent/dim/execShell'
+import { createDimShellSettings } from '@/agent/dim/execShell'
 import { AgentTraceSettings } from '../agent/traceSettings'
 import type { MainDatabase } from '../data/mainDatabase'
 import {
@@ -1245,10 +1245,7 @@ export async function createMainProcessControl(dependencies: {
   })
   const commandShellService = new CommandShellService({
     settings: dependencies.settingsStore,
-    windowsShell: {
-      read: () => readDimExecShell(app.getPath('userData')),
-      update: (config, override) => updateDimExecShell(dimHost, config, override)
-    }
+    windowsShell: createDimShellSettings(dimHost, app.getPath('userData'))
   })
   const unsubscribeProviderDbCatalog = providerDbLoader.subscribeCatalogChanges((change) => {
     if (change.reason === 'updated') {
@@ -4462,6 +4459,11 @@ export async function createMainProcessControl(dependencies: {
   }
 
   dependencies.bindControl(control)
+  try {
+    await commandShellService.migrateWindowsShell()
+  } catch (error) {
+    logger.warn('[CommandShell] Failed to migrate Windows shell preference', error)
+  }
   registerRoutes()
   deeplinkService.init()
   setupApplicationListeners()
