@@ -622,7 +622,9 @@ export class McpService implements McpServicePort {
 
   async installMcpRouterServer(serverKey: string): Promise<boolean> {
     if (!this.mcprouter) throw new Error('McpRouterManager not available')
-    return this.mcprouter.installServer(serverKey)
+    const { name, config } = await this.mcprouter.prepareServer(serverKey)
+    const result = await this.addMcpServer(name, config)
+    return result.status === 'added'
   }
 
   async getMcpRouterApiKey(): Promise<string> {

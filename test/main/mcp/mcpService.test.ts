@@ -64,12 +64,6 @@ vi.mock('../../../src/main/mcp/toolManager', () => ({
   })
 }))
 
-vi.mock('../../../src/main/mcp/mcprouterManager', () => ({
-  McpRouterManager: vi.fn().mockImplementation(function McpRouterManager() {
-    return {}
-  })
-}))
-
 const childProcessRegistryMock = vi.hoisted(() => ({
   record: vi.fn(),
   clear: vi.fn(),
@@ -219,6 +213,34 @@ describe('McpService', () => {
     ).resolves.toEqual([{ status: 'added' }, { status: 'duplicate' }])
 
     expect(providerSettings.addMcpServer).toHaveBeenCalledOnce()
+  })
+
+  it('keeps existing manual and router servers when a market name collides', async () => {
+    const servers: Record<string, unknown> = { docs: { baseUrl: 'https://manual.invalid' } }
+    const settings = createProviderSettings(true, false, servers)
+    settings.getRouterApiKey = () => 'fixture'
+    settings.addMcpServer.mockImplementation(async (name: string, config: unknown) => {
+      servers[name] = config
+      return true
+    })
+    const presenter = createMcpService(settings)
+    const fetchServer = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({
+        code: 0,
+        data: { config_name: 'docs', server_url: 'https://catalog.invalid' }
+      })
+    )
+    try {
+      await expect(presenter.installMcpRouterServer('first')).resolves.toBe(false)
+      expect(servers.docs).toEqual({ baseUrl: 'https://manual.invalid' })
+
+      delete servers.docs
+      await expect(presenter.installMcpRouterServer('first')).resolves.toBe(true)
+      await expect(presenter.installMcpRouterServer('second')).resolves.toBe(false)
+      expect(servers.docs).toMatchObject({ source: 'mcprouter', sourceId: 'first' })
+    } finally {
+      fetchServer.mockRestore()
+    }
   })
 
   it('waits for orphan recovery but not hanging enabled servers during initialization', async () => {
