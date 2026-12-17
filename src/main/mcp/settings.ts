@@ -619,7 +619,8 @@ export class McpSettings {
       const isRetired =
         serverName === 'deepchat/computer-use'
           ? config?.type === 'stdio' &&
-            config.command?.endsWith('/DeepChat Computer Use.app/Contents/MacOS/cua-driver')
+            (typeof config.command !== 'string' ||
+              config.command.endsWith('/DeepChat Computer Use.app/Contents/MacOS/cua-driver'))
           : config?.type === 'inmemory'
       if (isRetired) {
         logger.info(`Removing deprecated built-in MCP service: ${serverName}`)

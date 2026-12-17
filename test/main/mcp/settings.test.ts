@@ -162,12 +162,13 @@ describe('McpSettings', () => {
     )
   })
 
-  it('removes only the unpublished Computer Use demo from same-name stdio servers', async () => {
+  const demoCommand = '/Applications/DeepChat Computer Use.app/Contents/MacOS/cua-driver'
+  it.each([demoCommand, {}, 123, null])('cleans up Computer Use command %j', async (command) => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
     const mcpStore = (helper as any).mcpStore
     const legacyServer = {
-      command: '/Applications/DeepChat Computer Use.app/Contents/MacOS/cua-driver',
+      command,
       args: ['mcp'],
       env: {},
       descriptions: 'Computer Use',
@@ -197,6 +198,7 @@ describe('McpSettings', () => {
     const servers = await helper.getMcpServers()
 
     expect(servers['deepchat/computer-use']).toBeUndefined()
+    expect(mcpStore.get('mcpServers')['deepchat/computer-use']).toBeUndefined()
     expect(servers.demo).toBeDefined()
     expect(servers.demo).not.toHaveProperty('autoApprove')
     expect(mcpStore.get('removedBuiltInServers')).toEqual(['demo'])
