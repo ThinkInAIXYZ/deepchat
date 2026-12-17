@@ -2664,7 +2664,7 @@ describe('basic API-key provider registrations', () => {
     ])
   })
 
-  it('accepts a zero-balance UberLLM key without calling a model', async () => {
+  it('accepts a zero-balance MartLLM key without calling a model', async () => {
     const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'uberllm')!
     const provider = new AiSdkProvider(
       { ...defaults, apiKey: 'ull_byok_test', baseUrl: `${defaults.baseUrl}/` },
@@ -2677,7 +2677,7 @@ describe('basic API-key provider registrations', () => {
 
     await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      'https://api.uberllm.dev/v1/balance',
+      'https://api.martllm.com/v1/balance',
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({ Authorization: 'Bearer ull_byok_test' })
@@ -2685,7 +2685,7 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
-  it('rejects a missing or invalid UberLLM key', async () => {
+  it('rejects a missing or invalid MartLLM key', async () => {
     const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'uberllm')!
     const fetchMock = vi
       .fn()
