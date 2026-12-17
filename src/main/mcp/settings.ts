@@ -617,11 +617,11 @@ export class McpSettings {
     for (const serverName of deprecatedBuiltInServers) {
       const config = servers[serverName]
       const isRetired =
-        serverName === 'deepchat/computer-use'
+        (config?.type === 'stdio' && typeof config.command !== 'string') ||
+        (serverName === 'deepchat/computer-use'
           ? config?.type === 'stdio' &&
-            (typeof config.command !== 'string' ||
-              config.command.endsWith('/DeepChat Computer Use.app/Contents/MacOS/cua-driver'))
-          : config?.type === 'inmemory'
+            config.command.endsWith('/DeepChat Computer Use.app/Contents/MacOS/cua-driver')
+          : config?.type === 'inmemory')
       if (isRetired) {
         logger.info(`Removing deprecated built-in MCP service: ${serverName}`)
         delete servers[serverName]

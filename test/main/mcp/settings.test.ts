@@ -132,6 +132,25 @@ describe('McpSettings', () => {
     for (const name of names) expect(servers[name]).toMatchObject(external)
   })
 
+  it.each(['imageServer', 'powerpack', 'deepchat-inmemory/meeting-server'])(
+    'removes %s stdio entries with a malformed command',
+    async (name) => {
+      const { McpSettings } = await loadHelper('darwin')
+      const settings = new McpSettings()
+      const store = (settings as any).mcpStore
+      const server = { type: 'stdio', args: [], env: {}, enabled: true }
+      store.set('mcpServers', {
+        [name]: { ...server, command: {} },
+        demo: { ...server, command: 'demo' }
+      })
+
+      const servers = await settings.getMcpServers()
+      expect(servers[name]).toBeUndefined()
+      expect(store.get('mcpServers')[name]).toBeUndefined()
+      expect(servers.demo).toMatchObject({ command: 'demo' })
+    }
+  )
+
   it('updates Router credentials through one fallback store write', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
