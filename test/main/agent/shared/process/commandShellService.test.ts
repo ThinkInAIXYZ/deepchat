@@ -110,7 +110,7 @@ describe('CommandShellService', () => {
     })
     expect(statFile).toHaveBeenCalledWith(WSL_COMMAND_SHELL.executable)
     expect(runCommand).not.toHaveBeenCalled()
-    service.setConfig({ preference: 'wsl' })
+    await service.setConfig({ preference: 'wsl' })
     await expect(service.checkWsl()).resolves.toEqual({
       supported: true,
       available: true,
@@ -353,7 +353,7 @@ describe('CommandShellService', () => {
 
     normalizedFiles.delete(oldExecutable.toLowerCase())
     normalizedFiles.set(currentExecutable.toLowerCase(), fileStat())
-    service.setConfig({ preference: 'windows-powershell' })
+    await service.setConfig({ preference: 'windows-powershell' })
     const currentCheck = service.checkGitBash()
 
     currentVersion.resolve()

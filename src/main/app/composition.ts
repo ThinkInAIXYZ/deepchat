@@ -258,6 +258,7 @@ import { AgentRepository } from '../agent/repository'
 import { AgentDatabase } from '@/agent/data/database'
 import { DeepChatDefaults } from '@/agent/agentDefaults'
 import { CommandShellService } from '@/agent/shared/process/commandShellService'
+import { readDimExecShell, updateDimExecShell } from '@/agent/dim/execShell'
 import { AgentTraceSettings } from '../agent/traceSettings'
 import type { MainDatabase } from '../data/mainDatabase'
 import {
@@ -1242,7 +1243,13 @@ export async function createMainProcessControl(dependencies: {
         values: { [key]: value }
       })
   })
-  const commandShellService = new CommandShellService({ settings: dependencies.settingsStore })
+  const commandShellService = new CommandShellService({
+    settings: dependencies.settingsStore,
+    windowsShell: {
+      read: () => readDimExecShell(app.getPath('userData')),
+      update: (config, override) => updateDimExecShell(dimHost, config, override)
+    }
+  })
   const unsubscribeProviderDbCatalog = providerDbLoader.subscribeCatalogChanges((change) => {
     if (change.reason === 'updated') {
       providerRuntime.handleProviderDbUpdated()
@@ -3827,7 +3834,6 @@ export async function createMainProcessControl(dependencies: {
         (windowPresenter as WindowPresenter).applyContentProtection(enabled),
       logging: loggingService,
       ocr: ocrSettings,
-      dimHost,
       commandShell: commandShellService,
       publishEvent: publishDeepchatEvent,
       recordActivity: (input) => {

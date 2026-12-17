@@ -1,9 +1,15 @@
-import type fs from 'node:fs'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppSettingsRoutes } from '@/app/settingsRoutes'
+import { readDimExecShell, updateDimExecShell } from '@/agent/dim/execShell'
 import { CommandShellService } from '@/agent/shared/process/commandShellService'
 import { createRendererRouteContext } from '@/routes/routeRegistry'
 import type { AgentCommandShellConfig } from '@shared/commandShell'
+
+vi.unmock('node:fs')
+vi.unmock('fs')
 
 const shells = [
   { name: 'cmd', executablePath: 'C:\\Windows\\System32\\cmd.exe' },
@@ -14,26 +20,36 @@ const shells = [
   { name: 'wsl', executablePath: 'D:\\Windows\\System32\\wsl.exe' }
 ]
 
+let root: string
 function setup(identity = 'deepchat-bash:5.2:msys') {
-  const call = vi.fn().mockResolvedValue({ revision: 'rev', shells })
+  const file = path.join(root, 'dim', 'exec-shell.json')
+  fs.mkdirSync(path.dirname(file))
+  fs.writeFileSync(file, JSON.stringify({ version: 1, executablePath: shells[0].executablePath }))
+  const call = vi.fn(async (method, params) => {
+    if (method === 'host.exec_shell.update') {
+      const { expectedRevision: _, ...selection } = params
+      fs.writeFileSync(file, JSON.stringify({ version: 1, ...selection }))
+    }
+    return { revision: 'rev', shells }
+  })
   const start = vi.fn(async () => ({ call }))
   const publishEvent = vi.fn()
   const recordActivity = vi.fn()
-  let saved: AgentCommandShellConfig = { preference: 'cmd' }
-  const set = vi.fn((_key: string, config: AgentCommandShellConfig) => {
-    saved = config
-  })
+  const set = vi.fn()
   const runCommand = vi.fn(async (_file: string, args: readonly string[]) => ({
     stdout: args[0] === '--version' ? 'GNU bash' : identity,
     stderr: ''
   }))
   const commandShell = new CommandShellService({
-    settings: { get: () => saved, set } as never,
+    settings: { get: vi.fn(), set },
+    windowsShell: {
+      read: () => readDimExecShell(root),
+      update: (config, override) => updateDimExecShell({ start } as never, config, override)
+    },
     statFile: (file) => (file.includes('missing') ? null : ({} as fs.Stats)),
     runCommand
   })
   const routes = createAppSettingsRoutes({
-    dimHost: { start },
     commandShell,
     recordActivity,
     publishEvent
@@ -48,10 +64,12 @@ function setup(identity = 'deepchat-bash:5.2:msys') {
 describe('Windows command shell settings', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
   beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'dim-shell-'))
     Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
   })
   afterEach(() => {
     Object.defineProperty(process, 'platform', platform)
+    fs.rmSync(root, { recursive: true, force: true })
   })
 
   it('starts WSL on refresh only while it is selected', async () => {
@@ -85,34 +103,35 @@ describe('Windows command shell settings', () => {
 
   it.each([
     [{ preference: 'wsl' }, shells[5]],
+    [{ preference: 'wsl', gitBashExecutableOverride: 'D:\\Git\\bin\\bash.exe' }, shells[5]],
     [{ preference: 'powershell-core' }, shells[1]],
     [{ preference: 'windows-powershell' }, shells[2]],
     [{ preference: 'cmd' }, shells[0]],
     [{ preference: 'git-bash' }, shells[3]],
     [{ preference: 'git-bash', gitBashExecutableOverride: 'd:/tools/Git/bin/bash.exe' }, shells[4]],
     [{ preference: 'auto' }, undefined]
-  ] as const)(
-    'only writes %j when saved, after dim accepts the revision',
-    async (config, choice) => {
-      const { start, call, set, save, read } = setup()
-      await expect(read()).resolves.toEqual({ config: { preference: 'cmd' } })
-      expect(start).not.toHaveBeenCalled()
-      await expect(save(config)).resolves.toEqual({ config })
-      expect(start).toHaveBeenCalledOnce()
-      expect(call.mock.calls).toStrictEqual([
-        ['host.exec_shell.get'],
-        [
-          'host.exec_shell.update',
-          {
-            expectedRevision: 'rev',
-            ...(choice ? { executablePath: choice.executablePath } : {})
-          }
-        ]
-      ])
-      expect(call.mock.invocationCallOrder[1]).toBeLessThan(set.mock.invocationCallOrder[0])
-      await expect(read()).resolves.toEqual({ config })
-    }
-  )
+  ] as const)('saves %j in a single revision-checked dim write', async (config, choice) => {
+    const { start, call, set, save, read } = setup()
+    await expect(read()).resolves.toEqual({ config: { preference: 'cmd' } })
+    expect(start).not.toHaveBeenCalled()
+    await expect(save(config)).resolves.toEqual({ config })
+    expect(start).toHaveBeenCalledOnce()
+    expect(call.mock.calls).toStrictEqual([
+      ['host.exec_shell.get'],
+      [
+        'host.exec_shell.update',
+        {
+          expectedRevision: 'rev',
+          ...('gitBashExecutableOverride' in config
+            ? { gitBashExecutableOverride: config.gitBashExecutableOverride }
+            : {}),
+          ...(choice ? { executablePath: choice.executablePath } : {})
+        }
+      ]
+    ])
+    expect(set).not.toHaveBeenCalled()
+    await expect(read()).resolves.toEqual({ config })
+  })
 
   it.each([
     ['powershell-core', 'Execution shell preference changed'],
@@ -121,7 +140,7 @@ describe('Windows command shell settings', () => {
     'does not publish or save a pending or rejected %s update',
     async (preference, reason) => {
       const { call, set, save, read, publishEvent, recordActivity } = setup()
-      const update = Promise.withResolvers<void>()
+      const update = Promise.withResolvers<never>()
       call.mockResolvedValueOnce({ revision: 'rev', shells }).mockReturnValueOnce(update.promise)
       const result = save({ preference }).catch((error: Error) => error)
       await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2))
@@ -157,9 +176,10 @@ describe('Windows command shell settings', () => {
     ])
     expect(call).toHaveBeenLastCalledWith('host.exec_shell.update', {
       expectedRevision: 'rev',
+      gitBashExecutableOverride: config.gitBashExecutableOverride,
       executablePath
     })
-    expect(call.mock.invocationCallOrder[1]).toBeLessThan(set.mock.invocationCallOrder[0])
+    expect(set).not.toHaveBeenCalled()
   })
 
   it.each([

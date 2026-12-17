@@ -63,6 +63,10 @@ export type CommandProbeRunner = (
 
 export interface CommandShellServiceDependencies {
   settings: Pick<SettingsStore, 'get' | 'set'>
+  windowsShell?: {
+    read(): AgentCommandShellConfig
+    update(config: AgentCommandShellConfig, override?: string): Promise<void>
+  }
   getPlatform?: () => NodeJS.Platform
   getEnvironment?: () => NodeJS.ProcessEnv
   runCommand?: CommandProbeRunner
@@ -292,14 +296,25 @@ export class CommandShellService {
   }
 
   getConfig(): AgentCommandShellConfig {
+    if (this.getPlatform() === 'win32' && this.dependencies.windowsShell) {
+      return AgentCommandShellConfigSchema.parse(this.dependencies.windowsShell.read())
+    }
     return this.normalizeConfigForPlatform(
       normalizeAgentCommandShellConfig(this.dependencies.settings.get('agentCommandShell'))
     )
   }
 
-  setConfig(value: AgentCommandShellConfig): AgentCommandShellConfig {
+  async setConfig(value: AgentCommandShellConfig): Promise<AgentCommandShellConfig> {
     const parsed = this.normalizeConfigForPlatform(AgentCommandShellConfigSchema.parse(value))
-    this.dependencies.settings.set('agentCommandShell', parsed)
+    if (this.getPlatform() === 'win32' && this.dependencies.windowsShell) {
+      const override =
+        parsed.preference === 'git-bash' && parsed.gitBashExecutableOverride
+          ? await this.resolveGitBashOverride(parsed.gitBashExecutableOverride)
+          : undefined
+      await this.dependencies.windowsShell.update(parsed, override)
+    } else {
+      this.dependencies.settings.set('agentCommandShell', parsed)
+    }
     this.clearValidationCache()
     return parsed
   }
@@ -567,7 +582,7 @@ export class CommandShellService {
     return promise
   }
 
-  async resolveGitBashOverride(override: string): Promise<string> {
+  private async resolveGitBashOverride(override: string): Promise<string> {
     // Validate the draft without saving it or using a cached discovery result.
     const availability = await this.discoverGitBash(
       { preference: 'git-bash', gitBashExecutableOverride: override },

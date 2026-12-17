@@ -1038,11 +1038,10 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
   }
   const commandShell = {
     getConfig: vi.fn(() => settings.agentCommandShell),
-    setConfig: vi.fn((value: AgentCommandShellConfig) => {
+    setConfig: vi.fn(async (value: AgentCommandShellConfig) => {
       settings.agentCommandShell = value
       return value
     }),
-    resolveGitBashOverride: vi.fn(async (path: string) => path),
     checkGitBash: vi.fn(async () => ({
       supported: true as const,
       available: false as const,
@@ -1801,14 +1800,6 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
     logging: loggingService as never,
     ocr: ocrSettings,
     commandShell,
-    dimHost: {
-      start: async () => ({
-        call: async () => ({
-          revision: 'absent',
-          shells: [{ name: 'git-bash', executablePath: 'C:\\Program Files\\Git\\bin\\bash.exe' }]
-        })
-      })
-    } as never,
     publishEvent: publishDeepchatEvent,
     recordActivity: (input) => {
       void sqlitePresenter.recordSettingsActivity(input)
@@ -2703,7 +2694,7 @@ describe('dispatchDeepchatRoute', () => {
     })
     expect(commandShell.checkGitBash).toHaveBeenCalledWith({ forceRefresh: true })
     expect(commandShell.checkWsl).toHaveBeenCalledWith()
-    commandShell.setConfig({ preference: 'wsl' })
+    await commandShell.setConfig({ preference: 'wsl' })
     await dispatch('settings.commandShell.check', { forceRefresh: true })
     expect(commandShell.checkGitBash).toHaveBeenLastCalledWith({ forceRefresh: false })
   })

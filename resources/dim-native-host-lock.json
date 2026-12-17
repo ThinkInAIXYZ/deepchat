@@ -54,7 +54,7 @@
     },
     {
       "path": "crates/dim-agent-capabilities/src/host_platform.rs",
-      "sha256": "ade91deabbcc0fda23f2aefc6066af74de643ec77df10b698505533797e5df0a"
+      "sha256": "71caa21002618888917712b80a8b07a97bdd947d99d572b09e7dc208a67985a1"
     },
     {
       "path": "crates/dim-agent-capabilities/src/tool_executor.rs",
@@ -103,6 +103,14 @@
     {
       "path": "crates/dim-codemode/src/branch.rs",
       "sha256": "874fb86bf2a777a719f064398f71dfbf2e4ffa32f4f7443d1885627f0c418718"
+    },
+    {
+      "path": "crates/dim-app-server/src/exec_shell_settings.rs",
+      "sha256": "4f848cb1777733fd2280432240feef676d82f0d5cf9ce2d56512d7e20ee6d00c"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/host_platform/exec_shell_settings.rs",
+      "sha256": "89b6f48d5d5271e850bcac2e78fdaf0722192694b74167a2bd531968dcae02fe"
     }
   ]
 }

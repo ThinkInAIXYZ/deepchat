@@ -258,6 +258,10 @@ const commandPrevious = commandOriginal.replace(
 let commandExpected = commandPrevious
 for (const [before, after] of [
   [
+    '*key != "version" && *key != "executablePath"',
+    '*key != "version" && *key != "executablePath" && *key != "gitBashExecutableOverride"'
+  ],
+  [
     '#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum ShellSource {',
     '#[derive(Debug, Clone, PartialEq, Eq)]\npub enum ShellSource {\n    Wsl(String),'
   ],
@@ -438,6 +442,53 @@ if (waitCurrent !== waitExpected) await writeFile(path.join(directory, waitFile)
 const agentLoopFile = 'crates/dim-agent-capabilities/src/agent_loop.rs'
 const inputQueueFile = 'crates/dim-agent-capabilities/src/input_queue.rs'
 const codeModeFile = 'crates/dim-codemode/src/branch.rs'
+// Keep the inactive Git Bash override in the same revision-checked write as
+// the selected executable. Only executablePath selects the execution shell.
+const shellSettingsPatches = []
+for (const [file, replacements] of [
+  [
+    'crates/dim-app-server/src/exec_shell_settings.rs',
+    [
+      [
+        '    executable_path: Option<String>,',
+        '    executable_path: Option<String>,\n    git_bash_executable_override: Option<String>,'
+      ],
+      [
+        '                                            p.executable_path,',
+        '                                            p.executable_path,\n                                            p.git_bash_executable_override,'
+      ]
+    ]
+  ],
+  [
+    'crates/dim-agent-capabilities/src/host_platform/exec_shell_settings.rs',
+    [
+      [
+        '        executable_path: Option<String>,',
+        '        executable_path: Option<String>,\n        git_bash_executable_override: Option<String>,'
+      ],
+      ['let document = match executable_path', 'let mut document = match executable_path'],
+      [
+        '        let bytes = serde_json::to_vec_pretty(&document)',
+        `        if let Some(path) = git_bash_executable_override {
+            document["gitBashExecutableOverride"] = path.into();
+        }
+        let bytes = serde_json::to_vec_pretty(&document)`
+      ]
+    ]
+  ]
+]) {
+  const original = git(['show', `HEAD:${file}`]) + '\n'
+  let expected = original
+  for (const [before, after] of replacements) {
+    if (expected.split(before).length !== 2) throw new Error('Native shell settings seam changed')
+    expected = expected.replace(before, after)
+  }
+  const current = await readFile(path.join(directory, file), 'utf8')
+  if (current !== original && current !== expected)
+    throw new Error('Pinned native shell settings have unexpected changes')
+  if (current !== expected) await writeFile(path.join(directory, file), expected)
+  shellSettingsPatches.push({ path: file, sha256: digest(expected) })
+}
 git([
   'diff',
   '--exit-code',
@@ -458,6 +509,7 @@ git([
   `:!${titleFile}`,
   `:!${decisionFile}`,
   `:!${commandFile}`,
+  ...shellSettingsPatches.map((patch) => `:!${patch.path}`),
   `:!${executorFile}`,
   `:!${promptFile}`,
   `:!${historyFile}`,
@@ -1142,6 +1194,7 @@ export const nativeSource = {
     { path: waitFile, sha256: digest(waitExpected) },
     { path: agentLoopFile, sha256: digest(agentLoopExpected) },
     { path: inputQueueFile, sha256: digest(inputQueueExpected) },
-    { path: codeModeFile, sha256: digest(codeModeExpected) }
+    { path: codeModeFile, sha256: digest(codeModeExpected) },
+    ...shellSettingsPatches
   ]
 }

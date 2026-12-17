@@ -1,6 +1,7 @@
-import { win32 } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join, win32 } from 'node:path'
+import { z } from 'zod'
 import type { AgentCommandShellConfig } from '@shared/commandShell'
-import type { CommandShellService } from '../shared/process/commandShellService'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 
 interface ExecShellSettings {
@@ -8,19 +9,60 @@ interface ExecShellSettings {
   shells: { name: string; executablePath: string }[]
 }
 
+const shellDocument = z.strictObject({
+  version: z.literal(1),
+  executablePath: z.string().min(1).optional(),
+  gitBashExecutableOverride: z.string().optional()
+})
+
+// Read the same preference as the host without starting it or probing any shells.
+export function readDimExecShell(profileRoot: string): AgentCommandShellConfig {
+  let contents: string
+  try {
+    contents = readFileSync(join(profileRoot, 'dim', 'exec-shell.json'), 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { preference: 'auto' }
+    throw error
+  }
+  const { executablePath, gitBashExecutableOverride } = shellDocument.parse(JSON.parse(contents))
+  const config: AgentCommandShellConfig = { preference: 'auto' }
+  if (gitBashExecutableOverride) config.gitBashExecutableOverride = gitBashExecutableOverride
+  if (!executablePath) return config
+
+  switch (win32.basename(executablePath).toLowerCase()) {
+    case 'wsl.exe':
+      return { ...config, preference: 'wsl' }
+    case 'powershell.exe':
+      return { ...config, preference: 'windows-powershell' }
+    case 'pwsh.exe':
+      return { ...config, preference: 'powershell-core' }
+    case 'bash.exe':
+      return { ...config, preference: 'git-bash' }
+    case 'cmd.exe':
+      return { ...config, preference: 'cmd' }
+    default:
+      // Dim also accepts a custom ComSpec for Command Prompt.
+      if (process.env.ComSpec?.toLowerCase() === executablePath.toLowerCase())
+        return { ...config, preference: 'cmd' }
+      throw new Error('Unknown command shell in dim.')
+  }
+}
+
 export async function updateDimExecShell(
   host: Pick<DimRuntimeSupervisor, 'start'>,
-  service: Pick<CommandShellService, 'resolveGitBashOverride'>,
-  config: AgentCommandShellConfig
+  config: AgentCommandShellConfig,
+  override?: string
 ): Promise<void> {
-  const override =
-    config.preference === 'git-bash' && config.gitBashExecutableOverride
-      ? await service.resolveGitBashOverride(config.gitBashExecutableOverride)
-      : undefined
   const client = await host.start()
   const { revision, shells } = await client.call<ExecShellSettings>('host.exec_shell.get')
+  const params = {
+    expectedRevision: revision,
+    ...(config.gitBashExecutableOverride && {
+      gitBashExecutableOverride: config.gitBashExecutableOverride
+    })
+  }
   if (config.preference === 'auto') {
-    await client.call('host.exec_shell.update', { expectedRevision: revision })
+    await client.call('host.exec_shell.update', params)
     return
   }
 
@@ -35,7 +77,7 @@ export async function updateDimExecShell(
     throw new Error(`Command shell "${name}" is unavailable in dim.`)
   }
   await client.call('host.exec_shell.update', {
-    expectedRevision: revision,
+    ...params,
     executablePath
   })
 }
