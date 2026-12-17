@@ -171,6 +171,8 @@ export class AcpAgentInstance
         sections: resources.sections,
         localToolDefinitions: resources.localToolDefinitions
       })
+      // Keep the original exchange until the retry owns the turn and its prompt is ready.
+      if (openOptions?.beforeProjection) await openOptions.beforeProjection()
       active.projection = this.dependencies.projection.begin({
         sessionId: this.sessionId,
         userContent: resources.userContent,
@@ -375,6 +377,7 @@ export class AcpAgentInstance
             }
           : undefined
       this.setStatus(aborted ? 'idle' : 'error', statusMeta)
+      if (!projectionResult && openOptions?.beforeProjection) throw error
       return {
         requestId: projectionResult?.requestId ?? null,
         messageId: projectionResult?.messageId ?? null

@@ -285,6 +285,9 @@ export const createDirectAcpAgentBackend = (
           }
           return { requestId: null, messageId: null }
         }
+        const beforeProjection = input.context?.beforeHistoryPreparation
+        if (beforeProjection)
+          return await runtime.send(resolved, input.content, { ...openOptions, beforeProjection })
         return openOptions
           ? await runtime.send(resolved, input.content, openOptions)
           : await runtime.send(resolved, input.content)

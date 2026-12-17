@@ -423,10 +423,14 @@ export class SessionTurn implements SessionTurnPort, SessionInitialTurnPort {
     const runtime = this.dependencies.runtime.resolveSession(toAppSessionId(sessionId))
     const prepared = await this.dependencies.transcript.prepareRetryMessage(sessionId, messageId)
     if (runtime.kind === 'acp') {
-      await this.dependencies.transcript.commitRetryMessage(sessionId, prepared.sourceOrderSeq)
       return await runtime.send({
         content: prepared.content,
-        context: { projectDir: prepared.projectDir, emitRefreshBeforeStream: true }
+        context: {
+          projectDir: prepared.projectDir,
+          emitRefreshBeforeStream: true,
+          beforeHistoryPreparation: () =>
+            this.dependencies.transcript.commitRetryMessage(sessionId, prepared.sourceOrderSeq)
+        }
       })
     }
     const retryContent = options?.attachmentFallbackPolicy
