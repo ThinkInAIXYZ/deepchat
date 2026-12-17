@@ -417,6 +417,19 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // Kunavo's catalog also includes image, video and music routes.
+      if (this.provider.id.trim().toLowerCase() === 'kunavo') {
+        const meta = model.kunavo
+        if (
+          !meta ||
+          typeof meta !== 'object' ||
+          !('endpoint' in meta) ||
+          meta.endpoint !== 'chat'
+        ) {
+          continue
+        }
+      }
+
       // Heabsy marks embedding, rerank, speech and transcription models with `type`.
       if (
         this.provider.id.trim().toLowerCase() === 'heabsy' &&

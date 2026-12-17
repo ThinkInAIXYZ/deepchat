@@ -599,6 +599,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/bf16.svg" width="50" height="50" alt="bf16.ai Icon"><br/>
       <a href="https://bf16.ai">bf16.ai</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/kunavo.svg" width="50" height="50" alt="Kunavo Icon"><br/>
+      <a href="https://kunavo.com">Kunavo</a>
+    </td>
   </tr>
 
 </table>

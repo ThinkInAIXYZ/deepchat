@@ -1696,6 +1696,52 @@ describe('basic API-key provider registrations', () => {
   })
 
   it.each([
+    ['kunavo', '', 'https://api.kunavo.com/v1/models'],
+    ['Kunavo', 'https://proxy.test/kunavo/v1/', 'https://proxy.test/kunavo/v1/models']
+  ])('checks credentials and lists only Kunavo chat models for %j %j', async (id, baseUrl, url) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'kunavo')!
+    expect(defaults).toMatchObject({
+      apiType: 'openai-completions',
+      baseUrl: 'https://api.kunavo.com/v1'
+    })
+    const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [
+            { id: 'nano-banana', kunavo: { endpoint: 'image' } },
+            { id: 'claude-haiku-4-5', kunavo: { endpoint: 'chat' } },
+            { id: 'veo-3', kunavo: { endpoint: 'video' } },
+            { id: 'unclassified' },
+            { id: 'gpt-6-sol', kunavo: { endpoint: 'chat' } }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings(), {
+      getLanguage: () => 'en-US'
+    })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'claude-haiku-4-5', providerId: id }),
+      expect.objectContaining({ id: 'gpt-6-sol', providerId: id })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe(url)
+      expect(init.method).toBe('GET')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
+  it.each([
     ['heabsy', '', 'https://api.heabsy.com/v1/models'],
     ['heabsy', 'https://proxy.test/heabsy/v1/', 'https://proxy.test/heabsy/v1/models'],
     ['Heabsy', '', 'https://api.heabsy.com/v1/models']

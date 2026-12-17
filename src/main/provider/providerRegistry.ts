@@ -5,6 +5,7 @@ import {
   AIRUB_BASE_URL,
   ASSETFEED_BASE_URL,
   HEABSY_BASE_URL,
+  KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
@@ -886,6 +887,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
+    })
+  ],
+  [
+    'kunavo',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: KUNAVO_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [
