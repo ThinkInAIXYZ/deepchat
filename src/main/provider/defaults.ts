@@ -642,13 +642,13 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
   },
   {
     id: 'uberllm',
-    name: 'UberLLM',
-    baseUrl: 'https://api.uberllm.dev/v1',
+    name: 'MartLLM',
+    baseUrl: 'https://api.martllm.com/v1',
     websites: {
-      official: 'https://uberllm.dev/',
-      apiKey: 'https://uberllm.dev/dashboard/keys',
-      docs: 'https://uberllm.dev/docs/quickstart',
-      models: 'https://uberllm.dev/models'
+      official: 'https://martllm.com/?ref=agent:deepchat',
+      apiKey: 'https://martllm.com/signup?ref=agent:deepchat&next=/dashboard/keys',
+      docs: 'https://martllm.com/docs/quickstart',
+      models: 'https://martllm.com/models'
     }
   },
   {

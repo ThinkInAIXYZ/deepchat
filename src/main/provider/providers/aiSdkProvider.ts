@@ -2207,7 +2207,7 @@ export class AiSdkProvider extends BaseLLMProvider {
           this.getModelFetchTimeout()
         )
         if (!balance || !Number.isFinite(balance.available_usd)) {
-          throw new Error('Invalid UberLLM balance response')
+          throw new Error('Invalid MartLLM balance response')
         }
         return { limit_remaining: `$${balance.available_usd}` }
       }

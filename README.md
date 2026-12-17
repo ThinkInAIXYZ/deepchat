@@ -463,8 +463,8 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
   </tr>
   <tr align="center">
     <td>
-      <img src="./src/renderer/src/assets/llm-icons/uberllm-color.svg" width="50" height="50" alt="UberLLM Icon"><br/>
-      <a href="https://uberllm.dev/">UberLLM</a>
+      <img src="./src/renderer/src/assets/llm-icons/martllm.svg" width="50" height="50" alt="MartLLM Icon"><br/>
+      <a href="https://martllm.com/?ref=agent:deepchat">MartLLM</a>
     </td>
     <td>
       <img src="./src/renderer/src/assets/llm-icons/openllm.svg" width="50" height="50" alt="OpenLLM Icon"><br/>
