@@ -92,6 +92,63 @@ describe('file adapters', () => {
     expect(content).toBe('Hello\nWorld')
   })
 
+  // Header block as written by macOS TextEdit: \pardirnatural and \partightenfactor
+  // start with "par", and every paragraph ends with a backslash before the newline.
+  it('extracts RTF written by TextEdit without control-word residue', async () => {
+    const rtf = [
+      String.raw`{\rtf1\ansi\ansicpg1252\cocoartf2761`,
+      String.raw`\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica;\f1\fnil\fcharset0 Menlo;}`,
+      String.raw`{\colortbl;\red255\green255\blue255;}`,
+      String.raw`{\*\expandedcolortbl;;}`,
+      String.raw`\paperw11900\paperh16840\margl1440\margr1440\vieww11520\viewh8400\viewkind0`,
+      String.raw`\pard\tx720\tx1440\pardirnatural\partightenfactor0`,
+      '',
+      '\\f0\\fs24 \\cf0 Hello world\\',
+      'Second line\\',
+      String.raw`\f1 caf\'e9 \u1593?\u1585?}`
+    ].join('\n')
+    const filePath = await createTempFile('textedit.rtf', rtf)
+    const adapter = new RtfFileAdapter(filePath, 1024 * 1024)
+
+    const content = await adapter.getContent()
+
+    expect(content).toBe('Hello world\nSecond line\ncafé عر')
+  })
+
+  it('skips every entry of a multi-font table and keeps escaped braces', async () => {
+    const rtf = String.raw`{\rtf1\ansi{\fonttbl{\f0\fswiss Arial;}{\f1\froman Times;}}\f0 Use \{x\} and C:\\tmp\par Bye}`
+    const filePath = await createTempFile('word.rtf', rtf)
+    const adapter = new RtfFileAdapter(filePath, 1024 * 1024)
+
+    const content = await adapter.getContent()
+
+    expect(content).toBe('Use {x} and C:\\tmp\nBye')
+  })
+
+  it('keeps the text after a Unicode escape whose fallback length is not one', async () => {
+    const cases: Array<[string, string]> = [
+      [String.raw`{\rtf1\ansi\uc0\u1575 Hello}`, 'اHello'],
+      [String.raw`{\rtf1\ansi\uc2\u1575?? Hello}`, 'ا Hello'],
+      [String.raw`{\rtf1\ansi\uc2\u1575\'3f\'3f Hello}`, 'ا Hello'],
+      // The fallback count belongs to its group and the default of one comes back after it
+      [String.raw`{\rtf1\ansi{\uc0\u945 A}\u946?B}`, 'αAβB']
+    ]
+    for (const [i, [rtf, expected]] of cases.entries()) {
+      const filePath = await createTempFile(`unicode-fallback-${i}.rtf`, rtf)
+      const content = await new RtfFileAdapter(filePath, 1024 * 1024).getContent()
+      expect(content).toBe(expected)
+    }
+  })
+
+  it('does not read the bytes of a binary payload as groups', async () => {
+    const rtf = String.raw`{\rtf1{\pict\bin1 {}Hi\par Body}`
+    const filePath = await createTempFile('bin.rtf', rtf)
+
+    const content = await new RtfFileAdapter(filePath, 1024 * 1024).getContent()
+
+    expect(content).toBe('Hi\nBody')
+  })
+
   it('extracts text from OpenDocument content.xml', async () => {
     const archive = Buffer.from(
       zipSync({
