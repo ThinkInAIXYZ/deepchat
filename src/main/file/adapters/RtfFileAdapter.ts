@@ -15,6 +15,9 @@ export class RtfFileAdapter extends TextFileAdapter {
   }
 }
 
+// Control word at the scan position: any length of name and parameter (sticky, no slicing)
+const CONTROL_WORD = /\\([a-zA-Z]+)(-?\d+)? ?/y
+
 // Destination groups whose text is formatting metadata, not document content
 const SKIPPED_DESTINATIONS = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict'])
 
@@ -49,7 +52,8 @@ function stripRtfToText(content: string): string {
       const next = content[i + 1]
       if (next !== undefined && /[a-zA-Z]/.test(next)) {
         // Control word: letters, optional signed number, one optional space delimiter
-        const word = /^\\([a-zA-Z]+)(-?\d+)? ?/.exec(content.slice(i, i + 40))!
+        CONTROL_WORD.lastIndex = i
+        const word = CONTROL_WORD.exec(content)!
         i += word[0].length
         if (word[1] === 'uc' && word[2] !== undefined) uc = Number.parseInt(word[2], 10)
         // \binN is followed by N raw bytes that may contain braces; they are never text
@@ -67,6 +71,11 @@ function stripRtfToText(content: string): string {
           for (let n = 0; n < uc && i < content.length; n++) {
             if (content.startsWith("\\'", i)) i += 4
             else if (content[i] === '\\' && '\\{}'.includes(content[i + 1] ?? '')) i += 2
+            else if (content[i] === '\\' && /[a-zA-Z]/.test(content[i + 1] ?? '')) {
+              // A control word is one fallback unit
+              CONTROL_WORD.lastIndex = i
+              i += CONTROL_WORD.exec(content)![0].length
+            } else if (content[i] === '\\' && content[i + 1] !== undefined) i += 2
             else if (content[i] === '\\' || content[i] === '{' || content[i] === '}') break
             else i++
           }

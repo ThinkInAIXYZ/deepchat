@@ -130,6 +130,9 @@ describe('file adapters', () => {
       [String.raw`{\rtf1\ansi\uc0\u1575 Hello}`, 'اHello'],
       [String.raw`{\rtf1\ansi\uc2\u1575?? Hello}`, 'ا Hello'],
       [String.raw`{\rtf1\ansi\uc2\u1575\'3f\'3f Hello}`, 'ا Hello'],
+      // Control symbols and long control words count as one fallback unit each
+      [String.raw`{\rtf1\uc2\u945\~?X}`, 'αX'],
+      [String.raw`{\rtf1\abcdefghijklmnopqrstuvwxyzabcdef0000000001 Hello}`, 'Hello'],
       // The fallback count belongs to its group and the default of one comes back after it
       [String.raw`{\rtf1\ansi{\uc0\u945 A}\u946?B}`, 'αAβB']
     ]
