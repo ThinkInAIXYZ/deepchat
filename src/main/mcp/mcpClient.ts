@@ -1612,20 +1612,43 @@ export class McpClient {
         return []
       }
 
-      const response = options?.signal
-        ? await this.client.listTools(undefined, { signal: options.signal })
-        : await this.client.listTools()
-      options?.signal?.throwIfAborted()
-      this.assertControlResult(response, 'tool list', {
-        independentArrayItemsAtPath: '#/tools'
-      })
-      if (Array.isArray(response.tools)) {
-        const schemaPolicy = this.getToolSchemaPolicy()
-        return (response.tools as unknown as Tool[]).map((tool) =>
-          validateAndCloneMcpTool(tool, this.serverName, schemaPolicy)
+      const schemaPolicy = this.getToolSchemaPolicy()
+      const tools: Tool[] = []
+      const seenCursors = new Set<string>()
+      let cursor: string | undefined
+
+      while (true) {
+        options?.signal?.throwIfAborted()
+        const params = cursor ? { cursor } : undefined
+        const response = options?.signal
+          ? await this.client.listTools(params, { signal: options.signal })
+          : params
+            ? await this.client.listTools(params)
+            : await this.client.listTools()
+        options?.signal?.throwIfAborted()
+        this.assertControlResult(response, 'tool list', {
+          independentArrayItemsAtPath: '#/tools'
+        })
+        if (!Array.isArray(response.tools)) {
+          throw new Error('Invalid tool response format')
+        }
+        tools.push(
+          ...(response.tools as unknown as Tool[]).map((tool) =>
+            validateAndCloneMcpTool(tool, this.serverName, schemaPolicy)
+          )
         )
+        const nextCursor =
+          typeof response.nextCursor === 'string' && response.nextCursor.length > 0
+            ? response.nextCursor
+            : undefined
+        if (!nextCursor || seenCursors.has(nextCursor)) {
+          break
+        }
+        seenCursors.add(nextCursor)
+        cursor = nextCursor
       }
-      throw new Error('Invalid tool response format')
+
+      return tools
     } catch (error) {
       if (options?.signal?.aborted || isAbortError(error)) {
         throw error
@@ -1681,24 +1704,45 @@ export class McpClient {
         return []
       }
 
-      const response = await this.client.listPrompts()
-      this.assertControlResult(response, 'prompt list')
-      if (Array.isArray(response.prompts)) {
-        return response.prompts.map((prompt) => ({
-          name: prompt.name,
-          description: prompt.description,
-          arguments: prompt.arguments?.map((argument) => ({
-            name: argument.name,
-            description: argument.description,
-            required: Boolean(argument.required)
-          })),
-          client: {
-            name: this.serverName,
-            icon: String(this.serverConfig.icons ?? '')
-          }
-        }))
+      const prompts: PromptListEntry[] = []
+      const seenCursors = new Set<string>()
+      let cursor: string | undefined
+
+      while (true) {
+        const response = cursor
+          ? await this.client.listPrompts({ cursor })
+          : await this.client.listPrompts()
+        this.assertControlResult(response, 'prompt list')
+        if (!Array.isArray(response.prompts)) {
+          throw new Error('Invalid prompt response format')
+        }
+        prompts.push(
+          ...response.prompts.map((prompt) => ({
+            name: prompt.name,
+            description: prompt.description,
+            arguments: prompt.arguments?.map((argument) => ({
+              name: argument.name,
+              description: argument.description,
+              required: Boolean(argument.required)
+            })),
+            client: {
+              name: this.serverName,
+              icon: String(this.serverConfig.icons ?? '')
+            }
+          }))
+        )
+        const nextCursor =
+          typeof response.nextCursor === 'string' && response.nextCursor.length > 0
+            ? response.nextCursor
+            : undefined
+        if (!nextCursor || seenCursors.has(nextCursor)) {
+          break
+        }
+        seenCursors.add(nextCursor)
+        cursor = nextCursor
       }
-      throw new Error('Invalid prompt response format')
+
+      return prompts
     } catch (error) {
       if (isUnsupportedCapabilityError(error)) {
         console.info(`Server ${this.serverName} does not support listPrompts`)
@@ -1777,19 +1821,40 @@ export class McpClient {
         return []
       }
 
-      const response = await this.client.listResources()
-      this.assertControlResult(response, 'resource list')
-      if (Array.isArray(response.resources)) {
-        return response.resources.map((resource) => ({
-          uri: resource.uri,
-          name: resource.name,
-          client: {
-            name: this.serverName,
-            icon: String(this.serverConfig.icons ?? '')
-          }
-        }))
+      const resources: ResourceListEntry[] = []
+      const seenCursors = new Set<string>()
+      let cursor: string | undefined
+
+      while (true) {
+        const response = cursor
+          ? await this.client.listResources({ cursor })
+          : await this.client.listResources()
+        this.assertControlResult(response, 'resource list')
+        if (!Array.isArray(response.resources)) {
+          throw new Error('Invalid resource list response format')
+        }
+        resources.push(
+          ...response.resources.map((resource) => ({
+            uri: resource.uri,
+            name: resource.name,
+            client: {
+              name: this.serverName,
+              icon: String(this.serverConfig.icons ?? '')
+            }
+          }))
+        )
+        const nextCursor =
+          typeof response.nextCursor === 'string' && response.nextCursor.length > 0
+            ? response.nextCursor
+            : undefined
+        if (!nextCursor || seenCursors.has(nextCursor)) {
+          break
+        }
+        seenCursors.add(nextCursor)
+        cursor = nextCursor
       }
-      throw new Error('Invalid resource list response format')
+
+      return resources
     } catch (error) {
       if (isUnsupportedCapabilityError(error)) {
         console.info(`Server ${this.serverName} does not support listResources`)

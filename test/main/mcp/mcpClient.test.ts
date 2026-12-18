@@ -911,4 +911,95 @@ describe('McpClient Runtime Command Processing Tests', () => {
       )
     })
   })
+
+  describe('MCP list pagination', () => {
+    it('follows nextCursor across pages in listTools and guards against repeated cursors', async () => {
+      const client = createMcpClient('paginated-tools', { type: 'stdio' })
+      const abortController = new AbortController()
+      const sdkListTools = vi
+        .fn()
+        .mockResolvedValueOnce({
+          tools: [{ name: 'tool_1', description: 'First', inputSchema: { type: 'object' } }],
+          nextCursor: 'cursor-2'
+        })
+        .mockResolvedValueOnce({
+          tools: [{ name: 'tool_2', description: 'Second', inputSchema: { type: 'object' } }],
+          nextCursor: 'cursor-2'
+        })
+
+      ;(client as any).isConnected = true
+      ;(client as any).client = {
+        listTools: sdkListTools,
+        getServerCapabilities: () => ({ tools: {} }),
+        getProtocolEra: () => 'modern'
+      }
+
+      const tools = await client.listTools({ signal: abortController.signal })
+
+      expect(tools.map((tool) => tool.name)).toEqual(['tool_1', 'tool_2'])
+      expect(sdkListTools).toHaveBeenCalledTimes(2)
+      expect(sdkListTools).toHaveBeenNthCalledWith(1, undefined, {
+        signal: abortController.signal
+      })
+      expect(sdkListTools).toHaveBeenNthCalledWith(
+        2,
+        { cursor: 'cursor-2' },
+        { signal: abortController.signal }
+      )
+    })
+
+    it('follows nextCursor across pages in listPrompts and guards against repeated cursors', async () => {
+      const client = createMcpClient('paginated-prompts', { type: 'stdio', icons: 'icon-p' })
+      const sdkListPrompts = vi
+        .fn()
+        .mockResolvedValueOnce({
+          prompts: [{ name: 'prompt_1', description: 'First prompt' }],
+          nextCursor: 'p-cursor-2'
+        })
+        .mockResolvedValueOnce({
+          prompts: [{ name: 'prompt_2', description: 'Second prompt' }],
+          nextCursor: 'p-cursor-2'
+        })
+
+      ;(client as any).isConnected = true
+      ;(client as any).client = {
+        listPrompts: sdkListPrompts,
+        getServerCapabilities: () => ({ prompts: {} })
+      }
+
+      const prompts = await client.listPrompts()
+
+      expect(prompts.map((prompt) => prompt.name)).toEqual(['prompt_1', 'prompt_2'])
+      expect(sdkListPrompts).toHaveBeenCalledTimes(2)
+      expect(sdkListPrompts).toHaveBeenNthCalledWith(1)
+      expect(sdkListPrompts).toHaveBeenNthCalledWith(2, { cursor: 'p-cursor-2' })
+    })
+
+    it('follows nextCursor across pages in listResources and guards against repeated cursors', async () => {
+      const client = createMcpClient('paginated-resources', { type: 'stdio', icons: 'icon-r' })
+      const sdkListResources = vi
+        .fn()
+        .mockResolvedValueOnce({
+          resources: [{ uri: 'file:///a', name: 'res_1' }],
+          nextCursor: 'r-cursor-2'
+        })
+        .mockResolvedValueOnce({
+          resources: [{ uri: 'file:///b', name: 'res_2' }],
+          nextCursor: 'r-cursor-2'
+        })
+
+      ;(client as any).isConnected = true
+      ;(client as any).client = {
+        listResources: sdkListResources,
+        getServerCapabilities: () => ({ resources: {} })
+      }
+
+      const resources = await client.listResources()
+
+      expect(resources.map((resource) => resource.name)).toEqual(['res_1', 'res_2'])
+      expect(sdkListResources).toHaveBeenCalledTimes(2)
+      expect(sdkListResources).toHaveBeenNthCalledWith(1)
+      expect(sdkListResources).toHaveBeenNthCalledWith(2, { cursor: 'r-cursor-2' })
+    })
+  })
 })
