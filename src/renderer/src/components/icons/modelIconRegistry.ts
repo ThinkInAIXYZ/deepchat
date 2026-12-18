@@ -82,6 +82,7 @@ import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
 import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
 import bf16Icon from '@/assets/llm-icons/bf16.svg?url'
 import kunavoIcon from '@/assets/llm-icons/kunavo.svg?url'
+import hopbaseIcon from '@/assets/llm-icons/hopbase.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -274,6 +275,7 @@ export const modelIcons = {
   inferencenet: inferencenetIcon,
   bf16: bf16Icon,
   kunavo: kunavoIcon,
+  hopbase: hopbaseIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,

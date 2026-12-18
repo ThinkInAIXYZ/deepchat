@@ -297,4 +297,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes HopBase as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'hopbase',
+        name: 'HopBase',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.hop-base.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://hop-base.com',
+          apiKey: 'https://api.hop-base.com/login',
+          docs: 'https://hop-base.com/en/docs',
+          models: 'https://hop-base.com/models',
+          defaultBaseUrl: 'https://api.hop-base.com/v1'
+        })
+      })
+    )
+  })
 })

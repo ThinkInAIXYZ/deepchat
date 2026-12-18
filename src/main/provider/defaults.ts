@@ -11,6 +11,7 @@ export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
 export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
+export const HOPBASE_BASE_URL = 'https://api.hop-base.com/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -901,6 +902,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://kunavo.com/app/keys',
       docs: 'https://kunavo.com/docs/chat',
       models: 'https://kunavo.com/models'
+    }
+  },
+  {
+    id: 'hopbase',
+    name: 'HopBase',
+    baseUrl: HOPBASE_BASE_URL,
+    websites: {
+      official: 'https://hop-base.com',
+      apiKey: 'https://api.hop-base.com/login',
+      docs: 'https://hop-base.com/en/docs',
+      models: 'https://hop-base.com/models'
     }
   },
   {

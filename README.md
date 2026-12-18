@@ -603,6 +603,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/kunavo.svg" width="50" height="50" alt="Kunavo Icon"><br/>
       <a href="https://kunavo.com">Kunavo</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/hopbase.svg" width="50" height="50" alt="HopBase Icon"><br/>
+      <a href="https://hop-base.com">HopBase</a>
+    </td>
   </tr>
 
 </table>
