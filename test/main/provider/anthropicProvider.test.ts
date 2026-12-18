@@ -122,4 +122,49 @@ describe('AiSdkProvider anthropic', () => {
     expect(models[0]).not.toHaveProperty('contextLength')
     expect(models[0]).not.toHaveProperty('maxTokens')
   })
+
+  it('paginates remote models using has_more and last_id', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          data: [{ id: 'claude-3-7-sonnet-latest', display_name: 'Claude 3.7 Sonnet' }],
+          has_more: true,
+          last_id: 'claude-3-7-sonnet-latest'
+        })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          data: [{ id: 'claude-3-5-haiku-latest', display_name: 'Claude 3.5 Haiku' }],
+          has_more: false,
+          last_id: 'claude-3-5-haiku-latest'
+        })
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const provider = new AiSdkProvider(
+      createProvider({
+        id: 'custom-anthropic',
+        name: 'Custom Anthropic',
+        custom: true
+      }),
+      createProviderSettings()
+    )
+    const models = await provider.fetchModels()
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://api.anthropic.com/v1/models',
+      expect.objectContaining({ method: 'GET' })
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://api.anthropic.com/v1/models?after_id=claude-3-7-sonnet-latest',
+      expect.objectContaining({ method: 'GET' })
+    )
+    expect(models.map((m) => m.id)).toEqual(['claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'])
+  })
 })

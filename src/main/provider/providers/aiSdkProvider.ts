@@ -497,38 +497,67 @@ export class AiSdkProvider extends BaseLLMProvider {
     })
 
     try {
-      const response = await this.fetchProvider(modelsUrl, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'anthropic-version': '2023-06-01',
-          'x-api-key': apiKey,
-          ...this.defaultHeaders,
-          ...this.definition.defaultHeadersPatch
-        },
-        signal
-      })
+      const models: MODEL_META[] = []
+      const seenModelIds = new Set<string>()
+      const seenCursors = new Set<string>()
+      let afterId: string | undefined
+      const maxPages = 100
 
-      if (!response.ok) {
-        const errorText = await response.text()
-        throw new Error(errorText || `Failed to fetch Anthropic models: ${response.status}`)
-      }
+      for (let page = 0; page < maxPages; page++) {
+        let pageUrl = modelsUrl
+        if (afterId) {
+          const url = new URL(modelsUrl)
+          url.searchParams.set('after_id', afterId)
+          pageUrl = url.toString()
+        }
 
-      const payload = (await response.json()) as {
-        data?: Array<{ id?: string; display_name?: string }>
-      }
+        const response = await this.fetchProvider(pageUrl, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'anthropic-version': '2023-06-01',
+            'x-api-key': apiKey,
+            ...this.defaultHeaders,
+            ...this.definition.defaultHeadersPatch
+          },
+          signal
+        })
 
-      const models = Array.isArray(payload.data)
-        ? payload.data
-            .filter((model): model is { id: string; display_name?: string } => !!model?.id)
-            .map((model) => ({
+        if (!response.ok) {
+          const errorText = await response.text()
+          throw new Error(errorText || `Failed to fetch Anthropic models: ${response.status}`)
+        }
+
+        const payload = (await response.json()) as {
+          data?: Array<{ id?: string; display_name?: string }>
+          has_more?: boolean
+          last_id?: string
+        }
+
+        if (Array.isArray(payload.data)) {
+          for (const model of payload.data) {
+            if (!model?.id || seenModelIds.has(model.id)) {
+              continue
+            }
+            seenModelIds.add(model.id)
+            models.push({
               id: model.id,
               name: model.display_name || model.id,
               providerId: this.provider.id,
               group: 'Claude',
               isCustom: false
-            }))
-        : []
+            })
+          }
+        }
+
+        const nextAfterId =
+          payload.has_more && typeof payload.last_id === 'string' ? payload.last_id.trim() : ''
+        if (!nextAfterId || seenCursors.has(nextAfterId)) {
+          break
+        }
+        seenCursors.add(nextAfterId)
+        afterId = nextAfterId
+      }
 
       return models.length > 0 ? models : fallbackModels
     } catch (error) {
@@ -555,70 +584,87 @@ export class AiSdkProvider extends BaseLLMProvider {
     })
 
     try {
-      const response = await this.fetchProvider(modelsUrl, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-          ...this.defaultHeaders,
-          ...this.definition.defaultHeadersPatch
-        },
-        signal
-      })
+      const models: MODEL_META[] = []
+      const seenModelIds = new Set<string>()
+      const seenTokens = new Set<string>()
+      let pageToken: string | undefined
+      const maxPages = 100
 
-      if (!response.ok) {
-        const errorText = await response.text()
-        throw new Error(errorText || `Failed to fetch Gemini models: ${response.status}`)
-      }
+      for (let page = 0; page < maxPages; page++) {
+        let pageUrl = modelsUrl
+        if (pageToken) {
+          const url = new URL(modelsUrl)
+          url.searchParams.set('pageToken', pageToken)
+          pageUrl = url.toString()
+        }
 
-      const payload = (await response.json()) as {
-        models?: Array<{
-          name?: string
-          displayName?: string
-          inputTokenLimit?: number
-          outputTokenLimit?: number
-        }>
-      }
+        const response = await this.fetchProvider(pageUrl, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+            ...this.defaultHeaders,
+            ...this.definition.defaultHeadersPatch
+          },
+          signal
+        })
 
-      const models = Array.isArray(payload.models)
-        ? payload.models
-            .filter(
-              (
-                model
-              ): model is {
-                name: string
-                displayName?: string
-                inputTokenLimit?: number
-                outputTokenLimit?: number
-              } => !!model?.name
-            )
-            .filter((model) => {
-              const lowerName = model.name.toLowerCase()
-              return (
-                !lowerName.includes('embedding') &&
-                !lowerName.includes('aqa') &&
-                !lowerName.includes('text-embedding') &&
-                !lowerName.includes('gemma-3n-e4b-it')
-              )
+        if (!response.ok) {
+          const errorText = await response.text()
+          throw new Error(errorText || `Failed to fetch Gemini models: ${response.status}`)
+        }
+
+        const payload = (await response.json()) as {
+          models?: Array<{
+            name?: string
+            displayName?: string
+            inputTokenLimit?: number
+            outputTokenLimit?: number
+          }>
+          nextPageToken?: string
+        }
+
+        if (Array.isArray(payload.models)) {
+          for (const model of payload.models) {
+            if (!model?.name || seenModelIds.has(model.name)) {
+              continue
+            }
+            const lowerName = model.name.toLowerCase()
+            if (
+              lowerName.includes('embedding') ||
+              lowerName.includes('aqa') ||
+              lowerName.includes('text-embedding') ||
+              lowerName.includes('gemma-3n-e4b-it')
+            ) {
+              continue
+            }
+            seenModelIds.add(model.name)
+            const contextLength = toPositiveFiniteNumber(model.inputTokenLimit)
+            const maxTokens = toPositiveFiniteNumber(model.outputTokenLimit)
+            models.push({
+              id: model.name,
+              name: model.displayName || model.name,
+              group: /\b(exp|preview)\b/i.test(model.name)
+                ? 'experimental'
+                : /\bgemma\b/i.test(model.name)
+                  ? 'gemma'
+                  : 'default',
+              providerId: this.provider.id,
+              isCustom: false,
+              ...(contextLength !== undefined ? { contextLength } : {}),
+              ...(maxTokens !== undefined ? { maxTokens } : {})
             })
-            .map((model) => {
-              const contextLength = toPositiveFiniteNumber(model.inputTokenLimit)
-              const maxTokens = toPositiveFiniteNumber(model.outputTokenLimit)
-              return {
-                id: model.name,
-                name: model.displayName || model.name,
-                group: /\b(exp|preview)\b/i.test(model.name)
-                  ? 'experimental'
-                  : /\bgemma\b/i.test(model.name)
-                    ? 'gemma'
-                    : 'default',
-                providerId: this.provider.id,
-                isCustom: false,
-                ...(contextLength !== undefined ? { contextLength } : {}),
-                ...(maxTokens !== undefined ? { maxTokens } : {})
-              }
-            })
-        : []
+          }
+        }
+
+        const nextPageToken =
+          typeof payload.nextPageToken === 'string' ? payload.nextPageToken.trim() : ''
+        if (!nextPageToken || seenTokens.has(nextPageToken)) {
+          break
+        }
+        seenTokens.add(nextPageToken)
+        pageToken = nextPageToken
+      }
 
       return models.length > 0 ? models : fallbackModels
     } catch (error) {
