@@ -143,6 +143,24 @@ describe('file adapters', () => {
     }
   })
 
+  it('measures a binary payload in bytes and keeps raw UTF-8 text', async () => {
+    const cases: Array<[string, string]> = [
+      // "é" is two bytes in the file, so \bin2 covers exactly that character
+      [String.raw`{\rtf1{\pict\bin2 é}Hello world}`, 'Hello world'],
+      // \bin as the fallback unit of \u takes its payload with it
+      [String.raw`{\rtf1\uc1\u945\bin3 abcX}`, 'αX'],
+      // Raw line breaks inside the fallback are not units
+      ['{\\rtf1\\uc1\\u945\r\n?X}', 'αX'],
+      // Raw non-ASCII text outside escapes is decoded as UTF-8
+      [String.raw`{\rtf1 Héllo wörld \par Ünï}`, 'Héllo wörld\nÜnï']
+    ]
+    for (const [i, [rtf, expected]] of cases.entries()) {
+      const filePath = await createTempFile(`bin-bytes-${i}.rtf`, rtf)
+      const content = await new RtfFileAdapter(filePath, 1024 * 1024).getContent()
+      expect(content).toBe(expected)
+    }
+  })
+
   it('does not read the bytes of a binary payload as groups', async () => {
     const rtf = String.raw`{\rtf1{\pict\bin1 {}Hi\par Body}`
     const filePath = await createTempFile('bin.rtf', rtf)
