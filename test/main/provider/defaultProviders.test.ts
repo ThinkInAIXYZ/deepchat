@@ -317,4 +317,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Scrokroad as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'scrokroad',
+        name: 'Scrokroad',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.scrokroad.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://scrokroad.com/?utm_source=deepchat',
+          apiKey: 'https://scrokroad.com/dashboard/keys?utm_source=deepchat',
+          docs: 'https://scrokroad.com/docs?utm_source=deepchat',
+          models: 'https://scrokroad.com/models?utm_source=deepchat',
+          defaultBaseUrl: 'https://api.scrokroad.com/v1'
+        })
+      })
+    )
+  })
 })
