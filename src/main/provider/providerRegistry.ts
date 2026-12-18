@@ -5,6 +5,7 @@ import {
   AIRUB_BASE_URL,
   ASSETFEED_BASE_URL,
   HEABSY_BASE_URL,
+  HOPSCOTCH_BASE_URL,
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
   XIUAI_BASE_URL
@@ -825,6 +826,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: HEABSY_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'hopscotch',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: HOPSCOTCH_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
