@@ -12,6 +12,7 @@ export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
 export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
 export const HOPBASE_BASE_URL = 'https://api.hop-base.com/v1'
+export const SCROKROAD_BASE_URL = 'https://api.scrokroad.com/v1'
 export const HOPSCOTCH_BASE_URL = 'https://api.hopscotchlabs.ai/v1'
 
 const xiaomiTokenPlanWebsites = {
@@ -925,6 +926,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://api.hop-base.com/login',
       docs: 'https://hop-base.com/en/docs',
       models: 'https://hop-base.com/models'
+    }
+  },
+  {
+    id: 'scrokroad',
+    name: 'Scrokroad',
+    baseUrl: SCROKROAD_BASE_URL,
+    websites: {
+      official: 'https://scrokroad.com/?utm_source=deepchat',
+      apiKey: 'https://scrokroad.com/dashboard/keys?utm_source=deepchat',
+      docs: 'https://scrokroad.com/docs?utm_source=deepchat',
+      models: 'https://scrokroad.com/models?utm_source=deepchat'
     }
   },
   {

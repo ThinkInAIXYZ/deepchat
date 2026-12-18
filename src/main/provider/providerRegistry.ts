@@ -9,6 +9,7 @@ import {
   HOPSCOTCH_BASE_URL,
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
+  SCROKROAD_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
 
@@ -915,6 +916,17 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: HOPBASE_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'scrokroad',
+    // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
+    // No embeddings endpoint.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: SCROKROAD_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
