@@ -97,7 +97,8 @@ function stripRtfToText(content: string): string {
             if (c === '\r' || c === '\n') {
               i++
             } else if (content.startsWith("\\'", i)) {
-              i += 4
+              // A malformed \' escape is only the two characters, so a following brace stays
+              i += /^[0-9a-fA-F]{2}$/.test(content.slice(i + 2, i + 4)) ? 4 : 2
               n++
             } else if (c === '\\' && /[a-zA-Z]/.test(content[i + 1] ?? '')) {
               CONTROL_WORD.lastIndex = i
@@ -119,11 +120,13 @@ function stripRtfToText(content: string): string {
         }
       } else if (next === "'") {
         const hex = content.slice(i + 2, i + 4)
-        if (skipDepth === 0 && /^[0-9a-fA-F]{2}$/.test(hex)) {
+        const valid = /^[0-9a-fA-F]{2}$/.test(hex)
+        if (skipDepth === 0 && valid) {
           flush()
           out += String.fromCharCode(Number.parseInt(hex, 16))
         }
-        i += 4
+        // Without two hex digits only the escape itself is consumed, so a brace after it is kept
+        i += valid ? 4 : 2
       } else if (next === '\r' || next === '\n') {
         // "\" + newline is a paragraph break
         if (skipDepth === 0) {

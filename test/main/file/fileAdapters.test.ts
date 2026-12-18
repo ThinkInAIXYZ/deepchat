@@ -170,6 +170,19 @@ describe('file adapters', () => {
     expect(content).toBe('Hi\nBody')
   })
 
+  it('keeps the text after a malformed hex escape', async () => {
+    const cases: Array<[string, string]> = [
+      [String.raw`{\rtf1{\b bad\'}Next}`, 'badNext'],
+      [String.raw`{\rtf1{\uc1\u945\'}X}`, 'αX'],
+      [String.raw`{\rtf1 a\'zz b}`, 'azz b']
+    ]
+    for (const [i, [rtf, expected]] of cases.entries()) {
+      const filePath = await createTempFile(`bad-hex-${i}.rtf`, rtf)
+      const content = await new RtfFileAdapter(filePath, 1024 * 1024).getContent()
+      expect(content).toBe(expected)
+    }
+  })
+
   it('extracts text from OpenDocument content.xml', async () => {
     const archive = Buffer.from(
       zipSync({
