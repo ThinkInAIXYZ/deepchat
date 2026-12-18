@@ -576,6 +576,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://heabsy.com">Heabsy</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/hopscotch.svg" width="50" height="50" alt="Hopscotch Icon"><br/>
+      <a href="https://hopscotchlabs.ai">Hopscotch</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/amuxai.svg" width="50" height="50" alt="Amux AI Icon"><br/>
       <a href="https://amux.ai">Amux AI</a>
     </td>

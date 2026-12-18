@@ -1833,6 +1833,60 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['hopscotch', '', 'https://api.hopscotchlabs.ai/v1/models'],
+    ['hopscotch', 'https://proxy.test/hopscotch/v1/', 'https://proxy.test/hopscotch/v1/models'],
+    ['Hopscotch', '', 'https://api.hopscotchlabs.ai/v1/models']
+  ])(
+    'resolves the key-gated Hopscotch chat catalog for %j %j',
+    async (id, baseUrl, expectedUrl) => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'hopscotch')!
+      expect(defaults).toBeDefined()
+      const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+      expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+        runtimeKind: 'openai-compatible',
+        modelSource: 'openai',
+        checkStrategy: 'fetch-models',
+        credentialStrategy: 'api-key',
+        embeddingStrategy: 'none',
+        routeStrategy: 'none'
+      })
+      const model = (modelId: string, endpointFamilies?: string[]) => ({
+        id: modelId,
+        object: 'model',
+        owned_by: 'fixture',
+        ...(endpointFamilies ? { uniblock: { endpoint_families: endpointFamilies } } : {})
+      })
+      const fetchMock = vi.fn().mockImplementation(async () =>
+        Response.json({
+          object: 'list',
+          data: [
+            model('z-ai/glm-5.3', ['chat_completions']),
+            model('anthropic/claude-sonnet-5-5', ['chat_completions', 'messages']),
+            model('deepinfra/Qwen3-Embedding-8B', ['embeddings']),
+            model('openai-main/gpt-image-2', ['image_generations']),
+            model('deepinfra/whisper-large-v3', ['audio_transcriptions']),
+            model('fixture/unclassified')
+          ]
+        })
+      )
+      global.fetch = fetchMock as unknown as typeof fetch
+      const provider = new AiSdkProvider(config, createProviderSettings())
+
+      await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+        expect.objectContaining({ id: 'z-ai/glm-5.3', providerId: id }),
+        expect.objectContaining({ id: 'anthropic/claude-sonnet-5-5', providerId: id })
+      ])
+      expect(fetchMock).toHaveBeenCalledWith(
+        expectedUrl,
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+        })
+      )
+    }
+  )
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()

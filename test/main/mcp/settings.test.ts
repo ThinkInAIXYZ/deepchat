@@ -93,17 +93,63 @@ describe('McpSettings', () => {
     expect(store.get('mcpServers').Artifacts).toBeUndefined()
     store.set('mcpServers', {
       Artifacts: { type: 'inmemory', command: 'artifacts', enabled: true, args: [], env: {} },
+      imageServer: { type: 'inmemory', command: 'image', enabled: true, args: [], env: {} },
       renamed: { type: 'inmemory', command: 'artifacts', enabled: true, args: [], env: {} },
       external: { type: 'stdio', command: 'artifacts', enabled: true, args: [], env: {} }
     })
     store.set('defaultServers', ['Artifacts'])
     const servers = await helper.getMcpServers()
     expect(servers.Artifacts).toBeUndefined()
+    expect(servers.imageServer).toBeUndefined()
     expect(servers.renamed).toBeUndefined()
     expect(servers.external.command).toBe('artifacts')
     expect(store.get('mcpServers').Artifacts).toBeUndefined()
     expect((await helper.getMcpServers()).Artifacts).toBeUndefined()
   })
+
+  it('keeps HTTP servers named after retired built-in services', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const names = [
+      'imageServer',
+      'powerpack',
+      'deepchat-inmemory/meeting-server',
+      'deepchat/computer-use'
+    ]
+    const external = {
+      type: 'http' as const,
+      command: '',
+      args: [],
+      env: {},
+      descriptions: 'Docs',
+      icons: '',
+      enabled: true,
+      baseUrl: 'https://docs.invalid'
+    }
+    for (const name of names) await settings.addMcpServer(name, external)
+
+    const servers = await settings.getMcpServers()
+    for (const name of names) expect(servers[name]).toMatchObject(external)
+  })
+
+  it.each(['imageServer', 'powerpack', 'deepchat-inmemory/meeting-server'])(
+    'removes %s stdio entries with a malformed command',
+    async (name) => {
+      const { McpSettings } = await loadHelper('darwin')
+      const settings = new McpSettings()
+      const store = (settings as any).mcpStore
+      const server = { type: 'stdio', args: [], env: {}, enabled: true }
+      store.set('mcpServers', {
+        [name]: { ...server, command: {} },
+        demo: { ...server, command: 'demo' }
+      })
+
+      const servers = await settings.getMcpServers()
+      expect(servers[name]).toBeUndefined()
+      expect(store.get('mcpServers')[name]).toBeUndefined()
+      expect(servers.demo).toMatchObject({ command: 'demo' })
+    }
+  )
 
   it('updates Router credentials through one fallback store write', async () => {
     const { McpSettings } = await loadHelper('darwin')
@@ -135,12 +181,13 @@ describe('McpSettings', () => {
     )
   })
 
-  it('removes the unpublished Computer Use demo MCP server config', async () => {
+  const demoCommand = '/Applications/DeepChat Computer Use.app/Contents/MacOS/cua-driver'
+  it.each([demoCommand, {}, 123, null])('cleans up Computer Use command %j', async (command) => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
     const mcpStore = (helper as any).mcpStore
     const legacyServer = {
-      command: '/Applications/DeepChat Computer Use.app/Contents/MacOS/cua-driver',
+      command,
       args: ['mcp'],
       env: {},
       descriptions: 'Computer Use',
@@ -170,9 +217,21 @@ describe('McpSettings', () => {
     const servers = await helper.getMcpServers()
 
     expect(servers['deepchat/computer-use']).toBeUndefined()
+    expect(mcpStore.get('mcpServers')['deepchat/computer-use']).toBeUndefined()
     expect(servers.demo).toBeDefined()
     expect(servers.demo).not.toHaveProperty('autoApprove')
     expect(mcpStore.get('removedBuiltInServers')).toEqual(['demo'])
+
+    await helper.addMcpServer('deepchat/computer-use', {
+      ...legacyServer,
+      type: 'stdio',
+      command: 'node',
+      args: ['custom.js']
+    })
+    expect((await helper.getMcpServers())['deepchat/computer-use']).toMatchObject({
+      command: 'node',
+      args: ['custom.js']
+    })
   })
 
   it('adds the disabled WebRouter preset with a Python 3.11+ uvx interpreter', async () => {

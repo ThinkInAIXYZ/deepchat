@@ -12,6 +12,7 @@ export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
 export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
 export const HOPBASE_BASE_URL = 'https://api.hop-base.com/v1'
+export const HOPSCOTCH_BASE_URL = 'https://api.hopscotchlabs.ai/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -830,6 +831,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://platform.heabsy.com/keys',
       docs: 'https://api.heabsy.com/docs',
       models: 'https://heabsy.com/models'
+    }
+  },
+  {
+    id: 'hopscotch',
+    name: 'Hopscotch',
+    baseUrl: HOPSCOTCH_BASE_URL,
+    websites: {
+      official: 'https://hopscotchlabs.ai',
+      apiKey: 'https://platform.hopscotchlabs.ai/keys',
+      docs: 'https://docs.hopscotchlabs.ai/integrations/overview',
+      models: 'https://hopscotchlabs.ai/models'
     }
   },
   {

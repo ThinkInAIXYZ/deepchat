@@ -148,6 +148,14 @@ it.each([
     'https://proxy.test/heabsy/v1',
     'fixture'
   ],
+  ['hopscotch', 'openai-completions', ' ', 'https://api.hopscotchlabs.ai/v1', 'fixture'],
+  [
+    'hopscotch',
+    'openai-completions',
+    'https://proxy.test/hopscotch/v1/',
+    'https://proxy.test/hopscotch/v1',
+    'fixture'
+  ],
   ['amuxai', 'openai-completions', '', 'https://gateway.amux.ai/v1', 'fixture'],
   ['amuxai', 'openai-completions', '   ', 'https://gateway.amux.ai/v1', 'fixture'],
   [

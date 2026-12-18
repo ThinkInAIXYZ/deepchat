@@ -439,6 +439,16 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // Hopscotch lists each model's endpoints in `uniblock.endpoint_families`; the catalog also
+      // has embedding, image, video and speech models.
+      if (this.provider.id.trim().toLowerCase() === 'hopscotch') {
+        const metadata = model.uniblock as { endpoint_families?: unknown } | undefined
+        const families = metadata?.endpoint_families
+        if (!Array.isArray(families) || !families.includes('chat_completions')) {
+          continue
+        }
+      }
+
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||

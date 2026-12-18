@@ -660,7 +660,14 @@ export class McpSettings {
     let removedListChanged = false
 
     for (const serverName of deprecatedBuiltInServers) {
-      if (servers[serverName]) {
+      const config = servers[serverName]
+      const isRetired =
+        (config?.type === 'stdio' && typeof config.command !== 'string') ||
+        (serverName === 'deepchat/computer-use'
+          ? config?.type === 'stdio' &&
+            config.command.endsWith('/DeepChat Computer Use.app/Contents/MacOS/cua-driver')
+          : config?.type === 'inmemory')
+      if (isRetired) {
         logger.info(`Removing deprecated built-in MCP service: ${serverName}`)
         delete servers[serverName]
         hasChanges = true
@@ -832,10 +839,7 @@ export class McpSettings {
       )
     )
     const removedBuiltInServers = new Set(this.getRemovedBuiltInServers())
-    let hasChanges =
-      legacyEnabledServers.size > 0 ||
-      legacyKeysPresent ||
-      Boolean(this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {}).powerpack)
+    let hasChanges = legacyEnabledServers.size > 0 || legacyKeysPresent
 
     const ensureBuiltInServerExists = (
       serverName: string,
