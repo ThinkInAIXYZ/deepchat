@@ -6,6 +6,7 @@ import type { UtilityProcess } from 'electron'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import logger from './backgroundExecLogger'
+import { CommandShellUnavailableError } from './commandShellService'
 import { ResolvedCommandShellSchema, type ResolvedCommandShell } from '@shared/commandShell'
 import {
   createUtf8OutputDecoderPair,
@@ -263,6 +264,9 @@ export class BackgroundExecSessionManager {
     const config = getConfig()
     const sessionId = `bg_${nanoid(12)}`
     const commandShell = ResolvedCommandShellSchema.parse(options.commandShell)
+    if (commandShell.profile === 'wsl') {
+      throw new CommandShellUnavailableError('wsl', 'unsupported-execution')
+    }
     const posixProfiles = new Set(['posix', 'bash', 'zsh', 'fish'])
     const profileMatchesPlatform =
       process.platform === 'win32'

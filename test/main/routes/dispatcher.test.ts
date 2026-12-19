@@ -1038,7 +1038,7 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
   }
   const commandShell = {
     getConfig: vi.fn(() => settings.agentCommandShell),
-    setConfig: vi.fn((value: AgentCommandShellConfig) => {
+    setConfig: vi.fn(async (value: AgentCommandShellConfig) => {
       settings.agentCommandShell = value
       return value
     }),
@@ -1046,6 +1046,11 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
       supported: true as const,
       available: false as const,
       error: 'not-found' as const
+    })),
+    checkWsl: vi.fn(async () => ({
+      supported: true as const,
+      available: true as const,
+      distribution: 'Ubuntu'
     }))
   }
   const testHookCommand = vi.fn().mockResolvedValue({
@@ -2684,9 +2689,14 @@ describe('dispatchDeepchatRoute', () => {
     })
 
     await expect(dispatch('settings.commandShell.check', { forceRefresh: true })).resolves.toEqual({
-      gitBash: { supported: true, available: false, error: 'not-found' }
+      gitBash: { supported: true, available: false, error: 'not-found' },
+      wsl: { supported: true, available: true, distribution: 'Ubuntu' }
     })
     expect(commandShell.checkGitBash).toHaveBeenCalledWith({ forceRefresh: true })
+    expect(commandShell.checkWsl).toHaveBeenCalledWith()
+    await commandShell.setConfig({ preference: 'wsl' })
+    await dispatch('settings.commandShell.check', { forceRefresh: true })
+    expect(commandShell.checkGitBash).toHaveBeenLastCalledWith({ forceRefresh: false })
   })
 
   it('dispatches knowledge file routes through KnowledgeService', async () => {

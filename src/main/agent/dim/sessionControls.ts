@@ -27,6 +27,11 @@ export type DimSessionOperation =
 export class DimSessionControls {
   constructor(private readonly host: DimRuntimeSupervisor) {}
 
+  async approveCommand(ref: DimSessionRef, requestId: string, remember: boolean): Promise<void> {
+    const client = await this.host.start()
+    await client.call('session.deepchat_commands.approve', { ...ref, requestId, remember }, 30_000)
+  }
+
   async call<T = JsonValue>(
     operation: DimSessionOperation,
     ref: DimSessionRef,

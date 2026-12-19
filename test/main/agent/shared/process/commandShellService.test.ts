@@ -5,7 +5,8 @@ import {
   CommandShellUnavailableError,
   deriveGitBashCandidates
 } from '@/agent/shared/process/commandShellService'
-import { type AgentCommandShellConfig } from '@shared/commandShell'
+import { formatCommandShellPromptLine, type AgentCommandShellConfig } from '@shared/commandShell'
+import { WSL_COMMAND_SHELL } from '../../../../helpers/commandShell'
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -80,6 +81,104 @@ function createHarness(options: {
 }
 
 describe('CommandShellService', () => {
+  const wsl = {
+    environment: { SystemRoot: 'D:\\Windows' },
+    files: { [WSL_COMMAND_SHELL.executable]: fileStat() }
+  }
+
+  it('keeps the Git Bash override when normalizing WSL on non-Windows devices', async () => {
+    const config = { preference: 'wsl', gitBashExecutableOverride: 'D:\\Git\\bin\\bash.exe' }
+    const { service, runCommand } = createHarness({ config, platform: 'linux' })
+    expect(service.getConfig()).toEqual({ ...config, preference: 'auto' })
+    await expect(service.checkWsl()).resolves.toEqual({
+      supported: false,
+      available: false,
+      error: 'unsupported-platform'
+    })
+    expect(runCommand).not.toHaveBeenCalled()
+  })
+
+  it('lists WSL by checking only the system executable until WSL is selected', async () => {
+    const { service, statFile, runCommand, normalizedFiles } = createHarness({
+      ...wsl,
+      runCommand: async () => ({ stdout: 'DEEPCHAT_WSL:Ubuntu 24.04\r\n', stderr: 'warning' })
+    })
+    await expect(service.checkWsl()).resolves.toEqual({
+      supported: true,
+      available: false,
+      error: 'unavailable'
+    })
+    expect(statFile).toHaveBeenCalledWith(WSL_COMMAND_SHELL.executable)
+    expect(runCommand).not.toHaveBeenCalled()
+    await service.setConfig({ preference: 'wsl' })
+    await expect(service.checkWsl()).resolves.toEqual({
+      supported: true,
+      available: true,
+      distribution: 'Ubuntu 24.04'
+    })
+    expect(runCommand).toHaveBeenCalledWith(
+      WSL_COMMAND_SHELL.executable,
+      ['--exec', 'bash', '-pc', 'printf \'DEEPCHAT_WSL:%s\' "$WSL_DISTRO_NAME"'],
+      20_000,
+      expect.objectContaining({ WSL_UTF8: '1' })
+    )
+    normalizedFiles.clear()
+    await expect(service.checkWsl()).resolves.toEqual({
+      supported: true,
+      available: false,
+      error: 'not-installed'
+    })
+    expect(runCommand).toHaveBeenCalledOnce()
+  })
+
+  it('resolves WSL for built-in commands and uses the automatic Windows prompt for ACP', async () => {
+    const environment = { ...wsl.environment, PSModulePath: 'modules' }
+    const { service, runCommand } = createHarness({
+      ...wsl,
+      environment,
+      config: { preference: 'wsl' },
+      runCommand: async () => ({ stdout: 'DEEPCHAT_WSL:Ubuntu', stderr: '' })
+    })
+    const auto = createHarness({ environment }).service
+    expect(formatCommandShellPromptLine(await service.resolveForTurn('acp'))).toBe(
+      formatCommandShellPromptLine(await auto.resolveForTurn('acp'))
+    )
+    expect(runCommand).not.toHaveBeenCalled()
+    await expect(service.resolveForTurn()).resolves.toEqual(WSL_COMMAND_SHELL)
+    await expect(service.checkWsl()).resolves.toEqual({
+      supported: true,
+      available: true,
+      distribution: 'Ubuntu'
+    })
+  })
+
+  it.each([
+    'DEEPCHAT_WSL:  \n',
+    'banner\nDEEPCHAT_WSL:Ubuntu',
+    'DEEPCHAT_WSL:a\nb',
+    'exit 1',
+    'timeout'
+  ])('rejects invalid WSL probe output or execution failure: %j', async (stdout) => {
+    const { service } = createHarness({
+      ...wsl,
+      config: { preference: 'wsl' },
+      runCommand: async () => {
+        if (stdout === 'exit 1' || stdout === 'timeout') throw new Error(stdout)
+        return { stdout, stderr: '' }
+      }
+    })
+    await expect(service.checkWsl()).resolves.toEqual({
+      supported: true,
+      available: false,
+      error: 'unavailable'
+    })
+    await expect(service.resolveForTurn()).rejects.toMatchObject({
+      name: 'CommandShellUnavailableError',
+      profile: 'wsl',
+      reason: 'unavailable'
+    })
+  })
+
   it('preserves the existing Auto PowerShell and CMD branches without probing Git Bash', async () => {
     const powershell = createHarness({
       config: { preference: 'auto' },
@@ -141,6 +240,29 @@ describe('CommandShellService', () => {
       source: 'override'
     })
     expect(runCommand).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['C:\\Windows\\System32\\bash.exe', 'D:\\Local\\Microsoft\\WindowsApps\\bash.exe'])(
+    'does not launch a Windows WSL alias as Git Bash: %s',
+    async (executable) => {
+      const { service, runCommand } = createHarness({
+        config: { preference: 'git-bash', gitBashExecutableOverride: executable },
+        environment: { SystemRoot: 'C:\\Windows', LOCALAPPDATA: 'D:\\Local' },
+        files: { [executable]: fileStat() }
+      })
+      await expect(service.checkGitBash()).resolves.toMatchObject({ available: false })
+      expect(runCommand).not.toHaveBeenCalled()
+    }
+  )
+
+  it('recognizes Git for Windows reporting cygwin only with an MSYS runtime', async () => {
+    const executable = 'D:\\Portable Git\\bin\\bash.exe'
+    const { service } = createHarness({
+      config: { preference: 'git-bash', gitBashExecutableOverride: executable },
+      files: { [executable]: fileStat() },
+      runCommand: async () => ({ stdout: 'deepchat-bash:5.3.9(1)-release:cygwin:Msys', stderr: '' })
+    })
+    await expect(service.checkGitBash()).resolves.toMatchObject({ available: true, executable })
   })
 
   it('caches discovery failures briefly and retries after the TTL', async () => {
@@ -231,7 +353,7 @@ describe('CommandShellService', () => {
 
     normalizedFiles.delete(oldExecutable.toLowerCase())
     normalizedFiles.set(currentExecutable.toLowerCase(), fileStat())
-    service.setConfig({ preference: 'windows-powershell' })
+    await service.setConfig({ preference: 'windows-powershell' })
     const currentCheck = service.checkGitBash()
 
     currentVersion.resolve()
@@ -339,7 +461,7 @@ describe('CommandShellService', () => {
     expect(runCommand).toHaveBeenNthCalledWith(
       3,
       executable,
-      ['-c', 'printf "deepchat-bash:%s:%s" "$BASH_VERSION" "$OSTYPE"'],
+      ['-c', expect.stringContaining('/usr/bin/uname.exe -o')],
       expect.any(Number)
     )
     expect(runCommand).toHaveBeenCalledTimes(3)

@@ -39,7 +39,7 @@ export function createAppSettingsRoutes(deps: {
   fonts: FontSettings
   logging: LoggingService
   ocr: OcrSettingsPort
-  commandShell: Pick<CommandShellService, 'getConfig' | 'setConfig' | 'checkGitBash'>
+  commandShell: Pick<CommandShellService, 'getConfig' | 'setConfig' | 'checkGitBash' | 'checkWsl'>
   publishEvent: DeepchatEventPublisher
   applyContentProtection(enabled: boolean): void
   recordActivity(input: SettingsActivityInput): void
@@ -252,7 +252,7 @@ export function createAppSettingsRoutes(deps: {
       settingsUpdateCommandShellRoute.name,
       async (rawInput) => {
         const input = settingsUpdateCommandShellRoute.input.parse(rawInput)
-        const config = deps.commandShell.setConfig(input.config)
+        const config = await deps.commandShell.setConfig(input.config)
         const output = settingsUpdateCommandShellRoute.output.parse({ config })
         deps.recordActivity({
           category: 'agent',
@@ -275,11 +275,13 @@ export function createAppSettingsRoutes(deps: {
       settingsCheckCommandShellRoute.name,
       async (rawInput) => {
         const input = settingsCheckCommandShellRoute.input.parse(rawInput)
-        return settingsCheckCommandShellRoute.output.parse({
-          gitBash: await deps.commandShell.checkGitBash({
-            forceRefresh: input.forceRefresh
-          })
-        })
+        const refreshGitBash =
+          input.forceRefresh && deps.commandShell.getConfig().preference === 'git-bash'
+        const [gitBash, wsl] = await Promise.all([
+          deps.commandShell.checkGitBash({ forceRefresh: refreshGitBash }),
+          deps.commandShell.checkWsl()
+        ])
+        return settingsCheckCommandShellRoute.output.parse({ gitBash, wsl })
       }
     ],
     [

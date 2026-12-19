@@ -823,6 +823,7 @@ export type ToolInteractionResponse =
   | {
       kind: 'permission'
       granted: boolean
+      remember?: true
       permissionRequestId?: string
     }
   | {

@@ -219,7 +219,7 @@ export function createAcpCompatibilityDependencies(
               contextLength,
               resourceInstance,
               orchestrationPolicy: toolResolver.resolveOrchestrationPolicy(sessionId),
-              commandShell: await dependencies.commandShell.resolveForTurn()
+              commandShell: await dependencies.commandShell.resolveForTurn('acp')
             }),
             signal
           )
