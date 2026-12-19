@@ -1,5 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest'
-import {
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { app } from 'electron'
 import { DeviceService } from '@/device'
 import { createDimShellSettings } from '@/agent/dim/execShell'
 import { CommandShellService } from '@/agent/shared/process/commandShellService'
@@ -25,14 +26,19 @@ vi.mock('electron', () => ({
 }))
 vi.mock('@/lib/svgSanitizer', () => ({ svgSanitizer: { sanitize: vi.fn() } }))
 
+beforeEach(() => {
+  vi.useFakeTimers()
+  state.userData = mkdtempSync(path.join(tmpdir(), 'deepchat-reset-'))
+})
+
 afterEach(() => {
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
   vi.useRealTimers()
   rmSync(state.userData, { recursive: true, force: true })
 })
 
 it('removes native conversations and legacy copies with chat data', async () => {
-  vi.useFakeTimers()
-  state.userData = mkdtempSync(path.join(tmpdir(), 'deepchat-reset-'))
   for (const file of [
     'app_db/agent.db',
     'app_db/agent.db.legacy-encrypted.1.id.bak',
@@ -56,11 +62,42 @@ it('removes native conversations and legacy copies with chat data', async () => 
   expect(readdirSync(state.userData).sort()).toEqual(['app-settings.json', 'app_db'])
 })
 
+it('rejects a config reset without restarting if the shell file cannot be removed', async () => {
+  const shell = path.join(state.userData, 'dim', 'exec-shell.json')
+  mkdirSync(path.dirname(shell))
+  const current = JSON.stringify({ version: 1, executablePath: 'C:\\Windows\\System32\\cmd.exe' })
+  writeFileSync(shell, current)
+  const failure = new Error('shell file is locked')
+  vi.spyOn(fs, 'unlinkSync').mockImplementationOnce(() => {
+    throw failure
+  })
+
+  const reset = new DeviceService().resetDataByType('config')
+  vi.advanceTimersByTime(1000)
+  await expect(reset).rejects.toBe(failure)
+  expect(readFileSync(shell, 'utf8')).toBe(current)
+  expect(app.relaunch).not.toHaveBeenCalled()
+  expect(app.exit).not.toHaveBeenCalled()
+})
+
+it('continues a config reset when another config file cannot be removed', async () => {
+  mkdirSync(path.join(state.userData, 'dim'))
+  const blocked = path.join(state.userData, 'mcp-settings.json')
+  const model = path.join(state.userData, 'model-config.json')
+  mkdirSync(blocked)
+  writeFileSync(model, '{}')
+
+  const reset = new DeviceService().resetDataByType('config')
+  await vi.advanceTimersByTimeAsync(1000)
+  await reset
+  expect(existsSync(blocked)).toBe(true)
+  expect(existsSync(model)).toBe(false)
+  expect(app.relaunch).toHaveBeenCalledOnce()
+})
+
 it.each(['config', 'chat'] as const)(
   'restores the expected Windows shell after %s reset',
   async (type) => {
-    vi.useFakeTimers()
-    state.userData = mkdtempSync(path.join(tmpdir(), 'deepchat-reset-'))
     const desktop = path.join(state.userData, 'app-settings.json')
     const dim = path.join(state.userData, 'dim')
     const shell = path.join(dim, 'exec-shell.json')

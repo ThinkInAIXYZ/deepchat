@@ -250,7 +250,6 @@ export class DeviceService implements DeviceServicePort {
             path.join(userDataPath, 'model-config.json'),
             path.join(userDataPath, 'custom_prompts.json')
           ]
-          if (isDimDirectory()) configFiles.push(shellPath)
 
           configFiles.forEach((filePath) => {
             try {
@@ -266,6 +265,11 @@ export class DeviceService implements DeviceServicePort {
             logger.info('Removed provider_models directory')
           } catch (error) {
             console.warn('Failed to remove provider_models directory:', error)
+          }
+
+          // Don't restart with the previous shell if its preference couldn't be removed.
+          if (isDimDirectory() && fs.lstatSync(shellPath, { throwIfNoEntry: false })) {
+            fs.unlinkSync(shellPath)
           }
           break
         }
