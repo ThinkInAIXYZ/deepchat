@@ -480,6 +480,8 @@ if __name__ == "__main__":
 FastMCP can automatically inject a `Context` parameter into tools for advanced capabilities like logging, progress reporting, resource reading, and user interaction:
 
 ```python
+from datetime import datetime
+
 from mcp.server.fastmcp import FastMCP, Context
 
 mcp = FastMCP("example_mcp")
@@ -558,6 +560,7 @@ FastMCP supports multiple return types beyond strings:
 ```python
 from typing import TypedDict
 from dataclasses import dataclass
+from datetime import datetime
 from pydantic import BaseModel
 
 # TypedDict for structured returns
