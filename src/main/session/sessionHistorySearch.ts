@@ -1,6 +1,7 @@
 import type { SessionDatabase } from '@/session/data/database'
 import type { AppSessionService } from '@/agent/shared/appSessionService'
 import { getSessionReferenceText } from '@shared/sessionReferences'
+import { escapeLikePattern } from './data/tables/deepchatSearchDocuments'
 import type {
   HistorySearchHit,
   HistorySearchMessageHit,
@@ -178,13 +179,13 @@ export class SessionHistorySearch {
       }
     }
 
-    const likeQuery = `%${normalizedQuery}%`
+    const likeQuery = `%${escapeLikePattern(normalizedQuery)}%`
     const messageRows = db
       .prepare(
         `SELECT m.id AS id, m.session_id AS sessionId, s.title AS title, m.role AS role,
                 m.content AS content, m.updated_at AS updatedAt
          FROM deepchat_messages m INNER JOIN new_sessions s ON s.id = m.session_id
-         WHERE s.session_kind = 'regular' AND s.is_draft = 0 AND lower(m.content) LIKE ?
+         WHERE s.session_kind = 'regular' AND s.is_draft = 0 AND lower(m.content) LIKE ? ESCAPE '\\'
          ORDER BY m.updated_at DESC LIMIT ?`
       )
       .all(likeQuery, limit * 4) as SearchableMessageRow[]

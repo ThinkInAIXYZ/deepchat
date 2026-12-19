@@ -30,6 +30,10 @@ function buildFtsMatchQuery(query: string): string {
     .join(' AND ')
 }
 
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&')
+}
+
 export class DeepChatSearchDocumentsTable extends BaseTable {
   private ftsUnavailable = false
 
@@ -241,7 +245,7 @@ export class DeepChatSearchDocumentsTable extends BaseTable {
   }
 
   searchLike(query: string, limit: number): Array<DeepChatSearchDocumentRow & { rank: number }> {
-    const likeQuery = `%${query.trim().toLowerCase()}%`
+    const likeQuery = `%${escapeLikePattern(query.trim().toLowerCase())}%`
     return this.db
       .prepare(
         `SELECT
@@ -256,8 +260,8 @@ export class DeepChatSearchDocumentsTable extends BaseTable {
            updated_at,
            0 AS rank
          FROM deepchat_search_documents
-         WHERE lower(title) LIKE ?
-            OR lower(content) LIKE ?
+         WHERE lower(title) LIKE ? ESCAPE '\\'
+            OR lower(content) LIKE ? ESCAPE '\\'
          ORDER BY updated_at DESC
          LIMIT ?`
       )
