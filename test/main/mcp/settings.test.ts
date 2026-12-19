@@ -252,6 +252,23 @@ describe('McpSettings', () => {
     })
   })
 
+  it('adds the disabled TranscriptFetch preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.transcriptfetch).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://transcriptfetch.com/mcp',
+      enabled: false
+    })
+    expect(servers.transcriptfetch.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Revenue Scout preset with only read permissions', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
