@@ -9,6 +9,7 @@ import {
   HOPSCOTCH_BASE_URL,
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
+  XINDU_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
 
@@ -915,6 +916,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: HOPBASE_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'xindu',
+    // GET /v1/models needs a valid key (401 otherwise) and lists supported_endpoint_types per model.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: XINDU_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
