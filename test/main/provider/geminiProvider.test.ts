@@ -125,4 +125,61 @@ describe('AiSdkProvider gemini', () => {
     expect(models[0]).not.toHaveProperty('functionCall')
     expect(models[0]).not.toHaveProperty('reasoning')
   })
+
+  it('paginates remote models using nextPageToken', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          models: [
+            {
+              name: 'models/gemini-2.5-flash',
+              displayName: 'Gemini 2.5 Flash',
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 8192
+            }
+          ],
+          nextPageToken: 'page-2-token'
+        })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          models: [
+            {
+              name: 'models/gemini-2.5-pro',
+              displayName: 'Gemini 2.5 Pro',
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 65536
+            }
+          ]
+        })
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const provider = new AiSdkProvider(
+      createProvider({
+        id: 'custom-gemini',
+        name: 'Custom Gemini',
+        custom: true,
+        baseUrl: 'https://generativelanguage.googleapis.com/v1'
+      }),
+      createProviderSettings()
+    )
+    const models = await provider.fetchModels()
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://generativelanguage.googleapis.com/v1beta/models',
+      expect.objectContaining({ method: 'GET' })
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://generativelanguage.googleapis.com/v1beta/models?pageToken=page-2-token',
+      expect.objectContaining({ method: 'GET' })
+    )
+    expect(models.map((m) => m.id)).toEqual(['models/gemini-2.5-flash', 'models/gemini-2.5-pro'])
+  })
 })
