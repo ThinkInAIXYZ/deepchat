@@ -554,6 +554,9 @@ const cancelEditingName = () => {
 }
 
 const handleEditKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) {
+    return
+  }
   if (event.key === 'Enter') {
     saveEditingName()
   } else if (event.key === 'Escape') {
