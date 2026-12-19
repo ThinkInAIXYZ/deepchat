@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.2.1-beta.1 (2026-12-19)
+- Added Freefall as the official macOS Computer Use plugin for macOS 14 and later on Apple Silicon and Intel, with window observation, visual input feedback, and screenshot results for vision-capable models. CUA remains available on Windows and Linux.
+- Added built-in HopBase, Hopscotch, and Kunavo provider presets with API-key authentication and chat model discovery, and renamed the UberLLM preset to MartLLM while preserving existing provider configurations.
+- Added the optional TestMu Embody MCP server preset for leasing real and virtual devices through browser OAuth.
+- Fixed beta update discovery so unpublished GitHub draft releases no longer prevent checks from finding the latest published prerelease.
+- Fixed Dim and ACP retries to validate the model and prepare the session before replacing history, preserving the original exchange when a retry cannot start.
+- Fixed bulk conversation moves and deletions to respect sessions that changed during the operation, and removed ACP turn records when their conversation is permanently deleted.
+- Fixed MCP settings so an intentionally empty server list stays empty, custom servers named after retired presets are preserved, and MCP Router installs cannot overwrite an existing server with the same name.
+- Fixed knowledge-base text chunking to keep emoji, combining marks, and other grapheme clusters intact.
+- Fixed CSV and TSV previews to handle quoted delimiters, escaped quotes, multiline cells, and UTF-8 BOMs, and rewrote RTF extraction to handle nested formatting, control words, and metadata groups.
+- 新增 Freefall 作为 macOS Computer Use 官方插件，支持 macOS 14 及以上版本，可在 Apple Silicon 和 Intel 上观察窗口、提供可视化输入反馈，并向支持视觉的模型返回截图结果。Windows 和 Linux 继续使用 CUA。
+- 新增 HopBase、Hopscotch 和 Kunavo 内置服务商预设，支持 API Key 认证与聊天模型发现；将 UberLLM 预设更名为 MartLLM，同时保留已有服务商配置。
+- MCP 中心新增可选的 TestMu Embody 服务预设，可通过浏览器 OAuth 租用真实或虚拟设备。
+- 修复 Beta 更新发现逻辑，避免未发布的 GitHub Draft 阻止更新检查找到最新的已发布预发布版本。
+- 修复 Dim 与 ACP 重试流程，在替换历史前验证模型并准备会话；重试无法启动时保留原始问答。
+- 修复批量移动和删除会话时忽略操作期间已变化的会话，并在永久删除会话时清理对应的 ACP 轮次记录。
+- 修复 MCP 设置：用户主动清空的服务列表保持为空；保留与已下架预设同名的自定义服务；防止 MCP Router 安装覆盖同名服务。
+- 修复知识库文本分块，避免拆分 Emoji、组合标记和其他字素簇。
+- 修复 CSV 与 TSV 预览对引号内分隔符、转义引号、多行单元格和 UTF-8 BOM 的处理；重写 RTF 文本提取以正确处理嵌套格式、控制字和元数据组。
+
 ## v1.2.0 (2026-12-15)
 - Refreshed the desktop interface with the affectUI Clean visual language, and aligned the settings window with the main window. Added Arabic (ar-SA) as a right-to-left interface language and improved Korean translations.
 - Added built-in providers: AssetFeed, Heabsy, XiuAI, Airub, Amux AI, Brocoding, API Store, Cysuo, GenMagic, Inference.net, Impact Relay, RuAPI, TopxAI, bf16.ai, and Lunomi. Refreshed the bundled model catalog.
