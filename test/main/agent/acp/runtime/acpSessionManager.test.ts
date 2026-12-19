@@ -164,6 +164,7 @@ function createHarness(options: HarnessOptions = {}) {
     getConnection,
     manager,
     permissionDisposers,
+    registerSessionListener: vi.mocked(processManager.registerSessionListener),
     sessionPersistence,
     unbindProcess,
     updateDisposers
@@ -171,6 +172,41 @@ function createHarness(options: HarnessOptions = {}) {
 }
 
 describe('AcpSessionManager public error handling', () => {
+  it.each(['resumeSession', 'loadSession'] as const)(
+    'keeps %s history out of the live reply while restoring session state',
+    async (method) => {
+      const harness = createHarness({ persisted: true, resumeRejects: method === 'loadSession' })
+      vi.spyOn(harness.manager, 'resolveMcpServersForAgent').mockResolvedValue([])
+      const callbacks = hooks()
+      const send = (update: schema.SessionNotification['update']) => {
+        const [, sessionId, listener] = harness.registerSessionListener.mock.calls.at(-1)!
+        listener({ sessionId, update })
+      }
+      const mode = { sessionUpdate: 'current_mode_update', currentModeId: 'code' } as const
+      harness.connection[method].mockImplementationOnce(async () => {
+        send({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'old question' } })
+        send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'old thought' } })
+        send({ sessionUpdate: 'tool_call', toolCallId: 'old-tool', title: 'list' })
+        send({ sessionUpdate: 'tool_call_update', toolCallId: 'old-tool', status: 'completed' })
+        send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old answer' } })
+        send(mode)
+        return {}
+      })
+
+      await harness.manager.getOrCreateSession('conv1', agent, callbacks, '/tmp')
+      const reply = {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'new answer' }
+      } as const
+      send(reply)
+
+      expect(callbacks.onSessionUpdate.mock.calls.map(([event]) => event.update)).toEqual([
+        mode,
+        reply
+      ])
+    }
+  )
+
   it.each([
     {
       name: 'resume',
