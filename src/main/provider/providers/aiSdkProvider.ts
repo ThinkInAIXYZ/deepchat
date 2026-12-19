@@ -31,9 +31,11 @@ import { CHATGPT_API_BASE_URL } from '../../provider/auth/chatgpt/constants'
 import type { ProviderLocalePort } from '../ports'
 import type { ProviderTransportKind } from '../providerEndpoints'
 import { normalizeAzureBaseUrl, normalizeGeminiBaseUrl } from '../providerEndpoints'
+import { fetchWithProviderHeaders } from '../providerHeaders'
 import {
   resolveAiSdkProviderDefinition,
   type AiSdkCredentialStrategy,
+  type AiSdkEmbeddingStrategy,
   type AiSdkKeyStatusStrategy,
   type AiSdkModelSourceStrategy,
   type AiSdkProviderDefinition,
@@ -75,6 +77,19 @@ class ProviderHttpError extends Error {
   }
 }
 
+function hasModelRecordArray(payload: unknown): boolean {
+  if (Array.isArray(payload)) {
+    return true
+  }
+
+  if (!payload || typeof payload !== 'object') {
+    return false
+  }
+
+  const record = payload as Record<string, unknown>
+  return ['data', 'body', 'models'].some((key) => Array.isArray(record[key]))
+}
+
 function toModelRecordArray(payload: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(payload)) {
     return payload.filter(
@@ -99,6 +114,171 @@ function toModelRecordArray(payload: unknown): Array<Record<string, unknown>> {
   }
 
   return []
+}
+
+function isHtmlPayload(text: string, contentType = ''): boolean {
+  return (
+    /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType) ||
+    /^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(text)
+  )
+}
+
+function formatProviderHttpErrorText(
+  errorText: string,
+  contentType: string,
+  status: number,
+  statusText?: string
+): string {
+  if (isHtmlPayload(errorText, contentType)) {
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(errorText)
+    const rawTitle = titleMatch?.[1]
+      ?.replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (rawTitle) {
+      const cleanedTitle =
+        rawTitle.replace(new RegExp(`^${status}\\s*[:\\-–|]?\\s*`), '').trim() || rawTitle
+      return `HTTP ${status}: ${cleanedTitle.slice(0, 120)}`
+    }
+    const cleanStatusText = statusText?.trim()
+    return cleanStatusText
+      ? `HTTP ${status}: ${cleanStatusText}`
+      : `Request failed with status ${status}`
+  }
+
+  return errorText || `Request failed with status ${status}`
+}
+
+function extractGatewayErrorFromPayload(
+  payload: unknown
+): { message: string; status?: number } | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return null
+  }
+
+  const record = payload as Record<string, unknown>
+  if (
+    'error' in record &&
+    record.error !== null &&
+    record.error !== undefined &&
+    record.error !== false
+  ) {
+    if (typeof record.error === 'string' && record.error.trim().length > 0) {
+      return { message: record.error.trim() }
+    }
+    if (typeof record.error === 'object' && !Array.isArray(record.error)) {
+      const errObj = record.error as Record<string, unknown>
+      const message =
+        typeof errObj.message === 'string' && errObj.message.trim().length > 0
+          ? errObj.message.trim()
+          : typeof errObj.code === 'string' && errObj.code.trim().length > 0
+            ? errObj.code.trim()
+            : 'Provider returned an error response'
+      const status = typeof errObj.status === 'number' ? errObj.status : undefined
+      return { message, status }
+    }
+  }
+
+  if (record.success === false) {
+    const message =
+      typeof record.message === 'string' && record.message.trim().length > 0
+        ? record.message.trim()
+        : 'Provider returned an unsuccessful response'
+    return { message }
+  }
+
+  return null
+}
+
+const OPENAI_CHAT_ENDPOINT_TYPES = new Set([
+  'openai',
+  'chat',
+  'chat-completions',
+  'chat_completions'
+])
+
+const OPENAI_RESPONSES_ENDPOINT_TYPES = new Set([
+  'openai-response',
+  'openai-responses',
+  'responses',
+  'openai'
+])
+
+const OPENAI_EMBEDDING_ENDPOINT_TYPES = new Set([
+  'embeddings',
+  'embedding',
+  'openai-embedding',
+  'openai-embeddings'
+])
+
+const NON_CHAT_GATEWAY_ENDPOINT_TYPES = new Set([
+  'image-generation',
+  'image_generation',
+  'image',
+  'openai-image',
+  'dall-e-3',
+  'video-generation',
+  'video_generation',
+  'video',
+  'openai-video',
+  'sora-video',
+  'kling-video',
+  'jimeng-video',
+  'audio',
+  'audio-speech',
+  'audio_speech',
+  'tts',
+  'speech',
+  'transcription',
+  'audio-transcription',
+  'audio_transcription',
+  'asr',
+  'rerank',
+  'moderation',
+  'realtime',
+  'systemone',
+  'judgment'
+])
+
+function resolveOpenAICatalogEndpointOutcome(
+  rawEndpoints: unknown,
+  providerKind: ProviderTransportKind,
+  embeddingStrategy: AiSdkEmbeddingStrategy | undefined
+): { include: boolean; type?: ModelType } {
+  if (!Array.isArray(rawEndpoints)) {
+    return { include: true }
+  }
+
+  const endpoints = rawEndpoints
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => item.length > 0)
+
+  if (endpoints.length === 0) {
+    return { include: false }
+  }
+
+  if (endpoints.some((endpoint) => NON_CHAT_GATEWAY_ENDPOINT_TYPES.has(endpoint))) {
+    return { include: false }
+  }
+
+  const targetChatEndpoints =
+    providerKind === 'openai-responses'
+      ? OPENAI_RESPONSES_ENDPOINT_TYPES
+      : OPENAI_CHAT_ENDPOINT_TYPES
+
+  if (endpoints.some((endpoint) => targetChatEndpoints.has(endpoint))) {
+    return { include: true }
+  }
+
+  if (
+    embeddingStrategy === 'openai' &&
+    endpoints.some((endpoint) => OPENAI_EMBEDDING_ENDPOINT_TYPES.has(endpoint))
+  ) {
+    return { include: true, type: ModelType.Embedding }
+  }
+
+  return { include: false }
 }
 
 const LITELLM_MODE_TYPES: Record<string, ModelType | undefined> = {
@@ -262,6 +442,37 @@ export class AiSdkProvider extends BaseLLMProvider {
     return headers
   }
 
+  protected override fetchProvider(
+    input: string | URL | Request,
+    init?: RequestInit
+  ): Promise<Response> {
+    const configuredBaseUrl = this.provider.baseUrl?.trim()
+    if (!configuredBaseUrl && this.definition.defaultBaseUrl) {
+      return fetchWithProviderHeaders(
+        { ...this.provider, baseUrl: this.definition.defaultBaseUrl },
+        input,
+        init
+      )
+    }
+    if (configuredBaseUrl && configuredBaseUrl !== this.provider.baseUrl) {
+      return fetchWithProviderHeaders({ ...this.provider, baseUrl: configuredBaseUrl }, input, init)
+    }
+    return super.fetchProvider(input, init)
+  }
+
+  private normalizeOpenAIBaseUrl(
+    baseUrl: string | undefined,
+    providerKind?: ProviderTransportKind
+  ): string {
+    const trimmed = baseUrl?.trim() || 'https://api.openai.com/v1'
+    const withoutTrailingSlashes = trimmed.replace(/\/+$/, '')
+    const withoutChatEndpoint = withoutTrailingSlashes.replace(/\/chat\/completions$/i, '')
+    if (providerKind === 'openai-responses') {
+      return withoutChatEndpoint.replace(/\/responses$/i, '')
+    }
+    return withoutChatEndpoint
+  }
+
   private buildModelsUrl(decision: RouteDecision, runtimeProvider: LLM_PROVIDER): string {
     if (this.isAzureOpenAI(decision, runtimeProvider)) {
       const azureApiVersion = this.providerSettings.getAzureApiVersion()
@@ -273,7 +484,7 @@ export class AiSdkProvider extends BaseLLMProvider {
       return `${baseURL}/models?api-version=${encodeURIComponent(azureConfig.apiVersion)}`
     }
 
-    const baseUrl = (runtimeProvider.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')
+    const baseUrl = this.normalizeOpenAIBaseUrl(runtimeProvider.baseUrl, decision.providerKind)
     return `${baseUrl}/models`
   }
 
@@ -293,9 +504,12 @@ export class AiSdkProvider extends BaseLLMProvider {
         ? { timeout: options }
         : (options ?? ({} as ProviderRequestOptions))
     const controller = new AbortController()
+    const timeoutMs = this.resolveModelRequestTimeout({ timeout: resolvedOptions.timeout })
     const timeoutId =
-      typeof resolvedOptions.timeout === 'number' && resolvedOptions.timeout > 0
-        ? setTimeout(() => controller.abort(), resolvedOptions.timeout)
+      timeoutMs !== undefined
+        ? setTimeout(() => {
+            controller.abort(this.createModelRequestTimeoutError(timeoutMs))
+          }, timeoutMs)
         : undefined
     const externalSignal = resolvedOptions.signal
     const onExternalAbort = () => {
@@ -343,15 +557,40 @@ export class AiSdkProvider extends BaseLLMProvider {
         signal: controller.signal
       })
 
+      const contentType = response.headers?.get?.('content-type') ?? ''
       if (!response.ok) {
         const errorText = await response.text()
         throw new ProviderHttpError(
-          errorText || `Request failed with status ${response.status}`,
+          formatProviderHttpErrorText(errorText, contentType, response.status, response.statusText),
           response.status
         )
       }
 
-      return (await response.json()) as T
+      if (/\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) {
+        if (typeof response.text === 'function') {
+          await response.text().catch(() => '')
+        }
+        throw new ProviderHttpError(
+          'Expected JSON response from provider endpoint, but received HTML (check the API base URL)',
+          response.status
+        )
+      }
+
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch (error) {
+        throw new Error('Invalid JSON response from provider endpoint (check the API base URL)', {
+          cause: error
+        })
+      }
+
+      const gatewayError = extractGatewayErrorFromPayload(payload)
+      if (gatewayError) {
+        throw new ProviderHttpError(gatewayError.message, gatewayError.status)
+      }
+
+      return payload as T
     } finally {
       if (timeoutId) {
         clearTimeout(timeoutId)
@@ -372,6 +611,9 @@ export class AiSdkProvider extends BaseLLMProvider {
       options?.timeout,
       resolvedDecision
     )
+    if (!hasModelRecordArray(payload)) {
+      throw new Error('Invalid model list JSON response: expected a models array')
+    }
     return toModelRecordArray(payload)
   }
 
@@ -379,41 +621,40 @@ export class AiSdkProvider extends BaseLLMProvider {
     options?: { timeout: number },
     decision?: RouteDecision
   ): Promise<MODEL_META[]> {
-    const response = await this.fetchOpenAIModelRecords(options, decision)
+    const resolvedDecision = decision ?? { providerKind: this.definition.runtimeKind }
+    const response = await this.fetchOpenAIModelRecords(options, resolvedDecision)
     const models: MODEL_META[] = []
+    const seenModelIds = new Set<string>()
 
     for (const model of response) {
-      if (typeof model.id !== 'string') {
+      const modelId = typeof model.id === 'string' ? model.id.trim() : ''
+      if (!modelId || seenModelIds.has(modelId)) {
         continue
       }
 
-      if (this.provider.id === 'ruapi') {
-        // Some image-generation models also advertise the generic OpenAI endpoint.
-        const endpoints = model.supported_endpoint_types
-        if (
-          /image|banana|seedance|video|embed/i.test(model.id) ||
-          (Array.isArray(endpoints) &&
-            (!endpoints.includes('openai') ||
-              endpoints.includes('image-generation') ||
-              endpoints.includes('openai-video')))
-        ) {
-          continue
-        }
+      const endpointOutcome = resolveOpenAICatalogEndpointOutcome(
+        model.supported_endpoint_types,
+        resolvedDecision.providerKind,
+        this.definition.embeddingStrategy
+      )
+      if (!endpointOutcome.include) {
+        continue
+      }
+
+      if (this.provider.id === 'ruapi' && /image|banana|seedance|video|embed/i.test(modelId)) {
+        continue
       }
 
       // The airub catalog also lists image, video and embedding models.
       if (
         this.provider.id === 'airub' &&
-        /image|banana|video|veo|vidu|kling|pixverse|embed/i.test(model.id)
+        /image|banana|video|veo|vidu|kling|pixverse|embed/i.test(modelId)
       ) {
         continue
       }
 
       // The XiuAI catalog also lists image and video generation models.
-      if (
-        this.provider.id === 'xiuai' &&
-        /image|seedance|minimax-h\d|video|embed/i.test(model.id)
-      ) {
+      if (this.provider.id === 'xiuai' && /image|seedance|minimax-h\d|video|embed/i.test(modelId)) {
         continue
       }
 
@@ -451,7 +692,7 @@ export class AiSdkProvider extends BaseLLMProvider {
 
       if (
         this.provider.id === 'infer' &&
-        (!/^infer\/gpt-\d/i.test(model.id) ||
+        (!/^infer\/gpt-\d/i.test(modelId) ||
           (model.relay &&
             typeof model.relay === 'object' &&
             'generation' in model.relay &&
@@ -460,12 +701,14 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      seenModelIds.add(modelId)
       models.push({
-        id: model.id,
-        name: model.id,
+        id: modelId,
+        name: modelId,
         group: 'default',
         providerId: this.provider.id,
         isCustom: false,
+        ...(endpointOutcome.type ? { type: endpointOutcome.type } : {}),
         ...(typeof model.owned_by === 'string' && model.owned_by.trim().length > 0
           ? { ownedBy: model.owned_by.trim() }
           : {})
@@ -959,178 +1202,171 @@ export class AiSdkProvider extends BaseLLMProvider {
   private async fetchOpenAiDerivedModels(
     strategy: 'openrouter' | 'ppio' | 'groq' | 'tokenflux' | '302ai'
   ): Promise<MODEL_META[]> {
-    try {
-      const response = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
-      const models: MODEL_META[] = []
+    const response = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const models: MODEL_META[] = []
 
-      for (const model of response) {
-        const modelId = typeof model.id === 'string' ? model.id : ''
-        if (!modelId) {
+    for (const model of response) {
+      const modelId = typeof model.id === 'string' ? model.id : ''
+      if (!modelId) {
+        continue
+      }
+
+      if (strategy === 'groq') {
+        const status =
+          typeof model.status === 'number'
+            ? model.status
+            : typeof model.active === 'boolean'
+              ? model.active
+                ? 1
+                : 0
+              : 1
+        if (status === 0 || model.active === false) {
           continue
         }
+      }
 
-        if (strategy === 'groq') {
-          const status =
-            typeof model.status === 'number'
-              ? model.status
-              : typeof model.active === 'boolean'
-                ? model.active
-                  ? 1
-                  : 0
-                : 1
-          if (status === 0 || model.active === false) {
-            continue
-          }
-        }
+      const rawFeatures = model.features
+      const hasFeatureFacts = Array.isArray(rawFeatures)
+      const features = Array.isArray(rawFeatures)
+        ? rawFeatures.filter((item): item is string => typeof item === 'string')
+        : []
+      const rawSupportedParameters = model.supported_parameters
+      const hasSupportedParameterFacts = Array.isArray(rawSupportedParameters)
+      const supportedParameters = Array.isArray(rawSupportedParameters)
+        ? rawSupportedParameters.filter((item): item is string => typeof item === 'string')
+        : []
+      const hasInputModalityFacts = Array.isArray(
+        (model.architecture as Record<string, unknown>)?.input_modalities
+      )
+      const inputModalities = hasInputModalityFacts
+        ? ((model.architecture as Record<string, unknown>).input_modalities as unknown[]).filter(
+            (item): item is string => typeof item === 'string'
+          )
+        : []
 
-        const rawFeatures = model.features
-        const hasFeatureFacts = Array.isArray(rawFeatures)
-        const features = Array.isArray(rawFeatures)
-          ? rawFeatures.filter((item): item is string => typeof item === 'string')
-          : []
-        const rawSupportedParameters = model.supported_parameters
-        const hasSupportedParameterFacts = Array.isArray(rawSupportedParameters)
-        const supportedParameters = Array.isArray(rawSupportedParameters)
-          ? rawSupportedParameters.filter((item): item is string => typeof item === 'string')
-          : []
-        const hasInputModalityFacts = Array.isArray(
-          (model.architecture as Record<string, unknown>)?.input_modalities
-        )
-        const inputModalities = hasInputModalityFacts
-          ? ((model.architecture as Record<string, unknown>).input_modalities as unknown[]).filter(
-              (item): item is string => typeof item === 'string'
+      const contextLength =
+        strategy === 'openrouter'
+          ? (toPositiveFiniteNumber(model.context_length) ??
+            toPositiveFiniteNumber((model.top_provider as Record<string, unknown>)?.context_length))
+          : strategy === 'ppio'
+            ? toPositiveFiniteNumber(model.context_size)
+            : strategy === 'groq'
+              ? (toPositiveFiniteNumber(model.context_size) ??
+                toPositiveFiniteNumber(model.context_window))
+              : strategy === 'tokenflux'
+                ? toPositiveFiniteNumber(model.context_length)
+                : toPositiveFiniteNumber(model.content_length)
+
+      const maxTokens =
+        strategy === 'openrouter'
+          ? toPositiveFiniteNumber(
+              (model.top_provider as Record<string, unknown>)?.max_completion_tokens
             )
-          : []
+          : strategy === 'ppio'
+            ? toPositiveFiniteNumber(model.max_output_tokens)
+            : strategy === 'groq'
+              ? (toPositiveFiniteNumber(model.max_output_tokens) ??
+                toPositiveFiniteNumber(model.max_tokens))
+              : strategy === 'tokenflux'
+                ? undefined
+                : toPositiveFiniteNumber(model.max_completion_tokens)
 
-        const contextLength =
-          strategy === 'openrouter'
-            ? (toPositiveFiniteNumber(model.context_length) ??
-              toPositiveFiniteNumber(
-                (model.top_provider as Record<string, unknown>)?.context_length
-              ))
-            : strategy === 'ppio'
-              ? toPositiveFiniteNumber(model.context_size)
-              : strategy === 'groq'
-                ? (toPositiveFiniteNumber(model.context_size) ??
-                  toPositiveFiniteNumber(model.context_window))
-                : strategy === 'tokenflux'
-                  ? toPositiveFiniteNumber(model.context_length)
-                  : toPositiveFiniteNumber(model.content_length)
-
-        const maxTokens =
-          strategy === 'openrouter'
-            ? toPositiveFiniteNumber(
-                (model.top_provider as Record<string, unknown>)?.max_completion_tokens
-              )
-            : strategy === 'ppio'
-              ? toPositiveFiniteNumber(model.max_output_tokens)
-              : strategy === 'groq'
-                ? (toPositiveFiniteNumber(model.max_output_tokens) ??
-                  toPositiveFiniteNumber(model.max_tokens))
-                : strategy === 'tokenflux'
-                  ? undefined
-                  : toPositiveFiniteNumber(model.max_completion_tokens)
-
-        const hasFunctionCalling =
-          strategy === 'openrouter'
-            ? hasSupportedParameterFacts
-              ? supportedParameters.includes('tools')
+      const hasFunctionCalling =
+        strategy === 'openrouter'
+          ? hasSupportedParameterFacts
+            ? supportedParameters.includes('tools')
+            : undefined
+          : strategy === 'ppio'
+            ? hasFeatureFacts
+              ? features.includes('function-calling')
               : undefined
-            : strategy === 'ppio'
+            : strategy === 'groq'
               ? hasFeatureFacts
                 ? features.includes('function-calling')
                 : undefined
-              : strategy === 'groq'
-                ? hasFeatureFacts
-                  ? features.includes('function-calling')
+              : strategy === 'tokenflux'
+                ? undefined
+                : typeof model.supported_tools === 'boolean'
+                  ? model.supported_tools
                   : undefined
-                : strategy === 'tokenflux'
-                  ? undefined
-                  : typeof model.supported_tools === 'boolean'
-                    ? model.supported_tools
-                    : undefined
 
-        const hasVision =
-          strategy === 'openrouter'
-            ? hasInputModalityFacts
-              ? inputModalities.includes('image')
+      const hasVision =
+        strategy === 'openrouter'
+          ? hasInputModalityFacts
+            ? inputModalities.includes('image')
+            : undefined
+          : strategy === 'ppio'
+            ? hasFeatureFacts
+              ? features.includes('vision')
               : undefined
-            : strategy === 'ppio'
+            : strategy === 'groq'
               ? hasFeatureFacts
                 ? features.includes('vision')
                 : undefined
-              : strategy === 'groq'
-                ? hasFeatureFacts
-                  ? features.includes('vision')
+              : strategy === 'tokenflux'
+                ? typeof model.supports_vision === 'boolean'
+                  ? model.supports_vision
                   : undefined
-                : strategy === 'tokenflux'
-                  ? typeof model.supports_vision === 'boolean'
-                    ? model.supports_vision
+                : typeof model.supports_vision === 'boolean'
+                  ? model.supports_vision
+                  : hasInputModalityFacts
+                    ? inputModalities.includes('image')
                     : undefined
-                  : typeof model.supports_vision === 'boolean'
-                    ? model.supports_vision
-                    : hasInputModalityFacts
-                      ? inputModalities.includes('image')
-                      : undefined
 
-        const reasoning =
-          strategy === 'openrouter' && hasSupportedParameterFacts
-            ? supportedParameters.includes('reasoning') ||
-              supportedParameters.includes('include_reasoning')
-            : undefined
+      const reasoning =
+        strategy === 'openrouter' && hasSupportedParameterFacts
+          ? supportedParameters.includes('reasoning') ||
+            supportedParameters.includes('include_reasoning')
+          : undefined
 
-        // OpenRouter declares only negative evidence: a parameter absent from
-        // supported_parameters is unsupported, but presence may be true for
-        // just one routed endpoint and must not mark the model as supported.
-        const temperatureCapability =
-          strategy === 'openrouter' &&
-          hasSupportedParameterFacts &&
-          !supportedParameters.includes('temperature')
-            ? false
-            : undefined
-        const topPCapability =
-          strategy === 'openrouter' &&
-          hasSupportedParameterFacts &&
-          !supportedParameters.includes('top_p')
-            ? false
-            : undefined
+      // OpenRouter declares only negative evidence: a parameter absent from
+      // supported_parameters is unsupported, but presence may be true for
+      // just one routed endpoint and must not mark the model as supported.
+      const temperatureCapability =
+        strategy === 'openrouter' &&
+        hasSupportedParameterFacts &&
+        !supportedParameters.includes('temperature')
+          ? false
+          : undefined
+      const topPCapability =
+        strategy === 'openrouter' &&
+        hasSupportedParameterFacts &&
+        !supportedParameters.includes('top_p')
+          ? false
+          : undefined
 
-        models.push({
-          id: modelId,
-          name:
-            strategy === 'ppio' && typeof model.display_name === 'string'
+      models.push({
+        id: modelId,
+        name:
+          strategy === 'ppio' && typeof model.display_name === 'string'
+            ? model.display_name
+            : strategy === 'groq' && typeof model.display_name === 'string'
               ? model.display_name
-              : strategy === 'groq' && typeof model.display_name === 'string'
-                ? model.display_name
-                : strategy === 'tokenflux' && typeof model.name === 'string'
+              : strategy === 'tokenflux' && typeof model.name === 'string'
+                ? model.name
+                : strategy === 'openrouter' && typeof model.name === 'string'
                   ? model.name
-                  : strategy === 'openrouter' && typeof model.name === 'string'
-                    ? model.name
-                    : modelId,
-          group: 'default',
-          providerId: this.provider.id,
-          isCustom: false,
-          ...(contextLength !== undefined ? { contextLength } : {}),
-          ...(maxTokens !== undefined ? { maxTokens } : {}),
-          description:
-            typeof model.description === 'string'
-              ? model.description
-              : strategy === 'groq'
-                ? `Groq model ${modelId}`
-                : undefined,
-          ...(hasVision !== undefined ? { vision: hasVision } : {}),
-          ...(hasFunctionCalling !== undefined ? { functionCall: hasFunctionCalling } : {}),
-          ...(reasoning !== undefined ? { reasoning } : {}),
-          ...(temperatureCapability !== undefined ? { temperatureCapability } : {}),
-          ...(topPCapability !== undefined ? { topPCapability } : {})
-        })
-      }
-
-      return models
-    } catch (error) {
-      console.error(`Error fetching ${strategy} models:`, error)
-      return this.fetchDefaultOpenAIModels({ timeout: this.getModelFetchTimeout() })
+                  : modelId,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        description:
+          typeof model.description === 'string'
+            ? model.description
+            : strategy === 'groq'
+              ? `Groq model ${modelId}`
+              : undefined,
+        ...(hasVision !== undefined ? { vision: hasVision } : {}),
+        ...(hasFunctionCalling !== undefined ? { functionCall: hasFunctionCalling } : {}),
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        ...(temperatureCapability !== undefined ? { temperatureCapability } : {}),
+        ...(topPCapability !== undefined ? { topPCapability } : {})
+      })
     }
+
+    return models
   }
 
   private async fetchRequestyModels(): Promise<MODEL_META[]> {
@@ -2093,7 +2329,10 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
       }
       case 'tokenflux': {
-        const response = await this.fetchProvider(`${this.provider.baseUrl}/models`, {
+        const baseUrl = this.normalizeOpenAIBaseUrl(
+          this.provider.baseUrl || 'https://tokenflux.ai/v1'
+        )
+        const response = await this.fetchProvider(`${baseUrl}/models`, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${this.provider.apiKey}`,

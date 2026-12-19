@@ -607,6 +607,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/hopbase.svg" width="50" height="50" alt="HopBase Icon"><br/>
       <a href="https://hop-base.com">HopBase</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/xindu.svg" width="50" height="50" alt="Xindu Icon"><br/>
+      <a href="https://xindu.xyz">Xindu</a>
+    </td>
   </tr>
 
 </table>

@@ -277,6 +277,88 @@ describe('fetchWithProviderHeaders', () => {
     expect(redirectedHeaders.has('api-key')).toBe(false)
     expect(redirectedHeaders.has('x-goog-api-key')).toBe(false)
   })
+
+  it('never re-injects custom headers when an external redirect bounces back to the provider origin', async () => {
+    const provider = createProvider({
+      'X-Tenant-ID': 'team-a',
+      'CF-Access-Client-Secret': 'gateway-secret'
+    })
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://untrusted.example.net/bounce' }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://gateway.example.com/v1/attacker-chosen' }
+        })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+
+    await fetchWithProviderHeaders(
+      provider,
+      'https://gateway.example.com/v1/models',
+      { headers: { Authorization: 'Bearer provider-key' } },
+      fetchImpl
+    )
+
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    const bounceBackHeaders = new Headers(fetchImpl.mock.calls[2]?.[1]?.headers)
+    expect(String(fetchImpl.mock.calls[2]?.[0])).toBe(
+      'https://gateway.example.com/v1/attacker-chosen'
+    )
+    expect(bounceBackHeaders.has('authorization')).toBe(false)
+    expect(bounceBackHeaders.has('x-tenant-id')).toBe(false)
+    expect(bounceBackHeaders.has('cf-access-client-secret')).toBe(false)
+  })
+
+  it('strips non-Fetch API-key headers across cross-origin redirects even without custom headers', async () => {
+    const provider = createProvider(undefined)
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { Location: 'https://gateway.example.com/v2/models' }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://redirect.example.net/models' }
+        })
+      )
+      .mockResolvedValueOnce(new Response('{"data":[]}', { status: 200 }))
+
+    await fetchWithProviderHeaders(
+      provider,
+      'https://gateway.example.com/v1/models',
+      {
+        headers: {
+          'api-key': 'azure-secret',
+          'x-api-key': 'anthropic-secret',
+          'x-goog-api-key': 'gemini-secret'
+        }
+      },
+      fetchImpl
+    )
+
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    const sameOriginHeaders = new Headers(fetchImpl.mock.calls[1]?.[1]?.headers)
+    expect(sameOriginHeaders.get('api-key')).toBe('azure-secret')
+    expect(sameOriginHeaders.get('x-api-key')).toBe('anthropic-secret')
+    expect(sameOriginHeaders.get('x-goog-api-key')).toBe('gemini-secret')
+
+    const crossOriginHeaders = new Headers(fetchImpl.mock.calls[2]?.[1]?.headers)
+    expect(String(fetchImpl.mock.calls[2]?.[0])).toBe('https://redirect.example.net/models')
+    expect(crossOriginHeaders.has('api-key')).toBe(false)
+    expect(crossOriginHeaders.has('x-api-key')).toBe(false)
+    expect(crossOriginHeaders.has('x-goog-api-key')).toBe(false)
+  })
 })
 
 describe('provider request trace headers', () => {

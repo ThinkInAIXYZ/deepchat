@@ -1790,6 +1790,67 @@ describe('basic API-key provider registrations', () => {
   })
 
   it.each([
+    ['xindu', '', 'https://xindu.xyz/v1/models'],
+    ['Xindu', 'https://proxy.test/xindu/v1/', 'https://proxy.test/xindu/v1/models']
+  ])(
+    'checks credentials and filters Xindu chat models by supported_endpoint_types for %j %j',
+    async (id, baseUrl, url) => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'xindu')!
+      expect(defaults).toMatchObject({
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://xindu.xyz/v1',
+        enable: false
+      })
+      const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+      expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+        runtimeKind: 'openai-compatible',
+        modelSource: 'openai',
+        checkStrategy: 'fetch-models',
+        credentialStrategy: 'api-key',
+        embeddingStrategy: 'none',
+        routeStrategy: 'none'
+      })
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            object: 'list',
+            data: [
+              { id: 'deepseek-v3.2', owned_by: 'deepseek', supported_endpoint_types: ['openai'] },
+              {
+                id: 'claude-sonnet-4-6',
+                owned_by: 'anthropic',
+                supported_endpoint_types: ['anthropic', 'openai']
+              },
+              { id: 'claude-messages-only', supported_endpoint_types: ['anthropic'] },
+              { id: 'gpt-image-1', supported_endpoint_types: ['openai', 'image-generation'] },
+              { id: 'veo-3', supported_endpoint_types: ['openai-video'] },
+              { id: 'text-embedding-3-small', supported_endpoint_types: ['embeddings'] },
+              { id: 'bge-reranker-v2-m3', supported_endpoint_types: ['rerank'] }
+            ]
+          })
+        )
+        .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+      global.fetch = fetchMock
+      const provider = new AiSdkProvider(config, createProviderSettings(), {
+        getLanguage: () => 'en-US'
+      })
+      await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+        expect.objectContaining({ id: 'deepseek-v3.2', providerId: id, ownedBy: 'deepseek' }),
+        expect.objectContaining({ id: 'claude-sonnet-4-6', providerId: id, ownedBy: 'anthropic' })
+      ])
+      await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      for (const [target, init] of fetchMock.mock.calls) {
+        expect(target).toBe(url)
+        expect(init.method).toBe('GET')
+        expect(init.headers.Authorization).toBe('Bearer test-key')
+      }
+    }
+  )
+
+  it.each([
     ['heabsy', '', 'https://api.heabsy.com/v1/models'],
     ['heabsy', 'https://proxy.test/heabsy/v1/', 'https://proxy.test/heabsy/v1/models'],
     ['Heabsy', '', 'https://api.heabsy.com/v1/models']
