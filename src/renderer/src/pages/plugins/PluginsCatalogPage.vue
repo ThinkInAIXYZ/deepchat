@@ -357,8 +357,9 @@ async function loadCatalog(forcePermissionRefresh = false): Promise<void> {
       loadRemoteCatalog(),
       loadOcrCatalog()
     ])
-    pluginCatalogStore.replacePlugins(pluginItems, pluginVersion)
-    void probeFreefallPermissionsIfNeeded(pluginItems, forcePermissionRefresh)
+    if (pluginCatalogStore.replacePlugins(pluginItems, pluginVersion)) {
+      void probeFreefallPermissionsIfNeeded(pluginItems, forcePermissionRefresh)
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.loadFailed')
   } finally {
