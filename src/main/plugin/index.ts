@@ -565,6 +565,10 @@ export class PluginService implements PluginServicePort {
     if (this.userPlugins?.has(pluginId)) return this.userPlugins.disable(pluginId)
     try {
       this.invalidateRuntimeGuideRequests(pluginId)
+      if (pluginId === FREEFALL_PLUGIN_ID) {
+        this.lastFreefallPermissions = null
+        this.permissionGuideWindow?.close()
+      }
       let installation = this.getInstallation(pluginId)
       if (!installation && pluginId === FREEFALL_PLUGIN_ID && this.getInstallation(CUA_PLUGIN_ID)) {
         await this.loadOfficialPlugins()
@@ -574,10 +578,6 @@ export class PluginService implements PluginServicePort {
         )
       }
       if (!installation) {
-        if (pluginId === FREEFALL_PLUGIN_ID) {
-          this.lastFreefallPermissions = null
-          this.permissionGuideWindow?.close()
-        }
         return { ok: true, status: await this.buildPluginListItem(pluginId) }
       }
 
@@ -822,6 +822,10 @@ export class PluginService implements PluginServicePort {
 
   private async disableByOwner(pluginId: string): Promise<void> {
     this.invalidateRuntimeGuideRequests(pluginId)
+    if (pluginId === FREEFALL_PLUGIN_ID) {
+      this.lastFreefallPermissions = null
+      this.permissionGuideWindow?.close()
+    }
     let runtimeStopError: unknown
     try {
       await this.runtimeSupervisor.unregisterPlugin(pluginId)
@@ -846,10 +850,6 @@ export class PluginService implements PluginServicePort {
     await this.skillService.unregisterPluginSkillsByOwner(pluginId)
     unregisterPluginToolPolicies(pluginId)
     this.settingsWindow.close(pluginId)
-    if (pluginId === FREEFALL_PLUGIN_ID) {
-      this.lastFreefallPermissions = null
-      this.permissionGuideWindow?.close()
-    }
     this.removeResourceRecordsByOwner(pluginId)
     if (runtimeStopError) {
       throw runtimeStopError
@@ -1727,9 +1727,6 @@ export class PluginService implements PluginServicePort {
           activePermission: targetPermission,
           snapshot
         })
-        if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
-          this.permissionGuideWindow.close()
-        }
       }
       return
     }

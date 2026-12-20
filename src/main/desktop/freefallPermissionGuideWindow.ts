@@ -128,6 +128,7 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
     this.openGeneration += 1
     const current = this.window
     this.window = null
+    this.state = null
     this.unregisterIpcHandlers()
     if (current && !current.isDestroyed()) {
       current.close()
@@ -207,7 +208,9 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
     })
     guideWindow.on('closed', () => {
       if (this.window === guideWindow) {
+        this.openGeneration += 1
         this.window = null
+        this.state = null
         this.unregisterIpcHandlers()
       }
     })
@@ -334,7 +337,11 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
 
     ipcMain.handle(FREEFALL_PERMISSION_GUIDE_CHANNELS.CHECK_PERMISSIONS, async (event) => {
       this.assertAuthorizedSender(event)
+      const generation = this.openGeneration
       const snapshot = await this.deps.checkPermissions()
+      if (this.openGeneration !== generation) {
+        return snapshot
+      }
       if (this.state) {
         const merged = this.mergeSnapshotMetadata(this.state.snapshot, snapshot)
         this.state = {
