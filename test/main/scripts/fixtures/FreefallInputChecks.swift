@@ -1,5 +1,18 @@
 import AppKit
 import ImageIO
+import os
+
+// Advance only by requested delays so runner load cannot exhaust the sampling budget.
+private struct SamplingClock: Clock {
+  private let time = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+  var now: ContinuousClock.Instant { time.withLock { $0 } }
+  var minimumResolution: Duration { .nanoseconds(1) }
+
+  func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration?) async throws {
+    try Task.checkCancellation()
+    time.withLock { $0 = max($0, deadline) }
+  }
+}
 
 // Exercise routing and event construction without posting input to the desktop.
 @main
@@ -224,8 +237,9 @@ struct FreefallInputChecks {
     let after = try sample(changed, at: top)
     let distant = try sample(changed, at: CGPoint(x: 0.05, y: 0.95))
     precondition(!before.resembles(after) && before.resembles(distant))
+    let clock = SamplingClock()
     var samples = 0
-    let frameNumber = try await ComputerFrame.captureAfterInput(check: {}, sample: {
+    let frameNumber = try await ComputerFrame.captureAfterInput(clock: clock, check: {}, sample: {
       samples += 1
       return samples == 1 ? before : after
     }) { samples }
@@ -234,14 +248,25 @@ struct FreefallInputChecks {
     // Continuous motion still yields one fresh final capture. Failed samples never stand in for that image.
     samples = 0
     var finalCaptures = 0
-    _ = try await ComputerFrame.captureAfterInput(check: {}, sample: {
+    _ = try await ComputerFrame.captureAfterInput(clock: clock, check: {}, sample: {
       samples += 1
       return samples.isMultiple(of: 2) ? before : after
     }) { finalCaptures += 1 }
-    precondition(samples > 2 && samples <= 8 && finalCaptures == 1)
+    // Samples at 120, 210, ..., 660 ms. The next would land on the 750 ms deadline.
+    precondition(samples == 7 && finalCaptures == 1)
+
+    // A slow sample can also use up the budget before the window settles.
+    samples = 0
+    let lateFrame = try await ComputerFrame.captureAfterInput(clock: clock, check: {}, sample: {
+      samples += 1
+      try await clock.sleep(for: .seconds(1))
+      return before
+    }) { samples }
+    precondition(lateFrame == 1)
+
     samples = 0
     do {
-      _ = try await ComputerFrame.captureAfterInput(check: {}, sample: {
+      _ = try await ComputerFrame.captureAfterInput(clock: clock, check: {}, sample: {
         samples += 1
         if samples == 1 { return before }
         throw ComputerUseError.changed
@@ -250,7 +275,7 @@ struct FreefallInputChecks {
     } catch ComputerUseError.changed {}
     var interrupted = false
     do {
-      _ = try await ComputerFrame.captureAfterInput(check: {
+      _ = try await ComputerFrame.captureAfterInput(clock: clock, check: {
         if interrupted { throw ComputerUseError.userIntervened }
       }, sample: {
         interrupted = true
