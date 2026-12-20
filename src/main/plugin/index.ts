@@ -93,6 +93,23 @@ function readMacosProductVersion(): string | undefined {
   return undefined
 }
 
+function resolveMacosHostAppBundle(execPath: string): { name?: string; appPath?: string } {
+  let current = path.resolve(execPath)
+  while (true) {
+    if (current.toLowerCase().endsWith('.app')) {
+      return {
+        name: path.basename(current, path.extname(current)),
+        appPath: current
+      }
+    }
+    const parent = path.dirname(current)
+    if (parent === current) {
+      return {}
+    }
+    current = parent
+  }
+}
+
 type PluginStoreShape = {
   userInstallations: UserPluginRecord[]
   userPluginPending: { previous: UserPluginRecord; next: UserPluginRecord } | null
@@ -148,6 +165,8 @@ type PluginServiceDeps = {
   platform?: NodeJS.Platform
   arch?: NodeJS.Architecture
   macosVersion?: string
+  hostAppName?: string
+  hostAppPath?: string
   appPath?: string
   isPackaged?: boolean
   resourcesPath?: string
@@ -168,6 +187,8 @@ type RuntimePermissionCheckResult = {
   platform: NodeJS.Platform
   macosVersion?: string
   accessibilityTier?: MacosAccessibilityTier
+  hostAppName?: string
+  hostAppPath?: string
   helperAppPath?: string
   accessibility: RuntimePermissionState
   screenRecording: RuntimePermissionState
@@ -224,6 +245,8 @@ export class PluginService implements PluginServicePort {
   private readonly platform: NodeJS.Platform
   private readonly arch: NodeJS.Architecture
   private readonly macosVersion?: string
+  private readonly hostAppName?: string
+  private readonly hostAppPath?: string
   private readonly appPath: string
   private readonly isPackaged: boolean
   private readonly resourcesPath: string
@@ -277,6 +300,13 @@ export class PluginService implements PluginServicePort {
     this.arch = deps.arch ?? process.arch
     this.macosVersion =
       deps.macosVersion ?? (this.platform === 'darwin' ? readMacosProductVersion() : undefined)
+    const detectedHostApp =
+      this.platform === 'darwin' ? resolveMacosHostAppBundle(process.execPath) : {}
+    this.hostAppPath = deps.hostAppPath ?? detectedHostApp.appPath
+    this.hostAppName =
+      deps.hostAppName ??
+      detectedHostApp.name ??
+      (this.platform === 'darwin' ? app.getName() || 'DeepChat' : undefined)
     this.appPath = deps.appPath ?? app.getAppPath()
     this.isPackaged = deps.isPackaged ?? app.isPackaged
     this.resourcesPath = deps.resourcesPath ?? process.resourcesPath ?? ''
@@ -1188,6 +1218,8 @@ export class PluginService implements PluginServicePort {
         ? {
             ...(this.macosVersion ? { macosVersion: this.macosVersion } : {}),
             accessibilityTier: resolveMacosAccessibilityTier(this.macosVersion),
+            ...(this.hostAppName ? { hostAppName: this.hostAppName } : {}),
+            ...(this.hostAppPath ? { hostAppPath: this.hostAppPath } : {}),
             ...(runtime.helperAppPath ? { helperAppPath: runtime.helperAppPath } : {})
           }
         : {}
@@ -1523,6 +1555,17 @@ export class PluginService implements PluginServicePort {
 
   private async revealRuntimeHelper(pluginId: string): Promise<void> {
     this.assertComputerUseMigrationComplete(pluginId)
+    const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
+    // macOS TCC attributes stdio child permissions to the top-level host app bundle.
+    if (
+      this.platform === 'darwin' &&
+      plugin.manifest.runtime?.adapter === 'freefall-stdio-v1' &&
+      this.hostAppPath &&
+      fs.existsSync(this.hostAppPath)
+    ) {
+      shell.showItemInFolder(this.hostAppPath)
+      return
+    }
     const runtime = await this.refreshRuntime(pluginId)
     const targetPath = runtime.helperAppPath || runtime.command
     if (!targetPath || !fs.existsSync(targetPath)) {
@@ -1579,6 +1622,8 @@ export class PluginService implements PluginServicePort {
             platform: this.platform,
             ...(this.macosVersion ? { macosVersion: this.macosVersion } : {}),
             accessibilityTier: resolveMacosAccessibilityTier(this.macosVersion),
+            ...(this.hostAppName ? { hostAppName: this.hostAppName } : {}),
+            ...(this.hostAppPath ? { hostAppPath: this.hostAppPath } : {}),
             ...(runtime?.helperAppPath ? { helperAppPath: runtime.helperAppPath } : {}),
             accessibility: 'unknown',
             screenRecording: 'unknown',

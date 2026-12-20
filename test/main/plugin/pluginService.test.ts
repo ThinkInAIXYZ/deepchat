@@ -43,6 +43,8 @@ type CreatePluginServiceOptions = {
   mcpEnabled?: boolean
   arch?: NodeJS.Architecture
   macosVersion?: string
+  hostAppName?: string
+  hostAppPath?: string
   nowledgeMem?: unknown
   permissionGuideWindow?: {
     open: ReturnType<typeof vi.fn>
@@ -117,6 +119,8 @@ const createPluginService = async (
     platform,
     arch: options.arch,
     macosVersion: options.macosVersion,
+    hostAppName: options.hostAppName,
+    hostAppPath: options.hostAppPath,
     appPath: options.appPath ?? process.cwd(),
     isPackaged: options.isPackaged,
     resourcesPath: options.resourcesPath,
@@ -857,8 +861,10 @@ describe('PluginService', () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'deepchat-freefall-guide-test-'))
     tempRoots.push(root)
     const userDataPath = path.join(root, 'userData')
+    const hostAppPath = path.join(root, 'DeepChat.app')
     const helperAppPath = path.join(root, 'DeepChat Freefall.app')
     await mkdir(userDataPath, { recursive: true })
+    await mkdir(hostAppPath, { recursive: true })
     await mkdir(helperAppPath, { recursive: true })
     vi.mocked(app.getPath).mockImplementation((name: string) =>
       name === 'userData' ? userDataPath : path.join(root, name)
@@ -872,6 +878,8 @@ describe('PluginService', () => {
     }
     const presenter = await createPluginService('darwin', {
       macosVersion: '27.3',
+      hostAppName: 'DeepChat',
+      hostAppPath,
       permissionGuideWindow
     })
     await presenter.initialize()
@@ -902,6 +910,8 @@ describe('PluginService', () => {
         platform: 'darwin',
         macosVersion: '27.3',
         accessibilityTier: 'protectionOverride',
+        hostAppName: 'DeepChat',
+        hostAppPath,
         helperAppPath,
         accessibility: 'missing',
         screenRecording: 'granted',
@@ -950,7 +960,7 @@ describe('PluginService', () => {
         'runtime.revealHelper'
       )
       expect(revealed.ok).toBe(true)
-      expect(showItemInFolder).toHaveBeenCalledWith(helperAppPath)
+      expect(showItemInFolder).toHaveBeenCalledWith(hostAppPath)
     } finally {
       ;(shell as unknown as { showItemInFolder?: typeof showItemInFolder }).showItemInFolder =
         originalShowItemInFolder

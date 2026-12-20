@@ -2934,9 +2934,9 @@
       "openSettings": "Open settings",
       "noActionNeeded": "Done",
       "revealInFinder": "Reveal in Finder",
-      "hintProtectionOverride": "Authorize DeepChat Freefall (on macOS 27.3+, use System & App Protection Override, not Accessibility). Status refreshes automatically when you return.",
-      "hintDeviceControl": "Authorize DeepChat Freefall (under Device Control and Data Access). Status refreshes automatically when you return.",
-      "hintLegacy": "Authorize DeepChat Freefall in System Settings. Status refreshes automatically when you return.",
+      "hintProtectionOverride": "Authorize {appName} (on macOS 27.3+, use System & App Protection Override, not Accessibility; Input Monitoring usually activates automatically). Status refreshes when you return.",
+      "hintDeviceControl": "Authorize {appName} (under Device Control and Data Access). Status refreshes automatically when you return.",
+      "hintLegacy": "Authorize {appName} in System Settings. Status refreshes automatically when you return.",
       "runtimeScopeNote": "Test runtime only verifies helper integrity and on-demand MCP communication; it does not replace macOS permissions above.",
       "runtimeOkButMissingPermissions": "Runtime communication passed, but {missing} macOS permission(s) are still missing above.",
       "states": {
@@ -2968,7 +2968,8 @@
         "inputMonitoring": {
           "name": "Input Monitoring",
           "shortName": "Input",
-          "purpose": "Detect your mouse or keyboard input and automatically pause the assistant"
+          "purpose": "Detect your mouse or keyboard input and automatically pause the assistant",
+          "purposeProtectionOverride": "Usually enabled automatically by System & App Protection Override; pauses the assistant when you take over"
         }
       },
       "guide": {
@@ -2978,7 +2979,7 @@
         "pathAriaLabel": "System Settings path",
         "systemSettings": "System Settings",
         "privacyAndSecurity": "Privacy & Security",
-        "finderPrompt": "Cannot find DeepChat Freefall?",
+        "finderPrompt": "Cannot find {appName}?",
         "openThisSettings": "Open pane",
         "verifyEnabled": "Verify now",
         "returnToApp": "Return to DeepChat",
@@ -2987,32 +2988,33 @@
         "avoidAccessibility273": "On macOS 27.3+, do not use Accessibility — it is reserved for screen readers and assistive apps.",
         "feedbackAllReady": "All 3 permissions are now granted.",
         "feedbackGrantedNext": "{name} is granted. Moved to the next item.",
-        "feedbackStillMissing": "{name} is still not detected. Make sure DeepChat Freefall is enabled and try again.",
+        "feedbackStillMissing": "{name} is still not detected. Make sure {appName} is enabled and try again.",
         "steps": {
           "screenRecording": {
-            "step1": "Find DeepChat Freefall in the list (or click + at the bottom left if missing).",
-            "step2": "Turn the switch on. If macOS asks to quit and reopen, choose Later or allow restarting the helper."
+            "step1": "Find {appName} in the list (or click + at the bottom left if missing).",
+            "step2": "Turn the switch on and choose Later if prompted to quit. Allow any first-time screen capture confirmation prompt in chat."
           },
           "accessibility": {
             "legacy": {
               "step1": "Open the Accessibility list.",
-              "step2": "Find DeepChat Freefall and turn the switch on (or click + at the bottom left to add it)."
+              "step2": "Find {appName} and turn the switch on (or click + at the bottom left to add it)."
             },
             "deviceControl": {
               "step1": "Open the Device Control and Data Access list.",
-              "step2": "Find DeepChat Freefall and turn the switch on (or click + at the bottom left to add it)."
+              "step2": "Find {appName} and turn the switch on (or click + at the bottom left to add it)."
             },
             "protectionOverride": {
               "step1": "If System Settings stays on Privacy & Security, click System & App Protection Override.",
-              "step2": "Click + at the bottom left, then pick DeepChat Freefall from Recent Requests or the app list.",
+              "step2": "Click + at the bottom left, then pick {appName} from Recent Requests or the app list.",
               "step3": "Allow System Protection Override (or select target apps) and authenticate with your password."
             }
           },
           "inputMonitoring": {
-            "step1": "Find DeepChat Freefall in the list (or click + at the bottom left if missing).",
+            "step1": "Find {appName} in the list (or click + at the bottom left if missing).",
             "step2": "Turn the switch on so Freefall pauses whenever you take over with mouse or keyboard."
           }
-        }
+        },
+        "inputAutoGranted273": "On macOS 27.3+, enabling System & App Protection Override usually grants Input Monitoring automatically. Enable it here only if re-checking still reports it missing."
       }
     }
   },

@@ -81,7 +81,7 @@
         <span class="leading-relaxed">{{ helperAttributionHint }}</span>
       </div>
       <DcButton
-        v-if="snapshot.helperAppPath"
+        v-if="snapshot.hostAppPath || snapshot.helperAppPath"
         data-testid="freefall-reveal-helper"
         size="sm"
         variant="ghost"
@@ -235,6 +235,8 @@ const accessibilityTier = computed<MacosAccessibilityTier>(
   () => props.snapshot?.accessibilityTier ?? 'legacy'
 )
 
+const targetAppName = computed(() => props.snapshot?.hostAppName || 'DeepChat')
+
 const grantedCount = computed(() =>
   props.snapshot ? countGrantedFreefallPermissions(props.snapshot) : 0
 )
@@ -255,13 +257,14 @@ const firstMissingPermission = computed<FreefallPermissionKey | null>(() => {
 })
 
 const helperAttributionHint = computed(() => {
+  const params = { appName: targetAppName.value }
   if (accessibilityTier.value === 'protectionOverride') {
-    return t('settings.plugins.freefallPermissions.hintProtectionOverride')
+    return t('settings.plugins.freefallPermissions.hintProtectionOverride', params)
   }
   if (accessibilityTier.value === 'deviceControl') {
-    return t('settings.plugins.freefallPermissions.hintDeviceControl')
+    return t('settings.plugins.freefallPermissions.hintDeviceControl', params)
   }
-  return t('settings.plugins.freefallPermissions.hintLegacy')
+  return t('settings.plugins.freefallPermissions.hintLegacy', params)
 })
 
 function permissionName(key: FreefallPermissionKey): string {
@@ -281,7 +284,9 @@ function permissionPurpose(key: FreefallPermissionKey): string {
     return t('settings.plugins.freefallPermissions.items.screenRecording.purpose')
   }
   if (key === 'input_monitoring') {
-    return t('settings.plugins.freefallPermissions.items.inputMonitoring.purpose')
+    return accessibilityTier.value === 'protectionOverride'
+      ? t('settings.plugins.freefallPermissions.items.inputMonitoring.purposeProtectionOverride')
+      : t('settings.plugins.freefallPermissions.items.inputMonitoring.purpose')
   }
   return t('settings.plugins.freefallPermissions.items.accessibility.purpose')
 }

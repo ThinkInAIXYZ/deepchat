@@ -29,6 +29,9 @@ const translations: Record<string, string> = {
   'settings.plugins.freefallPermissions.items.inputMonitoring.shortName': 'Input',
   'settings.plugins.freefallPermissions.guide.avoidAccessibility273':
     'On macOS 27.3+, do not use Accessibility.',
+  'settings.plugins.freefallPermissions.guide.inputAutoGranted273':
+    'Input Monitoring usually activates automatically on macOS 27.3+.',
+  'settings.plugins.freefallPermissions.guide.finderPrompt': 'Cannot find {appName}?',
   'settings.plugins.freefallPermissions.guide.doneTitle': 'All 3 macOS permissions are ready',
   'settings.plugins.freefallPermissions.guide.returnToApp': 'Return to DeepChat',
   'settings.plugins.freefallPermissions.guide.feedbackGrantedNext':
@@ -72,6 +75,7 @@ describe('PermissionGuideApp', () => {
       platform: 'darwin',
       macosVersion: '27.3',
       accessibilityTier: 'protectionOverride',
+      hostAppName: 'DeepChat',
       screenRecording: 'granted',
       accessibility: 'missing',
       inputMonitoring: 'missing'
@@ -114,12 +118,16 @@ describe('PermissionGuideApp', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="guide-progress-badge"]').text()).toBe('1/3')
+    expect(wrapper.text()).toContain('Cannot find DeepChat?')
     expect(wrapper.find('[data-testid="guide-avoid-note"]').text()).toContain(
       'do not use Accessibility'
     )
 
     await wrapper.find('[data-testid="guide-tab-input_monitoring"]').trigger('click')
     expect(wrapper.find('[data-testid="guide-avoid-note"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="guide-info-note"]').text()).toContain(
+      'Input Monitoring usually activates automatically'
+    )
     await wrapper.find('[data-testid="guide-open-settings-btn"]').trigger('click')
     expect(bridge.openSystemSettings).toHaveBeenCalledWith('input_monitoring')
 

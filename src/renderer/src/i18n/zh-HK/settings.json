@@ -3090,9 +3090,9 @@
       "openSettings": "去開啟",
       "noActionNeeded": "無需操作",
       "revealInFinder": "在 Finder 中顯示",
-      "hintProtectionOverride": "請為 DeepChat Freefall 授權（macOS 27.3+ 請進入「系統與App保護覆蓋」，不要進入「輔助使用」），切回視窗後自動複檢。",
-      "hintDeviceControl": "請為 DeepChat Freefall 授權（請進入「裝置控制和資料存取」），切回視窗後自動複檢。",
-      "hintLegacy": "請為 DeepChat Freefall 授權，切回視窗後自動複檢。",
+      "hintProtectionOverride": "請為 {appName} 授權（macOS 27.3+ 請進入「系統與App保護覆蓋」，不要進入「輔助使用」；開啟後輸入監控通常自動就緒），切回視窗後自動複檢。",
+      "hintDeviceControl": "請為 {appName} 授權（請進入「裝置控制和資料存取」），切回視窗後自動複檢。",
+      "hintLegacy": "請為 {appName} 授權，切回視窗後自動複檢。",
       "runtimeScopeNote": "「測試執行階段」僅驗證助手簽章與按需啟動通訊，無法取代上方的 macOS 系統權限。",
       "runtimeOkButMissingPermissions": "執行階段通訊正常，但仍有 {missing} 項 macOS 權限未開啟，請先完成上方授權。",
       "states": {
@@ -3124,7 +3124,8 @@
         "inputMonitoring": {
           "name": "輸入監控",
           "shortName": "輸入監控",
-          "purpose": "偵測你在目標視窗的鍵鼠操作並自動暫停助手"
+          "purpose": "偵測你在目標視窗的鍵鼠操作並自動暫停助手",
+          "purposeProtectionOverride": "開啟「系統與App保護覆蓋」後通常自動就緒；用於在你手動操作鍵鼠時自動暫停助手"
         }
       },
       "guide": {
@@ -3134,7 +3135,7 @@
         "pathAriaLabel": "系統設定路徑",
         "systemSettings": "系統設定",
         "privacyAndSecurity": "隱私權與安全性",
-        "finderPrompt": "清單中找不到 DeepChat Freefall？",
+        "finderPrompt": "清單中找不到 {appName}？",
         "openThisSettings": "開啟此設定",
         "verifyEnabled": "我已開啟，檢查",
         "returnToApp": "返回 DeepChat",
@@ -3143,32 +3144,33 @@
         "avoidAccessibility273": "macOS 27.3+ 請勿進入「輔助使用」，該入口僅限螢幕閱讀器等官方指定 App。",
         "feedbackAllReady": "3 項權限已全部開啟。",
         "feedbackGrantedNext": "已偵測到「{name}」已開啟，已切換至下一項。",
-        "feedbackStillMissing": "尚未偵測到「{name}」開啟，請確認勾選的是 DeepChat Freefall 後再試。",
+        "feedbackStillMissing": "尚未偵測到「{name}」開啟，請確認勾選的是 {appName} 後再試。",
         "steps": {
           "screenRecording": {
-            "step1": "在右側清單中找到 DeepChat Freefall（未出現時點左下角 +）",
-            "step2": "開啟右側開關；若系統提示結束並重新開啟，點「稍後」或允許重啟助手即可"
+            "step1": "在右側清單中找到 {appName}（未出現時點左下角 +）",
+            "step2": "開啟右側開關；系統提示結束重開時點「稍後」即可，首次擷取畫面若再彈出系統確認視窗點允許即可"
           },
           "accessibility": {
             "legacy": {
               "step1": "進入「輔助使用」清單。",
-              "step2": "找到 DeepChat Freefall 並開啟右側開關（未出現時點左下角 + 新增）。"
+              "step2": "找到 {appName} 並開啟右側開關（未出現時點左下角 + 新增）。"
             },
             "deviceControl": {
               "step1": "進入「裝置控制和資料存取」清單。",
-              "step2": "找到 DeepChat Freefall 並開啟右側開關（未出現時點左下角 + 新增）。"
+              "step2": "找到 {appName} 並開啟右側開關（未出現時點左下角 + 新增）。"
             },
             "protectionOverride": {
               "step1": "若停留在隱私權首頁，請先點進「系統與App保護覆蓋」。",
-              "step2": "點擊左下角 +，在「最近請求」或清單中選取 DeepChat Freefall。",
+              "step2": "點擊左下角 +，在「最近請求」或清單中選取 {appName}。",
               "step3": "允許「覆蓋系統保護」（或依需求選取目標 App），輸入登入密碼確認。"
             }
           },
           "inputMonitoring": {
-            "step1": "在右側清單中找到 DeepChat Freefall（未出現時點左下角 +）",
+            "step1": "在右側清單中找到 {appName}（未出現時點左下角 +）",
             "step2": "開啟右側開關，用於在你手動操作鍵鼠時自動暫停助手"
           }
-        }
+        },
+        "inputAutoGranted273": "在 macOS 27.3+ 上，開啟「系統與App保護覆蓋」後輸入監控通常會自動生效；僅當檢查仍顯示未開啟時再於此手動勾選。"
       }
     }
   },

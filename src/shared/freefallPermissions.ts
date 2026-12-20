@@ -14,6 +14,8 @@ export interface FreefallPermissionsSnapshot {
   platform: string
   macosVersion?: string
   accessibilityTier?: MacosAccessibilityTier
+  hostAppName?: string
+  hostAppPath?: string
   helperAppPath?: string
   accessibility: FreefallPermissionState
   screenRecording: FreefallPermissionState
@@ -149,6 +151,14 @@ export function parseFreefallPermissionsSnapshot(
     platform: record.platform,
     macosVersion,
     accessibilityTier,
+    hostAppName:
+      typeof record.hostAppName === 'string' && record.hostAppName.trim()
+        ? record.hostAppName.trim()
+        : undefined,
+    hostAppPath:
+      typeof record.hostAppPath === 'string' && record.hostAppPath.trim()
+        ? record.hostAppPath.trim()
+        : undefined,
     helperAppPath:
       typeof record.helperAppPath === 'string' && record.helperAppPath.trim()
         ? record.helperAppPath.trim()

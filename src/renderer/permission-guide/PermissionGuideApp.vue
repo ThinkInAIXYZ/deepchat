@@ -168,19 +168,28 @@
         </ol>
 
         <div
-          v-if="currentDef.avoidNote"
-          data-testid="guide-avoid-note"
-          class="flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-xs leading-relaxed text-amber-700 dark:text-amber-300"
+          v-if="currentDef.note"
+          :data-testid="currentDef.note.tone === 'warning' ? 'guide-avoid-note' : 'guide-info-note'"
+          class="flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs leading-relaxed"
+          :class="
+            currentDef.note.tone === 'warning'
+              ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+              : 'border-border bg-muted/45 text-muted-foreground'
+          "
         >
           <Icon icon="lucide:info" class="mt-0.5 size-3.5 shrink-0" />
-          <span>{{ currentDef.avoidNote }}</span>
+          <span>{{ currentDef.note.text }}</span>
         </div>
 
         <div
           class="mt-auto flex items-center justify-between gap-2 border-t border-border/70 pt-2.5 text-xs text-muted-foreground"
         >
           <span class="truncate">
-            {{ t('settings.plugins.freefallPermissions.guide.finderPrompt') }}
+            {{
+              t('settings.plugins.freefallPermissions.guide.finderPrompt', {
+                appName: targetAppName
+              })
+            }}
           </span>
           <DcButton
             data-testid="guide-reveal-helper-btn"
@@ -309,11 +318,13 @@ const busy = computed(() => checking.value || openingSettings.value)
 const accessibilityTier = computed<MacosAccessibilityTier>(
   () => snapshot.value.accessibilityTier ?? 'legacy'
 )
+const targetAppName = computed(() => snapshot.value.hostAppName || 'DeepChat')
 const grantedCount = computed(() => countGrantedFreefallPermissions(snapshot.value))
 const allGranted = computed(() => !snapshot.value.error && grantedCount.value === 3)
 const showDoneView = computed(() => allGranted.value && !inspectTabWhileDone.value)
 
 function getPermissionMeta(key: FreefallPermissionKey) {
+  const params = { appName: targetAppName.value }
   if (key === 'screen_recording') {
     return {
       key,
@@ -321,10 +332,10 @@ function getPermissionMeta(key: FreefallPermissionKey) {
       fullName: t('settings.plugins.freefallPermissions.items.screenRecording.name'),
       icon: 'lucide:monitor',
       steps: [
-        t('settings.plugins.freefallPermissions.guide.steps.screenRecording.step1'),
-        t('settings.plugins.freefallPermissions.guide.steps.screenRecording.step2')
+        t('settings.plugins.freefallPermissions.guide.steps.screenRecording.step1', params),
+        t('settings.plugins.freefallPermissions.guide.steps.screenRecording.step2', params)
       ],
-      avoidNote: ''
+      note: null
     }
   }
   if (key === 'input_monitoring') {
@@ -334,10 +345,16 @@ function getPermissionMeta(key: FreefallPermissionKey) {
       fullName: t('settings.plugins.freefallPermissions.items.inputMonitoring.name'),
       icon: 'lucide:keyboard',
       steps: [
-        t('settings.plugins.freefallPermissions.guide.steps.inputMonitoring.step1'),
-        t('settings.plugins.freefallPermissions.guide.steps.inputMonitoring.step2')
+        t('settings.plugins.freefallPermissions.guide.steps.inputMonitoring.step1', params),
+        t('settings.plugins.freefallPermissions.guide.steps.inputMonitoring.step2', params)
       ],
-      avoidNote: ''
+      note:
+        accessibilityTier.value === 'protectionOverride'
+          ? {
+              tone: 'info' as const,
+              text: t('settings.plugins.freefallPermissions.guide.inputAutoGranted273')
+            }
+          : null
     }
   }
   const tier = accessibilityTier.value
@@ -345,18 +362,21 @@ function getPermissionMeta(key: FreefallPermissionKey) {
     tier === 'protectionOverride'
       ? [
           t(
-            'settings.plugins.freefallPermissions.guide.steps.accessibility.protectionOverride.step1'
+            'settings.plugins.freefallPermissions.guide.steps.accessibility.protectionOverride.step1',
+            params
           ),
           t(
-            'settings.plugins.freefallPermissions.guide.steps.accessibility.protectionOverride.step2'
+            'settings.plugins.freefallPermissions.guide.steps.accessibility.protectionOverride.step2',
+            params
           ),
           t(
-            'settings.plugins.freefallPermissions.guide.steps.accessibility.protectionOverride.step3'
+            'settings.plugins.freefallPermissions.guide.steps.accessibility.protectionOverride.step3',
+            params
           )
         ]
       : [
-          t(`settings.plugins.freefallPermissions.guide.steps.accessibility.${tier}.step1`),
-          t(`settings.plugins.freefallPermissions.guide.steps.accessibility.${tier}.step2`)
+          t(`settings.plugins.freefallPermissions.guide.steps.accessibility.${tier}.step1`, params),
+          t(`settings.plugins.freefallPermissions.guide.steps.accessibility.${tier}.step2`, params)
         ]
   return {
     key,
@@ -364,10 +384,13 @@ function getPermissionMeta(key: FreefallPermissionKey) {
     fullName: t(`settings.plugins.freefallPermissions.items.accessibility.names.${tier}`),
     icon: 'lucide:shield-check',
     steps,
-    avoidNote:
+    note:
       tier === 'protectionOverride'
-        ? t('settings.plugins.freefallPermissions.guide.avoidAccessibility273')
-        : ''
+        ? {
+            tone: 'warning' as const,
+            text: t('settings.plugins.freefallPermissions.guide.avoidAccessibility273')
+          }
+        : null
   }
 }
 
@@ -453,7 +476,8 @@ async function recheckPermissions(): Promise<void> {
       feedback.value = {
         tone: 'warning',
         message: t('settings.plugins.freefallPermissions.guide.feedbackStillMissing', {
-          name: checkedName
+          name: checkedName,
+          appName: targetAppName.value
         })
       }
     }
