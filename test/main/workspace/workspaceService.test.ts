@@ -358,6 +358,7 @@ describe('WorkspaceService git status', () => {
 
     const diff = await service.getGitDiff(workspacePath, filePath)
     expect(diff?.unstaged).toContain('+hello')
+    expect(diff?.unstaged).toContain('b/文档.md')
   })
 })
 
