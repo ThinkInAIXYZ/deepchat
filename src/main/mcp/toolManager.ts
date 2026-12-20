@@ -58,6 +58,7 @@ const deepFreeze = <T>(value: T, seen = new Set<object>()): T => {
 }
 
 const PLUGIN_RUNTIME_DIAGNOSTIC_TIMEOUT_MS = 30_000
+const FREEFALL_SNAPSHOT_TTL_MS = 120_000
 const TOOL_CATALOG_VALIDATION_TIMEOUT_MS = 30_000
 const MAX_SCHEMA_DIFFERENCE_PATH_LENGTH = 512
 const MAX_CACHED_IMAGE_ARGUMENT_REFERENCES = 8
@@ -341,6 +342,7 @@ export class ToolManager {
   private activeToolDefinitionsRefresh: ActiveToolDefinitionsRefresh | null = null
   private readonly activeServerCallCounts = new Map<string, number>()
   private readonly permissionOperationQueues = new Map<string, Promise<void>>()
+  private readonly liveSnapshotExpiries = new Map<string, number>()
 
   constructor(
     agentSettings: Pick<AgentSettingsPort, 'getAcpAgents' | 'getAgentMcpSelections'>,
@@ -448,6 +450,40 @@ export class ToolManager {
     return (this.activeServerCallCounts.get(serverName) ?? 0) > 0
   }
 
+  private recordLiveSnapshot(serverName: string, structuredContent: unknown): void {
+    if (
+      !structuredContent ||
+      typeof structuredContent !== 'object' ||
+      Array.isArray(structuredContent)
+    ) {
+      return
+    }
+    const snapshotId = (structuredContent as Record<string, unknown>).snapshot_id
+    if (typeof snapshotId === 'string' && snapshotId.length > 0) {
+      this.liveSnapshotExpiries.set(serverName, Date.now() + FREEFALL_SNAPSHOT_TTL_MS)
+    }
+  }
+
+  private hasLiveSnapshot(serverName: string): boolean {
+    const expiresAt = this.liveSnapshotExpiries.get(serverName)
+    if (expiresAt === undefined) {
+      return false
+    }
+    if (expiresAt <= Date.now()) {
+      this.liveSnapshotExpiries.delete(serverName)
+      return false
+    }
+    return true
+  }
+
+  private async stopIdlePluginServer(serverName: string): Promise<void> {
+    if (!this.pluginOwnership.stopServer) {
+      return
+    }
+    await this.pluginOwnership.stopServer(serverName)
+    this.liveSnapshotExpiries.delete(serverName)
+  }
+
   public async checkPluginRuntimePermissions(
     serverName: string,
     options?: { fresh?: boolean }
@@ -456,7 +492,7 @@ export class ToolManager {
       serverName,
       'check_permissions',
       { prompt: false },
-      { fresh: options?.fresh ?? process.platform === 'darwin' }
+      { fresh: options?.fresh ?? false }
     )
   }
 
@@ -500,11 +536,16 @@ export class ToolManager {
       }
 
       const wasRunningBefore = Boolean(this.serverManager.getClient(serverName))
-      const shouldFreshRestart = Boolean(options?.fresh) && !this.hasActiveServerCalls(serverName)
+      if (!wasRunningBefore) {
+        this.liveSnapshotExpiries.delete(serverName)
+      }
+      const canRestartIdleHelper =
+        !this.hasActiveServerCalls(serverName) && !this.hasLiveSnapshot(serverName)
+      const shouldFreshRestart = Boolean(options?.fresh) && canRestartIdleHelper
 
-      // macOS caches Screen Recording and Input Monitoring TCC status per process; restart an idle helper before probing.
+      // macOS caches Screen Recording and Input Monitoring TCC status per process; restart only on explicit fresh probes when no live snapshot is active.
       if (shouldFreshRestart && wasRunningBefore) {
-        await this.pluginOwnership.stopServer?.(serverName)
+        await this.stopIdlePluginServer(serverName)
       }
 
       try {
@@ -533,10 +574,11 @@ export class ToolManager {
         if (
           (shouldFreshRestart || !wasRunningBefore) &&
           !this.hasActiveServerCalls(serverName) &&
+          !this.hasLiveSnapshot(serverName) &&
           this.pluginOwnership.stopServer &&
           this.serverManager.getClient(serverName)
         ) {
-          await this.pluginOwnership.stopServer(serverName).catch((error) => {
+          await this.stopIdlePluginServer(serverName).catch((error) => {
             logger.warn(
               `[MCP] Failed to stop idle plugin runtime "${serverName}" after ${toolName}:`,
               error
@@ -1212,6 +1254,9 @@ export class ToolManager {
         ...(computerUseScope ? { computerUseScope } : {}),
         toolDefinition: currentTarget.catalogTool
       })
+      if (ownerPluginId === FREEFALL_PLUGIN_ID && result.isError !== true) {
+        this.recordLiveSnapshot(toolServerName, result.structuredContent)
+      }
       const formattedResponse = this.formatToolResponse(toolCall.id, result)
       const mcpResult = currentTarget.catalogTool
         ? createPersistedMcpToolResult({

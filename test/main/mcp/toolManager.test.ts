@@ -692,6 +692,173 @@ describe('ToolManager', () => {
     expect(stopServer).toHaveBeenCalledTimes(2)
   })
 
+  it('preserves a live Freefall snapshot across observe -> permission check -> click', async () => {
+    const serverName = 'freefall'
+    const observeTool = {
+      name: 'get_window_state',
+      description: 'Inspect window',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pid: { type: 'integer' },
+          window_id: { type: 'integer' },
+          include_screenshot: { type: 'boolean' }
+        },
+        required: ['pid', 'window_id']
+      }
+    }
+    const clickTool = {
+      name: 'click',
+      description: 'Click window',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pid: { type: 'integer' },
+          window_id: { type: 'integer' },
+          snapshot_id: { type: 'string' },
+          x: { type: 'integer' },
+          y: { type: 'integer' }
+        },
+        required: ['pid', 'window_id', 'snapshot_id', 'x', 'y']
+      }
+    }
+    const checkTool = {
+      name: 'check_permissions',
+      description: 'Check permissions',
+      inputSchema: { type: 'object', properties: {}, required: [] }
+    }
+    const tools = [observeTool, clickTool, checkTool]
+
+    // Simulate Freefall's in-process snapshot table, which is lost if the helper restarts.
+    let activeSnapshots = new Set<string>()
+    let liveClient: ReturnType<typeof createClient> | undefined
+
+    const createStatefulHelper = () => {
+      const helper = createClient(serverName, tools)
+      helper.callTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'get_window_state') {
+          activeSnapshots.add('s12345678')
+          return {
+            structuredContent: {
+              pid: args.pid,
+              window_id: args.window_id,
+              snapshot_id: 's12345678',
+              width: 400,
+              height: 300
+            },
+            content: [{ type: 'text', text: '{"snapshot_id":"s12345678"}' }],
+            isError: false
+          }
+        }
+        if (name === 'check_permissions') {
+          return {
+            structuredContent: {
+              accessibility: true,
+              screen_recording: true,
+              input_monitoring: true
+            },
+            content: [],
+            isError: false
+          }
+        }
+        if (name === 'click') {
+          if (!activeSnapshots.has(String(args.snapshot_id))) {
+            return {
+              content: [{ type: 'text', text: 'Computer Use failed (staleSnapshot).' }],
+              isError: true
+            }
+          }
+          activeSnapshots.delete(String(args.snapshot_id))
+          return {
+            structuredContent: {
+              pid: args.pid,
+              window_id: args.window_id,
+              delivery: { status: 'posted', delivered_count: 1 }
+            },
+            content: [{ type: 'text', text: '{"delivery":{"status":"posted"}}' }],
+            isError: false
+          }
+        }
+        throw new Error(`Unexpected tool ${name}`)
+      })
+      return helper
+    }
+
+    const serverManager = createServerManager([])
+    serverManager.getClient.mockImplementation((name: string) =>
+      name === serverName ? liveClient : undefined
+    )
+    const ensureRunning = vi.fn().mockImplementation(async () => {
+      liveClient ??= createStatefulHelper()
+    })
+    const stopServer = vi.fn().mockImplementation(async () => {
+      liveClient = undefined
+      activeSnapshots = new Set<string>()
+    })
+    registerPluginToolPolicy({
+      pluginId: TOOL_POLICY_PLUGIN_ID,
+      serverId: serverName,
+      tools: { get_window_state: 'allow', click: 'allow', check_permissions: 'allow' },
+      enabled: true
+    })
+
+    const manager = createToolManager(
+      createProviderSettings(serverName),
+      serverManager,
+      { [serverName]: FREEFALL_PLUGIN_ID },
+      {
+        ensureRunning,
+        stopServer,
+        catalogs: [
+          {
+            pluginId: FREEFALL_PLUGIN_ID,
+            serverName,
+            displayName: 'Freefall',
+            toolCatalog: { version: '1.0.0', tools }
+          }
+        ]
+      }
+    )
+
+    const observed = await manager.callTool({
+      id: 'call-observe',
+      type: 'function',
+      function: {
+        name: 'get_window_state',
+        arguments: JSON.stringify({ pid: 42, window_id: 7, include_screenshot: true })
+      }
+    })
+    expect(observed.isError).toBe(false)
+
+    // Both default automatic probes and explicit fresh checks must keep the live snapshot intact.
+    await expect(manager.checkPluginRuntimePermissions(serverName)).resolves.toMatchObject({
+      structuredContent: { accessibility: true, screen_recording: true, input_monitoring: true }
+    })
+    await expect(
+      manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    ).resolves.toMatchObject({
+      structuredContent: { accessibility: true, screen_recording: true, input_monitoring: true }
+    })
+    expect(stopServer).not.toHaveBeenCalled()
+
+    const clicked = await manager.callTool({
+      id: 'call-click',
+      type: 'function',
+      function: {
+        name: 'click',
+        arguments: JSON.stringify({
+          pid: 42,
+          window_id: 7,
+          snapshot_id: 's12345678',
+          x: 10,
+          y: 20
+        })
+      }
+    })
+    expect(clicked.isError).toBe(false)
+    expect(stopServer).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])(
     'rechecks the first Computer Use target after startup invalidates the registry (replaced=%s)',
     async (replaced) => {

@@ -2190,7 +2190,8 @@ export async function createMainProcessControl(dependencies: {
     checkPermissions: async () => {
       const result = await pluginService.invokeAction(
         FREEFALL_PLUGIN_ID,
-        'runtime.checkPermissions'
+        'runtime.checkPermissions',
+        { fresh: true }
       )
       const parsed = parseFreefallPermissionsSnapshot(result.data)
       if (parsed) {

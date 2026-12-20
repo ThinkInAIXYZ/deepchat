@@ -57,11 +57,13 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
   private window: BrowserWindow | null = null
   private state: FreefallPermissionGuideState | null = null
   private creatingPromise: Promise<void> | null = null
+  private openGeneration = 0
   private ipcRegistered = false
 
   constructor(private readonly deps: FreefallPermissionGuideWindowDeps) {}
 
   async open(state: FreefallPermissionGuideState): Promise<void> {
+    const generation = ++this.openGeneration
     this.state = {
       activePermission: state.activePermission,
       snapshot: { ...state.snapshot }
@@ -69,6 +71,9 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
 
     if (this.creatingPromise) {
       await this.creatingPromise
+      if (this.openGeneration !== generation) {
+        return
+      }
     }
 
     if (this.window && !this.window.isDestroyed()) {
@@ -77,7 +82,7 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
       return
     }
 
-    const createTask = this.createWindow()
+    const createTask = this.createWindow(generation)
     this.creatingPromise = createTask
     try {
       await createTask
@@ -120,6 +125,7 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
   }
 
   close(): void {
+    this.openGeneration += 1
     const current = this.window
     this.window = null
     this.unregisterIpcHandlers()
@@ -151,7 +157,10 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
     return { filePath, allowedHref: pathToFileURL(filePath).href }
   }
 
-  private async createWindow(): Promise<void> {
+  private async createWindow(generation: number): Promise<void> {
+    if (this.openGeneration !== generation) {
+      return
+    }
     this.registerIpcHandlers()
     const workArea = this.resolveTargetDisplayWorkArea()
     const bounds = resolveFreefallPermissionGuideBounds(workArea)
@@ -218,6 +227,17 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
         guideWindow.destroy()
       }
       throw error
+    }
+
+    if (this.openGeneration !== generation) {
+      if (this.window === guideWindow) {
+        this.window = null
+        this.unregisterIpcHandlers()
+      }
+      if (!guideWindow.isDestroyed()) {
+        guideWindow.close()
+      }
+      return
     }
 
     if (this.window === guideWindow && !guideWindow.isDestroyed()) {

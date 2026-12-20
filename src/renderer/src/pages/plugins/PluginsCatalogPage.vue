@@ -220,7 +220,8 @@ const {
   remoteStatuses,
   ocrStatus,
   ocrStatusHasError,
-  freefallPermissions
+  freefallPermissions,
+  freefallPermissionsHasError
 } = storeToRefs(pluginCatalogStore)
 
 const installOpen = ref(false)
@@ -278,6 +279,7 @@ const catalogItems = computed<CatalogItem[]>(() => {
     const freefallMissing =
       plugin.id === FREEFALL_PLUGIN_ID &&
       enabled &&
+      !freefallPermissionsHasError.value &&
       freefallPermissions.value &&
       !freefallPermissions.value.error
         ? Math.max(0, 3 - countGrantedFreefallPermissions(freefallPermissions.value))
@@ -379,7 +381,10 @@ async function probeFreefallPermissionsIfNeeded(
     return
   }
   if (
-    (!force && freefallPermissions.value && !freefallPermissions.value.error) ||
+    (!force &&
+      freefallPermissions.value &&
+      !freefallPermissions.value.error &&
+      !freefallPermissionsHasError.value) ||
     freefall.activationError ||
     freefall.runtime?.state === 'missing' ||
     freefall.runtime?.state === 'error' ||
@@ -392,14 +397,17 @@ async function probeFreefallPermissionsIfNeeded(
   try {
     const result = await pluginClient.invokeAction({
       pluginId: FREEFALL_PLUGIN_ID,
-      actionId: 'runtime.checkPermissions'
+      actionId: 'runtime.checkPermissions',
+      ...(force ? { payload: { fresh: true } } : {})
     })
     const parsed = parseFreefallPermissionsSnapshot(result.data)
     if (parsed) {
       pluginCatalogStore.replaceFreefallPermissions(parsed, refreshVersion)
+    } else {
+      pluginCatalogStore.markFreefallPermissionsRefreshFailed(refreshVersion)
     }
   } catch {
-    // Non-blocking badge probe; detailed errors surface on the Freefall detail page.
+    pluginCatalogStore.markFreefallPermissionsRefreshFailed(refreshVersion)
   }
 }
 

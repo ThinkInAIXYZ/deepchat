@@ -406,6 +406,11 @@ describe('OfficialPluginDetailPage', () => {
     await wrapper.find('[data-testid="freefall-permissions-recheck"]').trigger('click')
     await flushPromises()
 
+    expect(pluginClient.invokeAction).toHaveBeenCalledWith({
+      pluginId: 'com.deepchat.plugins.freefall',
+      actionId: 'runtime.checkPermissions',
+      payload: { fresh: true }
+    })
     expect(wrapper.text()).toContain('System & App Protection Override')
     await wrapper.find('[data-testid="freefall-open-permission-accessibility"]').trigger('click')
     await flushPromises()

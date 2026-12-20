@@ -883,6 +883,19 @@ describe('PluginService', () => {
       permissionGuideWindow
     })
     await presenter.initialize()
+    const now = Date.now()
+    ;(presenter as any).store.set('installations', [
+      {
+        pluginId: 'com.deepchat.plugins.freefall',
+        version: '1.0.0',
+        path: path.join(process.cwd(), 'plugins', 'freefall'),
+        enabled: true,
+        trusted: true,
+        source: 'deepchat-official',
+        installedAt: now,
+        updatedAt: now
+      }
+    ])
     ;(presenter as any).refreshRuntime = vi.fn().mockResolvedValue({
       runtimeId: 'freefall',
       displayName: 'Freefall',
@@ -965,6 +978,73 @@ describe('PluginService', () => {
       ;(shell as unknown as { showItemInFolder?: typeof showItemInFolder }).showItemInFolder =
         originalShowItemInFolder
     }
+  })
+
+  it('cancels an in-flight Freefall permission guide request when Freefall is disabled during registration', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'deepchat-freefall-disable-race-'))
+    tempRoots.push(root)
+    const userDataPath = path.join(root, 'userData')
+    await mkdir(userDataPath, { recursive: true })
+    vi.mocked(app.getPath).mockImplementation((name: string) =>
+      name === 'userData' ? userDataPath : path.join(root, name)
+    )
+    const permissionGuideWindow = {
+      open: vi.fn().mockResolvedValue(undefined),
+      updateSnapshot: vi.fn(),
+      refreshLanguage: vi.fn(),
+      refreshTheme: vi.fn(),
+      close: vi.fn()
+    }
+    const presenter = await createPluginService('darwin', {
+      macosVersion: '27.3',
+      permissionGuideWindow
+    })
+    await presenter.initialize()
+    const freefallId = 'com.deepchat.plugins.freefall'
+    const now = Date.now()
+    ;(presenter as any).store.set('installations', [
+      {
+        pluginId: freefallId,
+        version: '1.0.0',
+        path: path.join(process.cwd(), 'plugins', 'freefall'),
+        enabled: true,
+        trusted: true,
+        source: 'deepchat-official',
+        installedAt: now,
+        updatedAt: now
+      }
+    ])
+
+    let resolveRegistration!: () => void
+    const registrationPending = new Promise<void>((resolve) => {
+      resolveRegistration = resolve
+    })
+    presenter.__mocks.mcpService.requestPluginRuntimePermission.mockImplementationOnce(
+      () => registrationPending
+    )
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined)
+
+    const guidePromise = presenter.invokeAction(freefallId, 'runtime.openPermissionGuide', {
+      permission: 'accessibility',
+      openFloatingGuide: true,
+      requestSystemRegistration: true
+    })
+
+    await vi.waitFor(() => {
+      expect(presenter.__mocks.mcpService.requestPluginRuntimePermission).toHaveBeenCalledWith(
+        'freefall',
+        'accessibility'
+      )
+    })
+
+    const disabled = await presenter.disablePlugin(freefallId)
+    expect(disabled.ok).toBe(true)
+    expect(permissionGuideWindow.close).toHaveBeenCalled()
+
+    resolveRegistration()
+    await expect(guidePromise).resolves.toMatchObject({ ok: true })
+    expect(shell.openExternal).not.toHaveBeenCalled()
+    expect(permissionGuideWindow.open).not.toHaveBeenCalled()
   })
 
   it('keeps helper-app permission guidance for non-adapter macOS runtimes', async () => {

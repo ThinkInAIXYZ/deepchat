@@ -203,6 +203,10 @@ type RuntimePermissionCheckResult = {
   stderr?: string
 }
 
+type CheckPermissionsPayload = {
+  fresh?: boolean
+}
+
 type OpenPermissionGuidePayload = {
   permission?: FreefallPermissionKey
   openFloatingGuide?: boolean
@@ -285,6 +289,8 @@ export class PluginService implements PluginServicePort {
   private computerUseMigration?: Promise<void>
   private officialPlugins = new Map<string, ResolvedOfficialPlugin>()
   private readonly activationErrors = new Map<string, string>()
+  private readonly runtimeGuideGenerations = new Map<string, number>()
+  private shuttingDown = false
 
   constructor(deps: PluginServiceDeps) {
     this.mcpSettings = deps.mcpSettings
@@ -480,9 +486,15 @@ export class PluginService implements PluginServicePort {
   }
 
   async shutdown(): Promise<void> {
+    this.shuttingDown = true
     this.userPlugins?.shutdown()
-    const pluginIds = new Set(this.getInstallations().map((installation) => installation.pluginId))
+    const pluginIds = new Set([
+      ...this.getInstallations().map((installation) => installation.pluginId),
+      ...this.runtimeGuideGenerations.keys(),
+      FREEFALL_PLUGIN_ID
+    ])
     for (const pluginId of pluginIds) {
+      this.invalidateRuntimeGuideRequests(pluginId)
       unregisterPluginToolPolicies(pluginId)
     }
 
@@ -552,6 +564,7 @@ export class PluginService implements PluginServicePort {
   async disablePlugin(pluginId: string): Promise<PluginActionResult> {
     if (this.userPlugins?.has(pluginId)) return this.userPlugins.disable(pluginId)
     try {
+      this.invalidateRuntimeGuideRequests(pluginId)
       let installation = this.getInstallation(pluginId)
       if (!installation && pluginId === FREEFALL_PLUGIN_ID && this.getInstallation(CUA_PLUGIN_ID)) {
         await this.loadOfficialPlugins()
@@ -561,6 +574,10 @@ export class PluginService implements PluginServicePort {
         )
       }
       if (!installation) {
+        if (pluginId === FREEFALL_PLUGIN_ID) {
+          this.lastFreefallPermissions = null
+          this.permissionGuideWindow?.close()
+        }
         return { ok: true, status: await this.buildPluginListItem(pluginId) }
       }
 
@@ -633,7 +650,10 @@ export class PluginService implements PluginServicePort {
         case 'runtime.checkPermissions':
           return {
             ok: true,
-            data: (await this.checkRuntimePermissions(pluginId)) as PluginActionResult['data']
+            data: (await this.checkRuntimePermissions(
+              pluginId,
+              this.parseCheckPermissionsPayload(_payload)
+            )) as PluginActionResult['data']
           }
         case 'runtime.test': {
           const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
@@ -801,6 +821,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private async disableByOwner(pluginId: string): Promise<void> {
+    this.invalidateRuntimeGuideRequests(pluginId)
     let runtimeStopError: unknown
     try {
       await this.runtimeSupervisor.unregisterPlugin(pluginId)
@@ -1208,8 +1229,51 @@ export class PluginService implements PluginServicePort {
     }
   }
 
-  private async checkRuntimePermissions(pluginId: string): Promise<RuntimePermissionCheckResult> {
+  private invalidateRuntimeGuideRequests(pluginId: string): void {
+    this.runtimeGuideGenerations.set(
+      pluginId,
+      (this.runtimeGuideGenerations.get(pluginId) ?? 0) + 1
+    )
+  }
+
+  private captureRuntimeGuideGeneration(pluginId: string): number {
+    return this.runtimeGuideGenerations.get(pluginId) ?? 0
+  }
+
+  private isRuntimeGuideRequestValid(
+    pluginId: string,
+    generation: number,
+    requireEnabled = false
+  ): boolean {
+    if (this.shuttingDown) {
+      return false
+    }
+    if ((this.runtimeGuideGenerations.get(pluginId) ?? 0) !== generation) {
+      return false
+    }
+    if (requireEnabled && !this.getInstallation(pluginId)?.enabled) {
+      return false
+    }
+    return true
+  }
+
+  private parseCheckPermissionsPayload(payload: unknown): CheckPermissionsPayload {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return {}
+    }
+    const record = payload as Record<string, unknown>
+    return {
+      fresh: typeof record.fresh === 'boolean' ? record.fresh : undefined
+    }
+  }
+
+  private async checkRuntimePermissions(
+    pluginId: string,
+    payload: CheckPermissionsPayload = {}
+  ): Promise<RuntimePermissionCheckResult> {
     this.assertComputerUseMigrationComplete(pluginId)
+    const generation = this.captureRuntimeGuideGeneration(pluginId)
+    const requireEnabled = Boolean(this.getInstallation(pluginId)?.enabled)
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     const runtime = await this.refreshRuntime(pluginId)
     const checkedAt = Date.now()
@@ -1229,7 +1293,10 @@ export class PluginService implements PluginServicePort {
         ...darwinMetadata,
         checkedAt
       }
-      if (pluginId === FREEFALL_PLUGIN_ID) {
+      if (
+        pluginId === FREEFALL_PLUGIN_ID &&
+        this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)
+      ) {
         const snapshot = parseFreefallPermissionsSnapshot(enriched)
         if (snapshot) {
           this.lastFreefallPermissions = snapshot
@@ -1257,9 +1324,12 @@ export class PluginService implements PluginServicePort {
 
     if (plugin.manifest.runtime?.adapter) {
       try {
-        const response = await this.mcpService.checkPluginRuntimePermissions(
-          plugin.manifest.runtime.id
-        )
+        const response =
+          payload.fresh === true
+            ? await this.mcpService.checkPluginRuntimePermissions(plugin.manifest.runtime.id, {
+                fresh: true
+              })
+            : await this.mcpService.checkPluginRuntimePermissions(plugin.manifest.runtime.id)
         return finalize(this.parseRuntimePermissionMcpResult(runtime.command, response))
       } catch (error) {
         console.warn('[PluginHost] Supervised runtime permission check failed:', {
@@ -1578,6 +1648,13 @@ export class PluginService implements PluginServicePort {
     pluginId: string,
     payload: OpenPermissionGuidePayload = {}
   ): Promise<void> {
+    const generation = this.captureRuntimeGuideGeneration(pluginId)
+    const requireEnabled = Boolean(
+      payload.openFloatingGuide || this.getInstallation(pluginId)?.enabled
+    )
+    if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+      return
+    }
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     let helperOpenError: string | undefined
 
@@ -1586,6 +1663,9 @@ export class PluginService implements PluginServicePort {
       let checkedSnapshot: FreefallPermissionsSnapshot | null = this.lastFreefallPermissions
       if (!targetPermission) {
         const permissions = await this.checkRuntimePermissions(pluginId)
+        if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+          return
+        }
         checkedSnapshot = parseFreefallPermissionsSnapshot(permissions) ?? checkedSnapshot
         targetPermission =
           permissions.accessibility !== 'granted'
@@ -1598,6 +1678,9 @@ export class PluginService implements PluginServicePort {
       }
 
       if (payload.requestSystemRegistration && this.mcpService.requestPluginRuntimePermission) {
+        if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+          return
+        }
         try {
           await this.mcpService.requestPluginRuntimePermission(
             plugin.manifest.runtime.id,
@@ -1612,12 +1695,21 @@ export class PluginService implements PluginServicePort {
         }
       }
 
+      if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+        return
+      }
       await shell.openExternal(this.resolveMacosSettingsUrlForPermission(targetPermission))
 
+      if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+        return
+      }
       if (payload.openFloatingGuide && this.permissionGuideWindow) {
         let snapshot = checkedSnapshot
         if (!snapshot) {
           const runtime = await this.refreshRuntime(pluginId).catch(() => undefined)
+          if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+            return
+          }
           snapshot = {
             platform: this.platform,
             ...(this.macosVersion ? { macosVersion: this.macosVersion } : {}),
@@ -1635,6 +1727,9 @@ export class PluginService implements PluginServicePort {
           activePermission: targetPermission,
           snapshot
         })
+        if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+          this.permissionGuideWindow.close()
+        }
       }
       return
     }
@@ -1642,6 +1737,9 @@ export class PluginService implements PluginServicePort {
     if (this.platform === 'darwin' && plugin.manifest.runtime) {
       try {
         const runtime = await this.refreshRuntime(pluginId)
+        if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+          return
+        }
         if (runtime.helperAppPath) {
           const openError = await shell.openPath(runtime.helperAppPath)
           if (!openError) {
@@ -1663,6 +1761,9 @@ export class PluginService implements PluginServicePort {
       }
     }
 
+    if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
+      return
+    }
     const guideUrl = plugin.manifest.runtime?.install?.guideUrl?.trim()
     if (!guideUrl) {
       if (helperOpenError) {

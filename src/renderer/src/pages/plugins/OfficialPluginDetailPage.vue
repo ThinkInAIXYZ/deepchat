@@ -168,13 +168,18 @@
           </div>
 
           <div class="flex shrink-0 flex-wrap gap-2">
-            <DcButton v-if="!plugin.enabled" :disabled="pending" size="sm" @click="enablePlugin">
+            <DcButton
+              v-if="!plugin.enabled"
+              :disabled="pending || openingPermission !== null"
+              size="sm"
+              @click="enablePlugin"
+            >
               <Icon icon="lucide:power" class="mr-2 size-4" />
               {{ t('settings.plugins.enable') }}
             </DcButton>
             <DcButton
               v-if="plugin.enabled"
-              :disabled="pending"
+              :disabled="pending || openingPermission !== null"
               size="sm"
               variant="outline"
               @click="disablePlugin"
@@ -225,7 +230,7 @@
             :busy="pending"
             :opening-permission="openingPermission"
             :snapshot="freefallPermissions"
-            @recheck="checkFreefallPermissions"
+            @recheck="checkFreefallPermissions({ fresh: true })"
             @open-permission="openFreefallPermissionGuide"
             @reveal-helper="revealFreefallHelper"
           />
@@ -638,7 +643,7 @@ async function loadPlugin(): Promise<void> {
   }
 }
 
-async function checkFreefallPermissions(): Promise<void> {
+async function checkFreefallPermissions(options?: { fresh?: boolean }): Promise<void> {
   if (!canCheckFreefallPermissions.value || permissionsChecking.value) {
     return
   }
@@ -647,7 +652,8 @@ async function checkFreefallPermissions(): Promise<void> {
   try {
     const result = await pluginClient.invokeAction({
       pluginId: FREEFALL_PLUGIN_ID,
-      actionId: 'runtime.checkPermissions'
+      actionId: 'runtime.checkPermissions',
+      ...(options?.fresh ? { payload: { fresh: true } } : {})
     })
     const parsed = parseFreefallPermissionsSnapshot(result.data)
     if (parsed) {
@@ -695,7 +701,7 @@ async function checkFreefallPermissions(): Promise<void> {
 }
 
 async function openFreefallPermissionGuide(permission: FreefallPermissionKey): Promise<void> {
-  if (openingPermission.value) {
+  if (pending.value || openingPermission.value) {
     return
   }
   openingPermission.value = permission
@@ -925,7 +931,7 @@ function enablePlugin(): void {
 
 function disablePlugin(): void {
   const currentPlugin = plugin.value
-  if (!currentPlugin) {
+  if (!currentPlugin || openingPermission.value) {
     return
   }
   void runPluginAction(
@@ -974,7 +980,7 @@ useEventListener(window, 'focus', () => {
     freefallMissingCount.value > 0 ||
     Boolean(freefallPermissions.value.error)
   ) {
-    void checkFreefallPermissions()
+    void checkFreefallPermissions({ fresh: guideOpenedSinceLastCheck })
   }
 })
 

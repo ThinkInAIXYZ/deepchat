@@ -288,6 +288,15 @@ describe('PluginsCatalogPage', () => {
     expect(freefallCard.text()).toContain('2/3 needed')
 
     pluginClient.invokeAction.mockResolvedValueOnce({
+      ok: false,
+      error: 'Helper busy'
+    })
+    await (wrapper.vm as any).loadCatalog(true)
+    await flushPromises()
+
+    expect(wrapper.findAll('article')[1].text()).not.toContain('needed')
+
+    pluginClient.invokeAction.mockResolvedValueOnce({
       ok: true,
       data: {
         platform: 'darwin',
@@ -300,5 +309,10 @@ describe('PluginsCatalogPage', () => {
     await flushPromises()
 
     expect(wrapper.findAll('article')[1].text()).not.toContain('needed')
+    expect(pluginClient.invokeAction).toHaveBeenLastCalledWith({
+      pluginId: 'com.deepchat.plugins.freefall',
+      actionId: 'runtime.checkPermissions',
+      payload: { fresh: true }
+    })
   })
 })
