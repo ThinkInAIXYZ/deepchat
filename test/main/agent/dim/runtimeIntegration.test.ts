@@ -7,6 +7,7 @@ import { observeDimNotificationHooks } from '@/agent/dim/notificationHooks'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
 import type { ChatMessageRecord } from '@shared/types/agent-interface'
 import { expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -89,8 +90,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const records = path.join(profile, 'child-processes', 'dim-host')
       const [recordFile] = await readdir(records)
       const file = path.join(records, recordFile)
+      // Close the read handle before the registry can replace the file on Windows.
       await expect
-        .poll(async () => JSON.parse(await readFile(file, 'utf8')).startedAtMs, { timeout: 20_000 })
+        .poll(() => JSON.parse(readFileSync(file, 'utf8')).startedAtMs, { timeout: 20_000 })
         .toBeTypeOf('number')
       const record = JSON.parse(await readFile(file, 'utf8'))
       await writeFile(file, JSON.stringify({ ...record, ownerPid: 2 ** 31 - 1 }))
