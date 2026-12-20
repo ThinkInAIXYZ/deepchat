@@ -6,6 +6,7 @@ import type {
   RemoteChannelStatus
 } from '@shared/types/remote'
 import type { PluginListItem } from '@shared/types/plugin'
+import type { FreefallPermissionsSnapshot } from '@shared/freefallPermissions'
 import type { OcrRuntimeStatus } from '@shared/contracts/routes/ocr.routes'
 
 type RemoteStatusCache = Partial<Record<RemoteChannel, RemoteChannelStatus>>
@@ -16,6 +17,7 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
   const remoteStatuses = ref<RemoteStatusCache>({})
   const ocrStatus = ref<OcrRuntimeStatus | null>(null)
   const ocrStatusHasError = ref(false)
+  const freefallPermissions = ref<FreefallPermissionsSnapshot | null>(null)
   let pluginMutationVersion = 0
   let remoteMutationVersion = 0
   let ocrRefreshVersion = 0
@@ -163,12 +165,17 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
     return true
   }
 
+  const setFreefallPermissions = (snapshot: FreefallPermissionsSnapshot | null) => {
+    freefallPermissions.value = snapshot
+  }
+
   return {
     plugins,
     remoteChannels,
     remoteStatuses,
     ocrStatus,
     ocrStatusHasError,
+    freefallPermissions,
     getPlugin,
     removePlugin,
     capturePluginRefresh,
@@ -185,6 +192,7 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
     rollbackRemoteMutation,
     beginOcrRefresh,
     replaceOcrStatus,
-    markOcrStatusRefreshFailed
+    markOcrStatusRefreshFailed,
+    setFreefallPermissions
   }
 })

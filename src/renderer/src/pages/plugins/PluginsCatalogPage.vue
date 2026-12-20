@@ -79,6 +79,12 @@
                 >
                   {{ item.badge.text }}
                 </span>
+                <span
+                  v-if="item.warningBadge"
+                  class="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-300"
+                >
+                  {{ item.warningBadge }}
+                </span>
               </div>
               <p class="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
                 {{ item.description }}
@@ -132,6 +138,10 @@ import {
   type PluginActionResult,
   type PluginListItem
 } from '@shared/types/plugin'
+import {
+  countGrantedFreefallPermissions,
+  parseFreefallPermissionsSnapshot
+} from '@shared/freefallPermissions'
 import type { RemoteChannel } from '@shared/types/remote'
 import { usePluginCatalogStore } from '@/stores/pluginCatalog'
 
@@ -146,6 +156,7 @@ type CatalogItemBase = {
   description: string
   typeBadge?: string
   badge?: CatalogBadge
+  warningBadge?: string
   icon: string
   iconImage?: string
   iconClass?: string
@@ -203,8 +214,14 @@ const ocrClient = createOcrClient()
 const pluginClient = createPluginClient()
 const remoteControlClient = createRemoteControlClient()
 const pluginCatalogStore = usePluginCatalogStore()
-const { plugins, remoteChannels, remoteStatuses, ocrStatus, ocrStatusHasError } =
-  storeToRefs(pluginCatalogStore)
+const {
+  plugins,
+  remoteChannels,
+  remoteStatuses,
+  ocrStatus,
+  ocrStatusHasError,
+  freefallPermissions
+} = storeToRefs(pluginCatalogStore)
 
 const installOpen = ref(false)
 const installKind = ref<'git' | 'zip'>('git')
@@ -258,6 +275,13 @@ const catalogItems = computed<CatalogItem[]>(() => {
 
   const officialItems: OfficialCatalogItem[] = plugins.value.map((plugin) => {
     const enabled = officialPluginEnabled(plugin)
+    const freefallMissing =
+      plugin.id === FREEFALL_PLUGIN_ID &&
+      enabled &&
+      freefallPermissions.value &&
+      !freefallPermissions.value.error
+        ? Math.max(0, 3 - countGrantedFreefallPermissions(freefallPermissions.value))
+        : 0
     return {
       id: `official:${plugin.id}`,
       kind: 'official',
@@ -272,6 +296,12 @@ const catalogItems = computed<CatalogItem[]>(() => {
           : t('settings.plugins.status.disabled'),
         variant: enabled ? 'success' : 'neutral'
       },
+      warningBadge:
+        freefallMissing > 0
+          ? t('settings.plugins.freefallPermissions.catalogMissingBadge', {
+              missing: freefallMissing
+            })
+          : undefined,
       icon: pluginIcon(plugin),
       iconImage: plugin.id === NOWLEDGE_PLUGIN_ID ? nowledgeMemIcon : undefined,
       iconClass: isFeishuOfficialPlugin(plugin) ? remoteIconClassByChannel.feishu : undefined,
@@ -328,10 +358,43 @@ async function loadCatalog(): Promise<void> {
       loadOcrCatalog()
     ])
     pluginCatalogStore.replacePlugins(pluginItems, pluginVersion)
+    void probeFreefallPermissionsIfNeeded(pluginItems)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.loadFailed')
   } finally {
     loading.value = false
+  }
+}
+
+async function probeFreefallPermissionsIfNeeded(pluginItems: PluginListItem[]): Promise<void> {
+  const freefall = pluginItems.find((item) => item.id === FREEFALL_PLUGIN_ID)
+  if (!freefall || !freefall.enabled) {
+    if (freefall && !freefall.enabled) {
+      pluginCatalogStore.setFreefallPermissions(null)
+    }
+    return
+  }
+  if (
+    freefallPermissions.value ||
+    freefall.activationError ||
+    freefall.runtime?.state === 'missing' ||
+    freefall.runtime?.state === 'error' ||
+    freefall.mcpServers?.[0]?.lifecycleState === 'quarantined' ||
+    typeof pluginClient.invokeAction !== 'function'
+  ) {
+    return
+  }
+  try {
+    const result = await pluginClient.invokeAction({
+      pluginId: FREEFALL_PLUGIN_ID,
+      actionId: 'runtime.checkPermissions'
+    })
+    const parsed = parseFreefallPermissionsSnapshot(result.data)
+    if (parsed) {
+      pluginCatalogStore.setFreefallPermissions(parsed)
+    }
+  } catch {
+    // Non-blocking badge probe; detailed errors surface on the Freefall detail page.
   }
 }
 
@@ -363,7 +426,8 @@ async function runPluginAction(
   itemId: string,
   plugin: PluginListItem,
   enabled: boolean,
-  action: () => Promise<PluginActionResult>
+  action: () => Promise<PluginActionResult>,
+  onSuccess?: () => void
 ): Promise<void> {
   pendingItemId.value = itemId
   errorMessage.value = ''
@@ -374,6 +438,7 @@ async function runPluginAction(
       throw new Error(result.error || t('settings.plugins.actionFailed'))
     }
     pluginCatalogStore.commitPluginMutation(result.status)
+    onSuccess?.()
   } catch (error) {
     pluginCatalogStore.rollbackPluginMutation(previous)
     errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.actionFailed')
@@ -393,7 +458,17 @@ function handleCatalogAction(item: CatalogItem): void {
     if (item.enabled || plugin.userPlugin || isFeishuOfficialPlugin(plugin)) {
       void router.push({ name: 'plugins-detail', params: { pluginId: plugin.id } })
     } else {
-      void runPluginAction(item.id, plugin, true, () => pluginClient.enablePlugin(plugin.id))
+      void runPluginAction(
+        item.id,
+        plugin,
+        true,
+        () => pluginClient.enablePlugin(plugin.id),
+        plugin.id === FREEFALL_PLUGIN_ID
+          ? () => {
+              void router.push({ name: 'plugins-detail', params: { pluginId: plugin.id } })
+            }
+          : undefined
+      )
     }
     return
   }
