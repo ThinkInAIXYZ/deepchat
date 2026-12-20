@@ -52,6 +52,11 @@ import { createDeepchatEventEnvelope, type DeepchatEventName } from '@shared/con
 import { optimizer } from '@electron-toolkit/utils'
 import { WindowPresenter } from '../desktop/window'
 import { PluginSettingsWindow } from '../desktop/pluginSettingsWindow'
+import { FreefallPermissionGuideWindow } from '../desktop/freefallPermissionGuideWindow'
+import {
+  parseFreefallPermissionsSnapshot,
+  resolveMacosAccessibilityTier
+} from '@shared/freefallPermissions'
 import { ShortcutPresenter } from '../desktop/shortcut'
 import type { FileServicePort } from '@shared/types/file'
 import type { ToolchainKind } from '@shared/types/toolchains'
@@ -517,6 +522,7 @@ export async function createMainProcessControl(dependencies: {
   let projectService: ProjectService
   let remoteService: RemoteServiceLike
   let pluginService: PluginServicePort
+  let freefallPermissionGuideWindow: FreefallPermissionGuideWindow | null = null
   let hookService: HookService
   let cronJobs: SchedulerService
   let commandPermissionService: CommandPermissionService
@@ -854,9 +860,13 @@ export async function createMainProcessControl(dependencies: {
     {
       refreshLanguage: () => {
         floatingButtonPresenter.refreshLanguage()
+        freefallPermissionGuideWindow?.refreshLanguage()
         void tabPresenter.refreshLanguage()
       },
-      refreshTheme: () => floatingButtonPresenter.refreshTheme()
+      refreshTheme: () => {
+        freefallPermissionGuideWindow?.refreshTheme()
+        return floatingButtonPresenter.refreshTheme()
+      }
     },
     publishDeepchatEvent
   )
@@ -2159,6 +2169,65 @@ export async function createMainProcessControl(dependencies: {
   })
 
   const pluginSettingsWindow = new PluginSettingsWindow()
+  const focusMainWindowForPlugin = (): void => {
+    const targetWindow = windowPresenter.mainWindow ?? windowPresenter.getAllWindows()[0]
+    if (targetWindow && !targetWindow.isDestroyed()) {
+      windowPresenter.show(targetWindow.id, true)
+      return
+    }
+    activateAppOnMac()
+  }
+  freefallPermissionGuideWindow = new FreefallPermissionGuideWindow({
+    getLanguage: () => desktopSettings.getLanguage(),
+    getTheme: () => (desktopSettings.getCurrentThemeIsDark() ? 'dark' : 'light'),
+    getAnchorBounds: () => {
+      const targetWindow = windowPresenter.mainWindow ?? windowPresenter.getAllWindows()[0]
+      if (!targetWindow || targetWindow.isDestroyed()) {
+        return null
+      }
+      return targetWindow.getBounds()
+    },
+    checkPermissions: async () => {
+      const result = await pluginService.invokeAction(
+        FREEFALL_PLUGIN_ID,
+        'runtime.checkPermissions'
+      )
+      const parsed = parseFreefallPermissionsSnapshot(result.data)
+      if (parsed) {
+        return parsed
+      }
+      return {
+        platform: process.platform,
+        accessibilityTier: resolveMacosAccessibilityTier(),
+        accessibility: 'unknown',
+        screenRecording: 'unknown',
+        inputMonitoring: 'unknown',
+        checkedAt: Date.now(),
+        error: result.error || 'Permission check failed'
+      }
+    },
+    openSystemSettings: async (permission) => {
+      const result = await pluginService.invokeAction(
+        FREEFALL_PLUGIN_ID,
+        'runtime.openPermissionGuide',
+        {
+          permission,
+          openFloatingGuide: false,
+          requestSystemRegistration: true
+        }
+      )
+      if (!result.ok) {
+        throw new Error(result.error || 'Failed to open macOS System Settings')
+      }
+    },
+    revealHelper: async () => {
+      const result = await pluginService.invokeAction(FREEFALL_PLUGIN_ID, 'runtime.revealHelper')
+      if (!result.ok) {
+        throw new Error(result.error || 'Failed to reveal Freefall helper in Finder')
+      }
+    },
+    focusMainWindow: focusMainWindowForPlugin
+  })
   pluginService = new PluginService({
     nowledgeMem: nowledgeMemConnections,
     exportNowledgeSession: (input) => agentSessionExportService.submitToNowledgeMem(input),
@@ -2166,6 +2235,8 @@ export async function createMainProcessControl(dependencies: {
     mcpService: mcpService,
     skillService: skillService,
     settingsWindow: pluginSettingsWindow,
+    permissionGuideWindow: freefallPermissionGuideWindow,
+    focusMainWindow: focusMainWindowForPlugin,
     runtimeSupervisor: pluginRuntimeSupervisor
   })
 

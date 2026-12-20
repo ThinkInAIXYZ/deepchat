@@ -42,6 +42,15 @@ import {
   isComputerUsePluginId,
   OFFICIAL_PLUGIN_SOURCE
 } from '@shared/types/plugin'
+import {
+  isFreefallPermissionKey,
+  parseFreefallPermissionsSnapshot,
+  resolveMacosAccessibilityTier,
+  type FreefallPermissionKey,
+  type FreefallPermissionsSnapshot,
+  type MacosAccessibilityTier
+} from '@shared/freefallPermissions'
+import type { FreefallPermissionGuideWindowPort } from '@/desktop/freefallPermissionGuideWindow'
 import { registerPluginToolPolicy, unregisterPluginToolPolicies } from './toolPolicyStore'
 import {
   retireRuntimeSentinel,
@@ -72,6 +81,18 @@ const MACOS_INPUT_MONITORING_SETTINGS =
 const MACOS_SCREEN_CAPTURE_SETTINGS =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
 
+function readMacosProductVersion(): string | undefined {
+  const getSystemVersion = (process as NodeJS.Process & { getSystemVersion?: () => string })
+    .getSystemVersion
+  if (typeof getSystemVersion === 'function') {
+    const version = getSystemVersion.call(process).trim()
+    if (version) {
+      return version
+    }
+  }
+  return undefined
+}
+
 type PluginStoreShape = {
   userInstallations: UserPluginRecord[]
   userPluginPending: { previous: UserPluginRecord; next: UserPluginRecord } | null
@@ -99,7 +120,14 @@ type PluginServiceDeps = {
   exportNowledgeSession?: (input: NowledgeExportInput) => Promise<{ threadId: string }>
   mcpSettings: McpSettings
   mcpService: Pick<McpServicePort, 'isReady' | 'isServerRunning' | 'getServerLastError'> & {
-    checkPluginRuntimePermissions(serverName: string): Promise<unknown>
+    checkPluginRuntimePermissions(
+      serverName: string,
+      options?: { fresh?: boolean }
+    ): Promise<unknown>
+    requestPluginRuntimePermission?(
+      serverName: string,
+      permission: FreefallPermissionKey
+    ): Promise<unknown>
     revokeMcpAppsByServer?(serverId: string): void
   }
   runtimeSupervisor: Pick<
@@ -115,8 +143,11 @@ type PluginServiceDeps = {
   >
   skillService: SkillContributionPort
   settingsWindow: PluginSettingsWindowPort
+  permissionGuideWindow?: FreefallPermissionGuideWindowPort
+  focusMainWindow?: () => void
   platform?: NodeJS.Platform
   arch?: NodeJS.Architecture
+  macosVersion?: string
   appPath?: string
   isPackaged?: boolean
   resourcesPath?: string
@@ -135,15 +166,26 @@ type RuntimePermissionState = 'granted' | 'missing' | 'unknown'
 
 type RuntimePermissionCheckResult = {
   platform: NodeJS.Platform
+  macosVersion?: string
+  accessibilityTier?: MacosAccessibilityTier
+  helperAppPath?: string
   accessibility: RuntimePermissionState
   screenRecording: RuntimePermissionState
+  inputMonitoring?: RuntimePermissionState
   uia?: RuntimePermissionState
   postMessage?: RuntimePermissionState
   diagnostics?: Record<string, string | number | boolean | null>
+  checkedAt?: number
   error?: string
   command?: string
   stdout?: string
   stderr?: string
+}
+
+type OpenPermissionGuidePayload = {
+  permission?: FreefallPermissionKey
+  openFloatingGuide?: boolean
+  requestSystemRegistration?: boolean
 }
 
 export interface PluginServicePort {
@@ -176,12 +218,16 @@ export class PluginService implements PluginServicePort {
   private readonly mcpService: PluginServiceDeps['mcpService']
   private readonly skillService: SkillContributionPort
   private readonly settingsWindow: PluginSettingsWindowPort
+  private readonly permissionGuideWindow?: FreefallPermissionGuideWindowPort
+  private readonly focusMainWindow?: () => void
   private readonly runtimeSupervisor: PluginServiceDeps['runtimeSupervisor']
   private readonly platform: NodeJS.Platform
   private readonly arch: NodeJS.Architecture
+  private readonly macosVersion?: string
   private readonly appPath: string
   private readonly isPackaged: boolean
   private readonly resourcesPath: string
+  private lastFreefallPermissions: FreefallPermissionsSnapshot | null = null
   private readonly store = new ElectronStore<PluginStoreShape>({
     name: 'plugin-settings',
     defaults: {
@@ -224,9 +270,13 @@ export class PluginService implements PluginServicePort {
     this.nowledgeMem = deps.nowledgeMem
     this.exportNowledgeSession = deps.exportNowledgeSession
     this.settingsWindow = deps.settingsWindow
+    this.permissionGuideWindow = deps.permissionGuideWindow
+    this.focusMainWindow = deps.focusMainWindow
     this.runtimeSupervisor = deps.runtimeSupervisor
     this.platform = deps.platform ?? process.platform
     this.arch = deps.arch ?? process.arch
+    this.macosVersion =
+      deps.macosVersion ?? (this.platform === 'darwin' ? readMacosProductVersion() : undefined)
     this.appPath = deps.appPath ?? app.getAppPath()
     this.isPackaged = deps.isPackaged ?? app.isPackaged
     this.resourcesPath = deps.resourcesPath ?? process.resourcesPath ?? ''
@@ -407,6 +457,7 @@ export class PluginService implements PluginServicePort {
     }
 
     this.settingsWindow.closeAll()
+    this.permissionGuideWindow?.close()
   }
 
   async listPlugins(): Promise<PluginListItem[]> {
@@ -560,8 +611,17 @@ export class PluginService implements PluginServicePort {
             throw new Error(`Plugin ${pluginId} must be enabled before testing its runtime`)
           }
           const serverName = this.getRuntimeActionServerName(plugin)
+          const startedAt = Date.now()
           await this.runtimeSupervisor.testRuntime(pluginId, serverName)
-          return { ok: true, status: await this.buildPluginListItem(pluginId) }
+          const completedAt = Date.now()
+          return {
+            ok: true,
+            status: await this.buildPluginListItem(pluginId),
+            data: {
+              durationMs: Math.max(0, completedAt - startedAt),
+              checkedAt: completedAt
+            }
+          }
         }
         case 'runtime.retry': {
           const retryMigration = this.computerUseMigrationPending && isComputerUsePluginId(pluginId)
@@ -576,7 +636,16 @@ export class PluginService implements PluginServicePort {
           return { ok: true, status: await this.buildPluginListItem(pluginId) }
         }
         case 'runtime.openPermissionGuide':
-          await this.openRuntimeGuide(pluginId)
+          await this.openRuntimeGuide(pluginId, this.parseOpenPermissionGuidePayload(_payload))
+          return { ok: true }
+        case 'runtime.revealHelper':
+          await this.revealRuntimeHelper(pluginId)
+          return { ok: true }
+        case 'runtime.closePermissionGuide':
+          this.permissionGuideWindow?.close()
+          return { ok: true }
+        case 'runtime.focusMainWindow':
+          this.focusMainWindow?.()
           return { ok: true }
         case 'runtime.openProject':
           await shell.openExternal(
@@ -726,6 +795,10 @@ export class PluginService implements PluginServicePort {
     await this.skillService.unregisterPluginSkillsByOwner(pluginId)
     unregisterPluginToolPolicies(pluginId)
     this.settingsWindow.close(pluginId)
+    if (pluginId === FREEFALL_PLUGIN_ID) {
+      this.lastFreefallPermissions = null
+      this.permissionGuideWindow?.close()
+    }
     this.removeResourceRecordsByOwner(pluginId)
     if (runtimeStopError) {
       throw runtimeStopError
@@ -1109,6 +1182,31 @@ export class PluginService implements PluginServicePort {
     this.assertComputerUseMigrationComplete(pluginId)
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     const runtime = await this.refreshRuntime(pluginId)
+    const checkedAt = Date.now()
+    const darwinMetadata =
+      this.platform === 'darwin'
+        ? {
+            ...(this.macosVersion ? { macosVersion: this.macosVersion } : {}),
+            accessibilityTier: resolveMacosAccessibilityTier(this.macosVersion),
+            ...(runtime.helperAppPath ? { helperAppPath: runtime.helperAppPath } : {})
+          }
+        : {}
+    const finalize = (result: RuntimePermissionCheckResult): RuntimePermissionCheckResult => {
+      const enriched: RuntimePermissionCheckResult = {
+        ...result,
+        ...darwinMetadata,
+        checkedAt
+      }
+      if (pluginId === FREEFALL_PLUGIN_ID) {
+        const snapshot = parseFreefallPermissionsSnapshot(enriched)
+        if (snapshot) {
+          this.lastFreefallPermissions = snapshot
+          this.permissionGuideWindow?.updateSnapshot(snapshot)
+        }
+      }
+      return enriched
+    }
+
     if (!runtime.command) {
       console.warn('[PluginHost] Runtime permission check skipped because runtime is missing:', {
         pluginId,
@@ -1116,12 +1214,13 @@ export class PluginService implements PluginServicePort {
         state: runtime.state,
         lastError: runtime.lastError
       })
-      return {
+      return finalize({
         platform: this.platform,
         accessibility: 'unknown',
         screenRecording: 'unknown',
+        ...(this.platform === 'darwin' ? { inputMonitoring: 'unknown' as const } : {}),
         error: runtime.lastError || 'Runtime is missing'
-      }
+      })
     }
 
     if (plugin.manifest.runtime?.adapter) {
@@ -1129,24 +1228,25 @@ export class PluginService implements PluginServicePort {
         const response = await this.mcpService.checkPluginRuntimePermissions(
           plugin.manifest.runtime.id
         )
-        return this.parseRuntimePermissionMcpResult(runtime.command, response)
+        return finalize(this.parseRuntimePermissionMcpResult(runtime.command, response))
       } catch (error) {
         console.warn('[PluginHost] Supervised runtime permission check failed:', {
           pluginId,
           runtimeId: runtime.runtimeId,
           error
         })
-        return {
+        return finalize({
           platform: this.platform,
           accessibility: 'unknown',
           screenRecording: 'unknown',
+          ...(this.platform === 'darwin' ? { inputMonitoring: 'unknown' as const } : {}),
           command: runtime.command,
           error: `Permission check failed. ${this.describeError(error)}`
-        }
+        })
       }
     }
 
-    return await this.runRuntimePermissionTool(pluginId, runtime.command)
+    return finalize(await this.runRuntimePermissionTool(pluginId, runtime.command))
   }
 
   private parseRuntimePermissionMcpResult(
@@ -1249,6 +1349,9 @@ export class PluginService implements PluginServicePort {
       result.accessibility = this.toPermissionState(parsed.accessibility)
       result.screenRecording = this.toPermissionState(
         parsed.screen_recording ?? parsed.screenRecording
+      )
+      result.inputMonitoring = this.toPermissionState(
+        parsed.input_monitoring ?? parsed.inputMonitoring
       )
       result.diagnostics = this.toRuntimePermissionDiagnostics(parsed)
       return result
@@ -1392,20 +1495,102 @@ export class PluginService implements PluginServicePort {
     return 'unknown'
   }
 
-  private async openRuntimeGuide(pluginId: string): Promise<void> {
+  private parseOpenPermissionGuidePayload(payload: unknown): OpenPermissionGuidePayload {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return {}
+    }
+    const record = payload as Record<string, unknown>
+    return {
+      permission: isFreefallPermissionKey(record.permission) ? record.permission : undefined,
+      openFloatingGuide:
+        typeof record.openFloatingGuide === 'boolean' ? record.openFloatingGuide : undefined,
+      requestSystemRegistration:
+        typeof record.requestSystemRegistration === 'boolean'
+          ? record.requestSystemRegistration
+          : undefined
+    }
+  }
+
+  private resolveMacosSettingsUrlForPermission(permission: FreefallPermissionKey): string {
+    if (permission === 'accessibility') {
+      return MACOS_ACCESSIBILITY_SETTINGS
+    }
+    if (permission === 'input_monitoring') {
+      return MACOS_INPUT_MONITORING_SETTINGS
+    }
+    return MACOS_SCREEN_CAPTURE_SETTINGS
+  }
+
+  private async revealRuntimeHelper(pluginId: string): Promise<void> {
+    this.assertComputerUseMigrationComplete(pluginId)
+    const runtime = await this.refreshRuntime(pluginId)
+    const targetPath = runtime.helperAppPath || runtime.command
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      throw new Error(`Runtime helper for ${pluginId} was not found on disk`)
+    }
+    shell.showItemInFolder(targetPath)
+  }
+
+  private async openRuntimeGuide(
+    pluginId: string,
+    payload: OpenPermissionGuidePayload = {}
+  ): Promise<void> {
     const plugin = this.getInstalledOrOfficialPluginOrThrow(pluginId)
     let helperOpenError: string | undefined
 
     if (plugin.manifest.runtime?.adapter === 'freefall-stdio-v1') {
-      const permissions = await this.checkRuntimePermissions(pluginId)
-      const settingsUrl =
-        permissions.accessibility !== 'granted'
-          ? MACOS_ACCESSIBILITY_SETTINGS
-          : permissions.screenRecording === 'granted' &&
-              permissions.diagnostics?.input_monitoring === false
-            ? MACOS_INPUT_MONITORING_SETTINGS
-            : MACOS_SCREEN_CAPTURE_SETTINGS
-      await shell.openExternal(settingsUrl)
+      let targetPermission = payload.permission
+      let checkedSnapshot: FreefallPermissionsSnapshot | null = this.lastFreefallPermissions
+      if (!targetPermission) {
+        const permissions = await this.checkRuntimePermissions(pluginId)
+        checkedSnapshot = parseFreefallPermissionsSnapshot(permissions) ?? checkedSnapshot
+        targetPermission =
+          permissions.accessibility !== 'granted'
+            ? 'accessibility'
+            : permissions.screenRecording === 'granted' &&
+                (permissions.inputMonitoring === 'missing' ||
+                  permissions.diagnostics?.input_monitoring === false)
+              ? 'input_monitoring'
+              : 'screen_recording'
+      }
+
+      if (payload.requestSystemRegistration && this.mcpService.requestPluginRuntimePermission) {
+        try {
+          await this.mcpService.requestPluginRuntimePermission(
+            plugin.manifest.runtime.id,
+            targetPermission
+          )
+        } catch (error) {
+          console.warn('[PluginHost] Best-effort Freefall permission registration failed:', {
+            pluginId,
+            permission: targetPermission,
+            error
+          })
+        }
+      }
+
+      await shell.openExternal(this.resolveMacosSettingsUrlForPermission(targetPermission))
+
+      if (payload.openFloatingGuide && this.permissionGuideWindow) {
+        let snapshot = checkedSnapshot
+        if (!snapshot) {
+          const runtime = await this.refreshRuntime(pluginId).catch(() => undefined)
+          snapshot = {
+            platform: this.platform,
+            ...(this.macosVersion ? { macosVersion: this.macosVersion } : {}),
+            accessibilityTier: resolveMacosAccessibilityTier(this.macosVersion),
+            ...(runtime?.helperAppPath ? { helperAppPath: runtime.helperAppPath } : {}),
+            accessibility: 'unknown',
+            screenRecording: 'unknown',
+            inputMonitoring: 'unknown',
+            checkedAt: Date.now()
+          }
+        }
+        await this.permissionGuideWindow.open({
+          activePermission: targetPermission,
+          snapshot
+        })
+      }
       return
     }
 

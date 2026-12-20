@@ -42,7 +42,15 @@ type CreatePluginServiceOptions = {
   resourcesPath?: string
   mcpEnabled?: boolean
   arch?: NodeJS.Architecture
+  macosVersion?: string
   nowledgeMem?: unknown
+  permissionGuideWindow?: {
+    open: ReturnType<typeof vi.fn>
+    updateSnapshot: ReturnType<typeof vi.fn>
+    refreshLanguage: ReturnType<typeof vi.fn>
+    refreshTheme: ReturnType<typeof vi.fn>
+    close: ReturnType<typeof vi.fn>
+  }
 }
 
 const createPluginService = async (
@@ -78,7 +86,8 @@ const createPluginService = async (
     stopServer: vi.fn().mockResolvedValue(undefined),
     stopServerDuringShutdownByName: vi.fn().mockResolvedValue(undefined),
     getServerLastError: vi.fn().mockReturnValue(undefined),
-    checkPluginRuntimePermissions: vi.fn().mockResolvedValue(undefined)
+    checkPluginRuntimePermissions: vi.fn().mockResolvedValue(undefined),
+    requestPluginRuntimePermission: vi.fn().mockResolvedValue(undefined)
   }
   const runtimeRegistrations = new Map<string, Record<string, unknown>>()
   const runtimeSupervisor = {
@@ -107,6 +116,7 @@ const createPluginService = async (
   const presenter = new PluginService({
     platform,
     arch: options.arch,
+    macosVersion: options.macosVersion,
     appPath: options.appPath ?? process.cwd(),
     isPackaged: options.isPackaged,
     resourcesPath: options.resourcesPath,
@@ -115,7 +125,8 @@ const createPluginService = async (
     mcpService,
     runtimeSupervisor,
     skillService,
-    settingsWindow: new PluginSettingsWindow()
+    settingsWindow: new PluginSettingsWindow(),
+    permissionGuideWindow: options.permissionGuideWindow
   } as any)
   return Object.assign(presenter, {
     __mocks: {
@@ -842,6 +853,110 @@ describe('PluginService', () => {
     expect(shell.openPath).not.toHaveBeenCalled()
   })
 
+  it('enriches Freefall permission snapshots with macOS tier metadata, opens floating guide, and reveals helper', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'deepchat-freefall-guide-test-'))
+    tempRoots.push(root)
+    const userDataPath = path.join(root, 'userData')
+    const helperAppPath = path.join(root, 'DeepChat Freefall.app')
+    await mkdir(userDataPath, { recursive: true })
+    await mkdir(helperAppPath, { recursive: true })
+    vi.mocked(app.getPath).mockImplementation((name: string) =>
+      name === 'userData' ? userDataPath : path.join(root, name)
+    )
+    const permissionGuideWindow = {
+      open: vi.fn().mockResolvedValue(undefined),
+      updateSnapshot: vi.fn(),
+      refreshLanguage: vi.fn(),
+      refreshTheme: vi.fn(),
+      close: vi.fn()
+    }
+    const presenter = await createPluginService('darwin', {
+      macosVersion: '27.3',
+      permissionGuideWindow
+    })
+    await presenter.initialize()
+    ;(presenter as any).refreshRuntime = vi.fn().mockResolvedValue({
+      runtimeId: 'freefall',
+      displayName: 'Freefall',
+      state: 'installed',
+      command: path.join(helperAppPath, 'Contents', 'MacOS', 'deepchat-freefall'),
+      helperAppPath,
+      version: '1.0.0'
+    })
+    presenter.__mocks.mcpService.checkPluginRuntimePermissions.mockResolvedValue({
+      structuredContent: {
+        accessibility: false,
+        screen_recording: true,
+        input_monitoring: false
+      },
+      content: []
+    })
+
+    const checked = await presenter.invokeAction(
+      'com.deepchat.plugins.freefall',
+      'runtime.checkPermissions'
+    )
+    expect(checked).toMatchObject({
+      ok: true,
+      data: {
+        platform: 'darwin',
+        macosVersion: '27.3',
+        accessibilityTier: 'protectionOverride',
+        helperAppPath,
+        accessibility: 'missing',
+        screenRecording: 'granted',
+        inputMonitoring: 'missing',
+        checkedAt: expect.any(Number)
+      }
+    })
+    expect(permissionGuideWindow.updateSnapshot).toHaveBeenCalledTimes(1)
+
+    vi.mocked(shell.openExternal).mockResolvedValue(undefined)
+    const opened = await presenter.invokeAction(
+      'com.deepchat.plugins.freefall',
+      'runtime.openPermissionGuide',
+      {
+        permission: 'accessibility',
+        openFloatingGuide: true,
+        requestSystemRegistration: true
+      }
+    )
+    expect(opened.ok).toBe(true)
+    expect(presenter.__mocks.mcpService.requestPluginRuntimePermission).toHaveBeenCalledWith(
+      'freefall',
+      'accessibility'
+    )
+    expect(shell.openExternal).toHaveBeenCalledWith(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+    )
+    expect(permissionGuideWindow.open).toHaveBeenCalledWith({
+      activePermission: 'accessibility',
+      snapshot: expect.objectContaining({
+        macosVersion: '27.3',
+        accessibilityTier: 'protectionOverride',
+        screenRecording: 'granted',
+        accessibility: 'missing',
+        inputMonitoring: 'missing'
+      })
+    })
+
+    const originalShowItemInFolder = shell.showItemInFolder
+    const showItemInFolder = vi.fn()
+    ;(shell as unknown as { showItemInFolder: typeof showItemInFolder }).showItemInFolder =
+      showItemInFolder
+    try {
+      const revealed = await presenter.invokeAction(
+        'com.deepchat.plugins.freefall',
+        'runtime.revealHelper'
+      )
+      expect(revealed.ok).toBe(true)
+      expect(showItemInFolder).toHaveBeenCalledWith(helperAppPath)
+    } finally {
+      ;(shell as unknown as { showItemInFolder?: typeof showItemInFolder }).showItemInFolder =
+        originalShowItemInFolder
+    }
+  })
+
   it('keeps helper-app permission guidance for non-adapter macOS runtimes', async () => {
     const fixture = await createBundledFixture()
     const presenter = await createPluginService('darwin', fixture.appPath)
@@ -935,6 +1050,10 @@ describe('PluginService', () => {
     const retried = await presenter.invokeAction(fixture.pluginId, 'runtime.retry')
 
     expect(tested.ok).toBe(true)
+    expect(tested.data).toMatchObject({
+      durationMs: expect.any(Number),
+      checkedAt: expect.any(Number)
+    })
     expect(retried.ok).toBe(true)
     expect(presenter.__mocks.runtimeSupervisor.testRuntime).toHaveBeenCalledWith(
       fixture.pluginId,
