@@ -1,10 +1,13 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
-import { unzip } from 'fflate'
+import path from 'path'
+import { unzip, type Unzipped } from 'fflate'
 import { parseStringPromise } from 'xml2js'
 
-type XMLContent = {
-  [key: string]: string | string[] | XMLContent | XMLContent[]
+type XmlNode = {
+  '#name': string
+  _?: string
+  $$?: XmlNode[]
 }
 
 export class PptFileAdapter extends BaseFileAdapter {
@@ -29,57 +32,66 @@ export class PptFileAdapter extends BaseFileAdapter {
       fileBuffer.byteLength
     )
 
-    return new Promise((resolve, reject) => {
-      unzip(zipBuffer, (error, result) => {
-        if (error) {
-          reject(error)
-        } else {
-          const slideFiles = Object.keys(result)
-            .filter((name) => /ppt\/slides\/slide\d+\.xml/.test(name))
-            .map((name) => {
-              return { name, content: result[name] }
-            })
-          resolve(slideFiles)
-        }
-      })
+    const files = await new Promise<Unzipped>((resolve, reject) => {
+      unzip(zipBuffer, (error, result) => (error ? reject(error) : resolve(result)))
     })
+    const slideNames =
+      (await this.getPresentationOrder(files)) ??
+      Object.keys(files).filter((name) => /ppt\/slides\/slide\d+\.xml/.test(name))
+    return slideNames.map((name) => ({ name, content: files[name] }))
   }
 
-  private async parseSlideSection(
-    slideSection: XMLContent | XMLContent[] | string | string[],
-    collectedText: string[] = []
-  ): Promise<string[]> {
-    if (Array.isArray(slideSection)) {
-      for (const element of slideSection) {
-        if (typeof element === 'string' && element !== '') {
-          collectedText.push(element)
-        } else {
-          await this.parseSlideSection(element, collectedText)
-        }
-      }
-      return collectedText
+  // Part names and their order in the archive do not say how the slides are arranged, so follow
+  // the slide list of the presentation. Returns undefined when that list cannot be resolved.
+  private async getPresentationOrder(files: Unzipped): Promise<string[] | undefined> {
+    try {
+      const [presentation, relationships] = await Promise.all(
+        ['ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels'].map((name) =>
+          parseStringPromise(this.textDecoder.decode(files[name]))
+        )
+      )
+      const targets = new Map<string, string>(
+        relationships.Relationships.Relationship.map(
+          ({ $ }: { $: { Id: string; Target: string } }) => [
+            $.Id,
+            path.posix.resolve('/ppt', $.Target).slice(1)
+          ]
+        )
+      )
+      const names: Array<string | undefined> = presentation['p:presentation']['p:sldIdLst'][0][
+        'p:sldId'
+      ].map(({ $ }: { $: Record<string, string> }) => targets.get($['r:id']))
+      return names.every((name): name is string => !!name && !!files[name]) ? names : undefined
+    } catch {
+      return undefined
     }
+  }
 
-    if (typeof slideSection === 'object' && slideSection !== null) {
-      for (const property of Object.keys(slideSection)) {
-        const value = slideSection[property]
+  // Returns one line per paragraph, in slide order
+  private async readSlideText(content: Uint8Array): Promise<string[]> {
+    // The default result groups children by tag name, which loses the order of the shapes
+    const slide: XmlNode = await parseStringPromise(this.textDecoder.decode(content), {
+      explicitRoot: false,
+      explicitChildren: true,
+      preserveChildrenOrder: true,
+      charsAsChildren: true,
+      includeWhiteChars: true
+    })
+    return this.collectLines(slide).filter((line) => line.trim().length > 0)
+  }
 
-        if (typeof value === 'string') {
-          if ((property === 'a:t' || property === '_') && value !== '') {
-            collectedText.push(value)
-          }
-        } else if (Array.isArray(value) && value.length > 0 && typeof value[0] === 'string') {
-          if ((property === 'a:t' || property === '_') && value[0] !== '') {
-            collectedText.push(value[0])
-          }
-        } else {
-          await this.parseSlideSection(value, collectedText)
-        }
-      }
-      return collectedText
-    }
+  private collectLines(node: XmlNode): string[] {
+    return node['#name'] === 'a:p'
+      ? [this.paragraphText(node)]
+      : (node.$$ ?? []).flatMap((child) => this.collectLines(child))
+  }
 
-    return collectedText
+  private paragraphText(node: XmlNode): string {
+    if (node['#name'] === 'a:br') return '\n'
+    const isText = node['#name'] === 'a:t'
+    return (node.$$ ?? [])
+      .map((child) => (isText ? (child._ ?? '') : this.paragraphText(child)))
+      .join('')
   }
 
   async getContent(): Promise<string | undefined> {
@@ -96,9 +108,7 @@ export class PptFileAdapter extends BaseFileAdapter {
 
         for (let i = 0; i < slideFiles.length; i++) {
           const file = slideFiles[i]
-          const contents = this.textDecoder.decode(file.content)
-          const slideData = await parseStringPromise(contents)
-          const textLines = await this.parseSlideSection(slideData)
+          const textLines = await this.readSlideText(file.content)
 
           slidesText.push(`Slide ${i + 1}:\n${textLines.join('\n')}`)
         }
@@ -137,9 +147,7 @@ export class PptFileAdapter extends BaseFileAdapter {
 
       const slidesContent = await Promise.all(
         slideFiles.map(async (file, index) => {
-          const contents = this.textDecoder.decode(file.content)
-          const slideData = await parseStringPromise(contents)
-          const textLines = await this.parseSlideSection(slideData)
+          const textLines = await this.readSlideText(file.content)
 
           return `### Slide ${index + 1}
 \`\`\`

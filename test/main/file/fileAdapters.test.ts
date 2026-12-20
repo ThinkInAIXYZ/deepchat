@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { CsvFileAdapter } from '../../../src/main/file/adapters/CsvFileAdapter'
 import { ImageFileAdapter } from '../../../src/main/file/adapters/ImageFileAdapter'
 import { OpenDocumentFileAdapter } from '../../../src/main/file/adapters/OpenDocumentFileAdapter'
+import { PptFileAdapter } from '../../../src/main/file/adapters/PptFileAdapter'
 import { RtfFileAdapter } from '../../../src/main/file/adapters/RtfFileAdapter'
 
 describe('file adapters', () => {
@@ -81,6 +82,97 @@ describe('file adapters', () => {
     expect(content).toContain('| Ada | "unfinished |')
     expect(content).toContain('| Grace | Engineer |')
     expect(content).toContain('| Alan | two lines |')
+  })
+
+  describe('PowerPoint files', () => {
+    const xml = (body: string) => strToU8(`<?xml version="1.0" encoding="UTF-8"?>${body}`)
+    const run = (text: string) => `<a:r><a:rPr b="1"/><a:t>${text}</a:t></a:r>`
+    const shape = (...paragraphs: string[]) =>
+      `<p:sp><p:txBody>${paragraphs.map((text) => `<a:p>${text}</a:p>`).join('')}</p:txBody></p:sp>`
+    const slide = (body: string, attributes = '') =>
+      xml(
+        `<p:sld xmlns:a="a" xmlns:p="p"${attributes}><p:cSld><p:spTree>${body}</p:spTree></p:cSld></p:sld>`
+      )
+    // Slide parts in the order PowerPoint shows them, by part number
+    const presentation = (partNumbers: number[]) => ({
+      'ppt/presentation.xml': xml(
+        `<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>${partNumbers
+          .map((part) => `<p:sldId id="${255 + part}" r:id="rId${part}"/>`)
+          .join('')}</p:sldIdLst></p:presentation>`
+      ),
+      'ppt/_rels/presentation.xml.rels': xml(
+        `<Relationships>${Array.from(
+          { length: 10 },
+          (_, index) =>
+            `<Relationship Id="rId${index + 1}" Target="${index % 2 ? '/ppt/' : ''}slides/slide${index + 1}.xml"/>`
+        ).join('')}</Relationships>`
+      )
+    })
+    // Stored in name order, so slide10.xml comes before slide2.xml
+    const slides = Object.fromEntries(
+      [1, 10, 2, 3, 4, 5, 6, 7, 8, 9].map((part) => [
+        `ppt/slides/slide${part}.xml`,
+        slide(shape(run(`Part ${part}`)), part === 3 ? ' show="0"' : '')
+      ])
+    )
+    const read = async (files: Record<string, Uint8Array>) => {
+      const filePath = await createTempFile('deck.pptx', Buffer.from(zipSync(files)))
+      return new PptFileAdapter(filePath, 1024 * 1024)
+    }
+    const partOrder = (content?: string) =>
+      [...(content ?? '').matchAll(/Part (\d+)/g)].map((match) => Number(match[1]))
+
+    it('reads slides in presentation order and keeps hidden ones', async () => {
+      const order = [10, 1, 2, 3, 4, 5, 6, 7, 9]
+      const adapter = await read({ ...slides, ...presentation(order) })
+
+      const content = await adapter.getContent()
+      expect(partOrder(content)).toEqual(order)
+      expect(content).toMatch(/^Slide 1:\nPart 10\n\nSlide 2:\nPart 1\n/)
+
+      const llmContent = await adapter.getLLMContent()
+      expect(partOrder(llmContent)).toEqual(order)
+      expect(llmContent).toContain('* **Total Slides:** 9')
+    })
+
+    it('falls back to the stored order when the slide list cannot be used', async () => {
+      const stored = [1, 10, 2, 3, 4, 5, 6, 7, 8, 9]
+      for (const extra of [
+        {},
+        { 'ppt/presentation.xml': xml('<p:presentation/>') },
+        { ...presentation([2, 1]), 'ppt/_rels/presentation.xml.rels': xml('<broken') },
+        presentation([2, 1, 11])
+      ]) {
+        const adapter = await read({ ...slides, ...extra })
+        expect(partOrder(await adapter.getContent())).toEqual(stored)
+      }
+    })
+
+    it('keeps the runs of a paragraph on one line and shapes in slide order', async () => {
+      const cell = (text: string) => `<a:tc><a:txBody><a:p>${run(text)}</a:p></a:txBody></a:tc>`
+      const body = [
+        shape(
+          run('Revenue was') + run(' ') + run('not') + run(' down'),
+          run('First') + '<a:br/>' + run('second'),
+          ''
+        ),
+        `<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>${cell('Desk')}${cell('40')}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`,
+        `<p:grpSp>${shape(run('Grouped'))}</p:grpSp>`,
+        shape(run('Closing'))
+      ].join('')
+      const adapter = await read({ 'ppt/slides/slide1.xml': slide(body) })
+
+      expect((await adapter.getContent())?.split('\n')).toEqual([
+        'Slide 1:',
+        'Revenue was not down',
+        'First',
+        'second',
+        'Desk',
+        '40',
+        'Grouped',
+        'Closing'
+      ])
+    })
   })
 
   it('extracts readable text from RTF files', async () => {
