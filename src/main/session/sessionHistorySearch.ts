@@ -140,11 +140,19 @@ export class SessionHistorySearch {
         : ftsRows
 
     if (candidateRows.length > 0) {
+      // Drafts and subagent sessions are indexed too, but are not listed
+      const listedSessions = new Map(
+        [...new Set(candidateRows.map((row) => row.session_id))].map((id) => {
+          const session = this.appSessionService.get(id)
+          const listed = session && !session.isDraft && session.sessionKind !== 'subagent'
+          return [id, listed ? session : null]
+        })
+      )
       const hits = candidateRows
         .map((row) => {
+          const session = listedSessions.get(row.session_id)
+          if (!session) return null
           if (row.document_kind === 'session') {
-            const session = this.appSessionService.get(row.session_id)
-            if (!session || session.isDraft) return null
             return {
               kind: 'session' as const,
               sessionId: session.id,

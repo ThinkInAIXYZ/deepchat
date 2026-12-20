@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { DeepChatSearchDocumentsTable } from '@/session/data/tables/deepchatSearchDocuments'
+import { NewSessionsTable } from '@/session/data/tables/newSessions'
 import { SessionHistorySearch } from '@/session/sessionHistorySearch'
+import { itIfNativeSqlite, requireDatabase } from '../nativeSqliteHarness'
 
 function createFixture() {
   const sessionRows: unknown[] = []
@@ -12,7 +15,10 @@ function createFixture() {
     all: sql.includes('FROM new_sessions') ? sessionAll : messageAll
   }))
   const getDatabase = vi.fn(() => ({ prepare }))
-  const sessions = new Map<string, { id: string; projectDir: string | null; isDraft?: boolean }>()
+  const sessions = new Map<
+    string,
+    { id: string; projectDir: string | null; isDraft?: boolean; sessionKind?: string }
+  >()
   const service = new SessionHistorySearch(
     {
       getDatabase,
@@ -116,6 +122,7 @@ describe('SessionHistorySearch', () => {
 
   it('adds substring matches after the whole-token FTS matches', async () => {
     const fixture = createFixture()
+    fixture.sessions.set('session-1', { id: 'session-1', projectDir: null })
     const row = (id: string, content: string, updatedAt: number, rank: number) => ({
       document_kind: 'message',
       session_id: 'session-1',
@@ -141,6 +148,67 @@ describe('SessionHistorySearch', () => {
       'newer',
       'older'
     ])
+  })
+
+  it.each([{ isDraft: true }, { sessionKind: 'subagent' }])(
+    'hides indexed rows of sessions that are not listed: %j',
+    async (hidden) => {
+      const fixture = createFixture()
+      fixture.sessions.set('hidden', { id: 'hidden', projectDir: null, ...hidden })
+      fixture.sessions.set('listed', { id: 'listed', projectDir: null })
+      const row = (sessionId: string, kind: 'session' | 'message') => ({
+        document_kind: kind,
+        session_id: sessionId,
+        message_id: kind === 'message' ? `${sessionId}-message` : null,
+        role: kind === 'message' ? 'user' : null,
+        title: 'deploy',
+        content: 'deploy',
+        updated_at: 1,
+        rank: 0
+      })
+      fixture.searchFts.mockReturnValue([row('hidden', 'message'), row('hidden', 'session')])
+      fixture.searchLike.mockReturnValue([row('hidden', 'message'), row('listed', 'message')])
+
+      const hits = await fixture.service.search('deploy')
+
+      expect(hits.map((hit) => hit.sessionId)).toEqual(['listed'])
+    }
+  )
+
+  itIfNativeSqlite.each([
+    ['foo_bar', ['call foo_bar now', 'foo_barbaz'], 'fooXbarbaz'],
+    ['50%', ['rate is 50% today', 'x50%'], 'rate is 1500'],
+    ['c:\\temp', ['open C:\\temp now', 'C:\\temporary'], 'C:/temporary']
+  ])('adds only literal substring matches of %s to FTS matches', async (query, matches, other) => {
+    const db = new (requireDatabase())(':memory:')
+    try {
+      new NewSessionsTable(db).createTable()
+      const documents = new DeepChatSearchDocumentsTable(db)
+      documents.createTable()
+      for (const [index, content] of [...matches, other].entries()) {
+        documents.upsert({
+          documentKey: `message-${index}`,
+          sessionId: 'session-1',
+          messageId: `message-${index}`,
+          documentKind: 'message',
+          role: 'user',
+          title: 'Chat',
+          content,
+          updatedAt: index
+        })
+      }
+      expect(documents.searchFts(query, 10).map((row) => row.content)).toEqual([matches[0]])
+
+      const service = new SessionHistorySearch(
+        { getDatabase: () => db, deepchatSearchDocumentsTable: documents } as never,
+        { get: () => ({ id: 'session-1', projectDir: null }) } as never
+      )
+      const hits = await service.search(query)
+
+      expect(hits.map((hit) => hit.kind === 'message' && hit.snippet)).toEqual(matches)
+    } finally {
+      db.close()
+    }
   })
 
   it('uses the default limit and orders equal-score legacy hits by updatedAt descending', async () => {
