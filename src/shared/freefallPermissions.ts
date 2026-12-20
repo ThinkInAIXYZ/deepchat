@@ -27,6 +27,7 @@ export interface FreefallPermissionsSnapshot {
 export interface FreefallPermissionGuideState {
   activePermission: FreefallPermissionKey
   snapshot: FreefallPermissionsSnapshot
+  focusPermission?: boolean
 }
 
 export interface FreefallRuntimeTestResult {

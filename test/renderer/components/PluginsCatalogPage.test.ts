@@ -259,8 +259,8 @@ describe('PluginsCatalogPage', () => {
     })
   })
 
-  it('shows a pending permission badge for enabled Freefall when macOS permissions are missing', async () => {
-    const { wrapper } = await mountCatalog({
+  it('shows a pending permission badge for enabled Freefall and refreshes it on explicit reload', async () => {
+    const { wrapper, pluginClient } = await mountCatalog({
       plugins: [
         {
           id: 'com.deepchat.plugins.freefall',
@@ -286,5 +286,19 @@ describe('PluginsCatalogPage', () => {
 
     const freefallCard = wrapper.findAll('article')[1]
     expect(freefallCard.text()).toContain('2/3 needed')
+
+    pluginClient.invokeAction.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        platform: 'darwin',
+        screenRecording: 'granted',
+        accessibility: 'granted',
+        inputMonitoring: 'granted'
+      }
+    })
+    await (wrapper.vm as any).loadCatalog(true)
+    await flushPromises()
+
+    expect(wrapper.findAll('article')[1].text()).not.toContain('needed')
   })
 })

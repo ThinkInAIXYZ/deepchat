@@ -629,7 +629,7 @@ async function loadPlugin(): Promise<void> {
     if (canCheckFreefallPermissions.value) {
       void checkFreefallPermissions()
     } else if (isFreefallPlugin.value && !plugin.value?.enabled) {
-      pluginCatalogStore.setFreefallPermissions(null)
+      pluginCatalogStore.clearFreefallPermissions()
     }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.loadFailed')
@@ -643,6 +643,7 @@ async function checkFreefallPermissions(): Promise<void> {
     return
   }
   permissionsChecking.value = true
+  const refreshVersion = pluginCatalogStore.beginFreefallPermissionsRefresh()
   try {
     const result = await pluginClient.invokeAction({
       pluginId: FREEFALL_PLUGIN_ID,
@@ -650,27 +651,42 @@ async function checkFreefallPermissions(): Promise<void> {
     })
     const parsed = parseFreefallPermissionsSnapshot(result.data)
     if (parsed) {
-      pluginCatalogStore.setFreefallPermissions(parsed)
+      pluginCatalogStore.replaceFreefallPermissions(parsed, refreshVersion)
     } else if (!result.ok) {
+      const previous = pluginCatalogStore.freefallPermissions
       const errorSnapshot: FreefallPermissionsSnapshot = {
-        platform: 'darwin',
+        platform: previous?.platform ?? 'darwin',
+        macosVersion: previous?.macosVersion,
+        accessibilityTier: previous?.accessibilityTier,
+        hostAppName: previous?.hostAppName,
+        hostAppPath: previous?.hostAppPath,
+        helperAppPath: previous?.helperAppPath,
         accessibility: 'unknown',
         screenRecording: 'unknown',
         inputMonitoring: 'unknown',
         checkedAt: Date.now(),
         error: result.error || t('settings.plugins.actionFailed')
       }
-      pluginCatalogStore.setFreefallPermissions(errorSnapshot)
+      pluginCatalogStore.replaceFreefallPermissions(errorSnapshot, refreshVersion)
     }
   } catch (error) {
-    pluginCatalogStore.setFreefallPermissions({
-      platform: 'darwin',
-      accessibility: 'unknown',
-      screenRecording: 'unknown',
-      inputMonitoring: 'unknown',
-      checkedAt: Date.now(),
-      error: error instanceof Error ? error.message : t('settings.plugins.actionFailed')
-    })
+    const previous = pluginCatalogStore.freefallPermissions
+    pluginCatalogStore.replaceFreefallPermissions(
+      {
+        platform: previous?.platform ?? 'darwin',
+        macosVersion: previous?.macosVersion,
+        accessibilityTier: previous?.accessibilityTier,
+        hostAppName: previous?.hostAppName,
+        hostAppPath: previous?.hostAppPath,
+        helperAppPath: previous?.helperAppPath,
+        accessibility: 'unknown',
+        screenRecording: 'unknown',
+        inputMonitoring: 'unknown',
+        checkedAt: Date.now(),
+        error: error instanceof Error ? error.message : t('settings.plugins.actionFailed')
+      },
+      refreshVersion
+    )
   } finally {
     permissionsChecking.value = false
     guideOpenedSinceLastCheck = false
@@ -922,7 +938,7 @@ function disablePlugin(): void {
         }
       : currentPlugin.id === FREEFALL_PLUGIN_ID
         ? async () => {
-            pluginCatalogStore.setFreefallPermissions(null)
+            pluginCatalogStore.clearFreefallPermissions()
             runtimeTestFeedback.value = null
           }
         : undefined

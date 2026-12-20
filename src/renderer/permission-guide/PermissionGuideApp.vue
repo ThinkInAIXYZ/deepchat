@@ -405,10 +405,12 @@ const currentDef = computed(
   () => permissionDefs.value.find((item) => item.key === activeTab.value) ?? permissionDefs.value[0]
 )
 
-function applyIncomingState(nextState: FreefallPermissionGuideState): void {
+function applyIncomingState(nextState: FreefallPermissionGuideState, initial = false): void {
   snapshot.value = { ...nextState.snapshot }
-  activeTab.value = nextState.activePermission
-  inspectTabWhileDone.value = false
+  if (initial || nextState.focusPermission !== false) {
+    activeTab.value = nextState.activePermission
+    inspectTabWhileDone.value = false
+  }
 }
 
 function selectTab(key: FreefallPermissionKey): void {
@@ -517,7 +519,7 @@ onMounted(async () => {
   })
   const initialState = await window.freefallPermissionGuide.getState()
   if (initialState) {
-    applyIncomingState(initialState)
+    applyIncomingState(initialState, true)
   }
 })
 

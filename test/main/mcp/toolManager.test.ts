@@ -616,6 +616,82 @@ describe('ToolManager', () => {
     await activeCall
   })
 
+  it('serializes concurrent fresh permission checks on the same server', async () => {
+    const serverName = 'freefall'
+    const firstCall = deferred<{
+      structuredContent: Record<string, boolean>
+      content: unknown[]
+      isError: boolean
+    }>()
+    const checkTool = {
+      name: 'check_permissions',
+      description: 'Check permissions',
+      inputSchema: { type: 'object', properties: {}, required: [] }
+    }
+    const client = createClient(serverName, [checkTool])
+    let callCount = 0
+    client.callTool.mockImplementation(() => {
+      callCount += 1
+      if (callCount === 1) {
+        return firstCall.promise
+      }
+      return Promise.resolve({
+        structuredContent: { accessibility: true, screen_recording: true, input_monitoring: true },
+        content: [],
+        isError: false
+      })
+    })
+    let running = false
+    const serverManager = createServerManager([])
+    serverManager.getClient.mockImplementation((name: string) =>
+      name === serverName && running ? client : undefined
+    )
+    const ensureRunning = vi.fn().mockImplementation(async () => {
+      running = true
+    })
+    const stopServer = vi.fn().mockImplementation(async () => {
+      running = false
+    })
+
+    const manager = createToolManager(
+      createProviderSettings(serverName),
+      serverManager,
+      { [serverName]: FREEFALL_PLUGIN_ID },
+      {
+        ensureRunning,
+        stopServer,
+        catalogs: [
+          {
+            pluginId: FREEFALL_PLUGIN_ID,
+            serverName,
+            displayName: 'Freefall',
+            toolCatalog: { version: '1.0.0', tools: [checkTool] }
+          }
+        ]
+      }
+    )
+
+    const p1 = manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    const p2 = manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    await vi.waitFor(() => {
+      expect(client.callTool).toHaveBeenCalledTimes(1)
+    })
+    expect(stopServer).not.toHaveBeenCalled()
+
+    firstCall.resolve({
+      structuredContent: { accessibility: false, screen_recording: true, input_monitoring: false },
+      content: [],
+      isError: false
+    })
+    await expect(p1).resolves.toMatchObject({
+      structuredContent: { accessibility: false, screen_recording: true }
+    })
+    await expect(p2).resolves.toMatchObject({
+      structuredContent: { accessibility: true, screen_recording: true }
+    })
+    expect(stopServer).toHaveBeenCalledTimes(2)
+  })
+
   it.each([false, true])(
     'rechecks the first Computer Use target after startup invalidates the registry (replaced=%s)',
     async (replaced) => {

@@ -28,7 +28,10 @@ const parseGuideState = (payload: unknown): FreefallPermissionGuideState | null 
   }
   return {
     activePermission: record.activePermission,
-    snapshot
+    snapshot,
+    ...(typeof record.focusPermission === 'boolean'
+      ? { focusPermission: record.focusPermission }
+      : {})
   }
 }
 

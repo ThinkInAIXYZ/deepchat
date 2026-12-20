@@ -24,7 +24,7 @@
             :disabled="loading"
             :label="t('common.browser.reload')"
             :tooltip="t('common.browser.reload')"
-            @click="loadCatalog"
+            @click="loadCatalog(true)"
           />
         </div>
       </header>
@@ -347,7 +347,7 @@ const catalogItems = computed<CatalogItem[]>(() => {
   return [ocrItem, ...extensionItems]
 })
 
-async function loadCatalog(): Promise<void> {
+async function loadCatalog(forcePermissionRefresh = false): Promise<void> {
   loading.value = true
   errorMessage.value = ''
   try {
@@ -358,7 +358,7 @@ async function loadCatalog(): Promise<void> {
       loadOcrCatalog()
     ])
     pluginCatalogStore.replacePlugins(pluginItems, pluginVersion)
-    void probeFreefallPermissionsIfNeeded(pluginItems)
+    void probeFreefallPermissionsIfNeeded(pluginItems, forcePermissionRefresh)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.loadFailed')
   } finally {
@@ -366,16 +366,19 @@ async function loadCatalog(): Promise<void> {
   }
 }
 
-async function probeFreefallPermissionsIfNeeded(pluginItems: PluginListItem[]): Promise<void> {
+async function probeFreefallPermissionsIfNeeded(
+  pluginItems: PluginListItem[],
+  force = false
+): Promise<void> {
   const freefall = pluginItems.find((item) => item.id === FREEFALL_PLUGIN_ID)
   if (!freefall || !freefall.enabled) {
     if (freefall && !freefall.enabled) {
-      pluginCatalogStore.setFreefallPermissions(null)
+      pluginCatalogStore.clearFreefallPermissions()
     }
     return
   }
   if (
-    freefallPermissions.value ||
+    (!force && freefallPermissions.value && !freefallPermissions.value.error) ||
     freefall.activationError ||
     freefall.runtime?.state === 'missing' ||
     freefall.runtime?.state === 'error' ||
@@ -384,6 +387,7 @@ async function probeFreefallPermissionsIfNeeded(pluginItems: PluginListItem[]): 
   ) {
     return
   }
+  const refreshVersion = pluginCatalogStore.beginFreefallPermissionsRefresh()
   try {
     const result = await pluginClient.invokeAction({
       pluginId: FREEFALL_PLUGIN_ID,
@@ -391,7 +395,7 @@ async function probeFreefallPermissionsIfNeeded(pluginItems: PluginListItem[]): 
     })
     const parsed = parseFreefallPermissionsSnapshot(result.data)
     if (parsed) {
-      pluginCatalogStore.setFreefallPermissions(parsed)
+      pluginCatalogStore.replaceFreefallPermissions(parsed, refreshVersion)
     }
   } catch {
     // Non-blocking badge probe; detailed errors surface on the Freefall detail page.

@@ -2196,9 +2196,20 @@ export async function createMainProcessControl(dependencies: {
       if (parsed) {
         return parsed
       }
+      const getSystemVersion = (process as NodeJS.Process & { getSystemVersion?: () => string })
+        .getSystemVersion
+      const macosVersion =
+        process.platform === 'darwin' && typeof getSystemVersion === 'function'
+          ? getSystemVersion.call(process).trim() || undefined
+          : undefined
       return {
         platform: process.platform,
-        accessibilityTier: resolveMacosAccessibilityTier(),
+        ...(macosVersion
+          ? {
+              macosVersion,
+              accessibilityTier: resolveMacosAccessibilityTier(macosVersion)
+            }
+          : {}),
         accessibility: 'unknown',
         screenRecording: 'unknown',
         inputMonitoring: 'unknown',

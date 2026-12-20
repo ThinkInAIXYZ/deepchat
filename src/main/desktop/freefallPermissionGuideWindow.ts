@@ -44,10 +44,7 @@ export function resolveFreefallPermissionGuideBounds(
     workArea.x,
     Math.round(workArea.x + workArea.width - clampedWidth - rightMargin)
   )
-  const y = Math.max(
-    workArea.y,
-    Math.round(workArea.y + Math.max(16, (workArea.height - clampedHeight) / 2))
-  )
+  const y = Math.round(workArea.y + Math.max(0, (workArea.height - clampedHeight) / 2))
   return {
     x,
     y,
@@ -75,7 +72,7 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
     }
 
     if (this.window && !this.window.isDestroyed()) {
-      this.pushStateToRenderer()
+      this.pushStateToRenderer(true)
       this.showWindowNonIntrusively()
       return
     }
@@ -97,9 +94,9 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
     }
     this.state = {
       ...this.state,
-      snapshot: { ...snapshot }
+      snapshot: this.mergeSnapshotMetadata(this.state.snapshot, snapshot)
     }
-    this.pushStateToRenderer()
+    this.pushStateToRenderer(false)
   }
 
   refreshLanguage(): void {
@@ -224,7 +221,7 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
     }
 
     if (this.window === guideWindow && !guideWindow.isDestroyed()) {
-      this.pushStateToRenderer()
+      this.pushStateToRenderer(true)
       this.showWindowNonIntrusively()
     }
   }
@@ -255,11 +252,30 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
     this.window.show()
   }
 
-  private pushStateToRenderer(): void {
+  private mergeSnapshotMetadata(
+    previous: FreefallPermissionsSnapshot,
+    next: FreefallPermissionsSnapshot
+  ): FreefallPermissionsSnapshot {
+    return {
+      ...next,
+      macosVersion: next.macosVersion ?? previous.macosVersion,
+      accessibilityTier: next.macosVersion
+        ? next.accessibilityTier
+        : (next.accessibilityTier ?? previous.accessibilityTier),
+      hostAppName: next.hostAppName ?? previous.hostAppName,
+      hostAppPath: next.hostAppPath ?? previous.hostAppPath,
+      helperAppPath: next.helperAppPath ?? previous.helperAppPath
+    }
+  }
+
+  private pushStateToRenderer(focusPermission: boolean): void {
     if (!this.window || this.window.isDestroyed() || !this.state) {
       return
     }
-    this.window.webContents.send(FREEFALL_PERMISSION_GUIDE_CHANNELS.STATE_UPDATED, this.state)
+    this.window.webContents.send(FREEFALL_PERMISSION_GUIDE_CHANNELS.STATE_UPDATED, {
+      ...this.state,
+      focusPermission
+    })
   }
 
   private assertAuthorizedSender(event: IpcMainInvokeEvent): void {
@@ -300,11 +316,13 @@ export class FreefallPermissionGuideWindow implements FreefallPermissionGuideWin
       this.assertAuthorizedSender(event)
       const snapshot = await this.deps.checkPermissions()
       if (this.state) {
+        const merged = this.mergeSnapshotMetadata(this.state.snapshot, snapshot)
         this.state = {
           ...this.state,
-          snapshot: { ...snapshot }
+          snapshot: merged
         }
-        this.pushStateToRenderer()
+        this.pushStateToRenderer(false)
+        return merged
       }
       return snapshot
     })

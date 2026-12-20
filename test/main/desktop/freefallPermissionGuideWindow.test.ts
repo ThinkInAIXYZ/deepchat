@@ -128,7 +128,7 @@ describe('FreefallPermissionGuideWindow', () => {
 
     expect(resolveFreefallPermissionGuideBounds({ x: 0, y: 0, width: 320, height: 480 })).toEqual({
       x: 0,
-      y: 16,
+      y: 0,
       width: 320,
       height: 480
     })
@@ -211,6 +211,7 @@ describe('FreefallPermissionGuideWindow', () => {
     expect(created[0].webContents.send).toHaveBeenCalledWith(
       FREEFALL_PERMISSION_GUIDE_CHANNELS.STATE_UPDATED,
       expect.objectContaining({
+        focusPermission: false,
         snapshot: expect.objectContaining({ accessibility: 'granted' })
       })
     )

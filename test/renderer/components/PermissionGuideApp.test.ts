@@ -80,7 +80,7 @@ describe('PermissionGuideApp', () => {
       accessibility: 'missing',
       inputMonitoring: 'missing'
     }
-    const { bridge } = createGuideBridge({
+    const { bridge, emitState } = createGuideBridge({
       activePermission: 'accessibility',
       snapshot: initialSnapshot
     })
@@ -128,6 +128,14 @@ describe('PermissionGuideApp', () => {
     expect(wrapper.find('[data-testid="guide-info-note"]').text()).toContain(
       'Input Monitoring usually activates automatically'
     )
+    emitState({
+      activePermission: 'accessibility',
+      snapshot: initialSnapshot,
+      focusPermission: false
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="guide-avoid-note"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="guide-info-note"]').exists()).toBe(true)
     await wrapper.find('[data-testid="guide-open-settings-btn"]').trigger('click')
     expect(bridge.openSystemSettings).toHaveBeenCalledWith('input_monitoring')
 

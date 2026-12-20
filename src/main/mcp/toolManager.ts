@@ -340,6 +340,7 @@ export class ToolManager {
   private nextPreviewDispatchSequence = 0
   private activeToolDefinitionsRefresh: ActiveToolDefinitionsRefresh | null = null
   private readonly activeServerCallCounts = new Map<string, number>()
+  private readonly permissionOperationQueues = new Map<string, Promise<void>>()
 
   constructor(
     agentSettings: Pick<AgentSettingsPort, 'getAcpAgents' | 'getAgentMcpSelections'>,
@@ -484,49 +485,69 @@ export class ToolManager {
       throw new Error(`Plugin runtime server "${serverName}" is not available`)
     }
 
-    const wasRunningBefore = Boolean(this.serverManager.getClient(serverName))
-    const shouldFreshRestart = Boolean(options?.fresh) && !this.hasActiveServerCalls(serverName)
+    const previous = this.permissionOperationQueues.get(serverName) ?? Promise.resolve()
+    let releaseQueue = () => {}
+    const current = new Promise<void>((resolve) => {
+      releaseQueue = resolve
+    })
+    const queueTail = previous.then(() => current)
+    this.permissionOperationQueues.set(serverName, queueTail)
 
-    // macOS caches Screen Recording and Input Monitoring TCC status per process; restart an idle helper before probing.
-    if (shouldFreshRestart && wasRunningBefore) {
-      await this.pluginOwnership.stopServer?.(serverName)
-    }
-
+    await previous
     try {
-      await this.pluginOwnership.ensureRunning(serverName, 'runtime-test')
       if (!this.pluginOwnership.isServerAvailable(serverName)) {
-        throw new Error(`Plugin runtime server "${serverName}" is no longer available`)
+        throw new Error(`Plugin runtime server "${serverName}" is not available`)
       }
-      const client = this.serverManager.getClient(serverName)
-      if (!client) {
-        throw new Error(`Plugin runtime server "${serverName}" has no running client`)
+
+      const wasRunningBefore = Boolean(this.serverManager.getClient(serverName))
+      const shouldFreshRestart = Boolean(options?.fresh) && !this.hasActiveServerCalls(serverName)
+
+      // macOS caches Screen Recording and Input Monitoring TCC status per process; restart an idle helper before probing.
+      if (shouldFreshRestart && wasRunningBefore) {
+        await this.pluginOwnership.stopServer?.(serverName)
       }
-      const signal = AbortSignal.timeout(PLUGIN_RUNTIME_DIAGNOSTIC_TIMEOUT_MS)
-      const catalogTool = this.getCatalogTool(serverName, toolName)
-      await this.verifyCatalogTool(client, catalogTool, signal)
-      const result = await client.callTool(toolName, args, { signal })
-      if (result.isError) {
-        const detail = result.content
-          ?.filter((item): item is MCPTextContent => item.type === 'text')
-          .map((item) => item.text)
-          .filter(Boolean)
-          .join('; ')
-        throw new Error(detail || `Plugin runtime server "${serverName}" permission check failed`)
+
+      try {
+        await this.pluginOwnership.ensureRunning(serverName, 'runtime-test')
+        if (!this.pluginOwnership.isServerAvailable(serverName)) {
+          throw new Error(`Plugin runtime server "${serverName}" is no longer available`)
+        }
+        const client = this.serverManager.getClient(serverName)
+        if (!client) {
+          throw new Error(`Plugin runtime server "${serverName}" has no running client`)
+        }
+        const signal = AbortSignal.timeout(PLUGIN_RUNTIME_DIAGNOSTIC_TIMEOUT_MS)
+        const catalogTool = this.getCatalogTool(serverName, toolName)
+        await this.verifyCatalogTool(client, catalogTool, signal)
+        const result = await client.callTool(toolName, args, { signal })
+        if (result.isError) {
+          const detail = result.content
+            ?.filter((item): item is MCPTextContent => item.type === 'text')
+            .map((item) => item.text)
+            .filter(Boolean)
+            .join('; ')
+          throw new Error(detail || `Plugin runtime server "${serverName}" permission check failed`)
+        }
+        return result
+      } finally {
+        if (
+          (shouldFreshRestart || !wasRunningBefore) &&
+          !this.hasActiveServerCalls(serverName) &&
+          this.pluginOwnership.stopServer &&
+          this.serverManager.getClient(serverName)
+        ) {
+          await this.pluginOwnership.stopServer(serverName).catch((error) => {
+            logger.warn(
+              `[MCP] Failed to stop idle plugin runtime "${serverName}" after ${toolName}:`,
+              error
+            )
+          })
+        }
       }
-      return result
     } finally {
-      if (
-        (shouldFreshRestart || !wasRunningBefore) &&
-        !this.hasActiveServerCalls(serverName) &&
-        this.pluginOwnership.stopServer &&
-        this.serverManager.getClient(serverName)
-      ) {
-        await this.pluginOwnership.stopServer(serverName).catch((error) => {
-          logger.warn(
-            `[MCP] Failed to stop idle plugin runtime "${serverName}" after ${toolName}:`,
-            error
-          )
-        })
+      releaseQueue()
+      if (this.permissionOperationQueues.get(serverName) === queueTail) {
+        this.permissionOperationQueues.delete(serverName)
       }
     }
   }
@@ -1498,6 +1519,8 @@ export class ToolManager {
       }
       return
     }
+    // Hold an activity slot before the parent click releases its own so a fresh permission probe cannot stop the helper mid-preview.
+    this.beginServerCall(input.client.serverName)
     void this.captureComputerUsePreviewSnapshot(input.client, snapshotCall, input.signal, scope)
   }
 
@@ -1551,6 +1574,8 @@ export class ToolManager {
       if (started) {
         this.notifyComputerUsePreview('failed', call, error)
       }
+    } finally {
+      this.endServerCall(client.serverName)
     }
   }
 

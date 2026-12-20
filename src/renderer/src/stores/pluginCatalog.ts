@@ -21,6 +21,7 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
   let pluginMutationVersion = 0
   let remoteMutationVersion = 0
   let ocrRefreshVersion = 0
+  let freefallPermissionsRefreshVersion = 0
 
   const getPlugin = (pluginId: string): PluginListItem | null =>
     plugins.value.find((plugin) => plugin.id === pluginId) ?? null
@@ -165,8 +166,25 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
     return true
   }
 
-  const setFreefallPermissions = (snapshot: FreefallPermissionsSnapshot | null) => {
+  const beginFreefallPermissionsRefresh = (): number => {
+    freefallPermissionsRefreshVersion += 1
+    return freefallPermissionsRefreshVersion
+  }
+
+  const replaceFreefallPermissions = (
+    snapshot: FreefallPermissionsSnapshot,
+    version: number
+  ): boolean => {
+    if (version !== freefallPermissionsRefreshVersion) {
+      return false
+    }
     freefallPermissions.value = snapshot
+    return true
+  }
+
+  const clearFreefallPermissions = () => {
+    freefallPermissionsRefreshVersion += 1
+    freefallPermissions.value = null
   }
 
   return {
@@ -193,6 +211,8 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
     beginOcrRefresh,
     replaceOcrStatus,
     markOcrStatusRefreshFailed,
-    setFreefallPermissions
+    beginFreefallPermissionsRefresh,
+    replaceFreefallPermissions,
+    clearFreefallPermissions
   }
 })
