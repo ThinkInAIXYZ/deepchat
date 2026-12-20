@@ -123,6 +123,7 @@ export const GENERATED_ICON_WHITELIST: Record<GeneratedIconCollectionKey, readon
     'github',
     'globe',
     'globe-2',
+    'grip-horizontal',
     'grip-vertical',
     'hammer',
     'hand',

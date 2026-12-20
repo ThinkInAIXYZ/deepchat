@@ -50,6 +50,7 @@ export default defineConfig({
           index: resolve('src/preload/index.ts'),
           splash: resolve('src/preload/splash-preload.ts'),
           floating: resolve('src/preload/floating-preload.ts'),
+          permissionGuide: resolve('src/preload/permission-guide-preload.ts'),
           browserOverlay: resolve('src/preload/browser-overlay-preload.ts'),
           pluginSettings: resolve('src/preload/plugin-settings-preload.ts')
         }
@@ -108,6 +109,7 @@ export default defineConfig({
           index: resolve('src/renderer/index.html'),
           browserOverlay: resolve('src/renderer/browser-overlay/index.html'),
           floating: resolve('src/renderer/floating/index.html'),
+          permissionGuide: resolve('src/renderer/permission-guide/index.html'),
           splash: resolve('src/renderer/splash/index.html'),
           settings: resolve('src/renderer/settings/index.html')
         }

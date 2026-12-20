@@ -2914,6 +2914,106 @@
       "readyOnDemand": "Sẵn sàng theo yêu cầu",
       "quarantined": "Đã cách ly",
       "error": "Lỗi"
+    },
+    "testingRuntime": "Testing...",
+    "retryingRuntime": "Retrying...",
+    "runtimeTestPassed": "Runtime test passed: signature verification and MCP handshake succeeded",
+    "runtimeTestFailed": "Runtime test failed: {error}",
+    "runtimeTestMeta": "{ms} ms · {time}",
+    "freefallPermissions": {
+      "title": "macOS Permissions",
+      "checkedAfterEnable": "Checked after enabling",
+      "checking": "Checking...",
+      "checkingButton": "Checking",
+      "recheck": "Re-check",
+      "checkFailedBadge": "Check failed",
+      "allReadyBadge": "3/3 Ready",
+      "progressBadge": "{granted}/3 granted · {missing} needed",
+      "catalogMissingBadge": "{missing}/3 needed",
+      "stepTag": "Step {current}/{total}",
+      "openSettings": "Open settings",
+      "noActionNeeded": "Done",
+      "revealInFinder": "Reveal in Finder",
+      "hintProtectionOverride": "Authorize DeepChat Freefall (on macOS 27.3+, use System & App Protection Override, not Accessibility). Status refreshes automatically when you return.",
+      "hintDeviceControl": "Authorize DeepChat Freefall (under Device Control and Data Access). Status refreshes automatically when you return.",
+      "hintLegacy": "Authorize DeepChat Freefall in System Settings. Status refreshes automatically when you return.",
+      "runtimeScopeNote": "Test runtime only verifies helper integrity and on-demand MCP communication; it does not replace macOS permissions above.",
+      "runtimeOkButMissingPermissions": "Runtime communication passed, but {missing} macOS permission(s) are still missing above.",
+      "states": {
+        "pendingEnable": "Not enabled",
+        "checking": "Checking",
+        "granted": "Granted",
+        "missing": "Missing",
+        "unknown": "Unknown"
+      },
+      "items": {
+        "screenRecording": {
+          "name": "Screen & System Audio Recording",
+          "shortName": "Screen",
+          "purpose": "Capture target window frames so the assistant can observe the UI"
+        },
+        "accessibility": {
+          "names": {
+            "legacy": "Accessibility",
+            "deviceControl": "Device Control and Data Access",
+            "protectionOverride": "System & App Protection Override"
+          },
+          "shortNames": {
+            "legacy": "Accessibility",
+            "deviceControl": "Device Control",
+            "protectionOverride": "Override"
+          },
+          "purpose": "Send clicks, scrolling, shortcuts, and text input to target windows"
+        },
+        "inputMonitoring": {
+          "name": "Input Monitoring",
+          "shortName": "Input",
+          "purpose": "Detect your mouse or keyboard input and automatically pause the assistant"
+        }
+      },
+      "guide": {
+        "title": "Freefall Permission Guide",
+        "closeAriaLabel": "Close floating permission guide",
+        "switchAriaLabel": "Switch permission guide",
+        "pathAriaLabel": "System Settings path",
+        "systemSettings": "System Settings",
+        "privacyAndSecurity": "Privacy & Security",
+        "finderPrompt": "Cannot find DeepChat Freefall?",
+        "openThisSettings": "Open pane",
+        "verifyEnabled": "Verify now",
+        "returnToApp": "Return to DeepChat",
+        "doneTitle": "All 3 macOS permissions are ready",
+        "doneDescription": "You can now use Freefall in chat to inspect and control windows.",
+        "avoidAccessibility273": "On macOS 27.3+, do not use Accessibility — it is reserved for screen readers and assistive apps.",
+        "feedbackAllReady": "All 3 permissions are now granted.",
+        "feedbackGrantedNext": "{name} is granted. Moved to the next item.",
+        "feedbackStillMissing": "{name} is still not detected. Make sure DeepChat Freefall is enabled and try again.",
+        "steps": {
+          "screenRecording": {
+            "step1": "Find DeepChat Freefall in the list (or click + at the bottom left if missing).",
+            "step2": "Turn the switch on. If macOS asks to quit and reopen, choose Later or allow restarting the helper."
+          },
+          "accessibility": {
+            "legacy": {
+              "step1": "Open the Accessibility list.",
+              "step2": "Find DeepChat Freefall and turn the switch on (or click + at the bottom left to add it)."
+            },
+            "deviceControl": {
+              "step1": "Open the Device Control and Data Access list.",
+              "step2": "Find DeepChat Freefall and turn the switch on (or click + at the bottom left to add it)."
+            },
+            "protectionOverride": {
+              "step1": "If System Settings stays on Privacy & Security, click System & App Protection Override.",
+              "step2": "Click + at the bottom left, then pick DeepChat Freefall from Recent Requests or the app list.",
+              "step3": "Allow System Protection Override (or select target apps) and authenticate with your password."
+            }
+          },
+          "inputMonitoring": {
+            "step1": "Find DeepChat Freefall in the list (or click + at the bottom left if missing).",
+            "step2": "Turn the switch on so Freefall pauses whenever you take over with mouse or keyboard."
+          }
+        }
+      }
     }
   },
   "controlCenter": {

@@ -3070,7 +3070,107 @@
     "emptyTitle": "No built-in plugins available",
     "emptyDescription": "This platform has no built-in official plugins in this DeepChat version.",
     "installFromFile": "Choose .dcplugin",
-    "openRelease": "GitHub Release"
+    "openRelease": "GitHub Release",
+    "testingRuntime": "測試中...",
+    "retryingRuntime": "重試中...",
+    "runtimeTestPassed": "執行階段測試通過：簽章完整性驗證與 MCP 握手正常",
+    "runtimeTestFailed": "執行階段測試失敗：{error}",
+    "runtimeTestMeta": "{ms} ms · {time}",
+    "freefallPermissions": {
+      "title": "macOS 權限",
+      "checkedAfterEnable": "啟用後自動檢查",
+      "checking": "正在檢查...",
+      "checkingButton": "檢查中",
+      "recheck": "重新檢查",
+      "checkFailedBadge": "檢查失敗",
+      "allReadyBadge": "3/3 已就緒",
+      "progressBadge": "{granted}/3 已開啟 · 待授權 {missing} 項",
+      "catalogMissingBadge": "待授權 {missing}/3",
+      "stepTag": "第 {current}/{total} 步",
+      "openSettings": "去開啟",
+      "noActionNeeded": "無需操作",
+      "revealInFinder": "在 Finder 中顯示",
+      "hintProtectionOverride": "請為 DeepChat Freefall 授權（macOS 27.3+ 請進入「系統與App保護覆蓋」，不要進入「輔助使用」），切回視窗後自動複檢。",
+      "hintDeviceControl": "請為 DeepChat Freefall 授權（請進入「裝置控制和資料存取」），切回視窗後自動複檢。",
+      "hintLegacy": "請為 DeepChat Freefall 授權，切回視窗後自動複檢。",
+      "runtimeScopeNote": "「測試執行階段」僅驗證助手簽章與按需啟動通訊，無法取代上方的 macOS 系統權限。",
+      "runtimeOkButMissingPermissions": "執行階段通訊正常，但仍有 {missing} 項 macOS 權限未開啟，請先完成上方授權。",
+      "states": {
+        "pendingEnable": "待啟用",
+        "checking": "檢查中",
+        "granted": "已開啟",
+        "missing": "未開啟",
+        "unknown": "未知"
+      },
+      "items": {
+        "screenRecording": {
+          "name": "螢幕錄影與系統音訊錄製",
+          "shortName": "螢幕錄影",
+          "purpose": "擷取目標視窗畫面，供助手觀察介面狀態"
+        },
+        "accessibility": {
+          "names": {
+            "legacy": "輔助使用",
+            "deviceControl": "裝置控制和資料存取",
+            "protectionOverride": "系統與App保護覆蓋"
+          },
+          "shortNames": {
+            "legacy": "輔助使用",
+            "deviceControl": "裝置控制",
+            "protectionOverride": "保護覆蓋"
+          },
+          "purpose": "向目標視窗傳送點擊、捲動、快捷鍵與文字輸入"
+        },
+        "inputMonitoring": {
+          "name": "輸入監控",
+          "shortName": "輸入監控",
+          "purpose": "偵測你在目標視窗的鍵鼠操作並自動暫停助手"
+        }
+      },
+      "guide": {
+        "title": "Freefall 權限引導",
+        "closeAriaLabel": "關閉懸浮引導視窗",
+        "switchAriaLabel": "切換權限說明",
+        "pathAriaLabel": "系統設定路徑",
+        "systemSettings": "系統設定",
+        "privacyAndSecurity": "隱私權與安全性",
+        "finderPrompt": "清單中找不到 DeepChat Freefall？",
+        "openThisSettings": "開啟此設定",
+        "verifyEnabled": "我已開啟，檢查",
+        "returnToApp": "返回 DeepChat",
+        "doneTitle": "3 項 macOS 權限已全部就緒",
+        "doneDescription": "現在可以直接在對話中使用 Freefall 擷取並操作視窗。",
+        "avoidAccessibility273": "macOS 27.3+ 請勿進入「輔助使用」，該入口僅限螢幕閱讀器等官方指定 App。",
+        "feedbackAllReady": "3 項權限已全部開啟。",
+        "feedbackGrantedNext": "已偵測到「{name}」已開啟，已切換至下一項。",
+        "feedbackStillMissing": "尚未偵測到「{name}」開啟，請確認勾選的是 DeepChat Freefall 後再試。",
+        "steps": {
+          "screenRecording": {
+            "step1": "在右側清單中找到 DeepChat Freefall（未出現時點左下角 +）",
+            "step2": "開啟右側開關；若系統提示結束並重新開啟，點「稍後」或允許重啟助手即可"
+          },
+          "accessibility": {
+            "legacy": {
+              "step1": "進入「輔助使用」清單。",
+              "step2": "找到 DeepChat Freefall 並開啟右側開關（未出現時點左下角 + 新增）。"
+            },
+            "deviceControl": {
+              "step1": "進入「裝置控制和資料存取」清單。",
+              "step2": "找到 DeepChat Freefall 並開啟右側開關（未出現時點左下角 + 新增）。"
+            },
+            "protectionOverride": {
+              "step1": "若停留在隱私權首頁，請先點進「系統與App保護覆蓋」。",
+              "step2": "點擊左下角 +，在「最近請求」或清單中選取 DeepChat Freefall。",
+              "step3": "允許「覆蓋系統保護」（或依需求選取目標 App），輸入登入密碼確認。"
+            }
+          },
+          "inputMonitoring": {
+            "step1": "在右側清單中找到 DeepChat Freefall（未出現時點左下角 +）",
+            "step2": "開啟右側開關，用於在你手動操作鍵鼠時自動暫停助手"
+          }
+        }
+      }
+    }
   },
   "controlCenter": {
     "groups": {

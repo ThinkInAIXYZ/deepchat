@@ -34,6 +34,7 @@ const rendererRoots = [
   'src/renderer/src',
   'src/renderer/settings',
   'src/renderer/floating',
+  'src/renderer/permission-guide',
   'src/renderer/splash'
 ].map((sourcePath) => path.join(repoRoot, sourcePath))
 
