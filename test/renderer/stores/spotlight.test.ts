@@ -106,13 +106,14 @@ const setupStore = async (options?: {
     providerStore,
     sessionStore,
     pageRouterStore,
+    sessionClient,
     settingsClient,
     router
   }
 }
 
 describe('spotlightStore new-chat action', () => {
-  it('searches sessions only and excludes message hits', async () => {
+  it('lists a session once when its title and a message match', async () => {
     const { store } = await setupStore({
       historyHits: [
         {
@@ -153,6 +154,72 @@ describe('spotlightStore new-chat action', () => {
         })
       ])
     )
+  })
+
+  // Hits as SessionHistorySearch returns them: whole-token matches first, then substring matches
+  it.each([
+    ['天气', ['天气 怎么样', '北京天气预报怎么样？', '今天天气很好']],
+    ['deploy', ['deploy the app', 'redeploy please', 'our deployment failed']]
+  ])('lists every session with a message that contains %s', async (query, snippets) => {
+    const { store } = await setupStore({
+      historyHits: snippets.map((snippet, index) => ({
+        kind: 'message',
+        sessionId: `session-${index}`,
+        messageId: `message-${index}`,
+        title: 'New Chat',
+        role: 'user',
+        snippet,
+        updatedAt: 10 - index
+      }))
+    })
+
+    store.setOpen(true)
+    store.setQuery(query)
+    await flushPromises()
+
+    expect(store.results.value.map(({ id, kind, snippet }) => ({ id, kind, snippet }))).toEqual(
+      snippets.map((snippet, index) => ({
+        id: `session:session-${index}`,
+        kind: 'session',
+        snippet
+      }))
+    )
+  })
+
+  it('puts title matches first and lists a session with many matching messages once', async () => {
+    const message = (sessionId: string, index: number, updatedAt: number) => ({
+      kind: 'message',
+      sessionId,
+      messageId: `${sessionId}-${index}`,
+      title: 'New Chat',
+      role: 'user',
+      snippet: `deploy ${index}`,
+      updatedAt
+    })
+    const { store, sessionClient } = await setupStore({
+      historyHits: [
+        ...Array.from({ length: 20 }, (_, index) => message('chatty', index, 100)),
+        message('other', 0, 50),
+        {
+          kind: 'session',
+          sessionId: 'titled',
+          title: 'How to deploy',
+          projectDir: null,
+          updatedAt: 1
+        }
+      ]
+    })
+
+    store.setOpen(true)
+    store.setQuery('deploy')
+    await flushPromises()
+
+    expect(sessionClient.searchHistory).toHaveBeenCalledWith('deploy', { limit: 50 })
+    expect(store.results.value.map((item) => [item.sessionId, item.snippet])).toEqual([
+      ['titled', undefined],
+      ['chatty', 'deploy 0'],
+      ['other', 'deploy 0']
+    ])
   })
 
   it('reruns an active query when provider matches change', async () => {
