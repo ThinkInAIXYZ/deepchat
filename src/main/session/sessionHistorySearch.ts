@@ -129,10 +129,15 @@ export class SessionHistorySearch {
       normalizedQuery,
       documentLimit
     )
+    // FTS matches whole tokens only, and a run of Chinese text is one token, so a few FTS rows do
+    // not mean that every match was found. LIKE rows have rank 0 and sort after the FTS rows.
     const candidateRows =
-      ftsRows.length > 0
-        ? ftsRows
-        : this.database.deepchatSearchDocumentsTable.searchLike(normalizedQuery, documentLimit)
+      ftsRows.length < documentLimit
+        ? [
+            ...ftsRows,
+            ...this.database.deepchatSearchDocumentsTable.searchLike(normalizedQuery, documentLimit)
+          ]
+        : ftsRows
 
     if (candidateRows.length > 0) {
       const hits = candidateRows

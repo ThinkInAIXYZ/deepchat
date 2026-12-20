@@ -108,11 +108,39 @@ describe('SessionHistorySearch', () => {
     const hits = await fixture.service.search(' Release ', { limit: 99 })
 
     expect(fixture.searchFts).toHaveBeenCalledWith('release', 200)
-    expect(fixture.searchLike).not.toHaveBeenCalled()
     expect(hits).toHaveLength(2)
     expect(hits[0]).toMatchObject({ kind: 'session', sessionId: 'session-1' })
     expect(hits[1]).toMatchObject({ kind: 'message', messageId: 'message-1' })
     expect((hits[1] as { snippet: string }).snippet).toMatch(/^….*release.*…$/)
+  })
+
+  it('adds substring matches after the whole-token FTS matches', async () => {
+    const fixture = createFixture()
+    const row = (id: string, content: string, updatedAt: number, rank: number) => ({
+      document_kind: 'message',
+      session_id: 'session-1',
+      message_id: id,
+      role: 'user',
+      title: 'Chat',
+      content,
+      updated_at: updatedAt,
+      rank
+    })
+    // FTS5 indexes a run of Chinese characters as one token, so it only finds the spaced text
+    fixture.searchFts.mockReturnValue([row('token', '天气 怎么样', 1, -0.5)])
+    fixture.searchLike.mockReturnValue([
+      row('newer', '北京天气预报', 3, 0),
+      row('older', '今天天气很好', 2, 0),
+      row('token', '天气 怎么样', 1, 0)
+    ])
+
+    const hits = await fixture.service.search('天气')
+
+    expect(hits.map((hit) => hit.kind === 'message' && hit.messageId)).toEqual([
+      'token',
+      'newer',
+      'older'
+    ])
   })
 
   it('uses the default limit and orders equal-score legacy hits by updatedAt descending', async () => {
