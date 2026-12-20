@@ -906,6 +906,9 @@ export class WorkspaceService implements WorkspaceServicePort {
 
     try {
       const output = await this.runGitCommand(workspacePath, [
+        // Keep non-ASCII file names literal instead of C-style octal escapes.
+        '-c',
+        'core.quotePath=false',
         'status',
         '--porcelain=v1',
         '--branch'

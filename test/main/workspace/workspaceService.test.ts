@@ -320,6 +320,47 @@ describe('WorkspaceService watchers', () => {
   })
 })
 
+describe('WorkspaceService git status', () => {
+  let workspacePath: string
+  let service: WorkspaceService
+
+  beforeEach(async () => {
+    const { execFile, execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    execFileMock.mockReset()
+    execFileMock.mockImplementation(
+      (file: string, args: string[], options: object, callback: (...result: unknown[]) => void) => {
+        execFile(file, args, { ...options, encoding: 'utf8' }, (error, stdout, stderr) =>
+          callback(error && Object.assign(error, { stdout }), { stdout, stderr })
+        )
+      }
+    )
+    workspacePath = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-git-')))
+    execFileSync('git', ['init', '--quiet'], { cwd: workspacePath })
+    execFileSync('git', ['config', 'core.quotePath', 'true'], { cwd: workspacePath })
+    service = new WorkspaceService({} as never, createFakeWatcherService().service)
+    await service.registerWorkspace(workspacePath)
+  })
+
+  afterEach(async () => {
+    await service.destroy()
+    fs.rmSync(workspacePath, { recursive: true, force: true })
+  })
+
+  it('reports and diffs files with non-ASCII names', async () => {
+    const filePath = path.join(workspacePath, '文档.md')
+    fs.writeFileSync(filePath, 'hello\n')
+
+    const state = await service.getGitStatus(workspacePath)
+    expect(state?.changes).toEqual([
+      expect.objectContaining({ relativePath: '文档.md', path: filePath })
+    ])
+
+    const diff = await service.getGitDiff(workspacePath, filePath)
+    expect(diff?.unstaged).toContain('+hello')
+  })
+})
+
 describe('WorkspaceService readFilePreview', () => {
   let workspacePath: string
 
