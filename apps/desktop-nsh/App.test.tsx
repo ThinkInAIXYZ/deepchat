@@ -100,6 +100,8 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
   await app.press('text:Discard')
   await app.waitUntil(() => app.shows('id:mcp-global-switch'))
   expect(app.shows('id:mcp-add-server-btn')).toBe(true)
+  expect(app.shows('id:mcp-server-detail-panel')).toBe(true)
+  expect(app.shows('id:mcp-detail-command-input')).toBe(true)
 
   // Verify M08 advanced settings pages (Memory content-free diagnostics + Dashboard Plot)
   await app.press('id:settings-nav-memory')
