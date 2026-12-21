@@ -1,3 +1,5 @@
+import type { LLM_PROVIDER } from '@shared/types/provider'
+
 export const TOPXAI_BASE_URL = 'https://api.topxai.xyz/v1'
 export const LUNOMI_BASE_URL = 'https://api.lunomi.io/v1'
 
@@ -10,6 +12,30 @@ export type ProviderTransportKind =
   | 'gemini'
   | 'vertex'
   | 'aws-bedrock'
+
+export function normalizeNewApiOpenAIBaseUrl(
+  provider: Pick<LLM_PROVIDER, 'id' | 'custom' | 'baseUrl'>
+): string {
+  const baseUrl = provider.baseUrl?.trim()
+  if (!baseUrl || /^\/(?:v1|v1beta\d*)?\/*$/i.test(baseUrl)) {
+    if (provider.id === 'new-api' && !provider.custom) return 'https://www.newapi.ai/v1'
+    throw new Error('New API gateway URL is required')
+  }
+
+  const url = new URL(baseUrl)
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('Invalid New API gateway URL')
+  }
+  const prefix = url.pathname.replace(/\/+$/, '').replace(/\/(?:v1|v1beta\d*)$/i, '')
+  url.pathname = `${prefix}/v1`
+  return url.toString()
+}
 
 export function normalizeGeminiBaseUrl(baseUrl: string | undefined): string {
   const normalized = (baseUrl || '').trim().replace(/\/+$/, '')

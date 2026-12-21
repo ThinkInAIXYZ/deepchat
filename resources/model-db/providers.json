@@ -827,6 +827,58 @@
           "release_date": "2026-08-14",
           "last_updated": "2026-08-14",
           "type": "chat"
+        },
+        {
+          "id": "mistral-5-nano",
+          "name": "Mistral 5 Nano",
+          "display_name": "Mistral 5 Nano",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 256000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "open_weights": true,
+          "release_date": "2026-12-17",
+          "type": "chat"
+        },
+        {
+          "id": "mistral-5-flash",
+          "name": "Mistral 5 Flash",
+          "display_name": "Mistral 5 Flash",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 256000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "open_weights": true,
+          "release_date": "2026-12-17",
+          "type": "chat"
         }
       ]
     },
@@ -9487,7 +9539,27 @@
             ]
           },
           "limit": {
-            "context": 1040000
+            "context": 1048576
+          },
+          "tool_call": true,
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "accounts/fireworks/models/minimax-m4",
+          "name": "MiniMax M4",
+          "display_name": "MiniMax M4",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
           },
           "tool_call": true,
           "attachment": true,
@@ -16077,6 +16149,36 @@
           "release_date": "2026-11-10",
           "last_updated": "2026-11-10",
           "type": "chat"
+        },
+        {
+          "id": "deepseek-v4-1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "minimax-m4-highspeed",
+          "name": "MiniMax-M4-Highspeed",
+          "display_name": "MiniMax-M4-Highspeed",
+          "limit": {
+            "context": 1000000,
+            "output": 262144
+          },
+          "type": "chat"
         }
       ]
     },
@@ -17159,6 +17261,45 @@
       "api": "https://api.minimax.io/anthropic/v1",
       "doc": "https://platform.minimax.io/docs/guides/quickstart",
       "models": [
+        {
+          "id": "MiniMax-M4-Highspeed",
+          "name": "MiniMax-M4-Highspeed",
+          "display_name": "MiniMax-M4-Highspeed",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 256000
+          },
+          "temperature": false,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "type": "chat"
+        },
         {
           "id": "MiniMax-M2.5",
           "name": "MiniMax-M2.5",
@@ -21895,6 +22036,49 @@
             "supported": false
           },
           "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "gemini-helium",
+          "name": "Gemini Helium",
+          "display_name": "Gemini Helium",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
           "type": "chat"
         }
       ]
@@ -30704,6 +30888,30 @@
           "release_date": "2026-08-07",
           "last_updated": "2026-08-07",
           "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
         }
       ]
     },
@@ -30887,6 +31095,49 @@
       "api": "https://api.kilo.ai/api/gateway",
       "doc": "https://kilo.ai",
       "models": [
+        {
+          "id": "google/gemini-helium",
+          "name": "Google: Gemini Helium",
+          "display_name": "Google: Gemini Helium",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
+          "type": "chat"
+        },
         {
           "id": "tngtech/deepseek-r1t2-chimera",
           "name": "TNG: DeepSeek R1T2 Chimera",
@@ -76078,6 +76329,15 @@
           "release_date": "2026-04-07",
           "last_updated": "2026-04-07",
           "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "limit": {
+            "context": 1048576
+          },
+          "type": "chat"
         }
       ]
     },
@@ -82561,6 +82821,48 @@
           "open_weights": true,
           "release_date": "2026-07-16",
           "last_updated": "2026-07-16",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214-Fast",
+          "name": "DeepSeek V4.1 Flash 1214 Fast",
+          "display_name": "DeepSeek V4.1 Flash 1214 Fast",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          },
+          "attachment": true,
           "type": "chat"
         }
       ]
@@ -95292,6 +95594,30 @@
           "release_date": "2025-04-30",
           "last_updated": "2025-04-30",
           "type": "chat"
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "display_name": "GPT-6.3 Astra",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
         }
       ]
     },
@@ -99053,6 +99379,28 @@
           "open_weights": false,
           "release_date": "2026-06-02",
           "last_updated": "2026-06-02",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
           "type": "chat"
         }
       ]
@@ -114804,14 +115152,16 @@
           "modalities": {
             "input": [
               "text",
-              "image"
+              "image",
+              "pdf"
             ],
             "output": [
               "text"
             ]
           },
           "limit": {
-            "context": 1048576
+            "context": 1048576,
+            "output": 262144
           },
           "temperature": true,
           "tool_call": true,
@@ -114828,6 +115178,249 @@
               ]
             }
           },
+          "type": "chat"
+        },
+        {
+          "id": "juice/juice-1",
+          "name": "Juice 1",
+          "display_name": "Juice 1",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 32000,
+            "output": 32000
+          },
+          "temperature": true,
+          "tool_call": false,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-16",
+          "last_updated": "2026-12-16",
+          "type": "chat"
+        },
+        {
+          "id": "mistral/mistral-5-flash",
+          "name": "Mistral 5 Flash",
+          "display_name": "Mistral 5 Flash",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "open_weights": true,
+          "release_date": "2026-12-17",
+          "last_updated": "2026-12-17",
+          "type": "chat"
+        },
+        {
+          "id": "mistral/mistral-5-nano",
+          "name": "Mistral 5 Nano",
+          "display_name": "Mistral 5 Nano",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "open_weights": true,
+          "release_date": "2026-12-17",
+          "last_updated": "2026-12-17",
+          "type": "chat"
+        },
+        {
+          "id": "quiverai/arrow-2.5",
+          "name": "Arrow 2.5",
+          "display_name": "Arrow 2.5",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-15",
+          "last_updated": "2026-12-15",
+          "type": "chat"
+        },
+        {
+          "id": "quiverai/arrow-2.5-telos",
+          "name": "Arrow 2.5 Telos",
+          "display_name": "Arrow 2.5 Telos",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 125000
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-15",
+          "last_updated": "2026-12-15",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214-fast",
+          "name": "DeepSeek V4.1 Flash 1214 Fast",
+          "display_name": "DeepSeek V4.1 Flash 1214 Fast",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "none",
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": true,
+          "knowledge": "2025-05",
+          "release_date": "2026-12-14",
+          "last_updated": "2026-12-14",
+          "type": "chat"
+        },
+        {
+          "id": "google/gemini-helium",
+          "name": "Gemini Helium",
+          "display_name": "Gemini Helium",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 1048576
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
           "type": "chat"
         }
       ]
@@ -128916,6 +129509,36 @@
           "release_date": "2026-06-02",
           "last_updated": "2026-06-02",
           "type": "chat"
+        },
+        {
+          "id": "muse-ember-1.1",
+          "name": "Muse Ember 1.1",
+          "display_name": "Muse Ember 1.1",
+          "limit": {
+            "context": 1048576,
+            "output": 270000
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4.1-flash-fast",
+          "name": "DeepSeek V4.1 Flash 1214 Fast",
+          "display_name": "DeepSeek V4.1 Flash 1214 Fast",
+          "limit": {
+            "context": 1000000,
+            "output": 384000
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "type": "chat"
         }
       ]
     },
@@ -129520,6 +130143,15 @@
           "knowledge": "2026-05",
           "release_date": "2026-12-01",
           "last_updated": "2026-12-01",
+          "type": "chat"
+        },
+        {
+          "id": "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "limit": {
+            "context": 524288
+          },
           "type": "chat"
         }
       ]
@@ -159974,6 +160606,117 @@
             }
           },
           "type": "chat"
+        },
+        {
+          "id": "muse-ember-1.1",
+          "name": "Muse Ember 1.1",
+          "display_name": "Muse Ember 1.1",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 524288
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "mistral-5-flash",
+          "name": "Mistral 5 Flash",
+          "display_name": "Mistral 5 Flash",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "mistral-5-nano",
+          "name": "Mistral 5 Nano",
+          "display_name": "Mistral 5 Nano",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "gemini-helium",
+          "name": "Gemini Helium",
+          "display_name": "Gemini Helium",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "audio"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
+          "type": "chat"
         }
       ]
     },
@@ -162789,6 +163532,48 @@
           "open_weights": false,
           "release_date": "2026-08-26",
           "last_updated": "2026-08-26",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214-fast",
+          "name": "DeepSeek V4.1 Flash 1214 Fast",
+          "display_name": "DeepSeek V4.1 Flash 1214 Fast",
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214-spot",
+          "name": "DeepSeek V4.1 Flash 1214 Spot",
+          "display_name": "DeepSeek V4.1 Flash 1214 Spot",
+          "limit": {
+            "context": 1048576
+          },
           "type": "chat"
         }
       ]
@@ -168940,6 +169725,41 @@
           "release_date": "2025-08-05",
           "last_updated": "2025-08-05",
           "type": "chat"
+        },
+        {
+          "id": "inkling-2-small",
+          "name": "Inkling 2 Small",
+          "display_name": "Inkling 2 Small",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": true,
+          "type": "chat"
         }
       ]
     },
@@ -172645,6 +173465,74 @@
           "open_weights": false,
           "release_date": "2026-06-15",
           "last_updated": "2026-06-15",
+          "type": "chat"
+        },
+        {
+          "id": "fugu-max",
+          "name": "Fugu Max v2",
+          "display_name": "Fugu Max v2",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-15",
+          "last_updated": "2026-12-15",
+          "type": "chat"
+        },
+        {
+          "id": "fugu-max-v2.0",
+          "name": "Fugu Max v2",
+          "display_name": "Fugu Max v2",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-15",
+          "last_updated": "2026-12-15",
           "type": "chat"
         }
       ]
@@ -179523,6 +180411,25 @@
           "knowledge": "2024-06",
           "release_date": "2025-10-29",
           "last_updated": "2025-10-29",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4-1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          },
+          "tool_call": true,
           "type": "chat"
         }
       ]
@@ -186411,6 +187318,29 @@
           "open_weights": true,
           "release_date": "2026-10-05",
           "last_updated": "2026-10-05",
+          "type": "chat"
+        },
+        {
+          "id": "qwen/qwen4-35b-a3b",
+          "name": "Qwen4 35B-A3B",
+          "display_name": "Qwen4 35B-A3B",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
           "type": "chat"
         }
       ]
@@ -196087,7 +197017,8 @@
               "text",
               "image",
               "video",
-              "pdf"
+              "pdf",
+              "audio"
             ],
             "output": [
               "text"
@@ -196602,6 +197533,84 @@
           "open_weights": false,
           "release_date": "2026-09-15",
           "last_updated": "2026-09-15",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4-1-flash-261214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 393216
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4-1-flash-economy-261214",
+          "name": "DeepSeek V4.1 Flash 1214 Economy",
+          "display_name": "DeepSeek V4.1 Flash 1214 Economy",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 393216
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "doubao-seed-2-2-turbo-261215",
+          "name": "Seed 2.2 Turbo",
+          "display_name": "Seed 2.2 Turbo",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "temperature": false,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
           "type": "chat"
         }
       ]
@@ -204274,6 +205283,38 @@
           "open_weights": true,
           "release_date": "2026-10-23",
           "last_updated": "2026-10-23",
+          "type": "chat"
+        },
+        {
+          "id": "databricks-qwen3-next-80b-a3b-instruct",
+          "name": "Qwen3-Next 80B-A3B Instruct",
+          "display_name": "Qwen3-Next 80B-A3B Instruct",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "type": "chat"
+        },
+        {
+          "id": "databricks-qwen35-122b-a10b",
+          "name": "Qwen3.5 122B-A10B",
+          "display_name": "Qwen3.5 122B-A10B",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
           "type": "chat"
         }
       ]
@@ -227635,6 +228676,248 @@
           "release_date": "2026-06-02",
           "last_updated": "2026-06-02",
           "type": "chat"
+        },
+        {
+          "id": "meta/muse-ember-1.1",
+          "name": "Muse Ember 1.1",
+          "display_name": "Muse Ember 1.1",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 524288
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "together-ai/deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214 (Together AI)",
+          "display_name": "DeepSeek V4.1 Flash 1214 (Together AI)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "cloudflare/deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214 (Cloudflare)",
+          "display_name": "DeepSeek V4.1 Flash 1214 (Cloudflare)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "deepinfra/deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214 (DeepInfra)",
+          "display_name": "DeepSeek V4.1 Flash 1214 (DeepInfra)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "alibaba/deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214 (Alibaba Cloud)",
+          "display_name": "DeepSeek V4.1 Flash 1214 (Alibaba Cloud)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "mistral/mistral-5-flash",
+          "name": "Mistral 5 Flash (Mistral AI)",
+          "display_name": "Mistral 5 Flash (Mistral AI)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "mistral/mistral-5-nano",
+          "name": "Mistral 5 Nano (Mistral AI)",
+          "display_name": "Mistral 5 Nano (Mistral AI)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "google-ai-studio/gemini-helium",
+          "name": "Gemini Helium (Google AI Studio)",
+          "display_name": "Gemini Helium (Google AI Studio)",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "audio"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
+          "type": "chat"
+        },
+        {
+          "id": "google-vertex/gemini-helium",
+          "name": "Gemini Helium (Google Vertex AI)",
+          "display_name": "Gemini Helium (Google Vertex AI)",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "audio"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
+          "type": "chat"
         }
       ]
     },
@@ -237524,6 +238807,49 @@
       "doc": "https://docs.edenai.co",
       "models": [
         {
+          "id": "gemini-helium",
+          "name": "Gemini Helium",
+          "display_name": "Gemini Helium",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
+          "type": "chat"
+        },
+        {
           "id": "pixtral-large-2502",
           "name": "Pixtral Large (25.02)",
           "display_name": "Pixtral Large (25.02)",
@@ -246894,6 +248220,48 @@
       "api": "https://nano-gpt.com/api/v1",
       "doc": "https://docs.nano-gpt.com",
       "models": [
+        {
+          "id": "google/gemini-4-helium",
+          "name": "Gemini Helium",
+          "display_name": "Gemini Helium",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
+          "type": "chat"
+        },
         {
           "id": "universal-summarizer",
           "name": "Universal Summarizer",
@@ -296358,6 +297726,28 @@
           "release_date": "2026-06-02",
           "last_updated": "2026-06-02",
           "type": "chat"
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
         }
       ]
     },
@@ -299763,6 +301153,31 @@
           "release_date": "2026-12-14",
           "last_updated": "2026-12-14",
           "type": "chat"
+        },
+        {
+          "id": "zai-org/glm-5.4",
+          "name": "GLM-5.4",
+          "display_name": "GLM-5.4",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 131072
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
         }
       ]
     },
@@ -299773,6 +301188,46 @@
       "api": "https://opencode.ai/inference/openai/v1",
       "doc": "https://opencode.ai/v2/docs/console/models/",
       "models": [
+        {
+          "id": "gemini-helium",
+          "name": "Gemini Helium",
+          "display_name": "Gemini Helium",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "temperature": false,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-18",
+          "last_updated": "2026-12-18",
+          "type": "chat"
+        },
         {
           "id": "gemini-4-argon",
           "name": "Gemini 4 Argon",
@@ -329908,6 +331363,29 @@
           "release_date": "2026-11-10",
           "last_updated": "2026-11-10",
           "type": "chat"
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
         }
       ]
     },
@@ -347392,6 +348870,28 @@
           "release_date": "2026-06-09",
           "last_updated": "2026-06-09",
           "type": "chat"
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          },
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
         }
       ]
     },
@@ -355048,6 +356548,27 @@
           "release_date": "2026-02-14",
           "last_updated": "2026-02-14",
           "type": "chat"
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1024000,
+            "output": 384000
+          },
+          "attachment": true,
+          "type": "chat"
         }
       ]
     },
@@ -361479,6 +363000,29 @@
           },
           "attachment": false,
           "type": "chat"
+        },
+        {
+          "id": "glm-5.2-fast-preview",
+          "name": "GLM-5.2 Fast Preview",
+          "display_name": "GLM-5.2 Fast Preview",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
+          "type": "chat"
         }
       ]
     },
@@ -367769,6 +369313,30 @@
           "knowledge": "2025-03",
           "release_date": "2025-04-30",
           "last_updated": "2025-04-30",
+          "type": "chat"
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "display_name": "GPT-6.3 Astra",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
           "type": "chat"
         }
       ]
@@ -380095,6 +381663,53 @@
             "supported": false
           },
           "attachment": false,
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "display_name": "DeepSeek V4.1 Flash 1214",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 393216
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "glm-5.2-fast-preview",
+          "name": "GLM-5.2 Fast Preview",
+          "display_name": "GLM-5.2 Fast Preview",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true
+          },
           "type": "chat"
         }
       ]
@@ -402013,6 +403628,106 @@
           },
           "attachment": true,
           "last_updated": "2026-12-11T11:26:03Z",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4-1-flash-1214-261214",
+          "name": "deepseek-v4-1-flash-1214-261214",
+          "display_name": "deepseek-v4-1-flash-1214-261214",
+          "modalities": {
+            "input": [
+              "image",
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1024000,
+            "output": 384000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "last_updated": "2026-12-15T12:28:21Z",
+          "type": "chat"
+        },
+        {
+          "id": "deepseek-v4-1-flash-1214-economy-261214",
+          "name": "deepseek-v4-1-flash-1214-economy-261214",
+          "display_name": "deepseek-v4-1-flash-1214-economy-261214",
+          "modalities": {
+            "input": [
+              "image",
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1024000,
+            "output": 384000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "last_updated": "2026-12-15T12:28:21Z",
+          "type": "chat"
+        },
+        {
+          "id": "coze-2-2-turbo-261215",
+          "name": "coze-2-2-turbo-261215",
+          "display_name": "coze-2-2-turbo-261215",
+          "modalities": {
+            "input": [
+              "image",
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1024000,
+            "output": 256000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "last_updated": "2026-12-15T16:28:03Z",
+          "type": "chat"
+        },
+        {
+          "id": "doubao-seed-2-2-turbo-261215",
+          "name": "doubao-seed-2-2-turbo-261215",
+          "display_name": "doubao-seed-2-2-turbo-261215",
+          "modalities": {
+            "input": [
+              "image",
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1024000,
+            "output": 256000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "last_updated": "2026-12-15T16:28:03Z",
           "type": "chat"
         }
       ]
@@ -440596,7 +442311,7 @@
           },
           "limit": {
             "context": 1048576,
-            "output": 393216
+            "output": 943718
           },
           "tool_call": true,
           "reasoning": {
@@ -440618,6 +442333,276 @@
               ]
             }
           },
+          "type": "chat"
+        },
+        {
+          "id": "meta/muse-ember-1.1",
+          "name": "Muse Ember 1.1",
+          "display_name": "Muse Ember 1.1",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video",
+              "audio",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "mistralai/mistral-5-flash",
+          "name": "Mistral: Mistral 5 Flash",
+          "display_name": "Mistral: Mistral 5 Flash",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true,
+            "effort": "high"
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "supported": true,
+              "default_enabled": true,
+              "mode": "effort",
+              "effort": "high",
+              "effort_options": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          },
+          "type": "chat"
+        },
+        {
+          "id": "mistralai/mistral-5-nano",
+          "name": "Mistral: Mistral 5 Nano",
+          "display_name": "Mistral: Mistral 5 Nano",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true,
+            "effort": "high"
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "supported": true,
+              "default_enabled": true,
+              "mode": "effort",
+              "effort": "high",
+              "effort_options": [
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          },
+          "type": "chat"
+        },
+        {
+          "id": "juice/juice-1",
+          "name": "MagicPath: Juice 1",
+          "display_name": "MagicPath: Juice 1",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 32000,
+            "output": 28800
+          },
+          "tool_call": false,
+          "reasoning": {
+            "supported": false
+          },
+          "type": "chat"
+        },
+        {
+          "id": "scaledown/toolcall-fast:free",
+          "name": "ScaleDown: Toolcall Fast (free)",
+          "display_name": "ScaleDown: Toolcall Fast (free)",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 100000,
+            "output": 90000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": false
+          },
+          "type": "chat"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214:batch",
+          "name": "DeepSeek: DeepSeek V4.1 Flash 1214 (batch)",
+          "display_name": "DeepSeek: DeepSeek V4.1 Flash 1214 (batch)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 384000
+          },
+          "tool_call": false,
+          "reasoning": {
+            "supported": true,
+            "default": true,
+            "effort": "high"
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "supported": true,
+              "default_enabled": true,
+              "mode": "effort",
+              "effort": "high",
+              "effort_options": [
+                "none",
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          },
+          "type": "chat"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214:tee",
+          "name": "DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)",
+          "display_name": "DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)",
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true,
+            "effort": "high"
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "supported": true,
+              "default_enabled": true,
+              "mode": "effort",
+              "effort": "high",
+              "effort_options": [
+                "none",
+                "low",
+                "high",
+                "max"
+              ]
+            }
+          },
+          "type": "chat"
+        },
+        {
+          "id": "google/gemini-helium",
+          "name": "Google: Gemini Helium",
+          "display_name": "Google: Gemini Helium",
+          "modalities": {
+            "input": [
+              "audio",
+              "pdf",
+              "image",
+              "text",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true,
+            "default": true,
+            "effort": "medium"
+          },
+          "extra_capabilities": {
+            "reasoning": {
+              "supported": true,
+              "default_enabled": true,
+              "mode": "effort",
+              "effort": "medium",
+              "effort_options": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "attachment": true,
           "type": "chat"
         }
       ]
@@ -468725,8 +470710,79 @@
           "release_date": "2026-04-02",
           "last_updated": "2026-04-02",
           "type": "chat"
+        },
+        {
+          "id": "mistralai/mistral-5-flash",
+          "name": "Mistral: Mistral 5 Flash",
+          "display_name": "Mistral: Mistral 5 Flash",
+          "modalities": {
+            "input": [
+              "image",
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 256000,
+            "output": 256000
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "mistralai/mistral-5-nano",
+          "name": "Mistral: Mistral 5 Nano",
+          "display_name": "Mistral: Mistral 5 Nano",
+          "modalities": {
+            "input": [
+              "image",
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 262144
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "google/gemini-helium",
+          "name": "Google: Gemini Helium",
+          "display_name": "Google: Gemini Helium",
+          "modalities": {
+            "input": [
+              "audio",
+              "file",
+              "image",
+              "text",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 1048576
+          },
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "open_weights": false,
+          "release_date": "2026-12-19",
+          "last_updated": "2026-12-19",
+          "type": "chat"
         }
       ]
     }
-  }
+  },
+  "updated_at": "2026-12-14T11:19:38.626Z",
+  "fetched_at": 1797823097652
 }

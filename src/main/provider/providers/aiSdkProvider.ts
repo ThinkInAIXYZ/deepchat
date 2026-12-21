@@ -30,7 +30,11 @@ import { getGlobalChatGPTAuth } from '../../provider/auth/chatgpt'
 import { CHATGPT_API_BASE_URL } from '../../provider/auth/chatgpt/constants'
 import type { ProviderLocalePort } from '../ports'
 import type { ProviderTransportKind } from '../providerEndpoints'
-import { normalizeAzureBaseUrl, normalizeGeminiBaseUrl } from '../providerEndpoints'
+import {
+  normalizeAzureBaseUrl,
+  normalizeGeminiBaseUrl,
+  normalizeNewApiOpenAIBaseUrl
+} from '../providerEndpoints'
 import {
   resolveAiSdkProviderDefinition,
   type AiSdkCredentialStrategy,
@@ -48,7 +52,6 @@ const GREENPT_RECOMMENDED_MODEL_IDS = [
   'green-rerank'
 ]
 const GREENPT_NON_OPENAI_MODEL_IDS = new Set(['green-s', 'green-s-pro'])
-const DEFAULT_NEW_API_BASE_URL = 'https://www.newapi.ai'
 
 export type RouteDecision = {
   providerKind: ProviderTransportKind
@@ -191,12 +194,6 @@ export class AiSdkProvider extends BaseLLMProvider {
 
   private getRouteStrategy(): AiSdkRouteStrategy {
     return this.definition.routeStrategy ?? 'none'
-  }
-
-  private getNormalizedNewApiHost(): string {
-    const rawBaseUrl = (this.provider.baseUrl || DEFAULT_NEW_API_BASE_URL).trim()
-    const normalizedBaseUrl = rawBaseUrl.replace(/\/+$/, '')
-    return normalizedBaseUrl.replace(/\/(v1|v1beta(?:\d+)?)$/i, '') || DEFAULT_NEW_API_BASE_URL
   }
 
   private getRuntimeProvider(decision: RouteDecision): LLM_PROVIDER {
@@ -1925,9 +1922,9 @@ export class AiSdkProvider extends BaseLLMProvider {
       data?: NewApiModelRecord[]
     }
 
-    const host = this.getNormalizedNewApiHost()
+    const baseUrl = normalizeNewApiOpenAIBaseUrl(this.provider)
     const payload = await this.requestProviderJson<NewApiModelsResponse>(
-      `${host}/v1/models`,
+      `${baseUrl}/models`,
       {
         method: 'GET',
         headers: {

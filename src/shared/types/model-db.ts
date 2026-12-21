@@ -148,6 +148,7 @@ export const ProviderSchema = z.object({
 export type ProviderEntry = z.infer<typeof ProviderSchema>
 
 export const ProviderAggregateSchema = z.object({
+  updated_at: z.string().optional(),
   providers: z.record(z.string(), ProviderSchema)
 })
 
@@ -762,5 +763,9 @@ export function sanitizeAggregate(input: unknown): ProviderAggregate | null {
 
   const keys = Object.keys(sanitizedProviders)
   if (keys.length === 0) return null
-  return { providers: sanitizedProviders }
+  const updatedAt = getString(input, 'updated_at')
+  return {
+    providers: sanitizedProviders,
+    ...(updatedAt && Number.isFinite(Date.parse(updatedAt)) ? { updated_at: updatedAt } : {})
+  }
 }

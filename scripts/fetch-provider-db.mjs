@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const DEFAULT_URL =
   'https://raw.githubusercontent.com/ThinkInAIXYZ/PublicProviderConf/refs/heads/dev/dist/all.json'
-const MAX_PROVIDER_DB_PAYLOAD_BYTES = 10 * 1024 * 1024
+const MAX_PROVIDER_DB_PAYLOAD_BYTES = 16 * 1024 * 1024
 
 const log = (...args) => console.log('[fetch-provider-db]', ...args)
 const warn = (...args) => console.warn('[fetch-provider-db]', ...args)
@@ -140,6 +140,9 @@ export function sanitizeAggregateJson(json) {
   const providers = json.providers
   if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return null
   const out = { providers: {} }
+  if (typeof json.updated_at === 'string' && Number.isFinite(Date.parse(json.updated_at))) {
+    out.updated_at = json.updated_at
+  }
   for (const [key, p] of Object.entries(providers)) {
     if (!p || typeof p !== 'object') continue
     const pid = p.id ?? key
@@ -363,8 +366,16 @@ async function main() {
     return
   }
 
+  // Keep the snapshot stable when a build downloads the same revision again.
   try {
-    await fsp.writeFile(tmpFile, JSON.stringify(sanitized, null, 2))
+    const { fetched_at, ...previous } = JSON.parse(await fsp.readFile(outFile, 'utf-8'))
+    if (Number.isFinite(fetched_at) && JSON.stringify(previous) === JSON.stringify(sanitized)) return
+  } catch {
+    // Replace a missing or unreadable snapshot.
+  }
+
+  try {
+    await fsp.writeFile(tmpFile, JSON.stringify({ ...sanitized, fetched_at: Date.now() }, null, 2))
     try {
       await fsp.rename(tmpFile, outFile)
     } catch (e) {

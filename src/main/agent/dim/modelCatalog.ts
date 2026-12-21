@@ -30,6 +30,7 @@ import {
   normalizeAnthropicBaseUrl,
   normalizeAzureBaseUrl,
   normalizeGeminiBaseUrl,
+  normalizeNewApiOpenAIBaseUrl,
   normalizeOllamaOpenAIBaseUrl
 } from '@/provider/providerEndpoints'
 import { XAI_GROK_API_BASE_URL } from '@/provider/auth/xaiGrok/constants'
@@ -539,6 +540,12 @@ export class DimModelCatalog {
           : '')
     ).replace(/\/+$/, '')
     if (isChatGPT(provider)) baseUrl = CHATGPT_API_BASE_URL
+    if (
+      definition?.routeStrategy === 'new-api' &&
+      (kind === 'openai-compatible' || kind === 'openai-responses')
+    ) {
+      baseUrl = normalizeNewApiOpenAIBaseUrl(provider)
+    }
     if (kind === 'gemini') baseUrl = normalizeGeminiBaseUrl(provider.baseUrl)
     if (kind === 'anthropic' && !baseUrl.endsWith('/messages'))
       baseUrl = normalizeAnthropicBaseUrl(provider.baseUrl)

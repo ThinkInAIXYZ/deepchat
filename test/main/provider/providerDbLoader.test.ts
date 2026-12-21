@@ -133,6 +133,56 @@ describe('ProviderDbLoader', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('uses the bundled catalog offline after upgrading with an older legacy cache', async () => {
+    writeCachedDb(createAggregate(['legacy']))
+    writeMeta({
+      sourceUrl: DEFAULT_PROVIDER_DB_URL,
+      lastUpdated: 100,
+      lastAttemptedAt: 300,
+      ttlHours: 4
+    })
+    writeBuiltInDb({ ...createAggregate(['openai']), fetched_at: 200 })
+    const ProviderDbLoader = await importLoader()
+    const loader = new ProviderDbLoader()
+    loader.setPrivacyModeResolver(() => true)
+    await loader.initialize()
+    expect(loader.getModel('openai', 'openai-model')).toBeDefined()
+  })
+
+  it('keeps the newer catalog across refreshes and restarts', async () => {
+    const older = { ...createAggregate(['older']), updated_at: '2026-12-01T00:00:00Z' }
+    const newer = { ...createAggregate(['newer']), updated_at: '2026-12-14T00:00:00Z' }
+    writeBuiltInDb({ ...newer, fetched_at: 100 })
+    writeCachedDb(older)
+    writeMeta({
+      sourceUrl: DEFAULT_PROVIDER_DB_URL,
+      lastUpdated: Date.now(),
+      etag: '"old"',
+      ttlHours: 4
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(older))
+      .mockResolvedValueOnce(Response.json({ ...newer, ...createAggregate(['latest']) }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ProviderDbLoader = await importLoader()
+    const loader = new ProviderDbLoader()
+    expect((await loader.refreshIfNeeded(true)).status).toBe('not-modified')
+    expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('If-None-Match')
+    expect(loader.getDb()?.providers).toHaveProperty('newer')
+    expect((await loader.refreshIfNeeded(true)).status).toBe('updated')
+    const restarted = new ProviderDbLoader()
+    expect(restarted.getDb()?.providers).toHaveProperty('latest')
+    expect(restarted.getDb()?.updated_at).toBe(newer.updated_at)
+  })
+
+  it('falls back to the cache if the preferred bundle has no valid providers', async () => {
+    writeCachedDb(createAggregate(['cached']))
+    writeBuiltInDb({ providers: {}, fetched_at: 200 })
+    const ProviderDbLoader = await importLoader()
+    expect(new ProviderDbLoader().getDb()?.providers).toHaveProperty('cached')
+  })
+
   it.each([undefined, 1])(
     'redownloads schema %s caches even with an unchanged ETag',
     async (schemaVersion) => {
