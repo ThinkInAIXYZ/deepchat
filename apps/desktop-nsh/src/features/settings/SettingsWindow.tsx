@@ -110,14 +110,15 @@ export function SettingsWindow() {
             )
           }
         >
-          <If when={renderAdvanced()}>{(el) => el()}</If>
-          <If when={!renderAdvanced()}>
-            <EmptyState
-              icon="settings"
-              title="Advanced Settings"
-              description="This section loads automatically when M08 advanced settings module is registered."
-            />
-          </If>
+          <View class="flex-1">
+            {renderAdvanced() ?? (
+              <EmptyState
+                icon="settings"
+                title="Advanced Settings"
+                description="This section loads automatically when M08 advanced settings module is registered."
+              />
+            )}
+          </View>
         </If>
       </View>
 

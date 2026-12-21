@@ -94,4 +94,30 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
   await app.press('text:Discard')
   await app.waitUntil(() => app.shows('id:mcp-global-switch'))
   expect(app.shows('id:mcp-add-server-btn')).toBe(true)
+
+  // Verify M08 advanced settings pages (Memory content-free diagnostics + Dashboard Plot)
+  await app.press('id:settings-nav-memory')
+  await app.waitUntil(() => app.shows('id:memory-health-panel'))
+  expect(app.texts().some((line) => line.includes('Degrade:'))).toBe(true)
+
+  await app.press('id:settings-nav-dashboard')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Token Usage')))
+})
+
+test('opens Plugins & Skills Hub with platform gating and Tape Inspector timeline', async () => {
+  await using app = await open('./App.tsx', { platform: 'macos', width: 1200, height: 800 })
+
+  // Plugins Hub (macOS shows Freefall, hides CUA)
+  await app.press('id:sidebar-plugins-btn')
+  await app.waitUntil(() => app.shows('id:plugins-hub-view'))
+  expect(app.texts().some((line) => line.includes('Freefall'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('DeepChat CUA'))).toBe(false)
+
+  // Close Plugins Hub and open Tape Inspector
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:plugins-hub-view'))
+  await app.press('id:titlebar-inspector-btn')
+  await app.waitUntil(() => app.shows('id:tape-inspector-panel'))
+  await app.press('id:tape-entry-2')
+  expect(app.texts().some((line) => line.includes('context.assembly'))).toBe(true)
 })
