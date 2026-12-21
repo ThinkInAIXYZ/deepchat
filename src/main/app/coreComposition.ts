@@ -4013,9 +4013,11 @@ export async function createCoreComposition(dependencies: {
         createTerminalRoutes({
           terminals: sessionTerminalService,
           isChatWindowContext: (caller) =>
-            caller.windowId !== null &&
-            windowPresenter.getAllWindows().some((window) => window.id === caller.windowId) &&
-            tabPresenter.getWindowType(caller.windowId) === 'chat',
+            shellAdapters.isChatWindowContext
+              ? shellAdapters.isChatWindowContext(caller)
+              : caller.windowId !== null &&
+                windowPresenter.getAllWindows().some((window) => window.id === caller.windowId) &&
+                tabPresenter.getWindowType(caller.windowId) === 'chat',
           isViewingSession: (caller, sessionId) =>
             desktopSessionBinding.getActiveId(caller.webContentsId) === sessionId ||
             sessionLifecycle.ownsDraftSession(sessionId, caller.webContentsId)

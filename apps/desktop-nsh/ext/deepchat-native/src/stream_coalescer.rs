@@ -9,8 +9,10 @@ pub const TERMINAL_FLUSH_BYTES: usize = 64 * 1024;
 struct PendingTerminal {
     seq: u64,
     channel: String,
+    name: String,
     target_window_id: Option<i64>,
     terminal_id: String,
+    offset: Option<u64>,
     data: String,
 }
 
@@ -107,6 +109,12 @@ impl StreamCoalescer {
             .and_then(Value::as_str)
             .unwrap_or("deepchat:event")
             .to_string();
+        let name = event
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("terminal.output")
+            .to_string();
+        let offset = payload.get("offset").and_then(Value::as_u64);
         let target_window_id = event.get("targetWindowId").and_then(Value::as_i64);
 
         let entry = self
@@ -115,11 +123,16 @@ impl StreamCoalescer {
             .or_insert_with(|| PendingTerminal {
                 seq,
                 channel,
+                name,
                 target_window_id,
                 terminal_id,
+                offset,
                 data: String::new(),
             });
         entry.seq = seq;
+        if entry.offset.is_none() {
+            entry.offset = offset;
+        }
         entry.data.push_str(chunk);
 
         if entry.data.len() >= TERMINAL_FLUSH_BYTES || self.last_flush.elapsed() >= COALESCE_WINDOW {
@@ -144,15 +157,19 @@ impl StreamCoalescer {
             out.push(ev);
         }
         for (_, term) in self.pending_terminals.drain() {
+            let mut payload = json!({
+                "terminalId": term.terminal_id,
+                "data": term.data,
+            });
+            if let Some(offset) = term.offset {
+                payload["offset"] = json!(offset);
+            }
             out.push(json!({
                 "type": "event",
                 "seq": term.seq,
                 "channel": term.channel,
-                "name": "terminal.data",
-                "payload": {
-                    "terminalId": term.terminal_id,
-                    "data": term.data,
-                },
+                "name": term.name,
+                "payload": payload,
                 "targetWindowId": term.target_window_id,
             }));
         }
@@ -199,18 +216,20 @@ mod tests {
             .push(json!({
                 "type": "event",
                 "seq": 1,
-                "name": "terminal.data",
-                "payload": { "terminalId": "t1", "data": chunk }
+                "name": "terminal.output",
+                "payload": { "terminalId": "t1", "offset": 128, "data": chunk }
             }))
             .is_empty());
 
         let flushed = coalescer.push(json!({
             "type": "event",
             "seq": 2,
-            "name": "terminal.data",
-            "payload": { "terminalId": "t1", "data": "B".repeat(30 * 1024) }
+            "name": "terminal.output",
+            "payload": { "terminalId": "t1", "offset": 41088, "data": "B".repeat(30 * 1024) }
         }));
         assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0]["name"], "terminal.output");
+        assert_eq!(flushed[0]["payload"]["offset"], 128);
         assert_eq!(
             flushed[0]["payload"]["data"].as_str().unwrap().len(),
             70 * 1024

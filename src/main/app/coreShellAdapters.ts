@@ -89,6 +89,7 @@ export interface CoreNotificationTargetsPort extends WindowNotificationTargetPor
 
 export interface CoreShellAdapterFactory {
   readonly shouldCreateInitialWindow: boolean
+  isChatWindowContext?(caller: { webContentsId: number; windowId: number | null }): boolean
   createWindowPresenter(deps: {
     getCloseToQuit(): boolean
     getContentProtectionEnabled(): boolean
@@ -260,6 +261,18 @@ export function createHeadlessShellAdapterFactory(options: {
 
   return {
     shouldCreateInitialWindow: false,
+    isChatWindowContext: (caller) => {
+      if (caller.windowId === null) {
+        return false
+      }
+      const connected = options.sink.getConnectedClients?.() ?? []
+      return connected.some(
+        (client) =>
+          client.clientId === caller.webContentsId &&
+          client.windowId === caller.windowId &&
+          client.kind === 'main'
+      )
+    },
     createWindowPresenter: () => headlessWindowPresenter,
     sendToWebContents: (webContentsId, channel, ...args) =>
       options.sink.sendToClient(webContentsId, channel, args[0]),

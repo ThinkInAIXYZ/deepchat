@@ -121,7 +121,7 @@ export async function loadSessions(): Promise<void> {
   sessionsLoading.set(true)
   try {
     const client = createSessionClient()
-    const res = await client.listLightweight({ limit: 100 })
+    const res = await client.listLightweight({ limit: 100, includeDrafts: false })
     const items = (res.items ?? []).map((item) => {
       const itemExtra = item as {
         status?: string
@@ -198,6 +198,14 @@ export async function createNewSession(options?: {
 
 export function selectSession(sessionId: string | null): void {
   activeSessionId.set(sessionId)
+  if (coreStatus().state === 'ready') {
+    const client = createSessionClient()
+    if (sessionId) {
+      void client.activate(sessionId).catch(() => {})
+    } else {
+      void client.deactivate().catch(() => {})
+    }
+  }
 }
 
 export async function renameSession(sessionId: string, title: string): Promise<void> {

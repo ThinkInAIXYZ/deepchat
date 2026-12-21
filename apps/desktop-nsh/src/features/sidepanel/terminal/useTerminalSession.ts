@@ -1,11 +1,18 @@
 import { signal } from 'nsh'
 import type { TerminalRef } from 'nsh/base'
-import { coreStatus, createTerminalClient } from '../../../api'
-import { activeSessionId } from '../../../stores/sessionStore'
+import { coreStatus, createSessionClient, createTerminalClient } from '../../../api'
+import {
+  defaultChatWorkspacePath,
+  selectedAgentId,
+  selectedProjectPath
+} from '../../../stores/projectStore'
+import { activeSession, activeSessionId } from '../../../stores/sessionStore'
 import { activeWorkspacePath } from '../../../stores/uiLayoutStore'
 
 export interface TerminalTabItem {
   id: string
+  sessionId: string | null
+  ownedDraftSession?: boolean
   terminalId: string | null
   title: string
   exited: boolean
@@ -16,20 +23,39 @@ export const terminalTabs = signal<TerminalTabItem[]>([])
 export const activeTerminalTabId = signal<string | null>(null)
 
 const terminalRefs = new Map<string, TerminalRef>()
+const pendingOutputByTab = new Map<string, string>()
 
 export function registerTerminalRef(tabId: string, ref: TerminalRef | null): void {
   if (ref) {
     terminalRefs.set(tabId, ref)
+    const buffered = pendingOutputByTab.get(tabId)
+    if (buffered) {
+      pendingOutputByTab.delete(tabId)
+      ref.write(buffered)
+    }
   } else {
     terminalRefs.delete(tabId)
   }
 }
 
 export function writeToTerminalTab(tabId: string, data: string): void {
+  if (!data) return
   const ref = terminalRefs.get(tabId)
   if (ref) {
     ref.write(data)
+  } else {
+    pendingOutputByTab.set(tabId, (pendingOutputByTab.get(tabId) ?? '') + data)
   }
+}
+
+function resolveTerminalWorkdir(): string | undefined {
+  return (
+    activeWorkspacePath() ??
+    activeSession()?.projectDir ??
+    selectedProjectPath() ??
+    defaultChatWorkspacePath() ??
+    undefined
+  )
 }
 
 export async function createTerminalTab(cols = 80, rows = 24): Promise<TerminalTabItem> {
@@ -37,6 +63,7 @@ export async function createTerminalTab(cols = 80, rows = 24): Promise<TerminalT
   const index = terminalTabs().length + 1
   const tab: TerminalTabItem = {
     id: tabId,
+    sessionId: null,
     terminalId: null,
     title: `Terminal ${index}`,
     exited: false
@@ -46,20 +73,51 @@ export async function createTerminalTab(cols = 80, rows = 24): Promise<TerminalT
 
   if (coreStatus().state === 'ready') {
     try {
-      const client = createTerminalClient()
-      const res = await client.attach({
-        sessionId: activeSessionId() ?? tabId,
+      const sessionClient = createSessionClient()
+      const terminalClient = createTerminalClient()
+      const workdir = resolveTerminalWorkdir()
+      const currentSid = activeSessionId()
+      const currentSidAlreadyAttached =
+        currentSid !== null &&
+        terminalTabs().some((t) => t.id !== tabId && t.sessionId === currentSid && !t.exited)
+
+      let targetSessionId: string
+      let isDraftSession = false
+
+      if (currentSid && !currentSidAlreadyAttached) {
+        await sessionClient.activate(currentSid)
+        targetSessionId = currentSid
+      } else {
+        const draft = await sessionClient.createDraftSession(
+          selectedAgentId() || 'deepchat',
+          workdir ?? null
+        )
+        targetSessionId = draft.sessionId
+        isDraftSession = true
+      }
+
+      const res = await terminalClient.attach({
+        sessionId: targetSessionId,
         cols,
         rows,
-        draftWorkdir: activeWorkspacePath() ?? undefined
+        draftWorkdir: isDraftSession ? workdir : undefined
       })
       terminalTabs.update((list) =>
-        list.map((t) => (t.id === tabId ? { ...t, terminalId: res.terminalId } : t))
+        list.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                sessionId: targetSessionId,
+                ownedDraftSession: isDraftSession,
+                terminalId: res.terminalId
+              }
+            : t
+        )
       )
       if (res.replay) {
         writeToTerminalTab(tabId, res.replay)
       }
-      return { ...tab, terminalId: res.terminalId }
+      return { ...tab, sessionId: targetSessionId, terminalId: res.terminalId }
     } catch (error) {
       writeToTerminalTab(
         tabId,
@@ -101,6 +159,7 @@ export async function resizeTerminalTab(tabId: string, cols: number, rows: numbe
 export async function closeTerminalTab(tabId: string): Promise<void> {
   const tab = terminalTabs().find((t) => t.id === tabId)
   terminalRefs.delete(tabId)
+  pendingOutputByTab.delete(tabId)
   terminalTabs.update((list) => list.filter((t) => t.id !== tabId))
   if (activeTerminalTabId() === tabId) {
     activeTerminalTabId.set(terminalTabs()[0]?.id ?? null)
@@ -108,6 +167,11 @@ export async function closeTerminalTab(tabId: string): Promise<void> {
   if (tab?.terminalId && coreStatus().state === 'ready') {
     await createTerminalClient()
       .kill(tab.terminalId)
+      .catch(() => {})
+  }
+  if (tab?.ownedDraftSession && tab.sessionId && coreStatus().state === 'ready') {
+    await createSessionClient()
+      .discardDraftSession(tab.sessionId)
       .catch(() => {})
   }
 }
