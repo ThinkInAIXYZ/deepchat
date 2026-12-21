@@ -609,6 +609,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/scrokroad.svg" width="50" height="50" alt="Scrokroad Icon"><br/>
       <a href="https://scrokroad.com">Scrokroad</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/bullmodel.svg" width="50" height="50" alt="BullModel Icon"><br/>
+      <a href="https://www.bullmodel.com">BullModel</a>
+    </td>
   </tr>
 
 </table>

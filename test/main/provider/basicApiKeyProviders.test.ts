@@ -1882,6 +1882,50 @@ describe('basic API-key provider registrations', () => {
   })
 
   it.each([
+    ['bullmodel', '', 'https://api.bullmodel.com/v1/models'],
+    ['bullmodel', 'https://proxy.test/bullmodel/v1/', 'https://proxy.test/bullmodel/v1/models'],
+    ['BullModel', '', 'https://api.bullmodel.com/v1/models']
+  ])(
+    'resolves the key-gated BullModel chat catalog for %j %j',
+    async (id, baseUrl, expectedUrl) => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'bullmodel')!
+      expect(defaults).toBeDefined()
+      const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+      expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+        runtimeKind: 'openai-compatible',
+        modelSource: 'openai',
+        checkStrategy: 'fetch-models',
+        credentialStrategy: 'api-key',
+        embeddingStrategy: 'none',
+        routeStrategy: 'none'
+      })
+      const fetchMock = vi.fn().mockImplementation(async () =>
+        Response.json({
+          object: 'list',
+          data: [
+            { id: 'deepseek-v4.1-flash', object: 'model', owned_by: 'bullmodel' },
+            { id: 'claude-sonnet-5.5', object: 'model', owned_by: 'bullmodel' }
+          ]
+        })
+      )
+      global.fetch = fetchMock as unknown as typeof fetch
+      const provider = new AiSdkProvider(config, createProviderSettings())
+
+      await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+        expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: id }),
+        expect.objectContaining({ id: 'claude-sonnet-5.5', providerId: id })
+      ])
+      expect(fetchMock).toHaveBeenCalledWith(
+        expectedUrl,
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+        })
+      )
+    }
+  )
+
+  it.each([
     ['hopscotch', '', 'https://api.hopscotchlabs.ai/v1/models'],
     ['hopscotch', 'https://proxy.test/hopscotch/v1/', 'https://proxy.test/hopscotch/v1/models'],
     ['Hopscotch', '', 'https://api.hopscotchlabs.ai/v1/models']

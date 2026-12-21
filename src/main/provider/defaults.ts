@@ -14,6 +14,7 @@ export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
 export const HOPBASE_BASE_URL = 'https://api.hop-base.com/v1'
 export const SCROKROAD_BASE_URL = 'https://api.scrokroad.com/v1'
 export const HOPSCOTCH_BASE_URL = 'https://api.hopscotchlabs.ai/v1'
+export const BULLMODEL_BASE_URL = 'https://api.bullmodel.com/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -1565,6 +1566,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://aigrow.gg/dashboard/api',
       docs: 'https://aigrow.gg/ai-api/guide',
       models: 'https://aigrow.gg/ai-api'
+    }
+  },
+  {
+    id: 'bullmodel',
+    name: 'BullModel',
+    baseUrl: BULLMODEL_BASE_URL,
+    websites: {
+      official: 'https://www.bullmodel.com',
+      apiKey: 'https://www.bullmodel.com/console/',
+      docs: 'https://www.bullmodel.com/docs',
+      models: 'https://www.bullmodel.com/models'
     }
   }
 ]
