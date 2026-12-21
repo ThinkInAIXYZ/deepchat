@@ -3,7 +3,7 @@ import fs from 'fs'
 import { execFile } from 'child_process'
 import { fileURLToPath } from 'url'
 import { promisify } from 'util'
-import { dialog, shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import {
   createWatcherRequestId,
   type IFileWatcherService,
@@ -777,7 +777,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     const normalizedPath = path.resolve(filePath)
 
     try {
-      shell.showItemInFolder(normalizedPath)
+      getHostPorts().shell.showItemInFolder(normalizedPath)
     } catch (error) {
       console.error(`[Workspace] Failed to reveal path: ${normalizedPath}`, error)
     }
@@ -790,7 +790,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
 
     const normalizedPath = path.resolve(filePath)
-    const errorMessage = await shell.openPath(normalizedPath)
+    const errorMessage = await getHostPorts().shell.openPath(normalizedPath)
 
     if (errorMessage) {
       throw new Error(errorMessage)
@@ -826,7 +826,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     if (!resolvedPath) return null
 
     if (!this.getWorkspaceRootForPath(resolvedPath) && !this.allowedExactPaths.has(resolvedPath)) {
-      const { canceled, filePaths } = await dialog.showOpenDialog({
+      const { canceled, filePaths } = await getHostPorts().dialog.showOpenDialog({
         defaultPath: resolvedPath,
         properties: ['openFile']
       })

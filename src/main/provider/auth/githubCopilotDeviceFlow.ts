@@ -1,4 +1,4 @@
-import { BrowserWindow, clipboard, shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { exec } from 'child_process'
 import logger from '@shared/logger'
 import { z } from 'zod'
@@ -190,23 +190,8 @@ export class GitHubCopilotDeviceFlow {
   }
 
   private async showUserCodeAndOpenBrowser(deviceCodeResponse: DeviceCodeResponse): Promise<void> {
-    return new Promise((resolve) => {
-      const instructionWindow = new BrowserWindow({
-        width: 340,
-        height: 320,
-        show: false,
-        webPreferences: {
-          nodeIntegration: false,
-          contextIsolation: true
-        },
-        autoHideMenuBar: true,
-        title: 'GitHub Copilot Device Authentication',
-        resizable: false,
-        minimizable: false,
-        maximizable: false
-      })
-
-      const htmlContent = `
+    const host = getHostPorts()
+    const htmlContent = `
         <!DOCTYPE html>
         <html>
         <head>
@@ -234,25 +219,6 @@ export class GitHubCopilotDeviceFlow {
               max-width: 320px;
               width: 100%;
             }
-            .logo {
-              width: 36px;
-              height: 36px;
-              margin: 0 auto 12px;
-              background: #24292f;
-              border-radius: 8px;
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              color: white;
-              font-size: 18px;
-              font-weight: bold;
-            }
-            h1 {
-              color: #24292f;
-              margin: 0 0 8px;
-              font-size: 18px;
-              font-weight: 600;
-            }
             .user-code {
               font-size: 24px;
               font-weight: bold;
@@ -265,174 +231,61 @@ export class GitHubCopilotDeviceFlow {
               font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
               word-break: break-all;
             }
-            .instructions {
-              color: #656d76;
-              margin: 8px 0;
-              line-height: 1.4;
-              font-size: 14px;
-            }
-            .button {
-              background: #0969da;
-              color: white;
-              border: none;
-              padding: 8px 16px;
-              border-radius: 5px;
-              font-size: 13px;
-              font-weight: 500;
-              cursor: pointer;
-              text-decoration: none;
-              display: inline-block;
-              margin: 8px 4px 4px;
-              transition: background-color 0.2s;
-            }
-            .button.secondary {
-              background: #f6f8fa;
-              color: #24292f;
-              border: 1px solid #d0d7de;
-            }
-            .footer {
-              margin-top: 10px;
-              font-size: 11px;
-              color: #656d76;
-            }
           </style>
         </head>
         <body>
           <div class="container">
-            <div class="logo">🤖</div>
             <h1>GitHub Copilot Authentication</h1>
-            <p class="instructions">
-              Please visit the following address in your browser and enter the verification code:
-              If the browser doesn't open automatically, please manually visit: https://github.com/login/device
-            </p>
+            <p>Visit ${GITHUB_DEVICE_URL} and enter this code:</p>
             <div class="user-code">${deviceCodeResponse.user_code}</div>
-            <a href="#" class="button" onclick="openBrowser()">Open GitHub Authentication Page</a>
-            <button class="button secondary" onclick="copyCode()">Copy Verification Code</button>
-            <p class="footer">
-              Verification code will expire in ${Math.floor(deviceCodeResponse.expires_in / 60)} minutes
-            </p>
+            <p>Expires in ${Math.floor(deviceCodeResponse.expires_in / 60)} minutes</p>
           </div>
-
-          <script>
-            async function openBrowser() {
-              try {
-                const githubUrl = GITHUB_DEVICE_URL;
-                await window.electronAPI.copyToClipboard(githubUrl);
-
-                window.electronAPI.openExternal(githubUrl);
-
-                setTimeout(() => {
-                  const msg = document.createElement('div');
-                  msg.style.fontSize = '12px';
-                  msg.style.color = '#0969da';
-                  msg.style.marginTop = '8px';
-                  msg.innerHTML = 'If the browser did not open automatically, the link has been copied to clipboard. Please paste it into your browser address bar.';
-                  document.querySelector('.footer').appendChild(msg);
-                }, 2000);
-              } catch (error) {
-                console.error('Failed to handle browser open:', error);
-                alert('Please manually visit: ${GITHUB_DEVICE_URL}');
-              }
-            }
-
-            function copyCode() {
-              window.electronAPI.copyToClipboard('${deviceCodeResponse.user_code}');
-              const button = event.target;
-              const originalText = button.textContent;
-              button.textContent = 'Copied!';
-              button.style.background = '#28a745';
-              setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = '';
-              }, 2000);
-            }
-          </script>
         </body>
         </html>
       `
 
-      instructionWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(htmlContent)}`)
+    try {
+      host.clipboard.writeText(deviceCodeResponse.user_code)
+    } catch {}
 
-      instructionWindow.webContents.on('dom-ready', () => {
-        instructionWindow.webContents.executeJavaScript(`
-          window.electronAPI = {
-            openExternal: (url) => {
-              console.log(JSON.stringify({ type: 'open-external', url }));
-            },
-            copyToClipboard: (text) => {
-              console.log(JSON.stringify({ type: 'copy-to-clipboard', text }));
-            },
-          };
-        `)
-      })
-
-      instructionWindow.webContents.on('ipc-message', (_event, channel, ...args) => {
-        if (channel === 'open-external') {
-          shell.openExternal(args[0])
+    return new Promise((resolve) => {
+      const instructionWindow = host.authWindow?.openHtmlPopup({
+        html: htmlContent,
+        title: 'GitHub Copilot Device Authentication',
+        width: 340,
+        height: 320,
+        onClosed: () => {
+          resolve()
         }
       })
-
-      instructionWindow.webContents.on('console-message', (_event, _level, message) => {
-        try {
-          const msg = typeof message === 'string' ? JSON.parse(message) : message
-          if (msg.type === 'open-external') {
-            shell.openExternal(msg.url)
-          } else if (msg.type === 'copy-to-clipboard') {
-            if (typeof msg.text === 'string') {
-              clipboard.writeText(msg.text)
-            }
-          }
-        } catch {}
-      })
-
-      instructionWindow.show()
 
       setTimeout(async () => {
         try {
           const url = GITHUB_DEVICE_URL
           logger.info('Attempting to open URL:', url)
-
           if (process.platform === 'win32') {
             exec(`explorer "${url}"`, (error) => {
               if (error) {
-                console.error('Explorer command failed:', error)
-                exec(`start "" "${url}"`, (startError) => {
-                  if (startError) {
-                    console.error('Start command failed:', startError)
-                    instructionWindow.webContents.executeJavaScript(`
-                      const shouldCopy = confirm('Cannot automatically open browser. Copy link to clipboard?');
-                      if (shouldCopy) {
-                        window.electronAPI.copyToClipboard('${url}');
-                        alert('Link copied to clipboard. Please paste it into your browser address bar.');
-                      } else {
-                        alert('Please manually visit: ${url}');
-                      }
-                    `)
-                  }
-                })
+                exec(`start "" "${url}"`, () => {})
               }
             })
           } else {
-            await shell.openExternal(url)
+            await host.shell.openExternal(url)
           }
         } catch (error) {
           console.error('Failed to open browser:', error)
-          instructionWindow.webContents.executeJavaScript(`
-            alert('Cannot automatically open browser. Please manually visit: ${GITHUB_DEVICE_URL}');
-          `)
         }
-      }, 1000)
+      }, 300)
 
-      setTimeout(() => {
-        if (!instructionWindow.isDestroyed()) {
-          instructionWindow.close()
-        }
-        resolve()
-      }, 30000)
-
-      instructionWindow.on('closed', () => {
-        resolve()
-      })
+      setTimeout(
+        () => {
+          if (instructionWindow && !instructionWindow.isDestroyed()) {
+            instructionWindow.close()
+          }
+          resolve()
+        },
+        instructionWindow ? 30000 : 500
+      )
     })
   }
 

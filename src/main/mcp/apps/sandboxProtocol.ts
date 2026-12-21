@@ -1,4 +1,3 @@
-import { protocol } from 'electron'
 import { readFile } from 'node:fs/promises'
 import type { McpAppCsp, McpAppPermissions } from '@shared/types/mcp'
 import { MCP_APP_SCHEME, type McpAppSandboxRegistry } from './sandboxRegistry'
@@ -177,22 +176,24 @@ const createSandboxProxyHtml = (): string => `<!doctype html>
   </body>
 </html>`
 
-export function registerMcpAppScheme(): void {
-  if (schemeRegistered) {
+export const MCP_APP_SCHEME_PRIVILEGES = {
+  scheme: MCP_APP_SCHEME,
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: false,
+    corsEnabled: false,
+    stream: false
+  }
+} as const
+
+export function registerMcpAppScheme(
+  registerSchemes?: (schemes: readonly (typeof MCP_APP_SCHEME_PRIVILEGES)[]) => void
+): void {
+  if (schemeRegistered || !registerSchemes) {
     return
   }
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: MCP_APP_SCHEME,
-      privileges: {
-        standard: true,
-        secure: true,
-        supportFetchAPI: false,
-        corsEnabled: false,
-        stream: false
-      }
-    }
-  ])
+  registerSchemes([MCP_APP_SCHEME_PRIVILEGES])
   schemeRegistered = true
 }
 
@@ -202,62 +203,60 @@ const notFound = (): Response =>
     headers: { 'Content-Type': 'text/plain; charset=utf-8' }
   })
 
-export function registerMcpAppProtocol(
+export async function handleMcpAppProtocolRequest(
+  request: Request,
   registry: McpAppSandboxRegistry,
   resolveLibraryPath: (fileName: string) => Promise<string>
-): void {
-  protocol.handle(MCP_APP_SCHEME, async (request) => {
-    let instanceId = ''
-    let pathname = ''
+): Promise<Response> {
+  let instanceId = ''
+  let pathname = ''
+  try {
+    const url = new URL(request.url)
+    instanceId = url.hostname
+    pathname = url.pathname
+  } catch {
+    return notFound()
+  }
+  const libraryName = pathname.startsWith('/lib/') ? pathname.slice('/lib/'.length) : null
+  if (pathname !== '/sandbox.html' && !libraryName) {
+    return notFound()
+  }
+
+  const instance = registry.getForProtocol(instanceId)
+  if (!instance) {
+    return new Response('MCP App instance expired', {
+      status: 410,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Content-Type': 'text/plain; charset=utf-8'
+      }
+    })
+  }
+
+  if (libraryName) {
+    const libraryFile = instance.libraries?.get(libraryName)
+    if (!libraryFile) {
+      return notFound()
+    }
     try {
-      const url = new URL(request.url)
-      instanceId = url.hostname
-      pathname = url.pathname
+      return new Response(await readFile(await resolveLibraryPath(libraryFile)), {
+        headers: {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff'
+        }
+      })
     } catch {
       return notFound()
     }
-    const libraryName = pathname.startsWith('/lib/') ? pathname.slice('/lib/'.length) : null
-    if (pathname !== '/sandbox.html' && !libraryName) {
-      return notFound()
-    }
+  }
 
-    const instance = registry.getForProtocol(instanceId)
-    if (!instance) {
-      return new Response('MCP App instance expired', {
-        status: 410,
-        headers: {
-          'Cache-Control': 'no-store',
-          'Content-Type': 'text/plain; charset=utf-8'
-        }
-      })
+  return new Response(createSandboxProxyHtml(), {
+    headers: {
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': buildMcpAppContentSecurityPolicy(instance.csp),
+      'Content-Type': 'text/html; charset=utf-8',
+      'Permissions-Policy': buildMcpAppPermissionsPolicy(instance.permissions),
+      'X-Content-Type-Options': 'nosniff'
     }
-
-    if (libraryName) {
-      const libraryFile = instance.libraries?.get(libraryName)
-      if (!libraryFile) {
-        return notFound()
-      }
-      try {
-        return new Response(await readFile(await resolveLibraryPath(libraryFile)), {
-          headers: {
-            'Content-Type': 'text/javascript; charset=utf-8',
-            'X-Content-Type-Options': 'nosniff'
-          }
-        })
-      } catch {
-        return notFound()
-      }
-    }
-
-    return new Response(createSandboxProxyHtml(), {
-      headers: {
-        'Cache-Control': 'no-store',
-        'Content-Security-Policy': buildMcpAppContentSecurityPolicy(instance.csp),
-        'Content-Type': 'text/html; charset=utf-8',
-        'Permissions-Policy': buildMcpAppPermissionsPolicy(instance.permissions),
-        'X-Content-Type-Options': 'nosniff'
-      }
-    })
   })
-  registry.configureDefaultSessionPermissions()
 }

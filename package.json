@@ -35,6 +35,7 @@
     "lint": "pnpm run lint:agent-cleanup && pnpm run lint:alert-dialog-contract && oxlint .",
     "lint:agent-cleanup": "node scripts/agent-cleanup-guard.mjs",
     "lint:alert-dialog-contract": "node scripts/alert-dialog-contract-guard.mjs",
+    "check:core-no-electron": "node scripts/check-core-no-electron.mjs",
     "icons:generate": "node scripts/generate-icon-collections.mjs",
     "icons:check": "node scripts/generate-icon-collections.mjs --check",
     "architecture:baseline": "node scripts/generate-architecture-baseline.mjs",

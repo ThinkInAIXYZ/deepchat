@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { SettingsStore } from '@/config/settingsStore'
@@ -23,7 +23,7 @@ export class RendererPerformanceLogService {
 
   constructor(
     private readonly settings: Pick<SettingsStore, 'get'>,
-    private readonly getUserDataPath: () => string = () => app.getPath('userData'),
+    private readonly getUserDataPath: () => string = () => getHostPorts().paths.getPath('userData'),
     private readonly fsImpl: RendererPerformanceLogFs = fs,
     private readonly now: () => number = Date.now,
     private readonly onWriteError: () => void = () => {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { DEEPCHAT_EVENT_CHANNEL } from '@shared/contracts/channels'
 import { createDeepchatEventEnvelope } from '@shared/contracts/events'
 import type {
@@ -96,7 +96,10 @@ export function createDesktopRoutes(deps: {
   } = deps
   const readWindowState = (context: RouteContext) => {
     const caller = requireRendererCaller(context)
-    const window = caller.windowId == null ? null : BrowserWindow.fromId(caller.windowId)
+    const window =
+      caller.windowId == null
+        ? null
+        : (windowPresenter.getAllWindows().find((item) => item.id === caller.windowId) ?? null)
     const exists = Boolean(window && !window.isDestroyed())
     return {
       windowId: caller.windowId,
@@ -284,7 +287,7 @@ export function createDesktopRoutes(deps: {
     }),
     routeEntry(windowStartGuidedOnboardingRoute, async (rawInput) => {
       windowStartGuidedOnboardingRoute.input.parse(rawInput)
-      if (!import.meta.env.DEV || app.isPackaged) {
+      if (!import.meta.env?.DEV || getHostPorts().paths.isPackaged()) {
         return windowStartGuidedOnboardingRoute.output.parse({ started: false, focused: false })
       }
       await windowPresenter.sendToAllWindows(DEV_EVENTS.START_GUIDED_ONBOARDING)

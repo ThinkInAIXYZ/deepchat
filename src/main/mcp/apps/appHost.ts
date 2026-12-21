@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { HtmlRenderSource } from '@/htmlRender/source'
-import { shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { PermissionMode } from '@shared/types/agent-interface'
 import type {
   MCPContentItem,
@@ -637,7 +637,7 @@ export class McpAppHost implements McpAppHostPort {
     }
     this.assertLiveInstance(instanceId, context)
     await this.assertDescriptorCurrent(instance.descriptor)
-    await shell.openExternal(normalizedUrl)
+    await getHostPorts().shell.openExternal(normalizedUrl)
     return true
   }
 

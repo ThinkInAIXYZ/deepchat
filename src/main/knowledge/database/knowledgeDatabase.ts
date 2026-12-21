@@ -15,10 +15,10 @@ import type {
 import type { KnowledgeDatabasePort } from '../ports'
 
 import { nanoid } from 'nanoid'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 
 const runtimeBasePath = path
-  .join(app.getAppPath(), 'runtime')
+  .join(getHostPorts().paths.getAppPath(), 'runtime')
   .replace('app.asar', 'app.asar.unpacked')
 const extensionDir = path.join(runtimeBasePath, 'duckdb', 'extensions')
 const extensionSuffix = '.duckdb_extension'

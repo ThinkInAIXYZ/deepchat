@@ -1,7 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { app, safeStorage } from 'electron'
+import type { SecretCryptoPort } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import type {
   OAuthDiscoveryState,
   StoredOAuthClientInformation,
@@ -153,13 +154,13 @@ const isCredentialBinding = (value: unknown): value is McpCredentialBinding => {
   )
 }
 
-const isLinuxBasicTextBackend = (): boolean => {
+const isLinuxBasicTextBackend = (secrets: SecretCryptoPort): boolean => {
   if (process.platform !== 'linux') {
     return false
   }
 
   try {
-    return safeStorage.getSelectedStorageBackend() === 'basic_text'
+    return secrets.getSelectedStorageBackend() === 'basic_text'
   } catch {
     return true
   }
@@ -167,17 +168,21 @@ const isLinuxBasicTextBackend = (): boolean => {
 
 export class McpOAuthCredentialStore {
   private readonly filePath: string
+  private readonly secrets: SecretCryptoPort
   private loaded = false
   private loadFailed = false
   private records: McpCredentialData = {}
 
-  constructor(filePath?: string) {
-    this.filePath = filePath || path.join(app.getPath('userData'), 'mcp-oauth', 'credentials.json')
+  constructor(filePath?: string, secrets?: SecretCryptoPort) {
+    const host = getHostPorts()
+    this.secrets = secrets ?? host.secrets
+    this.filePath =
+      filePath || path.join(host.paths.getPath('userData'), 'mcp-oauth', 'credentials.json')
   }
 
   getStorageState(): McpOAuthCredentialStorage {
     try {
-      if (!safeStorage.isEncryptionAvailable() || isLinuxBasicTextBackend()) {
+      if (!this.secrets.isEncryptionAvailable() || isLinuxBasicTextBackend(this.secrets)) {
         return 'memory'
       }
       return 'safeStorage'
@@ -495,7 +500,7 @@ export class McpOAuthCredentialStore {
           fs.unlinkSync(this.filePath)
           return
         }
-        const raw = safeStorage.decryptString(Buffer.from(envelope.wrapped, 'base64'))
+        const raw = this.secrets.decryptString(Buffer.from(envelope.wrapped, 'base64'))
         if (Buffer.byteLength(raw, 'utf8') > MAX_CREDENTIAL_PAYLOAD_BYTES) {
           throw new Error('MCP credential payload is oversized')
         }
@@ -518,7 +523,7 @@ export class McpOAuthCredentialStore {
               if (!isBoundedString(envelope.wrapped, MAX_CREDENTIAL_FILE_BYTES)) {
                 throw new Error('Legacy MCP credential envelope is invalid')
               }
-              const raw = safeStorage.decryptString(Buffer.from(envelope.wrapped, 'base64'))
+              const raw = this.secrets.decryptString(Buffer.from(envelope.wrapped, 'base64'))
               if (Buffer.byteLength(raw, 'utf8') > MAX_CREDENTIAL_PAYLOAD_BYTES) {
                 throw new Error('Legacy MCP credential payload is oversized')
               }
@@ -575,7 +580,7 @@ export class McpOAuthCredentialStore {
     const envelope: StoredCredentialEnvelopeV2 = {
       version: 2,
       storage: 'safeStorage',
-      wrapped: safeStorage
+      wrapped: this.secrets
         .encryptString(JSON.stringify(this.normalizeRecords(this.records)))
         .toString('base64'),
       updatedAt: Date.now()

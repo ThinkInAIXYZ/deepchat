@@ -1,4 +1,5 @@
-import type { PowerMonitor } from 'electron'
+import type { PowerEventsPort } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import {
   CRON_JOBS_DEFAULT_DELIVERY as DEFAULT_DELIVERY,
   CRON_JOBS_DEFAULT_RUNTIME as DEFAULT_RUNTIME,
@@ -49,7 +50,7 @@ export interface SchedulerServiceDeps {
   createSchedulerManager?: (
     deps: Omit<SchedulerProcessManagerDeps, 'spawnHost'>
   ) => SchedulerProcessManager
-  powerMonitor?: Pick<PowerMonitor, 'on' | 'off'>
+  powerMonitor?: Pick<PowerEventsPort, 'on' | 'off'>
 }
 
 // Toggling or reconciling a job must not re-pin it to the agent's current settings:
@@ -72,7 +73,7 @@ export class SchedulerService {
   private started = false
   private drainingQueuedRuns = false
   private pendingQueuedDrain = false
-  private powerMonitor: Pick<PowerMonitor, 'on' | 'off'> | null = null
+  private powerMonitor: Pick<PowerEventsPort, 'on' | 'off'> | null = null
   private readonly resumeHandler = () => {
     void this.reconcileScheduler('system-resume')
   }
@@ -289,7 +290,7 @@ export class SchedulerService {
     }
 
     try {
-      const { powerMonitor } = await import('electron')
+      const powerMonitor = getHostPorts().power
       this.powerMonitor = powerMonitor
       powerMonitor.off('resume', this.resumeHandler)
       powerMonitor.on('resume', this.resumeHandler)

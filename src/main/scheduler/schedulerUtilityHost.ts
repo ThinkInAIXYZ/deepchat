@@ -1,3 +1,4 @@
+import { resolveWorkerParentPort, type WorkerParentPort as ParentPort } from '@/host/workerProcess'
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3-multiple-ciphers'
 import { openSQLiteDatabase } from '@/data/databaseConnection'
@@ -13,12 +14,6 @@ const SCHEDULER_HOST_ARG = '--deepchat-cron-scheduler-host'
 const HEARTBEAT_INTERVAL_MS = 5_000
 const MAX_SCAN_DELAY_MS = 30_000
 const DUE_SCAN_LIMIT = 100
-
-type ParentPort = {
-  postMessage(message: unknown): void
-  on(event: 'message', listener: (message: unknown) => void): void
-  start?(): void
-}
 
 type ParentPortMessageEvent = {
   data?: unknown
@@ -39,10 +34,7 @@ interface SchedulerSnapshot {
 }
 
 function getParentPort(): ParentPort | null {
-  const maybeProcess = process as NodeJS.Process & {
-    parentPort?: ParentPort
-  }
-  return maybeProcess.parentPort ?? null
+  return resolveWorkerParentPort()
 }
 
 function isSchedulerHostRequest(): boolean {

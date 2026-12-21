@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes, verify as verifySignature } from 'node:crypto'
-import { shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import {
   CrossAppAccessProvider,
   discoverAndRequestJwtAuthGrant,
@@ -397,7 +397,7 @@ export class McpEnterpriseIdentityManager {
         .then((callback) => this.finishAuth(flow!, callback.code))
         .catch((error) => this.failAuth(flow!, error))
 
-      await shell.openExternal(authorizationUrl.toString())
+      await getHostPorts().shell.openExternal(authorizationUrl.toString())
       return this.getStatus(profileId)
     } catch (error) {
       if (flow) {

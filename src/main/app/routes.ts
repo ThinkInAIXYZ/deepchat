@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { DatabaseRepairReport } from '@shared/types/databaseSchema'
 import type { AgentSettingsPort } from '@/agent/settings'
 import {
@@ -28,7 +28,7 @@ import {
 import type { ProjectService } from '@/project'
 import type { LoggingService } from './logging'
 import type { RendererPerformanceLogService } from './rendererPerformanceLogService'
-import type { SplashWindow } from './splashWindow'
+import type { SplashDebugPort } from './coreShellAdapters'
 
 export function createAppRoutes(deps: {
   logging: Pick<LoggingService, 'openFolder'>
@@ -47,7 +47,7 @@ export function createAppRoutes(deps: {
   ensureDefaultWorkspace(): Promise<string | null>
   recordActivity(input: SettingsActivityInput): void
   publishSessionsUpdated(sessionIds: string[]): void
-  splash: Pick<SplashWindow, 'showDebugScenario' | 'closeDebugScenario'>
+  splash: SplashDebugPort
 }): DeepchatRouteMap {
   return createRouteMap([
     [
@@ -154,7 +154,7 @@ export function createAppRoutes(deps: {
       debugShowSplashScenarioRoute.name,
       async (rawInput) => {
         const input = debugShowSplashScenarioRoute.input.parse(rawInput)
-        if (!import.meta.env.DEV || app.isPackaged) {
+        if (!import.meta.env?.DEV || getHostPorts().paths.isPackaged()) {
           return debugShowSplashScenarioRoute.output.parse({ shown: false })
         }
         await deps.splash.showDebugScenario(input.mode)
@@ -165,7 +165,7 @@ export function createAppRoutes(deps: {
       debugCloseSplashScenarioRoute.name,
       async (rawInput) => {
         debugCloseSplashScenarioRoute.input.parse(rawInput)
-        if (!import.meta.env.DEV || app.isPackaged) {
+        if (!import.meta.env?.DEV || getHostPorts().paths.isPackaged()) {
           return debugCloseSplashScenarioRoute.output.parse({ closed: false })
         }
         return debugCloseSplashScenarioRoute.output.parse({
@@ -177,7 +177,7 @@ export function createAppRoutes(deps: {
       debugCreateMockChatSessionRoute.name,
       async (rawInput) => {
         debugCreateMockChatSessionRoute.input.parse(rawInput)
-        if (!import.meta.env.DEV || app.isPackaged) {
+        if (!import.meta.env?.DEV || getHostPorts().paths.isPackaged()) {
           return debugCreateMockChatSessionRoute.output.parse({
             created: false,
             sessionId: null,

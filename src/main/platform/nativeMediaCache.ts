@@ -2,7 +2,7 @@ import { nativeMediaReference, type NativeMediaReference } from '@shared/dimMedi
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { DimModality } from '@/agent/dim/modality'
 import type { DimMediaFiles } from '@/agent/dim/mediaFiles'
 
@@ -33,7 +33,7 @@ export async function materializeNativeMedia(source: string): Promise<void> {
 }
 
 async function materialize(source: string, reference: NativeMediaReference): Promise<void> {
-  const root = path.join(app.getPath('userData'), 'images')
+  const root = path.join(getHostPorts().paths.getPath('userData'), 'images')
   await mkdir(root, { recursive: true, mode: 0o700 })
   const directory = await lstat(root)
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Invalid media cache')

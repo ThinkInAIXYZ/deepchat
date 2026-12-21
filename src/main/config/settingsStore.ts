@@ -1,14 +1,14 @@
 import type { SettingsDatabase } from '@/settings/data/database'
 import { AppSettingsDbBackedStore } from '@/settings/appSettingsDbStore'
 import type { StoreLike } from '@/config/storeLike'
-import ElectronStore from 'electron-store'
+import { getHostPorts } from '@/host/runtime'
+import type { HostPorts } from '@/host/ports'
 import path from 'node:path'
-import { app } from 'electron'
 
-export function createSettingsStore(): SettingsStore {
-  const userDataPath = app.getPath('userData')
+export function createSettingsStore(host: HostPorts = getHostPorts()): SettingsStore {
+  const userDataPath = host.paths.getPath('userData')
   return new SettingsStore(
-    new ElectronStore<Record<string, unknown>>({
+    host.stores.createStore<Record<string, unknown>>({
       name: 'app-settings',
       defaults: {
         language: 'system',
@@ -31,15 +31,15 @@ export function createSettingsStore(): SettingsStore {
         fontFamily: '',
         codeFontFamily: '',
         default_system_prompt: '',
-        skillsPath: path.join(app.getPath('home'), '.deepchat', 'skills'),
+        skillsPath: path.join(host.paths.getPath('home'), '.deepchat', 'skills'),
         enableSkills: true,
         skillDraftSuggestionsEnabled: false,
-        appVersion: app.getVersion(),
+        appVersion: host.paths.getVersion(),
         hooksNotifications: { hooks: [] },
         agentCommandShell: { preference: 'auto' },
         obsidianVaultPath: ''
       }
-    }) as unknown as StoreLike<Record<string, unknown>>
+    })
   )
 }
 

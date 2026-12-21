@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
-import { protocol } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 
 export const WORKSPACE_PREVIEW_PROTOCOL = 'workspace-preview'
 
@@ -88,24 +88,25 @@ function buildPreviewUrl(id: string, ...pathComponents: string[]): string {
   return `${WORKSPACE_PREVIEW_PROTOCOL}://${id}/${encodedPath}`
 }
 
-export function registerWorkspacePreviewSchemes(): void {
-  if (schemesRegistered) {
+export const WORKSPACE_PREVIEW_SCHEME_PRIVILEGES = {
+  scheme: WORKSPACE_PREVIEW_PROTOCOL,
+  privileges: {
+    standard: true,
+    secure: true,
+    supportFetchAPI: true,
+    corsEnabled: true,
+    stream: true
+  }
+} as const
+
+export function registerWorkspacePreviewSchemes(
+  registerSchemes?: (schemes: readonly (typeof WORKSPACE_PREVIEW_SCHEME_PRIVILEGES)[]) => void
+): void {
+  if (schemesRegistered || !registerSchemes) {
     return
   }
 
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: WORKSPACE_PREVIEW_PROTOCOL,
-      privileges: {
-        standard: true,
-        secure: true,
-        supportFetchAPI: true,
-        corsEnabled: true,
-        stream: true
-      }
-    }
-  ])
-
+  registerSchemes([WORKSPACE_PREVIEW_SCHEME_PRIVILEGES])
   schemesRegistered = true
 }
 
@@ -135,6 +136,14 @@ export function createWorkspacePreviewUrl(workspaceRoot: string, filePath: strin
 
   if (!isPathInsideRoot(normalizedRoot, normalizedFilePath)) {
     return null
+  }
+
+  const hostUrl = getHostPorts().previewOrigin?.resolveWorkspacePreviewUrl?.(
+    normalizedRoot,
+    normalizedFilePath
+  )
+  if (hostUrl) {
+    return hostUrl
   }
 
   const workspaceId = getOrCreateWorkspaceId(normalizedRoot)

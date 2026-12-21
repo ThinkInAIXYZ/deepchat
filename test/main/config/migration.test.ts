@@ -15,12 +15,13 @@ import { USER_MODEL_CONFIG_MIGRATION_ID } from '@/provider/userModelConfig'
 
 const electronStores = vi.hoisted(() => new Map<string, Record<string, unknown>>())
 
-vi.mock('electron-store', () => ({
-  default: class MockElectronStore {
+vi.mock('@/host/jsonFileStore', () => ({
+  JsonFileStore: class MockJsonFileStore {
     private readonly key: string
 
     constructor(options: { name: string; cwd?: string; defaults?: Record<string, unknown> }) {
-      this.key = `${options.cwd ?? ''}/${options.name}`
+      const effectiveCwd = options.cwd && options.cwd.startsWith('/user-data') ? options.cwd : ''
+      this.key = `${effectiveCwd}/${options.name}`
       if (!electronStores.has(this.key)) {
         electronStores.set(this.key, { ...(options.defaults ?? {}) })
       }

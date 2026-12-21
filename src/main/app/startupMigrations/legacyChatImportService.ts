@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import path from 'path'
 import fs from 'fs'
 import Database from 'better-sqlite3-multiple-ciphers'
@@ -54,7 +54,8 @@ export class LegacyChatImportService {
     this.projectDatabase = projectDatabase
     this.memoryDatabase = memoryDatabase
     this.messageStore = new SessionTranscript(this.sessionDatabase, tapeFacts)
-    this.sourceDbPath = sourceDbPath ?? path.join(app.getPath('userData'), 'app_db', 'chat.db')
+    this.sourceDbPath =
+      sourceDbPath ?? path.join(getHostPorts().paths.getPath('userData'), 'app_db', 'chat.db')
     this.notifyEnvironmentProjectionChanged = notifyEnvironmentProjectionChanged
   }
 

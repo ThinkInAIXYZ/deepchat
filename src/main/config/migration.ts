@@ -1,5 +1,4 @@
-import { app } from 'electron'
-import ElectronStore from 'electron-store'
+import { getHostPorts } from '@/host/runtime'
 import path from 'node:path'
 import type { Prompt, SystemPrompt } from '@shared/types/prompt'
 import type { MCPServerConfig } from '@shared/types/mcp'
@@ -46,7 +45,7 @@ export function migrateConfigStorage(options: {
   userDataPath: string
   currentAppVersion?: string
 }): ConfigMigrationResult {
-  const currentAppVersion = options.currentAppVersion ?? app.getVersion()
+  const currentAppVersion = options.currentAppVersion ?? getHostPorts().paths.getVersion()
   const previousAppVersion = options.settings.get<string>('appVersion')
 
   migrateBusinessConfigToSqlite(options)
@@ -81,7 +80,10 @@ function migrateBusinessConfigToSqlite(options: Parameters<typeof migrateConfigS
 
   for (const provider of providers) {
     const storeName = `models_${encodeURIComponent(provider.id).replace(/\*/g, '%2A')}`
-    const store = new ElectronStore<{ models: MODEL_META[]; custom_models: MODEL_META[] }>({
+    const store = getHostPorts().stores.createStore<{
+      models: MODEL_META[]
+      custom_models: MODEL_META[]
+    }>({
       name: storeName,
       cwd: path.join(options.userDataPath, PROVIDER_MODELS_DIR),
       defaults: { models: [], custom_models: [] }
@@ -161,14 +163,14 @@ function migrateSensitiveConfigToSqlite(options: Parameters<typeof migrateConfig
     }
   }
 
-  const customPromptsStore = new ElectronStore<{ prompts: Prompt[] }>({
+  const customPromptsStore = getHostPorts().stores.createStore<{ prompts: Prompt[] }>({
     name: 'custom_prompts',
     defaults: { prompts: [] }
   })
   appSettingsTable.setAppSetting('customPrompts', customPromptsStore.get('prompts', []), true)
   customPromptsStore.set('prompts', [])
 
-  const systemPromptsStore = new ElectronStore<{ prompts: SystemPrompt[] }>({
+  const systemPromptsStore = getHostPorts().stores.createStore<{ prompts: SystemPrompt[] }>({
     name: 'system_prompts',
     defaults: {
       prompts: [
@@ -186,7 +188,9 @@ function migrateSensitiveConfigToSqlite(options: Parameters<typeof migrateConfig
   appSettingsTable.setAppSetting('systemPrompts', systemPromptsStore.get('prompts', []), true)
   systemPromptsStore.set('prompts', [])
 
-  const knowledgeStore = new ElectronStore<{ knowledgeConfigs: BuiltinKnowledgeConfig[] }>({
+  const knowledgeStore = getHostPorts().stores.createStore<{
+    knowledgeConfigs: BuiltinKnowledgeConfig[]
+  }>({
     name: 'knowledge-configs',
     defaults: { knowledgeConfigs: [] }
   })
@@ -217,7 +221,9 @@ function migrateAppStartupState(options: Parameters<typeof migrateConfigStorage>
 }
 
 function readLegacyModelConfigs(): Record<string, IModelConfig> {
-  const store = new ElectronStore<Record<string, IModelConfig | LegacyModelConfigMeta>>({
+  const store = getHostPorts().stores.createStore<
+    Record<string, IModelConfig | LegacyModelConfigMeta>
+  >({
     name: 'model-config'
   })
   const snapshot = store.store

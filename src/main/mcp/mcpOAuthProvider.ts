@@ -1,4 +1,4 @@
-import { shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type {
   OAuthClientInformationContext,
   OAuthClientMetadata,
@@ -116,7 +116,7 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
       throw new Error('MCP OAuth authorization URL must use HTTPS or loopback HTTP')
     }
 
-    await shell.openExternal(authorizationUrl.toString())
+    await getHostPorts().shell.openExternal(authorizationUrl.toString())
   }
 
   saveCodeVerifier(codeVerifier: string): void {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import logger from '@shared/logger'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import type { ChatGPTAuthStatus, ChatGPTLogoutResult, ChatGPTNotice } from '@shared/types/chatgpt'
@@ -149,7 +149,7 @@ export class ChatGPTAuth {
   constructor(private readonly options: ChatGPTAuthOptions) {
     this.store = options.store ?? new ChatGPTAccountStore()
     this.fetch = options.fetch ?? ((input, init) => fetch(input, init))
-    this.openExternal = options.openExternal ?? ((url) => shell.openExternal(url))
+    this.openExternal = options.openExternal ?? ((url) => getHostPorts().shell.openExternal(url))
     this.now = options.now ?? Date.now
   }
 

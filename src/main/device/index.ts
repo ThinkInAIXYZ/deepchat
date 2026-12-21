@@ -5,14 +5,14 @@ import { exec } from 'child_process'
 import { promisify } from 'util'
 import fs from 'fs'
 import path from 'path'
-import { app, dialog } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { svgSanitizer } from '../lib/svgSanitizer'
 import { cacheImage, type CacheImageOptions } from '@/platform/imageCache'
 const execAsync = promisify(exec)
 
 export class DeviceService implements DeviceServicePort {
   static getDefaultHeaders(): Record<string, string> {
-    const version = app.getVersion()
+    const version = getHostPorts().paths.getVersion()
     return {
       'HTTP-Referer': 'https://deepchatai.cn',
       'X-Title': 'DeepChat',
@@ -20,7 +20,7 @@ export class DeviceService implements DeviceServicePort {
     }
   }
   async getAppVersion(): Promise<string> {
-    return app.getVersion()
+    return getHostPorts().paths.getVersion()
   }
 
   async getDeviceInfo(): Promise<DeviceInfo> {
@@ -49,7 +49,7 @@ export class DeviceService implements DeviceServicePort {
 
     return {
       accessibilitySupportEnabled:
-        process.platform === 'linux' || app.isAccessibilitySupportEnabled(),
+        process.platform === 'linux' || getHostPorts().paths.isAccessibilitySupportEnabled(),
       platform,
       arch: process.arch,
       cpuModel: os.cpus()[0].model,
@@ -133,7 +133,7 @@ export class DeviceService implements DeviceServicePort {
 
   async resetData(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const response = dialog.showMessageBoxSync({
+      const response = getHostPorts().dialog.showMessageBoxSync({
         type: 'warning',
         buttons: ['确认', '取消'],
         defaultId: 0,
@@ -142,7 +142,7 @@ export class DeviceService implements DeviceServicePort {
       })
       if (response === 0) {
         try {
-          const dbPath = path.join(app.getPath('userData'), 'app_db')
+          const dbPath = path.join(getHostPorts().paths.getPath('userData'), 'app_db')
           const removeDirectory = (dirPath: string): void => {
             if (fs.existsSync(dirPath)) {
               fs.readdirSync(dirPath).forEach((file) => {
@@ -158,8 +158,8 @@ export class DeviceService implements DeviceServicePort {
           }
           removeDirectory(dbPath)
 
-          app.relaunch()
-          app.exit()
+          getHostPorts().lifecycle.relaunch()
+          getHostPorts().lifecycle.exit()
           resolve()
         } catch (err) {
           console.error('softReset failed')
@@ -172,7 +172,7 @@ export class DeviceService implements DeviceServicePort {
 
   async resetDataByType(resetType: 'chat' | 'knowledge' | 'config' | 'all'): Promise<void> {
     try {
-      const userDataPath = app.getPath('userData')
+      const userDataPath = getHostPorts().paths.getPath('userData')
       const dimPath = path.join(userDataPath, 'dim')
       const shellPath = path.join(dimPath, 'exec-shell.json')
       const isDimDirectory = () => fs.lstatSync(dimPath, { throwIfNoEntry: false })?.isDirectory()
@@ -292,8 +292,8 @@ export class DeviceService implements DeviceServicePort {
     return new Promise((resolve, reject) => {
       setTimeout(() => {
         try {
-          app.relaunch()
-          app.exit()
+          getHostPorts().lifecycle.relaunch()
+          getHostPorts().lifecycle.exit()
           resolve()
         } catch (error) {
           console.error('重启失败:', error)
@@ -304,7 +304,7 @@ export class DeviceService implements DeviceServicePort {
   }
 
   async selectDirectory(): Promise<{ canceled: boolean; filePaths: string[] }> {
-    return dialog.showOpenDialog({
+    return getHostPorts().dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory']
     })
   }
@@ -317,7 +317,7 @@ export class DeviceService implements DeviceServicePort {
     if (options?.multiple) {
       properties.push('multiSelections')
     }
-    return dialog.showOpenDialog({
+    return getHostPorts().dialog.showOpenDialog({
       properties,
       filters: options?.filters
     })
@@ -325,8 +325,8 @@ export class DeviceService implements DeviceServicePort {
 
   restartApp(): Promise<void> {
     logger.info('restartApp')
-    app.relaunch()
-    app.exit()
+    getHostPorts().lifecycle.relaunch()
+    getHostPorts().lifecycle.exit()
     return Promise.resolve()
   }
 

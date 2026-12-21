@@ -1,5 +1,5 @@
 import logger from '@shared/logger'
-import { shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import type { XaiGrokAuthStatus } from '@shared/types/xai-grok'
 import {
@@ -223,7 +223,7 @@ export class XaiGrokAuth {
 
       const browserUrl = deviceCode.verificationUriComplete || deviceCode.verificationUri
       try {
-        await shell.openExternal(browserUrl)
+        await getHostPorts().shell.openExternal(browserUrl)
       } catch (error) {
         logger.warn('[xAI Grok OAuth] Failed to open browser:', sanitizeError(error))
       }

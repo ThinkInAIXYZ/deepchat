@@ -1,12 +1,12 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 
 export function ensureRegularAppOnMac(): void {
   if (process.platform !== 'darwin') {
     return
   }
 
-  app.setActivationPolicy('regular')
-  app.dock?.show()
+  getHostPorts().lifecycle.setActivationPolicy('regular')
+  getHostPorts().lifecycle.showDock?.()
 }
 
 export function activateAppOnMac(): void {
@@ -15,5 +15,5 @@ export function activateAppOnMac(): void {
   }
 
   ensureRegularAppOnMac()
-  app.focus({ steal: true })
+  getHostPorts().lifecycle.focus({ steal: true })
 }

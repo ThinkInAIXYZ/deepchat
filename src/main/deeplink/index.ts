@@ -1,5 +1,5 @@
 import logger from '@shared/logger'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { MCPServerConfig } from '@shared/types/mcp'
 import path from 'path'
 import { consumeStartupDeepLink } from '@/lib/startupDeepLink'
@@ -63,12 +63,12 @@ export class DeeplinkService {
 
     if (process.defaultApp) {
       if (process.argv.length >= 2) {
-        app.setAsDefaultProtocolClient('deepchat', process.execPath, [
+        getHostPorts().lifecycle.setAsDefaultProtocolClient?.('deepchat', process.execPath, [
           path.resolve(process.argv[1])
         ])
       }
     } else {
-      app.setAsDefaultProtocolClient('deepchat')
+      getHostPorts().lifecycle.setAsDefaultProtocolClient?.('deepchat')
     }
   }
 

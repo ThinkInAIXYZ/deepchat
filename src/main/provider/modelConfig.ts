@@ -14,7 +14,7 @@ import {
 } from '@shared/modelConfigDefaults'
 import { applyMoonshotKimiReasoningTemperaturePolicy } from '@shared/modelRequestPolicy'
 import { resolveVideoGenerationCompatType } from '@shared/videoGenerationSettings'
-import ElectronStore from 'electron-store'
+import { getHostPorts } from '@/host/runtime'
 import {
   hasAnthropicReasoningToggle,
   getReasoningEffortDefault,
@@ -95,7 +95,9 @@ export class ModelConfigHelper {
   private cacheInitialized: boolean = false
 
   constructor(
-    store: StoreLike<Record<string, unknown>> = new ElectronStore<Record<string, unknown>>({
+    store: StoreLike<Record<string, unknown>> = getHostPorts().stores.createStore<
+      Record<string, unknown>
+    >({
       name: 'model-config'
     })
   ) {

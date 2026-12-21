@@ -17,7 +17,7 @@ import { join } from 'path'
 import contextMenu from './contextMenu'
 import { getContextMenuLabels } from '@shared/i18n'
 import { app } from 'electron'
-import { addWatermarkToNativeImage } from '@/lib/watermark'
+import { addWatermarkToImage } from '@/lib/watermark'
 import { stitchImagesVertically } from '@/lib/scrollCapture'
 import { openExternalUrl } from '@/lib/externalUrl'
 import { getYoBrowserSession } from './browser/yoBrowserSession'
@@ -807,7 +807,8 @@ export class TabPresenter implements ITabPresenter {
 
       if (imageDataList.length === 1) {
         const nativeImageInstance = nativeImage.createFromDataURL(imageDataList[0])
-        const watermarkedImage = await addWatermarkToNativeImage(nativeImageInstance, options)
+        const watermarkedBuffer = await addWatermarkToImage(nativeImageInstance.toPNG(), options)
+        const watermarkedImage = nativeImage.createFromBuffer(watermarkedBuffer)
         return watermarkedImage.toDataURL()
       }
 
@@ -818,7 +819,8 @@ export class TabPresenter implements ITabPresenter {
 
       const stitchedImage = await stitchImagesVertically(imageBuffers)
 
-      const watermarkedImage = await addWatermarkToNativeImage(stitchedImage, options)
+      const watermarkedBuffer = await addWatermarkToImage(stitchedImage.toPNG(), options)
+      const watermarkedImage = nativeImage.createFromBuffer(watermarkedBuffer)
 
       const base64Data = watermarkedImage.toDataURL()
 

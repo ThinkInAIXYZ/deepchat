@@ -1,12 +1,16 @@
-import { safeStorage } from 'electron'
+import type { SecretCryptoPort } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import type { SettingsStore } from './settingsStore'
 
 export class SecretStore {
-  constructor(private readonly settings: SettingsStore) {}
+  constructor(
+    private readonly settings: SettingsStore,
+    private readonly secrets: SecretCryptoPort = getHostPorts().secrets
+  ) {}
 
   isAvailable(): boolean {
     try {
-      return safeStorage.isEncryptionAvailable()
+      return this.secrets.isEncryptionAvailable()
     } catch {
       return false
     }
@@ -18,7 +22,7 @@ export class SecretStore {
       return ''
     }
     try {
-      return safeStorage.decryptString(Buffer.from(wrapped, 'base64'))
+      return this.secrets.decryptString(Buffer.from(wrapped, 'base64'))
     } catch (error) {
       console.error(`[SecretStore] Failed to decrypt ${key}:`, error)
       return ''
@@ -33,7 +37,7 @@ export class SecretStore {
     if (!this.isAvailable()) {
       throw new Error('sync.error.safeStorageUnavailable')
     }
-    return Buffer.from(safeStorage.encryptString(value)).toString('base64')
+    return Buffer.from(this.secrets.encryptString(value)).toString('base64')
   }
 
   setWrapped(key: string, wrapped: string): void {

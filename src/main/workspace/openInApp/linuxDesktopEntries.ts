@@ -1,7 +1,6 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { nativeImage } from 'electron'
 
 function desktopEntryDirectories(): string[] {
   const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share')
@@ -55,8 +54,22 @@ export function readDesktopEntryIcon(content: string): string | undefined {
   }
 
   try {
-    const icon = nativeImage.createFromPath(iconValue)
-    return icon.isEmpty() ? undefined : icon.toDataURL()
+    if (!fs.existsSync(iconValue)) {
+      return undefined
+    }
+    const ext = path.extname(iconValue).toLowerCase()
+    const mime =
+      ext === '.svg'
+        ? 'image/svg+xml'
+        : ext === '.jpg' || ext === '.jpeg'
+          ? 'image/jpeg'
+          : ext === '.webp'
+            ? 'image/webp'
+            : ext === '.ico'
+              ? 'image/x-icon'
+              : 'image/png'
+    const data = fs.readFileSync(iconValue)
+    return data.length > 0 ? `data:${mime};base64,${data.toString('base64')}` : undefined
   } catch {
     return undefined
   }

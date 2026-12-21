@@ -1,7 +1,7 @@
 import { app, dialog } from 'electron'
+import { installElectronHostPorts } from './host/electronHost'
 import { StartupWorkloadCoordinator } from './app/startupWorkloadCoordinator'
-import { registerWorkspacePreviewSchemes } from './workspace/workspacePreviewProtocol'
-import { registerMcpAppScheme } from './mcp/apps/sandboxProtocol'
+import { registerMcpAppScheme, registerWorkspacePreviewSchemes } from './app/protocols'
 import {
   findDeepLinkArg,
   findStartupDeepLink,
@@ -24,6 +24,7 @@ export function startApp(): void {
     return
   }
   appStarted = true
+  installElectronHostPorts()
 
   const e2eUserDataDir = process.env.DEEPCHAT_E2E_USER_DATA_DIR?.trim()
   if (e2eUserDataDir) {

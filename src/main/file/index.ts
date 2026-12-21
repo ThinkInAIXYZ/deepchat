@@ -5,7 +5,7 @@ import {
   IMAGE_CACHE_TIMEOUT_MS
 } from '@/platform/imageCache'
 import logger from '@shared/logger'
-import { app, clipboard, dialog, nativeImage } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import fs from 'fs/promises'
 import path from 'path'
 
@@ -133,7 +133,7 @@ export class FileService implements FileServicePort {
     settings: Pick<SettingsStore, 'get'>,
     fileValidationService?: IFileValidationService
   ) {
-    this.userDataPath = app.getPath('userData')
+    this.userDataPath = getHostPorts().paths.getPath('userData')
     this.tempDir = path.join(this.userDataPath, 'temp')
     this.settings = settings
     this.fileValidationService = fileValidationService || new FileValidationService()
@@ -334,7 +334,7 @@ export class FileService implements FileServicePort {
 
     const preferredExtension = getImageExtensionFromMimeType(image.mimeType)
     const extensions = Array.from(new Set([preferredExtension, ...IMAGE_SAVE_EXTENSIONS]))
-    const { canceled, filePath } = await dialog.showSaveDialog({
+    const { canceled, filePath } = await getHostPorts().dialog.showSaveDialog({
       defaultPath,
       filters: [
         { name: 'Images', extensions },
@@ -352,8 +352,10 @@ export class FileService implements FileServicePort {
 
   async copyImage(file: SaveImageInput): Promise<{ copied: boolean }> {
     const image = await this.resolveImageData(file)
-    const clipboardImage = this.createClipboardImage(image)
-    clipboard.writeImage(clipboardImage)
+    if (image.data.length === 0) {
+      throw new Error('Image data cannot be copied to clipboard')
+    }
+    getHostPorts().clipboard.writeImageBuffer(image.data)
     return { copied: true }
   }
 
@@ -393,7 +395,7 @@ export class FileService implements FileServicePort {
 
   private async resolveCachedImage(source: string): Promise<ResolvedImageData> {
     await materializeNativeMedia(source)
-    const cacheDir = path.join(app.getPath('userData'), 'images')
+    const cacheDir = path.join(getHostPorts().paths.getPath('userData'), 'images')
     const rawCachePath = source.slice('imgcache://'.length)
     const cachePath = this.safeDecodePath(rawCachePath)
     const fullPath = path.resolve(cacheDir, cachePath)
@@ -456,21 +458,6 @@ export class FileService implements FileServicePort {
     }
 
     return { data, mimeType }
-  }
-
-  private createClipboardImage(image: ResolvedImageData): Electron.NativeImage {
-    const imageFromBuffer = nativeImage.createFromBuffer(image.data)
-    if (!imageFromBuffer.isEmpty()) {
-      return imageFromBuffer
-    }
-
-    const dataUrl = `data:${image.mimeType};base64,${image.data.toString('base64')}`
-    const imageFromDataUrl = nativeImage.createFromDataURL(dataUrl)
-    if (!imageFromDataUrl.isEmpty()) {
-      return imageFromDataUrl
-    }
-
-    throw new Error('Image data cannot be copied to clipboard')
   }
 
   private safeDecodePath(filePath: string): string {

@@ -1,5 +1,5 @@
 import { SYNC_PORTABLE_SETTINGS } from '@shared/types/syncPortableSettings'
-import { app, shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { isNowledgeMachineLocalSetting } from '@shared/types/nowledgeMemPlugin'
 import path from 'path'
 import fs from 'fs'
@@ -119,10 +119,23 @@ export interface SyncImportResult {
 export class SyncService {
   private isBackingUp = false
   private currentBackupStatus: BackupStatus = 'idle'
-  private readonly APP_SETTINGS_PATH = path.join(app.getPath('userData'), 'app-settings.json')
-  private readonly CUSTOM_PROMPTS_PATH = path.join(app.getPath('userData'), 'custom_prompts.json')
-  private readonly SYSTEM_PROMPTS_PATH = path.join(app.getPath('userData'), 'system_prompts.json')
-  private readonly DB_PATH = path.join(app.getPath('userData'), 'app_db', 'agent.db')
+  private readonly APP_SETTINGS_PATH = path.join(
+    getHostPorts().paths.getPath('userData'),
+    'app-settings.json'
+  )
+  private readonly CUSTOM_PROMPTS_PATH = path.join(
+    getHostPorts().paths.getPath('userData'),
+    'custom_prompts.json'
+  )
+  private readonly SYSTEM_PROMPTS_PATH = path.join(
+    getHostPorts().paths.getPath('userData'),
+    'system_prompts.json'
+  )
+  private readonly DB_PATH = path.join(
+    getHostPorts().paths.getPath('userData'),
+    'app_db',
+    'agent.db'
+  )
 
   constructor(
     private readonly settings: SyncSettings,
@@ -149,7 +162,7 @@ export class SyncService {
     if (!exists) {
       fs.mkdirSync(syncFolderPath, { recursive: true })
     }
-    shell.openPath(syncFolderPath)
+    getHostPorts().shell.openPath(syncFolderPath)
   }
 
   public isBackupInProgress(): boolean {
@@ -364,7 +377,10 @@ export class SyncService {
       version: Date.now()
     })
 
-    const extractionDir = path.join(app.getPath('temp'), `deepchat-backup-${Date.now()}`)
+    const extractionDir = path.join(
+      getHostPorts().paths.getPath('temp'),
+      `deepchat-backup-${Date.now()}`
+    )
     fs.mkdirSync(extractionDir, { recursive: true })
 
     let sqliteClosed = false
@@ -454,7 +470,7 @@ export class SyncService {
       sqliteClosed = true
 
       recovery = await SyncImportRecovery.begin(
-        app.getPath('userData'),
+        getHostPorts().paths.getPath('userData'),
         preparedNative?.recoveryDirectory
       )
 
@@ -604,7 +620,7 @@ export class SyncService {
           recoveryRequired = true
           throw rollbackError instanceof DimProfileRecoveryError
             ? rollbackError
-            : new DimProfileRecoveryError(app.getPath('userData'), rollbackError)
+            : new DimProfileRecoveryError(getHostPorts().paths.getPath('userData'), rollbackError)
         }
       }
       if (sqliteClosed) {
@@ -635,7 +651,7 @@ export class SyncService {
     const active = this.database.getDatabase()
     if (!active.prepare("SELECT 1 FROM sqlite_master WHERE name='_sync_state'").get()) return
     const temporary = await fs.promises.mkdtemp(
-      path.join(app.getPath('temp'), 'deepchat-sync-backup-')
+      path.join(getHostPorts().paths.getPath('temp'), 'deepchat-sync-backup-')
     )
     const file = path.join(temporary, 'agent.db')
     try {
@@ -1063,7 +1079,10 @@ export class SyncService {
   }
 
   private async validateBackupArchive(backupZipPath: string): Promise<void> {
-    const extractionDir = path.join(app.getPath('temp'), `deepchat-backup-validate-${Date.now()}`)
+    const extractionDir = path.join(
+      getHostPorts().paths.getPath('temp'),
+      `deepchat-backup-validate-${Date.now()}`
+    )
     fs.mkdirSync(extractionDir, { recursive: true })
 
     try {

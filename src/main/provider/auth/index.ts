@@ -1,6 +1,7 @@
 import type { ProviderSettingsPort } from '@/provider/settings'
+import type { AuthWindowHandle } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import logger from '@shared/logger'
-import { BrowserWindow } from 'electron'
 import * as http from 'http'
 import { URL } from 'url'
 import { createGitHubCopilotOAuth } from './githubCopilotOAuth'
@@ -19,7 +20,7 @@ import type { LLM_PROVIDER } from '@shared/types/provider'
 import type { OAuthConfig, OAuthServicePort } from '@shared/types/oauth'
 
 export class OAuthService implements OAuthServicePort {
-  private authWindow: BrowserWindow | null = null
+  private authWindow: AuthWindowHandle | null = null
   private callbackServer: http.Server | null = null
   private callbackPort = 3000
 
@@ -305,51 +306,44 @@ export class OAuthService implements OAuthServicePort {
       this.callbackResolve = resolve
       this.callbackReject = reject
 
-      this.authWindow = new BrowserWindow({
-        width: 500,
-        height: 700,
-        show: false,
-        webPreferences: {
-          nodeIntegration: false,
-          contextIsolation: true
-        },
-        autoHideMenuBar: true,
-        title: 'GitHub Authorization Login'
-      })
-
       const authUrl = this.buildAuthUrl(config)
       logger.info('Opening OAuth URL:', authUrl)
 
-      this.authWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      const authWindowPort = getHostPorts().authWindow
+      if (!authWindowPort) {
+        void getHostPorts().shell.openExternal(authUrl)
+        return
+      }
 
-      this.authWindow.loadURL(authUrl)
-      this.authWindow.show()
-
-      this.authWindow.on('closed', () => {
-        this.authWindow = null
-        if (this.callbackReject) {
-          this.callbackReject(new Error('User cancelled login'))
-          this.callbackReject = null
-          this.callbackResolve = null
-        }
-      })
-
-      this.authWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
-        console.error('OAuth page load failed:', errorCode, errorDescription)
-        this.closeAuthWindow()
-        if (this.callbackReject) {
-          this.callbackReject(new Error(`Failed to load authorization page: ${errorDescription}`))
-          this.callbackReject = null
-          this.callbackResolve = null
-        }
-      })
-
-      this.authWindow.webContents.on('did-navigate', (_event, navigationUrl) => {
-        logger.info('OAuth window navigated to:', navigationUrl)
-        if (navigationUrl.includes('deepchatai.cn/auth/github/callback')) {
-          setTimeout(() => {
-            this.closeAuthWindow()
-          }, 2000)
+      this.authWindow = authWindowPort.openOAuthPopup({
+        url: authUrl,
+        width: 500,
+        height: 700,
+        title: 'GitHub Authorization Login',
+        onClosed: () => {
+          this.authWindow = null
+          if (this.callbackReject) {
+            this.callbackReject(new Error('User cancelled login'))
+            this.callbackReject = null
+            this.callbackResolve = null
+          }
+        },
+        onLoadFailed: (errorCode, errorDescription) => {
+          console.error('OAuth page load failed:', errorCode, errorDescription)
+          this.closeAuthWindow()
+          if (this.callbackReject) {
+            this.callbackReject(new Error(`Failed to load authorization page: ${errorDescription}`))
+            this.callbackReject = null
+            this.callbackResolve = null
+          }
+        },
+        onNavigate: (navigationUrl) => {
+          logger.info('OAuth window navigated to:', navigationUrl)
+          if (navigationUrl.includes('deepchatai.cn/auth/github/callback')) {
+            setTimeout(() => {
+              this.closeAuthWindow()
+            }, 2000)
+          }
         }
       })
     })

@@ -1,4 +1,3 @@
-import { nativeImage } from 'electron'
 import sharp from 'sharp'
 
 export interface WatermarkOptions {
@@ -120,13 +119,4 @@ export const addWatermarkToImage = async (
     console.error('Error adding watermark:', error)
     return imageBuffer
   }
-}
-
-export const addWatermarkToNativeImage = async (
-  image: Electron.NativeImage,
-  options: WatermarkOptions = {}
-): Promise<Electron.NativeImage> => {
-  const pngBuffer = image.toPNG()
-  const watermarkedBuffer = await addWatermarkToImage(pngBuffer, options)
-  return nativeImage.createFromBuffer(watermarkedBuffer)
 }

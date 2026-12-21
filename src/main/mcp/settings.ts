@@ -2,7 +2,7 @@ import logger from '@shared/logger'
 import type { MCPServerConfig, McpEnterpriseIdentityProfile } from '@shared/types/mcp'
 import type { BuiltinKnowledgeConfig } from '@shared/types/knowledge'
 import { WEBROUTER_PRESET_DESCRIPTION, WEBROUTER_PRESET_NAME } from '@shared/mcpPresets'
-import ElectronStore from 'electron-store'
+import { getHostPorts } from '@/host/runtime'
 import { compare } from 'compare-versions'
 import { isBuiltinKnowledgeSupported } from '../knowledge/support'
 import type { StoreLike } from '../config/storeLike'
@@ -541,7 +541,7 @@ export class McpSettings {
       'get' | 'getWrapped' | 'wrap' | 'setWrapped' | 'restoreWrapped'
     >
   ) {
-    this.mcpStore = new ElectronStore<IMcpSettings>({
+    this.mcpStore = getHostPorts().stores.createStore<IMcpSettings>({
       name: 'mcp-settings',
       defaults: {
         mcpServers: this.buildDefaultServerConfigs(),

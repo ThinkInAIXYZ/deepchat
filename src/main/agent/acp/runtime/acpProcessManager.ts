@@ -5,7 +5,7 @@ import spawn from 'cross-spawn'
 import type { ChildProcessWithoutNullStreams } from 'child_process'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import * as fs from 'fs'
 import * as path from 'path'
 import { client, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
@@ -398,12 +398,12 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
   }
 
   private getFallbackWorkdir(): string {
-    const tempDir = path.join(app.getPath('temp'), 'deepchat-acp', 'sessions')
+    const tempDir = path.join(getHostPorts().paths.getPath('temp'), 'deepchat-acp', 'sessions')
     try {
       fs.mkdirSync(tempDir, { recursive: true })
     } catch (error) {
       console.warn('[ACP] Failed to create fallback workdir, defaulting to system temp:', error)
-      return app.getPath('temp')
+      return getHostPorts().paths.getPath('temp')
     }
     return tempDir
   }
@@ -1443,7 +1443,7 @@ export class AcpProcessManager implements AgentProcessManager<AcpProcessHandle, 
           enableElicitation: this.enableElicitation,
           enableSubagentEvents: this.enableSubagentEvents
         }),
-        clientInfo: { name: 'DeepChat', version: app.getVersion() }
+        clientInfo: { name: 'DeepChat', version: getHostPorts().paths.getVersion() }
       }
       this.debugLog.append(agent.id, {
         kind: 'request',

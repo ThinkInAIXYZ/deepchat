@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { is } from '@electron-toolkit/utils'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { originalConsole } from '@shared/logger'
 import { MainJsonlPersistence } from './mainJsonlPersistence'
 import { MainLogger, type MainLogInternalWarning } from './mainLogger'
@@ -18,14 +17,14 @@ const INTERNAL_WARNING_TEXT: Record<MainLogInternalWarning, string> = {
 }
 
 const persistence = new MainJsonlPersistence({
-  getUserDataPath: () => app.getPath('userData')
+  getUserDataPath: () => getHostPorts().paths.getPath('userData')
 })
 
 export const mainLogger = new MainLogger({
   persistence,
-  appVersion: app.getVersion(),
+  appVersion: getHostPorts().paths.getVersion(),
   processInstanceId: randomUUID(),
-  writeConsole: is.dev
+  writeConsole: getHostPorts().paths.isDev()
     ? (_level, text) => {
         process.stdout.write(`${text}\n`)
       }

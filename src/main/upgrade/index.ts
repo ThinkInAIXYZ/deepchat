@@ -1,14 +1,17 @@
 import logger from '@shared/logger'
-import { app, shell } from 'electron'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
-import electronUpdater from 'electron-updater'
-import type { UpdateInfo } from 'electron-updater'
+import type { UpdaterBackendPort } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import { compare } from 'compare-versions'
 import fs from 'fs'
 import path from 'path'
 import type { UpdateSettings } from './settings'
 
-const { autoUpdater } = electronUpdater
+interface UpdateInfo {
+  version: string
+  releaseDate?: string | Date
+  releaseNotes?: string | ReleaseNoteItem[] | null
+}
 
 const GITHUB_OWNER = 'ThinkInAIXYZ'
 const GITHUB_REPO = 'deepchat'
@@ -107,7 +110,7 @@ const toVersionInfo = (info: UpdateInfo): VersionInfo => {
 }
 
 const getUpdateMarkerFilePath = () => {
-  return path.join(app.getPath('userData'), 'auto_update_marker.json')
+  return path.join(getHostPorts().paths.getPath('userData'), 'auto_update_marker.json')
 }
 
 export class UpgradeService {
@@ -162,6 +165,8 @@ export class UpgradeService {
     })
   }
 
+  private readonly autoUpdater: UpdaterBackendPort | null
+
   constructor(
     private readonly settings: UpdateSettings,
     private readonly isPrivacyModeEnabled: () => boolean,
@@ -172,69 +177,39 @@ export class UpgradeService {
   ) {
     this.requestUpdateInstall = requestUpdateInstall
     this._updateMarkerPath = getUpdateMarkerFilePath()
+    this.autoUpdater = getHostPorts().updaterBackend?.() ?? null
 
-    autoUpdater.autoDownload = false
-    autoUpdater.allowDowngrade = false
-    autoUpdater.autoInstallOnAppQuit = true
+    if (this.autoUpdater) {
+      const autoUpdater = this.autoUpdater
+      autoUpdater.autoDownload = false
+      autoUpdater.allowDowngrade = false
+      autoUpdater.autoInstallOnAppQuit = true
 
-    autoUpdater.on('error', (e) => {
-      const operation = this.currentUpdaterOperation()
-      this.notifyUpdaterFailure(
-        operation,
-        operation === 'check' || operation === 'download' ? 'provider' : 'unknown'
-      )
-      logger.info('自动更新失败', e.message)
-      this._lock = false
-      this._status = 'error'
-      this._error = e.message
-      this.emitStatusChanged({
-        status: this._status,
-        error: this._error,
-        info: this._versionInfo
-      })
-    })
-
-    autoUpdater.on('checking-for-update', () => {
-      logger.info('正在检查更新')
-    })
-
-    autoUpdater.on('update-not-available', () => {
-      logger.info('无可用更新')
-      this._lock = false
-      this._status = 'not-available'
-      this._error = null
-      this._progress = null
-      this._versionInfo = null
-      this.emitStatusChanged({
-        status: this._status,
-        type: this._lastCheckType
-      })
-    })
-
-    autoUpdater.on('update-available', (info) => {
-      logger.info('检测到新版本', info)
-      this._lock = false
-
-      const currentVersion = app.getVersion()
-      const remoteVersion = info?.version || ''
-
-      let isDowngradeOrSame = false
-      try {
-        if (!remoteVersion) {
-          isDowngradeOrSame = true
-        } else if (compare(remoteVersion, currentVersion, '<=')) {
-          isDowngradeOrSame = true
-        }
-      } catch (e) {
-        console.warn('版本号对比失败，忽略此次更新提示', currentVersion, remoteVersion, e)
-        isDowngradeOrSame = true
-      }
-
-      if (isDowngradeOrSame) {
-        logger.info('忽略降级或同版本的更新提示', {
-          current: currentVersion,
-          remote: remoteVersion
+      autoUpdater.on('error', (rawError) => {
+        const e = rawError instanceof Error ? rawError : new Error(String(rawError))
+        const operation = this.currentUpdaterOperation()
+        this.notifyUpdaterFailure(
+          operation,
+          operation === 'check' || operation === 'download' ? 'provider' : 'unknown'
+        )
+        logger.info('自动更新失败', e.message)
+        this._lock = false
+        this._status = 'error'
+        this._error = e.message
+        this.emitStatusChanged({
+          status: this._status,
+          error: this._error,
+          info: this._versionInfo
         })
+      })
+
+      autoUpdater.on('checking-for-update', () => {
+        logger.info('正在检查更新')
+      })
+
+      autoUpdater.on('update-not-available', () => {
+        logger.info('无可用更新')
+        this._lock = false
         this._status = 'not-available'
         this._error = null
         this._progress = null
@@ -243,56 +218,94 @@ export class UpgradeService {
           status: this._status,
           type: this._lastCheckType
         })
-        return
-      }
+      })
 
-      this._versionInfo = toVersionInfo(info)
-      this._error = null
-      this._progress = null
+      autoUpdater.on('update-available', (rawInfo) => {
+        const info = rawInfo as UpdateInfo
+        logger.info('检测到新版本', info)
+        this._lock = false
 
-      if (this._previousUpdateFailed) {
-        logger.info('上次更新失败，本次不进行自动更新，改为手动更新')
-        this._status = 'error'
-        this._error = '自动更新可能不稳定，请手动下载更新'
+        const currentVersion = getHostPorts().paths.getVersion()
+        const remoteVersion = info?.version || ''
+
+        let isDowngradeOrSame = false
+        try {
+          if (!remoteVersion) {
+            isDowngradeOrSame = true
+          } else if (compare(remoteVersion, currentVersion, '<=')) {
+            isDowngradeOrSame = true
+          }
+        } catch (e) {
+          console.warn('版本号对比失败，忽略此次更新提示', currentVersion, remoteVersion, e)
+          isDowngradeOrSame = true
+        }
+
+        if (isDowngradeOrSame) {
+          logger.info('忽略降级或同版本的更新提示', {
+            current: currentVersion,
+            remote: remoteVersion
+          })
+          this._status = 'not-available'
+          this._error = null
+          this._progress = null
+          this._versionInfo = null
+          this.emitStatusChanged({
+            status: this._status,
+            type: this._lastCheckType
+          })
+          return
+        }
+
+        this._versionInfo = toVersionInfo(info)
+        this._error = null
+        this._progress = null
+
+        if (this._previousUpdateFailed) {
+          logger.info('上次更新失败，本次不进行自动更新，改为手动更新')
+          this._status = 'error'
+          this._error = '自动更新可能不稳定，请手动下载更新'
+          this.emitStatusChanged({
+            status: this._status,
+            error: this._error,
+            info: this._versionInfo
+          })
+          return
+        }
+
+        this._status = 'available'
         this.emitStatusChanged({
           status: this._status,
-          error: this._error,
           info: this._versionInfo
         })
-        return
-      }
 
-      this._status = 'available'
-      this.emitStatusChanged({
-        status: this._status,
-        info: this._versionInfo
+        if (this._lastCheckType === 'autoCheck') {
+          this.startDownloadUpdate()
+        }
       })
 
-      if (this._lastCheckType === 'autoCheck') {
-        this.startDownloadUpdate()
-      }
-    })
-
-    autoUpdater.on('download-progress', (progressObj) => {
-      this._lock = true
-      this._status = 'downloading'
-      this._progress = {
-        bytesPerSecond: progressObj.bytesPerSecond,
-        percent: progressObj.percent,
-        transferred: progressObj.transferred,
-        total: progressObj.total
-      }
-      this.emitStatusChanged({
-        status: this._status,
-        info: this._versionInfo
+      autoUpdater.on('download-progress', (rawProgress) => {
+        const progressObj = rawProgress as UpdateProgress
+        this._lock = true
+        this._status = 'downloading'
+        this._progress = {
+          bytesPerSecond: progressObj.bytesPerSecond,
+          percent: progressObj.percent,
+          transferred: progressObj.transferred,
+          total: progressObj.total
+        }
+        this.emitStatusChanged({
+          status: this._status,
+          info: this._versionInfo
+        })
+        this.emitProgress(this._progress)
       })
-      this.emitProgress(this._progress)
-    })
 
-    autoUpdater.on('update-downloaded', (info) => {
-      logger.info('更新下载完成', info)
-      this.markUpdateDownloaded(info)
-    })
+      autoUpdater.on('update-downloaded', (rawInfo) => {
+        const info = rawInfo as UpdateInfo
+        logger.info('更新下载完成', info)
+        this.markUpdateDownloaded(info)
+      })
+    }
 
     this.checkPendingUpdate()
   }
@@ -302,7 +315,7 @@ export class UpgradeService {
       if (fs.existsSync(this._updateMarkerPath)) {
         const content = fs.readFileSync(this._updateMarkerPath, 'utf8')
         const updateInfo = JSON.parse(content)
-        const currentVersion = app.getVersion()
+        const currentVersion = getHostPorts().paths.getVersion()
         logger.info('检查未完成的更新', updateInfo, currentVersion)
 
         if (updateInfo.version === currentVersion) {
@@ -427,11 +440,17 @@ export class UpgradeService {
         status: this._status
       })
 
+      if (!this.autoUpdater) {
+        this._status = 'not-available'
+        this.emitStatusChanged({ status: this._status, type: this._lastCheckType })
+        return
+      }
       const updateChannel = normalizeUpdateChannel(this.settings.getChannel())
-      autoUpdater.allowPrerelease = updateChannel === UPDATE_CHANNEL_BETA
-      autoUpdater.channel = updateChannel === UPDATE_CHANNEL_BETA ? UPDATE_CHANNEL_BETA : 'latest'
+      this.autoUpdater.allowPrerelease = updateChannel === UPDATE_CHANNEL_BETA
+      this.autoUpdater.channel =
+        updateChannel === UPDATE_CHANNEL_BETA ? UPDATE_CHANNEL_BETA : 'latest'
 
-      await autoUpdater.checkForUpdates()
+      await this.autoUpdater.checkForUpdates()
       this._lastCheckTime = Date.now()
       this._automaticCheckFailureActive = false
     } catch (error: unknown) {
@@ -469,12 +488,12 @@ export class UpgradeService {
     if (type === 'github') {
       const url = this._versionInfo?.githubUrl || githubFallbackUrl
       if (url) {
-        shell.openExternal(url)
+        void getHostPorts().shell.openExternal(url)
       }
     } else if (type === 'official') {
       const url = this._versionInfo?.downloadUrl || OFFICIAL_DOWNLOAD_URL
       if (url) {
-        shell.openExternal(url)
+        void getHostPorts().shell.openExternal(url)
       }
     }
   }
@@ -491,7 +510,11 @@ export class UpgradeService {
         status: this._status,
         info: this._versionInfo
       })
-      void autoUpdater
+      if (!this.autoUpdater) {
+        this._downloadOperationActive = false
+        return false
+      }
+      void this.autoUpdater
         .downloadUpdate()
         .then(() => {
           if (this._status !== 'downloaded') {
@@ -532,14 +555,17 @@ export class UpgradeService {
   private _doQuitAndInstall(): void {
     logger.info('Preparing to quit and install update')
     this.beginInstallFlow(() => {
+      if (!this.autoUpdater) {
+        return
+      }
       if (process.platform === 'darwin') {
         logger.info('macOS update: calling quitAndInstall with forceRunAfter=true')
-        autoUpdater.quitAndInstall(false, true)
+        this.autoUpdater.quitAndInstall(false, true)
         return
       }
 
       logger.info(`${process.platform} update: calling quitAndInstall`)
-      autoUpdater.quitAndInstall()
+      this.autoUpdater.quitAndInstall()
     })
   }
 
@@ -547,8 +573,8 @@ export class UpgradeService {
     logger.info('Preparing to run mock update restart flow')
     this.beginInstallFlow(() => {
       logger.info('Mock update: relaunching app instead of invoking installer')
-      app.relaunch()
-      app.exit()
+      getHostPorts().lifecycle.relaunch()
+      getHostPorts().lifecycle.exit()
     })
   }
 
@@ -632,8 +658,8 @@ export class UpgradeService {
       this.emitWillRestart()
       setTimeout(() => {
         try {
-          app.relaunch()
-          app.exit()
+          getHostPorts().lifecycle.relaunch()
+          getHostPorts().lifecycle.exit()
         } catch (error) {
           this.reportRestartFailure(error)
         }

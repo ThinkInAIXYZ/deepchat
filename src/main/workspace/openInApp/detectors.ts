@@ -1,7 +1,7 @@
 import fs from 'fs'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import {
   appsForPlatform,
   toFileOpenAppPlatform,
@@ -163,8 +163,7 @@ async function detectWin32(definitions: WorkspaceFileOpenAppDefinition[]): Promi
 }
 
 async function readFileIconDataUrl(filePath: string): Promise<string | undefined> {
-  const icon = await app.getFileIcon(filePath, { size: 'normal' }).catch(() => null)
-  return icon && !icon.isEmpty() ? icon.toDataURL() : undefined
+  return await getHostPorts().paths.getFileIconDataUrl?.(filePath)
 }
 
 async function readLinuxBinaryIcon(

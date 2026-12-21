@@ -15,13 +15,12 @@ import type {
   UserPluginInstallInput,
   PreparedUserPlugin
 } from '@shared/types/userPlugin'
-import { app, shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import ElectronStore from 'electron-store'
 import { unzipSync } from 'fflate'
 import type { SkillServicePort } from '@shared/types/skill'
 import type { McpServicePort, MCPServerConfig } from '@shared/types/mcp'
@@ -50,7 +49,7 @@ import {
   type FreefallPermissionsSnapshot,
   type MacosAccessibilityTier
 } from '@shared/freefallPermissions'
-import type { FreefallPermissionGuideWindowPort } from '@/desktop/freefallPermissionGuideWindow'
+import type { CoreFreefallGuidePort as FreefallPermissionGuideWindowPort } from '@/app/coreShellAdapters'
 import { registerPluginToolPolicy, unregisterPluginToolPolicies } from './toolPolicyStore'
 import {
   retireRuntimeSentinel,
@@ -255,7 +254,7 @@ export class PluginService implements PluginServicePort {
   private readonly isPackaged: boolean
   private readonly resourcesPath: string
   private lastFreefallPermissions: FreefallPermissionsSnapshot | null = null
-  private readonly store = new ElectronStore<PluginStoreShape>({
+  private readonly store = getHostPorts().stores.createStore<PluginStoreShape>({
     name: 'plugin-settings',
     defaults: {
       userInstallations: [],
@@ -312,9 +311,9 @@ export class PluginService implements PluginServicePort {
     this.hostAppName =
       deps.hostAppName ??
       detectedHostApp.name ??
-      (this.platform === 'darwin' ? app.getName() || 'DeepChat' : undefined)
-    this.appPath = deps.appPath ?? app.getAppPath()
-    this.isPackaged = deps.isPackaged ?? app.isPackaged
+      (this.platform === 'darwin' ? getHostPorts().paths.getName() || 'DeepChat' : undefined)
+    this.appPath = deps.appPath ?? getHostPorts().paths.getAppPath()
+    this.isPackaged = deps.isPackaged ?? getHostPorts().paths.isPackaged()
     this.resourcesPath = deps.resourcesPath ?? process.resourcesPath ?? ''
     this.runtimeSupervisor.attachSafetyStore(this.runtimeSafetyStore)
     this.contextHooks = new UserPluginHooks(() =>
@@ -698,7 +697,7 @@ export class PluginService implements PluginServicePort {
           this.focusMainWindow?.()
           return { ok: true }
         case 'runtime.openProject':
-          await shell.openExternal(
+          await getHostPorts().shell.openExternal(
             pluginId === FREEFALL_PLUGIN_ID
               ? 'https://github.com/walidboulanouar/freefall'
               : 'https://github.com/trycua/cua'
@@ -1633,7 +1632,7 @@ export class PluginService implements PluginServicePort {
       this.hostAppPath &&
       fs.existsSync(this.hostAppPath)
     ) {
-      shell.showItemInFolder(this.hostAppPath)
+      getHostPorts().shell.showItemInFolder(this.hostAppPath)
       return
     }
     const runtime = await this.refreshRuntime(pluginId)
@@ -1641,7 +1640,7 @@ export class PluginService implements PluginServicePort {
     if (!targetPath || !fs.existsSync(targetPath)) {
       throw new Error(`Runtime helper for ${pluginId} was not found on disk`)
     }
-    shell.showItemInFolder(targetPath)
+    getHostPorts().shell.showItemInFolder(targetPath)
   }
 
   private async openRuntimeGuide(
@@ -1698,7 +1697,9 @@ export class PluginService implements PluginServicePort {
       if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
         return
       }
-      await shell.openExternal(this.resolveMacosSettingsUrlForPermission(targetPermission))
+      await getHostPorts().shell.openExternal(
+        this.resolveMacosSettingsUrlForPermission(targetPermission)
+      )
 
       if (!this.isRuntimeGuideRequestValid(pluginId, generation, requireEnabled)) {
         return
@@ -1738,7 +1739,7 @@ export class PluginService implements PluginServicePort {
           return
         }
         if (runtime.helperAppPath) {
-          const openError = await shell.openPath(runtime.helperAppPath)
+          const openError = await getHostPorts().shell.openPath(runtime.helperAppPath)
           if (!openError) {
             return
           }
@@ -1770,7 +1771,7 @@ export class PluginService implements PluginServicePort {
       }
       throw new Error(`Plugin ${pluginId} does not declare a runtime guide URL`)
     }
-    await shell.openExternal(guideUrl)
+    await getHostPorts().shell.openExternal(guideUrl)
   }
 
   private async loadOfficialPlugins(): Promise<void> {
@@ -2390,7 +2391,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private getPluginInstallRoot(): string {
-    return path.join(app.getPath('userData'), PLUGIN_INSTALL_DIRECTORY)
+    return path.join(getHostPorts().paths.getPath('userData'), PLUGIN_INSTALL_DIRECTORY)
   }
 
   private getInstalledPluginRoot(pluginId: string): string {
@@ -2500,7 +2501,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private getRuntimeSentinelMap(): Record<string, unknown> {
-    const sentinels = this.store.get('runtimeSentinels')
+    const sentinels = this.store.get<Record<string, unknown>>('runtimeSentinels')
     if (sentinels === undefined) {
       return {}
     }
@@ -2580,7 +2581,7 @@ export class PluginService implements PluginServicePort {
     if (!runtimeId) {
       return undefined
     }
-    return (this.store.get('runtimes') ?? []).find(
+    return (this.store.get<RuntimeDependencyRecord[]>('runtimes') ?? []).find(
       (runtime) => runtime.pluginId === pluginId && runtime.runtimeId === runtimeId
     )
   }
@@ -2588,13 +2589,15 @@ export class PluginService implements PluginServicePort {
   private removeRuntimeRecordsByOwner(pluginId: string): void {
     this.store.set(
       'runtimes',
-      (this.store.get('runtimes') ?? []).filter((runtime) => runtime.pluginId !== pluginId)
+      (this.store.get<RuntimeDependencyRecord[]>('runtimes') ?? []).filter(
+        (runtime) => runtime.pluginId !== pluginId
+      )
     )
   }
 
   private upsertRuntimeRecord(record: RuntimeDependencyRecord): void {
     this.store.set('runtimes', [
-      ...(this.store.get('runtimes') ?? []).filter(
+      ...(this.store.get<RuntimeDependencyRecord[]>('runtimes') ?? []).filter(
         (runtime) =>
           !(runtime.pluginId === record.pluginId && runtime.runtimeId === record.runtimeId)
       ),
@@ -2695,7 +2698,7 @@ export class PluginService implements PluginServicePort {
       return candidate.slice('PATH:'.length)
     }
     if (candidate.startsWith('~/')) {
-      return path.join(app.getPath('home'), candidate.slice(2))
+      return path.join(getHostPorts().paths.getPath('home'), candidate.slice(2))
     }
     return candidate
   }
@@ -2770,7 +2773,7 @@ export class PluginService implements PluginServicePort {
   private hydrateManifestPlaceholders(manifest: DeepChatPluginManifest): DeepChatPluginManifest {
     return JSON.parse(
       JSON.stringify(manifest)
-        .replaceAll('${app.version}', app.getVersion())
+        .replaceAll('${app.version}', getHostPorts().paths.getVersion())
         .replaceAll('${arch}', this.arch)
         .replaceAll('${target.platform}', this.platform)
         .replaceAll(
@@ -2781,7 +2784,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private getReleaseTag(): string {
-    const version = app.getVersion()
+    const version = getHostPorts().paths.getVersion()
     return version.startsWith('v') ? version : `v${version}`
   }
 

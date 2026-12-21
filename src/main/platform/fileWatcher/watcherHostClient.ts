@@ -1,7 +1,8 @@
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import type { UtilityProcess } from 'electron'
+import type { ManagedWorker } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import type {
   FileWatcherHostEvent,
   FileWatcherRpcMethod,
@@ -23,8 +24,8 @@ const RESTART_DELAY_MS = 800
 const RPC_TIMEOUT_MS = 15000
 
 export class WatcherHostClient {
-  private host: UtilityProcess | null = null
-  private hostReady: Promise<UtilityProcess> | null = null
+  private host: ManagedWorker | null = null
+  private hostReady: Promise<ManagedWorker> | null = null
   private requestId = 0
   private restartAttempts = 0
   private restartTimer: NodeJS.Timeout | null = null
@@ -127,7 +128,7 @@ export class WatcherHostClient {
     })
   }
 
-  private async ensureHost(): Promise<UtilityProcess> {
+  private async ensureHost(): Promise<ManagedWorker> {
     if (this.host) {
       return this.host
     }
@@ -145,11 +146,11 @@ export class WatcherHostClient {
     }
   }
 
-  private async startHost(): Promise<UtilityProcess> {
-    const { app, utilityProcess } = await import('electron')
-    const modulePath = this.resolveUtilityHostEntryPoint(app.getAppPath())
+  private async startHost(): Promise<ManagedWorker> {
+    const hostPorts = getHostPorts()
+    const modulePath = this.resolveUtilityHostEntryPoint(hostPorts.paths.getAppPath())
     const serviceLabel = this.hostKind === 'git' ? 'Git' : 'Content'
-    const host = utilityProcess.fork(modulePath, ['--deepchat-file-watcher-host'], {
+    const host = hostPorts.workerFork.fork(modulePath, ['--deepchat-file-watcher-host'], {
       serviceName: `DeepChat ${serviceLabel} File Watcher`,
       stdio: 'ignore',
       env: {
@@ -169,7 +170,7 @@ export class WatcherHostClient {
       })
     })
 
-    return await new Promise<UtilityProcess>((resolve, reject) => {
+    return await new Promise<ManagedWorker>((resolve, reject) => {
       let settled = false
       const settle = (callback: () => void) => {
         if (settled) {

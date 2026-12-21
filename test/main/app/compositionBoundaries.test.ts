@@ -23,12 +23,12 @@ describe('session boundary composition', () => {
 
   it('finishes migrations and Skill initialization before the initial window', async () => {
     const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs')
-    const compositionSource = readFileSync(
-      path.resolve(process.cwd(), 'src/main/app/composition.ts'),
+    const coreCompositionSource = readFileSync(
+      path.resolve(process.cwd(), 'src/main/app/coreComposition.ts'),
       'utf8'
     )
-    const startupStart = compositionSource.lastIndexOf('dependencies.bindControl(control)')
-    const startupSource = compositionSource.slice(startupStart)
+    const startupStart = coreCompositionSource.lastIndexOf('dependencies.bindControl(control)')
+    const startupSource = coreCompositionSource.slice(startupStart)
 
     expect(startupSource.indexOf('await runAcpRegistryMigration()')).toBeLessThan(
       startupSource.indexOf('init(dependencies.startupRunId)')
@@ -57,14 +57,14 @@ describe('session boundary composition', () => {
     const activateEnd = compositionSource.indexOf("app.on('did-resign-active'", activateStart)
     const activateSource = compositionSource.slice(activateStart, activateEnd)
 
-    expect(activateSource).toContain("if (appLifecycleState !== 'running') return")
+    expect(activateSource).toContain('if (!isRunning()) return')
     expect(activateSource).toContain("createAppWindow({ initialRoute: 'chat' })")
   })
 
   it('registers Plugin contributions before Skill migration through one startup barrier', async () => {
     const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs')
     const compositionSource = readFileSync(
-      path.resolve(process.cwd(), 'src/main/app/composition.ts'),
+      path.resolve(process.cwd(), 'src/main/app/coreComposition.ts'),
       'utf8'
     )
     const skillsStart = compositionSource.indexOf('async function initializeSkills()')

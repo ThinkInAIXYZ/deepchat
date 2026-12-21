@@ -12,9 +12,9 @@ const rebuildModelCapabilities = () => {
   capabilities.rebuildIndexFromDb()
 }
 
-vi.mock('electron-store', () => {
+vi.mock('@/host/jsonFileStore', () => {
   return {
-    default: class MockElectronStore {
+    JsonFileStore: class MockJsonFileStore {
       private storePath: string
       private data: Record<string, any>
 

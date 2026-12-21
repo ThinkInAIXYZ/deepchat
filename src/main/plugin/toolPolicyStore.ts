@@ -1,4 +1,5 @@
-import ElectronStore from 'electron-store'
+import { getHostPorts } from '@/host/runtime'
+import type { StoreLike } from '@/config/storeLike'
 import type { PluginToolPolicyDecision } from '@shared/types/plugin'
 
 type StoredToolPolicy = {
@@ -17,15 +18,23 @@ export type PluginToolPolicyLookup = {
   decision: PluginToolPolicyDecision | null
 }
 
-const store = new ElectronStore<ToolPolicySettings>({
-  name: 'plugin-tool-policies',
-  defaults: {
-    policies: []
+let cachedStore: StoreLike<ToolPolicySettings> | null = null
+
+function getStore(): StoreLike<ToolPolicySettings> {
+  if (!cachedStore) {
+    cachedStore = getHostPorts().stores.createStore<ToolPolicySettings>({
+      name: 'plugin-tool-policies',
+      defaults: {
+        policies: []
+      }
+    })
   }
-})
+  return cachedStore
+}
 
 export function registerPluginToolPolicy(policy: StoredToolPolicy): void {
-  const policies = store.get('policies') ?? []
+  const store = getStore()
+  const policies = store.get<StoredToolPolicy[]>('policies') ?? []
   const filtered = policies.filter(
     (item) => !(item.pluginId === policy.pluginId && item.serverId === policy.serverId)
   )
@@ -33,7 +42,8 @@ export function registerPluginToolPolicy(policy: StoredToolPolicy): void {
 }
 
 export function unregisterPluginToolPolicies(pluginId: string): void {
-  const policies = store.get('policies') ?? []
+  const store = getStore()
+  const policies = store.get<StoredToolPolicy[]>('policies') ?? []
   store.set(
     'policies',
     policies.filter((policy) => policy.pluginId !== pluginId)
@@ -48,7 +58,7 @@ export function getPluginToolPolicy(
 }
 
 function getEnabledServerPolicies(serverId: string): StoredToolPolicy[] {
-  const policies = store.get('policies') ?? []
+  const policies = getStore().get<StoredToolPolicy[]>('policies') ?? []
   return policies.filter((policy) => policy.enabled && policy.serverId === serverId)
 }
 

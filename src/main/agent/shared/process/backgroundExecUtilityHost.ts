@@ -1,3 +1,4 @@
+import { resolveWorkerParentPort, type WorkerParentPort as ParentPort } from '@/host/workerProcess'
 import {
   BackgroundExecSessionManager,
   type BackgroundExecRpcRequest,
@@ -8,21 +9,12 @@ import logger from './backgroundExecLogger'
 
 const EXEC_UTILITY_HOST_ARG = '--deepchat-exec-utility-host'
 
-type ParentPort = {
-  postMessage(message: unknown): void
-  on(event: 'message', listener: (message: unknown) => void): void
-  start?(): void
-}
-
 type ParentPortMessageEvent = {
   data?: unknown
 }
 
 function getParentPort(): ParentPort | null {
-  const maybeProcess = process as NodeJS.Process & {
-    parentPort?: ParentPort
-  }
-  return maybeProcess.parentPort ?? null
+  return resolveWorkerParentPort()
 }
 
 function isExecUtilityHostRequest(): boolean {

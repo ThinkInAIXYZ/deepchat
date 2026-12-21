@@ -2,7 +2,7 @@ import type { SettingsStore } from '@/config/settingsStore'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import type { ShortcutKeySetting } from '@shared/types/desktop'
 import { defaultShortcutKey } from './shortcutKeySettings'
-import { app, nativeTheme } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { FloatingButtonBounds } from '@shared/types/floating-widget'
 import {
   getLocaleDirection,
@@ -33,7 +33,9 @@ export class DesktopSettings {
 
   getLanguage(): SupportedLocale {
     const language = this.getRequestedLanguage()
-    return resolveSupportedLocale(language === 'system' ? app.getLocale() : language)
+    return resolveSupportedLocale(
+      language === 'system' ? getHostPorts().paths.getLocale() : language
+    )
   }
 
   setLanguage(language: string): void {
@@ -50,10 +52,11 @@ export class DesktopSettings {
   }
 
   listenForSystemThemeChanges(): void {
-    nativeTheme.on('updated', () => {
-      if (nativeTheme.themeSource !== 'system') return
+    const theme = getHostPorts().theme
+    theme.onUpdated(() => {
+      if (theme.themeSource !== 'system') return
       this.publishEvent('config.systemTheme.changed', {
-        isDark: nativeTheme.shouldUseDarkColors,
+        isDark: theme.shouldUseDarkColors,
         version: Date.now()
       })
       void this.effects.refreshTheme()
@@ -61,15 +64,16 @@ export class DesktopSettings {
   }
 
   setTheme(theme: 'dark' | 'light' | 'system'): boolean {
-    nativeTheme.themeSource = theme
+    const hostTheme = getHostPorts().theme
+    hostTheme.themeSource = theme
     this.settings.set('appTheme', theme)
     this.publishEvent('config.theme.changed', {
       theme,
-      isDark: nativeTheme.shouldUseDarkColors,
+      isDark: hostTheme.shouldUseDarkColors,
       version: Date.now()
     })
     void this.effects.refreshTheme()
-    return nativeTheme.shouldUseDarkColors
+    return hostTheme.shouldUseDarkColors
   }
 
   getTheme(): 'dark' | 'light' | 'system' {
@@ -77,7 +81,7 @@ export class DesktopSettings {
   }
 
   getCurrentThemeIsDark(): boolean {
-    return nativeTheme.shouldUseDarkColors
+    return getHostPorts().theme.shouldUseDarkColors
   }
 
   getNotificationsEnabled(): boolean {
@@ -124,11 +128,11 @@ export class DesktopSettings {
   }
 
   getLaunchAtLoginEnabled(): boolean {
-    return app.getLoginItemSettings().openAtLogin
+    return getHostPorts().lifecycle.getLoginItemSettings().openAtLogin
   }
 
   setLaunchAtLoginEnabled(enabled: boolean): void {
-    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) })
+    getHostPorts().lifecycle.setLoginItemSettings({ openAtLogin: Boolean(enabled) })
     this.publishEvent('settings.changed', {
       changedKeys: ['launchAtLoginEnabled'],
       version: Date.now(),

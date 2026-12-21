@@ -1,4 +1,4 @@
-import { app, shell } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import fs from 'fs'
 import path from 'path'
 import type { SettingsStore } from '@/config/settingsStore'
@@ -29,10 +29,10 @@ export class LoggingService {
   }
 
   async openFolder(): Promise<void> {
-    const loggingFolderPath = path.join(app.getPath('userData'), 'logs')
+    const loggingFolderPath = path.join(getHostPorts().paths.getPath('userData'), 'logs')
     if (!fs.existsSync(loggingFolderPath)) {
       fs.mkdirSync(loggingFolderPath, { recursive: true })
     }
-    await shell.openPath(loggingFolderPath)
+    await getHostPorts().shell.openPath(loggingFolderPath)
   }
 }

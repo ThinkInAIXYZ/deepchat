@@ -1,5 +1,5 @@
 import logger from '@shared/logger'
-import { session } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 
 export enum ProxyMode {
@@ -90,12 +90,24 @@ export class ProxyConfig {
         return false
       }
 
-      await session.defaultSession.setProxy({ mode: 'system' })
-      const proxyString = await session.defaultSession.resolveProxy('https://www.google.com')
-      const [protocol, address] = proxyString.split(';')[0].split(' ')
-      logger.info('proxy url', protocol, address)
-      const resolvedProxyUrl =
-        protocol === 'PROXY' && address?.trim() ? `http://${address.trim()}` : null
+      const proxySession = getHostPorts().proxySession
+      let resolvedProxyUrl: string | null = null
+      if (proxySession) {
+        await proxySession.setProxy({ mode: 'system' })
+        const proxyString = await proxySession.resolveProxy('https://www.google.com')
+        const [protocol, address] = proxyString.split(';')[0].split(' ')
+        logger.info('proxy url', protocol, address)
+        resolvedProxyUrl =
+          protocol === 'PROXY' && address?.trim() ? `http://${address.trim()}` : null
+      } else {
+        const envProxy =
+          process.env.https_proxy ||
+          process.env.HTTPS_PROXY ||
+          process.env.http_proxy ||
+          process.env.HTTP_PROXY ||
+          ''
+        resolvedProxyUrl = envProxy.trim() || null
+      }
 
       if (resolvedProxyUrl) {
         const mergedNoProxy = mergeNoProxy(NO_PROXY, this.inheritedNoProxy)
@@ -131,7 +143,7 @@ export class ProxyConfig {
   }
 
   private async clearProxy(): Promise<void> {
-    await session.defaultSession.setProxy({ mode: 'direct' })
+    await getHostPorts().proxySession?.setProxy({ mode: 'direct' })
     this.proxyUrl = null
     this.clearProxyEnv()
     setGlobalDispatcher(createGlobalFetchDispatcher())
@@ -150,7 +162,7 @@ export class ProxyConfig {
   }
 
   private async setCustomProxy(proxyUrl: string): Promise<void> {
-    await session.defaultSession.setProxy({ proxyRules: proxyUrl })
+    await getHostPorts().proxySession?.setProxy({ proxyRules: proxyUrl })
     const mergedNoProxy = mergeNoProxy(NO_PROXY, this.inheritedNoProxy)
     setGlobalDispatcher(
       createGlobalFetchDispatcher({

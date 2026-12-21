@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { app, safeStorage } from 'electron'
-import ElectronStore from 'electron-store'
+import type { StoreLike } from '@/config/storeLike'
+import type { HostPorts } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3-multiple-ciphers'
@@ -82,19 +83,27 @@ function isFtsMaintenanceSchemaObject(row: SqliteSchemaRow & { tbl_name?: string
 }
 
 export class DatabaseSecurityService {
-  private readonly store: ElectronStore<{ metadata: DatabaseSecurityMetadata }>
+  private readonly host: HostPorts
+  private readonly store: StoreLike<{ metadata: DatabaseSecurityMetadata }>
   private readonly dbPath: string
   private migrationInProgress = false
 
-  constructor(options?: { dbPath?: string }) {
-    const dbDir = path.join(app.getPath('userData'), 'app_db')
+  constructor(options?: {
+    dbPath?: string
+    host?: HostPorts
+    store?: StoreLike<{ metadata: DatabaseSecurityMetadata }>
+  }) {
+    this.host = options?.host ?? getHostPorts()
+    const dbDir = path.join(this.host.paths.getPath('userData'), 'app_db')
     this.dbPath = options?.dbPath ?? path.join(dbDir, 'agent.db')
-    this.store = new ElectronStore<{ metadata: DatabaseSecurityMetadata }>({
-      name: 'database-security',
-      defaults: {
-        metadata: DEFAULT_METADATA
-      }
-    })
+    this.store =
+      options?.store ??
+      this.host.stores.createStore<{ metadata: DatabaseSecurityMetadata }>({
+        name: 'database-security',
+        defaults: {
+          metadata: DEFAULT_METADATA
+        }
+      })
     this.recoverInterruptedMigrationFiles()
   }
 
@@ -200,7 +209,7 @@ export class DatabaseSecurityService {
     while (true) {
       const password = await unlockProvider({ reason, safeStorageAvailable })
       if (password === null) {
-        app.quit()
+        this.host.lifecycle.quit()
         throw new Error('Database unlock canceled')
       }
 
@@ -599,16 +608,16 @@ export class DatabaseSecurityService {
   }
 
   private wrapPassword(password: string): string {
-    return Buffer.from(safeStorage.encryptString(password)).toString('base64')
+    return Buffer.from(this.host.secrets.encryptString(password)).toString('base64')
   }
 
   private unwrapPassword(wrappedPassword: string): string {
-    return safeStorage.decryptString(Buffer.from(wrappedPassword, 'base64'))
+    return this.host.secrets.decryptString(Buffer.from(wrappedPassword, 'base64'))
   }
 
   private isSafeStorageAvailable(): boolean {
     try {
-      return safeStorage.isEncryptionAvailable()
+      return this.host.secrets.isEncryptionAvailable()
     } catch {
       return false
     }
@@ -616,7 +625,9 @@ export class DatabaseSecurityService {
 
   private getSafeStorageBackend(): string | undefined {
     try {
-      return process.platform === 'linux' ? safeStorage.getSelectedStorageBackend() : undefined
+      return process.platform === 'linux'
+        ? this.host.secrets.getSelectedStorageBackend()
+        : undefined
     } catch {
       return undefined
     }

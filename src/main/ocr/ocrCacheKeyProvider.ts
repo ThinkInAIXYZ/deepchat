@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { safeStorage } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 
 const OCR_CACHE_KEY_BYTES = 32
 
@@ -20,6 +20,9 @@ export interface SafeStorageAdapter {
     | 'kwallet'
     | 'kwallet5'
     | 'kwallet6'
+    | 'keychain'
+    | 'dpapi'
+    | 'nsh-keyring'
     | 'unknown'
 }
 
@@ -31,7 +34,7 @@ interface WrappedOcrCacheKey {
 export class SafeStorageOcrCacheKeyProvider implements OcrCacheKeyProvider {
   constructor(
     private readonly keyFilePath: string,
-    private readonly encryption: SafeStorageAdapter = safeStorage,
+    private readonly encryption: SafeStorageAdapter = getHostPorts().secrets,
     private readonly platform: NodeJS.Platform = process.platform
   ) {}
 

@@ -782,6 +782,7 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
   ]
   const windowPresenter = {
     mainWindow: browserWindowState.windows.get(3),
+    getAllWindows: vi.fn(() => Array.from(browserWindowState.windows.values())),
     createSettingsWindow: vi.fn().mockResolvedValue(9),
     previewFile: vi.fn(),
     minimize: vi.fn((windowId: number) => {

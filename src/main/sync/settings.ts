@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import path from 'node:path'
 import type { SecretStore } from '@/config/secretStore'
 import type { SettingsStore } from '@/config/settingsStore'
@@ -33,7 +33,8 @@ export class SyncSettings {
 
   getFolderPath(): string {
     return (
-      this.settings.get<string>('syncFolderPath') || path.join(app.getPath('home'), 'DeepchatSync')
+      this.settings.get<string>('syncFolderPath') ||
+      path.join(getHostPorts().paths.getPath('home'), 'DeepchatSync')
     )
   }
 

@@ -122,7 +122,7 @@ export async function verifyAgentBoundaries() {
     const source = await fs.readFile(file, 'utf8')
     for (const violation of findAgentBoundaryViolations(source, file))
       violations.push({ file: relative(file), ...violation })
-    if (file === path.join(MAIN, 'app/composition.ts'))
+    if (file === path.join(MAIN, 'app/coreComposition.ts'))
       for (const violation of findNativeCompositionViolations(source))
         violations.push({ file: relative(file), ...violation })
   }

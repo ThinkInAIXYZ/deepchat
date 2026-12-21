@@ -1,7 +1,8 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { app, safeStorage } from 'electron'
+import type { SecretCryptoPort } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 
 export type ChatGPTCredentialStorage = 'safeStorage' | 'file'
 
@@ -108,17 +109,20 @@ export function createChatGPTAccountState(): ChatGPTAccountState {
 
 export class ChatGPTAccountStore {
   private readonly filePath: string
+  private readonly secrets: SecretCryptoPort
   private loadError: string | null = null
   private unavailable = false
 
-  constructor(filePath?: string) {
+  constructor(filePath?: string, secrets?: SecretCryptoPort) {
+    const host = getHostPorts()
+    this.secrets = secrets ?? host.secrets
     this.filePath =
-      filePath || path.join(app.getPath('userData'), 'chatgpt-auth', 'credentials.json')
+      filePath || path.join(host.paths.getPath('userData'), 'chatgpt-auth', 'credentials.json')
   }
 
   getStorage(): ChatGPTCredentialStorage {
     try {
-      return safeStorage.isEncryptionAvailable() ? 'safeStorage' : 'file'
+      return this.secrets.isEncryptionAvailable() ? 'safeStorage' : 'file'
     } catch {
       return 'file'
     }
@@ -163,7 +167,7 @@ export class ChatGPTAccountStore {
       }
       try {
         state = normalizeState(
-          JSON.parse(safeStorage.decryptString(Buffer.from(envelope.wrapped, 'base64')))
+          JSON.parse(this.secrets.decryptString(Buffer.from(envelope.wrapped, 'base64')))
         )
       } catch (error) {
         return this.reject(`account decryption failed: ${toErrorMessage(error)}`)
@@ -192,7 +196,7 @@ export class ChatGPTAccountStore {
         ? {
             version: 1,
             storage: 'safeStorage',
-            wrapped: safeStorage.encryptString(JSON.stringify(state)).toString('base64')
+            wrapped: this.secrets.encryptString(JSON.stringify(state)).toString('base64')
           }
         : { version: 1, storage: 'file', state }
     const temporaryPath = `${this.filePath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`

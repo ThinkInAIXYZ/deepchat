@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import { toAcpRemoteSessionId, type AcpRemoteSessionId } from '@/agent/shared/agentSessionIds'
 import * as fs from 'fs'
 import path from 'node:path'
@@ -396,7 +396,7 @@ export class AcpSessionPersistence {
 
   getDefaultWorkdir(): string {
     try {
-      const home = app.getPath('home')
+      const home = getHostPorts().paths.getPath('home')
       if (this.isWorkdirUsable(home)) {
         return home
       }

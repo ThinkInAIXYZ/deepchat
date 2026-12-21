@@ -1,5 +1,5 @@
 import logger from '@shared/logger'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import * as path from 'path'
 
 export class RuntimeHelper {
@@ -18,7 +18,7 @@ export class RuntimeHelper {
     let expandedPath = inputPath
 
     if (expandedPath.startsWith('~/') || expandedPath === '~') {
-      const homeDir = app.getPath('home')
+      const homeDir = getHostPorts().paths.getPath('home')
       expandedPath = expandedPath.replace('~', homeDir)
     }
 
@@ -58,7 +58,7 @@ export class RuntimeHelper {
       return false
     }
 
-    const appPath = app.getAppPath()
+    const appPath = getHostPorts().paths.getAppPath()
     const normalizedPath = appPath.toLowerCase()
 
     const isSystemDir =
@@ -76,7 +76,7 @@ export class RuntimeHelper {
       return null
     }
 
-    const appDataPath = app.getPath('appData')
+    const appDataPath = getHostPorts().paths.getPath('appData')
     return path.join(appDataPath, 'npm')
   }
 }

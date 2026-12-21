@@ -1,5 +1,4 @@
 import type { ProviderSettingsPort } from '@/provider/settings'
-import { BrowserWindow } from 'electron'
 import type { McpServicePort } from '@shared/types/mcp'
 import type { IWindowPresenter } from '@shared/types/desktop'
 import type { ProviderInstallPreview } from '@shared/providerDeeplink'
@@ -22,9 +21,11 @@ type DeeplinkActionsDeps = {
   notifications: SemanticNotificationPublisher
 }
 
+type ChatWindowLike = ReturnType<IWindowPresenter['getAllWindows']>[number]
+
 const resolveChatWindow = async (
   windowPresenter: IWindowPresenter
-): Promise<BrowserWindow | null> => {
+): Promise<ChatWindowLike | null> => {
   const appWindows = windowPresenter.getAllWindows()
   const focusedWindow = windowPresenter.getFocusedWindow()
   const focusedChatWindow =
@@ -32,13 +33,13 @@ const resolveChatWindow = async (
       ? focusedWindow
       : null
 
-  let targetWindow: BrowserWindow | null | undefined = focusedChatWindow ?? appWindows[0]
+  let targetWindow: ChatWindowLike | null | undefined = focusedChatWindow ?? appWindows[0]
   if (!targetWindow) {
     const windowId = await windowPresenter.createAppWindow({ initialRoute: 'chat' })
     if (windowId == null) {
       return null
     }
-    targetWindow = BrowserWindow.fromId(windowId) ?? null
+    targetWindow = windowPresenter.getAllWindows().find((window) => window.id === windowId) ?? null
   }
 
   if (!targetWindow || targetWindow.isDestroyed()) {

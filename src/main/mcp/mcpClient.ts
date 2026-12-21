@@ -38,7 +38,7 @@ import type {
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { InMemoryServerFactory } from './inMemoryServers/builder'
 import { RuntimeHelper } from '@/lib/runtimeHelper'
 import { ToolchainService } from '@/toolchains'
@@ -561,7 +561,7 @@ export class McpClient {
         command = this.runtimeHelper.expandPath(command)
         args = args.map((arg) => this.runtimeHelper.expandPath(arg))
 
-        const HOME_DIR = app.getPath('home')
+        const HOME_DIR = getHostPorts().paths.getPath('home')
 
         const allowedEnvVars = [
           'PATH',
@@ -707,7 +707,7 @@ export class McpClient {
           this.serverConfig as Partial<MCPServerConfig>
         ) ?? []
       this.client = new Client(
-        { name: 'DeepChat', version: app.getVersion() },
+        { name: 'DeepChat', version: getHostPorts().paths.getVersion() },
         {
           capabilities: {
             sampling: {},

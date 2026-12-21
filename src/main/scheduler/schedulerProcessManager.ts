@@ -1,11 +1,12 @@
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import type { UtilityProcess } from 'electron'
+import type { ManagedWorker } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import type { CronJobsSchedulerStatus, SchedulerCommand, SchedulerEvent } from '@shared/cronJobs'
 import type { CronJobsSchedulerSnapshot } from './repository'
 
-type SchedulerUtilityProcess = Pick<UtilityProcess, 'postMessage' | 'kill' | 'pid'> & {
+type SchedulerUtilityProcess = Pick<ManagedWorker, 'postMessage' | 'kill' | 'pid'> & {
   on(event: 'message', listener: (message: unknown) => void): SchedulerUtilityProcess
   on(event: 'exit', listener: (code: number) => void): SchedulerUtilityProcess
   on(event: 'error', listener: (type: string, location: string) => void): SchedulerUtilityProcess
@@ -187,9 +188,9 @@ export class SchedulerProcessManager {
   }
 
   private async spawnDefaultHost(): Promise<SchedulerUtilityProcess> {
-    const { app, utilityProcess } = await import('electron')
-    const modulePath = this.resolveUtilityHostEntryPoint(app.getAppPath())
-    const host = utilityProcess.fork(modulePath, ['--deepchat-cron-scheduler-host'], {
+    const hostPorts = getHostPorts()
+    const modulePath = this.resolveUtilityHostEntryPoint(hostPorts.paths.getAppPath())
+    const host = hostPorts.workerFork.fork(modulePath, ['--deepchat-cron-scheduler-host'], {
       serviceName: 'DeepChat Cron Jobs Scheduler',
       stdio: 'ignore',
       env: {

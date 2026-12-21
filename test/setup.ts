@@ -137,6 +137,8 @@ vi.mock('electron', async () => {
     app: {
       getName: vi.fn(() => 'DeepChat'),
       getVersion: vi.fn(() => '0.2.3'),
+      getLocale: vi.fn(() => 'en-US'),
+      getSystemLocale: vi.fn(() => 'en-US'),
       getAppPath: vi.fn(() => '/mock/app'),
       getPath: vi.fn((type: string) => (type === 'userData' ? userDataDir : '/mock/path')),
       isPackaged: false,
@@ -147,8 +149,11 @@ vi.mock('electron', async () => {
           ...settings
         }
       }),
+      setAsDefaultProtocolClient: vi.fn(() => true),
       on: vi.fn(),
       quit: vi.fn(),
+      exit: vi.fn(),
+      relaunch: vi.fn(),
       isReady: vi.fn(() => true)
     },
     BrowserWindow: vi.fn(function BrowserWindow() {
@@ -208,6 +213,26 @@ vi.mock('electron', async () => {
     },
     webContents: {
       fromId: vi.fn(() => null)
+    },
+    powerMonitor: {
+      on: vi.fn(),
+      off: vi.fn()
+    },
+    nativeTheme: {
+      themeSource: 'system',
+      shouldUseDarkColors: false,
+      on: vi.fn()
+    },
+    dialog: {
+      showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
+      showSaveDialog: vi.fn(async () => ({ canceled: true })),
+      showMessageBoxSync: vi.fn(() => 1),
+      showMessageBox: vi.fn(async () => ({ response: 1 }))
+    },
+    clipboard: {
+      readText: vi.fn(() => ''),
+      writeText: vi.fn(),
+      writeImage: vi.fn()
     },
     safeStorage: {
       isEncryptionAvailable: vi.fn(() => false),
@@ -301,10 +326,12 @@ vi.mock('path', async () => {
 
 installRendererTestGlobals()
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks()
   electronMockState.loginItemSettings = { openAtLogin: false }
   __resetElectronMockState()
+  const { installElectronHostPorts } = await import('@/host/electronHost')
+  installElectronHostPorts()
   installRendererTestGlobals()
 })
 

@@ -1,23 +1,11 @@
+import { resolveWorkerParentPort, type WorkerParentPort as ParentPort } from '@/host/workerProcess'
 import { FileWatcherHost } from './watcherHost'
 import type { FileWatcherRpcRequest, FileWatcherRpcResponse } from './watcherTypes'
 
 const FILE_WATCHER_HOST_ARG = '--deepchat-file-watcher-host'
 
-type ParentPort = {
-  postMessage(message: unknown): void
-  on(event: 'message', listener: (message: unknown) => void): void
-  start?(): void
-}
-
-type ParentPortMessageEvent = {
-  data?: unknown
-}
-
 function getParentPort(): ParentPort | null {
-  const maybeProcess = process as NodeJS.Process & {
-    parentPort?: ParentPort
-  }
-  return maybeProcess.parentPort ?? null
+  return resolveWorkerParentPort()
 }
 
 function isFileWatcherHostRequest(): boolean {
@@ -32,7 +20,7 @@ function getParentPortMessagePayload(message: unknown): unknown {
   }
 
   if (message && typeof message === 'object' && 'data' in message) {
-    return (message as ParentPortMessageEvent).data
+    return (message as { data?: unknown }).data
   }
 
   return message

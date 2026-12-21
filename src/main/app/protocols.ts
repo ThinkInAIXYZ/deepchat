@@ -1,17 +1,47 @@
 import { materializeNativeMedia } from '@/platform/nativeMediaCache'
 import logger from '@shared/logger'
 
-import { protocol, app } from 'electron'
+import { protocol, app, session, webContents } from 'electron'
 import path from 'path'
 import fs, { promises as fsp, Stats } from 'fs'
 import { Readable } from 'stream'
 import { is } from '@electron-toolkit/utils'
 import {
+  registerWorkspacePreviewSchemes as registerWorkspacePreviewSchemesCore,
   resolveWorkspacePreviewRequest,
   WORKSPACE_PREVIEW_PROTOCOL
 } from '@/workspace/workspacePreviewProtocol'
-import { registerMcpAppProtocol } from '@/mcp/apps/sandboxProtocol'
-import type { McpAppSandboxRegistry } from '@/mcp/apps/sandboxRegistry'
+import {
+  handleMcpAppProtocolRequest,
+  registerMcpAppScheme as registerMcpAppSchemeCore
+} from '@/mcp/apps/sandboxProtocol'
+import {
+  MCP_APP_SCHEME,
+  type McpAppSandboxRegistry,
+  type PermissionSessionLike
+} from '@/mcp/apps/sandboxRegistry'
+
+export function registerWorkspacePreviewSchemes(): void {
+  registerWorkspacePreviewSchemesCore((schemes) => {
+    protocol.registerSchemesAsPrivileged(
+      schemes.map((entry) => ({
+        scheme: entry.scheme,
+        privileges: { ...entry.privileges }
+      }))
+    )
+  })
+}
+
+export function registerMcpAppScheme(): void {
+  registerMcpAppSchemeCore((schemes) => {
+    protocol.registerSchemesAsPrivileged(
+      schemes.map((entry) => ({
+        scheme: entry.scheme,
+        privileges: { ...entry.privileges }
+      }))
+    )
+  })
+}
 
 const workspacePreviewMimeCache = new Map<string, string>()
 
@@ -311,8 +341,21 @@ export async function registerProtocols(
     }
   })
 
-  registerMcpAppProtocol(mcpAppSandboxRegistry, async (fileName) =>
-    path.join(await resolveCdnDir(), fileName)
+  mcpAppSandboxRegistry.setOwnerDestroyedObserver((webContentsId, onDestroyed) => {
+    const owner = webContents.fromId(webContentsId)
+    if (owner) {
+      owner.once('destroyed', onDestroyed)
+      return true
+    }
+    return false
+  })
+  protocol.handle(MCP_APP_SCHEME, async (request) =>
+    handleMcpAppProtocolRequest(request, mcpAppSandboxRegistry, async (fileName) =>
+      path.join(await resolveCdnDir(), fileName)
+    )
+  )
+  mcpAppSandboxRegistry.configureDefaultSessionPermissions(
+    session.defaultSession as unknown as PermissionSessionLike
   )
 
   logger.info('registerProtocols: Application protocols registered successfully')

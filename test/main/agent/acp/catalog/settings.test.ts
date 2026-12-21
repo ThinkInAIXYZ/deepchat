@@ -4,8 +4,8 @@ const mockStores = vi.hoisted(() => new Map<string, Record<string, any>>())
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
-vi.mock('electron-store', () => ({
-  default: class MockElectronStore {
+vi.mock('@/host/jsonFileStore', () => ({
+  JsonFileStore: class MockJsonFileStore {
     private readonly data: Record<string, any>
 
     constructor(options: { name: string; defaults?: Record<string, any> }) {

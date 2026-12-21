@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import type { UtilityProcess } from 'electron'
+import type { ManagedWorker } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import logger from './backgroundExecLogger'
@@ -1188,8 +1189,8 @@ export class BackgroundExecSessionManager {
 }
 
 class BackgroundExecUtilityProxy {
-  private host: UtilityProcess | null = null
-  private hostReady: Promise<UtilityProcess> | null = null
+  private host: ManagedWorker | null = null
+  private hostReady: Promise<ManagedWorker> | null = null
   private requestId = 0
   private shuttingDown = false
   private readonly pendingRequests = new Map<
@@ -1526,7 +1527,7 @@ class BackgroundExecUtilityProxy {
     })
   }
 
-  private async ensureHost(): Promise<UtilityProcess> {
+  private async ensureHost(): Promise<ManagedWorker> {
     if (this.host) {
       return this.host
     }
@@ -1543,10 +1544,10 @@ class BackgroundExecUtilityProxy {
     }
   }
 
-  private async startHost(): Promise<UtilityProcess> {
-    const { app, utilityProcess } = await import('electron')
-    const modulePath = this.resolveUtilityHostEntryPoint(app.getAppPath())
-    const host = utilityProcess.fork(modulePath, ['--deepchat-exec-utility-host'], {
+  private async startHost(): Promise<ManagedWorker> {
+    const hostPorts = getHostPorts()
+    const modulePath = this.resolveUtilityHostEntryPoint(hostPorts.paths.getAppPath())
+    const host = hostPorts.workerFork.fork(modulePath, ['--deepchat-exec-utility-host'], {
       serviceName: 'DeepChat Exec Utility',
       stdio: 'ignore',
       env: {
@@ -1561,7 +1562,7 @@ class BackgroundExecUtilityProxy {
       logger.error('[BackgroundExecProxy] Utility process error:', { type, location })
     })
 
-    return await new Promise<UtilityProcess>((resolve, reject) => {
+    return await new Promise<ManagedWorker>((resolve, reject) => {
       let settled = false
       const settle = (callback: () => void) => {
         if (settled) {

@@ -1,7 +1,7 @@
 import logger from '@shared/logger'
 import type { DatabaseSchemaDiagnosis, DatabaseSchemaIssue } from '@shared/types/databaseSchema'
 import type { DatabaseRepairReason } from '@shared/notifications'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import path from 'path'
 import {
   isDestructiveDatabaseError,
@@ -60,7 +60,7 @@ export class DatabaseInitializer implements IDatabaseInitializer {
   private readonly now?: MonotonicClock
 
   constructor(options?: DatabaseInitializerOptions) {
-    const dbDir = path.join(app.getPath('userData'), 'app_db')
+    const dbDir = path.join(getHostPorts().paths.getPath('userData'), 'app_db')
     this.dbPath = options?.dbPath ?? path.join(dbDir, 'agent.db')
     this.password = options?.password
     this.observe = options?.observe ?? (() => undefined)

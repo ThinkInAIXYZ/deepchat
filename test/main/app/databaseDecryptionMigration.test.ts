@@ -13,8 +13,8 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/tmp', quit: vi.fn() },
   safeStorage: { isEncryptionAvailable: () => false }
 }))
-vi.mock('electron-store', () => ({
-  default: class {
+vi.mock('@/host/jsonFileStore', () => ({
+  JsonFileStore: class {
     get() {
       return state.metadata
     }

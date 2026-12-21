@@ -1,5 +1,5 @@
 import logger from '@shared/logger'
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { MainDatabase } from '@/data/mainDatabase'
 import type { DatabaseStartupFailureKind } from '@shared/contracts/databaseSecurity'
 import {
@@ -64,7 +64,7 @@ export async function initializeMainDatabaseWithRecovery(input: {
       })
 
       if (!choice) {
-        app.quit()
+        getHostPorts().lifecycle.quit()
         throw new Error('Database recovery canceled')
       }
 

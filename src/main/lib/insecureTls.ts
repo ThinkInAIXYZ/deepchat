@@ -1,5 +1,5 @@
-import { is } from '@electron-toolkit/utils'
+import { getHostPorts } from '@/host/runtime'
 
 export function isInsecureTlsAllowed(): boolean {
-  return is.dev || process.env.DEEPCHAT_ALLOW_INSECURE_TLS === '1'
+  return getHostPorts().paths.isDev() || process.env.DEEPCHAT_ALLOW_INSECURE_TLS === '1'
 }

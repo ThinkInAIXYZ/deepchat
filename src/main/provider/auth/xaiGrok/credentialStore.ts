@@ -1,7 +1,8 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomBytes } from 'node:crypto'
-import { app, safeStorage } from 'electron'
+import type { SecretCryptoPort } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 
 export type XaiGrokCredentialStorage = 'safeStorage' | 'file' | 'none'
 
@@ -44,16 +45,19 @@ function toErrorMessage(error: unknown): string {
 
 export class XaiGrokCredentialStore {
   private readonly filePath: string
+  private readonly secrets: SecretCryptoPort
   private lastLoadError: string | null = null
 
-  constructor(filePath?: string) {
+  constructor(filePath?: string, secrets?: SecretCryptoPort) {
+    const host = getHostPorts()
+    this.secrets = secrets ?? host.secrets
     this.filePath =
-      filePath || path.join(app.getPath('userData'), 'xai-grok-auth', 'credentials.json')
+      filePath || path.join(host.paths.getPath('userData'), 'xai-grok-auth', 'credentials.json')
   }
 
   getStorageState(): XaiGrokCredentialStorage {
     try {
-      return safeStorage.isEncryptionAvailable() ? 'safeStorage' : 'file'
+      return this.secrets.isEncryptionAvailable() ? 'safeStorage' : 'file'
     } catch (error) {
       console.warn(
         '[XaiGrokCredentialStore] Encryption availability check failed, using file storage:',
@@ -92,7 +96,7 @@ export class XaiGrokCredentialStore {
         ? {
             version: 1,
             storage: 'safeStorage',
-            wrapped: safeStorage.encryptString(JSON.stringify(normalized)).toString('base64'),
+            wrapped: this.secrets.encryptString(JSON.stringify(normalized)).toString('base64'),
             updatedAt: now
           }
         : {
@@ -187,7 +191,7 @@ export class XaiGrokCredentialStore {
 
     let decrypted: string
     try {
-      decrypted = safeStorage.decryptString(Buffer.from(envelope.wrapped, 'base64'))
+      decrypted = this.secrets.decryptString(Buffer.from(envelope.wrapped, 'base64'))
     } catch (error) {
       return {
         state: 'undecryptable',

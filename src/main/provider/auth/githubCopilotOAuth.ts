@@ -1,7 +1,7 @@
 import logger from '@shared/logger'
-import { BrowserWindow } from 'electron'
 import { randomBytes } from 'crypto'
-import { is } from '@electron-toolkit/utils'
+import type { AuthWindowHandle } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 
 export interface GitHubOAuthConfig {
   clientId: string
@@ -11,7 +11,7 @@ export interface GitHubOAuthConfig {
 }
 
 export class GitHubCopilotOAuth {
-  private authWindow: BrowserWindow | null = null
+  private authWindow: AuthWindowHandle | null = null
   private state: string = ''
 
   constructor(private config: GitHubOAuthConfig) {}
@@ -23,42 +23,31 @@ export class GitHubCopilotOAuth {
       const authUrl = this.buildAuthUrl()
       logger.info('Starting GitHub OAuth with URL:', authUrl)
 
-      this.authWindow = new BrowserWindow({
+      const authWindowPort = getHostPorts().authWindow
+      if (!authWindowPort) {
+        void getHostPorts().shell.openExternal(authUrl)
+        reject(
+          new Error(
+            'Embedded OAuth window is unavailable in headless mode; use GitHub Copilot Device Flow instead.'
+          )
+        )
+        return
+      }
+
+      this.authWindow = authWindowPort.openOAuthPopup({
+        url: authUrl,
         width: 500,
         height: 700,
-        show: false,
-        webPreferences: {
-          nodeIntegration: false,
-          contextIsolation: true,
-          webSecurity: true
+        title: 'GitHub Copilot Authorization',
+        onNavigate: (url) => {
+          logger.info('Navigated to:', url)
+          this.handleCallback(url, resolve, reject)
         },
-        autoHideMenuBar: true,
-        title: 'GitHub Copilot Authorization'
+        onClosed: () => {
+          this.authWindow = null
+          reject(new Error('User cancelled authorization'))
+        }
       })
-
-      this.authWindow.webContents.on('will-redirect', (_event, url) => {
-        logger.info('Redirecting to:', url)
-        this.handleCallback(url, resolve, reject)
-      })
-
-      this.authWindow.webContents.on('did-navigate', (_event, url) => {
-        logger.info('Navigated to:', url)
-        this.handleCallback(url, resolve, reject)
-      })
-
-      this.authWindow.webContents.setWindowOpenHandler(({ url }) => {
-        logger.info('New window requested for:', url)
-        this.handleCallback(url, resolve, reject)
-        return { action: 'deny' }
-      })
-
-      this.authWindow.on('closed', () => {
-        this.authWindow = null
-        reject(new Error('User cancelled authorization'))
-      })
-
-      this.authWindow.loadURL(authUrl)
-      this.authWindow.show()
 
       setTimeout(() => {
         if (this.authWindow) {
@@ -213,7 +202,7 @@ export function createGitHubCopilotOAuth(clientIdOverride?: string): GitHubCopil
     redirectUri,
     scope: 'read:user read:org'
   }
-  if (is.dev) {
+  if (getHostPorts().paths.isDev()) {
     logger.info('Final OAuth config:', {
       clientIdConfigured: !!config.clientId,
       redirectUri: config.redirectUri,

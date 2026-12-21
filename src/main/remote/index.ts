@@ -1,4 +1,5 @@
-import { BrowserWindow } from 'electron'
+import type { AuthWindowHandle } from '@/host/ports'
+import { getHostPorts } from '@/host/runtime'
 import { randomBytes } from 'node:crypto'
 import * as http from 'node:http'
 import logger from '@shared/logger'
@@ -129,7 +130,7 @@ type FeishuAuthSessionState = {
   authUrl: string
   expiresAt: number
   server: http.Server | null
-  window: BrowserWindow | null
+  window: AuthWindowHandle | null
   cleanupTimer: NodeJS.Timeout | null
   abortController: AbortController
   resolve: (result: FeishuAuthResult) => void
@@ -220,7 +221,7 @@ export class RemoteService {
   private runtimeOperation: Promise<void> = Promise.resolve()
   private readonly feishuAuthSessions = new Map<string, FeishuAuthSessionState>()
   private readonly feishuInstallSessions = new Map<string, FeishuInstallSessionState>()
-  private weixinIlinkLoginWindow: BrowserWindow | null = null
+  private weixinIlinkLoginWindow: AuthWindowHandle | null = null
   private weixinIlinkLoginWindowUrl: string | null = null
   private readonly weixinIlinkLoginWaits = new Map<string, Promise<WeixinIlinkLoginResult>>()
   private readonly deliveryErrorNotifiedAt = new Map<RemoteChannel, number>()
@@ -2438,51 +2439,33 @@ export class RemoteService {
   }
 
   private openFeishuAuthWindow(session: FeishuAuthSessionState): void {
-    const parentWindow = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-    const loginWindow = new BrowserWindow({
+    const authWindowPort = getHostPorts().authWindow
+    if (!authWindowPort) {
+      void getHostPorts().shell.openExternal(session.authUrl)
+      return
+    }
+    const loginWindow = authWindowPort.openOAuthPopup({
+      url: session.authUrl,
       width: 480,
       height: 760,
-      minWidth: 420,
-      minHeight: 680,
-      autoHideMenuBar: true,
       title: 'Feishu / Lark Authorization',
-      ...(parentWindow ? { parent: parentWindow } : {}),
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true,
-        webSecurity: true
+      isAllowedNavigation: (url) =>
+        this.isAllowedFeishuAuthNavigation(url, session.brand, session.redirectUri),
+      onClosed: () => {
+        if (session.window === loginWindow && !session.completed) {
+          this.completeFeishuAuthSession(
+            session,
+            createFeishuAuthResult({
+              authorized: false,
+              messageKey: 'settings.remote.feishu.authCancelled'
+            })
+          )
+        }
+        if (session.window === loginWindow) {
+          session.window = null
+        }
       }
     })
-
-    loginWindow.webContents.on('will-navigate', (event, url) => {
-      if (!this.isAllowedFeishuAuthNavigation(url, session.brand, session.redirectUri)) {
-        event.preventDefault()
-      }
-    })
-    loginWindow.webContents.setWindowOpenHandler(({ url }) => {
-      if (this.isAllowedFeishuAuthNavigation(url, session.brand, session.redirectUri)) {
-        void loginWindow.loadURL(url)
-      }
-      return { action: 'deny' }
-    })
-    loginWindow.on('closed', () => {
-      if (session.window === loginWindow && !session.completed) {
-        this.completeFeishuAuthSession(
-          session,
-          createFeishuAuthResult({
-            authorized: false,
-            messageKey: 'settings.remote.feishu.authCancelled'
-          })
-        )
-      }
-      if (session.window === loginWindow) {
-        session.window = null
-      }
-    })
-
-    void loginWindow.loadURL(session.authUrl)
-    loginWindow.show()
-    loginWindow.focus()
     session.window = loginWindow
   }
 
@@ -2497,43 +2480,28 @@ export class RemoteService {
       !this.weixinIlinkLoginWindow.isDestroyed() &&
       this.weixinIlinkLoginWindowUrl === normalizedLoginUrl
     ) {
-      this.weixinIlinkLoginWindow.show()
-      this.weixinIlinkLoginWindow.focus()
       return
     }
 
     this.closeWeixinIlinkLoginWindow()
 
-    const parentWindow = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-    const loginWindow = new BrowserWindow({
+    const authWindowPort = getHostPorts().authWindow
+    if (!authWindowPort) {
+      void getHostPorts().shell.openExternal(normalizedLoginUrl)
+      return
+    }
+    const loginWindow = authWindowPort.openOAuthPopup({
+      url: normalizedLoginUrl,
       width: 420,
       height: 760,
-      minWidth: 380,
-      minHeight: 680,
-      autoHideMenuBar: true,
       title: 'WeChat iLink Login',
-      ...(parentWindow ? { parent: parentWindow } : {}),
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true,
-        webSecurity: true
+      onClosed: () => {
+        if (this.weixinIlinkLoginWindow === loginWindow) {
+          this.weixinIlinkLoginWindow = null
+          this.weixinIlinkLoginWindowUrl = null
+        }
       }
     })
-
-    loginWindow.webContents.setWindowOpenHandler(({ url }) => {
-      void loginWindow.loadURL(url)
-      return { action: 'deny' }
-    })
-    loginWindow.on('closed', () => {
-      if (this.weixinIlinkLoginWindow === loginWindow) {
-        this.weixinIlinkLoginWindow = null
-        this.weixinIlinkLoginWindowUrl = null
-      }
-    })
-
-    void loginWindow.loadURL(normalizedLoginUrl)
-    loginWindow.show()
-    loginWindow.focus()
     this.weixinIlinkLoginWindow = loginWindow
     this.weixinIlinkLoginWindowUrl = normalizedLoginUrl
   }

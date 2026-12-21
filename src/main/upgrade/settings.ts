@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import type { SettingsStore } from '@/config/settingsStore'
 
 export class UpdateSettings {
@@ -9,7 +9,9 @@ export class UpdateSettings {
     if (raw === 'stable' || raw === 'beta') {
       return raw
     }
-    const channel = /-(?:alpha|beta|rc|canary)(?:[.-]\d+)?$/i.test(app.getVersion())
+    const channel = /-(?:alpha|beta|rc|canary)(?:[.-]\d+)?$/i.test(
+      getHostPorts().paths.getVersion()
+    )
       ? 'beta'
       : 'stable'
     this.settings.set('updateChannel', channel)

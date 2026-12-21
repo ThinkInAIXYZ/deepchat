@@ -33,8 +33,8 @@ vi.mock('electron', () => ({
   safeStorage: mocks.safeStorage
 }))
 
-vi.mock('electron-store', () => ({
-  default: class MockElectronStore {
+vi.mock('@/host/jsonFileStore', () => ({
+  JsonFileStore: class MockJsonFileStore {
     private readonly name: string
 
     constructor(options: { name: string; defaults?: Record<string, unknown> }) {

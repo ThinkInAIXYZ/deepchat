@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { session, webContents, type Session } from 'electron'
 import type {
   McpAppConsentKind,
   McpAppConsentRequestPayload,
@@ -14,11 +13,37 @@ const MAX_PENDING_CONSENTS = 64
 const MAX_SANDBOX_INSTANCES = 64
 const MAX_SANDBOX_INSTANCES_PER_WEB_CONTENTS = 32
 
-type PermissionRequestHandler = NonNullable<Parameters<Session['setPermissionRequestHandler']>[0]>
-type PermissionCheckHandler = NonNullable<Parameters<Session['setPermissionCheckHandler']>[0]>
-type ElectronPermission =
-  | Parameters<PermissionRequestHandler>[1]
-  | Parameters<PermissionCheckHandler>[1]
+export interface PermissionOwnerLike {
+  readonly id: number
+  getURL(): string
+}
+
+export interface PermissionDetailsLike {
+  requestingUrl?: string
+  securityOrigin?: string
+  mediaTypes?: string[]
+}
+
+export interface PermissionSessionLike {
+  setPermissionRequestHandler(
+    handler: (
+      owner: PermissionOwnerLike,
+      permission: string,
+      callback: (granted: boolean) => void,
+      details: PermissionDetailsLike
+    ) => void
+  ): void
+  setPermissionCheckHandler(
+    handler: (
+      owner: PermissionOwnerLike | null,
+      permission: string,
+      requestingOrigin: string,
+      details: PermissionDetailsLike
+    ) => boolean
+  ): void
+}
+
+type ElectronPermission = string
 
 export const MCP_APP_SCHEME = 'mcp-app'
 
@@ -138,7 +163,16 @@ export class McpAppSandboxRegistry {
   private readonly pendingConsents = new Map<string, PendingConsent>()
   private readonly observedWebContents = new Set<number>()
   private publishConsent?: ConsentPublisher
-  private configuredSession: Session | null = null
+  private configuredSession: PermissionSessionLike | null = null
+  private observeOwnerDestroyed:
+    | ((webContentsId: number, onDestroyed: () => void) => boolean)
+    | null = null
+
+  setOwnerDestroyedObserver(
+    observer: (webContentsId: number, onDestroyed: () => void) => boolean
+  ): void {
+    this.observeOwnerDestroyed = observer
+  }
 
   setConsentPublisher(publisher: ConsentPublisher): void {
     this.publishConsent = publisher
@@ -193,14 +227,13 @@ export class McpAppSandboxRegistry {
     this.instances.set(instanceId, instance)
     this.liveValidators.set(instanceId, input.validateLive)
 
-    if (!this.observedWebContents.has(input.context.webContentsId)) {
-      const owner = webContents.fromId(input.context.webContentsId)
-      if (owner) {
+    if (!this.observedWebContents.has(input.context.webContentsId) && this.observeOwnerDestroyed) {
+      const attached = this.observeOwnerDestroyed(input.context.webContentsId, () => {
+        this.revokeByWebContents(input.context.webContentsId)
+        this.observedWebContents.delete(input.context.webContentsId)
+      })
+      if (attached) {
         this.observedWebContents.add(input.context.webContentsId)
-        owner.once('destroyed', () => {
-          this.revokeByWebContents(input.context.webContentsId)
-          this.observedWebContents.delete(input.context.webContentsId)
-        })
       }
     }
 
@@ -372,8 +405,8 @@ export class McpAppSandboxRegistry {
     return true
   }
 
-  configureDefaultSessionPermissions(target: Session = session.defaultSession): void {
-    if (this.configuredSession === target) {
+  configureDefaultSessionPermissions(target?: PermissionSessionLike): void {
+    if (!target || this.configuredSession === target) {
       return
     }
     this.configuredSession = target

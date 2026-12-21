@@ -94,7 +94,7 @@ vi.mock('electron', () => ({
   webContents: electron.webContents
 }))
 
-import { ElectronWindowNotificationTargets } from '@/notifications'
+import { ElectronWindowNotificationTargets } from '@/notifications/electronWindowNotificationTargets'
 
 describe('ElectronWindowNotificationTargets', () => {
   beforeEach(() => {

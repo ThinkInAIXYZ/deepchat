@@ -52,7 +52,54 @@ export const dialog = {
   showMessageBoxSync: (_opts?: any) => 1
 }
 
-export const session = {}
+export const session = {
+  defaultSession: {
+    setPermissionRequestHandler: () => {},
+    setPermissionCheckHandler: () => {},
+    setProxy: async () => {},
+    resolveProxy: async () => 'DIRECT'
+  }
+}
+
+export const protocol = {
+  registerSchemesAsPrivileged: () => {},
+  handle: () => {}
+}
+
+export const powerMonitor = {
+  on: () => {},
+  off: () => {}
+}
+
+export const nativeTheme = {
+  themeSource: 'system' as 'system' | 'light' | 'dark',
+  shouldUseDarkColors: false,
+  on: () => {}
+}
+
+export const clipboard = {
+  readText: () => '',
+  writeText: () => {},
+  writeImage: () => {}
+}
+
+export const utilityProcess = {
+  fork: () => ({
+    pid: 1,
+    postMessage: () => {},
+    on: () => {},
+    off: () => {},
+    kill: () => true
+  })
+}
+
+export const webContents = {
+  fromId: () => null
+}
+
+export const net = {
+  fetch: (...args: Parameters<typeof fetch>) => fetch(...args)
+}
 
 export const BrowserWindow = function () {
   return {
@@ -102,6 +149,13 @@ const electron = {
   safeStorage,
   dialog,
   session,
+  protocol,
+  powerMonitor,
+  nativeTheme,
+  clipboard,
+  utilityProcess,
+  webContents,
+  net,
   nativeImage,
   screen,
   Menu,

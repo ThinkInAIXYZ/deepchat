@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { getHostPorts } from '@/host/runtime'
 import path from 'path'
 import type { SettingsStore } from '@/config/settingsStore'
 import type { ScanCache } from '@shared/types/skillSync'
@@ -43,7 +43,8 @@ export class SkillSettings implements SkillSettingsPort {
 
   getPath(): string {
     return (
-      this.store.get<string>('skillsPath') || path.join(app.getPath('home'), '.deepchat', 'skills')
+      this.store.get<string>('skillsPath') ||
+      path.join(getHostPorts().paths.getPath('home'), '.deepchat', 'skills')
     )
   }
 
