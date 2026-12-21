@@ -513,6 +513,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://transcriptfetch.com/mcp'
+    },
+    healthVietnam: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Health Vietnam read-only multilingual health reference and clinical calculator MCP server (medical guides, knowledge graph, validated clinical calculators, and health quiz methodologies). Informational only, not medical diagnosis. Do not send personally identifiable health information (PHI) because tool arguments are transmitted to the remote server. Docs: https://github.com/healthvietnam/healthvietnam.com',
+      icons: '🩺',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://healthvietnam.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
