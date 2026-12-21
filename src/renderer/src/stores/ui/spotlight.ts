@@ -42,6 +42,8 @@ export interface SpotlightItem {
 }
 
 const MAX_RESULTS = 12
+// Message hits are grouped by session, so ask for more hits than there are rows to show
+const HISTORY_HIT_LIMIT = 50
 const SEARCH_DEBOUNCE_DELAY = 80
 const normalizeQuery = (value: string): string => value.trim().toLowerCase()
 
@@ -209,24 +211,36 @@ export const useSpotlightStore = defineStore('spotlight', () => {
         subtitle: hit.projectDir || '',
         sessionId: hit.sessionId,
         updatedAt: hit.updatedAt,
-        score: scoreTextMatch(normalizedQuery, hit.title) + 40
+        score: (scoreTextMatch(normalizedQuery, hit.title) || 220) + 40
       }
     }
 
-    const titleScore = scoreTextMatch(normalizedQuery, hit.title)
-    const snippetScore = scoreTextMatch(normalizedQuery, hit.snippet)
-
+    // A matching message is shown as its session, below every session whose title matches
     return {
-      id: `message:${hit.messageId}`,
-      kind: 'message',
-      icon: 'lucide:align-left',
+      id: `session:${hit.sessionId}`,
+      kind: 'session',
+      icon: 'lucide:message-square',
       title: hit.title,
       snippet: hit.snippet,
       sessionId: hit.sessionId,
-      messageId: hit.messageId,
       updatedAt: hit.updatedAt,
-      score: Math.max(titleScore, snippetScore) + 10
+      score: 230
     }
+  }
+
+  const buildHistoryItems = (
+    hits: HistorySearchHit[],
+    normalizedQuery: string
+  ): SpotlightItem[] => {
+    const items = new Map<string, SpotlightItem>()
+    for (const kind of ['session', 'message'] as const) {
+      for (const hit of hits) {
+        if (hit.kind === kind && !items.has(hit.sessionId)) {
+          items.set(hit.sessionId, toHistoryItem(hit, normalizedQuery))
+        }
+      }
+    }
+    return [...items.values()]
   }
 
   const buildProviderMatches = (normalizedQuery: string): SpotlightItem[] =>
@@ -310,7 +324,7 @@ export const useSpotlightStore = defineStore('spotlight', () => {
     }
 
     const historyHits = await sessionClient.searchHistory(normalizedQuery, {
-      limit: MAX_RESULTS
+      limit: HISTORY_HIT_LIMIT
     })
 
     if (seq !== requestSeq.value) {
@@ -318,9 +332,7 @@ export const useSpotlightStore = defineStore('spotlight', () => {
     }
 
     results.value = sortResults([
-      ...historyHits
-        .filter((hit) => hit.kind === 'session')
-        .map((hit) => toHistoryItem(hit, normalizedQuery)),
+      ...buildHistoryItems(historyHits, normalizedQuery),
       ...buildAgentMatches(normalizedQuery),
       ...buildProviderMatches(normalizedQuery),
       ...buildSettingMatches(normalizedQuery),

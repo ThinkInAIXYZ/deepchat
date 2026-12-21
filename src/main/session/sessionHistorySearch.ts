@@ -130,17 +130,30 @@ export class SessionHistorySearch {
       normalizedQuery,
       documentLimit
     )
+    // FTS matches whole tokens only, and a run of Chinese text is one token, so a few FTS rows do
+    // not mean that every match was found. LIKE rows have rank 0 and sort after the FTS rows.
     const candidateRows =
-      ftsRows.length > 0
-        ? ftsRows
-        : this.database.deepchatSearchDocumentsTable.searchLike(normalizedQuery, documentLimit)
+      ftsRows.length < documentLimit
+        ? [
+            ...ftsRows,
+            ...this.database.deepchatSearchDocumentsTable.searchLike(normalizedQuery, documentLimit)
+          ]
+        : ftsRows
 
     if (candidateRows.length > 0) {
+      // Drafts and subagent sessions are indexed too, but are not listed
+      const listedSessions = new Map(
+        [...new Set(candidateRows.map((row) => row.session_id))].map((id) => {
+          const session = this.appSessionService.get(id)
+          const listed = session && !session.isDraft && session.sessionKind !== 'subagent'
+          return [id, listed ? session : null]
+        })
+      )
       const hits = candidateRows
         .map((row) => {
+          const session = listedSessions.get(row.session_id)
+          if (!session) return null
           if (row.document_kind === 'session') {
-            const session = this.appSessionService.get(row.session_id)
-            if (!session || session.isDraft) return null
             return {
               kind: 'session' as const,
               sessionId: session.id,
