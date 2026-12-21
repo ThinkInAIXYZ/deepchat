@@ -568,25 +568,26 @@ struct ComputerFrame: Sendable {
   }
 
   @MainActor
-  static func captureAfterInput<Value>(check: () throws -> Void, sample: (() async throws -> MotionSample)? = nil,
+  static func captureAfterInput<Value>(clock: some Clock<Duration> = ContinuousClock(),
+    check: () throws -> Void, sample: (() async throws -> MotionSample)? = nil,
     capture: () async throws -> Value) async throws -> Value {
     if let sample {
-      let deadline = ContinuousClock.now.advanced(by: .milliseconds(750))
-      try await Task.sleep(for: .milliseconds(120))
+      let deadline = clock.now.advanced(by: .milliseconds(750))
+      try await clock.sleep(for: .milliseconds(120))
       var previous: MotionSample?
       var quietIntervals = 0
       // Allow time for a menu or scrolling animation to start. A busy window still yields a fresh observation.
-      while ContinuousClock.now < deadline {
+      while clock.now < deadline {
         try check()
         let current = try await sample()
         try check()
         quietIntervals = previous.map { current.resembles($0) } == true ? quietIntervals + 1 : 0
-        if quietIntervals >= 2 || ContinuousClock.now.advanced(by: .milliseconds(90)) >= deadline { break }
+        if quietIntervals >= 2 || clock.now.advanced(by: .milliseconds(90)) >= deadline { break }
         previous = current
-        try await Task.sleep(for: .milliseconds(90))
+        try await clock.sleep(for: .milliseconds(90))
       }
     } else {
-      try await Task.sleep(for: .milliseconds(220))
+      try await clock.sleep(for: .milliseconds(220))
     }
     try check()
     let value = try await capture()
