@@ -18,7 +18,11 @@
     "!src/shared/contracts/routes/mcp.routes.ts",
     "!src/shared/types/core/mcp.ts",
     "!src/shared/types/mcp.ts",
-    "src/shadcn/**"
+    "src/shadcn/**",
+    "apps/desktop-nsh/.nsh/**",
+    "apps/desktop-nsh/locales/**",
+    "apps/desktop-nsh/target/**",
+    "apps/desktop-nsh/ext/**/target/**"
   ],
   "overrides": [
     {

@@ -33,6 +33,12 @@
     "electron.vite.config.ts",
     "*.md",
     "scripts/*",
-    "src/shadcn/**/*"
+    "src/shadcn/**/*",
+    "apps/desktop-nsh/.nsh",
+    "apps/desktop-nsh/locales",
+    "apps/desktop-nsh/assets/icons",
+    "apps/desktop-nsh/target",
+    "apps/desktop-nsh/ext/**/target",
+    "apps/desktop-nsh/src/ui/iconRegistry.generated.ts"
   ]
 }

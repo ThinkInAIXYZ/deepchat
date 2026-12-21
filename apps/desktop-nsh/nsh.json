@@ -1,0 +1,21 @@
+{
+  "name": "DeepChat",
+  "id": "com.wefonk.deepchat",
+  "version": "1.2.1-beta.1",
+  "build": 1,
+  "entry": "App.tsx",
+  "theme": "theme.json",
+  "icon": "../../resources/icon.png",
+  "schemes": ["deepchat"],
+  "singleInstance": true,
+  "features": ["math", "editor", "rich-editor", "term", "highlight", "plot"],
+  "window": {
+    "title": "DeepChat",
+    "defaultSize": { "width": 1200, "height": 800 },
+    "minSize": { "width": 880, "height": 600 },
+    "titleBar": { "style": "hidden" }
+  },
+  "application": {
+    "quitMode": "platform"
+  }
+}
