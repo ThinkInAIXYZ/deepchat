@@ -18,10 +18,10 @@ export interface SliderProps {
 export function Slider(props: SliderProps) {
   return (
     <View class={`gap-1.5 ${props.class ?? ''}`} style={props.style}>
-      <If when={() => Boolean(props.label || props.showValue)}>
+      <If when={Boolean(props.label || props.showValue)}>
         <View class="flex-row items-center justify-between">
           <Text class="text-xs font-medium text-foreground">{props.label ?? ''}</Text>
-          <If when={() => Boolean(props.showValue)}>
+          <If when={Boolean(props.showValue)}>
             <Text class="text-xs text-muted-foreground">{String(props.value)}</Text>
           </If>
         </View>

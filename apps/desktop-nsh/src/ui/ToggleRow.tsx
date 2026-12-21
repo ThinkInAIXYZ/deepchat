@@ -15,7 +15,7 @@ export function ToggleRow(props: ToggleRowProps) {
     <View class="flex-row items-center justify-between gap-4 py-1.5">
       <View class="flex-1 gap-0.5">
         <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-        <If when={() => Boolean(props.description)}>
+        <If when={Boolean(props.description)}>
           <Text class="text-xs text-muted-foreground">{props.description}</Text>
         </If>
       </View>

@@ -30,10 +30,10 @@ export function Sheet(props: SheetProps) {
       }}
     >
       <View class="flex-1 p-4 gap-3">
-        <If when={() => Boolean(props.title)}>
+        <If when={Boolean(props.title)}>
           <View class="flex-row items-center justify-between pb-2 border-b border-border">
             <Text class="text-base font-semibold text-card-foreground">{props.title}</Text>
-            <If when={() => Boolean(props.onClose)}>
+            <If when={Boolean(props.onClose)}>
               <BaseButton
                 accessibilityLabel="Close panel"
                 onPress={() => props.onClose?.()}

@@ -78,13 +78,13 @@ export function Button(props: ButtonProps) {
       style={props.style}
     >
       <View class="flex-row items-center justify-center gap-1.5">
-        <If when={() => Boolean(props.loading)}>
+        <If when={Boolean(props.loading)}>
           <Icon name="loader-2" size={14} color={resolveIconColor(variant())} />
         </If>
-        <If when={() => !props.loading && Boolean(props.icon)}>
+        <If when={!props.loading && Boolean(props.icon)}>
           <Icon name={props.icon!} size={14} color={resolveIconColor(variant())} />
         </If>
-        <If when={() => Boolean(props.label)}>
+        <If when={Boolean(props.label)}>
           <Text class={resolveTextClass(variant())}>{props.label}</Text>
         </If>
         {props.children}

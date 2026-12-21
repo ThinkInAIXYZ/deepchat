@@ -20,7 +20,7 @@ export interface SelectProps {
 export function Select(props: SelectProps) {
   return (
     <View class={`gap-1 ${props.class ?? ''}`} style={props.style}>
-      <If when={() => Boolean(props.label)}>
+      <If when={Boolean(props.label)}>
         <Text class="text-xs font-medium text-foreground">{props.label}</Text>
       </If>
       <BaseSelect

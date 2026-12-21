@@ -32,7 +32,7 @@ export function Checkbox(props: CheckboxProps) {
         }
         onChange={(e) => props.onChange?.(e.checked)}
       />
-      <If when={() => Boolean(props.label)}>
+      <If when={Boolean(props.label)}>
         <Text class="text-sm text-foreground">{props.label}</Text>
       </If>
     </View>

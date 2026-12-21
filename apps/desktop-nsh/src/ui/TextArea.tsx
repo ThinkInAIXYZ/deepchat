@@ -19,7 +19,7 @@ export interface TextAreaProps {
 export function TextArea(props: TextAreaProps) {
   return (
     <View class={`gap-1 ${props.class ?? ''}`} style={props.style}>
-      <If when={() => Boolean(props.label)}>
+      <If when={Boolean(props.label)}>
         <Text class="text-xs font-medium text-foreground">{props.label}</Text>
       </If>
       <View
@@ -40,7 +40,7 @@ export function TextArea(props: TextAreaProps) {
           onChange={(e) => props.onChange?.(e.value)}
         />
       </View>
-      <If when={() => Boolean(props.error)}>
+      <If when={Boolean(props.error)}>
         <Text class="text-xs text-destructive">{props.error}</Text>
       </If>
     </View>

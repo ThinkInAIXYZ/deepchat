@@ -82,7 +82,7 @@ export function ToastViewport() {
                 <Icon name={toneIcon(item().tone)} size={16} color={toneColor(item().tone)} />
                 <View class="flex-1 gap-0.5">
                   <Text class="text-sm font-medium text-card-foreground">{item().title}</Text>
-                  <If when={() => Boolean(item().description)}>
+                  <If when={Boolean(item().description)}>
                     <Text class="text-xs text-muted-foreground">{item().description}</Text>
                   </If>
                 </View>

@@ -36,11 +36,11 @@ export function Dialog(props: DialogProps) {
           <View class="flex-row items-start justify-between gap-3">
             <View class="flex-1 gap-1">
               <Text class="text-base font-semibold text-card-foreground">{props.title}</Text>
-              <If when={() => Boolean(props.description)}>
+              <If when={Boolean(props.description)}>
                 <Text class="text-xs text-muted-foreground">{props.description}</Text>
               </If>
             </View>
-            <If when={() => Boolean(props.onClose)}>
+            <If when={Boolean(props.onClose)}>
               <BaseButton
                 accessibilityLabel="Close dialog"
                 onPress={() => props.onClose?.()}
@@ -51,7 +51,7 @@ export function Dialog(props: DialogProps) {
             </If>
           </View>
           <View class="gap-3">{props.children}</View>
-          <If when={() => Boolean(props.footer)}>
+          <If when={Boolean(props.footer)}>
             <View class="flex-row items-center justify-end gap-2 pt-2 border-t border-border">
               {props.footer}
             </View>

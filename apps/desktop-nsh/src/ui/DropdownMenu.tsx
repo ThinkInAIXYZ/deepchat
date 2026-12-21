@@ -37,7 +37,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
         <Each of={props.items}>
           {(item) => (
             <View>
-              <If when={() => Boolean(item().separatorBefore)}>
+              <If when={Boolean(item().separatorBefore)}>
                 <BaseMenuSeparator class="my-1 h-px bg-border" />
               </If>
               <BaseMenuItem
@@ -47,7 +47,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                 class="flex-row items-center gap-2 rounded px-2.5 py-1.5 hover:bg-accent disabled:opacity-45"
               >
                 <View class="flex-row items-center gap-2">
-                  <If when={() => Boolean(item().icon)}>
+                  <If when={Boolean(item().icon)}>
                     <Icon
                       name={item().icon!}
                       size={14}

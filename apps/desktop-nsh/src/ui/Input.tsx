@@ -25,7 +25,7 @@ export function Input(props: InputProps) {
 
   return (
     <View class={`gap-1 ${props.class ?? ''}`} style={props.style}>
-      <If when={() => Boolean(props.label)}>
+      <If when={Boolean(props.label)}>
         <Text class="text-xs font-medium text-foreground">{props.label}</Text>
       </If>
       <View
@@ -46,7 +46,7 @@ export function Input(props: InputProps) {
           onChange={(e) => props.onChange?.(e.value)}
           onSubmit={(e) => props.onSubmit?.(e.text)}
         />
-        <If when={() => Boolean(props.masked)}>
+        <If when={Boolean(props.masked)}>
           <BaseButton
             accessibilityLabel={revealed() ? 'Hide value' : 'Show value'}
             onPress={() => revealed.update((v) => !v)}
@@ -56,10 +56,10 @@ export function Input(props: InputProps) {
           </BaseButton>
         </If>
       </View>
-      <If when={() => Boolean(props.error)}>
+      <If when={Boolean(props.error)}>
         <Text class="text-xs text-destructive">{props.error}</Text>
       </If>
-      <If when={() => !props.error && Boolean(props.description)}>
+      <If when={!props.error && Boolean(props.description)}>
         <Text class="text-xs text-muted-foreground">{props.description}</Text>
       </If>
     </View>

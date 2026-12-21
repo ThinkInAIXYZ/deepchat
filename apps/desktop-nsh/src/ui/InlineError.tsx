@@ -15,7 +15,7 @@ export function InlineError(props: InlineErrorProps) {
         <Icon name="alert-circle" size={16} color={token('destructive')} />
         <Text class="text-xs text-destructive flex-1">{props.message}</Text>
       </View>
-      <If when={() => Boolean(props.onRetry)}>
+      <If when={Boolean(props.onRetry)}>
         <Button
           variant="outline"
           size="sm"

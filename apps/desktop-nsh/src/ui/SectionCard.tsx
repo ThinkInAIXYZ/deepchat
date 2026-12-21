@@ -18,11 +18,11 @@ export function SectionCard(props: SectionCardProps) {
       <View class="flex-row items-start justify-between gap-3">
         <View class="flex-1 gap-0.5">
           <Text class="text-sm font-semibold text-card-foreground">{props.title}</Text>
-          <If when={() => Boolean(props.description)}>
+          <If when={Boolean(props.description)}>
             <Text class="text-xs text-muted-foreground">{props.description}</Text>
           </If>
         </View>
-        <If when={() => Boolean(props.action)}>
+        <If when={Boolean(props.action)}>
           <View>{props.action}</View>
         </If>
       </View>

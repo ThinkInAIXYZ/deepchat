@@ -38,7 +38,7 @@ export function Tabs(props: TabsProps) {
             class="px-3 py-1.5 rounded-md flex-row items-center gap-1.5 selected:bg-background hover:bg-accent/60"
           >
             <View class="flex-row items-center gap-1.5">
-              <If when={() => Boolean(item().icon)}>
+              <If when={Boolean(item().icon)}>
                 <Icon name={item().icon!} size={14} />
               </If>
               <Text

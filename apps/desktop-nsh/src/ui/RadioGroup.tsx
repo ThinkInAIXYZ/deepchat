@@ -40,13 +40,13 @@ export function RadioGroup(props: RadioGroupProps) {
                 }
               }}
             >
-              <If when={() => props.value === option().value}>
+              <If when={props.value === option().value}>
                 <View class="w-2 h-2 rounded-full bg-primary" />
               </If>
             </BaseRadio>
             <View class="gap-0.5">
               <Text class="text-sm text-foreground">{option().label}</Text>
-              <If when={() => Boolean(option().description)}>
+              <If when={Boolean(option().description)}>
                 <Text class="text-xs text-muted-foreground">{option().description}</Text>
               </If>
             </View>
