@@ -67,6 +67,7 @@ const setup = async (options?: {
     apiKey: string
     baseUrl: string
     enable: boolean
+    custom?: boolean
   }>
 }) => {
   vi.resetModules()
@@ -506,5 +507,55 @@ describe('ModelProviderSettings', () => {
     expect(router.push).toHaveBeenCalledWith({
       name: 'settings-mcp'
     })
+  })
+
+  it('ignores Enter and Escape keydown events during IME composition when renaming a custom provider', async () => {
+    const { wrapper, providerStore } = await setup({
+      routeProviderId: 'custom-1',
+      providers: [
+        {
+          id: 'custom-1',
+          name: 'Custom Provider',
+          apiType: 'openai',
+          apiKey: 'test-key',
+          baseUrl: 'https://example.com',
+          enable: true,
+          custom: true
+        }
+      ]
+    })
+
+    const row = wrapper.get('[data-provider-id="custom-1"]')
+    const renameButton = row
+      .findAll('button')
+      .find((button) => button.text() === 'settings.provider.menu.rename')
+    expect(renameButton).toBeDefined()
+    await renameButton!.trigger('click')
+    await flushPromises()
+
+    const input = wrapper.get('input[aria-label="settings.provider.menu.rename"]')
+    await input.setValue('自定义服务商')
+
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    await flushPromises()
+    expect(providerStore.updateProviderConfig).not.toHaveBeenCalled()
+    expect(wrapper.find('input[aria-label="settings.provider.menu.rename"]').exists()).toBe(true)
+
+    await input.trigger('keydown', { key: 'Enter', keyCode: 229 })
+    await flushPromises()
+    expect(providerStore.updateProviderConfig).not.toHaveBeenCalled()
+    expect(wrapper.find('input[aria-label="settings.provider.menu.rename"]').exists()).toBe(true)
+
+    await input.trigger('keydown', { key: 'Escape', isComposing: true })
+    await flushPromises()
+    expect(wrapper.find('input[aria-label="settings.provider.menu.rename"]').exists()).toBe(true)
+
+    await input.trigger('keydown', { key: 'Enter', isComposing: false })
+    await flushPromises()
+    expect(providerStore.updateProviderConfig).toHaveBeenCalledTimes(1)
+    expect(providerStore.updateProviderConfig).toHaveBeenCalledWith('custom-1', {
+      name: '自定义服务商'
+    })
+    expect(wrapper.find('input[aria-label="settings.provider.menu.rename"]').exists()).toBe(false)
   })
 })
