@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from 'nsh'
+import { effect, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { coreStatus, createModelClient, createProviderClient } from '../../../api'
 import {
@@ -15,7 +15,8 @@ import {
   Select,
   StatusPill,
   Switch,
-  TextArea
+  TextArea,
+  tr
 } from '../../../ui'
 import {
   markSettingsDirty,
@@ -45,6 +46,23 @@ export function ProvidersPage() {
 
   const activeProvider = (): ProviderSummaryItem | null =>
     providerSummaries().find((p) => p.id === selectedId()) ?? providerSummaries()[0] ?? null
+
+  effect(() => {
+    const provider = activeProvider()
+    if (!provider || coreStatus().state !== 'ready') return
+    void createProviderClient()
+      .getProviders()
+      .then((all) => {
+        const detail = all.find((p) => p.id === provider.id)
+        if (!detail || activeProvider()?.id !== provider.id) return
+        baseUrlDraft.set(detail.baseUrl ?? '')
+        rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
+        if (detail.rateLimit?.qpsLimit) {
+          rateLimitQps.set(String(detail.rateLimit.qpsLimit))
+        }
+      })
+      .catch(() => {})
+  })
 
   const toggleProviderEnabled = async (provider: ProviderSummaryItem, enabled: boolean) => {
     providerSummaries.update((list) =>
@@ -175,7 +193,9 @@ export function ProvidersPage() {
       <View class="w-60 border-r border-border bg-sidebar">
         <View class="p-3 border-b border-border gap-2">
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs font-semibold text-sidebar-foreground">Providers</Text>
+            <Text class="text-xs font-semibold text-sidebar-foreground">
+              {tr('routes.settings-provider')}
+            </Text>
             <View class="flex-row gap-1">
               <Button
                 variant="ghost"

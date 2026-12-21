@@ -1,5 +1,12 @@
-import { View } from 'nsh'
-import { Command as BaseCommand, Dialog as BaseDialog, type CommandItem } from 'nsh/base'
+import { Text, token, View } from 'nsh'
+import {
+  Button as BaseButton,
+  Command as BaseCommand,
+  Dialog as BaseDialog,
+  type CommandItem
+} from 'nsh/base'
+import { Icon } from './Icon'
+import { tr } from './i18n'
 
 export type { CommandItem }
 
@@ -17,29 +24,58 @@ export function CommandPalette(props: CommandPaletteProps) {
     <BaseDialog
       open={props.open}
       animation="fade"
-      accessibilityLabel="Command palette"
+      accessibilityLabel={tr('chat.spotlight.placeholder')}
       closeOnEscape
       closeOnBackdropPress
+      backdropClass="bg-black/25"
       testID={props.testID}
       onClose={props.onClose}
     >
-      <View class="flex-1 items-center pt-20 px-4">
-        <View class="w-[540px] max-w-full rounded-xl border border-border bg-popover overflow-hidden">
+      <View class="flex-1 items-center pt-16 px-4">
+        <View
+          class="w-full rounded-xl border border-border bg-popover overflow-hidden"
+          style={{ maxWidth: 640 }}
+        >
           <BaseCommand
             items={props.items}
-            placeholder={props.placeholder ?? 'Type a command or search...'}
+            placeholder={props.placeholder ?? tr('chat.spotlight.placeholder')}
             autoFocus
-            searchBarClass="px-3 py-2 border-b border-border"
-            searchClass="text-sm text-popover-foreground"
-            listClass="max-h-80 p-1"
-            itemClass="px-3 py-2 rounded-md text-sm text-popover-foreground hover:bg-accent"
-            groupClass="px-2 py-1 text-xs font-medium text-muted-foreground"
+            searchBarClass="h-11 px-3.5 border-b border-border flex-row items-center gap-2.5"
+            searchPrefix={<Icon name="search" size={16} color={token('muted-foreground')} />}
+            searchSuffix={
+              <BaseButton
+                accessibilityLabel={tr('common.close')}
+                onPress={props.onClose}
+                class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+              >
+                <Icon name="x" size={15} color={token('muted-foreground')} />
+              </BaseButton>
+            }
+            searchClass="flex-1 text-sm text-popover-foreground"
+            listClass="p-2"
+            listStyle={{ maxHeight: 380 }}
+            itemClass="px-3 py-2 rounded-md text-sm text-popover-foreground hover:bg-accent focus:bg-accent"
+            groupClass="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground"
+            empty={
+              <View class="py-10 px-6 items-center gap-1.5">
+                <Icon name="search" size={20} color={token('muted-foreground')} />
+                <Text class="text-sm font-medium text-muted-foreground">
+                  {tr('chat.spotlight.emptyTitle')}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {tr('chat.spotlight.emptyDescription')}
+                </Text>
+              </View>
+            }
             onSelect={(e) => {
               props.onSelect(e.id)
               props.onClose()
             }}
             onCancel={props.onClose}
           />
+          <View class="border-t border-border px-4 py-2 bg-popover">
+            <Text class="text-xs text-muted-foreground">{tr('chat.spotlight.hints')}</Text>
+          </View>
         </View>
       </View>
     </BaseDialog>

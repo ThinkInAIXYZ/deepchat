@@ -1,5 +1,6 @@
-import { Clipboard, Image, openUrl, signal, Text, View } from 'nsh'
+import { Clipboard, Image, openUrl, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, TextView } from 'nsh/base'
+import logoDark from '../../../../assets/logo-dark.png'
 import { MediaBridge } from '../../../api'
 import {
   mermaidCustomRenderer,
@@ -8,7 +9,7 @@ import {
   type ChatMessageItem
 } from '../../../stores/chatStreamStore'
 import { quoteToComposer } from '../../../stores/uiLayoutStore'
-import { Badge, Button, Icon, InlineError, pushToast } from '../../../ui'
+import { Badge, Button, Icon, InlineError, pushToast, tr, type IconName } from '../../../ui'
 
 function resolveSafeImageSrc(uri?: string): string | null {
   if (!uri) return null
@@ -30,30 +31,118 @@ function resolveSafeImageSrc(uri?: string): string | null {
   return `file://${uri}`
 }
 
+function formatMessageTime(ts: number): string {
+  if (!ts) return ''
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
+
+function formatActivityDuration(durationMs: number): string {
+  const totalSec = Math.max(1, Math.round(durationMs / 1000))
+  if (totalSec < 60) {
+    return `${totalSec} ${tr('chat.activityCollapse.duration.second')}`
+  }
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  if (secs === 0) {
+    return `${mins} ${tr('chat.activityCollapse.duration.minute')}`
+  }
+  return `${mins} ${tr('chat.activityCollapse.duration.minute')} ${secs} ${tr('chat.activityCollapse.duration.second')}`
+}
+
+function resolveToolIcon(toolName?: string): IconName {
+  const name = (toolName ?? '').toLowerCase()
+  if (name.includes('terminal') || name.includes('command') || name.includes('exec')) {
+    return 'terminal'
+  }
+  if (name.includes('read') || name.includes('list') || name.includes('get')) {
+    return 'book-open'
+  }
+  if (name.includes('write') || name.includes('edit') || name.includes('type')) {
+    return 'pencil'
+  }
+  if (name.includes('search') || name.includes('find')) {
+    return 'search'
+  }
+  return 'wrench'
+}
+
+function summarizeToolArgs(raw?: string): string {
+  if (!raw) return ''
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === '{}') return ''
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const key of [
+        'path',
+        'filePath',
+        'appName',
+        'app',
+        'command',
+        'query',
+        'url',
+        'title'
+      ]) {
+        const val = parsed[key]
+        if (typeof val === 'string' && val.trim()) {
+          return val.trim().slice(0, 48)
+        }
+      }
+      const firstStr = Object.values(parsed).find(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0
+      )
+      if (firstStr) return firstStr.trim().slice(0, 48)
+    }
+  } catch {
+    // Non-JSON args
+  }
+  return ''
+}
+
+function formatToolDisplayName(rawName?: string): string {
+  if (!rawName) return tr('toolCall.title')
+  return rawName.replace(/^deepchat_mcp_/, '')
+}
+
 export function ThinkBlock(props: { block: ChatMessageBlock }) {
   const expanded = signal(false)
+  const seconds = () => Math.max(0, Math.floor((props.block.durationMs ?? 0) / 1000))
+  const headerText = () => {
+    if (props.block.status === 'streaming') {
+      return tr('chat.messages.thinking')
+    }
+    const sec = seconds()
+    if (sec === 0) return tr('chat.features.thoughtForLessThanOneSecond')
+    return tr('chat.features.thoughtForSeconds', { seconds: sec })
+  }
+
   return (
-    <View class="rounded-lg border border-border bg-muted/50 px-3 py-2 gap-1.5">
+    <View class="w-full items-start">
       <BaseButton
         onPress={() => expanded.update((v) => !v)}
-        class="flex-row items-center justify-between"
+        class="h-7 flex-row items-center gap-2 px-1.5 rounded-md hover:bg-accent"
       >
-        <View class="flex-row items-center gap-1.5">
-          <Icon name="brain" size={14} />
-          <Text class="text-xs font-medium text-muted-foreground">
-            Reasoning{' '}
-            {props.block.durationMs ? `(${Math.round(props.block.durationMs / 1000)}s)` : ''}
-          </Text>
-        </View>
-        <Icon name={expanded() ? 'chevron-up' : 'chevron-down'} size={14} />
+        <Icon name="brain" size={14} color={token('muted-foreground')} />
+        <Text class="text-xs text-muted-foreground">{headerText()}</Text>
+        <Icon
+          name={expanded() ? 'chevron-down' : 'chevron-right'}
+          size={13}
+          color={token('muted-foreground')}
+        />
       </BaseButton>
       <If when={expanded()}>
-        <TextView
-          markdown={props.block.content}
-          options={{ streaming: props.block.status === 'streaming', math: true }}
-          selectable
-          class="text-xs text-muted-foreground"
-        />
+        <View class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border">
+          <TextView
+            markdown={props.block.content}
+            options={{ streaming: props.block.status === 'streaming', math: true }}
+            selectable
+            class="text-xs text-muted-foreground"
+          />
+        </View>
       </If>
     </View>
   )
@@ -61,34 +150,64 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
 
 export function ToolCallBlock(props: { block: ChatMessageBlock }) {
   const expanded = signal(false)
-  const badgeVariant = () => {
-    if (props.block.status === 'error') return 'destructive' as const
-    if (props.block.status === 'streaming' || props.block.status === 'pending')
-      return 'info' as const
-    return 'success' as const
-  }
+  const isError = () => props.block.status === 'error'
+  const isRunning = () => props.block.status === 'streaming' || props.block.status === 'pending'
+  const summary = () => summarizeToolArgs(props.block.toolArgs)
+
   return (
-    <View class="rounded-lg border border-border bg-card px-3 py-2 gap-1.5">
+    <View class="w-full items-start">
       <BaseButton
+        testID={`tool-call-trigger-${props.block.id}`}
         onPress={() => expanded.update((v) => !v)}
-        class="flex-row items-center justify-between gap-2"
+        class="h-7 flex-row items-center gap-2 rounded-md border border-border bg-card px-2.5 hover:bg-accent"
+        style={{ maxWidth: 680 }}
       >
-        <View class="flex-row items-center gap-2">
-          <Icon name="wrench" size={14} />
-          <Text class="text-xs font-medium text-foreground">
-            {props.block.toolName ?? 'Tool call'}
+        <Icon
+          name={isError() ? 'circle-alert' : resolveToolIcon(props.block.toolName)}
+          size={14}
+          color={isError() ? token('destructive') : token('muted-foreground')}
+        />
+        <Text class="text-xs font-medium text-card-foreground truncate" style={{ maxWidth: 280 }}>
+          {formatToolDisplayName(props.block.toolName)}
+        </Text>
+        <If when={summary().length > 0}>
+          <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 200 }}>
+            {summary()}
           </Text>
-          <Badge label={props.block.status ?? 'done'} variant={badgeVariant()} />
-        </View>
-        <Icon name={expanded() ? 'chevron-up' : 'chevron-down'} size={14} />
+        </If>
+        <If when={isError()}>
+          <Text class="text-xs text-destructive">{tr('toolCall.failed')}</Text>
+        </If>
+        <If when={!isError() && isRunning()}>
+          <Text class="text-xs text-muted-foreground">{tr('toolCall.response')}</Text>
+        </If>
+        <If when={!isError() && !isRunning()}>
+          <Text class="text-xs text-muted-foreground">{tr('toolCall.end')}</Text>
+        </If>
+        <Icon
+          name={expanded() ? 'chevron-down' : 'chevron-right'}
+          size={13}
+          color={token('muted-foreground')}
+        />
       </BaseButton>
+
       <If when={expanded()}>
-        <View class="gap-1.5 pt-1 border-t border-border">
+        <View class="w-full mt-1 mb-1 rounded-md border border-border bg-card p-2.5 gap-2">
           <If when={Boolean(props.block.toolArgs)}>
-            <Text class="text-xs font-mono text-muted-foreground">{props.block.toolArgs}</Text>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{tr('toolCall.params')}</Text>
+              <Text class="text-xs font-mono text-foreground">{props.block.toolArgs}</Text>
+            </View>
           </If>
           <If when={Boolean(props.block.toolResponse)}>
-            <Text class="text-xs font-mono text-foreground">{props.block.toolResponse}</Text>
+            <View class="gap-1 pt-1.5 border-t border-border">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {tr('toolCall.responseData')}
+              </Text>
+              <Text class="text-xs font-mono text-muted-foreground">
+                {props.block.toolResponse}
+              </Text>
+            </View>
           </If>
         </View>
       </If>
@@ -96,17 +215,135 @@ export function ToolCallBlock(props: { block: ChatMessageBlock }) {
   )
 }
 
+interface ActivityGroupData {
+  key: string
+  blocks: ChatMessageBlock[]
+  reasoningCount: number
+  toolCallCount: number
+  durationMs: number
+}
+
+function ActivityGroupDisclosure(props: { group: ActivityGroupData }) {
+  const expanded = signal(false)
+  const titleText = () => {
+    const parts: string[] = []
+    if (props.group.reasoningCount > 0) {
+      parts.push(tr('chat.activityCollapse.reasoningCount', { count: props.group.reasoningCount }))
+    }
+    if (props.group.toolCallCount > 0) {
+      parts.push(tr('chat.activityCollapse.toolCallCount', { count: props.group.toolCallCount }))
+    }
+    if (props.group.durationMs >= 1000) {
+      parts.push(
+        tr('chat.activityCollapse.workedFor', {
+          duration: formatActivityDuration(props.group.durationMs)
+        })
+      )
+    }
+    return parts.join(' · ')
+  }
+
+  return (
+    <View testID={`activity-group-${props.group.key}`} class="w-full items-start">
+      <BaseButton
+        testID="activity-group-toggle"
+        onPress={() => expanded.update((v) => !v)}
+        class="h-7 flex-row items-center gap-2 px-1 rounded-md hover:bg-accent"
+      >
+        <Icon name="activity" size={14} color={token('muted-foreground')} />
+        <Text class="text-xs text-muted-foreground">{titleText()}</Text>
+        <Icon
+          name={expanded() ? 'chevron-down' : 'chevron-right'}
+          size={13}
+          color={token('muted-foreground')}
+        />
+      </BaseButton>
+
+      <If when={expanded()}>
+        <View class="w-full mt-1 mb-1 pl-2 border-l border-border gap-1">
+          <Each of={props.group.blocks}>
+            {(blk) => (
+              <View class="w-full">
+                <If when={blk().type === 'reasoning'}>
+                  <ThinkBlock block={blk()} />
+                </If>
+                <If when={blk().type === 'tool_call'}>
+                  <ToolCallBlock block={blk()} />
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+    </View>
+  )
+}
+
+type RenderSegment =
+  | { kind: 'block'; key: string; block: ChatMessageBlock }
+  | { kind: 'activity-group'; key: string; group: ActivityGroupData }
+
+function isCollapsibleActivityBlock(block: ChatMessageBlock): boolean {
+  if (block.status === 'streaming' || block.status === 'pending') return false
+  if (block.type === 'tool_call') return true
+  if (block.type === 'reasoning' && block.content.trim().length > 0) return true
+  return false
+}
+
+function buildRenderSegments(
+  blocks: ChatMessageBlock[],
+  messageUpdatedAt: number,
+  isStreaming: boolean
+): RenderSegment[] {
+  if (isStreaming) {
+    return blocks.map((block) => ({ kind: 'block', key: block.id, block }))
+  }
+  const segments: RenderSegment[] = []
+  let buffer: ChatMessageBlock[] = []
+
+  const flushBuffer = () => {
+    if (buffer.length === 0) return
+    if (buffer.length === 1) {
+      segments.push({ kind: 'block', key: buffer[0].id, block: buffer[0] })
+    } else {
+      const firstTs = buffer[0].timestamp ?? messageUpdatedAt
+      const lastTs = buffer[buffer.length - 1].timestamp ?? messageUpdatedAt
+      const durationMs = Math.max(0, Math.max(lastTs, messageUpdatedAt) - firstTs)
+      const reasoningCount = buffer.filter((b) => b.type === 'reasoning').length
+      const toolCallCount = buffer.filter((b) => b.type === 'tool_call').length
+      const key = `${buffer[0].id}-${buffer[buffer.length - 1].id}`
+      segments.push({
+        kind: 'activity-group',
+        key,
+        group: { key, blocks: [...buffer], reasoningCount, toolCallCount, durationMs }
+      })
+    }
+    buffer = []
+  }
+
+  for (const blk of blocks) {
+    if (isCollapsibleActivityBlock(blk)) {
+      buffer.push(blk)
+    } else {
+      flushBuffer()
+      segments.push({ kind: 'block', key: blk.id, block: blk })
+    }
+  }
+  flushBuffer()
+  return segments
+}
+
 export function ApprovalBlock(props: { block: ChatMessageBlock }) {
   const approvalId = () => props.block.approvalId ?? props.block.id
   return (
     <View
       testID={`approval-block-${approvalId()}`}
-      class="rounded-lg border border-warning bg-warning-bg p-3 gap-2"
+      class="w-full rounded-lg border border-warning bg-warning-bg p-3 gap-2"
     >
       <View class="flex-row items-center gap-2">
-        <Icon name="shield" size={16} />
+        <Icon name="shield-alert" size={16} color={token('warning')} />
         <Text class="text-sm font-semibold text-foreground">
-          Approval Required: {props.block.toolName ?? 'Action'}
+          {tr('components.messageBlockPermissionRequest.title')}: {props.block.toolName ?? ''}
         </Text>
       </View>
       <Text class="text-xs text-muted-foreground">{props.block.content}</Text>
@@ -117,17 +354,9 @@ export function ApprovalBlock(props: { block: ChatMessageBlock }) {
             variant="primary"
             size="sm"
             icon="check"
-            label="Allow Once"
+            label={tr('common.confirm')}
             onPress={() => {
               void resolveApprovalDecision(approvalId(), 'allow_once')
-            }}
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            label="Allow Session"
-            onPress={() => {
-              void resolveApprovalDecision(approvalId(), 'allow_session')
             }}
           />
           <Button
@@ -135,7 +364,7 @@ export function ApprovalBlock(props: { block: ChatMessageBlock }) {
             variant="destructive"
             size="sm"
             icon="x"
-            label="Deny"
+            label={tr('common.cancel')}
             onPress={() => {
               void resolveApprovalDecision(approvalId(), 'deny')
             }}
@@ -143,10 +372,10 @@ export function ApprovalBlock(props: { block: ChatMessageBlock }) {
         </View>
       </If>
       <If when={props.block.status === 'success'}>
-        <Badge label="Approved" variant="success" />
+        <Badge label={tr('toolCall.badge.allowed')} variant="success" />
       </If>
       <If when={props.block.status === 'rejected'}>
-        <Badge label="Denied" variant="destructive" />
+        <Badge label={tr('toolCall.badge.denied')} variant="destructive" />
       </If>
     </View>
   )
@@ -161,8 +390,8 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
     return (
       <View class="rounded-lg border border-border bg-muted p-3 gap-1.5 my-2">
         <View class="flex-row items-center gap-1.5">
-          <Icon name="git-branch" size={14} />
-          <Text class="text-xs font-medium text-muted-foreground">Mermaid Diagram</Text>
+          <Icon name="git-branch" size={14} color={token('muted-foreground')} />
+          <Text class="text-xs font-medium text-muted-foreground">Mermaid</Text>
         </View>
         <Text class="text-xs font-mono text-foreground">{code}</Text>
       </View>
@@ -170,7 +399,7 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
   }
 
   return (
-    <View>
+    <View class="w-full">
       <If when={props.block.type === 'content'}>
         <TextView
           markdown={props.block.content}
@@ -202,15 +431,12 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
       </If>
 
       <If when={props.block.type === 'activity_group'}>
-        <View class="rounded-lg border border-border bg-muted/40 px-3 py-2 gap-1">
-          <Text class="text-xs font-medium text-muted-foreground">
-            Activity ({props.block.activities?.length ?? 0} steps)
-          </Text>
+        <View class="w-full items-start gap-1">
           <Each of={props.block.activities ?? []}>
             {(act) => (
               <View class="flex-row items-center gap-1.5">
-                <Icon name="check" size={12} />
-                <Text class="text-xs text-foreground">{act().label}</Text>
+                <Icon name="check" size={12} color={token('muted-foreground')} />
+                <Text class="text-xs text-muted-foreground">{act().label}</Text>
               </View>
             )}
           </Each>
@@ -246,7 +472,7 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
           </If>
           <If when={!resolveSafeImageSrc(props.block.mediaUri)}>
             <View class="p-3 bg-muted flex-row items-center gap-2">
-              <Icon name="image" size={16} />
+              <Icon name="image" size={16} color={token('muted-foreground')} />
               <Text class="text-xs text-muted-foreground">{props.block.content}</Text>
             </View>
           </If>
@@ -254,8 +480,12 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
       </If>
 
       <If when={props.block.type === 'audio' || props.block.type === 'video'}>
-        <View class="rounded-lg border border-border bg-muted px-3 py-2 flex-row items-center gap-2">
-          <Icon name={props.block.type === 'audio' ? 'mic' : 'play'} size={16} />
+        <View class="rounded-lg border border-border bg-muted px-3 py-2 flex-row items-center gap-2 self-start">
+          <Icon
+            name={props.block.type === 'audio' ? 'mic' : 'play'}
+            size={15}
+            color={token('muted-foreground')}
+          />
           <Text class="text-xs text-foreground">{props.block.content || props.block.mediaUri}</Text>
         </View>
       </If>
@@ -274,53 +504,96 @@ export function MessageCard(props: { message: ChatMessageItem }) {
       .map((b) => b.content)
       .join('\n')
 
+  const assistantSegments = () =>
+    buildRenderSegments(
+      props.message.blocks,
+      props.message.updatedAt ?? props.message.createdAt,
+      Boolean(props.message.isStreaming)
+    )
+
+  if (props.message.role === 'user') {
+    return (
+      <View
+        testID={`message-${props.message.id}`}
+        class="w-full flex-row-reverse items-start gap-2.5 pt-4 pb-1"
+      >
+        <View class="h-6 w-6 rounded-md bg-muted items-center justify-center shrink-0 mt-0.5">
+          <Icon name="user" size={14} color={token('muted-foreground')} />
+        </View>
+        <View class="flex-1 items-end gap-1">
+          <View class="flex-row items-center gap-2">
+            <Text class="text-xs text-muted-foreground">
+              {formatMessageTime(props.message.createdAt)}
+            </Text>
+          </View>
+          <View class="rounded-xl bg-muted px-3.5 py-2.5 gap-1.5" style={{ maxWidth: 620 }}>
+            <Each of={props.message.blocks}>{(blk) => <MessageBlockRenderer block={blk()} />}</Each>
+          </View>
+        </View>
+      </View>
+    )
+  }
+
   return (
     <View
       testID={`message-${props.message.id}`}
-      class={`w-full px-6 py-3 ${props.message.role === 'user' ? 'items-end' : 'items-start'}`}
+      class="w-full flex-row items-start gap-2.5 pt-4 pb-2"
     >
-      <View
-        class={`max-w-[780px] gap-2 ${
-          props.message.role === 'user' ? 'rounded-2xl bg-secondary px-4 py-2.5' : 'w-full'
-        }`}
-      >
+      <Image src={logoDark} style={{ width: 18, height: 18 }} class="rounded-sm shrink-0 mt-0.5" />
+
+      <View class="flex-1 gap-1.5">
         <View class="flex-row items-center gap-2">
-          <Icon name={props.message.role === 'user' ? 'user' : 'bot'} size={14} />
-          <Text class="text-xs font-medium text-muted-foreground">
-            {props.message.role === 'user' ? 'You' : (props.message.modelId ?? 'Assistant')}
+          <Text class="text-xs font-semibold text-foreground">
+            {props.message.modelName || props.message.modelId || 'DeepChat'}
           </Text>
-          <If when={Boolean(props.message.isStreaming)}>
-            <Badge label="Streaming" variant="info" />
-          </If>
+          <Text class="text-xs text-muted-foreground">
+            {formatMessageTime(props.message.createdAt)}
+          </Text>
         </View>
 
-        <View class="gap-2">
-          <Each of={props.message.blocks}>
-            {(blk) => (
-              <MessageBlockRenderer block={blk()} isStreaming={props.message.isStreaming} />
+        <View class="w-full gap-1.5">
+          <Each of={assistantSegments()}>
+            {(seg) => (
+              <View class="w-full">
+                <If when={seg().kind === 'activity-group'}>
+                  <ActivityGroupDisclosure
+                    group={(seg() as { kind: 'activity-group'; group: ActivityGroupData }).group}
+                  />
+                </If>
+                <If when={seg().kind === 'block'}>
+                  <MessageBlockRenderer
+                    block={(seg() as { kind: 'block'; block: ChatMessageBlock }).block}
+                    isStreaming={props.message.isStreaming}
+                  />
+                </If>
+              </View>
             )}
           </Each>
         </View>
 
         <If when={!props.message.isStreaming && fullPlainText().length > 0}>
-          <View class="flex-row items-center gap-1 pt-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="copy"
-              label="Copy"
+          <View class="flex-row items-center gap-0.5 pt-0.5">
+            <BaseButton
+              accessibilityLabel={tr('thread.toolbar.copy')}
               onPress={() => {
                 void Clipboard.writeText(fullPlainText())
-                pushToast({ title: 'Copied to clipboard', tone: 'success', durationMs: 1800 })
+                pushToast({
+                  title: tr('common.copySuccess'),
+                  tone: 'success',
+                  durationMs: 1600
+                })
               }}
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="arrow-right"
-              label="Quote"
+              class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+            >
+              <Icon name="copy" size={13} color={token('muted-foreground')} />
+            </BaseButton>
+            <BaseButton
+              accessibilityLabel="Quote"
               onPress={() => quoteToComposer(`> ${fullPlainText().slice(0, 200)}\n\n`)}
-            />
+              class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+            >
+              <Icon name="corner-up-left" size={13} color={token('muted-foreground')} />
+            </BaseButton>
           </View>
         </If>
       </View>

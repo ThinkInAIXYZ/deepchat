@@ -16,6 +16,8 @@ export interface SessionSummary {
   title: string
   agentId: string
   projectDir: string | null
+  providerId?: string | null
+  modelId?: string | null
   isPinned: boolean
   updatedAt: number
   status?: 'idle' | 'generating' | 'error'
@@ -121,7 +123,12 @@ export async function loadSessions(): Promise<void> {
     const client = createSessionClient()
     const res = await client.listLightweight({ limit: 100 })
     const items = (res.items ?? []).map((item) => {
-      const rawStatus = (item as { status?: string }).status
+      const itemExtra = item as {
+        status?: string
+        providerId?: string | null
+        modelId?: string | null
+      }
+      const rawStatus = itemExtra.status
       const status: SessionSummary['status'] =
         rawStatus === 'error' ? 'error' : rawStatus === 'generating' ? 'generating' : 'idle'
       return {
@@ -129,6 +136,8 @@ export async function loadSessions(): Promise<void> {
         title: item.title || 'New Chat',
         agentId: item.agentId ?? 'deepchat',
         projectDir: item.projectDir ?? null,
+        providerId: itemExtra.providerId ?? null,
+        modelId: itemExtra.modelId ?? null,
         isPinned: Boolean(item.isPinned),
         updatedAt: item.updatedAt ?? Date.now(),
         status,

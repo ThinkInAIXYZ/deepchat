@@ -1,6 +1,6 @@
-import { openUrl, platform, signal, Text, View, type JSX } from 'nsh'
+import { effect, openUrl, platform, signal, View, type JSX } from 'nsh'
 import { coreStatus, createConfigClient } from '../../../api'
-import { Badge, Button, Select } from '../../../ui'
+import { Badge, Button, Select, tr } from '../../../ui'
 import {
   SettingsFieldRow,
   SettingsPageShell,
@@ -12,29 +12,30 @@ export const updaterCardSlot = signal<(() => JSX.Element) | null>(null)
 export function AboutPage() {
   const channel = signal<'stable' | 'beta'>('beta')
 
+  effect(() => {
+    if (coreStatus().state !== 'ready') return
+    void createConfigClient()
+      .getUpdateChannel()
+      .then((val) => {
+        if (val === 'stable' || val === 'beta') channel.set(val)
+      })
+      .catch(() => {})
+  })
+
   return (
-    <SettingsPageShell
-      title="About DeepChat"
-      description="Native Shell (NSH) desktop edition powered by Headless Core."
-    >
-      <SettingsSectionCard title="Version & Runtime">
+    <SettingsPageShell title={tr('settings.about.title')}>
+      <SettingsSectionCard title="DeepChat">
         <View class="flex-row items-center gap-2">
           <Badge label="DeepChat 1.2.1-beta.1" variant="info" />
-          <Badge label={`OS: ${platform.os}`} variant="outline" />
-          <Badge label={`Core: ${coreStatus().state}`} variant="secondary" />
+          <Badge label={platform.os} variant="outline" />
         </View>
-        <Text class="text-xs text-muted-foreground">
-          UI rendered natively via NSH TSX + deepchat-native Rust extension. Zero bundled Chromium
-          shell.
-        </Text>
       </SettingsSectionCard>
 
       <SettingsSectionCard title="Updates">
         <SettingsFieldRow
           label="Release Channel"
-          description="Choose between Stable releases and Beta previews."
           control={
-            <View class="w-36">
+            <View class="w-40">
               <Select
                 value={channel()}
                 items={[

@@ -1,7 +1,7 @@
-import { signal, Text, View } from 'nsh'
+import { effect, signal, Text, View } from 'nsh'
 import { coreStatus, createConfigClient } from '../../../api'
 import { systemPromptSetting } from '../../../stores/modelCatalogStore'
-import { Button, Dialog, Input, pushToast, TextArea } from '../../../ui'
+import { Button, Dialog, Input, pushToast, TextArea, tr } from '../../../ui'
 import {
   markSettingsDirty,
   SettingsPageShell,
@@ -30,7 +30,8 @@ export function PromptsPage() {
   const draftDesc = signal('')
   const draftContent = signal('')
 
-  if (coreStatus().state === 'ready') {
+  effect(() => {
+    if (coreStatus().state !== 'ready') return
     const cfg = createConfigClient()
     void cfg
       .getDefaultSystemPrompt()
@@ -41,19 +42,17 @@ export function PromptsPage() {
     void cfg
       .getCustomPrompts()
       .then((list) => {
-        if (list.length > 0) {
-          templates.set(
-            list.map((p) => ({
-              id: p.id,
-              name: p.name,
-              description: p.description ?? '',
-              content: p.content ?? ''
-            }))
-          )
-        }
+        templates.set(
+          list.map((p) => ({
+            id: p.id,
+            name: p.name,
+            description: p.description ?? '',
+            content: p.content ?? ''
+          }))
+        )
       })
       .catch(() => {})
-  }
+  })
 
   const saveDefaultPrompt = async () => {
     systemPromptSetting.set(defaultPrompt())
@@ -97,14 +96,13 @@ export function PromptsPage() {
 
   return (
     <SettingsPageShell
-      title="Prompts & Templates"
-      description="Manage the default system prompt and reusable slash-command prompt templates."
+      title={tr('routes.settings-prompt')}
       action={
         <Button
           variant="primary"
           size="sm"
           icon="plus"
-          label="New Template"
+          label={tr('common.add')}
           onPress={() => dialogOpen.set(true)}
         />
       }

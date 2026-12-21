@@ -95,17 +95,17 @@ export function Sidebar() {
     return chatExpanded() ? all : all.slice(0, INITIAL_CHAT_VISIBLE_COUNT)
   }
 
-  const renderSessionRow = (session: SessionSummary) => {
-    const isActive = activeSessionId() === session.id
+  const renderSessionRow = (getSession: () => SessionSummary) => {
+    const isActive = () => activeSessionId() === getSession().id
     return (
       <ContextMenu
         items={[
           {
             id: 'pin',
-            label: session.isPinned ? tr('thread.actions.unpin') : tr('thread.actions.pin'),
+            label: getSession().isPinned ? tr('thread.actions.unpin') : tr('thread.actions.pin'),
             icon: 'pin',
             onSelect: () => {
-              void togglePinSession(session.id)
+              void togglePinSession(getSession().id)
             }
           },
           {
@@ -113,8 +113,8 @@ export function Sidebar() {
             label: tr('thread.actions.rename'),
             icon: 'pencil',
             onSelect: () => {
-              renameTarget.set(session)
-              renameDraft.set(session.title)
+              renameTarget.set(getSession())
+              renameDraft.set(getSession().title)
             }
           },
           {
@@ -123,33 +123,33 @@ export function Sidebar() {
             icon: 'trash-2',
             destructive: true,
             separatorBefore: true,
-            onSelect: () => deleteTarget.set(session)
+            onSelect: () => deleteTarget.set(getSession())
           }
         ]}
       >
         <BaseButton
-          testID={`session-row-${session.id}`}
-          selected={isActive}
-          onPress={() => handleSelectSession(session)}
+          testID={`session-row-${getSession().id}`}
+          selected={isActive()}
+          onPress={() => handleSelectSession(getSession())}
           class={
-            isActive
+            isActive()
               ? 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-sidebar-border bg-card mb-0.5'
               : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-transparent hover:bg-sidebar-accent mb-0.5'
           }
         >
           <Text
             class={
-              isActive
+              isActive()
                 ? 'text-sm font-medium text-foreground flex-1 truncate'
                 : 'text-sm text-sidebar-foreground flex-1 truncate'
             }
           >
-            {session.title}
+            {getSession().title}
           </Text>
-          <If when={session.status === 'error'}>
+          <If when={getSession().status === 'error'}>
             <Icon name="circle-alert" size={15} color={token('destructive')} />
           </If>
-          <If when={session.status !== 'error' && Boolean(session.isGenerating)}>
+          <If when={getSession().status !== 'error' && Boolean(getSession().isGenerating)}>
             <Icon name="loader-2" size={14} color={token('muted-foreground')} />
           </If>
         </BaseButton>
@@ -178,7 +178,7 @@ export function Sidebar() {
             <Icon name="search" size={15} color={token('foreground')} />
           </BaseButton>
           <View class="flex-1" />
-          <View class="w-full items-center gap-1 border-t border-sidebar-border/70 pt-2 pb-1">
+          <View class="w-full items-center gap-1 border-t border-sidebar-border/70 pt-2">
             <BaseButton
               testID="sidebar-plugins-btn"
               accessibilityLabel={tr('routes.plugins')}
@@ -265,7 +265,7 @@ export function Sidebar() {
                   <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
                     {tr('chat.sidebar.pinned')}
                   </Text>
-                  <Each of={pinnedSessions()}>{(item) => renderSessionRow(item())}</Each>
+                  <Each of={pinnedSessions()}>{(item) => renderSessionRow(item)}</Each>
                 </View>
               </If>
 
@@ -284,7 +284,7 @@ export function Sidebar() {
                   </BaseButton>
                 </View>
 
-                <Each of={visibleChatSessions()}>{(item) => renderSessionRow(item())}</Each>
+                <Each of={visibleChatSessions()}>{(item) => renderSessionRow(item)}</Each>
 
                 <If when={chatSectionSessions().length > INITIAL_CHAT_VISIBLE_COUNT}>
                   <BaseButton
@@ -404,7 +404,7 @@ export function Sidebar() {
                         </View>
                         <If when={isOpen() && group().sessions.length > 0}>
                           <View class="pl-2 pt-0.5">
-                            <Each of={group().sessions}>{(s) => renderSessionRow(s())}</Each>
+                            <Each of={group().sessions}>{(s) => renderSessionRow(s)}</Each>
                           </View>
                         </If>
                       </View>
@@ -415,7 +415,7 @@ export function Sidebar() {
             </View>
           </Scroll>
 
-          <View class="px-2.5 py-2 border-t border-sidebar-border/70 gap-1">
+          <View class="px-2.5 pt-2 pb-0 border-t border-sidebar-border/70 gap-1">
             <BaseButton
               testID="sidebar-plugins-btn"
               onPress={() => pluginsHubOpen.set(true)}

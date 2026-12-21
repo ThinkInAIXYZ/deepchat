@@ -87,20 +87,47 @@ export function AppShell(props: AppShellProps) {
   }
 
   const commandItems = (): CommandItem[] => [
-    { id: 'new-chat', label: tr('common.newChat'), shortcut: 'mod+n' },
-    { id: 'toggle-sidebar', label: tr('chat.sidebar.collapseSidebar'), shortcut: 'mod+b' },
-    { id: 'toggle-workspace', label: tr('chat.workspace.title'), shortcut: 'mod+\\' },
-    { id: 'open-terminal', label: 'Terminal', shortcut: 'mod+j' },
-    { id: 'open-inspector', label: 'Tape Inspector' },
-    { id: 'open-plugins', label: tr('routes.plugins') },
-    { id: 'open-settings', label: tr('routes.settings'), shortcut: 'mod+,' },
     ...sessions()
       .slice(0, 30)
       .map((s) => ({
         id: `session::${s.id}`,
         label: s.title,
-        group: tr('chat.sidebar.chats')
-      }))
+        group: tr('chat.spotlight.kind.session')
+      })),
+    {
+      id: 'new-chat',
+      label: tr('common.newChat'),
+      group: tr('chat.spotlight.kind.action'),
+      shortcut: 'mod+n'
+    },
+    {
+      id: 'toggle-sidebar',
+      label: tr('chat.sidebar.collapseSidebar'),
+      group: tr('chat.spotlight.kind.action'),
+      shortcut: 'mod+b'
+    },
+    {
+      id: 'toggle-workspace',
+      label: tr('chat.workspace.title'),
+      group: tr('chat.spotlight.kind.action'),
+      shortcut: 'mod+\\'
+    },
+    {
+      id: 'open-inspector',
+      label: 'Tape Inspector',
+      group: tr('chat.spotlight.kind.action')
+    },
+    {
+      id: 'open-plugins',
+      label: tr('routes.plugins'),
+      group: tr('chat.spotlight.kind.setting')
+    },
+    {
+      id: 'open-settings',
+      label: tr('routes.settings'),
+      group: tr('chat.spotlight.kind.setting'),
+      shortcut: 'mod+,'
+    }
   ]
 
   const renderMainStage = () => (
@@ -162,13 +189,12 @@ export function AppShell(props: AppShellProps) {
           <CommandPalette
             open={commandPaletteOpen()}
             testID="global-command-palette"
-            placeholder={tr('chat.sidebar.searchCommand')}
+            placeholder={tr('chat.spotlight.placeholder')}
             items={commandItems()}
             onSelect={(id) => {
               if (id === 'new-chat') startNewThread()
               else if (id === 'toggle-sidebar') toggleSidebar()
               else if (id === 'toggle-workspace') toggleSidePanel('workspace')
-              else if (id === 'open-terminal') toggleSidePanel('terminal')
               else if (id === 'open-inspector') tapeInspectorOpen.update((v) => !v)
               else if (id === 'open-plugins') pluginsHubOpen.set(true)
               else if (id === 'open-settings') openSettingsSection('common')
@@ -220,12 +246,15 @@ export function AppShell(props: AppShellProps) {
         id="settings"
         title={tr('routes.settings')}
         open={settingsWindowOpen()}
-        defaultSize={{ width: 960, height: 680 }}
+        defaultSize={{ width: 980, height: 680 }}
         minSize={{ width: 760, height: 520 }}
+        titleBar={{ style: 'hidden' }}
         onOpenChange={(ev) => settingsWindowOpen.set(ev.open)}
       >
-        <View class="flex-1 bg-background">
-          <If when={settingsWindowSlot()}>{(render) => render()()}</If>
+        <View class="flex-1 bg-sidebar">
+          <If when={settingsWindowOpen() && Boolean(settingsWindowSlot())}>
+            <View class="flex-1">{settingsWindowSlot()?.()}</View>
+          </If>
           <If when={!settingsWindowSlot()}>
             <View class="flex-1 items-center justify-center gap-3 p-6">
               <Text class="text-sm font-medium text-foreground">{tr('routes.settings')}</Text>

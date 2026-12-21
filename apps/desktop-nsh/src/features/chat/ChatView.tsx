@@ -5,7 +5,7 @@ import {
   pendingQueue,
   resolveApprovalDecision
 } from '../../stores/chatStreamStore'
-import { basenameOfPath } from '../../stores/projectStore'
+import { basenameOfPath, defaultChatWorkspacePath } from '../../stores/projectStore'
 import { activeSession, deleteSession, togglePinSession } from '../../stores/sessionStore'
 import {
   chatSearchOpen,
@@ -24,12 +24,19 @@ import { MessageSearchBar } from './MessageSearchBar'
  */
 export function ChatView() {
   const session = () => activeSession()
+  const showProjectBreadcrumb = () => {
+    const dir = session()?.projectDir?.trim()
+    if (!dir) return false
+    const defaultChat = defaultChatWorkspacePath()?.trim()
+    if (defaultChat && dir === defaultChat) return false
+    return true
+  }
 
   return (
     <View testID="chat-view" class="flex-1 bg-background">
       <View class="h-12 flex-row items-center justify-between px-4 bg-background">
         <View class="flex-row items-center gap-1.5 flex-1">
-          <If when={Boolean(session()?.projectDir)}>
+          <If when={showProjectBreadcrumb()}>
             <View class="flex-row items-center gap-1">
               <Icon name="folder" size={14} color={token('muted-foreground')} />
               <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 160 }}>

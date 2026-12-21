@@ -75,7 +75,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     }
   }
 
-  const wrapperClass = () => (props.inset ? 'w-full' : 'w-full px-6 pb-4 pt-1 items-center')
+  const wrapperClass = () => (props.inset ? 'w-full' : 'w-full px-6 pb-3 pt-1 items-center')
 
   return (
     <View class={wrapperClass()}>

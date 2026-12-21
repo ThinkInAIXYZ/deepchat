@@ -1,6 +1,16 @@
-import { signal, Text, View } from 'nsh'
+import { effect, signal, Text, View } from 'nsh'
 import { coreStatus, createMcpClient } from '../../../api'
-import { Badge, Button, Dialog, Input, pushToast, Select, StatusPill, Switch } from '../../../ui'
+import {
+  Badge,
+  Button,
+  Dialog,
+  Input,
+  pushToast,
+  Select,
+  StatusPill,
+  Switch,
+  tr
+} from '../../../ui'
 import {
   SettingsFieldRow,
   SettingsPageShell,
@@ -70,9 +80,11 @@ export function McpSettingsPage() {
     }
   }
 
-  if (coreStatus().state === 'ready') {
-    void refreshMcp()
-  }
+  effect(() => {
+    if (coreStatus().state === 'ready') {
+      void refreshMcp()
+    }
+  })
 
   const handleToggleGlobal = async (enabled: boolean) => {
     mcpEnabled.set(enabled)
@@ -133,15 +145,14 @@ export function McpSettingsPage() {
 
   return (
     <SettingsPageShell
-      title="MCP Servers"
-      description="Manage Model Context Protocol servers, tools, resources, OAuth sign-in, and redacted diagnostics."
+      title={tr('settings.mcp.title')}
       action={
         <View class="flex-row items-center gap-2">
           <Button
             variant="outline"
             size="sm"
             icon="refresh-cw"
-            label="Refresh"
+            label={tr('common.browser.reload')}
             onPress={() => void refreshMcp()}
           />
           <Button
@@ -149,7 +160,7 @@ export function McpSettingsPage() {
             variant="primary"
             size="sm"
             icon="plus"
-            label="Add Server"
+            label={tr('settings.mcp.addServer')}
             onPress={() => addOpen.set(true)}
           />
         </View>

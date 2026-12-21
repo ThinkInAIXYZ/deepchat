@@ -24,7 +24,7 @@ export function MessageList() {
           each={activeMessages()}
           keyExtractor={(item) => item.id}
           initialScrollAtEnd
-          class="flex-1 px-4"
+          class="flex-1"
           onScroll={(ev) => {
             const distanceFromBottom = ev.contentSize.height - (ev.offset.y + ev.size.height)
             if (distanceFromBottom > 80 && autoFollow()) {
@@ -35,7 +35,7 @@ export function MessageList() {
           }}
         >
           {(item) => (
-            <View class="w-full items-center">
+            <View class="w-full items-center px-6">
               <View class="w-full" style={{ maxWidth: 780 }}>
                 <MessageCard message={item()} />
               </View>

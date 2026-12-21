@@ -7,7 +7,12 @@ import {
   setSessionDraft,
   type SessionSummary
 } from './sessionStore'
-import { permissionMode, selectedModelId, selectedProviderId } from './modelCatalogStore'
+import {
+  availableModels,
+  permissionMode,
+  selectedModelId,
+  selectedProviderId
+} from './modelCatalogStore'
 import { selectedAgentId, selectedProjectPath } from './projectStore'
 
 export type MessageBlockType =
@@ -28,7 +33,10 @@ export interface ChatMessageBlock {
   type: MessageBlockType
   content: string
   status?: 'streaming' | 'pending' | 'success' | 'error' | 'rejected'
+  timestamp?: number
+  toolId?: string
   toolName?: string
+  toolServer?: string
   toolArgs?: string
   toolResponse?: string
   durationMs?: number
@@ -46,8 +54,11 @@ export interface ChatMessageItem {
   sessionId: string
   role: 'user' | 'assistant'
   createdAt: number
+  updatedAt?: number
   isStreaming?: boolean
   modelId?: string
+  modelName?: string
+  providerId?: string
   blocks: ChatMessageBlock[]
 }
 
@@ -110,47 +121,120 @@ export function updateAssistantMessage(
   })
 }
 
+function parseJsonRecord(raw: unknown): Record<string, unknown> {
+  if (!raw) return {}
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      return {}
+    }
+  }
+  return {}
+}
+
+function normalizeBlockStatus(raw: unknown): ChatMessageBlock['status'] {
+  if (raw === 'error') return 'error'
+  if (raw === 'rejected') return 'rejected'
+  if (raw === 'loading' || raw === 'streaming') return 'streaming'
+  if (raw === 'pending') return 'pending'
+  return 'success'
+}
+
 export async function loadSessionMessages(sessionId: string): Promise<void> {
   if (coreStatus().state !== 'ready') return
   try {
     const res = await createSessionClient().listMessagesPage(sessionId, { limit: 100 })
+    const sessionMeta = sessions().find((s) => s.id === sessionId)
+    const models = availableModels()
     const mapped: ChatMessageItem[] = (res.messages ?? []).map((raw) => {
       const role: 'user' | 'assistant' = raw.role === 'user' ? 'user' : 'assistant'
+      const meta = parseJsonRecord((raw as { metadata?: unknown }).metadata)
+      const metaModelId =
+        (typeof meta.model === 'string' && meta.model) ||
+        (typeof meta.modelId === 'string' && meta.modelId) ||
+        (typeof meta.model_id === 'string' && meta.model_id) ||
+        sessionMeta?.modelId ||
+        undefined
+      const metaProviderId =
+        (typeof meta.provider === 'string' && meta.provider) ||
+        (typeof meta.providerId === 'string' && meta.providerId) ||
+        sessionMeta?.providerId ||
+        undefined
+      const matchedModel = metaModelId
+        ? models.find(
+            (m) => m.id === metaModelId && (!metaProviderId || m.providerId === metaProviderId)
+          )
+        : undefined
+      const modelName = matchedModel?.name ?? metaModelId
+
       let blocks: ChatMessageBlock[] = []
       try {
         const parsed = typeof raw.content === 'string' ? JSON.parse(raw.content) : raw.content
         if (Array.isArray(parsed)) {
-          blocks = parsed.map((b: Record<string, unknown>, idx: number) => ({
-            id: `${raw.id}-b-${idx}`,
-            type:
-              b.type === 'reasoning_content'
-                ? 'reasoning'
-                : (b.type as MessageBlockType) || 'content',
-            content: typeof b.content === 'string' ? b.content : JSON.stringify(b.content ?? ''),
-            status: (b.status as ChatMessageBlock['status']) ?? 'success',
-            toolName:
-              typeof (b.tool_call as { name?: unknown } | undefined)?.name === 'string'
-                ? (b.tool_call as { name: string }).name
-                : undefined,
-            toolArgs:
-              typeof (b.tool_call as { params?: unknown } | undefined)?.params === 'string'
-                ? (b.tool_call as { params: string }).params
-                : undefined,
-            toolResponse:
-              typeof (b.tool_call as { response?: unknown } | undefined)?.response === 'string'
-                ? (b.tool_call as { response: string }).response
+          for (let idx = 0; idx < parsed.length; idx += 1) {
+            const b = parsed[idx] as Record<string, unknown>
+            const rawType = typeof b.type === 'string' ? b.type : 'content'
+            const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
+            const contentStr =
+              typeof b.content === 'string' ? b.content : b.content ? JSON.stringify(b.content) : ''
+            if (isReasoning && contentStr.trim().length === 0) {
+              continue
+            }
+            const toolCall = (b.tool_call as Record<string, unknown> | undefined) ?? undefined
+            const reasoningTime = b.reasoning_time as { start?: number; end?: number } | undefined
+            const durationMs =
+              reasoningTime &&
+              typeof reasoningTime.start === 'number' &&
+              typeof reasoningTime.end === 'number' &&
+              reasoningTime.end >= reasoningTime.start
+                ? reasoningTime.end - reasoningTime.start
                 : undefined
-          }))
+            blocks.push({
+              id: typeof b.id === 'string' ? b.id : `${raw.id}-b-${idx}`,
+              type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
+              content: contentStr,
+              status: normalizeBlockStatus(b.status),
+              timestamp: typeof b.timestamp === 'number' ? b.timestamp : raw.createdAt,
+              durationMs,
+              toolId: typeof toolCall?.id === 'string' ? toolCall.id : undefined,
+              toolName: typeof toolCall?.name === 'string' ? toolCall.name : undefined,
+              toolServer:
+                typeof toolCall?.server_name === 'string' ? toolCall.server_name : undefined,
+              toolArgs: typeof toolCall?.params === 'string' ? toolCall.params : undefined,
+              toolResponse: typeof toolCall?.response === 'string' ? toolCall.response : undefined
+            })
+          }
         } else if (
           parsed &&
           typeof parsed === 'object' &&
           typeof (parsed as { text?: unknown }).text === 'string'
         ) {
-          blocks = [
-            { id: `${raw.id}-text`, type: 'content', content: (parsed as { text: string }).text }
-          ]
-        } else {
-          blocks = [{ id: `${raw.id}-raw`, type: 'content', content: String(raw.content ?? '') }]
+          const userPayload = parsed as {
+            text: string
+            files?: Array<{ name?: string; path?: string; mimeType?: string }>
+          }
+          if (userPayload.text.trim().length > 0) {
+            blocks.push({ id: `${raw.id}-text`, type: 'content', content: userPayload.text })
+          }
+          for (const [idx, f] of (userPayload.files ?? []).entries()) {
+            const isImg = typeof f.mimeType === 'string' && f.mimeType.startsWith('image/')
+            blocks.push({
+              id: `${raw.id}-file-${idx}`,
+              type: isImg ? 'image' : 'content',
+              content: f.name || f.path || 'attachment',
+              mediaUri: f.path,
+              mediaMime: f.mimeType
+            })
+          }
+        } else if (typeof raw.content === 'string' && raw.content.trim().length > 0) {
+          blocks = [{ id: `${raw.id}-raw`, type: 'content', content: raw.content }]
         }
       } catch {
         blocks = [{ id: `${raw.id}-raw`, type: 'content', content: String(raw.content ?? '') }]
@@ -160,7 +244,11 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
         sessionId,
         role,
         createdAt: raw.createdAt ?? Date.now(),
+        updatedAt: (raw as { updatedAt?: number }).updatedAt ?? raw.createdAt ?? Date.now(),
         isStreaming: raw.status === 'pending',
+        modelId: metaModelId,
+        modelName,
+        providerId: metaProviderId,
         blocks
       }
     })

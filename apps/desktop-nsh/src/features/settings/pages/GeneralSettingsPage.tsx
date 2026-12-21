@@ -1,4 +1,4 @@
-import { signal, Text, View } from 'nsh'
+import { effect, signal, View } from 'nsh'
 import { availableLocales } from 'nsh/i18n'
 import { coreStatus, createConfigClient, createSettingsClient } from '../../../api'
 import {
@@ -14,7 +14,7 @@ import {
   selectedProviderId,
   selectModel
 } from '../../../stores/modelCatalogStore'
-import { Button, Input, pushToast, Select, Slider, Switch } from '../../../ui'
+import { Button, Input, pushToast, Select, Slider, Switch, tr } from '../../../ui'
 import {
   markSettingsDirty,
   SettingsFieldRow,
@@ -22,26 +22,55 @@ import {
   SettingsSectionCard
 } from '../components/SettingsPrimitives'
 
+const LOCALE_LABELS: Record<string, string> = {
+  'zh-CN': '简体中文',
+  'zh-TW': '繁體中文',
+  'zh-HK': '繁體中文 (香港)',
+  'en-US': 'English',
+  'ja-JP': '日本語',
+  'ko-KR': '한국어',
+  'fr-FR': 'Français',
+  'de-DE': 'Deutsch',
+  'es-ES': 'Español',
+  'pt-BR': 'Português',
+  'ru-RU': 'Русский'
+}
+
 export function GeneralSettingsPage() {
-  const fontSize = signal(14)
+  const fontSizeLevel = signal(1)
   const proxyMode = signal<'system' | 'none' | 'custom'>('system')
   const customProxyUrl = signal('')
   const loggingEnabled = signal(true)
-  const telemetryEnabled = signal(false)
   const commandShellPath = signal('')
-  const maxUploadSizeMb = signal(25)
   const saving = signal(false)
 
-  if (coreStatus().state === 'ready') {
+  effect(() => {
+    if (coreStatus().state !== 'ready') return
     const cfg = createConfigClient()
     void cfg
       .getProxySettings()
       .then((res) => {
-        proxyMode.set(res.mode)
-        customProxyUrl.set(res.customProxyUrl ?? '')
+        if (res?.mode === 'system' || res?.mode === 'none' || res?.mode === 'custom') {
+          proxyMode.set(res.mode)
+        }
+        if (typeof res?.customProxyUrl === 'string') {
+          customProxyUrl.set(res.customProxyUrl)
+        }
       })
       .catch(() => {})
-    void createSettingsClient()
+    const settingsClient = createSettingsClient()
+    void settingsClient
+      .getSnapshot(['fontSizeLevel', 'loggingEnabled'])
+      .then((snap) => {
+        if (typeof snap.fontSizeLevel === 'number' && Number.isFinite(snap.fontSizeLevel)) {
+          fontSizeLevel.set(snap.fontSizeLevel)
+        }
+        if (typeof snap.loggingEnabled === 'boolean') {
+          loggingEnabled.set(snap.loggingEnabled)
+        }
+      })
+      .catch(() => {})
+    void settingsClient
       .getCommandShell()
       .then((shell) => {
         if (shell?.gitBashExecutableOverride) {
@@ -49,11 +78,14 @@ export function GeneralSettingsPage() {
         }
       })
       .catch(() => {})
-  }
+  })
 
   const localeOptions = () => [
-    { value: 'system', title: 'System Default' },
-    ...availableLocales().map((loc) => ({ value: loc, title: loc }))
+    { value: 'system', title: tr('settings.common.themeSystem') },
+    ...availableLocales().map((loc) => ({
+      value: loc,
+      title: LOCALE_LABELS[loc] ? `${LOCALE_LABELS[loc]} (${loc})` : loc
+    }))
   ]
 
   const modelOptions = () =>
@@ -71,12 +103,16 @@ export function GeneralSettingsPage() {
         if (proxyMode() === 'custom') {
           await cfg.setCustomProxyUrl(customProxyUrl())
         }
+        await createSettingsClient().update([
+          { key: 'fontSizeLevel', value: fontSizeLevel() },
+          { key: 'loggingEnabled', value: loggingEnabled() }
+        ])
       }
       markSettingsDirty(false)
-      pushToast({ title: 'General settings saved', tone: 'success', durationMs: 2000 })
+      pushToast({ title: tr('common.save'), tone: 'success', durationMs: 1800 })
     } catch (err) {
       pushToast({
-        title: 'Failed to save settings',
+        title: tr('common.error.operationFailed'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error'
       })
@@ -87,33 +123,33 @@ export function GeneralSettingsPage() {
 
   return (
     <SettingsPageShell
-      title="General & Display"
-      description="Configure appearance, language, default model, network proxy, command shell, and privacy. Floating button & floating chat window are retired in DeepChat NSH."
+      title={tr('settings.common.title')}
       action={
         <Button
           testID="settings-general-save-btn"
           variant="primary"
           size="sm"
           icon="save"
-          label="Save"
+          label={tr('common.save')}
           loading={saving()}
           onPress={() => void saveGeneral()}
         />
       }
     >
-      <SettingsSectionCard title="Appearance & Language">
+      <SettingsSectionCard
+        title={`${tr('settings.common.theme')} / ${tr('settings.common.language')}`}
+      >
         <SettingsFieldRow
-          label="Theme"
-          description="Applies live across main and settings windows."
+          label={tr('settings.common.theme')}
           control={
-            <View class="w-44">
+            <View class="w-48">
               <Select
                 testID="settings-theme-select"
                 value={themePreference()}
                 items={[
-                  { value: 'system', title: 'Follow System' },
-                  { value: 'light', title: 'Light' },
-                  { value: 'dark', title: 'Dark' }
+                  { value: 'system', title: tr('settings.common.themeSystem') },
+                  { value: 'light', title: tr('settings.common.themeLight') },
+                  { value: 'dark', title: tr('settings.common.themeDark') }
                 ]}
                 onChange={(val) => {
                   const next = (val || 'system') as ThemePreference
@@ -130,10 +166,9 @@ export function GeneralSettingsPage() {
         />
 
         <SettingsFieldRow
-          label="Language"
-          description="24 locales generated from DeepChat's single source of truth."
+          label={tr('settings.common.language')}
           control={
-            <View class="w-44">
+            <View class="w-48">
               <Select
                 testID="settings-locale-select"
                 value={currentLocale()}
@@ -152,33 +187,39 @@ export function GeneralSettingsPage() {
         />
 
         <Slider
-          label="Editor & Chat Font Size (pt)"
+          label={tr('settings.display.fontSize')}
           showValue
-          value={fontSize()}
-          min={11}
-          max={22}
+          value={fontSizeLevel()}
+          min={0}
+          max={4}
           step={1}
           onChange={(v) => {
-            fontSize.set(v)
+            fontSizeLevel.set(v)
             markSettingsDirty(true)
           }}
         />
       </SettingsSectionCard>
 
-      <SettingsSectionCard title="Default Chat Model">
+      <SettingsSectionCard title={tr('settings.common.defaultModel.title')}>
         <SettingsFieldRow
-          label="Default Model"
-          description="Used automatically for newly created sessions."
+          label={tr('settings.common.defaultModel.chatModel')}
           control={
-            <View class="w-60">
+            <View class="w-64">
               <Select
                 value={`${selectedProviderId()}::${selectedModelId()}`}
                 items={modelOptions()}
-                placeholder="Select default model"
+                placeholder={tr('chat.modelPicker.empty')}
                 onChange={(val) => {
                   if (!val) return
                   const [pid, mid] = val.split('::')
-                  if (pid && mid) selectModel(pid, mid)
+                  if (pid && mid) {
+                    selectModel(pid, mid, true)
+                    if (coreStatus().state === 'ready') {
+                      void createConfigClient()
+                        .setSetting('defaultModel', { providerId: pid, modelId: mid } as never)
+                        .catch(() => {})
+                    }
+                  }
                 }}
               />
             </View>
@@ -186,18 +227,17 @@ export function GeneralSettingsPage() {
         />
       </SettingsSectionCard>
 
-      <SettingsSectionCard title="Network Proxy">
+      <SettingsSectionCard title={tr('settings.common.proxyMode')}>
         <SettingsFieldRow
-          label="Proxy Mode"
-          description="Route LLM provider and MCP network requests."
+          label={tr('settings.common.proxyMode')}
           control={
-            <View class="w-44">
+            <View class="w-48">
               <Select
                 value={proxyMode()}
                 items={[
-                  { value: 'system', title: 'System Proxy' },
-                  { value: 'none', title: 'Direct (None)' },
-                  { value: 'custom', title: 'Custom Proxy' }
+                  { value: 'system', title: tr('settings.common.proxyModeSystem') },
+                  { value: 'none', title: tr('settings.common.proxyModeNone') },
+                  { value: 'custom', title: tr('settings.common.proxyModeCustom') }
                 ]}
                 onChange={(val) => {
                   proxyMode.set((val || 'system') as 'system' | 'none' | 'custom')
@@ -209,7 +249,7 @@ export function GeneralSettingsPage() {
         />
         <If when={proxyMode() === 'custom'}>
           <Input
-            label="Custom Proxy URL"
+            label={tr('settings.common.customProxyUrl')}
             value={customProxyUrl()}
             placeholder="http://127.0.0.1:7890"
             onChange={(v) => {
@@ -220,10 +260,9 @@ export function GeneralSettingsPage() {
         </If>
       </SettingsSectionCard>
 
-      <SettingsSectionCard title="Command Shell, Uploads & Privacy">
+      <SettingsSectionCard title={tr('settings.common.loggingEnabled')}>
         <Input
-          label="Preferred Command Shell Override"
-          description="Leave empty to auto-detect platform shell (zsh/bash/pwsh)."
+          label="Shell"
           value={commandShellPath()}
           placeholder="/bin/zsh"
           onChange={(v) => {
@@ -231,63 +270,18 @@ export function GeneralSettingsPage() {
             markSettingsDirty(true)
           }}
         />
-        <Slider
-          label="Max Attachment Upload Size (MB)"
-          showValue
-          value={maxUploadSizeMb()}
-          min={5}
-          max={100}
-          step={5}
-          onChange={(v) => {
-            maxUploadSizeMb.set(v)
-            markSettingsDirty(true)
-          }}
-        />
         <SettingsFieldRow
-          label="Diagnostic Logging"
-          description="Store sanitized runtime logs locally for troubleshooting."
-          control={
-            <View class="flex-row items-center gap-2">
-              <Switch
-                checked={loggingEnabled()}
-                onChange={(checked) => {
-                  loggingEnabled.set(checked)
-                  markSettingsDirty(true)
-                }}
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                icon="folder-open"
-                label="Open Logs"
-                onPress={() => {
-                  if (coreStatus().state === 'ready') {
-                    void createConfigClient()
-                      .openLoggingFolder()
-                      .catch(() => {})
-                  }
-                }}
-              />
-            </View>
-          }
-        />
-        <SettingsFieldRow
-          label="Anonymous Usage Telemetry"
-          description="Disabled by default. Never includes prompts, messages, or API keys."
+          label={tr('settings.common.loggingEnabled')}
           control={
             <Switch
-              checked={telemetryEnabled()}
+              checked={loggingEnabled()}
               onChange={(checked) => {
-                telemetryEnabled.set(checked)
+                loggingEnabled.set(checked)
                 markSettingsDirty(true)
               }}
             />
           }
         />
-        <Text class="text-xs text-muted-foreground">
-          Quick access tip: use the system tray or global shortcut (Cmd/Ctrl+Shift+D) instead of the
-          retired floating widget.
-        </Text>
       </SettingsSectionCard>
     </SettingsPageShell>
   )
