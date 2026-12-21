@@ -1876,7 +1876,7 @@ export class AiSdkProvider extends BaseLLMProvider {
       data?: NewApiModelRecord[]
     }
 
-    const baseUrl = normalizeNewApiOpenAIBaseUrl(this.provider.baseUrl)
+    const baseUrl = normalizeNewApiOpenAIBaseUrl(this.provider)
     const payload = await this.requestProviderJson<NewApiModelsResponse>(
       `${baseUrl}/models`,
       {

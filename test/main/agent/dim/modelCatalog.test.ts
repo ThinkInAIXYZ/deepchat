@@ -96,6 +96,17 @@ it.each([
 
 it.each([
   ['new-api', 'new-api', '   ', 'https://www.newapi.ai/v1', 'fixture'],
+  ['custom-new-api', 'new-api', '   ', null, 'fixture'],
+  ['custom-new-api', 'new-api', '/v1', null, 'fixture', 'openai-response'],
+  ['custom-new-api', 'new-api', 'http://v1beta', 'http://v1beta/v1', 'fixture'],
+  [
+    'custom-new-api',
+    'new-api',
+    'http://v1beta1',
+    'http://v1beta1/v1',
+    'fixture',
+    'openai-response'
+  ],
   ['new-api', 'new-api', 'https://gateway.test', 'https://gateway.test/v1', 'fixture'],
   [
     'custom-new-api',
@@ -204,7 +215,7 @@ it.each([
   ['ollama', 'ollama', ':11434', 'http://127.0.0.1:11434/v1', 'fixture'],
   ['ollama', 'ollama', 'http://localhost:11434/API/', 'http://localhost:11434/v1', 'fixture']
 ] as const)(
-  'preserves the supported %s endpoint through native configuration',
+  'validates the %s endpoint through native configuration',
   async (id, apiType, baseUrl, expected, modelId, endpointType) => {
     const db = dimDatabase()
     const configure = vi.fn(async () => ({ providerId: 'native', modelId }))
@@ -231,6 +242,13 @@ it.each([
       credential: async () => 'fixture-key'
     })
     try {
+      if (expected === null) {
+        await expect(catalog.admit(id, 'fixture')).rejects.toThrow(
+          'New API gateway URL is required'
+        )
+        expect(configure).not.toHaveBeenCalled()
+        return
+      }
       await catalog.admit(id, 'fixture')
       expect(configure).toHaveBeenCalledWith(
         expect.objectContaining({

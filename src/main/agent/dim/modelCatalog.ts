@@ -544,7 +544,7 @@ export class DimModelCatalog {
       definition?.routeStrategy === 'new-api' &&
       (kind === 'openai-compatible' || kind === 'openai-responses')
     ) {
-      baseUrl = normalizeNewApiOpenAIBaseUrl(baseUrl)
+      baseUrl = normalizeNewApiOpenAIBaseUrl(provider)
     }
     if (kind === 'gemini') baseUrl = normalizeGeminiBaseUrl(provider.baseUrl)
     if (kind === 'anthropic' && !baseUrl.endsWith('/messages'))

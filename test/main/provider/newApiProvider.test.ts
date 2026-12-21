@@ -106,6 +106,21 @@ describe('NewApiProvider capability routing', () => {
     expect(fetchMock).toHaveBeenCalledWith('https://www.newapi.ai/v1/models', expect.anything())
   })
 
+  it.each(['', '   ', '/v1'])(
+    'rejects custom gateways without a host before discovery (%j)',
+    async (baseUrl) => {
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+      const provider = new AiSdkProvider(
+        createProvider({ id: 'custom-new-api', custom: true, baseUrl }),
+        createProviderSettings()
+      )
+
+      await expect(provider.fetchCatalog()).rejects.toThrow('New API gateway URL is required')
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  )
+
   it('classifies explicit media models from endpoint metadata', async () => {
     vi.spyOn(modelCapabilities, 'findCapabilityModelMatch').mockReturnValue(undefined)
     vi.spyOn(modelCapabilities, 'supportsReasoning').mockReturnValue(false)
