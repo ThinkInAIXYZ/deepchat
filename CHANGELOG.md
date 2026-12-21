@@ -1,5 +1,41 @@
 # Changelog
 
+## v1.2.1-beta.2 (2026-12-21)
+- Added WSL as an explicit shell for built-in agent commands on Windows, including default-distribution checks, workspace path translation, and shell-scoped “Allow for Session” approvals.
+- Added Freefall macOS permission checks, a guided setup window, and clearer runtime test feedback.
+- Stabilized Freefall motion sampling when input checks run near their timing budget.
+- Added the optional TranscriptFetch MCP preset for video transcripts and search.
+- Added Scrokroad as a built-in OpenAI-compatible provider with API-key authentication and model discovery.
+- Fixed FastGPT knowledge search results to include answers alongside questions.
+- Fixed ACP sessions so refused prompts are not replayed and block later queued messages.
+- Fixed ACP session restoration so replayed history is not appended to a new reply.
+- Fixed session history search to treat `%`, `_`, and `\` literally instead of as SQL wildcards.
+- Fixed Spotlight history search to find substring matches alongside FTS results and show matching messages.
+- Fixed Nowledge Mem exports to preserve a temperature of `0`.
+- Added pagination for Anthropic and Gemini remote model listings so later pages are not dropped.
+- Fixed provider renaming so Enter and Escape during IME composition do not save or cancel the edit.
+- Added MCP tool, prompt, and resource pagination via `nextCursor`.
+- Fixed PowerPoint knowledge-base extraction to follow slide and paragraph order.
+- Fixed OpenDocument knowledge-base extraction to preserve document, list, and table order.
+- Fixed workspace Git status and diff output to display non-ASCII file names correctly.
+- 新增 Windows 内置 Agent 命令的 WSL Shell 选项，支持默认发行版检查、工作区路径转换，以及限定于当前 Shell 的“允许本会话使用”审批。
+- 新增 Freefall macOS 权限检查、引导设置窗口和更清晰的运行时测试反馈。
+- 提升 Freefall 运动采样的稳定性，避免输入检查接近时间预算时采样不足。
+- MCP 中心新增可选的 TranscriptFetch 预设，用于视频转录文本与搜索。
+- 新增 Scrokroad 内置 OpenAI 兼容服务商，支持 API Key 认证与模型发现。
+- 修复 FastGPT 知识搜索结果，使其同时返回问题和答案。
+- 修复 ACP 会话，避免被拒绝的提示词被重复发送并阻塞后续排队消息。
+- 修复 ACP 会话恢复，避免恢复时回放的历史被追加到新回复中。
+- 修复会话历史搜索，使 `%`、`_` 和 `\` 按字面匹配，而不再作为 SQL 通配符。
+- 修复 Spotlight 历史搜索，使其在 FTS 结果之外查找子串匹配并展示命中的消息。
+- 修复 Nowledge Mem 导出，保留值为 `0` 的 temperature。
+- 为 Anthropic 和 Gemini 远端模型列表增加分页，避免遗漏后续页面的模型。
+- 修复服务商重命名，避免输入法组合期间的 Enter 和 Escape 保存或取消编辑。
+- 为 MCP 工具、提示词和资源列表增加 `nextCursor` 分页支持。
+- 修复 PowerPoint 知识库提取，使其遵循幻灯片和段落顺序。
+- 修复 OpenDocument 知识库提取，保留正文、列表和表格顺序。
+- 修复工作区 Git 状态与差异输出，正确显示非 ASCII 文件名。
+
 ## v1.2.1-beta.1 (2026-12-19)
 - Added Freefall as the official macOS Computer Use plugin for macOS 14 and later on Apple Silicon and Intel, with window observation, visual input feedback, and screenshot results for vision-capable models. CUA remains available on Windows and Linux.
 - Added built-in HopBase, Hopscotch, and Kunavo provider presets with API-key authentication and chat model discovery, and renamed the UberLLM preset to MartLLM while preserving existing provider configurations.
