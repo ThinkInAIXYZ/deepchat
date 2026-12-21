@@ -143,7 +143,8 @@ describe('renderer api clients', () => {
               return { config: payload?.config }
             case 'settings.commandShell.check':
               return {
-                gitBash: { supported: true, available: false, error: 'not-found' }
+                gitBash: { supported: true, available: false, error: 'not-found' },
+                wsl: { supported: true, available: true, distribution: 'Ubuntu' }
               }
             case 'config.testHookCommand':
               return {
@@ -1209,7 +1210,10 @@ describe('renderer api clients', () => {
     await client.getSystemFonts()
     await client.getCommandShell()
     await client.updateCommandShell({ preference: 'git-bash' })
-    await client.checkCommandShell(true)
+    await expect(client.checkCommandShell(true)).resolves.toEqual({
+      gitBash: { supported: true, available: false, error: 'not-found' },
+      wsl: { supported: true, available: true, distribution: 'Ubuntu' }
+    })
     await client.update([{ key: 'fontSizeLevel', value: 3 }])
     await client.openSettings({ routeName: 'settings-display', section: 'fonts' })
     client.onChanged(vi.fn())

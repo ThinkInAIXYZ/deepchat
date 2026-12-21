@@ -1,5 +1,14 @@
 import type { ResolvedCommandShell } from '@shared/commandShell'
 
+export const WSL_COMMAND_SHELL = {
+  profile: 'wsl',
+  dialect: 'posix',
+  pathStyle: 'wsl',
+  executable: 'D:\\Windows\\System32\\wsl.exe',
+  args: ['--exec', 'bash', '-lc'],
+  displayName: 'WSL'
+} as const satisfies ResolvedCommandShell
+
 export const POSIX_COMMAND_SHELL: ResolvedCommandShell = Object.freeze({
   profile: 'posix',
   dialect: 'posix',

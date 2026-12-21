@@ -135,7 +135,7 @@
         </div>
       </div>
 
-      <div v-else data-testid="tool-interaction-actions" class="mt-4 flex shrink-0 gap-2">
+      <div v-else data-testid="tool-interaction-actions" class="mt-4 flex shrink-0 flex-wrap gap-2">
         <DcButton
           :disabled="processing"
           variant="outline"
@@ -151,7 +151,22 @@
           class="h-8 flex-1 text-xs"
           @click="onPermission(true)"
         >
-          {{ t('components.messageBlockPermissionRequest.allow') }}
+          {{
+            canRememberCommand
+              ? t('components.messageBlockPermissionRequest.allowOnce')
+              : t('components.messageBlockPermissionRequest.allow')
+          }}
+        </DcButton>
+        <DcButton
+          v-if="canRememberCommand"
+          :disabled="processing"
+          variant="outline"
+          size="sm"
+          class="h-8 flex-1 text-xs"
+          :tooltip="t('components.messageBlockPermissionRequest.allowForSessionTooltip')"
+          @click="emit('respond', { kind: 'permission', granted: true, remember: true })"
+        >
+          {{ t('components.messageBlockPermissionRequest.allowForSession') }}
         </DcButton>
       </div>
     </div>
@@ -204,6 +219,12 @@ const nativeQuestions = computed(() => {
   }
 })
 const isPermission = computed(() => props.interaction.actionType === 'tool_call_permission')
+const canRememberCommand = computed(
+  () =>
+    isPermission.value &&
+    props.interaction.toolName === 'exec' &&
+    !!props.interaction.block.extra?.dimCommandShell
+)
 const isSkillDraft = computed(() => props.interaction.block.extra?.skillDraftAction === 'confirm')
 
 const translateMaybeKey = (value: string, params?: Record<string, unknown>) => {

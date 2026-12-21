@@ -179,6 +179,7 @@ const temporaryMcpFile = 'crates/dim-app-server/src/mcp/temporary.rs'
 const titleFile = 'crates/dim-session-title/src/lib.rs'
 const decisionFile = 'vendor/aimux/aimux-providers/src/jev.rs'
 const commandFile = 'crates/dim-agent-capabilities/src/host_platform.rs'
+const executorFile = 'crates/dim-agent-capabilities/src/tool_executor.rs'
 const digest = (content) => createHash('sha256').update(content).digest('hex')
 const googleOptionsFile = 'vendor/aimux/aimux-providers/src/google/language_model_options.rs'
 const googleOptionsOriginal = git(['show', `HEAD:${googleOptionsFile}`]) + '\n'
@@ -250,15 +251,167 @@ const commandArguments = await readFile(
   path.join(root, 'resources/dim-sdk/windows-command-arguments.rs'),
   'utf8'
 )
-const commandExpected = commandOriginal.replace(
+const commandPrevious = commandOriginal.replace(
   commandBefore,
   commandArguments + '        command\n            .current_dir(&spec.cwd)'
 )
+let commandExpected = commandPrevious
+for (const [before, after] of [
+  [
+    '*key != "version" && *key != "executablePath"',
+    '*key != "version" && *key != "executablePath" && *key != "gitBashExecutableOverride"'
+  ],
+  [
+    '#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum ShellSource {',
+    '#[derive(Debug, Clone, PartialEq, Eq)]\npub enum ShellSource {\n    Wsl(String),'
+  ],
+  ['    GitBash,\n    Pwsh,', '    GitBash,\n    Wsl,\n    Pwsh,'],
+  ['Self::GitBash => "git-bash",', 'Self::GitBash => "git-bash",\n            Self::Wsl => "wsl",'],
+  [
+    '            if config != resolved.config',
+    `            // The WSL default can change without an exec-shell.json edit.
+            if config != resolved.config
+                || matches!(&resolved.status, ShellStatus::Available(shell) if shell.edition == ShellEdition::Wsl)`
+  ],
+  [
+    '        let shell = match self.exec_shell().await {',
+    '        let shell = match self.process_shell().await {'
+  ],
+  [
+    '        let mut env = build_env(self);',
+    `        let mut env = build_env(self);
+        if self.os == Os::Windows && shell.edition == ShellEdition::Wsl {
+            return Ok((wsl_process_spec(&shell, cwd, command, env)?, shell));
+        }`
+  ],
+  [
+    '    #[cfg(windows)]\n    let detected = native::detect(env).await;',
+    `    #[cfg(windows)]
+    if let Some(status) = resolve_wsl(explicit.as_deref(), env).await {
+        return status;
+    }
+    #[cfg(windows)]
+    let detected = native::detect_with_preference(env, explicit.as_deref()).await;`
+  ],
+  [
+    String.raw`                "printf 'DIMCODE_GIT_BASH:%s' \"$MSYSTEM\"",`,
+    `                // usr/bin/bash.exe can run without MSYSTEM. Check the runtime itself.
+                r#"[[ -n $BASH_VERSION ]] || exit 1
+case "$OSTYPE" in
+  msys|msys2) ;;
+  cygwin) [[ $(/usr/bin/uname.exe -o) == Msys ]] || exit 1 ;;
+  *) exit 1 ;;
+esac
+printf 'DIMCODE_GIT_BASH:MSYS'"#,`
+  ],
+  [
+    '        let collected = collect(env);',
+    `        detect_with_preference(env, None).await
+    }
+
+    pub(super) async fn detect_with_preference(
+        env: &[(OsString, OsString)],
+        explicit: Option<&str>,
+    ) -> Detection {
+        let mut collected = collect(env);
+        // An explicitly selected portable Git need not be on PATH. Apply the
+        // same Git installation checks and bounded probe as for discovered paths.
+        if let Some(path) = explicit.map(Path::new)
+            && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("bash.exe"))
+            && executable(path)
+            && !collected.iter().any(|(found, _)| paths_equal(found, path))
+        {
+            collected.push((path.to_owned(), Edition::GitBash));
+        }
+        // A bash.exe on PATH can itself be a WSL launcher. Verify Git Bash
+        // before probing it, so discovery never starts a distribution.
+        collected.retain(|(path, edition)| {
+            // ComSpec can also point at wsl.exe instead of cmd.exe.
+            if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("wsl.exe")) {
+                return false;
+            }
+            *edition != Edition::GitBash
+                || git_root(path).is_some_and(|root| !bundled_git_root(&root, env))
+        });`
+  ],
+  [
+    `                let accepted = passed
+                    && (*edition != Edition::GitBash
+                        || git_root(path).is_some_and(|root| !bundled_git_root(&root, env)));
+                if accepted {`,
+    '                if passed {'
+  ],
+  [
+    '        let auto = [Edition::Pwsh, Edition::WindowsPowershell, Edition::Cmd]',
+    `        if let Some(path) = wsl_executable(env).filter(|path| executable(path)) {
+            shells.push(Candidate { path, edition: Edition::Wsl });
+        }
+        let auto = [Edition::Pwsh, Edition::WindowsPowershell, Edition::Cmd]`
+  ]
+]) {
+  if (commandExpected.split(before).length !== 2) throw new Error('Native WSL shell seam changed')
+  commandExpected = commandExpected.replace(before, after)
+}
+commandExpected +=
+  '\n' + (await readFile(path.join(root, 'resources/dim-sdk/windows-wsl.rs'), 'utf8'))
+commandExpected +=
+  '\n' + (await readFile(path.join(root, 'resources/dim-sdk/exec-shell-approval.rs'), 'utf8'))
 const commandCurrent = await readFile(path.join(directory, commandFile), 'utf8')
-if (commandCurrent !== commandOriginal && commandCurrent !== commandExpected)
+if (![commandOriginal, commandPrevious, commandExpected].includes(commandCurrent))
   throw new Error('Pinned native command argument handling has unexpected changes')
 if (commandCurrent !== commandExpected)
   await writeFile(path.join(directory, commandFile), commandExpected)
+const executorOriginal = git(['show', `HEAD:${executorFile}`]) + '\n'
+const admit = '    approval\n        .admit('
+const execute = '    tool.handler.execute(call, context, cancel).await'
+if (
+  executorOriginal.split(admit).length !== 2 ||
+  executorOriginal.split(execute).length !== 2 ||
+  executorOriginal.indexOf(admit) >= executorOriginal.indexOf(execute)
+)
+  throw new Error('Native tool admission seam changed')
+const invocation = executorOriginal.slice(
+  executorOriginal.indexOf(admit),
+  executorOriginal.indexOf(execute) + execute.length
+)
+const executorExpected = executorOriginal.replace(
+  invocation,
+  `    let is_exec = call.name == "exec";
+    let run = async {
+${invocation.replace(/^/gm, '    ')}
+    };
+    if is_exec {
+        crate::host_platform::EXEC_CALL_SHELL
+            .scope(Default::default(), run)
+            .await
+    } else {
+        run.await
+    }`
+)
+const executorCurrent = await readFile(path.join(directory, executorFile), 'utf8')
+if (executorCurrent !== executorOriginal && executorCurrent !== executorExpected)
+  throw new Error('Pinned native tool admission has unexpected changes')
+if (executorCurrent !== executorExpected)
+  await writeFile(path.join(directory, executorFile), executorExpected)
+const promptFile = 'crates/dim-agent-capabilities/src/prompt_sources.rs'
+const promptOriginal = git(['show', `HEAD:${promptFile}`]) + '\n'
+const guidance = 'fn shell_guidance(edition: ShellEdition)'
+const bash = '        ShellEdition::Bash => ("bash", POSIX_GUIDANCE),'
+if (promptOriginal.split(guidance).length !== 2 || promptOriginal.split(bash).length !== 2)
+  throw new Error('Native shell guidance seam changed')
+const promptExpected = promptOriginal.replace(guidance, `pub ${guidance}`).replace(
+  bash,
+  `        ShellEdition::Wsl => (
+            "wsl",
+            "Commands run in bash in the default WSL distribution, starting in the translated workspace directory. Use Linux paths such as /mnt/c/... in shell commands. Use Windows paths for read, write, and edit. Include .exe when invoking Windows programs.",
+        ),
+${bash}`
+)
+const promptCurrent = await readFile(path.join(directory, promptFile), 'utf8')
+if (promptCurrent !== promptOriginal && promptCurrent !== promptExpected)
+  throw new Error('Pinned native shell guidance has unexpected changes')
+if (promptCurrent !== promptExpected)
+  await writeFile(path.join(directory, promptFile), promptExpected)
 const cliFile = 'crates/dim-app-server/src/cli.rs'
 const azureDriversFile = 'crates/dim-app-server/src/provider/drivers.rs'
 const aimuxDriverFile = 'crates/dim-agent-aimux/src/driver.rs'
@@ -289,6 +442,53 @@ if (waitCurrent !== waitExpected) await writeFile(path.join(directory, waitFile)
 const agentLoopFile = 'crates/dim-agent-capabilities/src/agent_loop.rs'
 const inputQueueFile = 'crates/dim-agent-capabilities/src/input_queue.rs'
 const codeModeFile = 'crates/dim-codemode/src/branch.rs'
+// Keep the inactive Git Bash override in the same revision-checked write as
+// the selected executable. Only executablePath selects the execution shell.
+const shellSettingsPatches = []
+for (const [file, replacements] of [
+  [
+    'crates/dim-app-server/src/exec_shell_settings.rs',
+    [
+      [
+        '    executable_path: Option<String>,',
+        '    executable_path: Option<String>,\n    git_bash_executable_override: Option<String>,'
+      ],
+      [
+        '                                            p.executable_path,',
+        '                                            p.executable_path,\n                                            p.git_bash_executable_override,'
+      ]
+    ]
+  ],
+  [
+    'crates/dim-agent-capabilities/src/host_platform/exec_shell_settings.rs',
+    [
+      [
+        '        executable_path: Option<String>,',
+        '        executable_path: Option<String>,\n        git_bash_executable_override: Option<String>,'
+      ],
+      ['let document = match executable_path', 'let mut document = match executable_path'],
+      [
+        '        let bytes = serde_json::to_vec_pretty(&document)',
+        `        if let Some(path) = git_bash_executable_override {
+            document["gitBashExecutableOverride"] = path.into();
+        }
+        let bytes = serde_json::to_vec_pretty(&document)`
+      ]
+    ]
+  ]
+]) {
+  const original = git(['show', `HEAD:${file}`]) + '\n'
+  let expected = original
+  for (const [before, after] of replacements) {
+    if (expected.split(before).length !== 2) throw new Error('Native shell settings seam changed')
+    expected = expected.replace(before, after)
+  }
+  const current = await readFile(path.join(directory, file), 'utf8')
+  if (current !== original && current !== expected)
+    throw new Error('Pinned native shell settings have unexpected changes')
+  if (current !== expected) await writeFile(path.join(directory, file), expected)
+  shellSettingsPatches.push({ path: file, sha256: digest(expected) })
+}
 git([
   'diff',
   '--exit-code',
@@ -309,6 +509,9 @@ git([
   `:!${titleFile}`,
   `:!${decisionFile}`,
   `:!${commandFile}`,
+  ...shellSettingsPatches.map((patch) => `:!${patch.path}`),
+  `:!${executorFile}`,
+  `:!${promptFile}`,
   `:!${historyFile}`,
   `:!${googleOptionsFile}`,
   `:!${usageFile}`,
@@ -981,6 +1184,8 @@ export const nativeSource = {
     { path: titleFile, sha256: createHash('sha256').update(titleExpected).digest('hex') },
     { path: decisionFile, sha256: digest(decisionExpected) },
     { path: commandFile, sha256: digest(commandExpected) },
+    { path: executorFile, sha256: digest(executorExpected) },
+    { path: promptFile, sha256: digest(promptExpected) },
     { path: historyFile, sha256: digest(historyExpected) },
     { path: googleOptionsFile, sha256: digest(googleOptionsExpected) },
     { path: usageFile, sha256: digest(usageExpected) },
@@ -989,6 +1194,7 @@ export const nativeSource = {
     { path: waitFile, sha256: digest(waitExpected) },
     { path: agentLoopFile, sha256: digest(agentLoopExpected) },
     { path: inputQueueFile, sha256: digest(inputQueueExpected) },
-    { path: codeModeFile, sha256: digest(codeModeExpected) }
+    { path: codeModeFile, sha256: digest(codeModeExpected) },
+    ...shellSettingsPatches
   ]
 }

@@ -13,15 +13,22 @@ import {
   type GitBashAvailability,
   type GitBashResolutionError,
   type GitBashResolutionSource,
-  type ResolvedCommandShell
+  type ResolvedCommandShell,
+  type WslAvailability
 } from '@shared/commandShell'
 import { getUserShell } from './shellEnvHelper'
 
 const GIT_BASH_PROBE_TIMEOUT_MS = 5_000
+const WSL_PROBE_TIMEOUT_MS = 20_000
+const WSL_ARGS = ['--exec', 'bash', '-lc'] as const
+const WSL_PROBE = 'printf \'DEEPCHAT_WSL:%s\' "$WSL_DISTRO_NAME"'
 const GIT_BASH_DISCOVERY_TIMEOUT_MS = 15_000
 const GIT_BASH_FAILURE_CACHE_TTL_MS = 30_000
 const COMMAND_PROBE_MAX_BUFFER_BYTES = 64 * 1_024
-const GIT_BASH_IDENTITY_PROBE = 'printf "deepchat-bash:%s:%s" "$BASH_VERSION" "$OSTYPE"'
+// Some Git for Windows builds report cygwin. Ask their own uname for the runtime.
+const GIT_BASH_IDENTITY_PROBE =
+  'printf "deepchat-bash:%s:%s" "$BASH_VERSION" "$OSTYPE"; ' +
+  'if [[ $OSTYPE == cygwin ]]; then printf ":%s" "$(/usr/bin/uname.exe -o)"; fi'
 const POWERSHELL_CORE_IDENTITY_PROBE =
   '[Console]::Out.Write("deepchat-pwsh:" + $PSVersionTable.PSVersion.ToString())'
 const POWERSHELL_CORE_IDENTITY_PREFIX = 'deepchat-pwsh:'
@@ -50,11 +57,21 @@ export interface CommandProbeResult {
 export type CommandProbeRunner = (
   executable: string,
   args: readonly string[],
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ) => Promise<CommandProbeResult>
 
 export interface CommandShellServiceDependencies {
   settings: Pick<SettingsStore, 'get' | 'set'>
+  windowsShell?: {
+    exists(): boolean
+    read(): AgentCommandShellConfig
+    update(
+      config: AgentCommandShellConfig,
+      override?: string,
+      onlyIfAbsent?: boolean
+    ): Promise<void>
+  }
   getPlatform?: () => NodeJS.Platform
   getEnvironment?: () => NodeJS.ProcessEnv
   runCommand?: CommandProbeRunner
@@ -103,7 +120,11 @@ interface PendingGitBashCheck {
 export class CommandShellUnavailableError extends Error {
   constructor(
     readonly profile: CommandShellProfile,
-    readonly reason: GitBashResolutionError
+    readonly reason:
+      | GitBashResolutionError
+      | 'not-installed'
+      | 'unavailable'
+      | 'unsupported-execution'
   ) {
     super(`Command shell profile "${profile}" is unavailable: ${reason}`)
     this.name = 'CommandShellUnavailableError'
@@ -113,7 +134,8 @@ export class CommandShellUnavailableError extends Error {
 function runCommandProbe(
   executable: string,
   args: readonly string[],
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ): Promise<CommandProbeResult> {
   return new Promise((resolve, reject) => {
     execFile(
@@ -123,6 +145,7 @@ function runCommandProbe(
         encoding: 'utf8',
         maxBuffer: COMMAND_PROBE_MAX_BUFFER_BYTES,
         timeout: timeoutMs,
+        env,
         windowsHide: true,
         ...(path.win32.isAbsolute(executable) ? { cwd: path.win32.dirname(executable) } : {})
       },
@@ -278,14 +301,33 @@ export class CommandShellService {
   }
 
   getConfig(): AgentCommandShellConfig {
+    if (this.getPlatform() === 'win32' && this.dependencies.windowsShell) {
+      return AgentCommandShellConfigSchema.parse(this.dependencies.windowsShell.read())
+    }
+    return this.desktopConfig()
+  }
+
+  private desktopConfig(): AgentCommandShellConfig {
     return this.normalizeConfigForPlatform(
       normalizeAgentCommandShellConfig(this.dependencies.settings.get('agentCommandShell'))
     )
   }
 
-  setConfig(value: AgentCommandShellConfig): AgentCommandShellConfig {
+  async migrateWindowsShell(): Promise<void> {
+    const { windowsShell } = this.dependencies
+    if (this.getPlatform() !== 'win32' || !windowsShell || windowsShell.exists()) return
+    const legacy = this.desktopConfig()
+    if (legacy.preference === 'auto' && !legacy.gitBashExecutableOverride) return
+    await windowsShell.update(legacy, await this.resolveGitBashOverride(legacy), true)
+  }
+
+  async setConfig(value: AgentCommandShellConfig): Promise<AgentCommandShellConfig> {
     const parsed = this.normalizeConfigForPlatform(AgentCommandShellConfigSchema.parse(value))
-    this.dependencies.settings.set('agentCommandShell', parsed)
+    if (this.getPlatform() === 'win32' && this.dependencies.windowsShell) {
+      await this.dependencies.windowsShell.update(parsed, await this.resolveGitBashOverride(parsed))
+    } else {
+      this.dependencies.settings.set('agentCommandShell', parsed)
+    }
     this.clearValidationCache()
     return parsed
   }
@@ -296,7 +338,7 @@ export class CommandShellService {
     const incompatible =
       platform === 'win32'
         ? ['bash', 'zsh', 'fish'].includes(preference)
-        : ['windows-powershell', 'powershell-core', 'cmd', 'git-bash'].includes(preference)
+        : ['windows-powershell', 'powershell-core', 'cmd', 'git-bash', 'wsl'].includes(preference)
     return incompatible ? { ...config, preference: 'auto' } : config
   }
 
@@ -310,8 +352,17 @@ export class CommandShellService {
     this.powerShellCoreAvailable = null
   }
 
-  async resolveForTurn(): Promise<ResolvedCommandShell> {
-    const config = this.getConfig()
+  async resolveForTurn(agent: 'builtin' | 'acp' = 'builtin'): Promise<ResolvedCommandShell> {
+    let config: AgentCommandShellConfig
+    try {
+      config = this.getConfig()
+    } catch (error) {
+      // ACP only needs a prompt hint. Keep Settings errors visible to the user.
+      if (agent === 'acp' && this.getPlatform() === 'win32') {
+        return resolveAutoWindowsShell(this.getEnvironment())
+      }
+      throw error
+    }
     if (this.getPlatform() !== 'win32') {
       switch (config.preference) {
         case 'auto':
@@ -338,6 +389,10 @@ export class CommandShellService {
         return this.resolveProfile('cmd')
       case 'git-bash':
         return this.resolveProfile('git-bash')
+      case 'wsl':
+        return agent === 'acp'
+          ? resolveAutoWindowsShell(this.getEnvironment())
+          : this.resolveProfile('wsl')
       default:
         throw new Error(`Command shell preference "${config.preference}" is unavailable on Windows`)
     }
@@ -404,6 +459,20 @@ export class CommandShellService {
       case 'powershell-core':
         await this.assertPowerShellCoreAvailable()
         return resolvePowerShellCore()
+      case 'wsl': {
+        const availability = await this.checkWsl()
+        if (!availability.available) {
+          throw new CommandShellUnavailableError(profile, availability.error)
+        }
+        return freezeResolvedCommandShell({
+          profile,
+          dialect: 'posix',
+          pathStyle: 'wsl',
+          executable: this.wslExecutable(),
+          args: [...WSL_ARGS],
+          displayName: 'WSL'
+        })
+      }
       case 'git-bash': {
         const availability = await this.checkGitBash()
         if (!availability.available) {
@@ -450,6 +519,40 @@ export class CommandShellService {
       this.powerShellCoreAvailable = false
     }
     if (!this.powerShellCoreAvailable) throw new Error('PowerShell 7 is unavailable.')
+  }
+
+  private wslExecutable(): string {
+    const root = this.getEnvironment().SystemRoot
+    return root && path.win32.isAbsolute(root) ? path.win32.join(root, 'System32', 'wsl.exe') : ''
+  }
+
+  async checkWsl(): Promise<WslAvailability> {
+    if (this.getPlatform() !== 'win32') {
+      return { supported: false, available: false, error: 'unsupported-platform' }
+    }
+    const executable = this.wslExecutable()
+    if (!executable || !this.statFile(executable)) {
+      return { supported: true, available: false, error: 'not-installed' }
+    }
+    // A launcher alone cannot establish availability. Only report a distribution after probing it.
+    const unavailable = { supported: true, available: false, error: 'unavailable' } as const
+    if (this.getConfig().preference !== 'wsl') return unavailable
+    try {
+      const { stdout } = await this.runCommand(
+        executable,
+        ['--exec', 'bash', '-pc', WSL_PROBE],
+        WSL_PROBE_TIMEOUT_MS,
+        {
+          ...this.getEnvironment(),
+          WSL_UTF8: '1'
+        }
+      )
+      const distribution = /^DEEPCHAT_WSL:([^\r\n]+)$/.exec(stdout.trimEnd())?.[1]
+      if (distribution) return { supported: true, available: true, distribution }
+    } catch {
+      // execFile rejects on a non-zero exit, launch failure, or timeout.
+    }
+    return unavailable
   }
 
   async checkGitBash(options: { forceRefresh?: boolean } = {}): Promise<GitBashAvailability> {
@@ -501,15 +604,27 @@ export class CommandShellService {
     return promise
   }
 
+  private async resolveGitBashOverride(
+    config: AgentCommandShellConfig
+  ): Promise<string | undefined> {
+    if (config.preference !== 'git-bash' || !config.gitBashExecutableOverride) return
+    // Validate the draft without saving it or using a cached discovery result.
+    const availability = await this.discoverGitBash(config, this.validationGeneration)
+    if (!availability.available) {
+      throw new CommandShellUnavailableError('git-bash', availability.error)
+    }
+    return availability.executable
+  }
+
   private async discoverGitBash(
     config: AgentCommandShellConfig,
     generation: number
   ): Promise<SupportedGitBashAvailability> {
     const deadline = this.now() + GIT_BASH_DISCOVERY_TIMEOUT_MS
     const override = config.gitBashExecutableOverride
-    if (override) {
+    if (override !== undefined) {
       const normalized = normalizeWindowsExecutable(override)
-      if (!normalized || !this.statFile(normalized)) {
+      if (!normalized || this.isWslLauncher(normalized) || !this.statFile(normalized)) {
         return { supported: true, available: false, error: 'override-invalid' }
       }
       const result = await this.validateCandidate(
@@ -552,6 +667,19 @@ export class CommandShellService {
       available: false,
       error: hasExistingCandidate || this.now() >= deadline ? 'validation-failed' : 'not-found'
     }
+  }
+
+  private isWslLauncher(executable: string): boolean {
+    const { SystemRoot, LOCALAPPDATA } = this.getEnvironment()
+    const directory = path.win32.dirname(executable).toLowerCase()
+    return (
+      (!!SystemRoot &&
+        ['System32', 'Sysnative', 'SysWOW64'].some(
+          (name) => directory === path.win32.join(SystemRoot, name).toLowerCase()
+        )) ||
+      (!!LOCALAPPDATA &&
+        directory === path.win32.join(LOCALAPPDATA, 'Microsoft', 'WindowsApps').toLowerCase())
+    )
   }
 
   private async findCandidatesFromGitPath(
@@ -637,7 +765,7 @@ export class CommandShellService {
             ['-c', GIT_BASH_IDENTITY_PROBE],
             identityTimeoutMs
           )
-          return /^deepchat-bash:[^:\r\n]+:msys2?$/i.test(identity.stdout.trim())
+          return /^deepchat-bash:[^:\r\n]+:(?:msys2?|cygwin:msys)$/i.test(identity.stdout.trim())
         })
         .catch(() => false)
       pending = { fileIdentity, generation, promise }

@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { captureDimProfile, validateDimProfile } from '@/agent/dim/profileSnapshot'
 import { DimProfileBackups } from '@/agent/dim/profileBackups'
+import { readDimExecShell } from '@/agent/dim/execShell'
 import type { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
 
 vi.unmock('node:fs')
@@ -118,6 +119,49 @@ it('stages and swaps the complete profile, then restores the old directory on pr
     } finally {
       await captured.dispose()
     }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps Settings and execution on the local shell across overwrite restore', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dim-shell-restore-'))
+  const product = path.join(root, 'product')
+  const file = path.join(product, 'dim', 'exec-shell.json')
+  try {
+    await mkdir(path.join(root, 'plugins'))
+    await writeFile(path.join(root, 'plugins/native-host-lock.json'), JSON.stringify(identity))
+    const source = path.join(root, 'source')
+    await mkdir(source)
+    await writeFile(
+      path.join(source, 'exec-shell.json'),
+      JSON.stringify({
+        version: 1,
+        executablePath: 'C:\\Windows\\System32\\cmd.exe'
+      })
+    )
+    const captured = await captureDimProfile(source, root, identity)
+    const owner = new DimProfileBackups({
+      runtimeRoot: root,
+      profileRoot: product,
+      temporaryRoot: root,
+      host: {} as DimRuntimeSupervisor,
+      readers: () => {
+        throw new Error('Unexpected reader')
+      }
+    })
+    const manifest = await captured.manifest()
+    const initial = await owner.prepareRestore(captured.directory, manifest)
+    await (await initial.install()).commit()
+    expect(readDimExecShell(product)).toEqual({ preference: 'auto' })
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const pending = await owner.prepareRestore(captured.directory, manifest)
+    const local = JSON.stringify({ version: 1, executablePath: 'C:\\Windows\\System32\\wsl.exe' })
+    await writeFile(file, local)
+    await (await pending.install()).commit()
+    expect(readDimExecShell(product)).toEqual({ preference: 'wsl' })
+    expect(await readFile(file, 'utf8')).toBe(local)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

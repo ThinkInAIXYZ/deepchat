@@ -1,6 +1,7 @@
 import {
   chmod,
   copyFile,
+  lstat,
   mkdir,
   mkdtemp,
   open,
@@ -41,6 +42,24 @@ async function syncProfileDirectories(directory: string): Promise<void> {
   for (const entry of await readdir(directory, { withFileTypes: true }))
     if (entry.isDirectory()) await syncProfileDirectories(path.join(directory, entry.name))
   await syncDirectory(directory)
+}
+
+async function preserveLocalShell(target: string, next: string): Promise<void> {
+  const input = path.join(target, 'exec-shell.json')
+  const output = path.join(next, 'exec-shell.json')
+  const info = await lstat(input).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!info) return
+  if (!info.isFile()) throw new Error('Invalid local command shell file')
+  await copyFile(input, output, constants.COPYFILE_EXCL)
+  const file = await open(output, 'r+')
+  try {
+    await file.sync()
+  } finally {
+    await file.close()
+  }
+  await syncDirectory(next)
 }
 
 export class DimProfileRecoveryError extends Error {
@@ -284,6 +303,8 @@ export class DimProfileBackups implements SyncNativeProfilePort {
     try {
       await mkdir(next, { recursive: true, mode: 0o700 })
       for (const file of manifest.files) {
+        // Even older snapshots can contain the source machine's shell.
+        if (file.path.toLowerCase() === 'exec-shell.json') continue
         const output = path.join(next, file.path)
         await mkdir(path.dirname(output), { recursive: true, mode: 0o700 })
         await copyFile(path.join(directory, file.path), output, constants.COPYFILE_FICLONE)
@@ -405,6 +426,8 @@ export class DimProfileBackups implements SyncNativeProfilePort {
           state = 'swapping'
           try {
             const replaced = await profileExists(target)
+            // Take the local preference at installation, after staging has finished.
+            if (replaced) await preserveLocalShell(target, next)
             await writeDimProfileRecovery(container, {
               version: 1,
               phase: 'swapping',

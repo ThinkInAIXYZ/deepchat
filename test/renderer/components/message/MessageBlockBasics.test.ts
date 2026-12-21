@@ -245,6 +245,33 @@ describe('MessageBlock basics', () => {
     }
   )
 
+  it('offers session approval only for a marked native exec and keeps one-time approval separate', async () => {
+    const interaction = {
+      messageId: 'm1',
+      toolCallId: 'tc1',
+      actionType: 'tool_call_permission' as const,
+      toolName: 'exec',
+      toolArgs: '{"command":"git status"}',
+      block: createBlock({ action_type: 'tool_call_permission', status: 'pending' })
+    }
+    const wrapper = mount(ChatToolInteractionOverlay, { props: { interaction } })
+    const actions = () => wrapper.get('[data-testid="tool-interaction-actions"]').findAll('button')
+    expect(actions()).toHaveLength(2)
+    await wrapper.setProps({
+      interaction: {
+        ...interaction,
+        block: { ...interaction.block, extra: { dimCommandShell: 'wsl' } }
+      }
+    })
+    expect(actions()).toHaveLength(3)
+    await actions()[1].trigger('click')
+    await actions()[2].trigger('click')
+    expect(wrapper.emitted('respond')).toEqual([
+      [{ kind: 'permission', granted: true }],
+      [{ kind: 'permission', granted: true, remember: true }]
+    ])
+  })
+
   it('bounds standalone permission details while keeping actions outside the scroll region', () => {
     const wrapper = mount(ChatToolInteractionOverlay, {
       props: {

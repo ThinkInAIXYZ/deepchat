@@ -28,10 +28,14 @@ export class DimInteractions {
     const { ref, block } = this.pending(sessionId, messageId, toolCallId)
     if (block.action_type === 'tool_call_permission') {
       if (response.kind !== 'permission') throw new Error('A permission decision is required')
-      await this.controls.call('approval', ref, {
-        requestId: toolCallId,
-        decision: response.granted ? 'allow' : 'deny'
-      })
+      if (response.granted && block.tool_call?.name === 'exec' && block.extra?.dimCommandShell) {
+        await this.controls.approveCommand(ref, toolCallId, response.remember === true)
+      } else {
+        await this.controls.call('approval', ref, {
+          requestId: toolCallId,
+          decision: response.granted ? 'allow' : 'deny'
+        })
+      }
     } else if (block.action_type === 'question_request') {
       if (response.kind === 'permission') throw new Error('A question answer is required')
       const requestId = block.extra?.dimRequestId

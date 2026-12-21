@@ -173,6 +173,9 @@ export class DeviceService implements DeviceServicePort {
   async resetDataByType(resetType: 'chat' | 'knowledge' | 'config' | 'all'): Promise<void> {
     try {
       const userDataPath = app.getPath('userData')
+      const dimPath = path.join(userDataPath, 'dim')
+      const shellPath = path.join(dimPath, 'exec-shell.json')
+      const isDimDirectory = () => fs.lstatSync(dimPath, { throwIfNoEntry: false })?.isDirectory()
 
       const removeDirectory = (dirPath: string): void => {
         if (fs.existsSync(dirPath)) {
@@ -208,8 +211,18 @@ export class DeviceService implements DeviceServicePort {
                 fs.rmSync(path.join(appDbPath, name), { force: true })
             }
           }
+          // Keep the current choice in place so startup won't migrate a stale desktop value.
+          if (isDimDirectory() && fs.lstatSync(shellPath, { throwIfNoEntry: false })?.isFile()) {
+            for (const entry of fs.readdirSync(dimPath)) {
+              const file = path.join(dimPath, entry)
+              if (path.relative(shellPath, file) === '') continue
+              fs.rmSync(file, { recursive: true, force: true })
+            }
+          } else {
+            fs.rmSync(dimPath, { recursive: true, force: true })
+          }
           for (const name of fs.readdirSync(userDataPath)) {
-            if (name === 'dim' || /^\.(?:dim-restore|sync-import)-[a-zA-Z0-9]+$/.test(name))
+            if (/^\.(?:dim-restore|sync-import)-[a-zA-Z0-9]+$/.test(name))
               fs.rmSync(path.join(userDataPath, name), { recursive: true, force: true })
           }
           for (const name of [
@@ -237,6 +250,7 @@ export class DeviceService implements DeviceServicePort {
             path.join(userDataPath, 'model-config.json'),
             path.join(userDataPath, 'custom_prompts.json')
           ]
+          if (isDimDirectory()) configFiles.push(shellPath)
 
           configFiles.forEach((filePath) => {
             try {

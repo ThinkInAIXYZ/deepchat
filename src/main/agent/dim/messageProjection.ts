@@ -468,6 +468,7 @@ export function projectDimEvent(
     const label = name.startsWith('deepchat_mcp_')
       ? toolLabel(event, 'deepchat:mcp-tool:')
       : undefined
+    const dimCommandShell = name === 'exec' ? toolLabel(event, 'deepchat:exec-shell:') : undefined
     blocks.push({
       id: event.data.approval_id,
       type: 'action',
@@ -480,7 +481,11 @@ export function projectDimEvent(
         name: label || name,
         params: JSON.stringify(call?.input)
       },
-      extra: { needsUserAction: true, permissionRequest: JSON.stringify(call) }
+      extra: {
+        needsUserAction: true,
+        permissionRequest: JSON.stringify(call),
+        ...(dimCommandShell ? { dimCommandShell } : {})
+      }
     })
     changed = true
   } else if (key === 'approval/respond' || key === 'approval/cancelled') {
