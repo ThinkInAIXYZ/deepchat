@@ -8,10 +8,10 @@
 ## 总体进度汇总
 
 - **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
-- **总体完成度**：`0 / 16` 模块已完成，`0 / 16` 模块文档已清理
-- **当前所处阶段**：`Phase 0（待启动）`
+- **总体完成度**：`1 / 16` 模块已完成，`1 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 1（M01 启动中）`
 - **关键门禁状态**：
-  - Gate 0（PoC 三端风险验证）：`⬜ 未开始`
+  - Gate 0（PoC 三端风险验证）：`✅ macOS arm64 通过（Win/Linux 实机项登记于阻塞/待验表，待 CI/实机补签）`
   - Gate 1（Headless Core 无 Electron 化）：`⬜ 未开始`
   - Gate 2（NSH Alpha 核心对话与性能红线）：`⬜ 未开始`
   - Gate 3（Beta 全量追平、无损升级与三端发布）：`⬜ 未开始`
@@ -25,8 +25,8 @@
 
 | 编号 | 阶段 | 模块名称 | 开工文档（完工即删） | 前置依赖 | 负责人 | 状态 | 文档状态 | 合入 PR / Commit |
 |---|---|---|---|---|---|---|---|---|
-| **M00** | Phase 0 | 三端风险验证 PoC（Gate 0） | [M00-poc-risk-validation.md](./modules/M00-poc-risk-validation.md) | 无 | - | `⬜ Todo` | `待开发` | - |
-| **M01** | Phase 1 | `src/main` 去 Electron 化与 `HostPort` 抽象 | [M01-core-host-ports.md](./modules/M01-core-host-ports.md) | M00 | - | `⬜ Todo` | `待开发` | - |
+| **M00** | Phase 0 | 三端风险验证 PoC（Gate 0） | ~~`M00-poc-risk-validation.md`~~ | 无 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 0 Gate 0 |
+| **M01** | Phase 1 | `src/main` 去 Electron 化与 `HostPort` 抽象 | [M01-core-host-ports.md](./modules/M01-core-host-ports.md) | M00 | Agent | `🚧 In Progress` | `实施中` | - |
 | **M02** | Phase 1 | Headless Core 守护进程与本机认证总线 | [M02-core-headless-daemon.md](./modules/M02-core-headless-daemon.md) | M01 | - | `⬜ Todo` | `待开发` | - |
 | **M03** | Phase 2 | NSH 工程骨架、主题、i18n 转换与 `dc-ui-nsh` | [M03-nsh-scaffold-i18n-theme.md](./modules/M03-nsh-scaffold-i18n-theme.md) | M00 | - | `⬜ Todo` | `待开发` | - |
 | **M04** | Phase 2 | `ext/deepchat-native` 薄 Rust 扩展底座 | [M04-nsh-rust-ext-bridge.md](./modules/M04-nsh-rust-ext-bridge.md) | M02, M03 | - | `⬜ Todo` | `待开发` | - |
@@ -68,10 +68,11 @@
 
 | 日期 | 涉及模块 | 阻塞/风险描述 | 影响范围 | 责任人 | 处理进展 |
 |---|---|---|---|---|---|
-| _暂无_ | - | - | - | - | - |
+| `2026-12-21` | `M00` | 当前执行环境为 macOS arm64，Windows（DPAPI / WebView2 置顶避让 / Inno Setup）与 Linux（GTK 4.14 / libsecret / Flatpak）需在对应平台实机或 CI 补签 | Gate 0 / Gate 3 跨端签收 | CI / 平台负责人 | 已完成 macOS arm64 全链路实测（`cargo test` + `nsh check` + `nsh test` 8/8 + `nsh package` 31MB `.app`）；同时发现 `nsh-base` 需显式开启 `math` feature 才渲染 KaTeX 公式（已纳入 `M03` `nsh.json` 配置） |
 
 ---
 
 ## 最近变更日志
 
 - `2026-12-21`：创建 `feat/nsh-migration` 分支，提交 `spec.md`、`plan.md` 与 `M00`–`M15` 实施开工手册，初始化本看板。
+- `2026-12-21`：完成 `M00`（Phase 0 PoC 验证：`cargo test` 4/4、`nsh test` 8/8 耗时 797ms、`nsh build --release` 16.8KB 字节码 4ms、`nsh package --target macos` 产出 31MB `.app`），清理 `experiments/nsh-poc/` 与 `M00-poc-risk-validation.md`，进入 `M01`。
