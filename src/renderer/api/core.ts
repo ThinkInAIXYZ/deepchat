@@ -5,12 +5,21 @@ import type {
   DeepchatRouteOutput
 } from '@shared/contracts/routes'
 
+let activeDeepchatBridge: DeepchatBridge | null = null
+
+export function setDeepchatBridge(bridge: DeepchatBridge | null): void {
+  activeDeepchatBridge = bridge
+}
+
 export function getDeepchatBridge(): DeepchatBridge {
-  if (!window.deepchat) {
-    throw new Error('window.deepchat is not available')
+  if (activeDeepchatBridge) {
+    return activeDeepchatBridge
+  }
+  if (typeof window !== 'undefined' && window.deepchat) {
+    return window.deepchat
   }
 
-  return window.deepchat
+  throw new Error('DeepchatBridge is not available')
 }
 
 export async function invokeDeepchatRoute<T extends DeepchatRouteName>(

@@ -17,5 +17,15 @@
   },
   "application": {
     "quitMode": "platform"
+  },
+  "resolve": {
+    "alias": {
+      "@shared": "../../src/shared"
+    }
+  },
+  "dependencies": {
+    "deepchat-native": {
+      "path": "ext/deepchat-native"
+    }
   }
 }

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "deepchat-native",
+      "version": "0.1.0",
+      "path": "ext/deepchat-native",
+      "module": "deepchat-native"
+    }
+  ]
+}

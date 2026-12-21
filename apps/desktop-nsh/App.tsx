@@ -28,7 +28,14 @@ import {
   ToastViewport,
   ToggleRow
 } from './src/ui'
-import { validateSampleSharedContract } from './src/api/sharedContracts'
+import {
+  createSessionClient,
+  installNshApiBridge,
+  MediaBridge,
+  SandboxServer,
+  SecretMigration,
+  validateSampleSharedContract
+} from './src/api'
 
 export function App() {
   const activeTab = signal('overview')
@@ -39,10 +46,30 @@ export function App() {
   const confirmOpen = signal(false)
   const paletteOpen = signal(false)
   const contractStatus = signal('unverified')
+  const nativeStatus = signal('unverified')
 
   const verifyContract = () => {
     const res = validateSampleSharedContract()
     contractStatus.set(`${res.locale}:${res.direction}`)
+  }
+
+  const verifyNativeBridge = () => {
+    installNshApiBridge()
+    const client = createSessionClient()
+    const origin = SandboxServer.origin()
+    const reg = JSON.parse(
+      SandboxServer.registerView('smoke-1', 'html', '<p>sandbox</p>', null)
+    ) as { url?: string }
+    SandboxServer.unregisterView('smoke-1')
+    const userData = MediaBridge.defaultUserDataDir()
+    const mig = JSON.parse(SecretMigration.inspectStatus(null)) as { backend?: string }
+    const ok =
+      typeof client.listLightweight === 'function' &&
+      origin.startsWith('http://127.0.0.1:') &&
+      Boolean(reg.url?.startsWith(origin)) &&
+      userData.includes('DeepChat') &&
+      Boolean(mig.backend)
+    nativeStatus.set(ok ? 'native:ok' : 'native:failed')
   }
 
   return (
@@ -195,9 +222,19 @@ export function App() {
                   label="Verify Zod"
                   onPress={verifyContract}
                 />
+                <Button
+                  testID="verify-native-btn"
+                  variant="secondary"
+                  size="sm"
+                  label="Verify Native"
+                  onPress={verifyNativeBridge}
+                />
               </View>
               <Text testID="zod-status" class="text-xs text-muted-foreground">
                 {contractStatus()}
+              </Text>
+              <Text testID="native-status" class="text-xs text-muted-foreground">
+                {nativeStatus()}
               </Text>
               <View class="flex-row gap-2">
                 <Badge label="NSH 0.10" variant="info" />

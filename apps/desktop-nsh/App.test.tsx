@@ -35,3 +35,11 @@ test('validates shared zod v4 contracts in Release-hardened QuickJS with jitless
   await app.waitUntil(() => app.texts().includes('zh-CN:ltr'))
   expect(app.texts().includes('zh-CN:ltr')).toBe(true)
 })
+
+test('connects deepchat-native Rust modules and reused typed API clients in headless NSH', async () => {
+  await using app = await open('./App.tsx', { platform: 'macos', width: 1100, height: 760 })
+
+  await app.press('id:verify-native-btn')
+  await app.waitUntil(() => app.texts().includes('native:ok'))
+  expect(app.texts().includes('native:ok')).toBe(true)
+})

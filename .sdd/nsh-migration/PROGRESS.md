@@ -8,8 +8,8 @@
 ## 总体进度汇总
 
 - **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
-- **总体完成度**：`4 / 16` 模块已完成，`4 / 16` 模块文档已清理
-- **当前所处阶段**：`Phase 2（M04 进行中）`
+- **总体完成度**：`5 / 16` 模块已完成，`5 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 2（M05 进行中）`
 - **关键门禁状态**：
   - Gate 0（PoC 三端风险验证）：`✅ macOS arm64 通过（Win/Linux 实机项登记于阻塞/待验表，待 CI/实机补签）`
   - Gate 1（Headless Core 无 Electron 化）：`✅ 通过（863 核心模块零 Electron，out/headless 独立 Node 进程鉴权/10+ 路由/事件推送/优雅及断连退出全绿）`
@@ -29,8 +29,8 @@
 | **M01** | Phase 1 | `src/main` 去 Electron 化与 `HostPort` 抽象 | ~~`M01-core-host-ports.md`~~ | M00 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 1 M01 |
 | **M02** | Phase 1 | Headless Core 守护进程与本机认证总线 | ~~`M02-core-headless-daemon.md`~~ | M01 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 1 M02 |
 | **M03** | Phase 2 | NSH 工程骨架、主题、i18n 转换与 `dc-ui-nsh` | ~~`M03-nsh-scaffold-i18n-theme.md`~~ | M00 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 2 M03 |
-| **M04** | Phase 2 | `ext/deepchat-native` 薄 Rust 扩展底座 | [M04-nsh-rust-ext-bridge.md](./modules/M04-nsh-rust-ext-bridge.md) | M02, M03 | Agent | `🚧 In Progress` | `实施中` | - |
-| **M05** | Phase 2 | 桌面多窗口外壳与核心对话 UI（无悬浮球/窗） | [M05-nsh-ui-shell-chat.md](./modules/M05-nsh-ui-shell-chat.md) | M04 | - | `⬜ Todo` | `待开发` | - |
+| **M04** | Phase 2 | `ext/deepchat-native` 薄 Rust 扩展底座 | ~~`M04-nsh-rust-ext-bridge.md`~~ | M02, M03 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 2 M04 |
+| **M05** | Phase 2 | 桌面多窗口外壳与核心对话 UI（无悬浮球/窗） | [M05-nsh-ui-shell-chat.md](./modules/M05-nsh-ui-shell-chat.md) | M04 | Agent | `🚧 In Progress` | `实施中` | - |
 | **M06** | Phase 2 | 工作区面板、代码/Diff 审查与原生终端 UI | [M06-nsh-ui-workspace-terminal.md](./modules/M06-nsh-ui-workspace-terminal.md) | M04 | - | `⬜ Todo` | `待开发` | - |
 | **M07** | Phase 2 | 高频基础设置 UI（通用/服务商/模型/MCP） | [M07-nsh-ui-settings-core.md](./modules/M07-nsh-ui-settings-core.md) | M04 | - | `⬜ Todo` | `待开发` | - |
 | **M08** | Phase 3 | 长尾设置页、插件中心与观测检查器 UI | [M08-nsh-ui-settings-advanced.md](./modules/M08-nsh-ui-settings-advanced.md) | M05, M06, M07 | - | `⬜ Todo` | `待开发` | - |
@@ -79,3 +79,4 @@
 - `2026-12-21`：完成 `M01`（引入 `src/main/host/` 端口层与纯 Node `JsonFileStore`、双模 `WorkerForkPort`，拆分 `coreComposition.ts` + 薄 Electron `composition.ts`，静态守卫验证 842 个核心模块零 Electron 依赖，`pnpm run test:main` 667 文件 4635 用例全绿），清理 `M01-core-host-ports.md`，进入 `M02`。
 - `2026-12-21`：完成 `M02` 与 **Gate 1**（构建 `src/main/headless/` 守护进程、`0600` Unix Socket/Named Pipe 鉴权 RPC 总线、`dcn1` AES-256-GCM 密钥封装、`ParentWatchdog` 与 `scripts/build-headless-core.mjs`；`out/headless/` 12 个构建产物零 Electron，实机拉起完成 10+ 真实路由、单调事件推送及断连自动退出全绿），清理 `M02-core-headless-daemon.md`，进入 Phase 2 (`M03`)。
 - `2026-12-21`：完成 `M03`（搭建 `apps/desktop-nsh/` 工程与 `theme.json`，实现 24 语言单源 i18n 转换脚本 `scripts/generate-nsh-locales.mjs`、100 个静态 Lucide SVG 图标管线 `scripts/generate-nsh-icons.mjs` 与 27 个 `dc-ui-nsh` 组件；`nsh check`、`nsh test` 3/3 含 Release 加固 `zod` jitless 与 `zh-CN`/`ar-SA` 运行时切换、`nsh build --release` 全绿），清理 `M03-nsh-scaffold-i18n-theme.md`，进入 `M04`。
+- `2026-12-21`：完成 `M04`（实现 `apps/desktop-nsh/ext/deepchat-native/` Rust `nshm` 扩展：`CoreBridge` 监护/鉴权 RPC/16ms·64KiB 流式帧合并、`SandboxServer` `127.0.0.1:0` 独立源与遍历 403、`SecretMigration` Electron `safeStorage` 兼容解密与 journal 原子回滚迁移、`MediaBridge` 路径对齐与防穿越；零重复复用全部 45 个 `src/renderer/api/*Client.ts`；`cargo test` 10/10 + `nsh check` + `nsh test` 14/14 含实机连接 `out/headless/index.js` 全绿），清理 `M04-nsh-rust-ext-bridge.md`，进入 `M05`。

@@ -1,7 +1,17 @@
 import * as routes from '@shared/contracts/routes/window.routes'
 import { getDeepchatBridge } from './core'
 
-type RendererRuntimeApi = Window['api']
+export type RendererRuntimeApi = {
+  copyText(text: string): void
+  copyImage(image: string): void
+  readClipboardText(): Promise<string>
+  getPathForFile(file: unknown): string
+  getPlatform?(): string
+  getArch?(): string
+  openExternal?(url: string): Promise<void>
+  toRelativePath?(filePath: string, baseDir?: string): string
+  formatPathForInput?(filePath: string): string
+}
 
 type RuntimeIdentity = {
   windowId: number | null
@@ -9,13 +19,22 @@ type RuntimeIdentity = {
 }
 
 let runtimeIdentityPromise: Promise<RuntimeIdentity> | null = null
+let activeRuntimeApi: RendererRuntimeApi | null = null
+
+export function setRendererRuntimeApi(api: RendererRuntimeApi | null): void {
+  activeRuntimeApi = api
+  runtimeIdentityPromise = null
+}
 
 function getRendererRuntimeApi(): RendererRuntimeApi {
-  if (!window.api) {
-    throw new Error('window.api is not available')
+  if (activeRuntimeApi) {
+    return activeRuntimeApi
+  }
+  if (typeof window !== 'undefined' && window.api) {
+    return window.api as unknown as RendererRuntimeApi
   }
 
-  return window.api
+  throw new Error('RendererRuntimeApi is not available')
 }
 
 async function getRuntimeIdentity(): Promise<RuntimeIdentity> {
