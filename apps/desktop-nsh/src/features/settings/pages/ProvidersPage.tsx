@@ -232,17 +232,18 @@ export function ProvidersPage() {
                       testResult.set(null)
                       apiKeyInput.set('')
                     }}
-                    class="flex-1 flex-row items-center gap-2"
+                    class="flex-1 min-w-0 flex-row items-center gap-2 pr-1"
                   >
-                    <Text class="text-xs font-medium text-sidebar-foreground truncate">
+                    <Text class="text-xs font-medium text-sidebar-foreground flex-1 truncate">
                       {item().name}
                     </Text>
                   </BaseButton>
-                  <View class="flex-row items-center gap-0.5">
+                  <View class="flex-row items-center gap-1 shrink-0">
                     <Button
                       variant="ghost"
                       size="icon"
                       icon="chevron-up"
+                      class="h-6 w-6"
                       accessibilityLabel="Move up"
                       onPress={() => moveProvider(idx(), -1)}
                     />

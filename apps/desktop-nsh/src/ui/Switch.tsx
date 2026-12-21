@@ -18,8 +18,9 @@ export function Switch(props: SwitchProps) {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
-      class={`w-9 h-5 rounded-full p-0.5 bg-muted checked:bg-primary disabled:opacity-45 ${props.class ?? ''}`}
-      thumbClass="w-4 h-4 rounded-full bg-background"
+      class={`disabled:opacity-45 ${props.class ?? ''}`}
+      trackClass="w-9 h-5 rounded-full flex-row items-center px-0.5 border border-input/70 bg-border checked:bg-primary checked:border-transparent transition-colors"
+      thumbClass="w-3.5 h-3.5 rounded-full bg-white checked:bg-primary-foreground translate-x-0 checked:translate-x-4 transition-transform"
       style={props.style}
       onChange={(e) => props.onChange?.(e.checked)}
     />
