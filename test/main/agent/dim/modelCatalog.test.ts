@@ -95,6 +95,7 @@ it.each([
 })
 
 it.each([
+  ['new-api', 'new-api', '   ', 'https://www.newapi.ai/v1', 'fixture'],
   ['new-api', 'new-api', 'https://gateway.test', 'https://gateway.test/v1', 'fixture'],
   [
     'custom-new-api',
