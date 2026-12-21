@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.1-beta.3 (2026-12-21)
+- Fixed an upgrade issue where an old cache could hide the default settings for models such as GPT-6.3 Astra. DeepChat now uses the newer model catalog even when offline.
+- Fixed New API Chat and Responses requests when the gateway URL omits `/v1`. DeepChat preserves the configured hostname and proxy path.
+- Custom New API providers now require a gateway address for model discovery, Chat, and Responses. Leaving it blank no longer sends requests to the public New API host.
+- 修复升级后旧缓存导致 GPT-6.3 Astra 等模型缺少默认配置的问题。即使离线，DeepChat 也会使用较新的模型库。
+- 修复 New API 网关地址未填写 `/v1` 时 Chat 和 Responses 请求可能失败的问题，并保留原有主机名和代理路径。
+- 自定义 New API 服务商在获取模型列表、使用 Chat 或 Responses 时必须指定网关地址。地址留空时，不再向 New API 公共站点发送请求。
+
 ## v1.2.1-beta.2 (2026-12-21)
 - Added WSL as an explicit shell for built-in agent commands on Windows, including default-distribution checks, workspace path translation, and shell-scoped “Allow for Session” approvals.
 - Added Freefall macOS permission checks, a guided setup window, and clearer runtime test feedback.
