@@ -11,6 +11,14 @@ export type ProviderTransportKind =
   | 'vertex'
   | 'aws-bedrock'
 
+export function normalizeNewApiOpenAIBaseUrl(baseUrl: string): string {
+  const host = baseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/(?:v1|v1beta\d*)$/i, '')
+  return `${host}/v1`
+}
+
 export function normalizeGeminiBaseUrl(baseUrl: string | undefined): string {
   const normalized = (baseUrl || '').trim().replace(/\/+$/, '')
 

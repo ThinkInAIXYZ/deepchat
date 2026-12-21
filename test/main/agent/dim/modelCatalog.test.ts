@@ -95,6 +95,22 @@ it.each([
 })
 
 it.each([
+  ['new-api', 'new-api', 'https://gateway.test', 'https://gateway.test/v1', 'fixture'],
+  [
+    'custom-new-api',
+    'new-api',
+    'https://proxy.test/gateway/',
+    'https://proxy.test/gateway/v1',
+    'fixture',
+    'openai-response'
+  ],
+  [
+    'new-api',
+    'new-api',
+    'https://proxy.test/gateway/v1/',
+    'https://proxy.test/gateway/v1',
+    'fixture'
+  ],
   [
     'gemini',
     'gemini',
@@ -188,7 +204,7 @@ it.each([
   ['ollama', 'ollama', 'http://localhost:11434/API/', 'http://localhost:11434/v1', 'fixture']
 ] as const)(
   'preserves the supported %s endpoint through native configuration',
-  async (id, apiType, baseUrl, expected, modelId) => {
+  async (id, apiType, baseUrl, expected, modelId, endpointType) => {
     const db = dimDatabase()
     const configure = vi.fn(async () => ({ providerId: 'native', modelId }))
     const catalog = new DimModelCatalog({
@@ -203,7 +219,7 @@ it.each([
         }),
         getModelStatus: () => true,
         getModelConfig: () => ({ contextLength: 8192, maxTokens: 1024 }) as ModelConfig,
-        getProviderModelRouteMetadata: () => null,
+        getProviderModelRouteMetadata: () => (endpointType ? { endpointType } : null),
         getCapabilitySnapshot: () =>
           ({ supportsAudioInput: false, supportsReasoning: false }) as ReturnType<
             ProviderSettingsPort['getCapabilitySnapshot']
