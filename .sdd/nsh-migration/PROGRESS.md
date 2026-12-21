@@ -1,0 +1,77 @@
+# DeepChat → NSH 迁移开发进度追踪看板
+
+> **更新与清理规则**：
+> - 状态枚举：`⬜ Todo`（待认领） / `🚧 In Progress`（开发中） / `🔍 In Review`（评审/实机验收中） / `⛔ Blocked`（阻塞，须写明阻塞项） / `✅ Done（文档已清理）`（已合入且对应 `modules/Mxx-*.md` 已 `git rm`）。
+> - **红线**：任何模块变更为 `✅ Done` 时，**“文档状态”列必须同步为 `已删除`**，且提交记录中必须包含对 `modules/Mxx-*.md` 的删除操作。
+> - 每次更新本文件时，同步刷新顶部汇总计数与“最近变更日志”。
+
+## 总体进度汇总
+
+- **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
+- **总体完成度**：`0 / 16` 模块已完成，`0 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 0（待启动）`
+- **关键门禁状态**：
+  - Gate 0（PoC 三端风险验证）：`⬜ 未开始`
+  - Gate 1（Headless Core 无 Electron 化）：`⬜ 未开始`
+  - Gate 2（NSH Alpha 核心对话与性能红线）：`⬜ 未开始`
+  - Gate 3（Beta 全量追平、无损升级与三端发布）：`⬜ 未开始`
+  - Gate 4（Phase 4 去 Node 化终态）：`⬜ 未开始`
+
+---
+
+## 模块进度与文档清理总表
+
+### 首版本目标：Headless Core + NSH TSX + 薄 Rust 扩展（Phase 0 – Phase 3）
+
+| 编号 | 阶段 | 模块名称 | 开工文档（完工即删） | 前置依赖 | 负责人 | 状态 | 文档状态 | 合入 PR / Commit |
+|---|---|---|---|---|---|---|---|---|
+| **M00** | Phase 0 | 三端风险验证 PoC（Gate 0） | [M00-poc-risk-validation.md](./modules/M00-poc-risk-validation.md) | 无 | - | `⬜ Todo` | `待开发` | - |
+| **M01** | Phase 1 | `src/main` 去 Electron 化与 `HostPort` 抽象 | [M01-core-host-ports.md](./modules/M01-core-host-ports.md) | M00 | - | `⬜ Todo` | `待开发` | - |
+| **M02** | Phase 1 | Headless Core 守护进程与本机认证总线 | [M02-core-headless-daemon.md](./modules/M02-core-headless-daemon.md) | M01 | - | `⬜ Todo` | `待开发` | - |
+| **M03** | Phase 2 | NSH 工程骨架、主题、i18n 转换与 `dc-ui-nsh` | [M03-nsh-scaffold-i18n-theme.md](./modules/M03-nsh-scaffold-i18n-theme.md) | M00 | - | `⬜ Todo` | `待开发` | - |
+| **M04** | Phase 2 | `ext/deepchat-native` 薄 Rust 扩展底座 | [M04-nsh-rust-ext-bridge.md](./modules/M04-nsh-rust-ext-bridge.md) | M02, M03 | - | `⬜ Todo` | `待开发` | - |
+| **M05** | Phase 2 | 桌面多窗口外壳与核心对话 UI（无悬浮球/窗） | [M05-nsh-ui-shell-chat.md](./modules/M05-nsh-ui-shell-chat.md) | M04 | - | `⬜ Todo` | `待开发` | - |
+| **M06** | Phase 2 | 工作区面板、代码/Diff 审查与原生终端 UI | [M06-nsh-ui-workspace-terminal.md](./modules/M06-nsh-ui-workspace-terminal.md) | M04 | - | `⬜ Todo` | `待开发` | - |
+| **M07** | Phase 2 | 高频基础设置 UI（通用/服务商/模型/MCP） | [M07-nsh-ui-settings-core.md](./modules/M07-nsh-ui-settings-core.md) | M04 | - | `⬜ Todo` | `待开发` | - |
+| **M08** | Phase 3 | 长尾设置页、插件中心与观测检查器 UI | [M08-nsh-ui-settings-advanced.md](./modules/M08-nsh-ui-settings-advanced.md) | M05, M06, M07 | - | `⬜ Todo` | `待开发` | - |
+| **M09** | Phase 3 | MCP Apps 沙箱、Mermaid、外部浏览器、插件与 CLI | [M09-nsh-sandbox-browser-plugins.md](./modules/M09-nsh-sandbox-browser-plugins.md) | M05, M06, M07 | - | `⬜ Todo` | `待开发` | - |
+| **M10** | Phase 3 | 三端后置打包公证、增量更新、无损升级与 Electron 退役 | [M10-packaging-upgrade-cutover.md](./modules/M10-packaging-upgrade-cutover.md) | M08, M09 | - | `⬜ Todo` | `待开发` | - |
+
+### 后续演进：按序将 Node 业务迁入 Rust（Phase 4 Wave 1 – Wave 5）
+
+| 编号 | 波次 | 模块名称 | 开工文档（完工即删） | 前置依赖 | 负责人 | 状态 | 文档状态 | 合入 PR / Commit |
+|---|---|---|---|---|---|---|---|---|
+| **M11** | Wave 1 | 零存储耦合基础设施与媒体（PTY/Watcher/OpenDAL/Image/OCR） | [M11-rust-wave1-infra-media.md](./modules/M11-rust-wave1-infra-media.md) | M10 | - | `⬜ Todo` | `待开发` | - |
+| **M12** | Wave 2 | 统一加密存储、FTS 与精确向量扫描（淘汰 DuckDB） | [M12-rust-wave2-storage-vector.md](./modules/M12-rust-wave2-storage-vector.md) | M11 | - | `⬜ Todo` | `待开发` | - |
+| **M13** | Wave 3 | 会话投影、服务商/OAuth、记忆引擎、设备同步与合并 `dim-host` | [M13-rust-wave3-domain-sync.md](./modules/M13-rust-wave3-domain-sync.md) | M12 | - | `⬜ Todo` | `待开发` | - |
+| **M14** | Wave 4 | CLI 控制面、定时调度、技能门禁、ACP、插件监督与远控 | [M14-rust-wave4-control-channels.md](./modules/M14-rust-wave4-control-channels.md) | M13 | - | `⬜ Todo` | `待开发` | - |
+| **M15** | Wave 5 | MCP 客户端收敛与常驻 Node 守护进程退役 | [M15-rust-wave5-mcp-denode.md](./modules/M15-rust-wave5-mcp-denode.md) | M14 | - | `⬜ Todo` | `待开发` | - |
+
+---
+
+## 性能基线追踪记录（同机同负载对比 Electron 1.2.x）
+
+> 在 M00、Gate 2（M05–M07 完成）、Gate 3（M10 完成）及 Phase 4 每波结束后填写真实测量数据。
+
+| 里程碑 | 平台 | 冷启动至可交互 (ms) | 空闲总内存 RSS (MB) | 百条对话 + 多窗内存 (MB) | 流式滚动帧率 (FPS) | 安装包体积 (MB) | 常驻进程数 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 基线 Electron 1.2.1 | macOS arm64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+| 基线 Electron 1.2.1 | Windows x64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+| 基线 Electron 1.2.1 | Linux x64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+| Gate 2 (NSH Alpha) | macOS arm64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+| Gate 3 (NSH Beta) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+| Wave 5 (去 Node 终态) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+
+---
+
+## 阻塞项与风险记录
+
+| 日期 | 涉及模块 | 阻塞/风险描述 | 影响范围 | 责任人 | 处理进展 |
+|---|---|---|---|---|---|
+| _暂无_ | - | - | - | - | - |
+
+---
+
+## 最近变更日志
+
+- `2026-12-21`：创建 `feat/nsh-migration` 分支，提交 `spec.md`、`plan.md` 与 `M00`–`M15` 实施开工手册，初始化本看板。
