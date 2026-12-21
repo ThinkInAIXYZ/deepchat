@@ -502,6 +502,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://embody-mcp.lambdatest.com/mcp'
+    },
+    transcriptfetch: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'TranscriptFetch MCP: transcripts of YouTube, TikTok and Instagram videos and direct media file URLs, with timestamps (get_transcript), plus YouTube, TikTok and Instagram search and a YouTube channel or playlist video list. Captions first; when a video has none, the tool can transcribe its audio. Sign in with your TranscriptFetch account in the browser (OAuth); no API key needed. To use an API key instead, add the header Authorization: Bearer YOUR_TRANSCRIPTFETCH_API_KEY (keys at https://transcriptfetch.com/app/keys). Each transcript is billed in credits; failed requests and the balance check are free, and new accounts get 50 free credits. Docs: https://transcriptfetch.com/docs/mcp',
+      icons: '📝',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://transcriptfetch.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
