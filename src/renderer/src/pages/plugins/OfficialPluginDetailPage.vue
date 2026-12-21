@@ -168,13 +168,18 @@
           </div>
 
           <div class="flex shrink-0 flex-wrap gap-2">
-            <DcButton v-if="!plugin.enabled" :disabled="pending" size="sm" @click="enablePlugin">
+            <DcButton
+              v-if="!plugin.enabled"
+              :disabled="pending || openingPermission !== null"
+              size="sm"
+              @click="enablePlugin"
+            >
               <Icon icon="lucide:power" class="mr-2 size-4" />
               {{ t('settings.plugins.enable') }}
             </DcButton>
             <DcButton
               v-if="plugin.enabled"
-              :disabled="pending"
+              :disabled="pending || openingPermission !== null"
               size="sm"
               variant="outline"
               @click="disablePlugin"
@@ -216,45 +221,150 @@
 
         <NowledgeMemSettings v-else-if="isNowledgePlugin" @saved="loadPlugin" />
 
-        <DcSectionCard v-else :title="t('settings.plugins.runtime')">
-          <template #actions>
-            <div v-if="showRuntimeActions" class="flex flex-wrap gap-2">
-              <DcButton
-                v-if="runtimeQuarantined && !runtimeIntegrityError"
-                data-testid="runtime-retry"
-                size="sm"
-                variant="outline"
-                :disabled="pending"
-                @click="runRuntimeAction('runtime.retry')"
-              >
-                <Icon icon="lucide:rotate-ccw" class="mr-2 size-4" />
-                {{ t('settings.plugins.retryRuntime') }}
-              </DcButton>
-              <DcButton
-                v-else
-                data-testid="runtime-test"
-                size="sm"
-                variant="outline"
-                :disabled="pending"
-                @click="runRuntimeAction('runtime.test')"
-              >
-                <Icon icon="lucide:play" class="mr-2 size-4" />
-                {{ t('settings.plugins.testRuntime') }}
-              </DcButton>
+        <template v-else>
+          <FreefallPermissionsCard
+            v-if="isFreefallPlugin"
+            :enabled="plugin.enabled"
+            :can-check="canCheckFreefallPermissions"
+            :checking="permissionsChecking"
+            :busy="pending"
+            :opening-permission="openingPermission"
+            :snapshot="freefallPermissions"
+            @recheck="checkFreefallPermissions({ fresh: true })"
+            @open-permission="openFreefallPermissionGuide"
+            @reveal-helper="revealFreefallHelper"
+          />
+
+          <DcSectionCard :title="t('settings.plugins.runtime')">
+            <template v-if="computerUseServer" #header>
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-sm font-semibold text-foreground">
+                  {{ t('settings.plugins.runtime') }}
+                </h3>
+                <span
+                  class="inline-flex items-center rounded-full border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                >
+                  {{ formatMcpRuntimeState(computerUseServer) }}
+                </span>
+              </div>
+            </template>
+            <template #actions>
+              <div v-if="showRuntimeActions" class="flex flex-wrap gap-2">
+                <DcButton
+                  v-if="runtimeQuarantined && !runtimeIntegrityError"
+                  data-testid="runtime-retry"
+                  size="sm"
+                  variant="outline"
+                  icon="lucide:rotate-ccw"
+                  :loading="runtimeActionPending === 'runtime.retry'"
+                  :disabled="pending"
+                  @click="runRuntimeAction('runtime.retry')"
+                >
+                  {{
+                    runtimeActionPending === 'runtime.retry'
+                      ? t('settings.plugins.retryingRuntime')
+                      : t('settings.plugins.retryRuntime')
+                  }}
+                </DcButton>
+                <DcButton
+                  v-else
+                  data-testid="runtime-test"
+                  size="sm"
+                  variant="outline"
+                  icon="lucide:play"
+                  :loading="runtimeActionPending === 'runtime.test'"
+                  :disabled="pending"
+                  @click="runRuntimeAction('runtime.test')"
+                >
+                  {{
+                    runtimeActionPending === 'runtime.test'
+                      ? t('settings.plugins.testingRuntime')
+                      : t('settings.plugins.testRuntime')
+                  }}
+                </DcButton>
+              </div>
+            </template>
+            <dl class="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+              <dt class="text-muted-foreground">{{ t('settings.plugins.runtimeState') }}</dt>
+              <dd>{{ formatRuntimeState(plugin.runtime?.state) }}</dd>
+              <dt class="text-muted-foreground">{{ t('settings.plugins.version') }}</dt>
+              <dd>{{ plugin.runtime?.version || '-' }}</dd>
+              <dt class="text-muted-foreground">{{ t('settings.plugins.command') }}</dt>
+              <dd class="truncate font-mono text-xs">{{ plugin.runtime?.command || '-' }}</dd>
+            </dl>
+            <p v-if="plugin.runtime?.lastError" class="mt-3 break-all text-xs text-destructive">
+              {{ plugin.runtime.lastError }}
+            </p>
+            <div
+              v-if="runtimeTestFeedback"
+              data-testid="runtime-test-feedback"
+              role="status"
+              class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+              :class="
+                runtimeTestFeedback.ok
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'border-destructive/40 bg-destructive/10 text-destructive'
+              "
+            >
+              <div class="flex min-w-0 items-center gap-2">
+                <Icon
+                  :icon="runtimeTestFeedback.ok ? 'lucide:circle-check' : 'lucide:alert-circle'"
+                  class="size-4 shrink-0"
+                />
+                <span class="min-w-0 break-words">
+                  {{
+                    runtimeTestFeedback.ok
+                      ? t('settings.plugins.runtimeTestPassed')
+                      : t('settings.plugins.runtimeTestFailed', {
+                          error: runtimeTestFeedback.error
+                        })
+                  }}
+                </span>
+              </div>
+              <span class="shrink-0 tabular-nums opacity-85">
+                {{
+                  runtimeTestFeedback.ok
+                    ? t('settings.plugins.runtimeTestMeta', {
+                        ms: runtimeTestFeedback.durationMs,
+                        time: formatCheckedTime(runtimeTestFeedback.checkedAt)
+                      })
+                    : formatCheckedTime(runtimeTestFeedback.checkedAt)
+                }}
+              </span>
             </div>
-          </template>
-          <dl class="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
-            <dt class="text-muted-foreground">{{ t('settings.plugins.runtimeState') }}</dt>
-            <dd>{{ formatRuntimeState(plugin.runtime?.state) }}</dd>
-            <dt class="text-muted-foreground">{{ t('settings.plugins.version') }}</dt>
-            <dd>{{ plugin.runtime?.version || '-' }}</dd>
-            <dt class="text-muted-foreground">{{ t('settings.plugins.command') }}</dt>
-            <dd class="truncate font-mono text-xs">{{ plugin.runtime?.command || '-' }}</dd>
-          </dl>
-          <p v-if="plugin.runtime?.lastError" class="mt-3 break-all text-xs text-destructive">
-            {{ plugin.runtime.lastError }}
-          </p>
-        </DcSectionCard>
+            <div
+              v-if="
+                isFreefallPlugin &&
+                plugin.enabled &&
+                freefallMissingCount > 0 &&
+                runtimeTestFeedback?.ok
+              "
+              data-testid="runtime-permission-cross-hint"
+              class="mt-2 flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+            >
+              <Icon icon="lucide:info" class="size-3.5 shrink-0" />
+              <span>
+                {{
+                  t('settings.plugins.freefallPermissions.runtimeOkButMissingPermissions', {
+                    missing: freefallMissingCount
+                  })
+                }}
+              </span>
+            </div>
+            <div
+              v-else-if="
+                isFreefallPlugin &&
+                plugin.enabled &&
+                freefallMissingCount > 0 &&
+                !runtimeTestFeedback
+              "
+              class="mt-3 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <Icon icon="lucide:info" class="size-3.5 shrink-0" />
+              <span>{{ t('settings.plugins.freefallPermissions.runtimeScopeNote') }}</span>
+            </div>
+          </DcSectionCard>
+        </template>
 
         <DcSectionCard v-if="plugin.mcpServers?.length" :title="t('routes.settings-mcp')">
           <div class="divide-y divide-border/70">
@@ -298,10 +408,12 @@
 
 <script setup lang="ts">
 import UserPluginDetails from './UserPluginDetails.vue'
+import FreefallPermissionsCard from './FreefallPermissionsCard.vue'
 import NowledgeMemSettings from '../../../settings/components/NowledgeMemSettings.vue'
 import nowledgeMemIcon from '@/assets/images/nowledge-mem.webp'
 import { NOWLEDGE_PLUGIN_ID } from '@shared/types/nowledgeMemPlugin'
 import { computed, onMounted, ref, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@iconify/vue'
@@ -314,6 +426,12 @@ import { createRemoteControlClient } from '@api/RemoteControlClient'
 import { usePluginCatalogStore } from '@/stores/pluginCatalog'
 import RemoteSettings from '../../../settings/components/RemoteSettings.vue'
 import type { ChannelSettingsMap, RemoteChannel } from '@shared/types/remote'
+import {
+  countGrantedFreefallPermissions,
+  parseFreefallPermissionsSnapshot,
+  type FreefallPermissionKey,
+  type FreefallPermissionsSnapshot
+} from '@shared/freefallPermissions'
 import {
   CUA_PLUGIN_ID,
   FREEFALL_PLUGIN_ID,
@@ -333,10 +451,20 @@ const pluginCatalogStore = usePluginCatalogStore()
 const loading = ref(false)
 const remoteLoading = ref(false)
 const pending = ref(false)
+const runtimeActionPending = ref<'runtime.test' | 'runtime.retry' | null>(null)
+const runtimeTestFeedback = ref<
+  | { ok: true; durationMs: number; checkedAt: number }
+  | { ok: false; error: string; checkedAt: number }
+  | null
+>(null)
+const permissionsChecking = ref(false)
+const openingPermission = ref<FreefallPermissionKey | null>(null)
 const errorMessage = ref('')
 const remoteErrorMessage = ref('')
 const lastActionData = ref('')
 const remoteSettingsVersion = ref(0)
+let lastPermissionCheckAt = 0
+let guideOpenedSinceLastCheck = false
 const FEISHU_PLUGIN_ID = 'com.deepchat.plugins.feishu'
 const remoteI18nKeyByChannel: Record<RemoteChannel, string> = {
   telegram: 'telegram',
@@ -380,7 +508,16 @@ const remoteStatus = computed(() => {
 })
 const isFeishuPlugin = computed(() => pluginId.value === FEISHU_PLUGIN_ID)
 const isNowledgePlugin = computed(() => pluginId.value === NOWLEDGE_PLUGIN_ID)
+const isFreefallPlugin = computed(() => pluginId.value === FREEFALL_PLUGIN_ID)
 const isComputerUsePlugin = computed(() => isComputerUsePluginId(pluginId.value))
+const freefallPermissions = computed(() => pluginCatalogStore.freefallPermissions)
+const freefallMissingCount = computed(() => {
+  const snapshot = freefallPermissions.value
+  if (!snapshot || snapshot.error) {
+    return 0
+  }
+  return Math.max(0, 3 - countGrantedFreefallPermissions(snapshot))
+})
 const remoteEnabled = computed(() => Boolean(remoteStatus.value?.enabled))
 const remoteTitle = computed(() => {
   const channel = remoteChannel.value
@@ -437,6 +574,21 @@ const showRuntimeActions = computed(
     !runtimeUnavailable.value &&
     Boolean(computerUseServer.value)
 )
+const canCheckFreefallPermissions = computed(
+  () =>
+    isFreefallPlugin.value &&
+    showRuntimeActions.value &&
+    !runtimeQuarantined.value &&
+    !runtimeIntegrityError.value
+)
+
+function formatCheckedTime(timestamp: number): string {
+  return new Date(timestamp).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  })
+}
 
 function formatRuntimeState(state?: PluginRuntimeState): string {
   if (!state) {
@@ -479,10 +631,114 @@ async function loadPlugin(): Promise<void> {
     if (nextPlugin) {
       pluginCatalogStore.replacePlugin(nextPlugin, version)
     }
+    if (canCheckFreefallPermissions.value) {
+      void checkFreefallPermissions()
+    } else if (isFreefallPlugin.value && !plugin.value?.enabled) {
+      pluginCatalogStore.clearFreefallPermissions()
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.loadFailed')
   } finally {
     loading.value = false
+  }
+}
+
+async function checkFreefallPermissions(options?: { fresh?: boolean }): Promise<void> {
+  if (!canCheckFreefallPermissions.value || permissionsChecking.value) {
+    return
+  }
+  permissionsChecking.value = true
+  const refreshVersion = pluginCatalogStore.beginFreefallPermissionsRefresh()
+  try {
+    const result = await pluginClient.invokeAction({
+      pluginId: FREEFALL_PLUGIN_ID,
+      actionId: 'runtime.checkPermissions',
+      ...(options?.fresh ? { payload: { fresh: true } } : {})
+    })
+    const parsed = parseFreefallPermissionsSnapshot(result.data)
+    if (parsed) {
+      pluginCatalogStore.replaceFreefallPermissions(parsed, refreshVersion)
+    } else if (!result.ok) {
+      const previous = pluginCatalogStore.freefallPermissions
+      const errorSnapshot: FreefallPermissionsSnapshot = {
+        platform: previous?.platform ?? 'darwin',
+        macosVersion: previous?.macosVersion,
+        accessibilityTier: previous?.accessibilityTier,
+        hostAppName: previous?.hostAppName,
+        hostAppPath: previous?.hostAppPath,
+        helperAppPath: previous?.helperAppPath,
+        accessibility: 'unknown',
+        screenRecording: 'unknown',
+        inputMonitoring: 'unknown',
+        checkedAt: Date.now(),
+        error: result.error || t('settings.plugins.actionFailed')
+      }
+      pluginCatalogStore.replaceFreefallPermissions(errorSnapshot, refreshVersion)
+    }
+  } catch (error) {
+    const previous = pluginCatalogStore.freefallPermissions
+    pluginCatalogStore.replaceFreefallPermissions(
+      {
+        platform: previous?.platform ?? 'darwin',
+        macosVersion: previous?.macosVersion,
+        accessibilityTier: previous?.accessibilityTier,
+        hostAppName: previous?.hostAppName,
+        hostAppPath: previous?.hostAppPath,
+        helperAppPath: previous?.helperAppPath,
+        accessibility: 'unknown',
+        screenRecording: 'unknown',
+        inputMonitoring: 'unknown',
+        checkedAt: Date.now(),
+        error: error instanceof Error ? error.message : t('settings.plugins.actionFailed')
+      },
+      refreshVersion
+    )
+  } finally {
+    permissionsChecking.value = false
+    guideOpenedSinceLastCheck = false
+    lastPermissionCheckAt = Date.now()
+  }
+}
+
+async function openFreefallPermissionGuide(permission: FreefallPermissionKey): Promise<void> {
+  if (pending.value || openingPermission.value) {
+    return
+  }
+  openingPermission.value = permission
+  errorMessage.value = ''
+  try {
+    const result = await pluginClient.invokeAction({
+      pluginId: FREEFALL_PLUGIN_ID,
+      actionId: 'runtime.openPermissionGuide',
+      payload: {
+        permission,
+        openFloatingGuide: true,
+        requestSystemRegistration: true
+      }
+    })
+    if (!result.ok) {
+      throw new Error(result.error || t('settings.plugins.actionFailed'))
+    }
+    guideOpenedSinceLastCheck = true
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.actionFailed')
+  } finally {
+    openingPermission.value = null
+  }
+}
+
+async function revealFreefallHelper(): Promise<void> {
+  errorMessage.value = ''
+  try {
+    const result = await pluginClient.invokeAction({
+      pluginId: FREEFALL_PLUGIN_ID,
+      actionId: 'runtime.revealHelper'
+    })
+    if (!result.ok) {
+      throw new Error(result.error || t('settings.plugins.actionFailed'))
+    }
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : t('settings.plugins.actionFailed')
   }
 }
 
@@ -561,8 +817,13 @@ async function runRuntimeAction(actionId: 'runtime.test' | 'runtime.retry'): Pro
   }
 
   pending.value = true
+  runtimeActionPending.value = actionId
   errorMessage.value = ''
   lastActionData.value = ''
+  if (actionId === 'runtime.test') {
+    runtimeTestFeedback.value = null
+  }
+  const startedAt = Date.now()
   try {
     const result = await pluginClient.invokeAction({
       pluginId: currentPlugin.id,
@@ -576,12 +837,37 @@ async function runRuntimeAction(actionId: 'runtime.test' | 'runtime.retry'): Pro
     } else {
       await loadPlugin()
     }
+    if (actionId === 'runtime.test') {
+      const data =
+        result.data && typeof result.data === 'object' && !Array.isArray(result.data)
+          ? (result.data as Record<string, unknown>)
+          : undefined
+      const checkedAt = typeof data?.checkedAt === 'number' ? data.checkedAt : Date.now()
+      const durationMs =
+        typeof data?.durationMs === 'number' ? data.durationMs : Math.max(0, checkedAt - startedAt)
+      runtimeTestFeedback.value = {
+        ok: true,
+        durationMs,
+        checkedAt
+      }
+    } else if (actionId === 'runtime.retry' && canCheckFreefallPermissions.value) {
+      void checkFreefallPermissions()
+    }
   } catch (error) {
     const actionError = error instanceof Error ? error.message : t('settings.plugins.actionFailed')
     await loadPlugin()
-    errorMessage.value = actionError
+    if (actionId === 'runtime.test') {
+      runtimeTestFeedback.value = {
+        ok: false,
+        error: actionError,
+        checkedAt: Date.now()
+      }
+    } else {
+      errorMessage.value = actionError
+    }
   } finally {
     pending.value = false
+    runtimeActionPending.value = null
   }
 }
 
@@ -635,13 +921,17 @@ function enablePlugin(): void {
           await setFeishuRemoteEnabled(true)
           remoteSettingsVersion.value += 1
         }
-      : undefined
+      : currentPlugin.id === FREEFALL_PLUGIN_ID
+        ? async () => {
+            await checkFreefallPermissions()
+          }
+        : undefined
   )
 }
 
 function disablePlugin(): void {
   const currentPlugin = plugin.value
-  if (!currentPlugin) {
+  if (!currentPlugin || openingPermission.value) {
     return
   }
   void runPluginAction(
@@ -652,7 +942,12 @@ function disablePlugin(): void {
           await setFeishuRemoteEnabled(false)
           remoteSettingsVersion.value += 1
         }
-      : undefined
+      : currentPlugin.id === FREEFALL_PLUGIN_ID
+        ? async () => {
+            pluginCatalogStore.clearFreefallPermissions()
+            runtimeTestFeedback.value = null
+          }
+        : undefined
   )
 }
 
@@ -672,7 +967,26 @@ function disableRemotePlugin(): void {
   void runRemoteAction(() => setRemoteChannelEnabled(channel, false))
 }
 
+useEventListener(window, 'focus', () => {
+  if (!canCheckFreefallPermissions.value || permissionsChecking.value) {
+    return
+  }
+  if (Date.now() - lastPermissionCheckAt < 600) {
+    return
+  }
+  if (
+    guideOpenedSinceLastCheck ||
+    !freefallPermissions.value ||
+    freefallMissingCount.value > 0 ||
+    Boolean(freefallPermissions.value.error)
+  ) {
+    void checkFreefallPermissions({ fresh: guideOpenedSinceLastCheck })
+  }
+})
+
 watch(pluginId, () => {
+  runtimeTestFeedback.value = null
+  guideOpenedSinceLastCheck = false
   void loadCurrentDetail()
 })
 

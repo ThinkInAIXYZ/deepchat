@@ -37,6 +37,8 @@ const translations: Record<string, string> = {
   'settings.pluginsHub.subtitle': 'Manage DeepChat plugins.',
   'settings.plugins.status.disabled': 'Disabled',
   'settings.plugins.status.enabled': 'Enabled',
+  'settings.plugins.freefallPermissions.catalogMissingBadge': '{missing}/3 needed',
+  'settings.pluginsHub.freefallDescription': 'Freefall localized description',
   'settings.remote.feishu.description': 'Feishu localized description',
   'settings.remote.feishu.title': 'Feishu localized title'
 }
@@ -53,32 +55,39 @@ const AVAILABLE_OCR_STATUS: OcrRuntimeStatus = {
   cache: null
 }
 
-async function mountCatalog(options?: { ocrStatus?: OcrRuntimeStatus | Error }) {
+async function mountCatalog(options?: {
+  ocrStatus?: OcrRuntimeStatus | Error
+  plugins?: Array<Record<string, unknown>>
+  invokeActionResult?: Record<string, unknown>
+}) {
   vi.resetModules()
   vi.clearAllMocks()
 
   const pluginClient = {
-    listPlugins: vi.fn().mockResolvedValue([
-      {
-        id: 'com.deepchat.plugins.feishu',
-        name: 'Feishu/Lark Integration',
-        publisher: 'DeepChat',
-        version: '1.0.4',
-        enabled: false,
-        capabilities: [],
-        mcpServers: []
-      },
-      {
-        id: 'com.deepchat.plugins.cua',
-        name: 'CUA Computer Use Runtime',
-        publisher: 'DeepChat',
-        version: '1.0.4',
-        enabled: true,
-        capabilities: [],
-        mcpServers: []
-      }
-    ]),
-    enablePlugin: vi.fn().mockResolvedValue({ ok: true })
+    listPlugins: vi.fn().mockResolvedValue(
+      options?.plugins ?? [
+        {
+          id: 'com.deepchat.plugins.feishu',
+          name: 'Feishu/Lark Integration',
+          publisher: 'DeepChat',
+          version: '1.0.4',
+          enabled: false,
+          capabilities: [],
+          mcpServers: []
+        },
+        {
+          id: 'com.deepchat.plugins.cua',
+          name: 'CUA Computer Use Runtime',
+          publisher: 'DeepChat',
+          version: '1.0.4',
+          enabled: true,
+          capabilities: [],
+          mcpServers: []
+        }
+      ]
+    ),
+    enablePlugin: vi.fn().mockResolvedValue({ ok: true }),
+    invokeAction: vi.fn().mockResolvedValue(options?.invokeActionResult ?? { ok: true })
   }
   const remoteControlClient = {
     listRemoteChannels: vi.fn().mockResolvedValue([
@@ -123,7 +132,15 @@ async function mountCatalog(options?: { ocrStatus?: OcrRuntimeStatus | Error }) 
   }))
   vi.doMock('vue-i18n', () => ({
     useI18n: () => ({
-      t: (key: string) => translations[key] ?? key
+      t: (key: string, params?: Record<string, unknown>) => {
+        let text = translations[key] ?? key
+        if (params) {
+          for (const [paramKey, value] of Object.entries(params)) {
+            text = text.replace(`{${paramKey}}`, String(value))
+          }
+        }
+        return text
+      }
     })
   }))
   vi.doMock('@iconify/vue', () => ({
@@ -214,5 +231,88 @@ describe('PluginsCatalogPage', () => {
     expect(ocrCard.findAll('span.rounded-full')).toHaveLength(1)
     expect(wrapper.find('.text-destructive').exists()).toBe(false)
     warn.mockRestore()
+  })
+
+  it('navigates straight to Freefall detail after enabling it from catalog', async () => {
+    const { wrapper, pluginClient, router } = await mountCatalog({
+      plugins: [
+        {
+          id: 'com.deepchat.plugins.freefall',
+          name: 'Freefall',
+          publisher: 'DeepChat',
+          version: '1.0.0',
+          enabled: false,
+          capabilities: [],
+          mcpServers: []
+        }
+      ]
+    })
+
+    const freefallCard = wrapper.findAll('article')[1]
+    await freefallCard.get('button').trigger('click')
+    await flushPromises()
+
+    expect(pluginClient.enablePlugin).toHaveBeenCalledWith('com.deepchat.plugins.freefall')
+    expect(router.push).toHaveBeenCalledWith({
+      name: 'plugins-detail',
+      params: { pluginId: 'com.deepchat.plugins.freefall' }
+    })
+  })
+
+  it('shows a pending permission badge for enabled Freefall and refreshes it on explicit reload', async () => {
+    const { wrapper, pluginClient } = await mountCatalog({
+      plugins: [
+        {
+          id: 'com.deepchat.plugins.freefall',
+          name: 'Freefall',
+          publisher: 'DeepChat',
+          version: '1.0.0',
+          enabled: true,
+          capabilities: [],
+          runtime: { runtimeId: 'freefall', displayName: 'Freefall', state: 'installed' },
+          mcpServers: [{ serverId: 'freefall', enabled: true, running: false }]
+        }
+      ],
+      invokeActionResult: {
+        ok: true,
+        data: {
+          platform: 'darwin',
+          screenRecording: 'granted',
+          accessibility: 'missing',
+          inputMonitoring: 'missing'
+        }
+      }
+    })
+
+    const freefallCard = wrapper.findAll('article')[1]
+    expect(freefallCard.text()).toContain('2/3 needed')
+
+    pluginClient.invokeAction.mockResolvedValueOnce({
+      ok: false,
+      error: 'Helper busy'
+    })
+    await (wrapper.vm as any).loadCatalog(true)
+    await flushPromises()
+
+    expect(wrapper.findAll('article')[1].text()).not.toContain('needed')
+
+    pluginClient.invokeAction.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        platform: 'darwin',
+        screenRecording: 'granted',
+        accessibility: 'granted',
+        inputMonitoring: 'granted'
+      }
+    })
+    await (wrapper.vm as any).loadCatalog(true)
+    await flushPromises()
+
+    expect(wrapper.findAll('article')[1].text()).not.toContain('needed')
+    expect(pluginClient.invokeAction).toHaveBeenLastCalledWith({
+      pluginId: 'com.deepchat.plugins.freefall',
+      actionId: 'runtime.checkPermissions',
+      payload: { fresh: true }
+    })
   })
 })

@@ -13,16 +13,18 @@ const passthrough = (name: string) =>
 
 const dcSectionCardStub = defineComponent({
   name: 'DcSectionCard',
-  template: '<section><slot name="actions" /><slot /></section>'
+  template: '<section><slot name="header" /><slot name="actions" /><slot /></section>'
 })
 
 const buttonStub = defineComponent({
   name: 'Button',
   props: {
-    disabled: { type: Boolean, default: false }
+    disabled: { type: Boolean, default: false },
+    loading: { type: Boolean, default: false }
   },
   emits: ['click'],
-  template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>'
+  template:
+    '<button :disabled="disabled" :data-loading="String(loading)" @click="$emit(\'click\')"><slot /></button>'
 })
 
 const remoteSettingsStub = defineComponent({
@@ -45,7 +47,20 @@ const translations: Record<string, string> = {
   'settings.plugins.enable': 'Enable',
   'settings.plugins.quarantineDescription': 'Runtime was quarantined after an unclean exit.',
   'settings.plugins.retryRuntime': 'Retry runtime',
+  'settings.plugins.retryingRuntime': 'Retrying...',
   'settings.plugins.testRuntime': 'Test runtime',
+  'settings.plugins.testingRuntime': 'Testing...',
+  'settings.plugins.runtimeTestPassed': 'Runtime test passed',
+  'settings.plugins.runtimeTestMeta': '{ms} ms · {time}',
+  'settings.plugins.freefallPermissions.title': 'macOS Permissions',
+  'settings.plugins.freefallPermissions.openSettings': 'Open settings',
+  'settings.plugins.freefallPermissions.items.screenRecording.name':
+    'Screen & System Audio Recording',
+  'settings.plugins.freefallPermissions.items.accessibility.names.protectionOverride':
+    'System & App Protection Override',
+  'settings.plugins.freefallPermissions.items.inputMonitoring.name': 'Input Monitoring',
+  'settings.plugins.freefallPermissions.runtimeOkButMissingPermissions':
+    'Runtime passed, {missing} permission(s) missing',
   'settings.plugins.runtimeStates.error': 'Error',
   'settings.plugins.runtimeStates.installed': 'Installed',
   'settings.plugins.runtimeStates.quarantined': 'Quarantined',
@@ -201,7 +216,15 @@ async function mountDetail(
   })
   vi.doMock('vue-i18n', () => ({
     useI18n: () => ({
-      t: (key: string) => translations[key] ?? key
+      t: (key: string, params?: Record<string, unknown>) => {
+        let text = translations[key] ?? key
+        if (params) {
+          for (const [paramKey, value] of Object.entries(params)) {
+            text = text.replace(`{${paramKey}}`, String(value))
+          }
+        }
+        return text
+      }
     })
   }))
   vi.doMock('@iconify/vue', () => ({
@@ -232,7 +255,8 @@ async function mountDetail(
         Alert: passthrough('Alert'),
         AlertTitle: passthrough('AlertTitle'),
         AlertDescription: passthrough('AlertDescription'),
-        DcSectionCard: dcSectionCardStub
+        DcSectionCard: dcSectionCardStub,
+        FreefallPermissionsCard: false
       }
     }
   })
@@ -351,5 +375,72 @@ describe('OfficialPluginDetailPage', () => {
       expect.objectContaining({ remoteEnabled: true })
     )
     expect(wrapper.findAll('button').some((button) => button.text() === 'Disable')).toBe(true)
+  })
+
+  it('auto-checks Freefall permissions, adapts macOS 27.3+ naming, and shows runtime test feedback', async () => {
+    const { wrapper, pluginClient } = await mountDetail({
+      pluginId: 'com.deepchat.plugins.freefall',
+      enabled: true,
+      runtimeState: 'installed',
+      mcpServer: { running: false }
+    })
+
+    expect(pluginClient.invokeAction).toHaveBeenCalledWith({
+      pluginId: 'com.deepchat.plugins.freefall',
+      actionId: 'runtime.checkPermissions'
+    })
+
+    pluginClient.invokeAction.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        platform: 'darwin',
+        macosVersion: '27.3',
+        accessibilityTier: 'protectionOverride',
+        helperAppPath: '/Applications/DeepChat.app/Contents/Helpers/DeepChat Freefall.app',
+        screenRecording: 'granted',
+        accessibility: 'missing',
+        inputMonitoring: 'missing',
+        checkedAt: Date.now()
+      }
+    })
+    await wrapper.find('[data-testid="freefall-permissions-recheck"]').trigger('click')
+    await flushPromises()
+
+    expect(pluginClient.invokeAction).toHaveBeenCalledWith({
+      pluginId: 'com.deepchat.plugins.freefall',
+      actionId: 'runtime.checkPermissions',
+      payload: { fresh: true }
+    })
+    expect(wrapper.text()).toContain('System & App Protection Override')
+    await wrapper.find('[data-testid="freefall-open-permission-accessibility"]').trigger('click')
+    await flushPromises()
+
+    expect(pluginClient.invokeAction).toHaveBeenCalledWith({
+      pluginId: 'com.deepchat.plugins.freefall',
+      actionId: 'runtime.openPermissionGuide',
+      payload: {
+        permission: 'accessibility',
+        openFloatingGuide: true,
+        requestSystemRegistration: true
+      }
+    })
+
+    pluginClient.invokeAction.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        durationMs: 142,
+        checkedAt: 1_700_000_000_000
+      }
+    })
+    await wrapper.find('[data-testid="runtime-test"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="runtime-test-feedback"]').text()).toContain(
+      'Runtime test passed'
+    )
+    expect(wrapper.find('[data-testid="runtime-test-feedback"]').text()).toContain('142 ms')
+    expect(wrapper.find('[data-testid="runtime-permission-cross-hint"]').text()).toContain(
+      '2 permission(s) missing'
+    )
   })
 })

@@ -3070,6 +3070,108 @@
       "readyOnDemand": "按需就绪",
       "quarantined": "已隔离",
       "error": "错误"
+    },
+    "testingRuntime": "测试中...",
+    "retryingRuntime": "重试中...",
+    "runtimeTestPassed": "运行时测试通过：签名完整性校验与 MCP 握手正常",
+    "runtimeTestFailed": "运行时测试失败：{error}",
+    "runtimeTestMeta": "{ms} ms · {time}",
+    "freefallPermissions": {
+      "title": "macOS 权限",
+      "checkedAfterEnable": "启用后自动检查",
+      "checking": "正在检查...",
+      "checkingButton": "检查中",
+      "recheck": "重新检查",
+      "checkFailedBadge": "检查失败",
+      "allReadyBadge": "3/3 已就绪",
+      "progressBadge": "{granted}/3 已开启 · 待授权 {missing} 项",
+      "catalogMissingBadge": "待授权 {missing}/3",
+      "stepTag": "第 {current}/{total} 步",
+      "openSettings": "去开启",
+      "noActionNeeded": "无需操作",
+      "revealInFinder": "在访达中显示",
+      "hintProtectionOverride": "请为 {appName} 授权（macOS 27.3+ 请进「系统与App保护覆盖」，不要进「无障碍」；开启后输入监控通常自动就绪），切回窗口后自动复检。",
+      "hintDeviceControl": "请为 {appName} 授权（请进「设备控制和数据访问」），切回窗口后自动复检。",
+      "hintLegacy": "请为 {appName} 授权，切回窗口后自动复检。",
+      "runtimeScopeNote": "「测试运行时」仅校验助手签名与按需启动通信，不替代上方 macOS 系统权限。",
+      "runtimeOkButMissingPermissions": "运行时通信正常，但仍有 {missing} 项 macOS 权限未开启，请先完成上方授权。",
+      "states": {
+        "pendingEnable": "待启用",
+        "checking": "检测中",
+        "granted": "已开启",
+        "missing": "未开启",
+        "unknown": "未知"
+      },
+      "items": {
+        "screenRecording": {
+          "name": "录屏与系统录音",
+          "shortName": "录屏",
+          "purpose": "截取目标窗口画面，供助手观察界面状态"
+        },
+        "accessibility": {
+          "names": {
+            "legacy": "辅助功能",
+            "deviceControl": "设备控制和数据访问",
+            "protectionOverride": "系统与App保护覆盖"
+          },
+          "shortNames": {
+            "legacy": "辅助功能",
+            "deviceControl": "设备控制",
+            "protectionOverride": "保护覆盖"
+          },
+          "purpose": "向目标窗口投递点击、滚动、快捷键与文本输入"
+        },
+        "inputMonitoring": {
+          "name": "输入监控",
+          "shortName": "输入监控",
+          "purpose": "检测你在目标窗口的键鼠操作并自动暂停助手",
+          "purposeProtectionOverride": "开启「系统与App保护覆盖」后通常自动就绪；用于在你手动操作键鼠时自动暂停助手"
+        }
+      },
+      "guide": {
+        "title": "Freefall 权限引导",
+        "closeAriaLabel": "关闭悬浮引导窗",
+        "switchAriaLabel": "切换权限说明",
+        "pathAriaLabel": "系统设置路径",
+        "systemSettings": "系统设置",
+        "privacyAndSecurity": "隐私与安全性",
+        "finderPrompt": "列表找不到 {appName}？",
+        "openThisSettings": "打开此设置",
+        "verifyEnabled": "我已开启，检测",
+        "returnToApp": "返回 DeepChat",
+        "doneTitle": "3 项 macOS 权限已全部就绪",
+        "doneDescription": "现在可以直接在对话中使用 Freefall 截取并操作窗口。",
+        "avoidAccessibility273": "macOS 27.3+ 请勿进入「无障碍」，该入口仅限屏幕朗读器等官方指定应用。",
+        "feedbackAllReady": "3 项权限已全部开启。",
+        "feedbackGrantedNext": "已检测到「{name}」已开启，已切换下一项。",
+        "feedbackStillMissing": "暂未检测到「{name}」开启，请确认勾选的是 {appName} 后再试。",
+        "steps": {
+          "screenRecording": {
+            "step1": "在右侧列表中找到 {appName}（未出现时点左下角 +）",
+            "step2": "开启右侧开关；系统提示退出重开时点「稍后」即可，首次截屏若再弹系统确认窗点允许即可"
+          },
+          "accessibility": {
+            "legacy": {
+              "step1": "进入「辅助功能」列表。",
+              "step2": "找到 {appName} 并开启右侧开关（未出现时点左下角 + 添加）。"
+            },
+            "deviceControl": {
+              "step1": "进入「设备控制和数据访问」列表。",
+              "step2": "找到 {appName} 并开启右侧开关（未出现时点左下角 + 添加）。"
+            },
+            "protectionOverride": {
+              "step1": "若停在隐私首页，请先点进「系统与App保护覆盖」。",
+              "step2": "点击左下角 +，在「最近请求」或列表中选取 {appName}。",
+              "step3": "允许「覆盖系统保护」（或按需选取目标 App），输入登录密码确认。"
+            }
+          },
+          "inputMonitoring": {
+            "step1": "在右侧列表中找到 {appName}（未出现时点左下角 +）",
+            "step2": "开启右侧开关，用于在你手动操作键鼠时自动暂停助手"
+          }
+        },
+        "inputAutoGranted273": "在 macOS 27.3+ 上，开启「系统与App保护覆盖」后输入监控通常会自动生效；仅当检测仍显示未开启时再在此手动勾选。"
+      }
     }
   },
   "pluginsHub": {

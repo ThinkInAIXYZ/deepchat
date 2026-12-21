@@ -6,6 +6,7 @@ import type {
   RemoteChannelStatus
 } from '@shared/types/remote'
 import type { PluginListItem } from '@shared/types/plugin'
+import type { FreefallPermissionsSnapshot } from '@shared/freefallPermissions'
 import type { OcrRuntimeStatus } from '@shared/contracts/routes/ocr.routes'
 
 type RemoteStatusCache = Partial<Record<RemoteChannel, RemoteChannelStatus>>
@@ -16,9 +17,12 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
   const remoteStatuses = ref<RemoteStatusCache>({})
   const ocrStatus = ref<OcrRuntimeStatus | null>(null)
   const ocrStatusHasError = ref(false)
+  const freefallPermissions = ref<FreefallPermissionsSnapshot | null>(null)
+  const freefallPermissionsHasError = ref(false)
   let pluginMutationVersion = 0
   let remoteMutationVersion = 0
   let ocrRefreshVersion = 0
+  let freefallPermissionsRefreshVersion = 0
 
   const getPlugin = (pluginId: string): PluginListItem | null =>
     plugins.value.find((plugin) => plugin.id === pluginId) ?? null
@@ -163,12 +167,45 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
     return true
   }
 
+  const beginFreefallPermissionsRefresh = (): number => {
+    freefallPermissionsRefreshVersion += 1
+    return freefallPermissionsRefreshVersion
+  }
+
+  const replaceFreefallPermissions = (
+    snapshot: FreefallPermissionsSnapshot,
+    version: number
+  ): boolean => {
+    if (version !== freefallPermissionsRefreshVersion) {
+      return false
+    }
+    freefallPermissions.value = snapshot
+    freefallPermissionsHasError.value = Boolean(snapshot.error)
+    return true
+  }
+
+  const markFreefallPermissionsRefreshFailed = (version: number): boolean => {
+    if (version !== freefallPermissionsRefreshVersion) {
+      return false
+    }
+    freefallPermissionsHasError.value = true
+    return true
+  }
+
+  const clearFreefallPermissions = () => {
+    freefallPermissionsRefreshVersion += 1
+    freefallPermissions.value = null
+    freefallPermissionsHasError.value = false
+  }
+
   return {
     plugins,
     remoteChannels,
     remoteStatuses,
     ocrStatus,
     ocrStatusHasError,
+    freefallPermissions,
+    freefallPermissionsHasError,
     getPlugin,
     removePlugin,
     capturePluginRefresh,
@@ -185,6 +222,10 @@ export const usePluginCatalogStore = defineStore('pluginCatalog', () => {
     rollbackRemoteMutation,
     beginOcrRefresh,
     replaceOcrStatus,
-    markOcrStatusRefreshFailed
+    markOcrStatusRefreshFailed,
+    beginFreefallPermissionsRefresh,
+    replaceFreefallPermissions,
+    markFreefallPermissionsRefreshFailed,
+    clearFreefallPermissions
   }
 })

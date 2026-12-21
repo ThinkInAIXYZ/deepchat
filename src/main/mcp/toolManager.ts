@@ -26,6 +26,7 @@ import type { SemanticNotificationPublisher } from '@/notifications'
 import { awaitWithAbort } from '@/lib/awaitWithAbort'
 import type { McpSettings } from './settings'
 import { CUA_PLUGIN_ID, FREEFALL_PLUGIN_ID, isComputerUsePluginId } from '@shared/types/plugin'
+import type { FreefallPermissionKey } from '@shared/freefallPermissions'
 import {
   appendCuaResultProjections,
   normalizeCuaToolArguments,
@@ -57,6 +58,7 @@ const deepFreeze = <T>(value: T, seen = new Set<object>()): T => {
 }
 
 const PLUGIN_RUNTIME_DIAGNOSTIC_TIMEOUT_MS = 30_000
+const FREEFALL_SNAPSHOT_TTL_MS = 120_000
 const TOOL_CATALOG_VALIDATION_TIMEOUT_MS = 30_000
 const MAX_SCHEMA_DIFFERENCE_PATH_LENGTH = 512
 const MAX_CACHED_IMAGE_ARGUMENT_REFERENCES = 8
@@ -138,6 +140,7 @@ type PluginMcpOwnershipPort = {
   getAvailableToolCatalogs(): PluginOwnedToolCatalogRegistration[]
   getAvailableToolServerNames(): string[]
   ensureRunning(serverName: string, reason: PluginRuntimeStartReason): Promise<void>
+  stopServer?(serverName: string): Promise<void>
 }
 
 const NO_PLUGIN_OWNERSHIP: PluginMcpOwnershipPort = {
@@ -337,6 +340,9 @@ export class ToolManager {
   private toolDefinitionsCacheGeneration = 0
   private nextPreviewDispatchSequence = 0
   private activeToolDefinitionsRefresh: ActiveToolDefinitionsRefresh | null = null
+  private readonly activeServerCallCounts = new Map<string, number>()
+  private readonly permissionOperationQueues = new Map<string, Promise<void>>()
+  private readonly liveSnapshotExpiries = new Map<string, number>()
 
   constructor(
     agentSettings: Pick<AgentSettingsPort, 'getAcpAgents' | 'getAgentMcpSelections'>,
@@ -424,7 +430,90 @@ export class ToolManager {
     return this.serverManager.getRunningClients()
   }
 
-  public async checkPluginRuntimePermissions(serverName: string): Promise<unknown> {
+  private beginServerCall(serverName: string): void {
+    this.activeServerCallCounts.set(
+      serverName,
+      (this.activeServerCallCounts.get(serverName) ?? 0) + 1
+    )
+  }
+
+  private endServerCall(serverName: string): void {
+    const next = (this.activeServerCallCounts.get(serverName) ?? 0) - 1
+    if (next <= 0) {
+      this.activeServerCallCounts.delete(serverName)
+    } else {
+      this.activeServerCallCounts.set(serverName, next)
+    }
+  }
+
+  private hasActiveServerCalls(serverName: string): boolean {
+    return (this.activeServerCallCounts.get(serverName) ?? 0) > 0
+  }
+
+  private recordLiveSnapshot(serverName: string, structuredContent: unknown): void {
+    if (
+      !structuredContent ||
+      typeof structuredContent !== 'object' ||
+      Array.isArray(structuredContent)
+    ) {
+      return
+    }
+    const snapshotId = (structuredContent as Record<string, unknown>).snapshot_id
+    if (typeof snapshotId === 'string' && snapshotId.length > 0) {
+      this.liveSnapshotExpiries.set(serverName, Date.now() + FREEFALL_SNAPSHOT_TTL_MS)
+    }
+  }
+
+  private hasLiveSnapshot(serverName: string): boolean {
+    const expiresAt = this.liveSnapshotExpiries.get(serverName)
+    if (expiresAt === undefined) {
+      return false
+    }
+    if (expiresAt <= Date.now()) {
+      this.liveSnapshotExpiries.delete(serverName)
+      return false
+    }
+    return true
+  }
+
+  private async stopIdlePluginServer(serverName: string): Promise<void> {
+    if (!this.pluginOwnership.stopServer) {
+      return
+    }
+    await this.pluginOwnership.stopServer(serverName)
+    this.liveSnapshotExpiries.delete(serverName)
+  }
+
+  public async checkPluginRuntimePermissions(
+    serverName: string,
+    options?: { fresh?: boolean }
+  ): Promise<unknown> {
+    return await this.runPluginRuntimePermissionTool(
+      serverName,
+      'check_permissions',
+      { prompt: false },
+      { fresh: options?.fresh ?? false }
+    )
+  }
+
+  public async requestPluginRuntimePermission(
+    serverName: string,
+    permission: FreefallPermissionKey
+  ): Promise<unknown> {
+    return await this.runPluginRuntimePermissionTool(
+      serverName,
+      'request_permissions',
+      { permission },
+      { fresh: false }
+    )
+  }
+
+  private async runPluginRuntimePermissionTool(
+    serverName: string,
+    toolName: 'check_permissions' | 'request_permissions',
+    args: Record<string, unknown>,
+    options?: { fresh?: boolean }
+  ): Promise<unknown> {
     if (!this.pluginOwnership.ownsServer(serverName)) {
       throw new Error(`MCP server "${serverName}" is not owned by a plugin runtime`)
     }
@@ -432,27 +521,77 @@ export class ToolManager {
       throw new Error(`Plugin runtime server "${serverName}" is not available`)
     }
 
-    await this.pluginOwnership.ensureRunning(serverName, 'runtime-test')
-    if (!this.pluginOwnership.isServerAvailable(serverName)) {
-      throw new Error(`Plugin runtime server "${serverName}" is no longer available`)
+    const previous = this.permissionOperationQueues.get(serverName) ?? Promise.resolve()
+    let releaseQueue = () => {}
+    const current = new Promise<void>((resolve) => {
+      releaseQueue = resolve
+    })
+    const queueTail = previous.then(() => current)
+    this.permissionOperationQueues.set(serverName, queueTail)
+
+    await previous
+    try {
+      if (!this.pluginOwnership.isServerAvailable(serverName)) {
+        throw new Error(`Plugin runtime server "${serverName}" is not available`)
+      }
+
+      const wasRunningBefore = Boolean(this.serverManager.getClient(serverName))
+      if (!wasRunningBefore) {
+        this.liveSnapshotExpiries.delete(serverName)
+      }
+      const canRestartIdleHelper =
+        !this.hasActiveServerCalls(serverName) && !this.hasLiveSnapshot(serverName)
+      const shouldFreshRestart = Boolean(options?.fresh) && canRestartIdleHelper
+
+      // macOS caches Screen Recording and Input Monitoring TCC status per process; restart only on explicit fresh probes when no live snapshot is active.
+      if (shouldFreshRestart && wasRunningBefore) {
+        await this.stopIdlePluginServer(serverName)
+      }
+
+      try {
+        await this.pluginOwnership.ensureRunning(serverName, 'runtime-test')
+        if (!this.pluginOwnership.isServerAvailable(serverName)) {
+          throw new Error(`Plugin runtime server "${serverName}" is no longer available`)
+        }
+        const client = this.serverManager.getClient(serverName)
+        if (!client) {
+          throw new Error(`Plugin runtime server "${serverName}" has no running client`)
+        }
+        const signal = AbortSignal.timeout(PLUGIN_RUNTIME_DIAGNOSTIC_TIMEOUT_MS)
+        const catalogTool = this.getCatalogTool(serverName, toolName)
+        await this.verifyCatalogTool(client, catalogTool, signal)
+        const result = await client.callTool(toolName, args, { signal })
+        if (result.isError) {
+          const detail = result.content
+            ?.filter((item): item is MCPTextContent => item.type === 'text')
+            .map((item) => item.text)
+            .filter(Boolean)
+            .join('; ')
+          throw new Error(detail || `Plugin runtime server "${serverName}" permission check failed`)
+        }
+        return result
+      } finally {
+        if (
+          (shouldFreshRestart || !wasRunningBefore) &&
+          !this.hasActiveServerCalls(serverName) &&
+          !this.hasLiveSnapshot(serverName) &&
+          this.pluginOwnership.stopServer &&
+          this.serverManager.getClient(serverName)
+        ) {
+          await this.stopIdlePluginServer(serverName).catch((error) => {
+            logger.warn(
+              `[MCP] Failed to stop idle plugin runtime "${serverName}" after ${toolName}:`,
+              error
+            )
+          })
+        }
+      }
+    } finally {
+      releaseQueue()
+      if (this.permissionOperationQueues.get(serverName) === queueTail) {
+        this.permissionOperationQueues.delete(serverName)
+      }
     }
-    const client = this.serverManager.getClient(serverName)
-    if (!client) {
-      throw new Error(`Plugin runtime server "${serverName}" has no running client`)
-    }
-    const signal = AbortSignal.timeout(PLUGIN_RUNTIME_DIAGNOSTIC_TIMEOUT_MS)
-    const catalogTool = this.getCatalogTool(serverName, 'check_permissions')
-    await this.verifyCatalogTool(client, catalogTool, signal)
-    const result = await client.callTool('check_permissions', { prompt: false }, { signal })
-    if (result.isError) {
-      const detail = result.content
-        ?.filter((item): item is MCPTextContent => item.type === 'text')
-        .map((item) => item.text)
-        .filter(Boolean)
-        .join('; ')
-      throw new Error(detail || `Plugin runtime server "${serverName}" permission check failed`)
-    }
-    return result
   }
 
   public async getAllToolDefinitions(
@@ -829,6 +968,7 @@ export class ToolManager {
     let previewTerminalNotified = false
     let dispatchBoundaryFailed = false
     let dispatchCommitted = false
+    let activeCallServerName: string | null = null
     try {
       access?.signal?.throwIfAborted()
       const finalName = toolCall.function.name
@@ -1008,6 +1148,8 @@ export class ToolManager {
           access?.throwPreDispatchErrors
         )
       }
+      this.beginServerCall(toolServerName)
+      activeCallServerName = toolServerName
       const targetClient = await this.resolveToolClient(targetInfo, access?.signal)
       access?.signal?.throwIfAborted()
       // Starting an on-demand server invalidates the registry before the first call.
@@ -1112,6 +1254,9 @@ export class ToolManager {
         ...(computerUseScope ? { computerUseScope } : {}),
         toolDefinition: currentTarget.catalogTool
       })
+      if (ownerPluginId === FREEFALL_PLUGIN_ID && result.isError !== true) {
+        this.recordLiveSnapshot(toolServerName, result.structuredContent)
+      }
       const formattedResponse = this.formatToolResponse(toolCall.id, result)
       const mcpResult = currentTarget.catalogTool
         ? createPersistedMcpToolResult({
@@ -1198,6 +1343,10 @@ export class ToolManager {
         toolCallId: toolCall.id,
         content: `Error: Failed to execute tool '${toolCall.function.name}': ${errorMessage}`,
         isError: true
+      }
+    } finally {
+      if (activeCallServerName) {
+        this.endServerCall(activeCallServerName)
       }
     }
   }
@@ -1415,6 +1564,8 @@ export class ToolManager {
       }
       return
     }
+    // Hold an activity slot before the parent click releases its own so a fresh permission probe cannot stop the helper mid-preview.
+    this.beginServerCall(input.client.serverName)
     void this.captureComputerUsePreviewSnapshot(input.client, snapshotCall, input.signal, scope)
   }
 
@@ -1468,6 +1619,8 @@ export class ToolManager {
       if (started) {
         this.notifyComputerUsePreview('failed', call, error)
       }
+    } finally {
+      this.endServerCall(client.serverName)
     }
   }
 

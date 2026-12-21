@@ -35,6 +35,7 @@ import {
 } from '@shared/types/mcp'
 import type { ToolCallImagePreview } from '@shared/types/core/mcp'
 import type { ProviderRuntimePort } from '@shared/types/provider'
+import type { FreefallPermissionKey } from '@shared/freefallPermissions'
 import { ServerManager } from './serverManager'
 import type { McpClient as RuntimeMcpClient } from './mcpClient'
 import { ToolManager, type ComputerUsePreviewObserver } from './toolManager'
@@ -285,7 +286,8 @@ export class McpService implements McpServicePort {
         getAvailableToolServerNames: () =>
           this.pluginRuntimeSupervisor.getAvailableToolServerNames(),
         ensureRunning: (serverName, reason) =>
-          this.pluginRuntimeSupervisor.ensureRunning(serverName, reason)
+          this.pluginRuntimeSupervisor.ensureRunning(serverName, reason),
+        stopServer: (serverName) => this.pluginRuntimeSupervisor.requestExternalStop(serverName)
       },
       computerUsePreviewObserver
     )
@@ -1438,8 +1440,18 @@ export class McpService implements McpServicePort {
     }
   }
 
-  async checkPluginRuntimePermissions(serverName: string): Promise<unknown> {
-    return await this.toolManager.checkPluginRuntimePermissions(serverName)
+  async checkPluginRuntimePermissions(
+    serverName: string,
+    options?: { fresh?: boolean }
+  ): Promise<unknown> {
+    return await this.toolManager.checkPluginRuntimePermissions(serverName, options)
+  }
+
+  async requestPluginRuntimePermission(
+    serverName: string,
+    permission: FreefallPermissionKey
+  ): Promise<unknown> {
+    return await this.toolManager.requestPluginRuntimePermission(serverName, permission)
   }
 
   async handleSamplingRequest(request: McpSamplingRequestPayload): Promise<McpSamplingDecision> {

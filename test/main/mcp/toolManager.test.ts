@@ -119,6 +119,7 @@ describe('ToolManager', () => {
         }
       }>
       ensureRunning?: (serverName: string, reason: PluginRuntimeStartReason) => Promise<void>
+      stopServer?: (serverName: string) => Promise<void>
       unavailableServers?: Set<string>
       publishEvent?: ReturnType<typeof vi.fn>
     } = {},
@@ -148,7 +149,8 @@ describe('ToolManager', () => {
           runtime.ensureRunning ??
           (async (serverName) => {
             throw new Error(`Unexpected runtime start for ${serverName}`)
-          })
+          }),
+        ...(runtime.stopServer ? { stopServer: runtime.stopServer } : {})
       },
       computerUsePreviewObserver,
       resolveCachedImageDataUrl
@@ -456,6 +458,405 @@ describe('ToolManager', () => {
     await expect(unowned.checkPluginRuntimePermissions('manual-server')).rejects.toThrow(
       'is not owned by a plugin runtime'
     )
+  })
+
+  it('restarts an idle helper on fresh permission checks and supports requestPluginRuntimePermission', async () => {
+    const serverName = 'freefall'
+    const events: string[] = []
+    const checkTool = {
+      name: 'check_permissions',
+      description: 'Check permissions',
+      inputSchema: { type: 'object', properties: {}, required: [] }
+    }
+    const requestTool = {
+      name: 'request_permissions',
+      description: 'Request permissions',
+      inputSchema: {
+        type: 'object',
+        properties: { permission: { type: 'string' } },
+        required: ['permission']
+      }
+    }
+    const staleClient = createClient(serverName, [checkTool, requestTool])
+    const freshClient = createClient(serverName, [checkTool, requestTool])
+    freshClient.callTool.mockImplementation(async (name: string) => ({
+      structuredContent: {
+        accessibility: true,
+        screen_recording: name === 'check_permissions',
+        input_monitoring: true
+      },
+      content: [],
+      isError: false
+    }))
+    let activeClient: ReturnType<typeof createClient> | undefined = staleClient
+    const serverManager = createServerManager([staleClient])
+    serverManager.getClient.mockImplementation((name: string) =>
+      name === serverName ? activeClient : undefined
+    )
+    const ensureRunning = vi.fn().mockImplementation(async () => {
+      events.push('ensureRunning')
+      activeClient = freshClient
+    })
+    const stopServer = vi.fn().mockImplementation(async () => {
+      events.push('stopServer')
+      activeClient = undefined
+    })
+
+    const manager = createToolManager(
+      createProviderSettings(serverName),
+      serverManager,
+      { [serverName]: FREEFALL_PLUGIN_ID },
+      {
+        ensureRunning,
+        stopServer,
+        catalogs: [
+          {
+            pluginId: FREEFALL_PLUGIN_ID,
+            serverName,
+            displayName: 'Freefall',
+            toolCatalog: { version: '1.0.0', tools: [checkTool, requestTool] }
+          }
+        ]
+      }
+    )
+
+    await expect(
+      manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    ).resolves.toMatchObject({
+      structuredContent: {
+        accessibility: true,
+        screen_recording: true,
+        input_monitoring: true
+      }
+    })
+    expect(events).toEqual(['stopServer', 'ensureRunning', 'stopServer'])
+
+    events.length = 0
+    await expect(
+      manager.requestPluginRuntimePermission(serverName, 'screen_recording')
+    ).resolves.toMatchObject({
+      structuredContent: { accessibility: true, input_monitoring: true }
+    })
+    expect(freshClient.callTool).toHaveBeenCalledWith(
+      'request_permissions',
+      { permission: 'screen_recording' },
+      { signal: expect.any(AbortSignal) }
+    )
+    expect(events).toEqual(['ensureRunning', 'stopServer'])
+  })
+
+  it('does not stop a plugin server while another tool call is active', async () => {
+    const serverName = 'freefall'
+    const inFlight = deferred<{ content: string; isError: boolean }>()
+    const listAppsTool = {
+      name: 'list_apps',
+      description: 'List apps',
+      inputSchema: { type: 'object', properties: {}, required: [] }
+    }
+    const checkTool = {
+      name: 'check_permissions',
+      description: 'Check permissions',
+      inputSchema: { type: 'object', properties: {}, required: [] }
+    }
+    const liveClient = createClient(serverName, [listAppsTool, checkTool])
+    liveClient.callTool.mockImplementation((name: string) => {
+      if (name === 'list_apps') {
+        return inFlight.promise
+      }
+      return Promise.resolve({
+        structuredContent: { accessibility: true, screen_recording: true, input_monitoring: true },
+        content: [],
+        isError: false
+      })
+    })
+    const serverManager = createServerManager([liveClient])
+    const stopServer = vi.fn().mockResolvedValue(undefined)
+    registerPluginToolPolicy({
+      pluginId: TOOL_POLICY_PLUGIN_ID,
+      serverId: serverName,
+      tools: { list_apps: 'allow', check_permissions: 'allow' },
+      enabled: true
+    })
+
+    const manager = createToolManager(
+      createProviderSettings(serverName),
+      serverManager,
+      { [serverName]: FREEFALL_PLUGIN_ID },
+      {
+        ensureRunning: vi.fn().mockResolvedValue(undefined),
+        stopServer,
+        catalogs: [
+          {
+            pluginId: FREEFALL_PLUGIN_ID,
+            serverName,
+            displayName: 'Freefall',
+            toolCatalog: { version: '1.0.0', tools: [listAppsTool, checkTool] }
+          }
+        ]
+      }
+    )
+
+    const activeCall = manager.callTool({
+      id: 'call-active',
+      type: 'function',
+      function: { name: 'list_apps', arguments: '{}' }
+    })
+    await vi.waitFor(() => {
+      expect(liveClient.callTool).toHaveBeenCalledWith(
+        'list_apps',
+        {},
+        expect.objectContaining({ toolDefinition: listAppsTool })
+      )
+    })
+
+    await manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    expect(stopServer).not.toHaveBeenCalled()
+
+    inFlight.resolve({ content: 'ok', isError: false })
+    await activeCall
+  })
+
+  it('serializes concurrent fresh permission checks on the same server', async () => {
+    const serverName = 'freefall'
+    const firstCall = deferred<{
+      structuredContent: Record<string, boolean>
+      content: unknown[]
+      isError: boolean
+    }>()
+    const checkTool = {
+      name: 'check_permissions',
+      description: 'Check permissions',
+      inputSchema: { type: 'object', properties: {}, required: [] }
+    }
+    const client = createClient(serverName, [checkTool])
+    let callCount = 0
+    client.callTool.mockImplementation(() => {
+      callCount += 1
+      if (callCount === 1) {
+        return firstCall.promise
+      }
+      return Promise.resolve({
+        structuredContent: { accessibility: true, screen_recording: true, input_monitoring: true },
+        content: [],
+        isError: false
+      })
+    })
+    let running = false
+    const serverManager = createServerManager([])
+    serverManager.getClient.mockImplementation((name: string) =>
+      name === serverName && running ? client : undefined
+    )
+    const ensureRunning = vi.fn().mockImplementation(async () => {
+      running = true
+    })
+    const stopServer = vi.fn().mockImplementation(async () => {
+      running = false
+    })
+
+    const manager = createToolManager(
+      createProviderSettings(serverName),
+      serverManager,
+      { [serverName]: FREEFALL_PLUGIN_ID },
+      {
+        ensureRunning,
+        stopServer,
+        catalogs: [
+          {
+            pluginId: FREEFALL_PLUGIN_ID,
+            serverName,
+            displayName: 'Freefall',
+            toolCatalog: { version: '1.0.0', tools: [checkTool] }
+          }
+        ]
+      }
+    )
+
+    const p1 = manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    const p2 = manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    await vi.waitFor(() => {
+      expect(client.callTool).toHaveBeenCalledTimes(1)
+    })
+    expect(stopServer).not.toHaveBeenCalled()
+
+    firstCall.resolve({
+      structuredContent: { accessibility: false, screen_recording: true, input_monitoring: false },
+      content: [],
+      isError: false
+    })
+    await expect(p1).resolves.toMatchObject({
+      structuredContent: { accessibility: false, screen_recording: true }
+    })
+    await expect(p2).resolves.toMatchObject({
+      structuredContent: { accessibility: true, screen_recording: true }
+    })
+    expect(stopServer).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves a live Freefall snapshot across observe -> permission check -> click', async () => {
+    const serverName = 'freefall'
+    const observeTool = {
+      name: 'get_window_state',
+      description: 'Inspect window',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pid: { type: 'integer' },
+          window_id: { type: 'integer' },
+          include_screenshot: { type: 'boolean' }
+        },
+        required: ['pid', 'window_id']
+      }
+    }
+    const clickTool = {
+      name: 'click',
+      description: 'Click window',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pid: { type: 'integer' },
+          window_id: { type: 'integer' },
+          snapshot_id: { type: 'string' },
+          x: { type: 'integer' },
+          y: { type: 'integer' }
+        },
+        required: ['pid', 'window_id', 'snapshot_id', 'x', 'y']
+      }
+    }
+    const checkTool = {
+      name: 'check_permissions',
+      description: 'Check permissions',
+      inputSchema: { type: 'object', properties: {}, required: [] }
+    }
+    const tools = [observeTool, clickTool, checkTool]
+
+    // Simulate Freefall's in-process snapshot table, which is lost if the helper restarts.
+    let activeSnapshots = new Set<string>()
+    let liveClient: ReturnType<typeof createClient> | undefined
+
+    const createStatefulHelper = () => {
+      const helper = createClient(serverName, tools)
+      helper.callTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'get_window_state') {
+          activeSnapshots.add('s12345678')
+          return {
+            structuredContent: {
+              pid: args.pid,
+              window_id: args.window_id,
+              snapshot_id: 's12345678',
+              width: 400,
+              height: 300
+            },
+            content: [{ type: 'text', text: '{"snapshot_id":"s12345678"}' }],
+            isError: false
+          }
+        }
+        if (name === 'check_permissions') {
+          return {
+            structuredContent: {
+              accessibility: true,
+              screen_recording: true,
+              input_monitoring: true
+            },
+            content: [],
+            isError: false
+          }
+        }
+        if (name === 'click') {
+          if (!activeSnapshots.has(String(args.snapshot_id))) {
+            return {
+              content: [{ type: 'text', text: 'Computer Use failed (staleSnapshot).' }],
+              isError: true
+            }
+          }
+          activeSnapshots.delete(String(args.snapshot_id))
+          return {
+            structuredContent: {
+              pid: args.pid,
+              window_id: args.window_id,
+              delivery: { status: 'posted', delivered_count: 1 }
+            },
+            content: [{ type: 'text', text: '{"delivery":{"status":"posted"}}' }],
+            isError: false
+          }
+        }
+        throw new Error(`Unexpected tool ${name}`)
+      })
+      return helper
+    }
+
+    const serverManager = createServerManager([])
+    serverManager.getClient.mockImplementation((name: string) =>
+      name === serverName ? liveClient : undefined
+    )
+    const ensureRunning = vi.fn().mockImplementation(async () => {
+      liveClient ??= createStatefulHelper()
+    })
+    const stopServer = vi.fn().mockImplementation(async () => {
+      liveClient = undefined
+      activeSnapshots = new Set<string>()
+    })
+    registerPluginToolPolicy({
+      pluginId: TOOL_POLICY_PLUGIN_ID,
+      serverId: serverName,
+      tools: { get_window_state: 'allow', click: 'allow', check_permissions: 'allow' },
+      enabled: true
+    })
+
+    const manager = createToolManager(
+      createProviderSettings(serverName),
+      serverManager,
+      { [serverName]: FREEFALL_PLUGIN_ID },
+      {
+        ensureRunning,
+        stopServer,
+        catalogs: [
+          {
+            pluginId: FREEFALL_PLUGIN_ID,
+            serverName,
+            displayName: 'Freefall',
+            toolCatalog: { version: '1.0.0', tools }
+          }
+        ]
+      }
+    )
+
+    const observed = await manager.callTool({
+      id: 'call-observe',
+      type: 'function',
+      function: {
+        name: 'get_window_state',
+        arguments: JSON.stringify({ pid: 42, window_id: 7, include_screenshot: true })
+      }
+    })
+    expect(observed.isError).toBe(false)
+
+    // Both default automatic probes and explicit fresh checks must keep the live snapshot intact.
+    await expect(manager.checkPluginRuntimePermissions(serverName)).resolves.toMatchObject({
+      structuredContent: { accessibility: true, screen_recording: true, input_monitoring: true }
+    })
+    await expect(
+      manager.checkPluginRuntimePermissions(serverName, { fresh: true })
+    ).resolves.toMatchObject({
+      structuredContent: { accessibility: true, screen_recording: true, input_monitoring: true }
+    })
+    expect(stopServer).not.toHaveBeenCalled()
+
+    const clicked = await manager.callTool({
+      id: 'call-click',
+      type: 'function',
+      function: {
+        name: 'click',
+        arguments: JSON.stringify({
+          pid: 42,
+          window_id: 7,
+          snapshot_id: 's12345678',
+          x: 10,
+          y: 20
+        })
+      }
+    })
+    expect(clicked.isError).toBe(false)
+    expect(stopServer).not.toHaveBeenCalled()
   })
 
   it.each([false, true])(
