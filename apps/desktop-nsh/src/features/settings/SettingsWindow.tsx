@@ -73,7 +73,13 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
         id: 'agents',
         titleKey: 'routes.settings-deepchat-agents',
         icon: 'bot',
-        keywords: ['agent', 'acp', '智能体']
+        keywords: ['agent', 'deepchat', '智能体']
+      },
+      {
+        id: 'acp',
+        titleKey: 'routes.settings-acp',
+        icon: 'shield-check',
+        keywords: ['acp', 'agent client protocol', 'cli']
       },
       {
         id: 'dashboard',
