@@ -85,6 +85,7 @@ import bf16Icon from '@/assets/llm-icons/bf16.svg?url'
 import kunavoIcon from '@/assets/llm-icons/kunavo.svg?url'
 import hopbaseIcon from '@/assets/llm-icons/hopbase.svg?url'
 import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
+import beatapiIcon from '@/assets/llm-icons/beatapi.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -280,6 +281,7 @@ export const modelIcons = {
   kunavo: kunavoIcon,
   hopbase: hopbaseIcon,
   scrokroad: scrokroadIcon,
+  beatapi: beatapiIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -350,7 +352,7 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
   }
 
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
-    key === 'infer' || key === 'bf16'
+    key === 'infer' || key === 'bf16' || key === 'beatapi'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
       : normalizedSource.includes(key)
   )
@@ -412,7 +414,8 @@ const monoIconUrls = new Set<string>([
   amdIcon,
   apimartIcon,
   anonrouterIcon,
-  amuxaiIcon
+  amuxaiIcon,
+  beatapiIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)

@@ -107,6 +107,25 @@ describe('ModelIcon', () => {
     expect(quantSuffix.get('img').attributes('alt')).toBe('default')
   })
 
+  it('gives BeatAPI its monochrome mark only for exact or beatapi/ prefixed ids', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const beatapiIcon = (await import('@/assets/llm-icons/beatapi.svg?url')).default
+    const deepseekIcon = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
+    const claudeIcon = (await import('@/assets/llm-icons/claude-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'beatapi', isDark: true } })
+    const router = mount(ModelIcon, { props: { modelId: 'beatapi/auto' } })
+    const deepseekModel = mount(ModelIcon, { props: { modelId: 'deepseek-v4.1-flash' } })
+    const claudeModel = mount(ModelIcon, { props: { modelId: 'claude-sonnet-5-5' } })
+    const substringModel = mount(ModelIcon, { props: { modelId: 'example-beatapi-model' } })
+
+    expect(provider.get('img').attributes('src')).toBe(beatapiIcon)
+    expect(provider.get('img').classes()).toContain('invert')
+    expect(router.get('img').attributes('src')).toBe(beatapiIcon)
+    expect(deepseekModel.get('img').attributes('src')).toBe(deepseekIcon)
+    expect(claudeModel.get('img').attributes('src')).toBe(claudeIcon)
+    expect(substringModel.get('img').attributes('alt')).toBe('default')
+  })
+
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default
