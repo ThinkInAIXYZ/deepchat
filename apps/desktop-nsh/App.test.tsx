@@ -21,18 +21,19 @@ test('creates a chat session, preserves per-session drafts, and sends a message 
 test('opens multi-window settings and toggles workspace panel and command palette', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
-  // Open settings window (shared NSH engine!)
-  await app.press('id:titlebar-settings-btn')
+  // Open settings window from sidebar footer gear (shared NSH engine!)
+  await app.press('id:sidebar-settings-btn')
   await app.waitUntil(() => app.windowIds().includes('settings'))
   expect(app.windowIds().includes('settings')).toBe(true)
 
-  // Open command palette and execute a command (closes the modal cleanly)
-  await app.press('id:titlebar-palette-btn')
+  // Open Spotlight / command palette from sidebar search and toggle workspace panel
+  await app.press('id:sidebar-search-btn')
   await app.waitUntil(() => app.shows('id:global-command-palette'))
-  await app.press('text:Toggle Workspace Panel')
+  await app.press('id:global-command-palette >> text:Workspace')
   await app.waitUntil(() => !app.shows('id:global-command-palette'))
+  await app.waitUntil(() => app.shows('id:chat-side-panel'))
 
-  // Toggle sidebar after modal closes
+  // Toggle sidebar collapse -> expands cleanly to compact icon rail
   await app.press('id:toggle-sidebar-btn')
   expect(app.windowIds().includes('main')).toBe(true)
 })
@@ -49,8 +50,8 @@ test('opens @ mention suggestions popover in composer', async () => {
 test('opens workspace side panel, inspects Code and Diff views, and creates a native terminal tab', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1280, height: 820 })
 
-  // Open workspace side panel
-  await app.press('id:titlebar-workspace-btn')
+  // Open workspace side panel from top-right folder-tree button on New Thread canvas
+  await app.press('id:new-thread-workspace-toggle')
   await app.waitUntil(() => app.shows('id:chat-side-panel'))
   await app.waitUntil(() => app.shows('id:workspace-file-tree'))
 
@@ -79,7 +80,7 @@ test('opens workspace side panel, inspects Code and Diff views, and creates a na
 test('opens settings window, navigates Providers and MCP, and guards unsaved edits', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
-  await app.press('id:titlebar-settings-btn')
+  await app.press('id:sidebar-settings-btn')
   await app.waitUntil(() => app.windowIds().includes('settings'))
   await app.waitUntil(() => app.shows('id:settings-window-root'))
 
@@ -123,10 +124,12 @@ test('opens Plugins & Skills Hub with platform gating and Tape Inspector timelin
   expect(app.texts().some((line) => line.includes('Freefall'))).toBe(true)
   expect(app.texts().some((line) => line.includes('DeepChat CUA'))).toBe(false)
 
-  // Close Plugins Hub and open Tape Inspector
+  // Close Plugins Hub and open Tape Inspector via Command Palette
   await app.keyboard.press('Escape')
   await app.waitUntil(() => !app.shows('id:plugins-hub-view'))
-  await app.press('id:titlebar-inspector-btn')
+  await app.press('id:sidebar-search-btn')
+  await app.waitUntil(() => app.shows('id:global-command-palette'))
+  await app.press('id:global-command-palette >> text:Tape Inspector')
   await app.waitUntil(() => app.shows('id:tape-inspector-panel'))
   await app.press('id:tape-entry-2')
   expect(app.texts().some((line) => line.includes('context.assembly'))).toBe(true)

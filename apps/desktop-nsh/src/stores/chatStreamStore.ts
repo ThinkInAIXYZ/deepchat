@@ -1,7 +1,14 @@
 import { computed, signal, type JSX } from 'nsh'
 import { coreStatus, createApprovalClient, createChatClient, createSessionClient } from '../api'
-import { activeSessionId, createNewSession, setSessionDraft } from './sessionStore'
-import { selectedModelId, selectedProviderId } from './modelCatalogStore'
+import {
+  activeSessionId,
+  createNewSession,
+  sessions,
+  setSessionDraft,
+  type SessionSummary
+} from './sessionStore'
+import { permissionMode, selectedModelId, selectedProviderId } from './modelCatalogStore'
+import { selectedAgentId, selectedProjectPath } from './projectStore'
 
 export type MessageBlockType =
   | 'content'
@@ -171,14 +178,46 @@ export async function sendChatMessage(
   if (!trimmed && attachments.length === 0) return
 
   let sessionId = activeSessionId()
+  let createdViaSessionsCreate = false
   if (!sessionId) {
-    const created = await createNewSession({
-      title: trimmed.slice(0, 36) || 'New Chat'
-    })
-    sessionId = created.id
+    if (coreStatus().state === 'ready') {
+      try {
+        const res = await createSessionClient().create({
+          agentId: selectedAgentId() || 'deepchat',
+          message: trimmed,
+          projectDir: selectedProjectPath() ?? undefined,
+          providerId: selectedProviderId() || undefined,
+          modelId: selectedModelId() || undefined,
+          permissionMode: permissionMode()
+        })
+        const created: SessionSummary = {
+          id: res.session.id,
+          title: res.session.title || trimmed.slice(0, 36) || 'New Chat',
+          agentId: res.session.agentId ?? (selectedAgentId() || 'deepchat'),
+          projectDir: res.session.projectDir ?? selectedProjectPath() ?? null,
+          isPinned: Boolean(res.session.isPinned),
+          updatedAt: res.session.updatedAt ?? Date.now(),
+          status: 'generating',
+          isGenerating: true
+        }
+        sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
+        activeSessionId.set(created.id)
+        sessionId = created.id
+        createdViaSessionsCreate = true
+      } catch (error) {
+        console.warn('[ChatStreamStore] sessions.create fallback:', error)
+      }
+    }
+    if (!sessionId) {
+      const created = await createNewSession({
+        title: trimmed.slice(0, 36) || 'New Chat'
+      })
+      sessionId = created.id
+    }
   }
 
   autoFollow.set(true)
+  setSessionDraft('__new__', '')
   setSessionDraft(sessionId, '')
 
   const userMsg: ChatMessageItem = {
@@ -212,6 +251,9 @@ export async function sendChatMessage(
   streamingSessionIds.update((m) => ({ ...m, [sessionId!]: true }))
 
   if (coreStatus().state === 'ready') {
+    if (createdViaSessionsCreate) {
+      return
+    }
     try {
       await createChatClient().sendMessage(sessionId, trimmed)
       return

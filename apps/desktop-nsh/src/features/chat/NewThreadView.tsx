@@ -1,0 +1,145 @@
+import { Image, Text, token, View } from 'nsh'
+import { Button as BaseButton } from 'nsh/base'
+import logoDark from '../../../assets/logo-dark.png'
+import {
+  enabledAgents,
+  isSelectedProjectUnavailable,
+  pickWorkspaceFolder,
+  projects,
+  selectedAgent,
+  selectedAgentId,
+  selectedProject,
+  selectedProjectPath,
+  selectProject
+} from '../../stores/projectStore'
+import { sidePanelOpen, toggleSidePanel } from '../../stores/uiLayoutStore'
+import { DropdownMenu, Icon, tr, type DropdownItem, type IconName } from '../../ui'
+import { ChatComposer } from '../composer/ChatComposer'
+
+/**
+ * Centered New Thread canvas matching DeepChat's NewThreadPage.vue 1:1:
+ * top-right workspace toggle, centered whale logo + headline, elevated composer card,
+ * and inline workspace + agent dropdown selectors underneath.
+ */
+export function NewThreadView() {
+  const workspaceMenuItems = (): DropdownItem[] => [
+    {
+      id: '__chats__',
+      label: tr('chat.sidebar.chats'),
+      icon: !selectedProjectPath() ? 'check' : 'message-square',
+      onSelect: () => selectProject(null)
+    },
+    ...projects().map((proj) => ({
+      id: proj.path,
+      label: proj.name,
+      icon: (selectedProjectPath() === proj.path ? 'check' : 'folder') as IconName,
+      onSelect: () => selectProject(proj.path)
+    })),
+    {
+      id: '__open_folder__',
+      label: tr('common.project.openFolder'),
+      icon: 'folder-open',
+      separatorBefore: true,
+      onSelect: () => {
+        void pickWorkspaceFolder()
+      }
+    }
+  ]
+
+  const agentMenuItems = (): DropdownItem[] =>
+    enabledAgents().map((agent) => ({
+      id: agent.id,
+      label: agent.name,
+      icon: (selectedAgentId() === agent.id ? 'check' : 'bot') as IconName,
+      onSelect: () => selectedAgentId.set(agent.id)
+    }))
+
+  return (
+    <View testID="new-thread-view" class="flex-1 relative bg-background">
+      <View class="absolute right-4 top-2.5 z-10">
+        <BaseButton
+          testID="new-thread-workspace-toggle"
+          accessibilityLabel={tr('chat.workspace.title')}
+          onPress={() => toggleSidePanel('workspace')}
+          class={
+            sidePanelOpen()
+              ? 'h-8 w-8 rounded-md items-center justify-center bg-accent'
+              : 'h-8 w-8 rounded-md items-center justify-center hover:bg-accent'
+          }
+        >
+          <Icon name="folder-tree" size={16} color={token('muted-foreground')} />
+        </BaseButton>
+      </View>
+
+      <View class="flex-1 items-center justify-center px-6 pb-12">
+        <View class="w-full items-center" style={{ maxWidth: 680 }}>
+          <Image src={logoDark} style={{ width: 38, height: 38 }} class="rounded-lg mb-3.5" />
+
+          <Text class="text-2xl font-semibold text-foreground mb-6">
+            {tr('chat.newThread.title')}
+          </Text>
+
+          <ChatComposer inset />
+
+          <View class="w-full mt-2 gap-1">
+            <View class="flex-row items-center gap-1">
+              <DropdownMenu
+                placement="bottom"
+                align="start"
+                items={workspaceMenuItems()}
+                trigger={
+                  <BaseButton
+                    testID="new-thread-project-trigger"
+                    class="h-7 px-2 rounded-md flex-row items-center gap-1.5 hover:bg-accent"
+                  >
+                    <Icon name="folder" size={14} color={token('muted-foreground')} />
+                    <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 200 }}>
+                      {selectedProject()?.name ?? tr('chat.sidebar.chats')}
+                    </Text>
+                    <If when={isSelectedProjectUnavailable()}>
+                      <Icon name="circle-alert" size={14} color={token('warning')} />
+                    </If>
+                    <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
+                  </BaseButton>
+                }
+              />
+
+              <DropdownMenu
+                placement="bottom"
+                align="start"
+                items={agentMenuItems()}
+                trigger={
+                  <BaseButton
+                    testID="new-thread-agent-selector"
+                    class="h-7 px-2 rounded-md flex-row items-center gap-1.5 hover:bg-accent"
+                  >
+                    <Image src={logoDark} style={{ width: 14, height: 14 }} class="rounded-sm" />
+                    <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 160 }}>
+                      {selectedAgent().name}
+                    </Text>
+                    <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
+                  </BaseButton>
+                }
+              />
+            </View>
+
+            <If when={isSelectedProjectUnavailable() && Boolean(selectedProjectPath())}>
+              <View class="flex-row items-center gap-2 px-2">
+                <Text class="text-xs text-muted-foreground">
+                  {tr('chat.input.workspaceUnavailableTooltip', {
+                    path: selectedProjectPath() ?? ''
+                  })}
+                </Text>
+                <BaseButton onPress={() => void pickWorkspaceFolder()}>
+                  <Text class="text-xs font-medium text-foreground">
+                    {tr('common.project.openFolder')}
+                  </Text>
+                </BaseButton>
+              </View>
+            </If>
+          </View>
+        </View>
+      </View>
+    </View>
+  )
+}

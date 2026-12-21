@@ -1,5 +1,6 @@
 import { colorScheme, setColorScheme, signal } from 'nsh'
 import { availableLocales, setLocale, type LocaleTag } from 'nsh/i18n'
+import { coreStatus, createConfigClient } from '../api'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 
@@ -15,6 +16,17 @@ export function applyThemePreference(pref: ThemePreference): void {
   setColorScheme(pref)
 }
 
+export function cycleThemePreference(): void {
+  const order: ThemePreference[] = ['system', 'light', 'dark']
+  const next = order[(order.indexOf(themePreference()) + 1) % order.length]
+  applyThemePreference(next)
+  if (coreStatus().state === 'ready') {
+    void createConfigClient()
+      .setTheme(next)
+      .catch(() => {})
+  }
+}
+
 export function isDarkAppearance(): boolean {
   return colorScheme() === 'dark'
 }
@@ -26,9 +38,30 @@ export function applyLocalePreference(locale: string | null): void {
     return
   }
   const available = availableLocales()
-  const resolved = available.includes(locale) ? locale : 'en-US'
+  const resolved = available.includes(locale)
+    ? locale
+    : (available.find((tag) => tag.toLowerCase().startsWith(locale.toLowerCase().split('-')[0])) ??
+      'en-US')
   setLocale(resolved as LocaleTag)
   currentLocale.set(resolved)
+}
+
+export async function hydrateAppearanceFromCore(): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  const configClient = createConfigClient()
+  const [langRes, themeRes] = await Promise.allSettled([
+    configClient.getLanguage(),
+    configClient.getTheme()
+  ])
+  if (langRes.status === 'fulfilled' && langRes.value) {
+    applyLocalePreference(langRes.value)
+  }
+  if (
+    themeRes.status === 'fulfilled' &&
+    (themeRes.value === 'system' || themeRes.value === 'light' || themeRes.value === 'dark')
+  ) {
+    applyThemePreference(themeRes.value)
+  }
 }
 
 export function openSettingsSection(section = 'common'): void {

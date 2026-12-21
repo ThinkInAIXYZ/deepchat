@@ -2,16 +2,24 @@ import { Picker, signal, View } from 'nsh'
 import { Input as BaseInput } from 'nsh/base'
 import { activeSessionId, getSessionDraft, setSessionDraft } from '../../stores/sessionStore'
 import { sendChatMessage, type PendingAttachment } from '../../stores/chatStreamStore'
+import { tr } from '../../ui'
 import { AttachmentShelf } from './AttachmentShelf'
 import { ComposerToolbar } from './ComposerToolbar'
 import { detectComposerTrigger, filterSuggestions, type ComposerSuggestionItem } from './extensions'
 import { SuggestionPopover } from './SuggestionPopover'
 
+export interface ChatComposerProps {
+  /** Optional horizontal constraint (defaults to full width inside container). */
+  maxWidth?: number
+  /** Compact outer padding when centered on NewThreadView. */
+  inset?: boolean
+}
+
 /**
- * Multi-line chat composer with IME composition guard (Enter while composing CJK text
- * NEVER accidentally sends), @ / suggestion triggers, per-session drafts, and attachments.
+ * Multi-line chat composer matching DeepChat's ChatInputBox.vue with IME composition guard,
+ * @ / suggestion triggers, per-session drafts, attachments, and compact inline toolbar.
  */
-export function ChatComposer() {
+export function ChatComposer(props: ChatComposerProps = {}) {
   const isComposing = signal(false)
   const attachments = signal<PendingAttachment[]>([])
   const highlightedIndex = signal(0)
@@ -67,57 +75,61 @@ export function ChatComposer() {
     }
   }
 
-  return (
-    <View class="px-4 pb-3 pt-1">
-      <SuggestionPopover
-        items={suggestions()}
-        highlightedIndex={highlightedIndex()}
-        onSelect={applySuggestion}
-      />
+  const wrapperClass = () => (props.inset ? 'w-full' : 'w-full px-6 pb-4 pt-1 items-center')
 
-      <View class="rounded-2xl border border-border bg-card">
-        <AttachmentShelf
-          attachments={attachments()}
-          onRemove={(id) => attachments.update((list) => list.filter((a) => a.id !== id))}
+  return (
+    <View class={wrapperClass()}>
+      <View class="w-full" style={props.maxWidth ? { maxWidth: props.maxWidth } : undefined}>
+        <SuggestionPopover
+          items={suggestions()}
+          highlightedIndex={highlightedIndex()}
+          onSelect={applySuggestion}
         />
 
-        <View class="px-3 pt-2.5 pb-1" style={{ minHeight: 56, maxHeight: 180 }}>
-          <BaseInput
-            testID="chat-composer-input"
-            multiline
-            value={text()}
-            placeholder="Ask DeepChat anything..."
-            submitBehavior="submit"
-            class="flex-1 text-sm text-foreground"
-            onChange={(ev) => updateText(ev.value)}
-            onCompositionChange={(ev) => isComposing.set(ev.composing)}
-            onPaste={(ev) => {
-              if (ev.files && ev.files.length > 0) {
-                attachments.update((prev) => [
-                  ...prev,
-                  ...ev.files.map((file, idx) => ({
-                    id: `paste-${Date.now()}-${idx}`,
-                    name: file.name || 'pasted-file',
-                    path: file.name || 'pasted-file',
-                    mimeType: file.type || 'application/octet-stream',
-                    size: file.size
-                  }))
-                ])
-              }
-            }}
-            onSubmit={() => {
-              if (!isComposing()) {
-                handleSend()
-              }
-            }}
+        <View class="rounded-2xl border border-input/70 bg-card overflow-hidden">
+          <AttachmentShelf
+            attachments={attachments()}
+            onRemove={(id) => attachments.update((list) => list.filter((a) => a.id !== id))}
+          />
+
+          <View class="px-3.5 pt-3 pb-1.5" style={{ minHeight: 62, maxHeight: 180 }}>
+            <BaseInput
+              testID="chat-composer-input"
+              multiline
+              value={text()}
+              placeholder={tr('chat.input.placeholder')}
+              submitBehavior="submit"
+              class="flex-1 text-sm text-foreground"
+              onChange={(ev) => updateText(ev.value)}
+              onCompositionChange={(ev) => isComposing.set(ev.composing)}
+              onPaste={(ev) => {
+                if (ev.files && ev.files.length > 0) {
+                  attachments.update((prev) => [
+                    ...prev,
+                    ...ev.files.map((file, idx) => ({
+                      id: `paste-${Date.now()}-${idx}`,
+                      name: file.name || 'pasted-file',
+                      path: file.name || 'pasted-file',
+                      mimeType: file.type || 'application/octet-stream',
+                      size: file.size
+                    }))
+                  ])
+                }
+              }}
+              onSubmit={() => {
+                if (!isComposing()) {
+                  handleSend()
+                }
+              }}
+            />
+          </View>
+
+          <ComposerToolbar
+            canSend={Boolean(text().trim() || attachments().length > 0)}
+            onAttachFile={() => void handleAttachFiles()}
+            onSend={handleSend}
           />
         </View>
-
-        <ComposerToolbar
-          canSend={Boolean(text().trim() || attachments().length > 0)}
-          onAttachFile={() => void handleAttachFiles()}
-          onSend={handleSend}
-        />
       </View>
     </View>
   )

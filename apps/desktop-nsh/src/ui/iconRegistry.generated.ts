@@ -8,6 +8,7 @@ import icon_arrow_right from '../../assets/icons/arrow-right.svg'
 import icon_arrow_up from '../../assets/icons/arrow-up.svg'
 import icon_at_sign from '../../assets/icons/at-sign.svg'
 import icon_bell from '../../assets/icons/bell.svg'
+import icon_blocks from '../../assets/icons/blocks.svg'
 import icon_book_open from '../../assets/icons/book-open.svg'
 import icon_bot from '../../assets/icons/bot.svg'
 import icon_brain from '../../assets/icons/brain.svg'
@@ -19,10 +20,12 @@ import icon_chevron_left from '../../assets/icons/chevron-left.svg'
 import icon_chevron_right from '../../assets/icons/chevron-right.svg'
 import icon_chevron_up from '../../assets/icons/chevron-up.svg'
 import icon_circle from '../../assets/icons/circle.svg'
+import icon_circle_alert from '../../assets/icons/circle-alert.svg'
 import icon_clock from '../../assets/icons/clock.svg'
 import icon_code from '../../assets/icons/code.svg'
 import icon_command from '../../assets/icons/command.svg'
 import icon_copy from '../../assets/icons/copy.svg'
+import icon_corner_up_left from '../../assets/icons/corner-up-left.svg'
 import icon_cpu from '../../assets/icons/cpu.svg'
 import icon_database from '../../assets/icons/database.svg'
 import icon_download from '../../assets/icons/download.svg'
@@ -36,7 +39,10 @@ import icon_file_diff from '../../assets/icons/file-diff.svg'
 import icon_file_text from '../../assets/icons/file-text.svg'
 import icon_filter from '../../assets/icons/filter.svg'
 import icon_folder from '../../assets/icons/folder.svg'
+import icon_folder_kanban from '../../assets/icons/folder-kanban.svg'
 import icon_folder_open from '../../assets/icons/folder-open.svg'
+import icon_folder_plus from '../../assets/icons/folder-plus.svg'
+import icon_folder_tree from '../../assets/icons/folder-tree.svg'
 import icon_git_branch from '../../assets/icons/git-branch.svg'
 import icon_globe from '../../assets/icons/globe.svg'
 import icon_hash from '../../assets/icons/hash.svg'
@@ -68,9 +74,12 @@ import icon_more_vertical from '../../assets/icons/more-vertical.svg'
 import icon_network from '../../assets/icons/network.svg'
 import icon_package from '../../assets/icons/package.svg'
 import icon_panel_left from '../../assets/icons/panel-left.svg'
+import icon_panel_left_close from '../../assets/icons/panel-left-close.svg'
+import icon_panel_left_open from '../../assets/icons/panel-left-open.svg'
 import icon_panel_right from '../../assets/icons/panel-right.svg'
 import icon_paperclip from '../../assets/icons/paperclip.svg'
 import icon_pause from '../../assets/icons/pause.svg'
+import icon_pencil from '../../assets/icons/pencil.svg'
 import icon_pin from '../../assets/icons/pin.svg'
 import icon_play from '../../assets/icons/play.svg'
 import icon_plug from '../../assets/icons/plug.svg'
@@ -79,15 +88,21 @@ import icon_puzzle from '../../assets/icons/puzzle.svg'
 import icon_refresh_cw from '../../assets/icons/refresh-cw.svg'
 import icon_rotate_ccw from '../../assets/icons/rotate-ccw.svg'
 import icon_save from '../../assets/icons/save.svg'
+import icon_scan_search from '../../assets/icons/scan-search.svg'
 import icon_search from '../../assets/icons/search.svg'
 import icon_send from '../../assets/icons/send.svg'
 import icon_server from '../../assets/icons/server.svg'
 import icon_settings from '../../assets/icons/settings.svg'
+import icon_share from '../../assets/icons/share.svg'
 import icon_share_2 from '../../assets/icons/share-2.svg'
 import icon_shield from '../../assets/icons/shield.svg'
+import icon_shield_alert from '../../assets/icons/shield-alert.svg'
+import icon_shield_check from '../../assets/icons/shield-check.svg'
 import icon_sliders from '../../assets/icons/sliders.svg'
+import icon_sliders_horizontal from '../../assets/icons/sliders-horizontal.svg'
 import icon_sparkles from '../../assets/icons/sparkles.svg'
 import icon_square from '../../assets/icons/square.svg'
+import icon_square_pen from '../../assets/icons/square-pen.svg'
 import icon_sun from '../../assets/icons/sun.svg'
 import icon_terminal from '../../assets/icons/terminal.svg'
 import icon_trash_2 from '../../assets/icons/trash-2.svg'
@@ -110,6 +125,7 @@ export const ICON_ASSETS = {
   'arrow-up': icon_arrow_up,
   'at-sign': icon_at_sign,
   'bell': icon_bell,
+  'blocks': icon_blocks,
   'book-open': icon_book_open,
   'bot': icon_bot,
   'brain': icon_brain,
@@ -121,10 +137,12 @@ export const ICON_ASSETS = {
   'chevron-right': icon_chevron_right,
   'chevron-up': icon_chevron_up,
   'circle': icon_circle,
+  'circle-alert': icon_circle_alert,
   'clock': icon_clock,
   'code': icon_code,
   'command': icon_command,
   'copy': icon_copy,
+  'corner-up-left': icon_corner_up_left,
   'cpu': icon_cpu,
   'database': icon_database,
   'download': icon_download,
@@ -138,7 +156,10 @@ export const ICON_ASSETS = {
   'file-text': icon_file_text,
   'filter': icon_filter,
   'folder': icon_folder,
+  'folder-kanban': icon_folder_kanban,
   'folder-open': icon_folder_open,
+  'folder-plus': icon_folder_plus,
+  'folder-tree': icon_folder_tree,
   'git-branch': icon_git_branch,
   'globe': icon_globe,
   'hash': icon_hash,
@@ -170,9 +191,12 @@ export const ICON_ASSETS = {
   'network': icon_network,
   'package': icon_package,
   'panel-left': icon_panel_left,
+  'panel-left-close': icon_panel_left_close,
+  'panel-left-open': icon_panel_left_open,
   'panel-right': icon_panel_right,
   'paperclip': icon_paperclip,
   'pause': icon_pause,
+  'pencil': icon_pencil,
   'pin': icon_pin,
   'play': icon_play,
   'plug': icon_plug,
@@ -181,15 +205,21 @@ export const ICON_ASSETS = {
   'refresh-cw': icon_refresh_cw,
   'rotate-ccw': icon_rotate_ccw,
   'save': icon_save,
+  'scan-search': icon_scan_search,
   'search': icon_search,
   'send': icon_send,
   'server': icon_server,
   'settings': icon_settings,
+  'share': icon_share,
   'share-2': icon_share_2,
   'shield': icon_shield,
+  'shield-alert': icon_shield_alert,
+  'shield-check': icon_shield_check,
   'sliders': icon_sliders,
+  'sliders-horizontal': icon_sliders_horizontal,
   'sparkles': icon_sparkles,
   'square': icon_square,
+  'square-pen': icon_square_pen,
   'sun': icon_sun,
   'terminal': icon_terminal,
   'trash-2': icon_trash_2,

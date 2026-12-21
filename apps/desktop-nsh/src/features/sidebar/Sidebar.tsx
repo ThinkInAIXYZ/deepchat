@@ -1,139 +1,480 @@
-import { List, signal, Text, View } from 'nsh'
+import { Scroll, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
-import { t } from 'nsh/i18n'
-import { coreStatus } from '../../api'
-import { openSettingsSection } from '../../stores/app'
+import { cycleThemePreference, openSettingsSection, themePreference } from '../../stores/app'
+import { loadSessionMessages } from '../../stores/chatStreamStore'
+import {
+  defaultChatWorkspacePath,
+  enabledAgents,
+  filterAgentId,
+  openWorkspaceDirectory,
+  pickWorkspaceFolder
+} from '../../stores/projectStore'
 import {
   activeSessionId,
-  createNewSession,
+  chatSectionSessions,
   deleteSession,
-  filteredSessions,
+  pinnedSessions,
   renameSession,
   selectSession,
-  sessionSearchQuery,
+  sidebarGroupMode,
+  startNewThread,
   togglePinSession,
+  workspaceGroups,
   type SessionSummary
 } from '../../stores/sessionStore'
-import { loadSessionMessages } from '../../stores/chatStreamStore'
-import { pluginsHubOpen } from '../../stores/uiLayoutStore'
-import { Button, ConfirmDialog, ContextMenu, Dialog, Icon, Input, StatusPill } from '../../ui'
+import {
+  commandPaletteOpen,
+  pluginsHubOpen,
+  sidebarOpen,
+  toggleSidebar
+} from '../../stores/uiLayoutStore'
+import {
+  Button,
+  ConfirmDialog,
+  ContextMenu,
+  Dialog,
+  DropdownMenu,
+  Icon,
+  Input,
+  tr,
+  type DropdownItem,
+  type IconName
+} from '../../ui'
+
+const INITIAL_CHAT_VISIBLE_COUNT = 5
 
 export function Sidebar() {
   const renameTarget = signal<SessionSummary | null>(null)
   const renameDraft = signal('')
   const deleteTarget = signal<SessionSummary | null>(null)
+  const chatExpanded = signal(false)
+  const expandedWorkspaces = signal<Record<string, boolean>>({})
 
-  const handleSelect = (session: SessionSummary) => {
+  const handleSelectSession = (session: SessionSummary) => {
     selectSession(session.id)
     void loadSessionMessages(session.id)
   }
 
+  const activeFilterLabel = () => {
+    const id = filterAgentId()
+    if (!id) return tr('chat.sidebar.allAgents')
+    return enabledAgents().find((a) => a.id === id)?.name ?? tr('chat.sidebar.allAgents')
+  }
+
+  const agentFilterItems = (): DropdownItem[] => [
+    {
+      id: '__all__',
+      label: tr('chat.sidebar.allAgents'),
+      icon: filterAgentId() === null ? 'check' : 'layers',
+      onSelect: () => filterAgentId.set(null)
+    },
+    ...enabledAgents().map((agent) => ({
+      id: agent.id,
+      label: agent.name,
+      icon: (filterAgentId() === agent.id ? 'check' : 'bot') as IconName,
+      onSelect: () => filterAgentId.set(agent.id)
+    }))
+  ]
+
+  const themeIconName = (): IconName => {
+    const mode = themePreference()
+    if (mode === 'light') return 'sun'
+    if (mode === 'dark') return 'moon'
+    return 'monitor'
+  }
+
+  const themeModeLabel = () => {
+    const mode = themePreference()
+    if (mode === 'light') return tr('settings.common.themeLight')
+    if (mode === 'dark') return tr('settings.common.themeDark')
+    return tr('settings.common.themeSystem')
+  }
+
+  const visibleChatSessions = () => {
+    const all = chatSectionSessions()
+    return chatExpanded() ? all : all.slice(0, INITIAL_CHAT_VISIBLE_COUNT)
+  }
+
+  const renderSessionRow = (session: SessionSummary) => {
+    const isActive = activeSessionId() === session.id
+    return (
+      <ContextMenu
+        items={[
+          {
+            id: 'pin',
+            label: session.isPinned ? tr('thread.actions.unpin') : tr('thread.actions.pin'),
+            icon: 'pin',
+            onSelect: () => {
+              void togglePinSession(session.id)
+            }
+          },
+          {
+            id: 'rename',
+            label: tr('thread.actions.rename'),
+            icon: 'pencil',
+            onSelect: () => {
+              renameTarget.set(session)
+              renameDraft.set(session.title)
+            }
+          },
+          {
+            id: 'delete',
+            label: tr('thread.actions.delete'),
+            icon: 'trash-2',
+            destructive: true,
+            separatorBefore: true,
+            onSelect: () => deleteTarget.set(session)
+          }
+        ]}
+      >
+        <BaseButton
+          testID={`session-row-${session.id}`}
+          selected={isActive}
+          onPress={() => handleSelectSession(session)}
+          class={
+            isActive
+              ? 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-sidebar-border bg-card mb-0.5'
+              : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-transparent hover:bg-sidebar-accent mb-0.5'
+          }
+        >
+          <Text
+            class={
+              isActive
+                ? 'text-sm font-medium text-foreground flex-1 truncate'
+                : 'text-sm text-sidebar-foreground flex-1 truncate'
+            }
+          >
+            {session.title}
+          </Text>
+          <If when={session.status === 'error'}>
+            <Icon name="circle-alert" size={15} color={token('destructive')} />
+          </If>
+          <If when={session.status !== 'error' && Boolean(session.isGenerating)}>
+            <Icon name="loader-2" size={14} color={token('muted-foreground')} />
+          </If>
+        </BaseButton>
+      </ContextMenu>
+    )
+  }
+
   return (
-    <View class="flex-1 bg-sidebar border-r border-sidebar-border">
-      <View class="p-3 gap-2 border-b border-sidebar-border">
-        <Button
-          testID="sidebar-new-chat-btn"
-          variant="primary"
-          size="md"
-          icon="plus"
-          label={t('common.newChat')}
-          onPress={() => {
-            void createNewSession()
-          }}
-        />
-        <Input
-          testID="sidebar-search-input"
-          value={sessionSearchQuery()}
-          placeholder="Search sessions..."
-          onChange={(v) => sessionSearchQuery.set(v)}
-        />
-      </View>
-
-      <View class="flex-1">
-        <List each={filteredSessions()} keyExtractor={(item) => item.id} class="flex-1 px-2 py-2">
-          {(item) => (
-            <ContextMenu
-              items={[
-                {
-                  id: 'pin',
-                  label: item().isPinned ? 'Unpin' : 'Pin',
-                  icon: 'pin',
-                  onSelect: () => {
-                    void togglePinSession(item().id)
-                  }
-                },
-                {
-                  id: 'rename',
-                  label: 'Rename',
-                  icon: 'edit-3',
-                  onSelect: () => {
-                    renameTarget.set(item())
-                    renameDraft.set(item().title)
-                  }
-                },
-                {
-                  id: 'delete',
-                  label: 'Delete',
-                  icon: 'trash-2',
-                  destructive: true,
-                  separatorBefore: true,
-                  onSelect: () => deleteTarget.set(item())
-                }
-              ]}
+    <View class="flex-1 bg-sidebar">
+      <If when={!sidebarOpen()}>
+        <View class="flex-1 items-center px-1.5 py-1 gap-1.5">
+          <BaseButton
+            testID="sidebar-new-chat-btn"
+            accessibilityLabel={tr('common.newChat')}
+            onPress={() => startNewThread()}
+            class="h-8 w-8 rounded-lg border border-sidebar-border bg-card items-center justify-center hover:bg-accent"
+          >
+            <Icon name="square-pen" size={15} color={token('foreground')} />
+          </BaseButton>
+          <BaseButton
+            testID="sidebar-search-btn"
+            accessibilityLabel={tr('chat.sidebar.searchCommand')}
+            onPress={() => commandPaletteOpen.set(true)}
+            class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
+          >
+            <Icon name="search" size={15} color={token('foreground')} />
+          </BaseButton>
+          <View class="flex-1" />
+          <View class="w-full items-center gap-1 border-t border-sidebar-border/70 pt-2 pb-1">
+            <BaseButton
+              testID="sidebar-plugins-btn"
+              accessibilityLabel={tr('routes.plugins')}
+              onPress={() => pluginsHubOpen.set(true)}
+              class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
             >
-              <BaseButton
-                testID={`session-row-${item().id}`}
-                selected={activeSessionId() === item().id}
-                onPress={() => handleSelect(item())}
-                class="w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-sidebar-accent selected:bg-sidebar-accent mb-0.5"
-              >
-                <View class="flex-row items-center gap-2 flex-1">
-                  <Icon name={item().isPinned ? 'pin' : 'message-square'} size={14} />
-                  <Text class="text-sm text-sidebar-foreground flex-1 truncate">
-                    {item().title}
-                  </Text>
-                </View>
-              </BaseButton>
-            </ContextMenu>
-          )}
-        </List>
-      </View>
-
-      <View class="p-2.5 border-t border-sidebar-border gap-2">
-        <StatusPill
-          status={coreStatus().state === 'ready' ? 'connected' : 'idle'}
-          label={coreStatus().state === 'ready' ? 'Core Connected' : `Core: ${coreStatus().state}`}
-        />
-        <View class="flex-row items-center justify-between gap-1">
-          <Button
-            testID="sidebar-plugins-btn"
-            variant="ghost"
-            size="sm"
-            icon="puzzle"
-            label="Plugins"
-            onPress={() => pluginsHubOpen.set(true)}
-          />
-          <Button
-            testID="sidebar-settings-btn"
-            variant="ghost"
-            size="sm"
-            icon="settings"
-            label={t('routes.settings')}
-            onPress={() => openSettingsSection('common')}
-          />
+              <Icon name="blocks" size={15} color={token('foreground')} />
+            </BaseButton>
+            <BaseButton
+              testID="sidebar-theme-btn"
+              accessibilityLabel={tr('chat.sidebar.themeToggle')}
+              onPress={cycleThemePreference}
+              class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
+            >
+              <Icon name={themeIconName()} size={15} color={token('muted-foreground')} />
+            </BaseButton>
+            <BaseButton
+              testID="toggle-sidebar-btn"
+              accessibilityLabel={tr('chat.sidebar.expandSidebar')}
+              onPress={toggleSidebar}
+              class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
+            >
+              <Icon name="panel-left-open" size={15} color={token('muted-foreground')} />
+            </BaseButton>
+            <BaseButton
+              testID="sidebar-settings-btn"
+              accessibilityLabel={tr('routes.settings')}
+              onPress={() => openSettingsSection('common')}
+              class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
+            >
+              <Icon name="settings" size={15} color={token('muted-foreground')} />
+            </BaseButton>
+          </View>
         </View>
-      </View>
+      </If>
+
+      <If when={sidebarOpen()}>
+        <View class="flex-1">
+          <View class="px-2.5 pb-2 pt-0.5 gap-1">
+            <DropdownMenu
+              align="start"
+              items={agentFilterItems()}
+              trigger={
+                <BaseButton
+                  testID="sidebar-agent-filter"
+                  class="h-8 w-full flex-row items-center justify-between px-2 rounded-lg hover:bg-sidebar-accent"
+                >
+                  <View class="flex-row items-center gap-2 flex-1">
+                    <Icon name="layers" size={15} color={token('muted-foreground')} />
+                    <Text class="text-sm font-medium text-sidebar-foreground truncate">
+                      {activeFilterLabel()}
+                    </Text>
+                  </View>
+                  <Icon name="chevron-down" size={13} color={token('muted-foreground')} />
+                </BaseButton>
+              }
+            />
+
+            <BaseButton
+              testID="sidebar-new-chat-btn"
+              onPress={() => startNewThread()}
+              class="h-9 w-full flex-row items-center gap-2 px-2.5 rounded-lg border border-input/70 bg-card hover:bg-accent"
+            >
+              <Icon name="square-pen" size={15} color={token('foreground')} />
+              <Text class="text-sm font-medium text-foreground">{tr('common.newChat')}</Text>
+            </BaseButton>
+
+            <BaseButton
+              testID="sidebar-search-btn"
+              onPress={() => commandPaletteOpen.set(true)}
+              class="h-8 w-full flex-row items-center gap-2 px-2.5 rounded-lg hover:bg-sidebar-accent"
+            >
+              <Icon name="search" size={15} color={token('foreground')} />
+              <Text class="text-sm text-sidebar-foreground">
+                {tr('chat.sidebar.searchCommand')}
+              </Text>
+            </BaseButton>
+          </View>
+
+          <Scroll class="flex-1 px-2.5">
+            <View class="pb-3">
+              <If when={pinnedSessions().length > 0}>
+                <View class="mt-2">
+                  <Text class="px-2 py-1 text-xs font-semibold text-muted-foreground">
+                    {tr('chat.sidebar.pinned')}
+                  </Text>
+                  <Each of={pinnedSessions()}>{(item) => renderSessionRow(item())}</Each>
+                </View>
+              </If>
+
+              <View class="mt-2">
+                <View class="flex-row items-center justify-between px-2 py-1.5">
+                  <Text class="text-xs font-semibold text-muted-foreground">
+                    {tr('chat.sidebar.chatSection')}
+                  </Text>
+                  <BaseButton
+                    testID="sidebar-chat-new-btn"
+                    accessibilityLabel={tr('common.newChat')}
+                    onPress={() => startNewThread(defaultChatWorkspacePath() || null)}
+                    class="h-6 w-6 rounded-md items-center justify-center hover:bg-sidebar-accent"
+                  >
+                    <Icon name="plus" size={14} color={token('muted-foreground')} />
+                  </BaseButton>
+                </View>
+
+                <Each of={visibleChatSessions()}>{(item) => renderSessionRow(item())}</Each>
+
+                <If when={chatSectionSessions().length > INITIAL_CHAT_VISIBLE_COUNT}>
+                  <BaseButton
+                    testID="sidebar-chat-show-more"
+                    onPress={() => chatExpanded.update((v) => !v)}
+                    class="w-full px-2.5 py-2 rounded-md hover:bg-sidebar-accent"
+                  >
+                    <Text class="text-xs text-muted-foreground">
+                      {chatExpanded() ? tr('common.collapse') : tr('chat.sidebar.showMore')}
+                    </Text>
+                  </BaseButton>
+                </If>
+              </View>
+
+              <View class="mt-3 pt-3 border-t border-sidebar-border/70">
+                <View class="flex-row items-center justify-between px-2 pb-1.5">
+                  <Text class="text-xs font-semibold text-muted-foreground">
+                    {tr('chat.sidebar.workspace')}
+                  </Text>
+                  <View class="flex-row items-center gap-0.5">
+                    <BaseButton
+                      testID="sidebar-add-workspace-btn"
+                      accessibilityLabel={tr('chat.sidebar.addWorkspace')}
+                      onPress={() => void pickWorkspaceFolder()}
+                      class="h-7 w-7 rounded-md items-center justify-center hover:bg-sidebar-accent"
+                    >
+                      <Icon name="folder-plus" size={15} color={token('muted-foreground')} />
+                    </BaseButton>
+                    <BaseButton
+                      testID="sidebar-group-mode-btn"
+                      accessibilityLabel={
+                        sidebarGroupMode() === 'project'
+                          ? tr('chat.sidebar.groupByDate')
+                          : tr('chat.sidebar.groupByProject')
+                      }
+                      onPress={() =>
+                        sidebarGroupMode.update((m) => (m === 'project' ? 'date' : 'project'))
+                      }
+                      class={
+                        sidebarGroupMode() === 'project'
+                          ? 'h-7 w-7 rounded-md items-center justify-center bg-sidebar-accent'
+                          : 'h-7 w-7 rounded-md items-center justify-center hover:bg-sidebar-accent'
+                      }
+                    >
+                      <Icon
+                        name="folder-kanban"
+                        size={15}
+                        color={
+                          sidebarGroupMode() === 'project'
+                            ? token('foreground')
+                            : token('muted-foreground')
+                        }
+                      />
+                    </BaseButton>
+                  </View>
+                </View>
+
+                <Each of={workspaceGroups()}>
+                  {(group) => {
+                    const isOpen = () => Boolean(expandedWorkspaces()[group().path])
+                    return (
+                      <View class="mt-1">
+                        <View class="flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md hover:bg-sidebar-accent">
+                          <BaseButton
+                            onPress={() =>
+                              expandedWorkspaces.update((map) => ({
+                                ...map,
+                                [group().path]: !map[group().path]
+                              }))
+                            }
+                            class="flex-1 flex-row items-center gap-2 py-0.5 px-1"
+                          >
+                            <Icon name="folder" size={15} color={token('muted-foreground')} />
+                            <Text class="text-xs font-medium text-muted-foreground flex-1 truncate">
+                              {group().name}
+                            </Text>
+                            <If when={!group().exists}>
+                              <Icon name="circle-alert" size={13} color={token('warning')} />
+                            </If>
+                          </BaseButton>
+                          <DropdownMenu
+                            align="end"
+                            items={[
+                              {
+                                id: 'new-in-workspace',
+                                label: tr('common.newChat'),
+                                icon: 'plus',
+                                onSelect: () => startNewThread(group().path)
+                              },
+                              {
+                                id: 'open-folder',
+                                label: tr('chat.sidebar.openWorkspaceFolder'),
+                                icon: 'folder-open',
+                                onSelect: () => void openWorkspaceDirectory(group().path)
+                              },
+                              {
+                                id: 'manage',
+                                label: tr('chat.sidebar.manageWorkspaces'),
+                                icon: 'settings',
+                                separatorBefore: true,
+                                onSelect: () => openSettingsSection('common')
+                              }
+                            ]}
+                            trigger={
+                              <BaseButton
+                                accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
+                                class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+                              >
+                                <Icon
+                                  name="more-horizontal"
+                                  size={14}
+                                  color={token('muted-foreground')}
+                                />
+                              </BaseButton>
+                            }
+                          />
+                        </View>
+                        <If when={isOpen() && group().sessions.length > 0}>
+                          <View class="pl-2 pt-0.5">
+                            <Each of={group().sessions}>{(s) => renderSessionRow(s())}</Each>
+                          </View>
+                        </If>
+                      </View>
+                    )
+                  }}
+                </Each>
+              </View>
+            </View>
+          </Scroll>
+
+          <View class="px-2.5 py-2 border-t border-sidebar-border/70 gap-1">
+            <BaseButton
+              testID="sidebar-plugins-btn"
+              onPress={() => pluginsHubOpen.set(true)}
+              class="h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md hover:bg-sidebar-accent"
+            >
+              <Icon name="blocks" size={15} color={token('foreground')} />
+              <Text class="text-sm text-sidebar-foreground">{tr('routes.plugins')}</Text>
+            </BaseButton>
+
+            <BaseButton
+              testID="sidebar-theme-btn"
+              onPress={cycleThemePreference}
+              class="h-8 w-full flex-row items-center justify-between px-2 rounded-md hover:bg-sidebar-accent"
+            >
+              <View class="flex-row items-center gap-2.5">
+                <Icon name={themeIconName()} size={15} color={token('muted-foreground')} />
+                <Text class="text-sm text-muted-foreground">{tr('settings.common.theme')}</Text>
+              </View>
+              <Text class="text-xs text-muted-foreground">{themeModeLabel()}</Text>
+            </BaseButton>
+
+            <View class="flex-row items-center gap-1.5 pt-0.5">
+              <BaseButton
+                testID="toggle-sidebar-btn"
+                onPress={toggleSidebar}
+                class="h-9 flex-1 flex-row items-center gap-2 px-2.5 rounded-lg border border-sidebar-border bg-sidebar hover:bg-sidebar-accent"
+              >
+                <Icon name="panel-left-close" size={15} color={token('muted-foreground')} />
+                <Text class="text-sm text-muted-foreground truncate">
+                  {tr('chat.sidebar.collapseSidebar')}
+                </Text>
+              </BaseButton>
+              <BaseButton
+                testID="sidebar-settings-btn"
+                accessibilityLabel={tr('routes.settings')}
+                onPress={() => openSettingsSection('common')}
+                class="h-9 w-9 rounded-lg items-center justify-center hover:bg-sidebar-accent"
+              >
+                <Icon name="settings" size={16} color={token('muted-foreground')} />
+              </BaseButton>
+            </View>
+          </View>
+        </View>
+      </If>
 
       <Dialog
         open={Boolean(renameTarget())}
-        title="Rename Session"
+        title={tr('thread.actions.rename')}
         onClose={() => renameTarget.set(null)}
         footer={
           <>
-            <Button variant="outline" label="Cancel" onPress={() => renameTarget.set(null)} />
+            <Button
+              variant="outline"
+              label={tr('common.cancel')}
+              onPress={() => renameTarget.set(null)}
+            />
             <Button
               variant="primary"
-              label="Save"
+              label={tr('common.save')}
               onPress={() => {
                 const target = renameTarget()
                 if (target) {
@@ -145,14 +486,15 @@ export function Sidebar() {
           </>
         }
       >
-        <Input label="Title" value={renameDraft()} autoFocus onChange={(v) => renameDraft.set(v)} />
+        <Input value={renameDraft()} autoFocus onChange={(v) => renameDraft.set(v)} />
       </Dialog>
 
       <ConfirmDialog
         open={Boolean(deleteTarget())}
-        title="Delete session?"
-        description={`Delete "${deleteTarget()?.title ?? ''}" permanently?`}
-        confirmLabel="Delete"
+        title={tr('dialog.delete.title')}
+        description={deleteTarget()?.title ?? tr('dialog.delete.description')}
+        confirmLabel={tr('dialog.delete.confirm')}
+        cancelLabel={tr('dialog.cancel')}
         destructive
         onConfirm={() => {
           const target = deleteTarget()

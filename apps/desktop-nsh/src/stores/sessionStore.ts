@@ -1,5 +1,15 @@
 import { computed, signal } from 'nsh'
 import { coreStatus, createSessionClient } from '../api'
+import {
+  archivedProjectPaths,
+  basenameOfPath,
+  defaultChatWorkspacePath,
+  environments,
+  filterAgentId,
+  selectedAgentId,
+  selectedProjectPath,
+  selectProject
+} from './projectStore'
 
 export interface SessionSummary {
   id: string
@@ -8,18 +18,31 @@ export interface SessionSummary {
   projectDir: string | null
   isPinned: boolean
   updatedAt: number
+  status?: 'idle' | 'generating' | 'error'
   isGenerating?: boolean
+}
+
+export interface WorkspaceSessionGroup {
+  path: string
+  name: string
+  exists: boolean
+  sessions: SessionSummary[]
 }
 
 export const sessions = signal<SessionSummary[]>([])
 export const activeSessionId = signal<string | null>(null)
 export const sessionSearchQuery = signal('')
 export const sessionsLoading = signal(false)
+export const sidebarGroupMode = signal<'project' | 'date'>('project')
 export const draftBySession = signal<Record<string, string>>({})
 
 export const filteredSessions = computed(() => {
   const q = sessionSearchQuery().trim().toLowerCase()
-  const list = sessions()
+  const agentFilter = filterAgentId()
+  let list = sessions()
+  if (agentFilter) {
+    list = list.filter((s) => s.agentId === agentFilter)
+  }
   if (!q) return list
   return list.filter(
     (s) =>
@@ -29,6 +52,46 @@ export const filteredSessions = computed(() => {
 
 export const pinnedSessions = computed(() => filteredSessions().filter((s) => s.isPinned))
 export const regularSessions = computed(() => filteredSessions().filter((s) => !s.isPinned))
+
+export const chatSectionSessions = computed(() => {
+  const defaultChatPath = defaultChatWorkspacePath()
+  return regularSessions().filter((s) => !s.projectDir || s.projectDir === defaultChatPath)
+})
+
+export const workspaceGroups = computed<WorkspaceSessionGroup[]>(() => {
+  const defaultChatPath = defaultChatWorkspacePath()
+  const archived = new Set(archivedProjectPaths())
+  const groups = new Map<string, WorkspaceSessionGroup>()
+
+  for (const env of environments()) {
+    if (defaultChatPath && env.path === defaultChatPath) continue
+    groups.set(env.path, {
+      path: env.path,
+      name: env.name || basenameOfPath(env.path),
+      exists: env.exists,
+      sessions: []
+    })
+  }
+
+  for (const session of regularSessions()) {
+    const dir = session.projectDir?.trim()
+    if (!dir || (defaultChatPath && dir === defaultChatPath) || archived.has(dir)) continue
+    let group = groups.get(dir)
+    if (!group) {
+      group = {
+        path: dir,
+        name: basenameOfPath(dir),
+        exists: true,
+        sessions: []
+      }
+      groups.set(dir, group)
+    }
+    group.sessions.push(session)
+  }
+
+  return Array.from(groups.values())
+})
+
 export const activeSession = computed(
   () => sessions().find((s) => s.id === activeSessionId()) ?? null
 )
@@ -42,6 +105,13 @@ export function getSessionDraft(sessionId: string | null): string {
   return draftBySession()[sessionId] ?? ''
 }
 
+export function startNewThread(projectDir?: string | null): void {
+  activeSessionId.set(null)
+  if (projectDir !== undefined) {
+    selectProject(projectDir)
+  }
+}
+
 export async function loadSessions(): Promise<void> {
   if (coreStatus().state !== 'ready') {
     return
@@ -50,14 +120,21 @@ export async function loadSessions(): Promise<void> {
   try {
     const client = createSessionClient()
     const res = await client.listLightweight({ limit: 100 })
-    const items = (res.items ?? []).map((item) => ({
-      id: item.id,
-      title: item.title || 'New Chat',
-      agentId: item.agentId ?? 'deepchat',
-      projectDir: item.projectDir ?? null,
-      isPinned: Boolean(item.isPinned),
-      updatedAt: item.updatedAt ?? Date.now()
-    }))
+    const items = (res.items ?? []).map((item) => {
+      const rawStatus = (item as { status?: string }).status
+      const status: SessionSummary['status'] =
+        rawStatus === 'error' ? 'error' : rawStatus === 'generating' ? 'generating' : 'idle'
+      return {
+        id: item.id,
+        title: item.title || 'New Chat',
+        agentId: item.agentId ?? 'deepchat',
+        projectDir: item.projectDir ?? null,
+        isPinned: Boolean(item.isPinned),
+        updatedAt: item.updatedAt ?? Date.now(),
+        status,
+        isGenerating: status === 'generating'
+      }
+    })
     sessions.set(items)
   } catch (error) {
     console.warn('[SessionStore] failed to load sessions:', error)
@@ -71,8 +148,9 @@ export async function createNewSession(options?: {
   projectDir?: string | null
   agentId?: string
 }): Promise<SessionSummary> {
-  const agentId = options?.agentId ?? 'deepchat'
-  const projectDir = options?.projectDir ?? null
+  const agentId = options?.agentId ?? selectedAgentId() ?? 'deepchat'
+  const projectDir =
+    options?.projectDir !== undefined ? options.projectDir : (selectedProjectPath() ?? null)
 
   if (coreStatus().state === 'ready') {
     try {
@@ -84,7 +162,8 @@ export async function createNewSession(options?: {
         agentId,
         projectDir,
         isPinned: false,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        status: 'idle'
       }
       sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
       activeSessionId.set(created.id)
@@ -100,7 +179,8 @@ export async function createNewSession(options?: {
     agentId,
     projectDir,
     isPinned: false,
-    updatedAt: Date.now()
+    updatedAt: Date.now(),
+    status: 'idle'
   }
   sessions.update((list) => [local, ...list])
   activeSessionId.set(local.id)
@@ -145,7 +225,7 @@ export async function togglePinSession(sessionId: string): Promise<void> {
 export async function deleteSession(sessionId: string): Promise<void> {
   sessions.update((list) => list.filter((s) => s.id !== sessionId))
   if (activeSessionId() === sessionId) {
-    activeSessionId.set(sessions()[0]?.id ?? null)
+    activeSessionId.set(null)
   }
   if (coreStatus().state === 'ready') {
     try {

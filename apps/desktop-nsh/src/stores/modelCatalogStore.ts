@@ -1,5 +1,11 @@
 import { computed, signal } from 'nsh'
-import { coreStatus, createModelClient, createProviderClient } from '../api'
+import {
+  coreStatus,
+  createConfigClient,
+  createModelClient,
+  createProviderCatalogClient,
+  createProviderClient
+} from '../api'
 
 export interface ModelSummary {
   id: string
@@ -17,6 +23,8 @@ export interface ProviderSummaryItem {
   enable: boolean
   models: ModelSummary[]
 }
+
+export type PermissionModeOption = 'full_access' | 'default'
 
 export const providerSummaries = signal<ProviderSummaryItem[]>([
   {
@@ -49,12 +57,16 @@ export const providerSummaries = signal<ProviderSummaryItem[]>([
 export const selectedProviderId = signal<string>('openai')
 export const selectedModelId = signal<string>('gpt-5')
 export const thinkingEffort = signal<'off' | 'low' | 'medium' | 'high'>('medium')
+export const permissionMode = signal<PermissionModeOption>('full_access')
 export const temperatureSetting = signal<number>(0.7)
 export const maxTokensSetting = signal<number>(4096)
 export const systemPromptSetting = signal<string>('')
 export const onboardingRequired = signal<boolean>(false)
 
 export const enabledProviders = computed(() => providerSummaries().filter((p) => p.enable))
+export const enabledProviderGroups = computed(() =>
+  enabledProviders().filter((p) => p.models.length > 0)
+)
 export const availableModels = computed(() => enabledProviders().flatMap((p) => p.models))
 
 export const selectedModelInfo = computed(
@@ -66,9 +78,20 @@ export const selectedModelInfo = computed(
     null
 )
 
-export function selectModel(providerId: string, modelId: string): void {
+export function selectModel(providerId: string, modelId: string, persist = false): void {
   selectedProviderId.set(providerId)
   selectedModelId.set(modelId)
+  if (persist && coreStatus().state === 'ready') {
+    void createConfigClient()
+      .setSetting('preferredModel', { providerId, modelId } as never)
+      .catch(() => {})
+  }
+}
+
+function isSelectableChatModel(model: { type?: string; enabled?: boolean }): boolean {
+  if (model.enabled === false) return false
+  if (model.type && model.type !== 'chat') return false
+  return true
 }
 
 export async function loadModelCatalog(): Promise<void> {
@@ -77,27 +100,59 @@ export async function loadModelCatalog(): Promise<void> {
   }
   try {
     const providerClient = createProviderClient()
+    const catalogClient = createProviderCatalogClient()
     const modelClient = createModelClient()
+    const configClient = createConfigClient()
+
     const summaries = await providerClient.getProviderSummaries()
     const enabled = summaries.filter((p) => p.enable)
-    const nextList: ProviderSummaryItem[] = []
-    for (const p of summaries) {
-      let models: ModelSummary[] = []
-      if (p.enable) {
-        try {
-          const raw = await modelClient.getDbProviderModels(p.id)
-          models = raw
-            .filter((m) => m.enabled !== false)
+    const enabledIds = enabled.map((p) => p.id)
+
+    const catalogByProvider = new Map<string, ModelSummary[]>()
+    if (enabledIds.length > 0) {
+      try {
+        const snapshots = await catalogClient.listCatalogs(enabledIds)
+        for (const snap of snapshots) {
+          const models = (snap.models ?? [])
+            .filter((m) => isSelectableChatModel(m))
             .map((m) => ({
               id: m.id,
               name: m.name || m.id,
-              providerId: p.id,
+              providerId: snap.providerId,
               reasoning: Boolean(m.reasoning),
               vision: Boolean(m.vision),
               functionCall: Boolean(m.functionCall)
             }))
-        } catch {
-          models = []
+          catalogByProvider.set(snap.providerId, models)
+        }
+      } catch (err) {
+        console.warn('[ModelCatalogStore] listCatalogs fallback:', err)
+      }
+    }
+
+    const nextList: ProviderSummaryItem[] = []
+    for (const p of summaries) {
+      let models: ModelSummary[] = []
+      if (p.enable) {
+        const fromCatalog = catalogByProvider.get(p.id)
+        if (fromCatalog && fromCatalog.length > 0) {
+          models = fromCatalog
+        } else {
+          try {
+            const raw = await modelClient.getDbProviderModels(p.id)
+            models = raw
+              .filter((m) => isSelectableChatModel(m))
+              .map((m) => ({
+                id: m.id,
+                name: m.name || m.id,
+                providerId: p.id,
+                reasoning: Boolean(m.reasoning),
+                vision: Boolean(m.vision),
+                functionCall: Boolean(m.functionCall)
+              }))
+          } catch {
+            models = []
+          }
         }
       }
       nextList.push({
@@ -108,13 +163,43 @@ export async function loadModelCatalog(): Promise<void> {
         models
       })
     }
+
     if (nextList.length > 0) {
       providerSummaries.set(nextList)
     }
     onboardingRequired.set(enabled.length === 0)
-    const firstModel = nextList.find((p) => p.enable && p.models.length > 0)?.models[0]
-    if (firstModel && !selectedModelInfo()) {
-      selectModel(firstModel.providerId, firstModel.id)
+
+    const allEnabledModels = nextList.filter((p) => p.enable).flatMap((p) => p.models)
+    const findModel = (sel?: { providerId?: string; modelId?: string } | null) =>
+      sel?.providerId && sel?.modelId
+        ? allEnabledModels.find((m) => m.providerId === sel.providerId && m.id === sel.modelId)
+        : undefined
+
+    const [agentCfgRes, preferredRes, defaultRes] = await Promise.allSettled([
+      configClient.resolveDeepChatAgentConfig('deepchat'),
+      configClient.getSetting('preferredModel'),
+      configClient.getSetting('defaultModel')
+    ])
+    const agentCfg = agentCfgRes.status === 'fulfilled' ? agentCfgRes.value : undefined
+    if (agentCfg?.permissionMode === 'default' || agentCfg?.permissionMode === 'full_access') {
+      permissionMode.set(agentCfg.permissionMode)
+    }
+    const agentPreset = agentCfg?.defaultModelPreset as
+      | { providerId?: string; modelId?: string }
+      | undefined
+    const preferred =
+      preferredRes.status === 'fulfilled'
+        ? (preferredRes.value as { providerId?: string; modelId?: string } | undefined)
+        : undefined
+    const defModel =
+      defaultRes.status === 'fulfilled'
+        ? (defaultRes.value as { providerId?: string; modelId?: string } | undefined)
+        : undefined
+
+    const chosen =
+      findModel(agentPreset) ?? findModel(preferred) ?? findModel(defModel) ?? allEnabledModels[0]
+    if (chosen) {
+      selectModel(chosen.providerId, chosen.id, false)
     }
   } catch (error) {
     console.warn('[ModelCatalogStore] failed to load catalog:', error)
