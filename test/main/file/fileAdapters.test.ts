@@ -4,11 +4,13 @@ import path from 'path'
 import { zipSync, strToU8 } from 'fflate'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
+import { CodeFileAdapter } from '../../../src/main/file/adapters/CodeFileAdapter'
 import { CsvFileAdapter } from '../../../src/main/file/adapters/CsvFileAdapter'
 import { ImageFileAdapter } from '../../../src/main/file/adapters/ImageFileAdapter'
 import { OpenDocumentFileAdapter } from '../../../src/main/file/adapters/OpenDocumentFileAdapter'
 import { PptFileAdapter } from '../../../src/main/file/adapters/PptFileAdapter'
 import { RtfFileAdapter } from '../../../src/main/file/adapters/RtfFileAdapter'
+import { TextFileAdapter } from '../../../src/main/file/adapters/TextFileAdapter'
 
 describe('file adapters', () => {
   const tempDirs: string[] = []
@@ -25,6 +27,48 @@ describe('file adapters', () => {
     await fs.writeFile(filePath, content)
     return filePath
   }
+
+  describe('text encoding', () => {
+    const text = 'Name,City\r\n张三,北京 😀\r\n'
+    const utf16le = Buffer.from(`\uFEFF${text}`, 'utf16le')
+    const utf16be = Buffer.from(utf16le).swap16()
+
+    it.each([
+      ['notes.txt', TextFileAdapter],
+      ['people.csv', CsvFileAdapter],
+      ['script.ts', CodeFileAdapter]
+    ])('reads %s in UTF-16 with a byte order mark', async (name, Adapter) => {
+      for (const bytes of [utf16le, utf16be]) {
+        const adapter = new Adapter(await createTempFile(name, bytes), 1024 * 1024)
+        expect(await adapter.getContent()).toBe(text)
+        expect(await adapter.getLLMContent()).toContain('张三')
+      }
+    })
+
+    it('keeps the text before a cut UTF-16 character and reads a lone mark as empty', async () => {
+      const read = async (bytes: Buffer) =>
+        new TextFileAdapter(await createTempFile('cut.txt', bytes), 1024 * 1024).getContent()
+      const emoji = Buffer.from('\uFEFF好😀', 'utf16le')
+
+      expect(await read(emoji.subarray(0, 5))).toBe('好\uFFFD')
+      expect(await read(emoji.subarray(0, 6))).toBe('好\uFFFD')
+      expect(await read(emoji.subarray(0, 2))).toBe('')
+    })
+
+    it('reads every other file as UTF-8, as before', async () => {
+      for (const bytes of [
+        Buffer.from(text),
+        Buffer.from(`\uFEFF${text}`),
+        Buffer.from(text).subarray(0, 13),
+        utf16le.subarray(2),
+        // UTF-32 LE starts with the UTF-16 LE mark
+        Buffer.from([0xff, 0xfe, 0, 0, 0x41, 0, 0, 0])
+      ]) {
+        const adapter = new TextFileAdapter(await createTempFile('other.txt', bytes), 1024 * 1024)
+        expect(await adapter.getContent()).toBe(bytes.toString('utf-8'))
+      }
+    })
+  })
 
   it('generates table previews for TSV files', async () => {
     const filePath = await createTempFile(

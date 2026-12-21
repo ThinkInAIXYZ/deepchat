@@ -1,6 +1,7 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import path from 'path'
+import { readTextFile } from '../readTextFile'
 import { getLanguageFromFilename } from '@shared/utils/codeLanguage'
 
 export class CodeFileAdapter extends BaseFileAdapter {
@@ -178,7 +179,7 @@ export class CodeFileAdapter extends BaseFileAdapter {
       const fullPath = path.join(this.filePath)
       const stats = await fs.stat(fullPath)
       if (stats.size <= this.maxFileSize) {
-        this.fileContent = await fs.readFile(fullPath, 'utf-8')
+        this.fileContent = await readTextFile(fullPath)
       }
     }
     return this.fileContent
