@@ -8,11 +8,11 @@
 ## 总体进度汇总
 
 - **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
-- **总体完成度**：`2 / 16` 模块已完成，`2 / 16` 模块文档已清理
-- **当前所处阶段**：`Phase 1（M02 进行中）`
+- **总体完成度**：`3 / 16` 模块已完成，`3 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 2（M03 进行中）`
 - **关键门禁状态**：
   - Gate 0（PoC 三端风险验证）：`✅ macOS arm64 通过（Win/Linux 实机项登记于阻塞/待验表，待 CI/实机补签）`
-  - Gate 1（Headless Core 无 Electron 化）：`⬜ 未开始`
+  - Gate 1（Headless Core 无 Electron 化）：`✅ 通过（863 核心模块零 Electron，out/headless 独立 Node 进程鉴权/10+ 路由/事件推送/优雅及断连退出全绿）`
   - Gate 2（NSH Alpha 核心对话与性能红线）：`⬜ 未开始`
   - Gate 3（Beta 全量追平、无损升级与三端发布）：`⬜ 未开始`
   - Gate 4（Phase 4 去 Node 化终态）：`⬜ 未开始`
@@ -27,8 +27,8 @@
 |---|---|---|---|---|---|---|---|---|
 | **M00** | Phase 0 | 三端风险验证 PoC（Gate 0） | ~~`M00-poc-risk-validation.md`~~ | 无 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 0 Gate 0 |
 | **M01** | Phase 1 | `src/main` 去 Electron 化与 `HostPort` 抽象 | ~~`M01-core-host-ports.md`~~ | M00 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 1 M01 |
-| **M02** | Phase 1 | Headless Core 守护进程与本机认证总线 | [M02-core-headless-daemon.md](./modules/M02-core-headless-daemon.md) | M01 | Agent | `🚧 In Progress` | `实施中` | - |
-| **M03** | Phase 2 | NSH 工程骨架、主题、i18n 转换与 `dc-ui-nsh` | [M03-nsh-scaffold-i18n-theme.md](./modules/M03-nsh-scaffold-i18n-theme.md) | M00 | - | `⬜ Todo` | `待开发` | - |
+| **M02** | Phase 1 | Headless Core 守护进程与本机认证总线 | ~~`M02-core-headless-daemon.md`~~ | M01 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 1 M02 |
+| **M03** | Phase 2 | NSH 工程骨架、主题、i18n 转换与 `dc-ui-nsh` | [M03-nsh-scaffold-i18n-theme.md](./modules/M03-nsh-scaffold-i18n-theme.md) | M00 | Agent | `🚧 In Progress` | `实施中` | - |
 | **M04** | Phase 2 | `ext/deepchat-native` 薄 Rust 扩展底座 | [M04-nsh-rust-ext-bridge.md](./modules/M04-nsh-rust-ext-bridge.md) | M02, M03 | - | `⬜ Todo` | `待开发` | - |
 | **M05** | Phase 2 | 桌面多窗口外壳与核心对话 UI（无悬浮球/窗） | [M05-nsh-ui-shell-chat.md](./modules/M05-nsh-ui-shell-chat.md) | M04 | - | `⬜ Todo` | `待开发` | - |
 | **M06** | Phase 2 | 工作区面板、代码/Diff 审查与原生终端 UI | [M06-nsh-ui-workspace-terminal.md](./modules/M06-nsh-ui-workspace-terminal.md) | M04 | - | `⬜ Todo` | `待开发` | - |
@@ -77,3 +77,4 @@
 - `2026-12-21`：创建 `feat/nsh-migration` 分支，提交 `spec.md`、`plan.md` 与 `M00`–`M15` 实施开工手册，初始化本看板。
 - `2026-12-21`：完成 `M00`（Phase 0 PoC 验证：`cargo test` 4/4、`nsh test` 8/8 耗时 797ms、`nsh build --release` 16.8KB 字节码 4ms、`nsh package --target macos` 产出 31MB `.app`），清理 `experiments/nsh-poc/` 与 `M00-poc-risk-validation.md`，进入 `M01`。
 - `2026-12-21`：完成 `M01`（引入 `src/main/host/` 端口层与纯 Node `JsonFileStore`、双模 `WorkerForkPort`，拆分 `coreComposition.ts` + 薄 Electron `composition.ts`，静态守卫验证 842 个核心模块零 Electron 依赖，`pnpm run test:main` 667 文件 4635 用例全绿），清理 `M01-core-host-ports.md`，进入 `M02`。
+- `2026-12-21`：完成 `M02` 与 **Gate 1**（构建 `src/main/headless/` 守护进程、`0600` Unix Socket/Named Pipe 鉴权 RPC 总线、`dcn1` AES-256-GCM 密钥封装、`ParentWatchdog` 与 `scripts/build-headless-core.mjs`；`out/headless/` 12 个构建产物零 Electron，实机拉起完成 10+ 真实路由、单调事件推送及断连自动退出全绿），清理 `M02-core-headless-daemon.md`，进入 Phase 2 (`M03`)。

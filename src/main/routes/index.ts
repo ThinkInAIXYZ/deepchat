@@ -12,7 +12,12 @@ import {
   sessionsListLightweightRoute,
   skillsListMetadataRoute
 } from '@shared/contracts/routes'
-import { createRouteRegistry, type DeepchatRouteMap, type RouteContext } from './routeRegistry'
+import {
+  createRouteRegistry,
+  isUiRouteCaller,
+  type DeepchatRouteMap,
+  type RouteContext
+} from './routeRegistry'
 import type { StartupWorkloadCoordinator } from '@/app/startupWorkloadCoordinator'
 
 export type RouteDispatcher = {
@@ -59,7 +64,7 @@ type StartupTrackedRouteTask = {
 }
 
 function isSettingsWindowContext(dispatcher: RouteDispatcher, context: RouteContext): boolean {
-  if (context.caller.kind !== 'renderer' || context.caller.windowId == null) {
+  if (!isUiRouteCaller(context.caller) || context.caller.windowId == null) {
     return false
   }
   return dispatcher.settingsWindow.getSettingsWindowId() === context.caller.windowId

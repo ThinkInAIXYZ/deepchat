@@ -8,6 +8,15 @@ export type RendererRouteCaller = Readonly<{
   windowId: number | null
 }>
 
+export type NshRouteCaller = Readonly<{
+  kind: 'nsh'
+  clientId: string
+  webContentsId: number
+  windowId: number | null
+}>
+
+export type UiRouteCaller = RendererRouteCaller | NshRouteCaller
+
 export type HumanCliRouteCaller = Readonly<{
   kind: 'cli'
   principal: 'human'
@@ -32,7 +41,11 @@ export type InternalRouteCaller = Readonly<{
   component: 'scheduler' | 'migration' | 'agent-cli'
 }>
 
-export type RouteCaller = RendererRouteCaller | CliRouteCaller | InternalRouteCaller
+export type RouteCaller =
+  | RendererRouteCaller
+  | NshRouteCaller
+  | CliRouteCaller
+  | InternalRouteCaller
 
 export type RouteContext = Readonly<{
   caller: RouteCaller
@@ -58,11 +71,45 @@ export function createRendererRouteContext(
   }
 }
 
-export function requireRendererCaller(context: RouteContext): RendererRouteCaller {
-  if (context.caller.kind !== 'renderer') {
-    throw new Error('Route requires a renderer caller')
+export function createNshRouteCaller(
+  clientId: string,
+  webContentsId: number,
+  windowId: number | null
+): NshRouteCaller {
+  return {
+    kind: 'nsh',
+    clientId,
+    webContentsId,
+    windowId
   }
-  return context.caller
+}
+
+export function createNshRouteContext(
+  clientId: string,
+  webContentsId: number,
+  windowId: number | null
+): RouteContext {
+  return {
+    caller: createNshRouteCaller(clientId, webContentsId, windowId)
+  }
+}
+
+export function isUiRouteCaller(caller: RouteCaller): caller is UiRouteCaller {
+  return caller.kind === 'renderer' || caller.kind === 'nsh'
+}
+
+export function requireRendererCaller(context: RouteContext): RendererRouteCaller {
+  if (context.caller.kind === 'renderer') {
+    return context.caller
+  }
+  if (context.caller.kind === 'nsh') {
+    return {
+      kind: 'renderer',
+      webContentsId: context.caller.webContentsId,
+      windowId: context.caller.windowId
+    }
+  }
+  throw new Error('Route requires a renderer caller')
 }
 
 export type DeepchatRouteHandler = (rawInput: unknown, context: RouteContext) => Promise<unknown>

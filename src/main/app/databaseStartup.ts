@@ -11,11 +11,31 @@ import {
 } from '@/data/databaseStartupRecovery'
 import { DatabaseInitializer, type DatabaseInitializationObservation } from './databaseInitializer'
 import type { DatabaseSecurityService } from './databaseSecurity'
-import type { SplashWindow } from './splashWindow'
+import type {
+  DatabaseRecoveryChoice,
+  DatabaseUnlockReason
+} from '@shared/contracts/databaseSecurity'
+
+export type DatabaseUnlockPrompt = {
+  reason: DatabaseUnlockReason
+  safeStorageAvailable: boolean
+}
+
+export type DatabaseRecoveryPrompt = {
+  kind: DatabaseStartupFailureKind
+  preservedPath: string
+  invalidPassword?: boolean
+  quarantineFailed?: boolean
+}
+
+export interface DatabaseStartupUiPort {
+  requestDatabaseUnlock(request: DatabaseUnlockPrompt): Promise<string | null>
+  requestDatabaseRecovery(prompt: DatabaseRecoveryPrompt): Promise<DatabaseRecoveryChoice | null>
+}
 
 export async function initializeMainDatabaseWithRecovery(input: {
   security: DatabaseSecurityService
-  splash: SplashWindow
+  splash: DatabaseStartupUiPort
   observe?: (observation: DatabaseInitializationObservation) => void | Promise<void>
 }): Promise<MainDatabase> {
   const dbPath = input.security.getDatabasePath()

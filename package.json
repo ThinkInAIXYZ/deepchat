@@ -51,6 +51,7 @@
     "dev:inspect": "pnpm run prepare:dev && electron-vite dev --watch --inspect=9229",
     "dev:linux": "pnpm run prepare:dev && electron-vite dev --watch --noSandbox",
     "build": "pnpm run typecheck && electron-vite build && pnpm run cli:build",
+    "build:headless": "node scripts/build-headless-core.mjs",
     "cli:build": "node scripts/build-cli.mjs",
     "release:ff": "node scripts/release-fast-forward.mjs",
     "postinstall": "install-electron && electron-builder install-app-deps",

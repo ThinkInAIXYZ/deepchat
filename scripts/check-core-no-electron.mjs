@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(scriptDir, '..')
 const mainRoot = path.join(repoRoot, 'src', 'main')
+const sharedRoot = path.join(repoRoot, 'src', 'shared')
 
 const ALLOWED_ELECTRON_SHELL_PATHS = new Set([
   'src/main/host/electronHost.ts',
@@ -102,8 +103,8 @@ function isAllowedElectronShellFile(relPath) {
 
 const violations = []
 
-// 1. Direct check on every non-shell file under src/main
-for (const file of walkTs(mainRoot)) {
+// 1. Direct check on every non-shell file under src/main and all files under src/shared
+for (const file of [...walkTs(mainRoot), ...walkTs(sharedRoot)]) {
   const rel = path.relative(repoRoot, file).split(path.sep).join('/')
   if (isAllowedElectronShellFile(rel)) continue
   const source = fs.readFileSync(file, 'utf8')

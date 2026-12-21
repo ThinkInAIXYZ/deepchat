@@ -1,5 +1,3 @@
-import { is } from '@electron-toolkit/utils'
-
 export const originalConsole = {
   log: console.log.bind(console),
   error: console.error.bind(console),
@@ -9,8 +7,26 @@ export const originalConsole = {
   trace: console.trace.bind(console)
 }
 
+function isDevRuntime(): boolean {
+  if (typeof process === 'undefined' || !process.env) {
+    return false
+  }
+  if (process.env.DEEPCHAT_PACKAGED === '1' || process.env.NODE_ENV === 'production') {
+    return false
+  }
+  const proc = process as NodeJS.Process & { defaultApp?: boolean; resourcesPath?: string }
+  if (
+    typeof proc.resourcesPath === 'string' &&
+    !proc.defaultApp &&
+    process.env.NODE_ENV !== 'development'
+  ) {
+    return false
+  }
+  return true
+}
+
 const debug = (...params: unknown[]): void => {
-  if (is.dev) originalConsole.debug(...params)
+  if (isDevRuntime()) originalConsole.debug(...params)
 }
 
 const logger = {

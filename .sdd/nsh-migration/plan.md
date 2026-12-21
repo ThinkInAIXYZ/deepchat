@@ -63,7 +63,7 @@
   - **前置依赖**：1.1。
   - **完成条件**：三种工作宿主在标准 Node 进程环境下可独立启动、通信、取消与优雅退出。
 
-- [ ] **1.3 构建 Headless Core 入口与本机认证控制总线**
+- [x] **1.3 构建 Headless Core 入口与本机认证控制总线**（`src/main/headless/{protocol,secretCrypto,eventFanout,hostCallbackClient,ipcServer,parentWatchdog,index}.ts` + `scripts/build-headless-core.mjs`，`0600` Unix Socket / Named Pipe 鉴权、反向宿主回调与 `MainShutdownCoordinator` 优雅停机）
   - **目标**：为剥离后的核心提供独立无头启动入口，并通过本机受限套接字/命名管道对外暴露既有全部类型化路由调用与流式事件推送。
   - **归属边界**：核心启动装配层、路由分发层与事件发布层。
   - **关键约束**：按规范第 4.1 节落实私有端点权限、一次性高熵握手令牌、协议版本协商、父进程失活自动退出及宽限期安全停机（先停收新请求、取消活跃任务、安全关闭原生代理宿主与数据库）。
@@ -77,7 +77,7 @@
   - **前置依赖**：1.1、1.3。
   - **完成条件**：无头核心启动不触发任何悬浮窗或内置浏览器视图初始化，配置读写无校验报错。
 
-- [ ] **1.5 Phase 1 双壳对等与无头回归验收**
+- [x] **1.5 Phase 1 双壳对等与无头回归验收**（`check:core-no-electron` 863 模块零 Electron、`build:headless` 12 产物零 Electron、`headlessDaemon.test.ts` 实机拉起/错 Token 拒绝/10+ 路由/事件推送/stdin 断连退出全绿）
   - **目标**：对照规范第 7.2 节验收无头核心产物零 Electron 依赖、路由/事件行为对等、鉴权拒绝与进程治理闭环。
   - **归属边界**：核心构建检查与集成验证。
   - **关键约束**：既有 Electron 全量主进程测试、渲染测试与端到端冒烟继续全绿。

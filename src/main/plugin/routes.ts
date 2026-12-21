@@ -11,7 +11,12 @@ import {
   pluginsInvokeActionRoute,
   pluginsListRoute
 } from '@shared/contracts/routes'
-import { createRouteMap, type DeepchatRouteMap, type RouteContext } from '@/routes/routeRegistry'
+import {
+  createRouteMap,
+  isUiRouteCaller,
+  type DeepchatRouteMap,
+  type RouteContext
+} from '@/routes/routeRegistry'
 import type { PluginServicePort, PluginSettingsWindowPort } from './index'
 
 export function createPluginRoutes(
@@ -19,7 +24,7 @@ export function createPluginRoutes(
   settingsWindow: PluginSettingsWindowPort
 ): DeepchatRouteMap {
   const assertPluginSettingsCallerOwns = (context: RouteContext, pluginId: string): void => {
-    if (context.caller.kind !== 'renderer') {
+    if (!isUiRouteCaller(context.caller)) {
       return
     }
     const ownerPluginId = settingsWindow.getPluginIdForWebContents(context.caller.webContentsId)
