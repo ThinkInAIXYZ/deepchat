@@ -196,6 +196,70 @@ type BoundServer = {
   client: NonNullable<ReturnType<ServerManager['getClient']>>
 }
 
+const buildDoubleSandboxOuterShell = (innerHtml: string): string => {
+  const escapedSrcdoc = innerHtml
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+  return [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8">',
+    '<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:transparent;}</style>',
+    '</head><body>',
+    `<iframe id="mcp-inner" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escapedSrcdoc}"></iframe>`,
+    '<script>',
+    '(function(){',
+    'var frame=document.getElementById("mcp-inner");',
+    'window.addEventListener("message",function(ev){',
+    'if(!frame||ev.source!==frame.contentWindow)return;',
+    'if(window.nsh&&typeof window.nsh.postMessage==="function"){',
+    'try{window.nsh.postMessage(JSON.stringify(ev.data));}catch(_e){}',
+    '}',
+    '});',
+    'window.__deepchatDeliverHostMessage=function(payload){',
+    'if(frame&&frame.contentWindow){frame.contentWindow.postMessage(payload,"*");}',
+    '};',
+    '})();',
+    '</script></body></html>'
+  ].join('')
+}
+
+const buildSandboxCspHeader = (csp?: McpAppCsp): string => {
+  const connect = csp?.connectDomains?.length ? csp.connectDomains.join(' ') : "'none'"
+  const resource = csp?.resourceDomains?.length
+    ? csp.resourceDomains.join(' ')
+    : "'self' data: blob:"
+  const frames = csp?.frameDomains?.length ? csp.frameDomains.join(' ') : "'none'"
+  return [
+    "default-src 'none'",
+    `img-src ${resource}`,
+    `style-src 'self' 'unsafe-inline' ${resource}`,
+    "script-src 'self' 'unsafe-inline'",
+    `connect-src ${connect}`,
+    `frame-src ${frames}`,
+    "frame-ancestors 'none'"
+  ].join('; ')
+}
+
+const resolveHostSandboxUrl = async (instance: McpAppSandboxInstance): Promise<string> => {
+  const fallback = `${MCP_APP_SCHEME}://${instance.instanceId}/sandbox.html`
+  try {
+    const previewOrigin = getHostPorts().previewOrigin
+    if (!previewOrigin?.registerSandboxView) {
+      return fallback
+    }
+    const registered = await previewOrigin.registerSandboxView({
+      viewId: instance.instanceId,
+      html: buildDoubleSandboxOuterShell(instance.html),
+      csp: buildSandboxCspHeader(instance.csp)
+    })
+    return registered.url || fallback
+  } catch {
+    return fallback
+  }
+}
+
 export class McpAppHost implements McpAppHostPort {
   constructor(
     private readonly deps: {
@@ -294,7 +358,7 @@ export class McpAppHost implements McpAppHostPort {
 
     return {
       instanceId: instance.instanceId,
-      sandboxUrl: `${MCP_APP_SCHEME}://${instance.instanceId}/sandbox.html`,
+      sandboxUrl: await resolveHostSandboxUrl(instance),
       html: instance.html,
       sandbox: 'allow-scripts allow-same-origin',
       tool,
@@ -326,7 +390,7 @@ export class McpAppHost implements McpAppHostPort {
     })
     return {
       instanceId: instance.instanceId,
-      sandboxUrl: `${MCP_APP_SCHEME}://${instance.instanceId}/sandbox.html`,
+      sandboxUrl: await resolveHostSandboxUrl(instance),
       html: instance.html,
       sandbox: 'allow-scripts allow-same-origin',
       csp: instance.csp,
@@ -362,7 +426,7 @@ export class McpAppHost implements McpAppHostPort {
     })
     return {
       instanceId: instance.instanceId,
-      sandboxUrl: `${MCP_APP_SCHEME}://${instance.instanceId}/sandbox.html`,
+      sandboxUrl: await resolveHostSandboxUrl(instance),
       html: instance.html,
       sandbox: 'allow-scripts allow-same-origin',
       csp: instance.csp,
@@ -387,6 +451,9 @@ export class McpAppHost implements McpAppHostPort {
   async releaseView(instanceId: string, context: McpAppRouteContext): Promise<void> {
     this.deps.registry.assertOwned(instanceId, context)
     this.deps.registry.revoke(instanceId)
+    await getHostPorts()
+      .previewOrigin?.unregisterSandboxView?.(instanceId)
+      .catch(() => {})
   }
 
   async callTool(

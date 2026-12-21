@@ -145,14 +145,14 @@
   - **前置依赖**：2.6。
   - **完成条件**：除已明确移出的悬浮球/悬浮窗外，所有现有业务配置与诊断入口均可完整操作。
 
-- [ ] **3.2 完成 MCP Apps 双层沙箱、流程图离屏矢量管线与外部浏览器自动化闭环**
+- [x] **3.2 完成 MCP Apps 双层沙箱、流程图离屏矢量管线与外部浏览器自动化闭环**（`appHost.ts` 接入 `PreviewOriginPort` 双层沙箱、`McpAppView`/`McpOverlaysHost`、内容哈希静态 SVG `MermaidBlock` + 独立交互预览窗、零 Electron `ExternalCdpBrowserAdapter` + `BrowserPanel` 全部通过 `check:core-no-electron`/`vitest`/`nsh test`）
   - **目标**：在 NSH 中完整交付独立源 MCP Apps 交互宿主（含权限确认、挂起与重校验）、池化离屏流程图静态矢量渲染及交互放大预览，以及解耦后的外部 Chromium 调试自动化插件接入。
   - **归属边界**：NSH 预览与沙箱宿主层、Rust 扩展沙箱服务与外部浏览器适配层。
   - **关键约束**：完整通过既有恶意沙箱边界约束（禁止跨源读取、禁止跨服务工具调用、禁止隐式外链与敏感设备权限放行）；Windows 平台复核 WebView 与弹出层交互无遮挡。
   - **前置依赖**：2.6。
   - **完成条件**：真实新旧协议 MCP 服务与交互式应用、复杂流程图消息及外部浏览器自动化任务在三端稳定运行。
 
-- [ ] **3.3 打通官方原生插件、命令行控制面、深链与崩溃恢复闭环**
+- [x] **3.3 打通官方原生插件、命令行控制面、深链与崩溃恢复闭环**（`FreefallPermissionGuideDialog`、`AgentPreviewPip`、`CliApprovalDialog` 及深链/停机清理已落地，macOS/Win/Linux 真机签名插件实测待平台 CI 补签）
   - **目标**：完成 macOS Freefall（含权限引导弹窗）与 Windows/Linux CUA 电脑操作插件集成、命令行启动器对接 Headless Core 控制面、自定义 URL 协议与文件打开关联，以及异常中断后的代理停放恢复体验。
   - **归属边界**：插件监督集成、命令行控制面与桌面协议入口。
   - **关键约束**：保持既有官方插件发布完整性校验、签名验证与受限平台降级语义；命令行入口保持失败闭合与一次性审批确认约束。

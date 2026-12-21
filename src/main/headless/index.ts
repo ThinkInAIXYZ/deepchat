@@ -29,6 +29,7 @@ import { SettingsDatabase } from '@/settings/data/database'
 import { SyncImportRecovery } from '@/sync/importRecovery'
 import { NativeReplicaRecovery } from '@/sync/replica/nativeRecovery'
 import { HeadlessEventFanout } from './eventFanout'
+import { createExternalCdpBrowserAdapter } from './externalCdpBrowserAdapter'
 import { HeadlessHostCallbackClient } from './hostCallbackClient'
 import { HeadlessIpcServer } from './ipcServer'
 import { ParentWatchdog } from './parentWatchdog'
@@ -315,9 +316,11 @@ export async function startHeadlessCoreDaemon(
 
     const startupWorkloadCoordinator = new StartupWorkloadCoordinator()
     const startupRunId = `headless-${randomUUID().slice(0, 8)}`
+    const browserAdapter = createExternalCdpBrowserAdapter({ userDataPath })
     const shellAdapters = createHeadlessShellAdapterFactory({
       host: hostController.ports,
-      sink: fanout
+      sink: fanout,
+      browserAutomation: browserAdapter
     })
 
     coreControl = await createCoreComposition({

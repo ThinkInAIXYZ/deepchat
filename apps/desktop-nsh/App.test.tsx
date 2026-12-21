@@ -69,6 +69,11 @@ test('opens workspace side panel, inspects Code and Diff views, and creates a na
   await app.press('id:terminal-new-btn')
   await app.waitUntil(() => app.shows('id:native-terminal-view'))
   expect(app.shows('id:native-terminal-view')).toBe(true)
+
+  // Switch to External CDP Browser tab (zero bundled Chromium)
+  await app.press('id:chat-side-panel >> text:Browser')
+  await app.waitUntil(() => app.shows('id:external-browser-panel'))
+  expect(app.texts().some((line) => line.includes('Zero Bundled Chromium'))).toBe(true)
 })
 
 test('opens settings window, navigates Providers and MCP, and guards unsaved edits', async () => {
