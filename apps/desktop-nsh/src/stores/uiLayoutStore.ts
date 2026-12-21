@@ -22,6 +22,7 @@ export const activeWorkspacePath = signal<string | null>(null)
 export type SlotRenderer = () => JSX.Element
 
 export const sidePanelSlot = signal<SlotRenderer | null>(null)
+export const browserPanelSlot = signal<SlotRenderer | null>(null)
 export const settingsWindowSlot = signal<SlotRenderer | null>(null)
 export const pluginsHubSlot = signal<SlotRenderer | null>(null)
 export const tapeInspectorSlot = signal<SlotRenderer | null>(null)

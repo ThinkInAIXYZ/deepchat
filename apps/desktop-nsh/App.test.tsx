@@ -45,3 +45,28 @@ test('opens @ mention suggestions popover in composer', async () => {
   await app.press('id:suggestion-item-mention-workspace')
   await app.waitUntil(() => !app.shows('id:composer-suggestion-popover'))
 })
+
+test('opens workspace side panel, inspects Code and Diff views, and creates a native terminal tab', async () => {
+  await using app = await open('./App.tsx', { platform: 'macos', width: 1280, height: 820 })
+
+  // Open workspace side panel
+  await app.press('id:titlebar-workspace-btn')
+  await app.waitUntil(() => app.shows('id:chat-side-panel'))
+  await app.waitUntil(() => app.shows('id:workspace-file-tree'))
+
+  // Select a file in the virtualized tree to open Code view, then switch to Diff view
+  await app.press('id:workspace-tree-node-App.tsx')
+  await app.waitUntil(() => app.shows('id:workspace-code-editor'))
+
+  await app.press('id:viewer-mode-diff-btn')
+  await app.waitUntil(() => app.shows('id:workspace-diff-view'))
+  await app.press('id:diff-layout-toggle-btn')
+  expect(app.texts().some((line) => line.includes('Unified'))).toBe(true)
+
+  // Switch to Terminal tab and create a native Terminal session
+  await app.press('id:chat-side-panel >> text:Terminal')
+  await app.waitUntil(() => app.shows('id:terminal-new-btn'))
+  await app.press('id:terminal-new-btn')
+  await app.waitUntil(() => app.shows('id:native-terminal-view'))
+  expect(app.shows('id:native-terminal-view')).toBe(true)
+})
