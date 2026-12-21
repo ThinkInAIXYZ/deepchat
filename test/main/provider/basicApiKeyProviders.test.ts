@@ -1954,10 +1954,43 @@ describe('basic API-key provider registrations', () => {
       Response.json({
         object: 'list',
         data: [
-          { id: 'anthropic/claude-sonnet-5.5', object: 'model', owned_by: 'Anthropic' },
-          { id: 'deepseek/deepseek-v4.1-flash', object: 'model', owned_by: 'DeepSeek' },
-          { id: 'z-ai/glm-5.3-flashx', object: 'model', owned_by: 'Z.ai' },
-          { id: 'google/gemini-3-pro-image-preview', object: 'model', owned_by: 'Google' }
+          {
+            id: 'anthropic/claude-sonnet-5.5',
+            object: 'model',
+            owned_by: 'Anthropic',
+            protocols: ['chat/completions', 'messages']
+          },
+          {
+            id: 'deepseek/deepseek-v4.1-flash',
+            object: 'model',
+            owned_by: 'DeepSeek',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'z-ai/glm-5.3-flashx',
+            object: 'model',
+            owned_by: 'Z.ai',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'google/gemini-3-pro-image-preview',
+            object: 'model',
+            owned_by: 'Google',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'anthropic/claude-opus-4.1',
+            object: 'model',
+            owned_by: 'Anthropic',
+            protocols: ['messages']
+          },
+          {
+            id: 'cloudflare/clairic',
+            object: 'model',
+            owned_by: 'Cloudflare',
+            protocols: ['systemone']
+          },
+          { id: 'acme/no-protocols', object: 'model', owned_by: 'Acme' }
         ]
       })
     )
