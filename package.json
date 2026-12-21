@@ -56,6 +56,7 @@
     "dev:linux": "pnpm run prepare:dev && electron-vite dev --watch --noSandbox",
     "build": "pnpm run typecheck && electron-vite build && pnpm run cli:build",
     "build:headless": "node scripts/build-headless-core.mjs",
+    "package:nsh": "node scripts/package-nsh.mjs",
     "cli:build": "node scripts/build-cli.mjs",
     "release:ff": "node scripts/release-fast-forward.mjs",
     "postinstall": "install-electron && electron-builder install-app-deps",

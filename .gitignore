@@ -33,3 +33,4 @@ native/dim-source/
 apps/desktop-nsh/.nsh/
 apps/desktop-nsh/target/
 apps/desktop-nsh/ext/**/target/
+dist-nsh/

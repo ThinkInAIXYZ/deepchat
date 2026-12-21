@@ -1,0 +1,65 @@
+name: NSH Desktop CI
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop-nsh/**'
+      - 'src/main/host/**'
+      - 'src/main/headless/**'
+      - 'scripts/package-nsh.mjs'
+      - 'scripts/build-headless-core.mjs'
+      - 'scripts/check-core-no-electron.mjs'
+      - 'scripts/generate-nsh-*.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-nsh:
+    name: NSH Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos
+          - os: windows-latest
+            target: windows
+          - os: ubuntu-24.04
+            target: linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install Linux GTK4 / WebKitGTK 6 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Core Electron-free guard & NSH asset pipelines
+        run: |
+          pnpm run check:core-no-electron
+          pnpm run nsh:locales:check
+          pnpm run nsh:icons:check
+          pnpm run build:headless
+
+      - name: Run Headless Core & upgrade migration tests
+        run: pnpm exec vitest run test/main/headless/ test/main/host/
+
+      - name: Run Rust deepchat-native unit tests
+        run: cargo test --manifest-path apps/desktop-nsh/ext/deepchat-native/Cargo.toml
+
+      - name: Validate packaging assembly plan (secret-free PR check)
+        run: node scripts/package-nsh.mjs --target ${{ matrix.target }} --dry-run

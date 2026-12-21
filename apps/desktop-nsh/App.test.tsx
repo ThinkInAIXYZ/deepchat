@@ -107,6 +107,11 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
 
   await app.press('id:settings-nav-dashboard')
   await app.waitUntil(() => app.texts().some((line) => line.includes('Token Usage')))
+
+  // Verify M10 nsh/updater card renders inside About page
+  await app.press('id:settings-nav-about')
+  await app.waitUntil(() => app.shows('id:nsh-updater-card'))
+  expect(app.shows('id:updater-check-btn')).toBe(true)
 })
 
 test('opens Plugins & Skills Hub with platform gating and Tape Inspector timeline', async () => {

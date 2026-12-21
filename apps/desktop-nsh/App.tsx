@@ -9,9 +9,11 @@ import { McpOverlaysHost } from './src/features/mcp/McpOverlaysHost'
 import { InteractiveArtifactPreviewWindow, MermaidBlock } from './src/features/mermaid/MermaidBlock'
 import { PluginsHubView } from './src/features/plugins-hub/PluginsHubView'
 import { renderAdvancedSettingsPage } from './src/features/settings/AdvancedSettingsRegistry'
+import { updaterCardSlot } from './src/features/settings/pages/AboutPage'
 import { advancedSettingsPageSlot, SettingsWindow } from './src/features/settings/SettingsWindow'
 import { BrowserPanel } from './src/features/sidepanel/browser/BrowserPanel'
 import { ChatSidePanel } from './src/features/sidepanel/ChatSidePanel'
+import { UpdateManager } from './src/features/updater/UpdateManager'
 import { AppShell } from './src/shell/AppShell'
 import { mermaidCustomRenderer } from './src/stores/chatStreamStore'
 import {
@@ -44,6 +46,7 @@ freefallGuideSlot.set(() => (
 ))
 cliApprovalSlot.set(() => <CliApprovalDialog />)
 mcpOverlaysSlot.set(() => <McpOverlaysHost />)
+updaterCardSlot.set(() => <UpdateManager />)
 
 export function App() {
   return <AppShell />

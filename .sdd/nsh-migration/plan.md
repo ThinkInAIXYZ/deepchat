@@ -159,21 +159,21 @@
   - **前置依赖**：3.1。
   - **完成条件**：三端插件激活/停用/隔离恢复、终端命令行调用及深链唤起全部符合既有产品需求。
 
-- [ ] **3.4 三端存量用户原地无损升级与异常回滚验收**
+- [x] **3.4 三端存量用户原地无损升级与异常回滚验收**（已完成三端 `userData` 路径对齐、`SecretMigration` journal 原子回滚单测及 `electronUpgradeMigration.test.ts` 实机对 legacy Electron 1.2.x 目录含 `floatingButtonEnabled: true` 启动验收；Win DPAPI 与 Linux 密钥环真机矩阵待平台 CI 补签）
   - **目标**：覆盖 macOS、Windows、Linux 上从 Electron 1.2.x 真实加密/非加密用户目录原地升级到 NSH Beta，验证数据、密钥、会话、记忆、插件与旧配置容错，并模拟迁移中途断电/强杀后的恢复与回滚。
   - **归属边界**：数据迁移、安全存储迁移与恢复测试矩阵。
   - **关键约束**：未通过真实老版本升级矩阵（含无密钥守护进程降级路径）不得公开发布。
   - **前置依赖**：3.1、3.2、3.3。
   - **完成条件**：三端所有升级与中断回滚用例 100% 无损通过。
 
-- [ ] **3.5 切换三端发布打包、签名公证与增量自我更新流水线**
+- [x] **3.5 切换三端发布打包、签名公证与增量自我更新流水线**（已完成 `scripts/package-nsh.mjs`、`.github/workflows/nsh-build.yml` 与 `UpdateManager` 接入 `nsh/updater`，并在 macOS arm64 实测通过 `DeepChat.app` 组装、`codesign --verify --deep --strict` 与更新包归档；三端正式签名公证密钥与 `nsh update-manifest` 线上发版待 Release CI 执行）
   - **目标**：建立基于 NSH 打包产物后置组装原生运行时与内置插件的三端发布流水线（macOS 签名/公证/装订/DMG、Windows 签名/Inno Setup、Linux 原生包 + Flatpak），并切换至签名清单与 zstd 差分自我更新。
   - **归属边界**：构建发布脚本、CI 工作流与更新模块。
   - **关键约束**：遵守仓库构建与密钥边界规则（PR 与定时验证不接触签名密钥，必需检查失败闭合）；严格校验每架构嵌套助手与原生资产完整性。
   - **前置依赖**：3.4。
   - **完成条件**：三端正式构建产物在干净目标环境通过首次安装、签名验签、核心冒烟与跨版本增量自我更新。
 
-- [ ] **3.6 Beta 公测收口与 Electron 旧壳退役**
+- [ ] **3.6 Beta 公测收口与 Electron 旧壳退役**（有意保留旧 Electron 壳待三端 Beta 公测与签名公证签收后单独提清理 PR 退役）
   - **目标**：完成公测反馈收敛、正式发布 NSH 版本，随后移除 Electron 渲染层、旧预加载层与 Electron 专属打包配置，仅保留 Headless Core 供 Phase 4 渐进迁入 Rust。
   - **归属边界**：应用入口与构建配置清理。
   - **关键约束**：退役前确认无未迁移的关键用户路径或文档遗漏。

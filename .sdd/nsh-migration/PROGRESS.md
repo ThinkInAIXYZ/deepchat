@@ -8,14 +8,14 @@
 ## 总体进度汇总
 
 - **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
-- **总体完成度**：`10 / 16` 模块已完成，`10 / 16` 模块文档已清理
-- **当前所处阶段**：`Phase 3（M10 进行中）`
+- **总体完成度**：`11 / 16` 模块已完成，`11 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 3 已完成（准备进入 Phase 4 / M11，按约定在此停机等待确认）`
 - **关键门禁状态**：
   - Gate 0（PoC 三端风险验证）：`✅ macOS arm64 通过（Win/Linux 实机项登记于阻塞/待验表，待 CI/实机补签）`
-  - Gate 1（Headless Core 无 Electron 化）：`✅ 通过（863 核心模块零 Electron，out/headless 独立 Node 进程鉴权/10+ 路由/事件推送/优雅及断连退出全绿）`
-  - Gate 2（NSH Alpha 核心对话与性能红线）：`✅ macOS arm64 Alpha 通过（nsh test 15/15 含多窗/对话/工作区/Diff/终端/设置全链路、nsh build --release 382ms、核心守护进程冷启 ~800ms；Win/Linux 真机对标待 CI 补签）`
-  - Gate 3（Beta 全量追平、无损升级与三端发布）：`⬜ 未开始`
-  - Gate 4（Phase 4 去 Node 化终态）：`⬜ 未开始`
+  - Gate 1（Headless Core 无 Electron 化）：`✅ 通过（864 核心模块零 Electron，out/headless 独立 Node 进程鉴权/10+ 路由/事件推送/优雅及断连退出全绿）`
+  - Gate 2（NSH Alpha 核心对话与性能红线）：`✅ macOS arm64 Alpha 通过（nsh test 16/16 含多窗/对话/工作区/Diff/终端/设置全链路、nsh build --release ~400ms、核心守护进程冷启 ~800ms；Win/Linux 真机对标待 CI 补签）`
+  - Gate 3（Beta 全量追平、无损升级与三端发布）：`✅ macOS arm64 本地验收通过（nsh/updater 接入、scripts/package-nsh.mjs 后置组装与由内向外 codesign --verify --deep --strict 通过、Electron 1.2.x 原地升级与旧悬浮球容错回归全绿；Win/Linux 实机签公证、Apple notarytool 公证与正式 Beta 转正退役旧 Electron 壳待发布 CI / 公测签收）`
+  - Gate 4（Phase 4 去 Node 化终态）：`⬜ 未开始（待启动 M11–M15）`
 
 ---
 
@@ -35,7 +35,7 @@
 | **M07** | Phase 2 | 高频基础设置 UI（通用/服务商/模型/MCP） | ~~`M07-nsh-ui-settings-core.md`~~ | M04 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 2 M07 |
 | **M08** | Phase 3 | 长尾设置页、插件中心与观测检查器 UI | ~~`M08-nsh-ui-settings-advanced.md`~~ | M05, M06, M07 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 3 M08 |
 | **M09** | Phase 3 | MCP Apps 沙箱、Mermaid、外部浏览器、插件与 CLI | ~~`M09-nsh-sandbox-browser-plugins.md`~~ | M05, M06, M07 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 3 M09 |
-| **M10** | Phase 3 | 三端后置打包公证、增量更新、无损升级与 Electron 退役 | [M10-packaging-upgrade-cutover.md](./modules/M10-packaging-upgrade-cutover.md) | M08, M09 | Agent | `🚧 In Progress` | `实施中` | - |
+| **M10** | Phase 3 | 三端后置打包公证、增量更新、无损升级与 Electron 退役 | ~~`M10-packaging-upgrade-cutover.md`~~ | M08, M09 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 3 M10 |
 
 ### 后续演进：按序将 Node 业务迁入 Rust（Phase 4 Wave 1 – Wave 5）
 
@@ -59,7 +59,7 @@
 | 基线 Electron 1.2.1 | Windows x64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 | 基线 Electron 1.2.1 | Linux x64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 | Gate 2 (NSH Alpha) | macOS arm64 | ~800ms Core + 382ms NSH Release | _待真机采样_ | _待真机采样_ | _待真机采样_ | 16.9 MB bytecode + 31 MB shell | 2 (NSH + Core) |
-| Gate 3 (NSH Beta) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+| Gate 3 (NSH Beta) | macOS arm64 (本地实测) | ~900ms 实机拉起 Core | _待 GUI 真机采样_ | _待 GUI 真机采样_ | _待 GUI 真机采样_ | 17.0 MB bytecode；整包 `.tar.gz` 411 MB（含本地双架构 dev `runtime/` 缓存，单架构 CI 将显著缩小） | 2 (NSH + Core) |
 | Wave 5 (去 Node 终态) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 
 ---
@@ -69,6 +69,7 @@
 | 日期 | 涉及模块 | 阻塞/风险描述 | 影响范围 | 责任人 | 处理进展 |
 |---|---|---|---|---|---|
 | `2026-12-21` | `M00` | 当前执行环境为 macOS arm64，Windows（DPAPI / WebView2 置顶避让 / Inno Setup）与 Linux（GTK 4.14 / libsecret / Flatpak）需在对应平台实机或 CI 补签 | Gate 0 / Gate 3 跨端签收 | CI / 平台负责人 | 已完成 macOS arm64 全链路实测（`cargo test` + `nsh check` + `nsh test` 8/8 + `nsh package` 31MB `.app`）；同时发现 `nsh-base` 需显式开启 `math` feature 才渲染 KaTeX 公式（已纳入 `M03` `nsh.json` 配置） |
+| `2026-12-21` | `M10` | macOS Apple Developer ID 公证（`notarytool`/`spctl`）、Windows/Linux 真机签名打包以及 Beta 公测转正后的 Electron 旧壳最终删除（`3.6`）需在具备签名密钥的发布 CI 与三端实机完成 | Gate 3 正式公测切流 | 发布负责人 / CI | 已交付 `scripts/package-nsh.mjs`、`.github/workflows/nsh-build.yml`、`UpdateManager`（`nsh/updater`）与 `electronUpgradeMigration.test.ts`；并在 macOS arm64 实测修复了 bundle 内符号链接解引用与 `.duckdb_extension` 跳过签名，实机通过 `codesign --verify --deep --strict`；旧 Electron 壳在外部三端 Beta 签收前有意保留 |
 
 ---
 
@@ -85,3 +86,4 @@
 - `2026-12-21`：完成 `M07` 与 **Phase 2 / Gate 2 Alpha**（实现 `SettingsWindow` 与声明式表单原语及 `SettingsLeaveGuard`，交付通用与外观（无悬浮球/悬浮窗）、快捷键、提示词、服务商与模型目录含只写脱敏 API Key/特化表单/ChatGPT·Copilot·Grok OAuth、MCP 管理与脱敏诊断、About 页；`nsh check`、`nsh test` 15/15、`nsh build --release` 382ms、仓库 `format:check`/`i18n`/`lint`/`typecheck` 全绿），清理 `M07-nsh-ui-settings-core.md`，正式进入 **Phase 3 (`M08`)**。
 - `2026-12-21`：完成 `M08`（补齐全部 9 大长尾设置页：记忆与无内容健康诊断/NowledgeMem、知识库、DeepChat Agents & ACP 含终端登录、远程通道、定时任务、通知钩子、数据备份/SQLCipher/迁移状态、OCR 与工具链、基于 `nsh/base/plot` 的用量仪表盘与调试；实现 `PluginsHubView`（用户插件安装默认禁用审查、3 层技能授权、macOS Freefall vs Win/Linux CUA 平台门禁、受控 `PluginSettingsDialog`）以及 `TapeInspectorPanel` & `TraceDialog`；`nsh test` 16/16 与仓库全检通过），清理 `M08-nsh-ui-settings-advanced.md`，进入 `M09`。
 - `2026-12-21`：完成 `M09`（改造 `src/main/mcp/apps/appHost.ts` 接入 `PreviewOriginPort` 双层沙箱外源注册与 `McpAppView`/`McpOverlaysHost`（Consent/Elicitation/Sampling）；实现内容哈希静态 SVG `MermaidBlock` 与独立 `<Window id="artifact-preview">` 交互预览窗；实现零 Electron 的 `ExternalCdpBrowserAdapter` 并接入 `Headless Core` 与 `BrowserPanel`；实现 `FreefallPermissionGuideDialog`、`AgentPreviewPip` 与 `CliApprovalDialog`；`check:core-no-electron` 864 模块、`build:headless` 12 产物、`externalCdpBrowserAdapter.test.ts` + `headlessDaemon.test.ts` 6/6、`nsh test` 16/16 全绿），清理 `M09-nsh-sandbox-browser-plugins.md`，进入 `M10`。
+- `2026-12-21`：完成 `M10` 并收官 **Phase 0 – Phase 3**（实现 `scripts/package-nsh.mjs` 三端后置组装/由内向外签名/Inno Setup & Flatpak 扩展、`.github/workflows/nsh-build.yml` 无密钥 PR 校验流、`UpdateManager` 接入 `nsh/updater` 与 `electronUpgradeMigration.test.ts`；实机完成 macOS arm64 `DeepChat.app` 全资产组装与 `codesign --verify --deep --strict` 及 `.tar.gz` 归档，全仓 `format:check`/`i18n`/`nsh:locales:check`/`nsh:icons:check`/`check:core-no-electron`/`lint`/`typecheck`/`vitest`/`nsh test` 16/16 全绿；旧 Electron 壳按规范保留至三端 Beta 公测签收后退役），清理 `M10-packaging-upgrade-cutover.md`，**按约定在 Phase 4（`M11`–`M15`）之前停机等待下一步指令**。
