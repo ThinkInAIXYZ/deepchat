@@ -11,8 +11,24 @@ import { resolveProviderId } from './providerId'
 
 const DEFAULT_PROVIDER_DB_URL =
   'https://raw.githubusercontent.com/ThinkInAIXYZ/PublicProviderConf/refs/heads/dev/dist/all.json'
-const MAX_PROVIDER_DB_PAYLOAD_BYTES = 10 * 1024 * 1024
+const MAX_PROVIDER_DB_PAYLOAD_BYTES = 16 * 1024 * 1024
 const PROVIDER_DB_SCHEMA_VERSION = 2
+
+function readCatalog(file?: string): Record<string, unknown> | null {
+  try {
+    const filePath = file ?? path.join(app.getAppPath(), 'resources', 'model-db', 'providers.json')
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+    return data && typeof data === 'object' ? data : null
+  } catch {
+    return null
+  }
+}
+
+function publishedAt(value: unknown): number | undefined {
+  if (typeof value !== 'string') return
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? timestamp : undefined
+}
 
 async function readResponseTextWithLimit(
   response: Response,
@@ -78,6 +94,7 @@ export type ProviderDbCatalogListener = (change: ProviderDbCatalogChange) => voi
 
 export class ProviderDbLoader {
   private cache: ProviderAggregate | null = null
+  private usingCachedFile = false
   private userDataDir: string
   private cacheDir: string
   private cacheFilePath: string
@@ -107,7 +124,7 @@ export class ProviderDbLoader {
   }
 
   async initialize(): Promise<void> {
-    this.cache = this.loadDb()
+    this.cache ??= this.loadDb()
     if (this.cache) {
       this.notifyCatalogChanged({
         reason: 'loaded',
@@ -153,34 +170,26 @@ export class ProviderDbLoader {
   }
 
   private loadDb(): ProviderAggregate | null {
-    const cached = this.loadFromCache()
-    return cached ?? this.loadFromBuiltIn()
-  }
+    const bundled = readCatalog()
+    const cached = readCatalog(this.cacheFilePath)
+    const bundleVersion = publishedAt(bundled?.updated_at)
+    const cacheVersion = publishedAt(cached?.updated_at)
+    // Legacy caches have no publication date. Upstream can also reuse one across revisions.
+    const fetchedAt =
+      typeof bundled?.fetched_at === 'number' ? bundled.fetched_at : (bundleVersion ?? 0)
+    const preferBundle =
+      bundleVersion !== undefined && cacheVersion !== undefined && bundleVersion !== cacheVersion
+        ? bundleVersion > cacheVersion
+        : fetchedAt > (this.readMeta()?.lastUpdated ?? cacheVersion ?? 0)
 
-  private loadFromCache(): ProviderAggregate | null {
-    try {
-      if (!fs.existsSync(this.cacheFilePath)) return null
-      const raw = fs.readFileSync(this.cacheFilePath, 'utf-8')
-      const parsed = JSON.parse(raw)
-      const sanitized = sanitizeAggregate(parsed)
-      if (!sanitized) return null
-      return sanitized
-    } catch {
-      return null
+    for (const source of preferBundle ? [bundled, cached] : [cached, bundled]) {
+      const catalog = sanitizeAggregate(source)
+      if (catalog) {
+        this.usingCachedFile = source === cached
+        return catalog
+      }
     }
-  }
-
-  private loadFromBuiltIn(): ProviderAggregate | null {
-    try {
-      const helperPath = path.join(app.getAppPath(), 'resources', 'model-db', 'providers.json')
-      if (!fs.existsSync(helperPath)) return null
-      const raw = fs.readFileSync(helperPath, 'utf-8')
-      const parsed = JSON.parse(raw)
-      const sanitized = sanitizeAggregate(parsed)
-      return sanitized ?? null
-    } catch {
-      return null
-    }
+    return null
   }
 
   private readMeta(): MetaFile | null {
@@ -293,7 +302,12 @@ export class ProviderDbLoader {
     const timeout = setTimeout(() => controller.abort(), 15000)
     try {
       const headers: Record<string, string> = {}
-      if (prevMeta?.schemaVersion === PROVIDER_DB_SCHEMA_VERSION && prevMeta.etag) {
+      this.getDb()
+      if (
+        this.usingCachedFile &&
+        prevMeta?.schemaVersion === PROVIDER_DB_SCHEMA_VERSION &&
+        prevMeta.etag
+      ) {
         headers['If-None-Match'] = prevMeta.etag
       }
 
@@ -340,6 +354,14 @@ export class ProviderDbLoader {
         return this.createResult('error', meta, 'Provider DB payload failed validation')
       }
 
+      const incoming = publishedAt(sanitized.updated_at)
+      const current = publishedAt(this.cache?.updated_at)
+      if (current !== undefined && incoming !== undefined && incoming < current) {
+        const meta = this.createAttemptMeta(prevMeta, url, now)
+        if (meta) this.writeMeta(meta)
+        return this.createResult('not-modified', meta)
+      }
+
       const etag = res.headers.get('etag') || undefined
       const meta: MetaFile = {
         schemaVersion: PROVIDER_DB_SCHEMA_VERSION,
@@ -353,6 +375,7 @@ export class ProviderDbLoader {
       this.writeCacheAtomically(sanitized)
       this.writeMeta(meta)
       this.cache = sanitized
+      this.usingCachedFile = true
       this.notifyCatalogChanged({
         reason: 'updated',
         providersCount: Object.keys(this.cache.providers || {}).length,
