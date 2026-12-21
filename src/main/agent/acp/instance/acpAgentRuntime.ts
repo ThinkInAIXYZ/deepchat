@@ -209,7 +209,8 @@ export class AcpAgentRuntime {
     }
     const operation = (async () => {
       try {
-        return await instance.send(content, undefined, openOptions)
+        const { requestId, messageId } = await instance.send(content, undefined, openOptions)
+        return { requestId, messageId }
       } catch (error) {
         if (
           openOptions?.requireIdle &&
@@ -634,16 +635,15 @@ export class AcpAgentRuntime {
     let releasedOnBusy = false
     const operation = instance
       .send(claimed.payload, projectionContext, openOptions)
-      .then(async () => {
-        const completed = await instance.snapshot()
+      .then(async ({ receivedResponse }) => {
         if (claimed.mode === 'steer') {
           pending.consumeSteerInput(sessionId, claimed.id)
-        } else if (completed.status === 'error') {
-          if (openOptions?.discardOnFailure) {
-            pending.consumeQueuedInput(sessionId, claimed.id)
-          } else {
-            pending.releaseClaimedInput(sessionId, claimed.id)
-          }
+        } else if (
+          !receivedResponse &&
+          !openOptions?.discardOnFailure &&
+          (await instance.snapshot()).status === 'error'
+        ) {
+          pending.releaseClaimedInput(sessionId, claimed.id)
         } else {
           pending.consumeQueuedInput(sessionId, claimed.id)
         }
