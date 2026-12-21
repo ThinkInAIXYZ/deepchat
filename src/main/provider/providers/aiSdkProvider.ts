@@ -446,6 +446,11 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
       }
 
+      // The Fluence catalog also lists an image generation model.
+      if (this.provider.id === 'fluence' && /image|video|embed/i.test(model.id)) {
+        continue
+      }
+
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||
