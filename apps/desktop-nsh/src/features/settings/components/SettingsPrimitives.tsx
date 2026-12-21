@@ -29,7 +29,7 @@ export function SettingsPageShell(props: SettingsPageShellProps) {
         <If when={Boolean(props.action)}>{props.action}</If>
       </View>
 
-      <Scroll class="flex-1">
+      <Scroll testID="settings-page-scroll" class="flex-1">
         <View class="p-6 gap-4 max-w-3xl">{props.children}</View>
       </Scroll>
     </View>

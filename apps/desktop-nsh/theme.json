@@ -44,7 +44,13 @@
       "warning": "#d97706",
       "warning-bg": "#fffbeb",
       "info": "#2563eb",
-      "info-bg": "#eff6ff"
+      "info-bg": "#eff6ff",
+      "usage-low-1": "#b1eac6",
+      "usage-low-2": "#59d386",
+      "usage-low": "#37ca6d",
+      "usage-mid": "#facc15",
+      "usage-high": "#dc2626",
+      "usage-output": "#c084fc"
     },
     "dark": {
       "background": "#1e1e20",
@@ -85,7 +91,13 @@
       "warning": "#e3b36b",
       "warning-bg": "#292217",
       "info": "#96bee0",
-      "info-bg": "#1b242d"
+      "info-bg": "#1b242d",
+      "usage-low-1": "#3b5847",
+      "usage-low-2": "#5c9973",
+      "usage-low": "#68b284",
+      "usage-mid": "#ebcc47",
+      "usage-high": "#e56666",
+      "usage-output": "#c989f7"
     }
   }
 }

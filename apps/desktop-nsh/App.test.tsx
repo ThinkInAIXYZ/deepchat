@@ -107,7 +107,11 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
   expect(app.texts().some((line) => line.includes('Degrade:'))).toBe(true)
 
   await app.press('id:settings-nav-dashboard')
-  await app.waitUntil(() => app.texts().some((line) => line.includes('Token Usage')))
+  await app.waitUntil(() => app.shows('id:usage-summary-panel'))
+  expect(app.shows('id:dashboard-calendar-heatmap')).toBe(true)
+  expect(app.shows('id:provider-breakdown-chart')).toBe(true)
+  expect(app.shows('id:model-breakdown-chart')).toBe(true)
+  expect(app.texts().some((line) => line.includes('Token usage'))).toBe(true)
 
   // Verify M10 nsh/updater card renders inside About page
   await app.press('id:settings-nav-about')
