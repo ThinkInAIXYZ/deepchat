@@ -1,7 +1,7 @@
 import { expect, open, test } from 'nsh/test'
 
 test('creates a chat session, preserves per-session drafts, and sends a message with IME guard', async () => {
-  await using app = await open('./App.tsx', { platform: 'macos', width: 1200, height: 800 })
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   // Create first session
   await app.press('id:sidebar-new-chat-btn')
@@ -19,7 +19,7 @@ test('creates a chat session, preserves per-session drafts, and sends a message 
 })
 
 test('opens multi-window settings and toggles workspace panel and command palette', async () => {
-  await using app = await open('./App.tsx', { platform: 'macos', width: 1200, height: 800 })
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   // Open settings window (shared NSH engine!)
   await app.press('id:titlebar-settings-btn')
@@ -38,7 +38,7 @@ test('opens multi-window settings and toggles workspace panel and command palett
 })
 
 test('opens @ mention suggestions popover in composer', async () => {
-  await using app = await open('./App.tsx', { platform: 'macos', width: 1200, height: 800 })
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   await app.type('id:chat-composer-input', '@work')
   await app.waitUntil(() => app.shows('id:composer-suggestion-popover'))
@@ -47,7 +47,7 @@ test('opens @ mention suggestions popover in composer', async () => {
 })
 
 test('opens workspace side panel, inspects Code and Diff views, and creates a native terminal tab', async () => {
-  await using app = await open('./App.tsx', { platform: 'macos', width: 1280, height: 820 })
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1280, height: 820 })
 
   // Open workspace side panel
   await app.press('id:titlebar-workspace-btn')
@@ -77,7 +77,7 @@ test('opens workspace side panel, inspects Code and Diff views, and creates a na
 })
 
 test('opens settings window, navigates Providers and MCP, and guards unsaved edits', async () => {
-  await using app = await open('./App.tsx', { platform: 'macos', width: 1200, height: 800 })
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   await app.press('id:titlebar-settings-btn')
   await app.waitUntil(() => app.windowIds().includes('settings'))
@@ -115,7 +115,7 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
 })
 
 test('opens Plugins & Skills Hub with platform gating and Tape Inspector timeline', async () => {
-  await using app = await open('./App.tsx', { platform: 'macos', width: 1200, height: 800 })
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   // Plugins Hub (macOS shows Freefall, hides CUA)
   await app.press('id:sidebar-plugins-btn')

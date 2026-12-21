@@ -707,6 +707,22 @@ fn resolve_app_path(explicit: Option<&str>) -> PathBuf {
             return PathBuf::from(env_p);
         }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            // Packaged macOS .app layout: Contents/MacOS/DeepChat -> Contents/Resources/core
+            if let Some(contents_dir) = exe_dir.parent() {
+                let mac_core = contents_dir.join("Resources").join("core");
+                if mac_core.join("headless").join("index.js").exists() {
+                    return mac_core;
+                }
+            }
+            // Packaged Windows/Linux layout: <dir>/DeepChat -> <dir>/core
+            let sibling_core = exe_dir.join("core");
+            if sibling_core.join("headless").join("index.js").exists() {
+                return sibling_core;
+            }
+        }
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if cwd.join("out").join("headless").join("index.js").exists() {
         return cwd;

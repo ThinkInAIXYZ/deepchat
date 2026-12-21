@@ -1,7 +1,7 @@
 import { cleanup, Text, View } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { Window } from 'nsh/desktop'
-import { coreStatus, installNshApiBridge, onHostRequest } from '../api'
+import { bootstrapNshCore, coreStatus, installNshApiBridge, onHostRequest } from '../api'
 import { openSettingsSection, settingsWindowOpen, unlockWindowOpen } from '../stores/app'
 import { createNewSession, loadSessions } from '../stores/sessionStore'
 import { loadModelCatalog, onboardingRequired } from '../stores/modelCatalogStore'
@@ -33,6 +33,7 @@ import { TitleBar } from './TitleBar'
 
 export interface AppShellProps {
   autoConnectDesktop?: boolean
+  autoStartCore?: boolean
 }
 
 export function AppShell(props: AppShellProps) {
@@ -56,6 +57,15 @@ export function AppShell(props: AppShellProps) {
   if (coreStatus().state === 'ready') {
     void loadSessions()
     void loadModelCatalog()
+  } else if (props.autoStartCore && coreStatus().state === 'stopped') {
+    void bootstrapNshCore()
+      .then(() => {
+        void loadSessions()
+        void loadModelCatalog()
+      })
+      .catch((error) => {
+        console.warn('[AppShell] Headless Core auto-bootstrap failed:', error)
+      })
   }
 
   return (
