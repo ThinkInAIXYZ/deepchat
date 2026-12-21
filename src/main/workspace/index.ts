@@ -43,6 +43,8 @@ import type {
 import type { WorkspaceEventPublisher, WorkspaceFilePort } from './ports'
 
 const execFileAsync = promisify(execFile)
+// Keep non-ASCII file names literal instead of C-style octal escapes.
+const GIT_CONFIG_ARGS = ['-c', 'core.quotePath=false']
 
 const TEXT_LIKE_MIME_TYPES = new Set([
   'application/json',
@@ -906,6 +908,7 @@ export class WorkspaceService implements WorkspaceServicePort {
 
     try {
       const output = await this.runGitCommand(workspacePath, [
+        ...GIT_CONFIG_ARGS,
         'status',
         '--porcelain=v1',
         '--branch'
@@ -973,8 +976,19 @@ export class WorkspaceService implements WorkspaceServicePort {
 
     try {
       const [staged, unstaged] = await Promise.all([
-        this.runGitCommand(workspacePath, ['diff', '--cached', '--find-renames', ...fileArgs]),
-        this.runGitCommand(workspacePath, ['diff', '--find-renames', ...fileArgs])
+        this.runGitCommand(workspacePath, [
+          ...GIT_CONFIG_ARGS,
+          'diff',
+          '--cached',
+          '--find-renames',
+          ...fileArgs
+        ]),
+        this.runGitCommand(workspacePath, [
+          ...GIT_CONFIG_ARGS,
+          'diff',
+          '--find-renames',
+          ...fileArgs
+        ])
       ])
 
       let resolvedUnstaged = unstaged ?? ''
@@ -1010,7 +1024,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     try {
       const result = await execFileAsync(
         'git',
-        ['diff', '--no-index', '--', '/dev/null', relativePath],
+        [...GIT_CONFIG_ARGS, 'diff', '--no-index', '--', '/dev/null', relativePath],
         {
           cwd: workspacePath,
           windowsHide: true,
