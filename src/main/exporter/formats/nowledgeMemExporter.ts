@@ -181,7 +181,7 @@ export function convertDeepChatToNowledgeMemFormat(
         ].filter(Boolean) as string[],
         settings: {
           system_prompt: conversation.settings.systemPrompt || '',
-          temperature: conversation.settings.temperature || 0.7,
+          temperature: conversation.settings.temperature ?? 0.7,
           context_length: conversation.settings.contextLength || 4000,
           max_tokens: conversation.settings.maxTokens || 2048,
           enable_search: conversation.settings.enableSearch || false,
