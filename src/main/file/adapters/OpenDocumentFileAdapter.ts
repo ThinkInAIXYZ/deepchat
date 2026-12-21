@@ -4,7 +4,15 @@ import path from 'path'
 import { unzip } from 'fflate'
 import { parseStringPromise } from 'xml2js'
 
-type XmlNode = string | number | boolean | null | XmlNode[] | { [key: string]: XmlNode }
+type XmlNode = {
+  '#name': string
+  _?: string
+  $$?: XmlNode[]
+}
+
+const PARAGRAPHS = new Set(['text:p', 'text:h'])
+// Comments and image descriptions sit inside a paragraph but are not part of its sentence
+const ANCHORED_BLOCKS = new Set(['office:annotation', 'svg:title', 'svg:desc'])
 
 export class OpenDocumentFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
@@ -50,34 +58,42 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
     })
   }
 
-  private collectText(node: XmlNode, collectedText: string[] = []): string[] {
-    if (typeof node === 'string') {
-      const value = node.trim()
+  // Collects one line per paragraph or heading, in document order
+  private collectLines(node: XmlNode, lines: string[] = []): string[] {
+    if (node['#name'] === '__text__') {
+      const value = node._?.trim()
       if (value) {
-        collectedText.push(value)
+        lines.push(value)
       }
-      return collectedText
+    } else if (PARAGRAPHS.has(node['#name'])) {
+      // Reserve the line first so that blocks anchored in the paragraph come after it
+      const index = lines.push('') - 1
+      lines[index] = this.paragraphText(node, lines).trim()
+    } else {
+      node.$$?.forEach((child) => this.collectLines(child, lines))
     }
+    return lines
+  }
 
-    if (!node || typeof node !== 'object') {
-      return collectedText
-    }
-
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        this.collectText(item, collectedText)
+  private paragraphText(node: XmlNode, lines: string[]): string {
+    let text = ''
+    for (const child of node.$$ ?? []) {
+      const name = child['#name']
+      if (name === '__text__') {
+        text += child._?.replace(/\s+/g, ' ') ?? ''
+      } else if (name === 'text:s') {
+        text += ' '
+      } else if (name === 'text:tab') {
+        text += '\t'
+      } else if (name === 'text:line-break') {
+        text += '\n'
+      } else if (PARAGRAPHS.has(name) || ANCHORED_BLOCKS.has(name)) {
+        this.collectLines(child, lines)
+      } else {
+        text += this.paragraphText(child, lines)
       }
-      return collectedText
     }
-
-    for (const [key, value] of Object.entries(node)) {
-      if (key === '$') {
-        continue
-      }
-      this.collectText(value, collectedText)
-    }
-
-    return collectedText
+    return text
   }
 
   async getContent(): Promise<string | undefined> {
@@ -88,9 +104,16 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
           return undefined
         }
 
-        const parsed = await parseStringPromise(contentXml)
-        const body = parsed?.['office:document-content']?.['office:body'] ?? parsed
-        this.fileContent = this.collectText(body)
+        // The default result groups children by tag name, which loses the document order
+        const root = await parseStringPromise(contentXml, {
+          explicitRoot: false,
+          explicitChildren: true,
+          preserveChildrenOrder: true,
+          charsAsChildren: true,
+          includeWhiteChars: true
+        })
+        this.fileContent = this.collectLines(root?.['office:body']?.[0] ?? root)
+          .filter((line) => line.length > 0)
           .join('\n')
           .replace(/\n{3,}/g, '\n\n')
       } catch (error) {

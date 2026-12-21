@@ -300,6 +300,52 @@ describe('file adapters', () => {
     expect(content).toContain('Revenue increased.')
   })
 
+  it('keeps OpenDocument paragraphs whole and in document order', async () => {
+    const archive = Buffer.from(
+      zipSync({
+        'content.xml': strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+          <office:document-content
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+            <office:body>
+              <office:text>
+                <text:h>Summary</text:h>
+                <text:p>Revenue was <text:span>not</text:span><text:s/>down<office:annotation><dc:creator>Ada</dc:creator><text:p>Check this</text:p></office:annotation> in <text:span>March</text:span>.</text:p>
+                <text:list>
+                  <text:list-item><text:p>First risk</text:p></text:list-item>
+                  <text:list-item><text:p>Second risk</text:p></text:list-item>
+                </text:list>
+                <text:h>Costs</text:h>
+                <table:table><table:table-row>
+                  <table:table-cell><text:p>Desk</text:p></table:table-cell>
+                  <table:table-cell><text:p>40</text:p></table:table-cell>
+                </table:table-row></table:table>
+                <text:p>Closing note</text:p>
+              </office:text>
+            </office:body>
+          </office:document-content>`)
+      })
+    )
+    const filePath = await createTempFile('report.odt', archive)
+
+    const content = await new OpenDocumentFileAdapter(filePath, 1024 * 1024).getContent()
+
+    expect(content?.split('\n')).toEqual([
+      'Summary',
+      'Revenue was not down in March.',
+      'Ada',
+      'Check this',
+      'First risk',
+      'Second risk',
+      'Costs',
+      'Desk',
+      '40',
+      'Closing note'
+    ])
+  })
+
   it('flattens transparent PNG pixels onto white when converting to JPEG', async () => {
     const pngBuffer = await sharp({
       create: {
