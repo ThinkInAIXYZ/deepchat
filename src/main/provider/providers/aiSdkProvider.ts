@@ -446,9 +446,17 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
       }
 
-      // The Fluence catalog also lists an image generation model.
-      if (this.provider.id === 'fluence' && /image|video|embed/i.test(model.id)) {
-        continue
+      // The Fluence catalog lists the protocols each model accepts, and also has an image
+      // generation model that advertises chat/completions.
+      if (this.provider.id === 'fluence') {
+        const protocols = model.protocols
+        if (
+          !Array.isArray(protocols) ||
+          !protocols.includes('chat/completions') ||
+          /image|video|embed/i.test(model.id)
+        ) {
+          continue
+        }
       }
 
       if (
