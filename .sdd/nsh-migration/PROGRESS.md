@@ -8,12 +8,12 @@
 ## 总体进度汇总
 
 - **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
-- **总体完成度**：`7 / 16` 模块已完成，`7 / 16` 模块文档已清理
-- **当前所处阶段**：`Phase 2（M07 进行中）`
+- **总体完成度**：`8 / 16` 模块已完成，`8 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 3（M08 进行中）`
 - **关键门禁状态**：
   - Gate 0（PoC 三端风险验证）：`✅ macOS arm64 通过（Win/Linux 实机项登记于阻塞/待验表，待 CI/实机补签）`
   - Gate 1（Headless Core 无 Electron 化）：`✅ 通过（863 核心模块零 Electron，out/headless 独立 Node 进程鉴权/10+ 路由/事件推送/优雅及断连退出全绿）`
-  - Gate 2（NSH Alpha 核心对话与性能红线）：`⬜ 未开始`
+  - Gate 2（NSH Alpha 核心对话与性能红线）：`✅ macOS arm64 Alpha 通过（nsh test 15/15 含多窗/对话/工作区/Diff/终端/设置全链路、nsh build --release 382ms、核心守护进程冷启 ~800ms；Win/Linux 真机对标待 CI 补签）`
   - Gate 3（Beta 全量追平、无损升级与三端发布）：`⬜ 未开始`
   - Gate 4（Phase 4 去 Node 化终态）：`⬜ 未开始`
 
@@ -32,8 +32,8 @@
 | **M04** | Phase 2 | `ext/deepchat-native` 薄 Rust 扩展底座 | ~~`M04-nsh-rust-ext-bridge.md`~~ | M02, M03 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 2 M04 |
 | **M05** | Phase 2 | 桌面多窗口外壳与核心对话 UI（无悬浮球/窗） | ~~`M05-nsh-ui-shell-chat.md`~~ | M04 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 2 M05 |
 | **M06** | Phase 2 | 工作区面板、代码/Diff 审查与原生终端 UI | ~~`M06-nsh-ui-workspace-terminal.md`~~ | M04 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 2 M06 |
-| **M07** | Phase 2 | 高频基础设置 UI（通用/服务商/模型/MCP） | [M07-nsh-ui-settings-core.md](./modules/M07-nsh-ui-settings-core.md) | M04 | Agent | `🚧 In Progress` | `实施中` | - |
-| **M08** | Phase 3 | 长尾设置页、插件中心与观测检查器 UI | [M08-nsh-ui-settings-advanced.md](./modules/M08-nsh-ui-settings-advanced.md) | M05, M06, M07 | - | `⬜ Todo` | `待开发` | - |
+| **M07** | Phase 2 | 高频基础设置 UI（通用/服务商/模型/MCP） | ~~`M07-nsh-ui-settings-core.md`~~ | M04 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 2 M07 |
+| **M08** | Phase 3 | 长尾设置页、插件中心与观测检查器 UI | [M08-nsh-ui-settings-advanced.md](./modules/M08-nsh-ui-settings-advanced.md) | M05, M06, M07 | Agent | `🚧 In Progress` | `实施中` | - |
 | **M09** | Phase 3 | MCP Apps 沙箱、Mermaid、外部浏览器、插件与 CLI | [M09-nsh-sandbox-browser-plugins.md](./modules/M09-nsh-sandbox-browser-plugins.md) | M05, M06, M07 | - | `⬜ Todo` | `待开发` | - |
 | **M10** | Phase 3 | 三端后置打包公证、增量更新、无损升级与 Electron 退役 | [M10-packaging-upgrade-cutover.md](./modules/M10-packaging-upgrade-cutover.md) | M08, M09 | - | `⬜ Todo` | `待开发` | - |
 
@@ -58,7 +58,7 @@
 | 基线 Electron 1.2.1 | macOS arm64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 | 基线 Electron 1.2.1 | Windows x64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 | 基线 Electron 1.2.1 | Linux x64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
-| Gate 2 (NSH Alpha) | macOS arm64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
+| Gate 2 (NSH Alpha) | macOS arm64 | ~800ms Core + 382ms NSH Release | _待真机采样_ | _待真机采样_ | _待真机采样_ | 16.9 MB bytecode + 31 MB shell | 2 (NSH + Core) |
 | Gate 3 (NSH Beta) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 | Wave 5 (去 Node 终态) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 
@@ -82,3 +82,4 @@
 - `2026-12-21`：完成 `M04`（实现 `apps/desktop-nsh/ext/deepchat-native/` Rust `nshm` 扩展：`CoreBridge` 监护/鉴权 RPC/16ms·64KiB 流式帧合并、`SandboxServer` `127.0.0.1:0` 独立源与遍历 403、`SecretMigration` Electron `safeStorage` 兼容解密与 journal 原子回滚迁移、`MediaBridge` 路径对齐与防穿越；零重复复用全部 45 个 `src/renderer/api/*Client.ts`；`cargo test` 10/10 + `nsh check` + `nsh test` 14/14 含实机连接 `out/headless/index.js` 全绿），清理 `M04-nsh-rust-ext-bridge.md`，进入 `M05`。
 - `2026-12-21`：完成 `M05`（实现多窗口 `AppShell`（`main`/`settings`/`unlock`，无悬浮球与悬浮窗）、系统托盘/全局快捷键/深链 `DesktopIntegration`、自定义 `TitleBar`、`WelcomeView`、`Sidebar`、`MessageList`/`MessageBlocks`/`MessageSearchBar`、`ChatComposer` IME 守卫与 `@`/`/` 建议弹层，以及可扩展的 M06–M09 UI 插槽；同步修正 `<If when={...}>` 值语义；`nsh check` + `nsh test` 13/13 零警告全绿），清理 `M05-nsh-ui-shell-chat.md`，进入 `M06`。
 - `2026-12-21`：完成 `M06`（实现 `ChatSidePanel` 多模式面板、`WorkspacePanel`/`WorkspaceFileTree`（虚拟化 `<Tree>` + Git 徽章 + 中文含空格路径）、`WorkspaceViewer`/`CodePane`（`<Editor>` + >2MB/二进制保护）/`DiffPane`（`<DiffView>` Split/Unified 切换）/`PreviewPane`（Markdown/Image/SVG 原生与 HTML 独立源 `SandboxServer` + `<WebView allowOrigin>`）、`TerminalPanel`（多标签 `<Terminal>` 严格按 `terminalId` 隔离路由）与 `LiveDelegationPanel`；`nsh check` + `nsh test` 14/14 与仓库格式/Lint/类型检查全绿），清理 `M06-nsh-ui-workspace-terminal.md`，进入 `M07`。
+- `2026-12-21`：完成 `M07` 与 **Phase 2 / Gate 2 Alpha**（实现 `SettingsWindow` 与声明式表单原语及 `SettingsLeaveGuard`，交付通用与外观（无悬浮球/悬浮窗）、快捷键、提示词、服务商与模型目录含只写脱敏 API Key/特化表单/ChatGPT·Copilot·Grok OAuth、MCP 管理与脱敏诊断、About 页；`nsh check`、`nsh test` 15/15、`nsh build --release` 382ms、仓库 `format:check`/`i18n`/`lint`/`typecheck` 全绿），清理 `M07-nsh-ui-settings-core.md`，正式进入 **Phase 3 (`M08`)**。

@@ -70,3 +70,28 @@ test('opens workspace side panel, inspects Code and Diff views, and creates a na
   await app.waitUntil(() => app.shows('id:native-terminal-view'))
   expect(app.shows('id:native-terminal-view')).toBe(true)
 })
+
+test('opens settings window, navigates Providers and MCP, and guards unsaved edits', async () => {
+  await using app = await open('./App.tsx', { platform: 'macos', width: 1200, height: 800 })
+
+  await app.press('id:titlebar-settings-btn')
+  await app.waitUntil(() => app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.shows('id:settings-window-root'))
+
+  // Navigate to Providers, add a custom provider, verify unsaved leave guard on masked API key edit
+  await app.press('id:settings-nav-providers')
+  await app.waitUntil(() => app.shows('id:providers-add-btn'))
+  await app.press('id:providers-add-btn')
+  await app.waitUntil(() => app.shows('id:new-provider-name-input'))
+  await app.type('id:new-provider-name-input', 'Local Proxy')
+  await app.press('id:add-provider-confirm-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Local Proxy')))
+
+  // Trigger dirty state then navigate to MCP -> leave guard appears
+  await app.type('id:provider-apikey-input', 'sk-secret-temp')
+  await app.press('id:settings-nav-mcp')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Discard unsaved changes?')))
+  await app.press('text:Discard')
+  await app.waitUntil(() => app.shows('id:mcp-global-switch'))
+  expect(app.shows('id:mcp-add-server-btn')).toBe(true)
+})
