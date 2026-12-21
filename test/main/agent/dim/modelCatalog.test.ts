@@ -168,6 +168,14 @@ it.each([
     'https://proxy.test/xiuai/v1',
     'fixture'
   ],
+  ['fluence', 'openai-completions', ' ', 'https://api.fluence.cloud/v1', 'fixture'],
+  [
+    'fluence',
+    'openai-completions',
+    'https://proxy.test/fluence/v1/',
+    'https://proxy.test/fluence/v1',
+    'fixture'
+  ],
   ['heabsy', 'openai-completions', ' ', 'https://api.heabsy.com/v1', 'fixture'],
   [
     'heabsy',
