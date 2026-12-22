@@ -335,7 +335,7 @@ export function hasDirtyWorkspaceTabs(
 export function guardDirtyTabs(options: {
   filePaths?: string[]
   sessionKey?: string
-  actionDescription: string
+  actionDescription?: string
   onProceed: () => void
 }): void {
   const sessionKey = options.sessionKey ?? currentWorkspaceSessionKey()
@@ -346,16 +346,16 @@ export function guardDirtyTabs(options: {
   }
   const names =
     dirtyTabs.length === 1
-      ? `"${dirtyTabs[0].name}"`
-      : `${dirtyTabs.length} files (${dirtyTabs
+      ? dirtyTabs[0].name
+      : `${dirtyTabs
           .slice(0, 2)
           .map((t) => t.name)
-          .join(', ')}${dirtyTabs.length > 2 ? ', ...' : ''})`
+          .join(', ')}${dirtyTabs.length > 2 ? ', ...' : ''}`
   pendingUnsavedGuard.set({
     sessionKey,
     filePaths: dirtyTabs.map((t) => t.path),
     title: tr('settings.leaveGuard.dirtyTitle'),
-    description: `You have unsaved changes in ${names}. Save before you ${options.actionDescription}, or discard them?`,
+    description: `${names} — ${tr('settings.leaveGuard.dirtyDescription')}`,
     onProceed: options.onProceed
   })
 }
@@ -483,7 +483,7 @@ export async function saveWorkspaceTab(
       })
       return true
     }
-    const msg = 'Core runtime is unavailable. Changes kept in editor.'
+    const msg = tr('common.error.operationFailed')
     updateSessionState(sessionKey, (prev) => ({
       ...prev,
       openTabs: prev.openTabs.map((t) =>
@@ -778,7 +778,7 @@ export async function loadWorkspaceRoot(
         nodes: [],
         gitState: null,
         loading: false,
-        error: 'Core runtime is unavailable. Start or reconnect Core to inspect files.'
+        error: tr('common.error.requestFailed')
       }))
     }
     return
@@ -941,7 +941,9 @@ export async function openWorkspaceFile(
       updateSessionState(sessionKey, (prev) => ({
         ...prev,
         openTabs: prev.openTabs.map((t) =>
-          t.path === filePath ? { ...t, loading: false, error: 'Core runtime is unavailable.' } : t
+          t.path === filePath
+            ? { ...t, loading: false, error: tr('common.error.requestFailed') }
+            : t
         )
       }))
       return

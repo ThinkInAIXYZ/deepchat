@@ -3,13 +3,16 @@ import { Button as BaseButton } from 'nsh/base'
 import logoDark from '../../../assets/logo-dark.png'
 import { coreStatus } from '../../api'
 import {
+  acpAuthChallenge,
   acpConfigError,
   acpConfigOptions,
   acpDraftSessionId,
   acpSessionCommands,
+  activateNewThreadGenerationSettings,
   ensureAcpComposerState
 } from '../../stores/modelCatalogStore'
 import {
+  defaultChatWorkspacePath,
   enabledAgents,
   isSelectedProjectUnavailable,
   pickWorkspaceFolder,
@@ -31,10 +34,12 @@ import { ChatComposer } from '../composer/ChatComposer'
  * and inline workspace + agent dropdown selectors underneath.
  */
 export function NewThreadView() {
+  activateNewThreadGenerationSettings()
+
   let lastWarmupKey = ''
   effect(() => {
     const agent = selectedAgent()
-    const proj = selectedProjectPath()
+    const proj = selectedProjectPath() || defaultChatWorkspacePath() || null
     const ready = coreStatus().state === 'ready'
     if (agent.type === 'acp') {
       if (!ready) return
@@ -55,6 +60,7 @@ export function NewThreadView() {
         acpConfigOptions.set([])
         acpSessionCommands.set([])
         acpConfigError.set(null)
+        acpAuthChallenge.set(null)
       })
     }
   })

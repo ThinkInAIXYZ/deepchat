@@ -10,6 +10,7 @@ import type {
   RemoteChannel,
   RemoteChannelStatus,
   RemotePairingSnapshot,
+  RemoteRuntimeState,
   TelegramPairingSnapshot,
   WeixinIlinkAccountStatus,
   WeixinIlinkAccountSummary,
@@ -44,36 +45,42 @@ import {
 const CHANNELS: Array<{
   id: RemoteChannel
   labelKey: string
+  descriptionKey: string
   pairable: boolean
   pairInstructionKey?: string
 }> = [
   {
     id: 'telegram',
-    labelKey: 'settings.remote.overview.telegram',
+    labelKey: 'settings.remote.telegram.title',
+    descriptionKey: 'settings.remote.telegram.description',
     pairable: true,
     pairInstructionKey: 'settings.remote.remoteControl.pairDialogInstructionTelegram'
   },
   {
     id: 'feishu',
-    labelKey: 'settings.remote.overview.feishu',
+    labelKey: 'settings.remote.feishu.title',
+    descriptionKey: 'settings.remote.feishu.description',
     pairable: true,
     pairInstructionKey: 'settings.remote.remoteControl.pairDialogInstructionFeishu'
   },
   {
     id: 'qqbot',
-    labelKey: 'settings.remote.overview.qqbot',
+    labelKey: 'settings.remote.qqbot.title',
+    descriptionKey: 'settings.remote.qqbot.description',
     pairable: true,
     pairInstructionKey: 'settings.remote.remoteControl.pairDialogInstructionQQBot'
   },
   {
     id: 'discord',
-    labelKey: 'settings.remote.overview.discord',
+    labelKey: 'settings.remote.discord.title',
+    descriptionKey: 'settings.remote.discord.description',
     pairable: true,
     pairInstructionKey: 'settings.remote.remoteControl.pairDialogInstructionDiscord'
   },
   {
     id: 'weixin-ilink',
-    labelKey: 'settings.remote.overview.weixinIlink',
+    labelKey: 'settings.remote.weixinIlink.title',
+    descriptionKey: 'settings.remote.weixinIlink.description',
     pairable: false
   }
 ]
@@ -329,6 +336,70 @@ function formatEndpointDisplay(binding: RemoteBindingSummary): string {
 
 function isPairableChannel(ch: RemoteChannel): ch is PairableRemoteChannel {
   return ch === 'telegram' || ch === 'feishu' || ch === 'qqbot' || ch === 'discord'
+}
+
+function runtimeStateLabel(state: RemoteRuntimeState): string {
+  switch (state) {
+    case 'disabled':
+      return tr('settings.remote.status.states.disabled')
+    case 'starting':
+      return tr('settings.remote.status.states.starting')
+    case 'running':
+      return tr('settings.remote.status.states.running')
+    case 'backoff':
+      return tr('settings.remote.status.states.backoff')
+    case 'error':
+      return tr('settings.remote.status.states.error')
+    default:
+      return tr('settings.remote.status.states.stopped')
+  }
+}
+
+function bindingKindLabel(kind: string): string {
+  if (kind === 'dm') return tr('settings.remote.bindingKinds.dm')
+  if (kind === 'topic') return tr('settings.remote.bindingKinds.topic')
+  return tr('settings.remote.bindingKinds.group')
+}
+
+function formatChannelOverview(ch: RemoteChannel, state: ChannelState): string {
+  const st = state.status
+  const bindingCount = st?.bindingCount ?? state.bindings.length
+  if (ch === 'telegram') {
+    const pairedCount =
+      st && st.channel === 'telegram'
+        ? st.allowedUserCount
+        : extractAuthorizedPrincipals(ch, state.pairingSnapshot).length
+    return tr('settings.remote.overview.telegram', { bindingCount, pairedCount })
+  }
+  if (ch === 'feishu') {
+    const pairedCount =
+      st && st.channel === 'feishu'
+        ? st.pairedUserCount
+        : extractAuthorizedPrincipals(ch, state.pairingSnapshot).length
+    return tr('settings.remote.overview.feishu', { bindingCount, pairedCount })
+  }
+  if (ch === 'qqbot') {
+    const pairedCount =
+      st && st.channel === 'qqbot'
+        ? st.pairedUserCount
+        : extractAuthorizedPrincipals(ch, state.pairingSnapshot).length
+    return tr('settings.remote.overview.qqbot', { bindingCount, pairedCount })
+  }
+  if (ch === 'discord') {
+    const pairedCount =
+      st && st.channel === 'discord'
+        ? st.pairedChannelCount
+        : extractAuthorizedPrincipals(ch, state.pairingSnapshot).length
+    return tr('settings.remote.overview.discord', { bindingCount, pairedCount })
+  }
+  const wxSt = st && st.channel === 'weixin-ilink' ? st : null
+  const accountCount = wxSt ? wxSt.accountCount : state.draft.accounts.length
+  const connectedCount = wxSt ? wxSt.connectedAccountCount : 0
+  return tr('settings.remote.overview.weixinIlink', {
+    bindingCount,
+    accountCount,
+    connectedCount
+  })
 }
 
 type RemoteAgentItem = Awaited<
@@ -1048,6 +1119,7 @@ export function RemoteControlPage() {
 
       <SettingsSectionCard
         title={tr(currentMeta().labelKey)}
+        description={tr(currentMeta().descriptionKey)}
         action={
           <View class="flex-row items-center gap-2">
             <If when={currentState().loading}>
@@ -1069,16 +1141,13 @@ export function RemoteControlPage() {
             status={
               isRuntimeConnected() ? 'connected' : runtimeStateText() === 'error' ? 'error' : 'idle'
             }
-            label={runtimeStateText()}
+            label={runtimeStateLabel(runtimeStateText())}
           />
           <Badge
             label={`${tr('settings.remote.remoteControl.defaultAgent')}: ${currentAgentLabel()}`}
             variant="secondary"
           />
-          <Badge
-            label={`${tr('settings.remote.remoteControl.sessionBindingsTitle')}: ${currentState().bindings.length}`}
-            variant="outline"
-          />
+          <Badge label={formatChannelOverview(activeChannel(), currentState())} variant="outline" />
           <If when={Boolean(currentState().pairCode)}>
             <Badge
               label={`${tr('settings.remote.remoteControl.pairCode')}: ${currentState().pairCode}`}
@@ -1505,7 +1574,7 @@ export function RemoteControlPage() {
                                 ? 'error'
                                 : 'idle'
                           }
-                          label={account().state}
+                          label={runtimeStateLabel(account().state)}
                         />
                         <Badge
                           label={tr('settings.remote.weixinIlink.accountBindings', {
@@ -1568,10 +1637,7 @@ export function RemoteControlPage() {
             <View class="rounded-lg border border-border bg-background p-3 flex-row items-center justify-between gap-3">
               <View class="gap-1 flex-1 min-w-0">
                 <View class="flex-row items-center gap-2 flex-wrap">
-                  <Badge
-                    label={tr(`settings.remote.bindingKinds.${binding().kind}`)}
-                    variant="secondary"
-                  />
+                  <Badge label={bindingKindLabel(binding().kind)} variant="secondary" />
                   <Text class="text-xs font-medium text-foreground truncate">
                     {formatEndpointDisplay(binding())}
                   </Text>
@@ -1618,10 +1684,7 @@ export function RemoteControlPage() {
               <View class="rounded-lg border border-border bg-background px-3 py-2 flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2 flex-1 min-w-0">
                   <If when={Boolean(principal().kind)}>
-                    <Badge
-                      label={tr(`settings.remote.bindingKinds.${principal().kind}`)}
-                      variant="outline"
-                    />
+                    <Badge label={bindingKindLabel(principal().kind!)} variant="outline" />
                   </If>
                   <Text class="text-xs font-mono text-foreground truncate">
                     {principal().label}

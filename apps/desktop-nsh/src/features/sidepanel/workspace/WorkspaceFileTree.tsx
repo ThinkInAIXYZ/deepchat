@@ -3,7 +3,7 @@ import { Tree, type TreeEntry, type TreeItem } from 'nsh/base'
 import type { WorkspaceFileNode } from '@shared/types/workspace'
 import { coreStatus, createWorkspaceClient } from '../../../api'
 import { quoteToComposer } from '../../../stores/uiLayoutStore'
-import { Badge, ContextMenu, Icon, pushToast } from '../../../ui'
+import { Badge, ContextMenu, Icon, pushToast, tr } from '../../../ui'
 import {
   expandWorkspaceDirectory,
   gitStatusByPath,
@@ -62,25 +62,29 @@ export function WorkspaceFileTree() {
         items={[
           {
             id: 'quote',
-            label: 'Quote Path in Chat',
+            label: tr('chat.workspace.files.contextMenu.insertPath'),
             icon: 'message-square',
             onSelect: () => {
               quoteToComposer(`@${entry.id} `)
-              pushToast({ title: 'Quoted in composer', tone: 'info', durationMs: 1500 })
+              pushToast({
+                title: tr('chat.workspace.files.contextMenu.insertPath'),
+                tone: 'info',
+                durationMs: 1500
+              })
             }
           },
           {
             id: 'copy-path',
-            label: 'Copy Path',
+            label: tr('common.copy'),
             icon: 'copy',
             onSelect: () => {
               void Clipboard.writeText(entry.id)
-              pushToast({ title: 'Path copied', tone: 'success', durationMs: 1500 })
+              pushToast({ title: tr('common.copied'), tone: 'success', durationMs: 1500 })
             }
           },
           {
             id: 'reveal',
-            label: 'Reveal in Finder / Explorer',
+            label: tr('chat.workspace.files.contextMenu.revealInFolder'),
             icon: 'folder-open',
             separatorBefore: true,
             onSelect: () => {
@@ -91,7 +95,7 @@ export function WorkspaceFileTree() {
           },
           {
             id: 'open-external',
-            label: 'Open in External App',
+            label: tr('chat.workspace.files.contextMenu.openWithSystemDefault'),
             icon: 'external-link',
             onSelect: () => {
               if (coreStatus().state === 'ready') {
@@ -122,7 +126,7 @@ export function WorkspaceFileTree() {
       items={items()}
       expanded={workspaceExpandedIds()}
       selected={workspaceSelectedPath()}
-      accessibilityLabel="Workspace files"
+      accessibilityLabel={tr('chat.workspace.sections.files')}
       class="flex-1"
       listClass="p-1.5"
       itemClass="rounded-md hover:bg-accent selected:bg-accent"

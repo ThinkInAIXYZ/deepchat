@@ -110,6 +110,11 @@ export const activeModelCapabilities =
 export const acpDraftSessionId = signal<string | null>(null)
 export const acpConfigLoading = signal<boolean>(false)
 export const acpConfigError = signal<string | null>(null)
+export const acpAuthChallenge = signal<{
+  agentId: string
+  message?: string | null
+  authUrl?: string | null
+} | null>(null)
 export const acpConfigOptions = signal<AcpConfigOptionItem[]>([])
 export const acpSessionCommands = signal<AcpSlashCommandItem[]>([])
 
@@ -118,6 +123,9 @@ export const onboardingDismissed = signal<boolean>(false)
 
 let capabilityReqSeq = 0
 let acpWarmupSeq = 0
+let acpWarmupAgentId: string | null = null
+let generationHydrateSeq = 0
+let activeGenerationOwnerId: string | null = null
 
 export function resetDraftGenerationOverrides(): void {
   draftGenerationOverrides.set({})
@@ -153,7 +161,32 @@ export function applyGenerationStateToSignals(state: Partial<GenerationSettingsS
   }
 }
 
+export function activateNewThreadGenerationSettings(): void {
+  generationHydrateSeq += 1
+  activeGenerationOwnerId = null
+  const draft = draftGenerationOverrides()
+  const effort: ThinkingEffortOption =
+    draft.reasoningEffort === 'none'
+      ? 'off'
+      : draft.reasoningEffort === 'minimal' ||
+          draft.reasoningEffort === 'low' ||
+          draft.reasoningEffort === 'medium' ||
+          draft.reasoningEffort === 'high' ||
+          draft.reasoningEffort === 'xhigh'
+        ? draft.reasoningEffort
+        : 'medium'
+  applyGenerationStateToSignals({
+    temperature: typeof draft.temperature === 'number' ? draft.temperature : 0.7,
+    maxTokens: typeof draft.maxTokens === 'number' ? draft.maxTokens : 4096,
+    contextLength: typeof draft.contextLength === 'number' ? draft.contextLength : 32768,
+    systemPrompt: typeof draft.systemPrompt === 'string' ? draft.systemPrompt : '',
+    thinkingEffort: effort
+  })
+}
+
 export async function hydrateSessionGenerationSettings(sessionId: string): Promise<void> {
+  const seq = ++generationHydrateSeq
+  activeGenerationOwnerId = sessionId
   const cached = sessionGenerationById()[sessionId]
   if (cached) {
     applyGenerationStateToSignals(cached)
@@ -180,7 +213,9 @@ export async function hydrateSessionGenerationSettings(sessionId: string): Promi
       thinkingEffort: effort
     }
     sessionGenerationById.update((m) => ({ ...m, [sessionId]: mapped }))
-    applyGenerationStateToSignals(mapped)
+    if (seq === generationHydrateSeq && activeGenerationOwnerId === sessionId) {
+      applyGenerationStateToSignals(mapped)
+    }
   } catch {
     // keep cached/current values if session doesn't expose generation settings (e.g. ACP)
   }
@@ -223,7 +258,11 @@ export async function refreshActiveModelCapabilities(
   try {
     const modelClient = createModelClient()
     const [capsRes, cfgRes] = await Promise.allSettled([
-      modelClient.getCapabilities({ providerId, modelId }),
+      modelClient.getCapabilities({
+        providerId,
+        modelId,
+        reasoningEnabled: thinkingEffort() !== 'off'
+      }),
       modelClient.getModelConfig(modelId, providerId)
     ])
     if (seq !== capabilityReqSeq) return
@@ -241,17 +280,15 @@ export async function refreshActiveModelCapabilities(
 
     let temperatureMode: ActiveModelCapabilityBounds['temperatureMode'] = 'editable'
     let fixedTemperature: number | undefined
-    const tempCap = caps?.temperatureCapability
-    if (tempCap && typeof tempCap === 'object') {
-      const rec = tempCap as unknown as Record<string, unknown>
-      if (rec.supported === false || rec.mode === 'unsupported') {
-        temperatureMode = 'unsupported'
-      } else if (typeof rec.fixedValue === 'number' || typeof rec.fixed === 'number') {
-        temperatureMode = 'fixed'
-        fixedTemperature =
-          typeof rec.fixedValue === 'number' ? rec.fixedValue : (rec.fixed as number)
-      }
-    } else if (caps?.supportsTemperatureControl === false) {
+    const tempPolicy = caps?.requestPolicy?.temperature
+    if (tempPolicy?.mode === 'fixed' && typeof tempPolicy.value === 'number') {
+      temperatureMode = 'fixed'
+      fixedTemperature = tempPolicy.value
+    } else if (
+      tempPolicy?.mode === 'omit' ||
+      caps?.supportsTemperatureControl === false ||
+      caps?.temperatureCapability === false
+    ) {
       temperatureMode = 'unsupported'
     }
 
@@ -291,23 +328,53 @@ export async function ensureAcpComposerState(options: {
 }): Promise<void> {
   if (coreStatus().state !== 'ready') return
   const seq = ++acpWarmupSeq
+  const agentChanged = acpWarmupAgentId !== options.agentId
+  acpWarmupAgentId = options.agentId
+  if (agentChanged) {
+    acpDraftSessionId.set(null)
+    acpConfigOptions.set([])
+    acpSessionCommands.set([])
+    acpAuthChallenge.set(null)
+  }
   acpConfigLoading.set(true)
   acpConfigError.set(null)
   try {
     const client = createSessionClient()
     let targetSessionId = options.sessionId
     if (!targetSessionId) {
+      const cleanProjectDir = options.projectDir?.trim()
+      if (!cleanProjectDir) {
+        acpDraftSessionId.set(null)
+        acpConfigOptions.set([])
+        acpSessionCommands.set([])
+        acpAuthChallenge.set(null)
+        return
+      }
       const draft = await client.ensureAcpDraftSession({
         agentId: options.agentId,
-        projectDir: options.projectDir || '',
+        projectDir: cleanProjectDir,
         permissionMode: permissionMode()
       })
       if (seq !== acpWarmupSeq) return
-      const draftRec = draft as unknown as { sessionId?: string; id?: string }
-      targetSessionId = draftRec.sessionId ?? draftRec.id ?? null
+      targetSessionId = draft?.session?.id ?? null
       acpDraftSessionId.set(targetSessionId)
+      if (draft?.status === 'auth_required') {
+        const challenge = draft.challenge as
+          | { message?: string | null; authUrl?: string | null; description?: string | null }
+          | undefined
+        acpAuthChallenge.set({
+          agentId: options.agentId,
+          message: challenge?.message ?? challenge?.description ?? null,
+          authUrl: challenge?.authUrl ?? null
+        })
+        acpConfigOptions.set([])
+        acpSessionCommands.set([])
+        return
+      }
+      acpAuthChallenge.set(null)
     } else {
       acpDraftSessionId.set(null)
+      acpAuthChallenge.set(null)
     }
 
     if (!targetSessionId) {
@@ -324,12 +391,18 @@ export async function ensureAcpComposerState(options: {
 
     if (cfgRes.status === 'fulfilled' && cfgRes.value?.options) {
       acpConfigOptions.set(cfgRes.value.options as AcpConfigOptionItem[])
+    } else {
+      acpConfigOptions.set([])
     }
     if (cmdRes.status === 'fulfilled' && Array.isArray(cmdRes.value)) {
       acpSessionCommands.set(cmdRes.value)
+    } else {
+      acpSessionCommands.set([])
     }
   } catch (error) {
     if (seq === acpWarmupSeq) {
+      acpConfigOptions.set([])
+      acpSessionCommands.set([])
       acpConfigError.set(error instanceof Error ? error.message : String(error))
     }
   } finally {

@@ -22,6 +22,7 @@ import { loadModelCatalog, onboardingRequired } from '../stores/modelCatalogStor
 import { loadProjectsAndAgents } from '../stores/projectStore'
 import {
   activeSessionId,
+  flushPersistedNewThreadDrafts,
   hydrateComposerDrafts,
   hydrateSidebarGroupMode,
   loadSessions,
@@ -73,6 +74,7 @@ export interface AppShellProps {
 function hydrateAllFromCore(): void {
   void hydrateAppearanceFromCore()
   void hydrateSidebarGroupMode()
+  void hydrateComposerDrafts()
   void loadSessions()
   void loadModelCatalog()
   void loadProjectsAndAgents()
@@ -115,6 +117,7 @@ export function AppShell(props: AppShellProps) {
   void loadAndApplyShortcuts()
 
   cleanup(() => {
+    void flushPersistedNewThreadDrafts()
     registerSidebarAnimator(null)
     if (paletteSearchTimer) clearTimeout(paletteSearchTimer)
     disposeAppShortcuts()

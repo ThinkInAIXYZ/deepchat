@@ -16,7 +16,13 @@ import {
   WebView,
   type JSX
 } from 'nsh'
-import { Button as BaseButton, Collapsible, TextView } from 'nsh/base'
+import {
+  Button as BaseButton,
+  Collapsible,
+  TextView,
+  type TextViewRange,
+  type TextViewRef
+} from 'nsh/base'
 import {
   coreStatus,
   createMcpClient,
@@ -30,7 +36,8 @@ import {
   openSettingsSection,
   setThinkCollapsePreference,
   thinkCollapsePreference,
-  traceDebugEnabled
+  traceDebugEnabled,
+  uiFontScale
 } from '../../../stores/app'
 import {
   activeSearchMatches,
@@ -666,6 +673,53 @@ function useSmoothStreamingText(
   return { text, revealing }
 }
 
+const ERROR_I18N_KEY_RE =
+  /^(?:common|chat|dialog|settings|mcp|sync|acp|agent|thread|toolCall|error|provider)(?:\.[a-zA-Z0-9_-]+)+$/
+
+function formatLocalizedErrorMessage(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return raw
+  // Only translate known dot-separated i18n key namespaces (e.g. `common.error.sessionInterrupted`);
+  // preserve arbitrary upstream provider error text and domains verbatim without i18n warnings (Q03).
+  if (ERROR_I18N_KEY_RE.test(trimmed)) {
+    const translated = tr(trimmed)
+    if (
+      translated &&
+      translated !== trimmed &&
+      !translated.endsWith(`.${trimmed}`) &&
+      !translated.startsWith('en-US.') &&
+      !translated.startsWith('zh-CN.')
+    ) {
+      return translated
+    }
+  }
+  return raw
+}
+
+function computeTextViewSearchRanges(
+  markdown: string,
+  query: string,
+  options?: Parameters<typeof TextView.parse>[1],
+  extensions?: Parameters<typeof TextView.parse>[2]
+): TextViewRange[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle || !markdown) return []
+  try {
+    const doc = TextView.parse(markdown, options, extensions)
+    const plain = TextView.plainText(doc)
+    const lower = plain.toLowerCase()
+    const ranges: TextViewRange[] = []
+    let idx = lower.indexOf(needle)
+    while (idx !== -1) {
+      ranges.push({ start: idx, end: idx + needle.length })
+      idx = lower.indexOf(needle, idx + needle.length)
+    }
+    return ranges
+  } catch {
+    return []
+  }
+}
+
 export function ThinkBlock(props: { block: ChatMessageBlock }) {
   const isThinking = () => props.block.status === 'streaming'
   const startedStreaming = isThinking()
@@ -674,6 +728,39 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
   const smooth = useSmoothStreamingText(() => props.block.content, isThinking)
   let manualToggle = false
   let autoFoldTimer: ReturnType<typeof setTimeout> | null = null
+  let tvRef: TextViewRef | null = null
+
+  // Temporarily reveal collapsed thinking while an active search match targets this block,
+  // without mutating the user's collapse preference (Q08).
+  const activeSearchOccurrenceHere = () => {
+    const q = chatSearchQuery().trim()
+    if (!q) return -1
+    const active = activeSearchMatches()[chatSearchActiveIndex()]
+    if (!active || active.blockId !== props.block.id) return -1
+    return active.occurrenceInBlock
+  }
+  const effectiveExpanded = () => expanded() || activeSearchOccurrenceHere() >= 0
+
+  const searchRanges = () => {
+    const q = chatSearchQuery().trim()
+    if (!q || smooth.revealing()) return []
+    return computeTextViewSearchRanges(props.block.content, q, THINK_FINAL_MD_OPTIONS)
+  }
+
+  const currentSearchMatch = (): number | null => {
+    const occ = activeSearchOccurrenceHere()
+    const ranges = searchRanges()
+    if (occ < 0 || ranges.length === 0) return null
+    return Math.min(occ, ranges.length - 1)
+  }
+
+  effect(() => {
+    const idx = currentSearchMatch()
+    const ranges = searchRanges()
+    if (tvRef && idx !== null && ranges[idx]) {
+      tvRef.revealRange(ranges[idx])
+    }
+  })
 
   effect(() => {
     if (!isThinking()) return
@@ -727,16 +814,22 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
   return (
     <View class="w-full items-start">
       <Collapsible
-        open={expanded()}
+        open={effectiveExpanded()}
         reveal
         class="w-full"
         content={
           <View class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border">
             <TextView
+              ref={(r) => {
+                tvRef = r
+              }}
               markdown={smooth.text()}
               options={smooth.revealing() ? THINK_STREAMING_MD_OPTIONS : THINK_FINAL_MD_OPTIONS}
+              searchMatches={searchRanges()}
+              currentSearchMatch={currentSearchMatch()}
               selectable
               class="text-xs text-muted-foreground"
+              styles={{ root: { fontSize: Math.round(12 * uiFontScale()) } }}
             />
           </View>
         }
@@ -756,8 +849,13 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
           <If when={!isThinking()}>
             <Icon name="brain" size={14} color={token('muted-foreground')} />
           </If>
-          <Text class="text-xs text-muted-foreground">{headerText()}</Text>
-          <RotatingChevron expanded={expanded()} />
+          <Text
+            class="text-xs text-muted-foreground"
+            style={{ fontSize: Math.round(12 * uiFontScale()) }}
+          >
+            {headerText()}
+          </Text>
+          <RotatingChevron expanded={effectiveExpanded()} />
         </BaseButton>
       </Collapsible>
     </View>
@@ -887,6 +985,14 @@ function ActivityGroupDisclosure(props: {
   messageId?: string
 }) {
   const expanded = signal(false)
+  const hasActiveSearchMatch = () => {
+    const q = chatSearchQuery().trim()
+    if (!q) return false
+    const active = activeSearchMatches()[chatSearchActiveIndex()]
+    if (!active) return false
+    return props.group.blocks.some((blk) => blk.id === active.blockId)
+  }
+  const effectiveExpanded = () => expanded() || hasActiveSearchMatch()
   const titleText = () => {
     const parts: string[] = []
     if (props.group.reasoningCount > 0) {
@@ -908,7 +1014,7 @@ function ActivityGroupDisclosure(props: {
   return (
     <View testID={`activity-group-${props.group.key}`} class="w-full items-start">
       <Collapsible
-        open={expanded()}
+        open={effectiveExpanded()}
         reveal
         class="w-full"
         content={
@@ -939,7 +1045,7 @@ function ActivityGroupDisclosure(props: {
         >
           <Icon name="activity" size={14} color={token('muted-foreground')} />
           <Text class="text-xs text-muted-foreground">{titleText()}</Text>
-          <RotatingChevron expanded={expanded()} />
+          <RotatingChevron expanded={effectiveExpanded()} />
         </BaseButton>
       </Collapsible>
     </View>
@@ -1001,17 +1107,6 @@ function buildRenderSegments(
   return segments
 }
 
-function buildHighlightedMarkdown(raw: string, query: string): string {
-  const trimmed = query.trim()
-  if (!trimmed) return raw
-  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  try {
-    return raw.replace(new RegExp(`(${escaped})`, 'gi'), '**`$1`**')
-  } catch {
-    return raw
-  }
-}
-
 function ContentBlock(props: {
   block: ChatMessageBlock
   isStreaming?: boolean
@@ -1020,20 +1115,52 @@ function ContentBlock(props: {
   const isBlockStreaming = () =>
     props.block.status === 'streaming' || Boolean(props.isStreaming && !props.block.status)
   const smooth = useSmoothStreamingText(() => props.block.content, isBlockStreaming)
+  let tvRef: TextViewRef | null = null
 
-  const markdownContent = () => {
+  const activeOccurrenceInBlock = () => {
     const q = chatSearchQuery().trim()
-    if (q && !smooth.revealing()) {
-      return buildHighlightedMarkdown(props.block.content, q)
-    }
-    return smooth.text()
+    if (!q) return -1
+    const active = activeSearchMatches()[chatSearchActiveIndex()]
+    if (!active || active.blockId !== props.block.id) return -1
+    return active.occurrenceInBlock
   }
+
+  const searchRanges = () => {
+    const q = chatSearchQuery().trim()
+    if (!q || smooth.revealing()) return []
+    return computeTextViewSearchRanges(
+      props.block.content,
+      q,
+      FINAL_MD_OPTIONS,
+      MARKDOWN_EXTENSIONS
+    )
+  }
+
+  const currentSearchMatch = (): number | null => {
+    const occ = activeOccurrenceInBlock()
+    const ranges = searchRanges()
+    if (occ < 0 || ranges.length === 0) return null
+    return Math.min(occ, ranges.length - 1)
+  }
+
+  effect(() => {
+    const idx = currentSearchMatch()
+    const ranges = searchRanges()
+    if (tvRef && idx !== null && ranges[idx]) {
+      tvRef.revealRange(ranges[idx])
+    }
+  })
 
   return (
     <TextView
-      markdown={markdownContent()}
+      ref={(r) => {
+        tvRef = r
+      }}
+      markdown={smooth.text()}
       options={smooth.revealing() ? STREAMING_MD_OPTIONS : FINAL_MD_OPTIONS}
       extensions={MARKDOWN_EXTENSIONS}
+      searchMatches={searchRanges()}
+      currentSearchMatch={currentSearchMatch()}
       renderCustom={(node) =>
         props.renderCustomFence(
           node.name || 'mermaid',
@@ -1047,6 +1174,7 @@ function ContentBlock(props: {
         }
       }}
       class="text-sm text-foreground"
+      styles={{ root: { fontSize: Math.round(14 * uiFontScale()) } }}
     />
   )
 }
@@ -1205,7 +1333,7 @@ export function MessageBlockRenderer(props: {
 
       <If when={props.block.type === 'error' || props.block.type === 'guard_stop'}>
         <View class="gap-1.5">
-          <InlineError message={props.block.content} />
+          <InlineError message={formatLocalizedErrorMessage(props.block.content)} />
           <View class="flex-row items-center gap-1.5">
             <If when={Boolean(props.onRetry)}>
               <Button
@@ -1472,8 +1600,16 @@ export function MessageCard(props: { message: ChatMessageItem }) {
 
           <View class="flex-1 gap-1.5">
             <View class="flex-row items-center gap-2">
-              <Text class="text-xs font-semibold text-foreground">{resolvedAssistantName()}</Text>
-              <Text class="text-xs text-muted-foreground">
+              <Text
+                class="text-xs font-semibold text-foreground"
+                style={{ fontSize: Math.round(12 * uiFontScale()) }}
+              >
+                {resolvedAssistantName()}
+              </Text>
+              <Text
+                class="text-xs text-muted-foreground"
+                style={{ fontSize: Math.round(11 * uiFontScale()) }}
+              >
                 {formatMessageTime(activeMsg().createdAt)}
               </Text>
             </View>

@@ -1,6 +1,6 @@
 import { Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
-import { Button, EmptyState, Icon, InlineError, Skeleton } from '../../../ui'
+import { Button, EmptyState, Icon, InlineError, Skeleton, tr } from '../../../ui'
 import { CodePane } from './CodePane'
 import { DiffPane } from './DiffPane'
 import { PreviewPane } from './PreviewPane'
@@ -55,7 +55,7 @@ export function WorkspaceViewer() {
                 </BaseButton>
                 <BaseButton
                   testID={`workspace-tab-close-${tab().name}`}
-                  accessibilityLabel={`Close ${tab().name}`}
+                  accessibilityLabel={`${tr('common.close')} ${tab().name}`}
                   onPress={() => requestCloseTab(tab().path, tab().name)}
                   class="p-0.5 rounded hover:bg-muted"
                 >
@@ -76,7 +76,7 @@ export function WorkspaceViewer() {
                 variant={tab().viewMode === 'code' ? 'secondary' : 'ghost'}
                 size="sm"
                 icon="code"
-                label="Code"
+                label={tr('artifacts.code')}
                 onPress={() => setWorkspaceTabMode(tab().path, 'code')}
               />
               <Button
@@ -84,7 +84,7 @@ export function WorkspaceViewer() {
                 variant={tab().viewMode === 'diff' ? 'secondary' : 'ghost'}
                 size="sm"
                 icon="git-branch"
-                label="Diff"
+                label={tr('chat.workspace.sections.git')}
                 onPress={() => setWorkspaceTabMode(tab().path, 'diff')}
               />
               <Button
@@ -92,7 +92,7 @@ export function WorkspaceViewer() {
                 variant={tab().viewMode === 'preview' ? 'secondary' : 'ghost'}
                 size="sm"
                 icon="eye"
-                label="Preview"
+                label={tr('artifacts.preview')}
                 onPress={() => setWorkspaceTabMode(tab().path, 'preview')}
               />
             </View>
@@ -127,8 +127,8 @@ export function WorkspaceViewer() {
       <If when={!activeWorkspaceTab()}>
         <EmptyState
           icon="file-code"
-          title="Select a file to inspect"
-          description="Click any file in the tree to view code, Git diff, or sandboxed preview."
+          title={tr('chat.input.fileSelect')}
+          description={`${tr('artifacts.code')} · ${tr('chat.workspace.sections.git')} · ${tr('artifacts.preview')}`}
         />
       </If>
     </View>

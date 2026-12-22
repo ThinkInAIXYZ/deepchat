@@ -1,6 +1,11 @@
 import { Scroll, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Collapsible } from 'nsh/base'
-import { cycleThemePreference, openSettingsSection, themePreference } from '../../stores/app'
+import {
+  cycleThemePreference,
+  openSettingsSection,
+  themePreference,
+  uiFontScale
+} from '../../stores/app'
 import { loadSessionMessages } from '../../stores/chatStreamStore'
 import {
   defaultChatWorkspacePath,
@@ -222,6 +227,7 @@ export function Sidebar() {
                 ? 'text-sm font-medium text-foreground flex-1 truncate'
                 : 'text-sm text-sidebar-foreground flex-1 truncate'
             }
+            style={{ fontSize: Math.round(13 * uiFontScale()) }}
           >
             {getSession().title}
           </Text>

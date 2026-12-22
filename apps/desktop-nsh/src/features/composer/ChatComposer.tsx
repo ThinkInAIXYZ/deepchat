@@ -1,5 +1,6 @@
 import { cleanup, effect, keymap, Picker, signal, View } from 'nsh'
 import { Input as BaseInput } from 'nsh/base'
+import { mkdir, writeFile } from 'fs/promises'
 import type { UserMessageInlineItem } from '@shared/types/agent-interface'
 import {
   coreStatus,
@@ -9,11 +10,8 @@ import {
   createWorkspaceClient,
   showNativeOpenDialog
 } from '../../api'
-import {
-  clearSessionMessages,
-  sendChatMessage,
-  type PendingAttachment
-} from '../../stores/chatStreamStore'
+import { uiFontScale } from '../../stores/app'
+import { sendChatMessage, type PendingAttachment } from '../../stores/chatStreamStore'
 import { acpSessionCommands } from '../../stores/modelCatalogStore'
 import { selectedAgentId, selectedProjectPath } from '../../stores/projectStore'
 import {
@@ -24,6 +22,7 @@ import {
   startNewThread,
   updateComposerDraft
 } from '../../stores/sessionStore'
+import { requestClearSessionConfirm } from '../../stores/uiLayoutStore'
 import { pushToast, tr } from '../../ui'
 import { AttachmentShelf } from './AttachmentShelf'
 import { ComposerToolbar } from './ComposerToolbar'
@@ -63,6 +62,53 @@ function toRelativeWorkspacePath(filePath: string, rootDir: string | null): stri
   return filePath
 }
 
+function fileUriToLocalPath(rawUri: string): string | null {
+  const trimmed = rawUri.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('file://')) {
+    try {
+      const url = new URL(trimmed)
+      let decoded = decodeURIComponent(url.pathname)
+      if (/^\/[A-Za-z]:/.test(decoded)) {
+        decoded = decoded.slice(1)
+      }
+      return decoded
+    } catch {
+      return decodeURIComponent(trimmed.replace(/^file:\/\//i, ''))
+    }
+  }
+  if (trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return trimmed
+  }
+  return null
+}
+
+function guessMimeFromName(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  switch (ext) {
+    case 'png':
+      return 'image/png'
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg'
+    case 'gif':
+      return 'image/gif'
+    case 'webp':
+      return 'image/webp'
+    case 'svg':
+      return 'image/svg+xml'
+    case 'pdf':
+      return 'application/pdf'
+    case 'txt':
+    case 'md':
+      return 'text/plain'
+    default:
+      return 'application/octet-stream'
+  }
+}
+
+const registeredMentionWorkspaces = new Set<string>()
+
 /**
  * Multi-line chat composer matching DeepChat's ChatInputBox.vue with IME composition guard,
  * real @ file / @session / / command triggers + keyboard navigation, per-agent & per-session
@@ -72,7 +118,12 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   const isComposing = signal(false)
   const highlightedIndex = signal(0)
   const suggestions = signal<ComposerSuggestionItem[]>([])
+  const suggestionsLoading = signal(false)
+  const suggestionsError = signal<string | null>(null)
+  const suggestionsEmptyMessage = signal<string | null>(null)
   let suggestionQuerySeq = 0
+  let lastHandledNavKey = ''
+  let lastHandledNavAt = 0
 
   const currentAgentId = () => activeSession()?.agentId ?? selectedAgentId() ?? 'deepchat'
   const currentProjectDir = () => activeSession()?.projectDir ?? selectedProjectPath() ?? null
@@ -81,14 +132,37 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   const attachments = () => draft().attachments
   const inlineItems = () => draft().inlineItems
 
+  const clearSuggestions = () => {
+    suggestionQuerySeq += 1
+    suggestions.set([])
+    suggestionsLoading.set(false)
+    suggestionsError.set(null)
+    suggestionsEmptyMessage.set(null)
+    highlightedIndex.set(0)
+  }
+
+  // Clear stale suggestions when switching session or project so old workspace files never leak (B05)
+  let lastContextKey = ''
+  effect(() => {
+    const key = `${activeSessionId() ?? '__new__'}::${currentProjectDir() ?? ''}`
+    if (key === lastContextKey) return
+    lastContextKey = key
+    queueMicrotask(() => clearSuggestions())
+  })
+
   const loadDynamicSuggestions = async (
     trigger: '@' | '/',
     query: string,
     subMode?: 'session' | 'skill'
   ) => {
     const seq = ++suggestionQuerySeq
+    suggestionsError.set(null)
+    suggestionsEmptyMessage.set(null)
+
     if (trigger === '/') {
-      suggestions.set(buildSlashSuggestions(query, acpSessionCommands()))
+      suggestionsLoading.set(false)
+      const slashItems = buildSlashSuggestions(query, acpSessionCommands())
+      suggestions.set(slashItems)
       highlightedIndex.set(0)
       return
     }
@@ -110,6 +184,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       suggestions.set(localMatches)
       highlightedIndex.set(0)
       if (coreStatus().state === 'ready') {
+        suggestionsLoading.set(true)
         try {
           const candidates = await createSessionClient().searchReferenceCandidates({
             projectDir: currentProjectDir(),
@@ -130,9 +205,15 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           if (remoteItems.length > 0) {
             suggestions.set(remoteItems)
             highlightedIndex.set(0)
+          } else if (localMatches.length === 0) {
+            suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
           }
-        } catch {
-          // keep local matches
+        } catch (err) {
+          if (seq === suggestionQuerySeq && localMatches.length === 0) {
+            suggestionsError.set(err instanceof Error ? err.message : String(err))
+          }
+        } finally {
+          if (seq === suggestionQuerySeq) suggestionsLoading.set(false)
         }
       }
       return
@@ -141,8 +222,10 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     if (subMode === 'skill') {
       if (coreStatus().state !== 'ready') {
         suggestions.set([])
+        suggestionsLoading.set(false)
         return
       }
+      suggestionsLoading.set(true)
       try {
         const allSkills = await createSkillClient().getAllSkills()
         if (seq !== suggestionQuerySeq) return
@@ -169,24 +252,51 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           }))
         suggestions.set(filtered)
         highlightedIndex.set(0)
-      } catch {
-        suggestions.set([])
+        if (filtered.length === 0) {
+          suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
+        }
+      } catch (err) {
+        if (seq === suggestionQuerySeq) {
+          suggestions.set([])
+          suggestionsError.set(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (seq === suggestionQuerySeq) suggestionsLoading.set(false)
       }
       return
     }
 
-    // Standard `@` trigger: show static mention items immediately, then enrich with real project files!
+    // Standard `@` trigger: show matching static mentions immediately, then query real workspace files (B05)
     const baseItems = filterSuggestions('@', query)
     suggestions.set(baseItems)
     highlightedIndex.set(0)
 
     const rootDir = currentProjectDir()
     if (coreStatus().state === 'ready' && rootDir) {
+      suggestionsLoading.set(true)
       try {
-        const rawFiles = query
-          ? await createWorkspaceClient().searchFiles(rootDir, query)
-          : await createWorkspaceClient().readDirectory(rootDir)
+        const workspaceClient = createWorkspaceClient()
+        if (!registeredMentionWorkspaces.has(rootDir)) {
+          await workspaceClient.registerWorkspace(rootDir, 'workspace')
+          registeredMentionWorkspaces.add(rootDir)
+        }
         if (seq !== suggestionQuerySeq) return
+        let rawFiles = query
+          ? await workspaceClient.searchFiles(rootDir, query)
+          : await workspaceClient.readDirectory(rootDir)
+        if (seq !== suggestionQuerySeq) return
+
+        // If query matched nothing via searchFiles (e.g. cold index), fall back to shallow directory prefix filter
+        if (query && (!rawFiles || rawFiles.length === 0)) {
+          const dirEntries = await workspaceClient.readDirectory(rootDir).catch(() => [])
+          if (seq !== suggestionQuerySeq) return
+          const lowerQ = query.toLowerCase()
+          rawFiles = dirEntries.filter(
+            (node) =>
+              node.name.toLowerCase().includes(lowerQ) || node.path.toLowerCase().includes(lowerQ)
+          )
+        }
+
         const fileItems: ComposerSuggestionItem[] = (rawFiles ?? [])
           .filter((node) => !node.isDirectory && node.path)
           .slice(0, 15)
@@ -208,11 +318,22 @@ export function ChatComposer(props: ChatComposerProps = {}) {
               }
             }
           })
-        suggestions.set([...fileItems, ...baseItems])
+        const combined = [...fileItems, ...baseItems]
+        suggestions.set(combined)
         highlightedIndex.set(0)
-      } catch {
-        // keep base items
+        if (combined.length === 0 && query) {
+          suggestionsEmptyMessage.set(tr('chat.workspace.files.empty'))
+        }
+      } catch (err) {
+        registeredMentionWorkspaces.delete(rootDir)
+        if (seq === suggestionQuerySeq) {
+          suggestionsError.set(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (seq === suggestionQuerySeq) suggestionsLoading.set(false)
       }
+    } else if (baseItems.length === 0 && query) {
+      suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
     }
   }
 
@@ -222,9 +343,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     if (trig) {
       void loadDynamicSuggestions(trig.trigger, trig.query, trig.subMode)
     } else {
-      suggestionQuerySeq += 1
-      suggestions.set([])
-      highlightedIndex.set(0)
+      clearSuggestions()
     }
   }
 
@@ -236,8 +355,8 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     }
     if (commandName === 'clear') {
       if (!sid) return true
-      await clearSessionMessages(sid)
-      pushToast({ title: tr('thread.actions.cleanMessages'), tone: 'info', durationMs: 2000 })
+      // Always route `/clear` through the shared confirmation dialog (Q12)
+      requestClearSessionConfirm(sid)
       return true
     }
     if (commandName === 'compact') {
@@ -276,7 +395,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     if (item.kind === 'command' && item.commandName && !item.commandName.startsWith('acp:')) {
       const stripped = current.replace(/(^|\s)\/[^\s]*$/, '').trim()
       updateComposerDraft(sid, (prev) => ({ ...prev, text: stripped }), aid)
-      suggestions.set([])
+      clearSuggestions()
       await executeSlashCommand(item.commandName)
       return
     }
@@ -329,7 +448,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         }),
         aid
       )
-      suggestions.set([])
+      clearSuggestions()
       return
     }
 
@@ -345,13 +464,56 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       }),
       aid
     )
-    suggestions.set([])
+    clearSuggestions()
+  }
+
+  const handleSuggestionKeyAction = (action: 'down' | 'up' | 'accept' | 'dismiss'): boolean => {
+    if (isComposing()) return false
+    const hasPopover =
+      suggestions().length > 0 ||
+      suggestionsLoading() ||
+      Boolean(suggestionsError()) ||
+      Boolean(suggestionsEmptyMessage())
+    if (!hasPopover) return false
+
+    const now = Date.now()
+    if (action === lastHandledNavKey && now - lastHandledNavAt < 24) {
+      return true
+    }
+    lastHandledNavKey = action
+    lastHandledNavAt = now
+
+    if (action === 'dismiss') {
+      clearSuggestions()
+      return true
+    }
+    const list = suggestions()
+    if (list.length === 0) return false
+    if (action === 'down') {
+      highlightedIndex.update((i) => (i + 1) % list.length)
+      return true
+    }
+    if (action === 'up') {
+      highlightedIndex.update((i) => (i - 1 + list.length) % list.length)
+      return true
+    }
+    const chosen = list[highlightedIndex()] ?? list[0]
+    if (chosen) {
+      void applySuggestion(chosen)
+      return true
+    }
+    return false
   }
 
   // Keyboard navigation while SuggestionPopover is open (B07) — works over native focused text inputs!
   let unbindSuggestionKeys: (() => void) | null = null
   effect(() => {
-    const active = suggestions().length > 0 && !isComposing()
+    const active =
+      (suggestions().length > 0 ||
+        suggestionsLoading() ||
+        Boolean(suggestionsError()) ||
+        Boolean(suggestionsEmptyMessage())) &&
+      !isComposing()
     if (!active) {
       unbindSuggestionKeys?.()
       unbindSuggestionKeys = null
@@ -362,32 +524,25 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       unbindSuggestionKeys = keymap.bind(
         {
           down: () => {
-            const len = suggestions().length
-            if (len > 0) highlightedIndex.update((i) => (i + 1) % len)
+            handleSuggestionKeyAction('down')
           },
           up: () => {
-            const len = suggestions().length
-            if (len > 0) highlightedIndex.update((i) => (i - 1 + len) % len)
+            handleSuggestionKeyAction('up')
           },
           tab: () => {
-            const list = suggestions()
-            const chosen = list[highlightedIndex()] ?? list[0]
-            if (chosen) void applySuggestion(chosen)
+            handleSuggestionKeyAction('accept')
           },
           enter: () => {
-            const list = suggestions()
-            const chosen = list[highlightedIndex()] ?? list[0]
-            if (chosen) void applySuggestion(chosen)
+            handleSuggestionKeyAction('accept')
           },
           escape: () => {
-            suggestions.set([])
-            highlightedIndex.set(0)
+            handleSuggestionKeyAction('dismiss')
           }
         },
-        { when: 'always', overFocused: true }
+        { when: 'always', overFocused: true, scope: 'app' }
       )
     } catch {
-      // ignore in headless test environments if keymap binding unavailable
+      // ignore if keymap binding unavailable
     }
   })
   cleanup(() => {
@@ -399,10 +554,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     if (isComposing()) return
     const list = suggestions()
     if (list.length > 0) {
-      const chosen = list[highlightedIndex()] ?? list[0]
-      if (chosen) {
-        void applySuggestion(chosen)
-      }
+      handleSuggestionKeyAction('accept')
       return
     }
     const value = text().trim()
@@ -410,7 +562,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     const currentInline = inlineItems()
     if (!value && currentAtts.length === 0) return
 
-    // Intercept exact built-in slash commands even if typed manually (B08)
+    // Intercept exact built-in slash commands even if typed manually (B08 / Q12)
     const lower = value.toLowerCase()
     if (lower === '/compact' || lower === '/clear' || lower === '/new') {
       updateComposerDraft(activeSessionId(), (prev) => ({ ...prev, text: '' }), currentAgentId())
@@ -418,20 +570,30 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       return
     }
 
-    suggestions.set([])
+    clearSuggestions()
     void sendChatMessage(value, currentAtts, currentInline)
   }
 
-  const addAttachmentsToDraft = (next: PendingAttachment[]) => {
+  const addAttachmentsToTargetDraft = (
+    next: PendingAttachment[],
+    targetSessionId: string | null,
+    targetAgentId: string
+  ) => {
     if (next.length === 0) return
+    // Never write into a session that was deleted while preparing attachments (Q10)
+    if (targetSessionId && !sessions().some((s) => s.id === targetSessionId)) {
+      return
+    }
     updateComposerDraft(
-      activeSessionId(),
+      targetSessionId,
       (prev) => ({ ...prev, attachments: [...prev.attachments, ...next] }),
-      currentAgentId()
+      targetAgentId
     )
   }
 
   const handleAttachFiles = async () => {
+    const targetSessionId = activeSessionId()
+    const targetAgentId = currentAgentId()
     try {
       if (coreStatus().state === 'ready') {
         const picked = await showNativeOpenDialog({
@@ -449,23 +611,23 @@ export function ChatComposer(props: ChatComposerProps = {}) {
               id: `att-${Date.now()}-${idx}`,
               name: prepared.name || baseName,
               path: prepared.path || filePath,
-              mimeType: prepared.mimeType || 'application/octet-stream',
+              mimeType: prepared.mimeType || guessMimeFromName(baseName),
               size: prepared.size,
               previewUri:
                 prepared.thumbnail ||
                 (prepared.mimeType?.startsWith('image/') ? `file://${filePath}` : undefined),
               preparedFile: prepared
             })
-          } catch {
-            next.push({
-              id: `att-${Date.now()}-${idx}`,
-              name: baseName,
-              path: filePath,
-              mimeType: 'application/octet-stream'
+          } catch (error) {
+            pushToast({
+              title: tr('common.error.operationFailed'),
+              description: `${baseName}: ${error instanceof Error ? error.message : String(error)}`,
+              tone: 'error',
+              durationMs: 3200
             })
           }
         }
-        addAttachmentsToDraft(next)
+        addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
         return
       }
 
@@ -487,11 +649,11 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           id: `att-${Date.now()}-${idx}`,
           name: resolvedName,
           path: rel || resolvedName,
-          mimeType: file.type || 'application/octet-stream',
+          mimeType: file.type || guessMimeFromName(resolvedName),
           size: file.size
         })
       }
-      addAttachmentsToDraft(next)
+      addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       if (!/cancel/i.test(msg)) {
@@ -505,15 +667,69 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     }
   }
 
-  const handlePastedFiles = async (pastedFiles: File[]) => {
+  const handlePastedUris = async (
+    uris: string[],
+    targetSessionId: string | null,
+    targetAgentId: string
+  ) => {
+    const fileClient = coreStatus().state === 'ready' ? createFileClient() : null
+    const next: PendingAttachment[] = []
+    for (const [idx, rawUri] of uris.entries()) {
+      const localPath = fileUriToLocalPath(rawUri)
+      if (!localPath) continue
+      const baseName = localPath.split(/[/\\]/).pop() || 'file'
+      const guessedMime = guessMimeFromName(baseName)
+      try {
+        if (fileClient) {
+          const prepared = await fileClient.prepareFile(localPath)
+          const mime = prepared.mimeType || guessedMime
+          next.push({
+            id: `paste-uri-${Date.now()}-${idx}`,
+            name: prepared.name || baseName,
+            path: prepared.path || localPath,
+            mimeType: mime,
+            size: prepared.size,
+            previewUri:
+              prepared.thumbnail || (mime.startsWith('image/') ? `file://${localPath}` : undefined),
+            preparedFile: prepared
+          })
+        } else {
+          next.push({
+            id: `paste-uri-${Date.now()}-${idx}`,
+            name: baseName,
+            path: localPath,
+            mimeType: guessedMime,
+            previewUri: guessedMime.startsWith('image/') ? `file://${localPath}` : undefined
+          })
+        }
+      } catch (error) {
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: `${baseName}: ${error instanceof Error ? error.message : String(error)}`,
+          tone: 'error',
+          durationMs: 3600
+        })
+      }
+    }
+    addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
+  }
+
+  const handlePastedFiles = async (
+    pastedFiles: File[],
+    targetSessionId: string | null,
+    targetAgentId: string
+  ) => {
     const next: PendingAttachment[] = []
     const fileClient = coreStatus().state === 'ready' ? createFileClient() : null
 
     for (const [idx, file] of pastedFiles.entries()) {
-      const mimeType = file.type || 'application/octet-stream'
-      const origName = file.name || (mimeType.startsWith('image/') ? 'image.png' : 'pasted-file')
+      const origName = file.name || (file.type?.startsWith('image/') ? 'image.png' : 'pasted-file')
+      const mimeType = file.type || guessMimeFromName(origName)
+      const isImage = mimeType.startsWith('image/')
       const extMatch = origName.match(/(\.[a-z0-9]{1,8})$/i)
-      const ext = extMatch ? extMatch[1] : mimeType === 'image/jpeg' ? '.jpg' : '.png'
+      const ext =
+        extMatch?.[1] ??
+        (mimeType === 'image/jpeg' ? '.jpg' : mimeType === 'image/webp' ? '.webp' : '.png')
       const uniqueName = `paste-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}${ext}`
 
       try {
@@ -523,27 +739,36 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         const dataUri = `data:${mimeType};base64,${base64}`
 
         if (fileClient) {
-          const savedPath = await fileClient.writeImageBase64({
-            name: uniqueName,
-            content: base64
-          })
-          const prepared = await fileClient.prepareFile(savedPath, mimeType).catch(() => undefined)
+          let savedPath: string
+          if (isImage) {
+            // Core's file.writeImageBase64 strictly requires `data:image/...` prefix (B02)
+            savedPath = await fileClient.writeImageBase64({
+              name: uniqueName,
+              content: dataUri
+            })
+          } else {
+            const baseDir = coreStatus().userDataPath?.trim()
+            if (!baseDir) {
+              throw new Error('Core user data directory is unavailable for pasted file staging.')
+            }
+            const pasteDir = `${baseDir.replace(/[/\\]+$/, '')}/temp-paste`
+            await mkdir(pasteDir, { recursive: true })
+            savedPath = `${pasteDir}/${uniqueName}`
+            await writeFile(savedPath, bytes)
+          }
+          const prepared = await fileClient.prepareFile(savedPath, mimeType)
           next.push({
             id: `paste-${Date.now()}-${idx}`,
             name: origName,
-            path: prepared?.path || savedPath,
-            mimeType: prepared?.mimeType || mimeType,
-            size: prepared?.size ?? bytes.byteLength,
-            previewUri: prepared?.thumbnail || dataUri,
-            preparedFile: prepared
-              ? { ...prepared, name: origName, thumbnail: prepared.thumbnail || dataUri }
-              : {
-                  name: origName,
-                  path: savedPath,
-                  mimeType,
-                  size: bytes.byteLength,
-                  thumbnail: dataUri
-                }
+            path: prepared.path || savedPath,
+            mimeType: prepared.mimeType || mimeType,
+            size: prepared.size ?? bytes.byteLength,
+            previewUri: prepared.thumbnail || (isImage ? dataUri : undefined),
+            preparedFile: {
+              ...prepared,
+              name: origName,
+              thumbnail: prepared.thumbnail || (isImage ? dataUri : undefined)
+            }
           })
           continue
         }
@@ -555,20 +780,26 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           path: dataUri,
           mimeType,
           size: bytes.byteLength,
-          previewUri: mimeType.startsWith('image/') ? dataUri : undefined
+          previewUri: isImage ? dataUri : undefined
         })
       } catch (error) {
         pushToast({
           title: tr('common.error.operationFailed'),
-          description: error instanceof Error ? error.message : String(error),
-          tone: 'error'
+          description: `${origName}: ${error instanceof Error ? error.message : String(error)}`,
+          tone: 'error',
+          durationMs: 3600
         })
       }
     }
-    addAttachmentsToDraft(next)
+    addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
   }
 
   const wrapperClass = () => (props.inset ? 'w-full' : 'w-full px-6 pb-3 pt-1 items-center')
+  const hasOpenSuggestions = () =>
+    suggestions().length > 0 ||
+    suggestionsLoading() ||
+    Boolean(suggestionsError()) ||
+    Boolean(suggestionsEmptyMessage())
 
   return (
     <View class={wrapperClass()}>
@@ -576,6 +807,9 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         <SuggestionPopover
           items={suggestions()}
           highlightedIndex={highlightedIndex()}
+          loading={suggestionsLoading()}
+          error={suggestionsError()}
+          emptyMessage={suggestionsEmptyMessage()}
           onSelect={(item) => void applySuggestion(item)}
         />
 
@@ -605,7 +839,13 @@ export function ChatComposer(props: ChatComposerProps = {}) {
             }
           />
 
-          <View class="px-3.5 pt-3 pb-1.5" style={{ minHeight: 62, maxHeight: 180 }}>
+          <View
+            captureKeys={
+              hasOpenSuggestions() && !isComposing() ? ['up', 'down', 'tab', 'escape'] : 'none'
+            }
+            class="px-3.5 pt-3 pb-1.5"
+            style={{ minHeight: 62, maxHeight: 180 }}
+          >
             <BaseInput
               testID="chat-composer-input"
               multiline
@@ -613,11 +853,33 @@ export function ChatComposer(props: ChatComposerProps = {}) {
               placeholder={tr('chat.input.placeholder')}
               submitBehavior="submit"
               class="flex-1 text-sm text-foreground"
+              style={{ fontSize: Math.round(14 * uiFontScale()) }}
               onChange={(ev) => updateText(ev.value)}
               onCompositionChange={(ev) => isComposing.set(ev.composing)}
+              onKeyDown={(ev) => {
+                if (!hasOpenSuggestions() || isComposing()) return
+                if (ev.key === 'ArrowDown') handleSuggestionKeyAction('down')
+                else if (ev.key === 'ArrowUp') handleSuggestionKeyAction('up')
+                else if (ev.key === 'Tab') handleSuggestionKeyAction('accept')
+                else if (ev.key === 'Escape') handleSuggestionKeyAction('dismiss')
+              }}
               onPaste={(ev) => {
+                const targetSid = activeSessionId()
+                const targetAid = currentAgentId()
+                if (ev.tooLarge && ev.tooLarge.length > 0) {
+                  for (const oversized of ev.tooLarge) {
+                    pushToast({
+                      title: tr('common.error.operationFailed'),
+                      description: `${oversized.name} (${Math.round(oversized.size / 1024 / 1024)} MB)`,
+                      tone: 'error',
+                      durationMs: 3600
+                    })
+                  }
+                }
                 if (ev.files && ev.files.length > 0) {
-                  void handlePastedFiles(ev.files)
+                  void handlePastedFiles(ev.files, targetSid, targetAid)
+                } else if (ev.uris && ev.uris.length > 0) {
+                  void handlePastedUris(ev.uris, targetSid, targetAid)
                 }
               }}
               onSubmit={() => {

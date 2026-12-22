@@ -10,6 +10,7 @@ import {
 } from '../../api'
 import { isActiveStreaming, stopActiveGeneration } from '../../stores/chatStreamStore'
 import {
+  acpAuthChallenge,
   acpConfigError,
   acpConfigLoading,
   acpConfigOptions,
@@ -20,6 +21,7 @@ import {
   maxTokensSetting,
   permissionMode,
   recordSessionGenerationUpdate,
+  refreshActiveModelCapabilities,
   selectedModelId,
   selectedModelInfo,
   selectedProviderId,
@@ -31,7 +33,13 @@ import {
   thinkingEffort,
   type ThinkingEffortOption
 } from '../../stores/modelCatalogStore'
-import { agents, selectedAgent, selectedProjectPath } from '../../stores/projectStore'
+import { openSettingsSection } from '../../stores/app'
+import {
+  agents,
+  defaultChatWorkspacePath,
+  selectedAgent,
+  selectedProjectPath
+} from '../../stores/projectStore'
 import { activeSession, activeSessionId, sessions } from '../../stores/sessionStore'
 import {
   Badge,
@@ -167,6 +175,25 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     return ALL_EFFORT_OPTIONS.filter((opt) => allowed.includes(opt.value))
   }
 
+  const maxTokensSliderSpec = () => {
+    const limit = Math.max(1, Math.floor(activeModelCapabilities().maxTokensLimit))
+    const step =
+      limit >= 1024 && limit % 512 === 0
+        ? 512
+        : limit >= 128 && limit % 64 === 0
+          ? 64
+          : limit >= 64 && limit % 32 === 0
+            ? 32
+            : limit >= 32 && limit % 16 === 0
+              ? 16
+              : limit >= 16 && limit % 8 === 0
+                ? 8
+                : 1
+    const min = limit >= 1024 ? 512 : Math.min(limit, step)
+    const value = Math.max(min, Math.min(limit, maxTokensSetting()))
+    return { min, max: limit, step, value }
+  }
+
   const handleSelectModel = (providerId: string, modelId: string) => {
     selectModel(providerId, modelId, true)
     modelPopoverOpen.set(false)
@@ -185,6 +212,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   const handleSelectEffort = (value: ThinkingEffortOption) => {
     thinkingEffort.set(value)
     thinkPopoverOpen.set(false)
+    void refreshActiveModelCapabilities()
     const mapped = value === 'off' ? 'none' : value
     const sid = activeSessionId()
     if (sid) {
@@ -308,13 +336,29 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 <Text class="text-xs text-muted-foreground">{tr('common.loading')}</Text>
               </View>
             </If>
+            <If when={Boolean(acpAuthChallenge())}>
+              <BaseButton
+                testID="composer-acp-auth-btn"
+                onPress={() => openSettingsSection('acp')}
+                class="h-6 px-2 rounded-md border border-warning/50 bg-warning-bg flex-row items-center gap-1"
+              >
+                <Icon name="shield-alert" size={12} color={token('warning')} />
+                <Text class="text-xs text-foreground">
+                  {tr('settings.acp.auth.status.required')}
+                </Text>
+              </BaseButton>
+            </If>
             <If when={Boolean(acpConfigError())}>
               <BaseButton
                 testID="composer-acp-retry-btn"
                 onPress={() =>
                   void ensureAcpComposerState({
                     agentId: currentAgent().id,
-                    projectDir: activeSession()?.projectDir ?? selectedProjectPath() ?? null,
+                    projectDir:
+                      activeSession()?.projectDir ??
+                      selectedProjectPath() ??
+                      defaultChatWorkspacePath() ??
+                      null,
                     sessionId: activeSessionId()
                   })
                 }
@@ -725,11 +769,13 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               <Slider
                 label={tr('chat.advancedSettings.maxTokens')}
                 showValue
-                value={Math.min(maxTokensSetting(), activeModelCapabilities().maxTokensLimit)}
-                min={512}
-                max={Math.max(512, activeModelCapabilities().maxTokensLimit)}
-                step={512}
-                onChange={(v) => {
+                value={maxTokensSliderSpec().value}
+                min={maxTokensSliderSpec().min}
+                max={maxTokensSliderSpec().max}
+                step={maxTokensSliderSpec().step}
+                onChange={(rawVal) => {
+                  const spec = maxTokensSliderSpec()
+                  const v = Math.max(spec.min, Math.min(spec.max, Math.round(rawVal)))
                   maxTokensSetting.set(v)
                   const sid = activeSessionId()
                   if (sid) {

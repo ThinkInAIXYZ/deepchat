@@ -1,7 +1,7 @@
 import { signal, Text, View } from 'nsh'
 import { DiffView, type DiffLayout } from 'nsh/base'
 import type { WorkspaceGitDiff } from '@shared/types/workspace'
-import { Button, EmptyState } from '../../../ui'
+import { Button, EmptyState, tr } from '../../../ui'
 
 export interface DiffPaneProps {
   filePath: string
@@ -43,7 +43,11 @@ export function DiffPane(props: DiffPaneProps) {
             <Button
               variant="ghost"
               size="sm"
-              label={source() === 'unstaged' ? 'Unstaged' : 'Staged'}
+              label={
+                source() === 'unstaged'
+                  ? tr('chat.workspace.git.unstaged')
+                  : tr('chat.workspace.git.staged')
+              }
               onPress={() => source.update((v) => (v === 'unstaged' ? 'staged' : 'unstaged'))}
             />
           </If>
@@ -64,8 +68,8 @@ export function DiffPane(props: DiffPaneProps) {
       <If when={!patchText()}>
         <EmptyState
           icon="git-branch"
-          title="No Git changes"
-          description="This file has no unstaged or staged diff against HEAD."
+          title={tr('chat.workspace.git.clean')}
+          description={tr('chat.workspace.git.empty')}
         />
       </If>
     </View>

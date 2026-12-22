@@ -3,7 +3,7 @@ import { TextView } from 'nsh/base'
 import { readFile } from 'fs/promises'
 import type { WorkspaceFilePreview } from '@shared/types/workspace'
 import { coreStatus, createWorkspaceClient, SandboxServer } from '../../../api'
-import { Badge, Button, EmptyState, Skeleton } from '../../../ui'
+import { Badge, Button, EmptyState, Skeleton, tr } from '../../../ui'
 import { uint8ArrayToBase64 } from '../utils'
 
 export interface PreviewPaneProps {
@@ -178,7 +178,7 @@ function HtmlSandboxPreview(props: { filePath: string; html: string }) {
   return (
     <View class="flex-1 bg-background">
       <View class="h-7 px-3 border-b border-border bg-card flex-row items-center justify-between">
-        <Badge label="Isolated Origin Sandbox" variant="info" />
+        <Badge label={tr('artifacts.htmlDocument')} variant="info" />
         <Text class="text-xs text-muted-foreground truncate">
           {sandboxInfo()?.origin ?? 'sandbox'}
         </Text>
@@ -190,17 +190,17 @@ function HtmlSandboxPreview(props: { filePath: string; html: string }) {
           allowOrigin={sandboxInfo()!.origin}
           incognito
           class="flex-1"
-          onError={(ev) => webViewError.set(ev.message || 'HTML sandbox failed to load.')}
+          onError={(ev) =>
+            webViewError.set(ev.message || tr('chat.workspace.files.contextMenu.openFailed'))
+          }
         />
       </If>
       <If when={!sandboxInfo() || Boolean(webViewError())}>
         <EmptyState
           icon="globe"
-          title="HTML Sandbox Unavailable"
-          description={
-            webViewError() ?? 'Could not register isolated loopback origin for this HTML file.'
-          }
-          actionLabel="Open in External App"
+          title={tr('artifacts.htmlDocument')}
+          description={webViewError() ?? tr('chat.workspace.files.contextMenu.openFailed')}
+          actionLabel={tr('chat.workspace.files.contextMenu.openWithSystemDefault')}
           onAction={() => openFileExternally(props.filePath)}
         />
       </If>
@@ -242,7 +242,7 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
 
       if (typeof WebView.available === 'function' && !WebView.available()) {
         loading.set(false)
-        errorMessage.set('Embedded WebView is unavailable on this platform.')
+        errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
         return
       }
 
@@ -292,12 +292,12 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
           if (parsed.url && parsed.origin) {
             viewerSource.set({ url: parsed.url, origin: parsed.origin })
           } else {
-            errorMessage.set('Could not initialize isolated PDF preview surface.')
+            errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
           }
         } catch (err) {
           if (disposed || seq !== loadSeq) return
           errorMessage.set(
-            err instanceof Error ? err.message : 'Unable to read PDF file for inline preview.'
+            err instanceof Error ? err.message : tr('chat.workspace.files.contextMenu.openFailed')
           )
         } finally {
           if (!disposed && seq === loadSeq) {
@@ -330,7 +330,7 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
           variant="ghost"
           size="sm"
           icon="external-link"
-          label="Open Externally"
+          label={tr('chat.workspace.files.contextMenu.openFile')}
           onPress={() => openFileExternally(props.filePath)}
         />
       </View>
@@ -351,13 +351,15 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
           zoomable
           class="flex-1"
           onError={(ev) =>
-            errorMessage.set(ev.message || 'Embedded PDF viewer failed to load document.')
+            errorMessage.set(ev.message || tr('chat.workspace.files.contextMenu.openFailed'))
           }
           onMessage={(ev) => {
             try {
               const parsed = JSON.parse(ev.data) as { type?: string; message?: string }
               if (parsed.type === 'pdf-error') {
-                errorMessage.set(parsed.message || 'Unable to display PDF inline.')
+                errorMessage.set(
+                  parsed.message || tr('chat.workspace.files.contextMenu.openFailed')
+                )
               }
             } catch {
               // ignore non-JSON messages
@@ -370,8 +372,8 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
         <EmptyState
           icon="file-text"
           title={props.preview?.name ?? props.filePath}
-          description={`${errorMessage() ?? 'Inline PDF preview is unavailable.'} (${props.preview?.mimeType ?? 'application/pdf'} · ${sizeKb()} KB)`}
-          actionLabel="Open in External App"
+          description={`${errorMessage() ?? tr('chat.workspace.files.contextMenu.openFailed')} (${props.preview?.mimeType ?? 'application/pdf'} · ${sizeKb()} KB)`}
+          actionLabel={tr('chat.workspace.files.contextMenu.openWithSystemDefault')}
           onAction={() => openFileExternally(props.filePath)}
         />
       </If>
@@ -402,7 +404,7 @@ export function PreviewPane(props: PreviewPaneProps) {
             style={{ width: 360, height: 260 }}
           />
           <Text class="text-xs text-muted-foreground">
-            {props.preview?.name} ({kind().toUpperCase()} — static native render)
+            {props.preview?.name} ({kind().toUpperCase()})
           </Text>
         </View>
       </If>
@@ -430,7 +432,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           icon="file"
           title={props.preview?.name ?? props.filePath}
           description={`MIME: ${props.preview?.mimeType ?? 'application/octet-stream'} · ${Math.round((props.preview?.metadata?.fileSize ?? 0) / 1024)} KB`}
-          actionLabel="Open in External App"
+          actionLabel={tr('chat.workspace.files.contextMenu.openWithSystemDefault')}
           onAction={() => openFileExternally(props.filePath)}
         />
       </If>

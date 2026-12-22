@@ -106,6 +106,7 @@ export interface ChatMessageItem {
   providerId?: string
   agentId?: string
   traceCount?: number
+  variantGroupId?: string
   inlineItems?: UserMessageInlineItem[]
   variants?: ChatMessageItem[]
   blocks: ChatMessageBlock[]
@@ -354,17 +355,21 @@ function hasRenderableAssistantBlocks(blocks: readonly ChatMessageBlock[]): bool
   )
 }
 
-function groupAssistantVariants(list: ChatMessageItem[]): ChatMessageItem[] {
+export function groupAssistantVariants(list: ChatMessageItem[]): ChatMessageItem[] {
   const result: ChatMessageItem[] = []
   for (const msg of list) {
-    if (
+    const prev = result.length > 0 ? result[result.length - 1] : null
+    const sharesExplicitVariantGroup = Boolean(
       msg.role === 'assistant' &&
-      result.length > 0 &&
-      result[result.length - 1].role === 'assistant' &&
+      prev &&
+      prev.role === 'assistant' &&
+      msg.variantGroupId &&
+      prev.variantGroupId &&
+      msg.variantGroupId === prev.variantGroupId &&
       !msg.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX) &&
-      !result[result.length - 1].id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
-    ) {
-      const prev = result[result.length - 1]
+      !prev.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
+    )
+    if (sharesExplicitVariantGroup && prev) {
       const prevVariants = prev.variants ? [...prev.variants] : [prev]
       prevVariants.push(msg)
       result[result.length - 1] = {
@@ -723,6 +728,12 @@ function mapPersistedMessageRecord(
     blocks = [{ id: `${raw.id}-raw`, type: 'content', content: String(raw.content ?? '') }]
   }
 
+  const variantGroupId =
+    (typeof meta.variantGroupId === 'string' && meta.variantGroupId) ||
+    (typeof meta.retryGroupId === 'string' && meta.retryGroupId) ||
+    (typeof meta.retryOfMessageId === 'string' && meta.retryOfMessageId) ||
+    undefined
+
   return {
     id: raw.id,
     sessionId,
@@ -736,6 +747,7 @@ function mapPersistedMessageRecord(
     providerId: metaProviderId,
     agentId: fallbackMeta?.agentId ?? undefined,
     traceCount: typeof raw.traceCount === 'number' ? raw.traceCount : undefined,
+    variantGroupId,
     inlineItems,
     blocks
   }
@@ -1062,6 +1074,7 @@ export async function sendChatMessage(
   }
 
   let sessionId = activeSessionId()
+  const startedFromNewThread = !sessionId
   let createdViaSessionsCreate = false
   const activeAgentId = selectedAgentId() || 'deepchat'
   const chosenProviderId = selectedProviderId() || undefined
@@ -1124,8 +1137,11 @@ export async function sendChatMessage(
   }
 
   requestScrollToBottom()
-  clearComposerDraft(null, activeAgentId)
-  clearComposerDraft(sessionId, activeAgentId)
+  if (startedFromNewThread) {
+    clearComposerDraft(null, activeAgentId)
+  } else {
+    clearComposerDraft(sessionId, activeAgentId)
+  }
   bumpSessionMutationRevision(sessionId)
 
   const wasAlreadyStreaming = !createdViaSessionsCreate && Boolean(streamingSessionIds()[sessionId])
@@ -1238,11 +1254,25 @@ export async function sendChatMessage(
       } else {
         updateComposerDraft(
           sessionId,
-          () => ({
-            text: trimmed,
-            attachments: [...attachments],
-            inlineItems: [...inlineItems]
-          }),
+          (prev) => {
+            const existingText = prev.text
+            const mergedText = !existingText.trim()
+              ? trimmed
+              : trimmed
+                ? `${trimmed}\n${existingText}`
+                : existingText
+            const existingAttIds = new Set(prev.attachments.map((att) => att.id))
+            const mergedAttachments = [
+              ...attachments.filter((att) => !existingAttIds.has(att.id)),
+              ...prev.attachments
+            ]
+            const mergedInlineItems = [...inlineItems, ...prev.inlineItems]
+            return {
+              text: mergedText,
+              attachments: mergedAttachments,
+              inlineItems: mergedInlineItems
+            }
+          },
           effectiveAgentId
         )
         pushToast({

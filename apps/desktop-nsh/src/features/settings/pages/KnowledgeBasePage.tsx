@@ -89,7 +89,7 @@ function fileStatusLabel(status?: string): string {
   if (status === 'processing') return tr('settings.knowledgeBase.processing')
   if (status === 'error') return tr('settings.knowledgeBase.uploadError')
   if (status === 'paused') return tr('settings.knowledgeBase.paused')
-  return status ?? 'unknown'
+  return tr('settings.knowledgeBase.unknown')
 }
 
 export function KnowledgeBasePage() {
@@ -383,9 +383,7 @@ export function KnowledgeBasePage() {
         selectedQueryKbId.set(configs[0].id)
       }
     } else {
-      throw new Error(
-        'Core runtime is unavailable. Start or reconnect Core before saving knowledge base settings.'
-      )
+      throw new Error(tr('common.error.operationFailed'))
     }
   }
 
@@ -444,7 +442,7 @@ export function KnowledgeBasePage() {
     const desc = draftName().trim()
     if (!desc) {
       return {
-        error: 'Knowledge base description is required.',
+        error: tr('settings.knowledgeBase.descriptionDesc'),
         chunkSize: 1024,
         chunkOverlap: 128,
         fragmentsNumber: 6,
@@ -456,8 +454,7 @@ export function KnowledgeBasePage() {
     const selectedEmbed = decodeModelOption(draftEmbedding())
     if (!selectedEmbed) {
       return {
-        error:
-          'No enabled embedding model is selected. Configure and enable an Embedding model under Providers first.',
+        error: tr('settings.knowledgeBase.modelNotFoundDesc'),
         chunkSize: 1024,
         chunkOverlap: 128,
         fragmentsNumber: 6,
@@ -471,8 +468,7 @@ export function KnowledgeBasePage() {
       )
     ) {
       return {
-        error:
-          'Selected embedding model is not available. Enable a valid Embedding model under Providers.',
+        error: tr('settings.knowledgeBase.modelNotFoundDesc'),
         chunkSize: 1024,
         chunkOverlap: 128,
         fragmentsNumber: 6,
@@ -484,7 +480,7 @@ export function KnowledgeBasePage() {
     const chunkSize = rawChunkSize === '' ? 1024 : parseStrictNonNegativeInt(rawChunkSize)
     if (chunkSize === null || chunkSize < 1) {
       return {
-        error: 'Chunk size must be a positive integer (e.g. 1024).',
+        error: tr('settings.knowledgeBase.chunkSizeHelper'),
         chunkSize: 1024,
         chunkOverlap: 128,
         fragmentsNumber: 6,
@@ -497,7 +493,7 @@ export function KnowledgeBasePage() {
     const chunkOverlap = rawOverlap === '' ? 128 : parseStrictNonNegativeInt(rawOverlap)
     if (chunkOverlap === null || chunkOverlap < 0) {
       return {
-        error: 'Chunk overlap must be an integer greater than or equal to 0.',
+        error: tr('settings.knowledgeBase.chunkOverlapHelper'),
         chunkSize,
         chunkOverlap: 0,
         fragmentsNumber: 6,
@@ -506,7 +502,7 @@ export function KnowledgeBasePage() {
     }
     if (chunkOverlap >= chunkSize) {
       return {
-        error: `Chunk overlap (${chunkOverlap}) must be smaller than chunk size (${chunkSize}).`,
+        error: `${tr('settings.knowledgeBase.chunkOverlap')} (${chunkOverlap}) >= ${tr('settings.knowledgeBase.chunkSize')} (${chunkSize})`,
         chunkSize,
         chunkOverlap,
         fragmentsNumber: 6,
@@ -518,7 +514,7 @@ export function KnowledgeBasePage() {
     const fragmentsNumber = rawFragments === '' ? 6 : parseStrictNonNegativeInt(rawFragments)
     if (fragmentsNumber === null || fragmentsNumber < 1 || fragmentsNumber > 30) {
       return {
-        error: 'Retrieved fragments count must be between 1 and 30.',
+        error: tr('settings.knowledgeBase.fragmentsNumberHelper'),
         chunkSize,
         chunkOverlap,
         fragmentsNumber: 6,
@@ -531,7 +527,7 @@ export function KnowledgeBasePage() {
       const parsedDims = parseStrictNonNegativeInt(draftDimensions())
       if (parsedDims === null || parsedDims < 1) {
         return {
-          error: 'Embedding dimensions must be a positive integer when auto-detect is disabled.',
+          error: tr('settings.knowledgeBase.dimensionsHelper'),
           chunkSize,
           chunkOverlap,
           fragmentsNumber,
@@ -566,7 +562,7 @@ export function KnowledgeBasePage() {
       if (currentEditId) {
         const existing = existingConfigs.find((c) => c.id === currentEditId)
         if (!existing) {
-          throw new Error('Target knowledge base no longer exists.')
+          throw new Error(tr('common.error.operationFailed'))
         }
         const updated: BuiltinKnowledgeConfig = {
           ...existing,
@@ -683,7 +679,7 @@ export function KnowledgeBasePage() {
     if (coreStatus().state !== 'ready') {
       pushToast({
         title: tr('common.error.operationFailed'),
-        description: 'Core runtime is unavailable.',
+        description: tr('common.error.requestFailed'),
         tone: 'error'
       })
       return
@@ -721,7 +717,7 @@ export function KnowledgeBasePage() {
     const key = fileKey(target.kbId, target.fileId)
     try {
       if (coreStatus().state !== 'ready') {
-        throw new Error('Core runtime is unavailable.')
+        throw new Error(tr('common.error.requestFailed'))
       }
       const deleted = await createKnowledgeClient().deleteFile(target.kbId, target.fileId)
       if (!deleted) {
@@ -761,7 +757,7 @@ export function KnowledgeBasePage() {
     pendingReAddFile.set(null)
     try {
       if (coreStatus().state !== 'ready') {
-        throw new Error('Core runtime is unavailable.')
+        throw new Error(tr('common.error.requestFailed'))
       }
       const result = await createKnowledgeClient().reAddFile(target.kbId, target.fileId)
       if (result.error) {
@@ -810,19 +806,21 @@ export function KnowledgeBasePage() {
     const q = queryText().trim()
     if (bases().length === 0 || !targetId) {
       queryStatus.set('error')
-      queryError.set('No knowledge base is configured. Add a knowledge base before searching.')
+      queryError.set(
+        `${tr('settings.knowledgeBase.noData')} · ${tr('settings.knowledgeBase.addBuiltinKnowledgeConfig')}`
+      )
       queryMatches.set([])
       return
     }
     if (!q) {
       queryStatus.set('error')
-      queryError.set('Enter a search query first.')
+      queryError.set(tr('settings.knowledgeBase.searchKnowledgePlaceholder'))
       queryMatches.set([])
       return
     }
     if (coreStatus().state !== 'ready') {
       queryStatus.set('error')
-      queryError.set('Core runtime is unavailable.')
+      queryError.set(tr('common.error.requestFailed'))
       queryMatches.set([])
       return
     }
@@ -901,7 +899,7 @@ export function KnowledgeBasePage() {
                         />
                       </If>
                       <Badge
-                        label={`Chunk ${kb().config.chunkSize ?? 1024} / Overlap ${kb().config.chunkOverlap ?? 128}`}
+                        label={`${tr('settings.knowledgeBase.chunkSize')}: ${kb().config.chunkSize ?? 1024} / ${tr('settings.knowledgeBase.chunkOverlap')}: ${kb().config.chunkOverlap ?? 128}`}
                         variant="secondary"
                       />
                       <Badge
@@ -933,8 +931,7 @@ export function KnowledgeBasePage() {
                                 </Text>
                                 <If when={file().status === 'processing' && Boolean(progress())}>
                                   <Text class="text-xs text-muted-foreground">
-                                    {progress()!.completed + progress()!.error}/{progress()!.total}{' '}
-                                    chunks
+                                    {progress()!.completed + progress()!.error}/{progress()!.total}
                                   </Text>
                                 </If>
                                 <If when={Boolean(errorReason())}>
@@ -991,7 +988,9 @@ export function KnowledgeBasePage() {
                         variant="ghost"
                         size="sm"
                         label={
-                          showAll() ? 'Show fewer files' : `Show all ${kb().files.length} files`
+                          showAll()
+                            ? tr('common.collapse')
+                            : `${tr('common.expand')} (${kb().files.length})`
                         }
                         onPress={() =>
                           expandedFileLists.update((prev) => ({
@@ -1080,7 +1079,7 @@ export function KnowledgeBasePage() {
         title={tr('settings.knowledgeBase.searchKnowledge')}
         description={
           bases().length === 0
-            ? 'Add a built-in knowledge base to test similarity search.'
+            ? `${tr('settings.knowledgeBase.noData')} · ${tr('settings.knowledgeBase.addBuiltinKnowledgeConfig')}`
             : undefined
         }
       >
@@ -1138,7 +1137,7 @@ export function KnowledgeBasePage() {
                   <View class="rounded-md border border-border bg-background p-2.5 gap-1.5">
                     <View class="flex-row items-center justify-between gap-2">
                       <Badge
-                        label={`score: ${(hit().distance * 100).toFixed(2)}%`}
+                        label={`${tr('settings.deepchatAgents.memoryManager.lifecycle.recall.similarity')}: ${(hit().distance * 100).toFixed(2)}%`}
                         variant="secondary"
                       />
                       <Button
@@ -1208,7 +1207,7 @@ export function KnowledgeBasePage() {
           </If>
 
           <If when={!isEditingDialog() && modelsLoaded() && !hasEmbeddingModels()}>
-            <InlineError message="No enabled Embedding models found. Go to Providers settings to enable an Embedding model before creating a built-in knowledge base." />
+            <InlineError message={tr('settings.knowledgeBase.modelNotFoundDesc')} />
           </If>
 
           <Input
@@ -1236,9 +1235,7 @@ export function KnowledgeBasePage() {
               }}
             />
             <Text class="text-xs text-muted-foreground">
-              {isEditingDialog()
-                ? 'Embedding model and vector dimensions cannot be changed on an existing index. Create a new knowledge base to switch embedding models.'
-                : tr('settings.knowledgeBase.selectEmbeddingModelHelper')}
+              {tr('settings.knowledgeBase.selectEmbeddingModelHelper')}
             </Text>
           </View>
 
@@ -1268,8 +1265,7 @@ export function KnowledgeBasePage() {
             </View>
             <If when={rerankModels().length === 0}>
               <Text class="text-xs text-muted-foreground">
-                No enabled Rerank models detected. Optional — basic vector retrieval works without
-                reranking.
+                {tr('settings.knowledgeBase.noData')}
               </Text>
             </If>
           </View>

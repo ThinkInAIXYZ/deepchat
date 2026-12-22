@@ -209,10 +209,10 @@ export function ChatSidePanel() {
           value={normalizePanelKind(sidePanelMode())}
           onChange={(val) => sidePanelMode.set(val as SidePanelMode)}
           items={[
-            { id: 'workspace', label: 'Files', icon: 'folder' },
-            { id: 'terminal', label: 'Terminal', icon: 'terminal' },
-            { id: 'delegation', label: 'Agents', icon: 'layers' },
-            { id: 'browser', label: 'Browser', icon: 'globe' }
+            { id: 'workspace', label: tr('chat.workspace.sections.files'), icon: 'folder' },
+            { id: 'terminal', label: tr('chat.workspace.terminal.section'), icon: 'terminal' },
+            { id: 'delegation', label: tr('chat.workspace.sections.subagents'), icon: 'layers' },
+            { id: 'browser', label: tr('chat.workspace.browser.section'), icon: 'globe' }
           ]}
         />
         <View class="flex-row items-center gap-0.5">
@@ -251,7 +251,7 @@ export function ChatSidePanel() {
               variant="ghost"
               size="icon"
               icon="x"
-              accessibilityLabel="Close side panel"
+              accessibilityLabel={tr('common.close')}
               onPress={handleClosePanel}
             />
           </View>
@@ -280,8 +280,8 @@ export function ChatSidePanel() {
           <If when={!browserPanelSlot()}>
             <EmptyState
               icon="globe"
-              title="External Browser Adapter"
-              description="Connect an external Chrome/Edge CDP browser in M09 to preview and automate web pages."
+              title={tr('chat.workspace.browser.section')}
+              description={tr('common.browser.enterUrlDescription')}
             />
           </If>
         </If>

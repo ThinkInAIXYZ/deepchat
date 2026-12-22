@@ -1,5 +1,7 @@
 import { effect, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import type { CloudSyncConfigView } from '@shared/types/sync'
+import { isSameWebdavAccount } from '@shared/webdav'
 import {
   coreStatus,
   createConfigClient,
@@ -90,7 +92,8 @@ export function DataAndSyncPage() {
   const restorePasswordNeeded = signal(false)
   const localOverwriteConfirmOpen = signal(false)
 
-  // Cloud Sync (S3 / R2 / WebDAV) (J05, J08)
+  // Cloud Sync (S3 / R2 / WebDAV) (J05, J08, Q06)
+  const savedCloudConfig = signal<CloudSyncConfigView | null>(null)
   const cloudProvider = signal<'s3' | 'webdav'>('s3')
   const cloudEndpoint = signal('')
   const cloudBucket = signal('')
@@ -112,6 +115,36 @@ export function DataAndSyncPage() {
   const cloudErrorText = signal<string | null>(null)
   const cloudLastFailedAction = signal<'upload' | 'pull' | null>(null)
   let hydrated = false
+
+  const applyCloudConfig = (
+    cfg: CloudSyncConfigView,
+    options: { preserveProvider?: boolean } = {}
+  ) => {
+    savedCloudConfig.set(cfg)
+    if (!options.preserveProvider) {
+      cloudProvider.set(cfg.provider === 'webdav' ? 'webdav' : 's3')
+    }
+    cloudEndpoint.set(typeof cfg.endpoint === 'string' ? cfg.endpoint : '')
+    cloudBucket.set(typeof cfg.bucket === 'string' ? cfg.bucket : '')
+    cloudRegion.set(typeof cfg.region === 'string' && cfg.region ? cfg.region : 'auto')
+    cloudPrefix.set(typeof cfg.prefix === 'string' ? cfg.prefix : '')
+    cloudAccessKeyId.set(typeof cfg.accessKeyId === 'string' ? cfg.accessKeyId : '')
+    cloudSecretAccessKey.set('')
+    cloudWebdavUrl.set(typeof cfg.webdavUrl === 'string' ? cfg.webdavUrl : '')
+    cloudWebdavUser.set(typeof cfg.webdavUsername === 'string' ? cfg.webdavUsername : '')
+    cloudWebdavFolder.set(typeof cfg.webdavFolder === 'string' ? cfg.webdavFolder : '')
+    cloudWebdavPass.set('')
+  }
+
+  const hasStoredCloudSecret = () => Boolean(savedCloudConfig()?.hasSecret)
+  const hasStoredWebdavPassword = () => {
+    const saved = savedCloudConfig()
+    if (!saved?.hasWebdavPassword) return false
+    return isSameWebdavAccount(saved, {
+      webdavUrl: cloudWebdavUrl(),
+      webdavUsername: cloudWebdavUser()
+    })
+  }
 
   const refresh = async () => {
     try {
@@ -160,16 +193,9 @@ export function DataAndSyncPage() {
         selectedBackupFile.set('')
       }
       if (cloudCfg) {
-        const rec = cloudCfg as unknown as Record<string, unknown>
-        cloudProvider.set(rec.provider === 'webdav' ? 'webdav' : 's3')
-        cloudEndpoint.set(typeof rec.endpoint === 'string' ? rec.endpoint : '')
-        cloudBucket.set(typeof rec.bucket === 'string' ? rec.bucket : '')
-        cloudRegion.set(typeof rec.region === 'string' ? rec.region : 'auto')
-        cloudPrefix.set(typeof rec.prefix === 'string' ? rec.prefix : '')
-        cloudAccessKeyId.set(typeof rec.accessKeyId === 'string' ? rec.accessKeyId : '')
-        cloudWebdavUrl.set(typeof rec.webdavUrl === 'string' ? rec.webdavUrl : '')
-        cloudWebdavUser.set(typeof rec.webdavUsername === 'string' ? rec.webdavUsername : '')
-        cloudWebdavFolder.set(typeof rec.webdavFolder === 'string' ? rec.webdavFolder : '')
+        applyCloudConfig(cloudCfg)
+      } else {
+        savedCloudConfig.set(null)
       }
     } catch {
       // ignore
@@ -330,22 +356,30 @@ export function DataAndSyncPage() {
     cloudSaving.set(true)
     cloudErrorText.set(null)
     try {
-      await createSyncClient().setCloudConfig({
-        enabled: true,
-        provider: cloudProvider(),
-        endpoint: cloudEndpoint().trim() || undefined,
-        bucket: cloudBucket().trim() || undefined,
-        region: cloudRegion().trim() || undefined,
-        prefix: cloudPrefix().trim() || undefined,
-        accessKeyId: cloudAccessKeyId().trim() || undefined,
-        secretAccessKey: cloudSecretAccessKey().trim() || undefined,
-        webdavUrl: cloudWebdavUrl().trim() || undefined,
-        webdavUsername: cloudWebdavUser().trim() || undefined,
-        webdavFolder: cloudWebdavFolder().trim() || undefined,
-        webdavPassword: cloudWebdavPass().trim() || undefined
-      })
-      cloudSecretAccessKey.set('')
-      cloudWebdavPass.set('')
+      const payload =
+        cloudProvider() === 'webdav'
+          ? {
+              enabled: true,
+              provider: 'webdav' as const,
+              ...(cloudWebdavUrl().trim() ? { webdavUrl: cloudWebdavUrl().trim() } : {}),
+              webdavUsername: cloudWebdavUser().trim(),
+              webdavFolder: cloudWebdavFolder().trim(),
+              ...(cloudWebdavPass() ? { webdavPassword: cloudWebdavPass() } : {})
+            }
+          : {
+              enabled: true,
+              provider: 's3' as const,
+              endpoint: cloudEndpoint().trim(),
+              bucket: cloudBucket().trim(),
+              region: cloudRegion().trim() || 'auto',
+              prefix: cloudPrefix().trim(),
+              accessKeyId: cloudAccessKeyId().trim(),
+              ...(cloudSecretAccessKey().trim()
+                ? { secretAccessKey: cloudSecretAccessKey().trim() }
+                : {})
+            }
+      const updated = await createSyncClient().setCloudConfig(payload)
+      applyCloudConfig(updated, { preserveProvider: true })
       pushToast({ title: tr('settings.data.cloudSync.savedTitle'), tone: 'success' })
     } catch (err) {
       const msg = sanitizeErrorMessage(err)
@@ -721,10 +755,20 @@ export function DataAndSyncPage() {
               onChange={(v) => cloudAccessKeyId.set(v)}
             />
             <Input
+              testID="cloud-secret-input"
               label={tr('settings.data.cloudSync.secretAccessKey')}
               masked
               value={cloudSecretAccessKey()}
-              placeholder={tr('settings.data.cloudSync.secretConfigured')}
+              placeholder={
+                hasStoredCloudSecret()
+                  ? tr('settings.data.cloudSync.secretConfigured')
+                  : tr('settings.data.cloudSync.secretAccessKey')
+              }
+              description={
+                hasStoredCloudSecret() && !cloudSecretAccessKey()
+                  ? tr('settings.data.cloudSync.secretStoredDescription')
+                  : tr('settings.data.cloudSync.secretInputDescription')
+              }
               class="flex-1"
               onChange={(v) => cloudSecretAccessKey.set(v)}
             />
@@ -733,29 +777,39 @@ export function DataAndSyncPage() {
 
         <If when={cloudProvider() === 'webdav'}>
           <Input
-            label="WebDAV URL"
+            label={tr('settings.data.cloudSync.webdavUrl')}
             value={cloudWebdavUrl()}
             placeholder="https://dav.example.com"
             onChange={(v) => cloudWebdavUrl.set(v)}
           />
           <View class="flex-row gap-2">
             <Input
-              label="Username"
+              label={tr('settings.data.cloudSync.webdavUsername')}
               value={cloudWebdavUser()}
               class="flex-1"
               onChange={(v) => cloudWebdavUser.set(v)}
             />
             <Input
-              label="Password"
+              testID="cloud-webdav-password-input"
+              label={tr('settings.data.cloudSync.webdavPassword')}
               masked
               value={cloudWebdavPass()}
-              placeholder={tr('settings.data.cloudSync.secretConfigured')}
+              placeholder={
+                hasStoredWebdavPassword()
+                  ? tr('settings.data.cloudSync.secretConfigured')
+                  : tr('settings.data.cloudSync.webdavPassword')
+              }
+              description={
+                hasStoredWebdavPassword() && !cloudWebdavPass()
+                  ? tr('settings.data.cloudSync.webdavPasswordStoredDescription')
+                  : tr('settings.data.cloudSync.webdavPasswordDescription')
+              }
               class="flex-1"
               onChange={(v) => cloudWebdavPass.set(v)}
             />
           </View>
           <Input
-            label="Remote Folder"
+            label={tr('settings.data.cloudSync.webdavFolder')}
             value={cloudWebdavFolder()}
             placeholder="deepchat-backups"
             onChange={(v) => cloudWebdavFolder.set(v)}

@@ -62,16 +62,16 @@ export function CodePane(props: CodePaneProps) {
       <If when={isNonTextOrTooLarge()}>
         <EmptyState
           icon={preview()?.kind === 'pdf' ? 'file-text' : 'file'}
-          title={preview()?.name ?? 'Binary or Large File'}
+          title={preview()?.name ?? tr('chat.workspace.files.section')}
           description={
             preview()?.kind === 'pdf' || preview()?.kind === 'image'
-              ? 'This file is best viewed in Preview mode or an external application.'
-              : `File size ${(fileSize() / 1024).toFixed(1)} KB exceeds inline editor limit or is binary. Open externally to inspect safely.`
+              ? tr('artifacts.preview')
+              : `${tr('common.size.bytes', { count: fileSize() })} · ${tr('chat.workspace.files.contextMenu.openWithSystemDefault')}`
           }
           actionLabel={
             preview()?.kind === 'pdf' || preview()?.kind === 'image'
-              ? 'Open Preview'
-              : 'Open Externally'
+              ? tr('artifacts.preview')
+              : tr('chat.workspace.files.contextMenu.openWithSystemDefault')
           }
           onAction={() => {
             if (preview()?.kind === 'pdf' || preview()?.kind === 'image') {
@@ -101,7 +101,7 @@ export function CodePane(props: CodePaneProps) {
                 variant="ghost"
                 size="sm"
                 icon="message-square"
-                label="Quote"
+                label={tr('chat.workspace.files.contextMenu.insertPath')}
                 onPress={() =>
                   quoteToComposer(
                     `File: \`${preview()?.relativePath ?? filePath()}\`\n\`\`\`${preview()?.language ?? ''}\n${displayContent().slice(0, 600)}\n\`\`\``
@@ -114,7 +114,7 @@ export function CodePane(props: CodePaneProps) {
                   variant="ghost"
                   size="sm"
                   icon="rotate-ccw"
-                  label="Revert"
+                  label={tr('settings.toolchains.revert')}
                   disabled={Boolean(props.tab.saving)}
                   onPress={() => discardWorkspaceTabDraft(filePath())}
                 />
@@ -133,7 +133,7 @@ export function CodePane(props: CodePaneProps) {
                 variant={readOnly() ? 'ghost' : 'secondary'}
                 size="sm"
                 icon={readOnly() ? 'lock' : 'edit-3'}
-                label={readOnly() ? 'Read-only' : 'Editable'}
+                label={readOnly() ? tr('sync.tunnel.readOnly') : tr('common.edit')}
                 disabled={Boolean(props.tab.saving)}
                 onPress={toggleReadOnly}
               />

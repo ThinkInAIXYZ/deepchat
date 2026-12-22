@@ -8,7 +8,7 @@ import {
   showNativeSaveDialog
 } from '../../api'
 import { pendingSessionShortcutAction } from '../../shell/shortcutManager'
-import { traceDebugEnabled } from '../../stores/app'
+import { traceDebugEnabled, uiFontScale } from '../../stores/app'
 import {
   activePendingInputs,
   clearSessionMessages,
@@ -32,6 +32,7 @@ import {
 } from '../../stores/sessionStore'
 import {
   chatSearchOpen,
+  pendingClearSessionRequest,
   sidePanelOpen,
   tapeInspectorOpen,
   toggleSidePanel
@@ -77,6 +78,16 @@ export function ChatView() {
     } else if (action.type === 'delete') {
       queueMicrotask(() => deleteConfirmOpen.set(true))
     }
+  })
+
+  let handledClearNonce = 0
+  effect(() => {
+    const req = pendingClearSessionRequest()
+    const current = session()
+    if (!req || !current || req.sessionId !== current.id) return
+    if (req.nonce === handledClearNonce) return
+    handledClearNonce = req.nonce
+    queueMicrotask(() => clearConfirmOpen.set(true))
   })
 
   const beginInlineRename = () => {
@@ -211,7 +222,10 @@ export function ChatView() {
               onPress={beginInlineRename}
               class="flex-1 flex-row items-center rounded-md px-1.5 py-1 hover:bg-accent/60"
             >
-              <Text class="text-sm font-medium text-foreground flex-1 truncate">
+              <Text
+                class="text-sm font-medium text-foreground flex-1 truncate"
+                style={{ fontSize: Math.round(14 * uiFontScale()) }}
+              >
                 {session()?.title ?? tr('common.newChat')}
               </Text>
             </BaseButton>
@@ -479,7 +493,11 @@ export function ChatView() {
         open={clearConfirmOpen()}
         testID="chat-clear-confirm-dialog"
         title={tr('dialog.cleanMessages.title')}
-        description={tr('dialog.cleanMessages.description')}
+        description={
+          session()?.title
+            ? `${session()!.title} — ${tr('dialog.cleanMessages.description')}`
+            : tr('dialog.cleanMessages.description')
+        }
         confirmLabel={tr('common.confirm')}
         cancelLabel={tr('common.cancel')}
         destructive
@@ -488,10 +506,20 @@ export function ChatView() {
           const s = session()
           if (!s || clearBusy()) return
           clearBusy.set(true)
-          void clearSessionMessages(s.id).finally(() => {
-            clearBusy.set(false)
-            clearConfirmOpen.set(false)
-          })
+          void clearSessionMessages(s.id)
+            .then((ok) => {
+              if (ok) {
+                pushToast({
+                  title: tr('thread.actions.cleanMessages'),
+                  tone: 'info',
+                  durationMs: 2000
+                })
+              }
+            })
+            .finally(() => {
+              clearBusy.set(false)
+              clearConfirmOpen.set(false)
+            })
         }}
         onCancel={() => {
           if (!clearBusy()) clearConfirmOpen.set(false)

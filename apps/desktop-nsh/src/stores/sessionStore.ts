@@ -1,4 +1,5 @@
 import { computed, LayoutAnimation, reduceMotion, signal, Storage } from 'nsh'
+import { mkdir, readFile, writeFile } from 'fs/promises'
 import type { MessageFile, UserMessageInlineItem } from '@shared/types/agent-interface'
 import { coreStatus, createSessionClient, offlinePreviewMode } from '../api'
 import { pushToast, tr } from '../ui'
@@ -86,7 +87,89 @@ export const composerDraftsByKey = signal<Record<string, ComposerDraftState>>({}
 
 const SIDEBAR_GROUP_MODE_STORAGE_KEY = 'deepchat.nsh.sidebarGroupMode'
 const COMPOSER_DRAFTS_STORAGE_KEY = 'deepchat.nsh.composerDrafts.v1'
+const UI_PREFS_FILENAME = 'nsh-ui-prefs.json'
+
+interface PersistedNshUiPrefs {
+  sidebarGroupMode?: 'project' | 'date'
+  newThreadDrafts?: Record<string, ComposerDraftState>
+}
+
 let persistDraftsTimer: ReturnType<typeof setTimeout> | null = null
+let prefsWriteChain: Promise<void> = Promise.resolve()
+let sidebarGroupModeUserSet = false
+
+function resolveUiPrefsFilePath(): string | null {
+  const dir = coreStatus().userDataPath?.trim()
+  if (!dir) return null
+  const clean = dir.replace(/[/\\]+$/, '')
+  return `${clean}/${UI_PREFS_FILENAME}`
+}
+
+async function readProfileUiPrefs(): Promise<PersistedNshUiPrefs | null> {
+  const filePath = resolveUiPrefsFilePath()
+  if (!filePath) return null
+  try {
+    const raw = await readFile(filePath, 'utf8')
+    const parsed = JSON.parse(raw) as PersistedNshUiPrefs
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function collectPersistedNewThreadDrafts(): Record<string, ComposerDraftState> {
+  const all = composerDraftsByKey()
+  const toPersist: Record<string, ComposerDraftState> = {}
+  for (const [k, v] of Object.entries(all)) {
+    if (!k.startsWith('__new__::')) continue
+    if (v.text || v.attachments.length > 0 || v.inlineItems.length > 0) {
+      toPersist[k] = {
+        text: v.text,
+        attachments: v.attachments.map((att) => ({
+          id: att.id,
+          name: att.name,
+          path: att.path,
+          mimeType: att.mimeType,
+          size: att.size,
+          previewUri:
+            att.previewUri && att.previewUri.length <= 128_000 ? att.previewUri : undefined
+        })),
+        inlineItems: v.inlineItems
+      }
+    }
+  }
+  return toPersist
+}
+
+function enqueuePersistUiPrefs(patch: Partial<PersistedNshUiPrefs>): Promise<void> {
+  const run = async () => {
+    const filePath = resolveUiPrefsFilePath()
+    if (filePath) {
+      try {
+        const existing = (await readProfileUiPrefs()) ?? {}
+        const merged: PersistedNshUiPrefs = { ...existing, ...patch }
+        const dir = filePath.slice(0, filePath.lastIndexOf('/'))
+        if (dir) {
+          await mkdir(dir, { recursive: true }).catch(() => {})
+        }
+        await writeFile(filePath, JSON.stringify(merged, null, 2), 'utf8')
+      } catch {
+        // ignore fs persistence errors in sandboxed/read-only environments
+      }
+    }
+    if (patch.sidebarGroupMode) {
+      await Storage.setItem(SIDEBAR_GROUP_MODE_STORAGE_KEY, patch.sidebarGroupMode).catch(() => {})
+    }
+    if (patch.newThreadDrafts !== undefined) {
+      await Storage.setItem(
+        COMPOSER_DRAFTS_STORAGE_KEY,
+        JSON.stringify(patch.newThreadDrafts)
+      ).catch(() => {})
+    }
+  }
+  prefsWriteChain = prefsWriteChain.then(run, run)
+  return prefsWriteChain
+}
 
 export function getComposerDraftKey(sessionId: string | null, agentId?: string | null): string {
   if (sessionId) return sessionId
@@ -94,64 +177,66 @@ export function getComposerDraftKey(sessionId: string | null, agentId?: string |
   return `__new__::${aid}`
 }
 
+export function flushPersistedNewThreadDrafts(): Promise<void> {
+  if (persistDraftsTimer) {
+    clearTimeout(persistDraftsTimer)
+    persistDraftsTimer = null
+  }
+  return enqueuePersistUiPrefs({ newThreadDrafts: collectPersistedNewThreadDrafts() })
+}
+
 function schedulePersistNewThreadDrafts(): void {
   if (persistDraftsTimer) clearTimeout(persistDraftsTimer)
   persistDraftsTimer = setTimeout(() => {
     persistDraftsTimer = null
-    const all = composerDraftsByKey()
-    const toPersist: Record<string, ComposerDraftState> = {}
-    for (const [k, v] of Object.entries(all)) {
-      if (!k.startsWith('__new__::')) continue
-      if (v.text || v.attachments.length > 0 || v.inlineItems.length > 0) {
-        toPersist[k] = {
-          text: v.text,
-          attachments: v.attachments.map((att) => ({
-            id: att.id,
-            name: att.name,
-            path: att.path,
-            mimeType: att.mimeType,
-            size: att.size,
-            previewUri:
-              att.previewUri && att.previewUri.length <= 128_000 ? att.previewUri : undefined
-          })),
-          inlineItems: v.inlineItems
-        }
+    void enqueuePersistUiPrefs({ newThreadDrafts: collectPersistedNewThreadDrafts() })
+  }, 100)
+}
+
+function applyHydratedNewThreadDrafts(
+  parsed: Record<string, Partial<ComposerDraftState>> | null | undefined
+): void {
+  if (!parsed || typeof parsed !== 'object') return
+  composerDraftsByKey.update((prev) => {
+    const next = { ...prev }
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!k.startsWith('__new__::') || !v || typeof v !== 'object') continue
+      if (
+        next[k] &&
+        (next[k].text || next[k].attachments.length > 0 || next[k].inlineItems.length > 0)
+      ) {
+        continue
+      }
+      next[k] = {
+        text: typeof v.text === 'string' ? v.text : '',
+        attachments: Array.isArray(v.attachments) ? (v.attachments as PendingAttachment[]) : [],
+        inlineItems: Array.isArray(v.inlineItems) ? (v.inlineItems as UserMessageInlineItem[]) : []
       }
     }
-    void Storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(toPersist)).catch(() => {})
-  }, 220)
+    return next
+  })
+  draftBySession.update((prev) => {
+    const next = { ...prev }
+    for (const [k, v] of Object.entries(composerDraftsByKey())) {
+      if (k.startsWith('__new__::') && !(k in next)) {
+        next[k] = v.text
+      }
+    }
+    return next
+  })
 }
 
 export async function hydrateComposerDrafts(): Promise<void> {
   try {
+    const profilePrefs = await readProfileUiPrefs()
+    if (profilePrefs?.newThreadDrafts) {
+      applyHydratedNewThreadDrafts(profilePrefs.newThreadDrafts)
+      return
+    }
     const raw = await Storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)
     if (!raw) return
     const parsed = JSON.parse(raw) as Record<string, Partial<ComposerDraftState>>
-    if (!parsed || typeof parsed !== 'object') return
-    composerDraftsByKey.update((prev) => {
-      const next = { ...prev }
-      for (const [k, v] of Object.entries(parsed)) {
-        if (!k.startsWith('__new__::') || !v || typeof v !== 'object') continue
-        if (next[k] && (next[k].text || next[k].attachments.length > 0)) continue
-        next[k] = {
-          text: typeof v.text === 'string' ? v.text : '',
-          attachments: Array.isArray(v.attachments) ? (v.attachments as PendingAttachment[]) : [],
-          inlineItems: Array.isArray(v.inlineItems)
-            ? (v.inlineItems as UserMessageInlineItem[])
-            : []
-        }
-      }
-      return next
-    })
-    draftBySession.update((prev) => {
-      const next = { ...prev }
-      for (const [k, v] of Object.entries(composerDraftsByKey())) {
-        if (k.startsWith('__new__::') && !(k in next)) {
-          next[k] = v.text
-        }
-      }
-      return next
-    })
+    applyHydratedNewThreadDrafts(parsed)
   } catch {
     // ignore malformed storage
   }
@@ -184,7 +269,11 @@ export function updateComposerDraft(
 }
 
 export function clearComposerDraft(sessionId: string | null, agentId?: string | null): void {
+  const key = getComposerDraftKey(sessionId, agentId)
   updateComposerDraft(sessionId, () => EMPTY_DRAFT, agentId)
+  if (key.startsWith('__new__::')) {
+    void flushPersistedNewThreadDrafts()
+  }
 }
 
 function animateSingleRowMutation(): void {
@@ -203,8 +292,16 @@ function animateSingleRowMutation(): void {
 
 export async function hydrateSidebarGroupMode(): Promise<void> {
   try {
+    const profilePrefs = await readProfileUiPrefs()
+    const profileMode = profilePrefs?.sidebarGroupMode
+    if (profileMode === 'project' || profileMode === 'date') {
+      if (!sidebarGroupModeUserSet) {
+        sidebarGroupMode.set(profileMode)
+      }
+      return
+    }
     const local = await Storage.getItem(SIDEBAR_GROUP_MODE_STORAGE_KEY)
-    if (local === 'project' || local === 'date') {
+    if ((local === 'project' || local === 'date') && !sidebarGroupModeUserSet) {
       sidebarGroupMode.set(local)
     }
   } catch {
@@ -213,8 +310,9 @@ export async function hydrateSidebarGroupMode(): Promise<void> {
 }
 
 export function setSidebarGroupMode(mode: 'project' | 'date'): void {
+  sidebarGroupModeUserSet = true
   sidebarGroupMode.set(mode)
-  void Storage.setItem(SIDEBAR_GROUP_MODE_STORAGE_KEY, mode).catch(() => {})
+  void enqueuePersistUiPrefs({ sidebarGroupMode: mode })
 }
 
 let sessionListEpoch = 0

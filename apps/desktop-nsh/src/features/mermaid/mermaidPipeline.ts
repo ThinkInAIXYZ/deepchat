@@ -123,6 +123,224 @@ function splitChainedEdges(
   return results
 }
 
+function charVisualWidth(ch: string): number {
+  const cp = ch.codePointAt(0) ?? 0
+  if (
+    cp >= 0x1100 &&
+    (cp <= 0x115f ||
+      cp === 0x2329 ||
+      cp === 0x232a ||
+      (cp >= 0x2e80 && cp <= 0x3247 && cp !== 0x303f) ||
+      (cp >= 0x3250 && cp <= 0x4dbf) ||
+      (cp >= 0x4e00 && cp <= 0xa4c6) ||
+      (cp >= 0xa960 && cp <= 0xa97c) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6b) ||
+      (cp >= 0xff01 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      cp >= 0x1f000)
+  ) {
+    return 2
+  }
+  return 1
+}
+
+function measureVisualUnits(text: string): number {
+  let width = 0
+  for (const ch of text) {
+    width += charVisualWidth(ch)
+  }
+  return width
+}
+
+function truncateToVisualUnits(text: string, maxUnits: number): string {
+  const budget = Math.max(1, maxUnits - 1)
+  let used = 0
+  let out = ''
+  for (const ch of text) {
+    const w = charVisualWidth(ch)
+    if (used + w > budget) break
+    out += ch
+    used += w
+  }
+  return `${out.trimEnd()}…`
+}
+
+interface WrappedLabel {
+  lines: string[]
+  maxUnits: number
+  truncated: boolean
+}
+
+function wrapLabelLines(raw: string, maxUnitsPerLine: number, maxLines: number): WrappedLabel {
+  const normalized = raw.trim().replace(/\s+/g, ' ')
+  if (!normalized) return { lines: [''], maxUnits: 0, truncated: false }
+
+  const lines: string[] = []
+  let current = ''
+  let currentUnits = 0
+  let truncated = false
+
+  const pushCurrent = () => {
+    lines.push(current.trimEnd())
+    current = ''
+    currentUnits = 0
+  }
+
+  const tokens = normalized.split(' ')
+  for (let t = 0; t < tokens.length; t += 1) {
+    const word = tokens[t]
+    const wordUnits = measureVisualUnits(word)
+    const sep = current.length > 0 ? ' ' : ''
+    const sepUnits = sep.length
+
+    if (currentUnits + sepUnits + wordUnits <= maxUnitsPerLine) {
+      current += sep + word
+      currentUnits += sepUnits + wordUnits
+      continue
+    }
+
+    if (current.length > 0) {
+      if (lines.length + 1 >= maxLines) {
+        const remaining = [current, ...tokens.slice(t)].join(' ')
+        current = truncateToVisualUnits(remaining, maxUnitsPerLine)
+        currentUnits = measureVisualUnits(current)
+        truncated = true
+        break
+      }
+      pushCurrent()
+    }
+
+    if (wordUnits <= maxUnitsPerLine) {
+      current = word
+      currentUnits = wordUnits
+      continue
+    }
+
+    // Long unspaced token (e.g. CJK phrase, URL, identifier): wrap by code point
+    const chars = Array.from(word)
+    let idx = 0
+    while (idx < chars.length) {
+      const ch = chars[idx]
+      const w = charVisualWidth(ch)
+      if (currentUnits + w <= maxUnitsPerLine) {
+        current += ch
+        currentUnits += w
+        idx += 1
+        continue
+      }
+      if (lines.length + 1 >= maxLines) {
+        const tail = [current + chars.slice(idx).join(''), ...tokens.slice(t + 1)].join(' ')
+        current = truncateToVisualUnits(tail, maxUnitsPerLine)
+        currentUnits = measureVisualUnits(current)
+        truncated = true
+        idx = chars.length
+        t = tokens.length
+        break
+      }
+      if (current.length > 0) {
+        pushCurrent()
+      } else {
+        current = ch
+        currentUnits = w
+        idx += 1
+      }
+    }
+  }
+
+  if (current.length > 0) {
+    lines.push(current.trimEnd())
+  }
+
+  const maxUnits = lines.reduce((acc, line) => Math.max(acc, measureVisualUnits(line)), 0)
+  return { lines, maxUnits, truncated }
+}
+
+function renderSvgTextElement(opts: {
+  x: number
+  cy: number
+  lines: string[]
+  fontSize: number
+  fill: string
+  anchor?: 'middle' | 'start'
+}): string {
+  const anchorAttr = opts.anchor === 'start' ? '' : ' text-anchor="middle"'
+  if (opts.lines.length <= 1) {
+    const baseline = Math.round((opts.cy + opts.fontSize * 0.34) * 10) / 10
+    return `<text x="${opts.x}" y="${baseline}"${anchorAttr} font-family="sans-serif" font-size="${opts.fontSize}" fill="${opts.fill}">${escapeXml(opts.lines[0] ?? '')}</text>`
+  }
+  const lineHeight = opts.fontSize + 3
+  const firstY =
+    Math.round((opts.cy - ((opts.lines.length - 1) * lineHeight) / 2 + opts.fontSize * 0.34) * 10) /
+    10
+  const tspans = opts.lines
+    .map(
+      (line, idx) =>
+        `<tspan x="${opts.x}" dy="${idx === 0 ? 0 : lineHeight}">${escapeXml(line)}</tspan>`
+    )
+    .join('')
+  return `<text x="${opts.x}" y="${firstY}"${anchorAttr} font-family="sans-serif" font-size="${opts.fontSize}" fill="${opts.fill}">${tspans}</text>`
+}
+
+function splitMermaidStatements(code: string): string[] {
+  const statements: string[] = []
+  for (const rawLine of code.split(/\r?\n/)) {
+    const trimmedLine = rawLine.trim()
+    if (!trimmedLine || trimmedLine.startsWith('%%')) continue
+
+    let buf = ''
+    let quote: '"' | "'" | null = null
+    let bracketDepth = 0
+    let inPipe = false
+
+    for (let i = 0; i < trimmedLine.length; i += 1) {
+      const ch = trimmedLine[i]
+      if (quote) {
+        buf += ch
+        if (ch === '\\' && i + 1 < trimmedLine.length) {
+          buf += trimmedLine[i + 1]
+          i += 1
+          continue
+        }
+        if (ch === quote) quote = null
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch
+        buf += ch
+        continue
+      }
+      if (ch === '[' || ch === '(' || ch === '{') {
+        bracketDepth += 1
+        buf += ch
+        continue
+      }
+      if ((ch === ']' || ch === ')' || ch === '}') && bracketDepth > 0) {
+        bracketDepth -= 1
+        buf += ch
+        continue
+      }
+      if (ch === '|' && bracketDepth === 0) {
+        inPipe = !inPipe
+        buf += ch
+        continue
+      }
+      if (ch === ';' && bracketDepth === 0 && !inPipe) {
+        const piece = buf.trim()
+        if (piece && !piece.startsWith('%%')) statements.push(piece)
+        buf = ''
+        continue
+      }
+      buf += ch
+    }
+    const tail = buf.trim()
+    if (tail && !tail.startsWith('%%')) statements.push(tail)
+  }
+  return statements
+}
+
 function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult {
   const participants: string[] = []
   const messages: Array<{ from: string; to: string; label: string; dashed: boolean }> = []
@@ -154,13 +372,56 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
   const cardBg = dark ? '#27272a' : '#f4f4f5'
   const stroke = dark ? '#3f3f46' : '#d4d4d8'
   const accent = '#2563eb'
+  const bg = dark ? '#18181b' : '#ffffff'
 
-  const colWidth = 156
+  if (participants.length === 0 && messages.length === 0) {
+    const width = 460
+    const height = 110
+    const svgMarkup = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+      `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+      `<text x="20" y="34" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">sequenceDiagram</text>`,
+      `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">No sequence participants or messages found — switch to Source to inspect.</text>`,
+      '</svg>'
+    ].join('')
+    return {
+      dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+      width,
+      height,
+      nodeCount: 0,
+      edgeCount: 0,
+      supported: false,
+      notice: 'No sequence participants or messages could be parsed; view full syntax in Source.'
+    }
+  }
+
+  let hasTruncatedLabel = false
+  const wrappedParticipants = new Map<string, WrappedLabel>()
+  let maxPartUnits = 12
+  let maxPartLines = 1
+  for (const p of participants) {
+    const wrapped = wrapLabelLines(p, 20, 2)
+    if (wrapped.truncated) hasTruncatedLabel = true
+    wrappedParticipants.set(p, wrapped)
+    maxPartUnits = Math.max(maxPartUnits, wrapped.maxUnits)
+    maxPartLines = Math.max(maxPartLines, wrapped.lines.length)
+  }
+
+  const wrappedMessages = messages.map((m) => {
+    const wrapped = wrapLabelLines(m.label, 34, 2)
+    if (wrapped.truncated) hasTruncatedLabel = true
+    return wrapped
+  })
+  const maxMsgLines = wrappedMessages.reduce((acc, w) => Math.max(acc, w.lines.length), 1)
+
+  const partBoxW = Math.min(200, Math.max(116, Math.ceil(maxPartUnits * 7.2 + 24)))
+  const partBoxH = Math.max(32, 18 + maxPartLines * 15)
+  const colWidth = Math.max(156, partBoxW + 36)
   const padX = 28
   const topY = 44
-  const rowGap = 42
+  const rowGap = maxMsgLines > 1 ? 56 : 42
   const width = Math.max(380, padX * 2 + Math.max(participants.length, 2) * colWidth)
-  const height = Math.max(180, topY + 48 + Math.max(messages.length, 1) * rowGap + 28)
+  const height = Math.max(180, topY + partBoxH + 24 + Math.max(messages.length, 1) * rowGap + 28)
 
   const colX = new Map<string, number>()
   participants.forEach((p, idx) => {
@@ -170,34 +431,65 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${muted}" /></marker></defs>`,
-    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${dark ? '#18181b' : '#ffffff'}" stroke="${stroke}" />`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
     `<text x="18" y="24" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">sequenceDiagram</text>`
   ]
 
   for (const p of participants) {
     const cx = colX.get(p) ?? padX
+    const wrapped = wrappedParticipants.get(p) ?? {
+      lines: [p],
+      maxUnits: p.length,
+      truncated: false
+    }
     parts.push(
-      `<line x1="${cx}" y1="${topY + 32}" x2="${cx}" y2="${height - 18}" stroke="${stroke}" stroke-dasharray="4 4" />`,
-      `<rect x="${cx - 58}" y="${topY}" width="116" height="32" rx="7" fill="${cardBg}" stroke="${accent}" stroke-width="1.3" />`,
-      `<text x="${cx}" y="${topY + 20}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="${fg}">${escapeXml(p.slice(0, 18))}</text>`
+      `<line x1="${cx}" y1="${topY + partBoxH}" x2="${cx}" y2="${height - 18}" stroke="${stroke}" stroke-dasharray="4 4" />`,
+      `<g><title>${escapeXml(p)}</title>`,
+      `<rect x="${cx - partBoxW / 2}" y="${topY}" width="${partBoxW}" height="${partBoxH}" rx="7" fill="${cardBg}" stroke="${accent}" stroke-width="1.3" />`,
+      renderSvgTextElement({
+        x: cx,
+        cy: topY + partBoxH / 2,
+        lines: wrapped.lines,
+        fontSize: 12,
+        fill: fg
+      }),
+      '</g>'
     )
   }
 
   messages.forEach((m, idx) => {
     const x1 = colX.get(m.from) ?? padX
     const x2 = colX.get(m.to) ?? padX
-    const y = topY + 56 + idx * rowGap
+    const y = topY + partBoxH + 28 + idx * rowGap
     const dashAttr = m.dashed ? ' stroke-dasharray="5 3"' : ''
+    const wrapped = wrappedMessages[idx]
     if (x1 === x2) {
       parts.push(
+        `<g><title>${escapeXml(m.label)}</title>`,
         `<path d="M ${x1} ${y} H ${x1 + 36} V ${y + 18} H ${x1 + 4}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`,
-        `<text x="${x1 + 42}" y="${y + 12}" font-family="sans-serif" font-size="11" fill="${fg}">${escapeXml(m.label.slice(0, 32))}</text>`
+        renderSvgTextElement({
+          x: x1 + 42,
+          cy: y + 9,
+          lines: wrapped.lines,
+          fontSize: 11,
+          fill: fg,
+          anchor: 'start'
+        }),
+        '</g>'
       )
     } else {
       const midX = (x1 + x2) / 2
       parts.push(
+        `<g><title>${escapeXml(m.label)}</title>`,
         `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`,
-        `<text x="${midX}" y="${y - 6}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="${fg}">${escapeXml(m.label.slice(0, 36))}</text>`
+        renderSvgTextElement({
+          x: midX,
+          cy: y - (wrapped.lines.length > 1 ? 14 : 9),
+          lines: wrapped.lines,
+          fontSize: 11,
+          fill: fg
+        }),
+        '</g>'
       )
     }
   })
@@ -210,7 +502,10 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
     height,
     nodeCount: participants.length,
     edgeCount: messages.length,
-    supported: true
+    supported: true,
+    notice: hasTruncatedLabel
+      ? 'Long labels were abbreviated with "…"; switch to Source to inspect full text.'
+      : undefined
   }
 }
 
@@ -219,12 +514,9 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   const hit = svgCache.get(key)
   if (hit) return hit
 
-  const lines = code
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('%%'))
+  const lines = splitMermaidStatements(code)
 
-  const header = lines[0] ?? 'flowchart TD'
+  const header = lines[0] ?? ''
   const lowerHeader = header.toLowerCase()
 
   if (lowerHeader.startsWith('sequencediagram')) {
@@ -284,14 +576,18 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   const accent = '#2563eb'
   const bg = dark ? '#18181b' : '#ffffff'
 
-  if (!supportedHeader && nodeOrder.length === 0) {
+  if (!supportedHeader || (nodeOrder.length === 0 && edges.length === 0)) {
     const width = 460
     const height = 110
+    const titleText = header || 'Mermaid'
+    const fallbackMessage = !supportedHeader
+      ? 'Diagram type not supported by static layout — switch to Source to view full Mermaid syntax.'
+      : 'No Mermaid nodes or edges could be parsed — switch to Source to view full Mermaid syntax.'
     const svgMarkup = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
       `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
-      `<text x="20" y="34" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">${escapeXml(header.slice(0, 48))}</text>`,
-      `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">Diagram type not supported by static layout — switch to Source to view full Mermaid syntax.</text>`,
+      `<text x="20" y="34" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">${escapeXml(titleText.slice(0, 48))}</text>`,
+      `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">${escapeXml(fallbackMessage)}</text>`,
       '</svg>'
     ].join('')
     const res: MermaidRenderResult = {
@@ -301,11 +597,43 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
       nodeCount: 0,
       edgeCount: 0,
       supported: false,
-      notice: `Diagram type "${header}" is shown in source view.`
+      notice: !supportedHeader
+        ? `Diagram type "${titleText}" is shown in source view.`
+        : 'No Mermaid nodes or edges could be parsed — inspect full syntax in Source view.'
     }
     cacheResult(key, res)
     return res
   }
+
+  // Wrap every node and edge label up front so box sizing and edge gaps adapt cleanly with zero silent truncation
+  let hasTruncatedLabel = false
+  const wrappedNodes = new Map<string, WrappedLabel>()
+  let maxNodeUnits = 12
+  let maxNodeLines = 1
+  for (const id of nodeOrder) {
+    const node = nodeMap.get(id)
+    if (!node) continue
+    const wrapped = wrapLabelLines(node.label, 26, 3)
+    if (wrapped.truncated) hasTruncatedLabel = true
+    wrappedNodes.set(id, wrapped)
+    maxNodeUnits = Math.max(maxNodeUnits, wrapped.maxUnits)
+    maxNodeLines = Math.max(maxNodeLines, wrapped.lines.length)
+  }
+
+  const wrappedEdgeLabels = edges.map((edge) => {
+    if (!edge.label) return null
+    const wrapped = wrapLabelLines(edge.label, 24, 2)
+    if (wrapped.truncated) hasTruncatedLabel = true
+    return wrapped
+  })
+  const maxEdgeLabelUnits = wrappedEdgeLabels.reduce(
+    (acc, item) => Math.max(acc, item?.maxUnits ?? 0),
+    0
+  )
+  const maxEdgeLabelLines = wrappedEdgeLabels.reduce(
+    (acc, item) => Math.max(acc, item?.lines.length ?? 0),
+    0
+  )
 
   // Assign topological layers via longest-path relaxation (cycle-safe) so branches sit side by side!
   const inDegree = new Map<string, number>()
@@ -363,9 +691,14 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     layers.set(l, bucket)
   }
 
-  const boxWidth = 152
-  const boxHeight = 38
-  const gapPrimary = 52
+  const boxWidth = Math.min(248, Math.max(144, Math.ceil(maxNodeUnits * 7.2 + 28)))
+  const boxHeight = Math.max(38, 22 + maxNodeLines * 15)
+  const edgePillSpace = isHorizontal
+    ? Math.ceil(maxEdgeLabelUnits * 6.4 + 28)
+    : maxEdgeLabelLines > 0
+      ? 24 + maxEdgeLabelLines * 14
+      : 0
+  const gapPrimary = Math.max(52, edgePillSpace)
   const gapCross = 26
   const padX = 28
   const headerH = 40
@@ -421,10 +754,10 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   ]
 
   // Draw ONLY actual parsed edges (never synthetic adjacent edges!)
-  for (const edge of edges) {
+  edges.forEach((edge, edgeIdx) => {
     const a = coords.get(edge.from)
     const b = coords.get(edge.to)
-    if (!a || !b) continue
+    if (!a || !b) return
     const dashAttr = edge.dashed ? ' stroke-dasharray="5 3"' : ''
     let x1 = a.cx
     let y1 = a.cy
@@ -437,7 +770,7 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
       parts.push(
         `<path d="M ${lx} ${ly - 6} C ${lx + 28} ${ly - 20}, ${lx + 28} ${ly + 20}, ${lx} ${ly + 6}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`
       )
-      continue
+      return
     }
 
     if (isHorizontal) {
@@ -467,22 +800,37 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     parts.push(
       `<path d="${d}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`
     )
-    if (edge.label) {
-      const labelText = edge.label.slice(0, 20)
-      const pillW = Math.max(28, labelText.length * 6.5 + 12)
+    const wrappedEdge = wrappedEdgeLabels[edgeIdx]
+    if (edge.label && wrappedEdge) {
+      const pillW = Math.max(32, Math.ceil(wrappedEdge.maxUnits * 6.4 + 14))
+      const pillH = Math.max(18, 6 + wrappedEdge.lines.length * 13)
       parts.push(
-        `<rect x="${midX - pillW / 2}" y="${midY - 9}" width="${pillW}" height="18" rx="4" fill="${bg}" stroke="${stroke}" stroke-width="0.8" />`,
-        `<text x="${midX}" y="${midY + 3}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="${muted}">${escapeXml(labelText)}</text>`
+        `<g><title>${escapeXml(edge.label)}</title>`,
+        `<rect x="${midX - pillW / 2}" y="${midY - pillH / 2}" width="${pillW}" height="${pillH}" rx="4" fill="${bg}" stroke="${stroke}" stroke-width="0.8" />`,
+        renderSvgTextElement({
+          x: midX,
+          cy: midY,
+          lines: wrappedEdge.lines,
+          fontSize: 10,
+          fill: muted
+        }),
+        '</g>'
       )
     }
-  }
+  })
 
-  // Draw EVERY parsed node (zero truncation!)
+  // Draw EVERY parsed node with multi-line wrapping + full <title> tooltip (zero silent truncation!)
   for (const id of nodeOrder) {
     const node = nodeMap.get(id)
     const pos = coords.get(id)
     if (!node || !pos) continue
+    const wrapped = wrappedNodes.get(id) ?? {
+      lines: [node.label],
+      maxUnits: measureVisualUnits(node.label),
+      truncated: false
+    }
     const rx = node.shape === 'round' ? 18 : node.shape === 'circle' ? 19 : 8
+    parts.push(`<g><title>${escapeXml(node.label)}</title>`)
     if (node.shape === 'diamond') {
       const pts = `${pos.cx},${pos.y} ${pos.x + boxWidth},${pos.cy} ${pos.cx},${pos.y + boxHeight} ${pos.x},${pos.cy}`
       parts.push(
@@ -494,13 +842,14 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
       )
     }
     parts.push(
-      `<text x="${pos.cx}" y="${pos.cy + 4}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="${fg}">${escapeXml(node.label.slice(0, 22))}</text>`
-    )
-  }
-
-  if (nodeOrder.length === 0) {
-    parts.push(
-      `<text x="${width / 2}" y="${height / 2}" text-anchor="middle" font-family="monospace" font-size="12" fill="${muted}">Mermaid Diagram (${edges.length} edges)</text>`
+      renderSvgTextElement({
+        x: pos.cx,
+        cy: pos.cy,
+        lines: wrapped.lines,
+        fontSize: 12,
+        fill: fg
+      }),
+      '</g>'
     )
   }
 
@@ -512,7 +861,10 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     height,
     nodeCount: nodeOrder.length,
     edgeCount: edges.length,
-    supported: true
+    supported: true,
+    notice: hasTruncatedLabel
+      ? 'Long labels were abbreviated with "…"; switch to Source to inspect full text.'
+      : undefined
   }
   cacheResult(key, result)
   return result

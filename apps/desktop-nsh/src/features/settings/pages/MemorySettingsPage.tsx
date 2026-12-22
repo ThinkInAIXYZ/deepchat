@@ -36,14 +36,78 @@ import {
  * Content-free health snapshot contains ONLY bounded numbers, booleans, timestamps, and closed enums.
  * NEVER renders memory plaintext, search queries, or raw provider error strings.
  */
+type VectorRuntimeStatus =
+  | 'disabled'
+  | 'ready'
+  | 'idle_empty'
+  | 'uninitialized'
+  | 'failed'
+  | 'unknown'
+
 interface ContentFreeMemoryHealth {
   status: 'healthy' | 'degraded' | 'disabled' | 'unknown'
   degradeReason: 'none' | 'embedding_unavailable' | 'queue_backpressure' | 'vector_rebuilding'
   queueDepth: number | null
   embeddingPending: number | null
   avgLatencyMs: number | null
-  vectorReady: boolean | null
+  vectorStatus: VectorRuntimeStatus
+  openStores: number | null
+  openStoresHighWater: number | null
+  activeLeasesHighWater: number | null
+  totalRows: number | null
+  warmupFailed: number | null
   checkedAtIso: string | null
+}
+
+function healthStatusLabel(status: ContentFreeMemoryHealth['status']): string {
+  switch (status) {
+    case 'disabled':
+      return tr('settings.memory.redesign.statusDisabled')
+    case 'healthy':
+      return tr('settings.acp.auth.status.succeeded')
+    case 'degraded':
+      return tr('settings.deepchatAgents.memoryManager.status.error')
+    default:
+      return tr('chat.acpExtensions.unknown')
+  }
+}
+
+function vectorStatusBadge(h: ContentFreeMemoryHealth): {
+  label: string
+  variant: 'outline' | 'secondary' | 'success' | 'warning' | 'destructive'
+} {
+  switch (h.vectorStatus) {
+    case 'disabled':
+      return {
+        label: `Vector: ${tr('settings.acp.disabledBadge')}`,
+        variant: 'outline'
+      }
+    case 'failed':
+      return {
+        label: `Vector: ${tr('settings.deepchatAgents.memoryManager.health.failed')} (${h.warmupFailed ?? 0})`,
+        variant: 'destructive'
+      }
+    case 'ready':
+      return {
+        label: `Vector: ${tr('settings.acp.auth.status.succeeded')}`,
+        variant: 'success'
+      }
+    case 'idle_empty':
+      return {
+        label: `Vector: ${tr('settings.ocr.processStates.idle')} (${tr('settings.memory.redesign.emptyTitle')})`,
+        variant: 'secondary'
+      }
+    case 'uninitialized':
+      return {
+        label: `Vector: ${tr('settings.cronJobs.detail.neverRun')}`,
+        variant: 'warning'
+      }
+    default:
+      return {
+        label: `Vector: ${tr('chat.acpExtensions.unknown')}`,
+        variant: 'outline'
+      }
+  }
 }
 
 const DEFAULT_NOWLEDGE_URL = 'http://127.0.0.1:14242'
@@ -76,7 +140,12 @@ export function MemorySettingsPage() {
     queueDepth: null,
     embeddingPending: null,
     avgLatencyMs: null,
-    vectorReady: null,
+    vectorStatus: 'unknown',
+    openStores: null,
+    openStoresHighWater: null,
+    activeLeasesHighWater: null,
+    totalRows: null,
+    warmupFailed: null,
     checkedAtIso: null
   })
 
@@ -164,14 +233,29 @@ export function MemorySettingsPage() {
         const backlogPending = h.runtime?.process?.embeddingBacklog?.pending ?? 0
         const vectorStats = h.runtime?.process?.vector
         const warmupFailed = vectorStats?.warmupFailed ?? 0
+        const openStores = vectorStats?.openStores ?? null
+        const openStoresHighWater = vectorStats?.openStoresHighWater ?? null
+        const activeLeasesHighWater = vectorStats?.activeLeasesHighWater ?? null
+        const totalRows = typeof h.totalRows === 'number' ? h.totalRows : null
         const drainDist = h.runtime?.agent?.embedding?.drainDurationMs
         const avgLatencyMs =
           drainDist && drainDist.samples > 0 && drainDist.p50 !== null
             ? Math.round(drainDist.p50)
             : null
-        const vectorReady = vectorStats
-          ? warmupFailed === 0 && (vectorStats.openStores > 0 || h.totalRows === 0)
-          : null
+        let vectorStatus: VectorRuntimeStatus = 'unknown'
+        if (!resolvedEnabled) {
+          vectorStatus = 'disabled'
+        } else if (vectorStats) {
+          if (warmupFailed > 0) {
+            vectorStatus = 'failed'
+          } else if (vectorStats.openStores > 0) {
+            vectorStatus = 'ready'
+          } else if (h.totalRows === 0) {
+            vectorStatus = 'idle_empty'
+          } else {
+            vectorStatus = 'uninitialized'
+          }
+        }
 
         let degradeReason: ContentFreeMemoryHealth['degradeReason'] = 'none'
         if (circuitState !== 'closed' || embedErrors > 0) {
@@ -194,7 +278,12 @@ export function MemorySettingsPage() {
           queueDepth,
           embeddingPending: embedPending,
           avgLatencyMs,
-          vectorReady,
+          vectorStatus,
+          openStores,
+          openStoresHighWater,
+          activeLeasesHighWater,
+          totalRows,
+          warmupFailed: vectorStats ? warmupFailed : null,
           checkedAtIso: new Date().toISOString()
         })
       } else {
@@ -204,7 +293,12 @@ export function MemorySettingsPage() {
           queueDepth: null,
           embeddingPending: null,
           avgLatencyMs: null,
-          vectorReady: null,
+          vectorStatus: resolvedEnabled ? 'unknown' : 'disabled',
+          openStores: null,
+          openStoresHighWater: null,
+          activeLeasesHighWater: null,
+          totalRows: null,
+          warmupFailed: null,
           checkedAtIso: null
         })
       }
@@ -232,6 +326,11 @@ export function MemorySettingsPage() {
     if (coreStatus().state !== 'ready') {
       if (offlinePreviewMode()) {
         memoryEnabled.set(enabled)
+        health.update((prev) => ({
+          ...prev,
+          status: enabled ? 'unknown' : 'disabled',
+          vectorStatus: enabled ? 'unknown' : 'disabled'
+        }))
       } else {
         pushToast({
           title: tr('common.error.operationFailed'),
@@ -579,34 +678,54 @@ export function MemorySettingsPage() {
                     ? 'idle'
                     : 'warning'
               }
-              label={`Status: ${health().status}`}
+              label={tr('settings.memory.redesign.statusLine', {
+                status: healthStatusLabel(health().status)
+              })}
             />
             <Badge label={`Degrade: ${health().degradeReason}`} variant="outline" />
             <Badge
-              label={`Queue: ${health().queueDepth === null ? '—' : health().queueDepth}`}
+              label={vectorStatusBadge(health()).label}
+              variant={vectorStatusBadge(health()).variant}
+            />
+            <Badge
+              label={`${tr('settings.memory.redesign.vectorResources')}: ${health().openStores === null ? '—' : health().openStores}`}
               variant="secondary"
             />
             <Badge
-              label={`Latency: ${health().avgLatencyMs === null ? '—' : `${health().avgLatencyMs}ms`}`}
+              label={`${tr('settings.deepchatAgents.memoryManager.health.totalRows')}: ${health().totalRows === null ? '—' : health().totalRows}`}
               variant="secondary"
             />
             <Badge
-              label={`Vector Ready: ${health().vectorReady === null ? 'unknown' : health().vectorReady ? 'true' : 'false'}`}
-              variant={
-                health().vectorReady === null
-                  ? 'outline'
-                  : health().vectorReady
-                    ? 'success'
-                    : 'warning'
-              }
+              label={`${tr('settings.memory.redesign.extractionQueueDepth')}: ${health().queueDepth === null ? '—' : health().queueDepth}`}
+              variant="secondary"
+            />
+            <Badge
+              label={`${tr('settings.memory.redesign.recallP50')}: ${health().avgLatencyMs === null ? '—' : `${health().avgLatencyMs}ms`}`}
+              variant="secondary"
             />
             <If when={health().embeddingPending !== null && (health().embeddingPending ?? 0) > 0}>
-              <Badge label={`Pending: ${health().embeddingPending}`} variant="outline" />
+              <Badge
+                label={`${tr('settings.deepchatAgents.memoryManager.health.pending')}: ${health().embeddingPending}`}
+                variant="outline"
+              />
             </If>
           </View>
+          <If
+            when={health().openStoresHighWater !== null && health().activeLeasesHighWater !== null}
+          >
+            <Text class="text-xs text-muted-foreground">
+              {tr('settings.memory.redesign.resourceHighWater', {
+                stores: health().openStoresHighWater!,
+                leases: health().activeLeasesHighWater!
+              })}
+            </Text>
+          </If>
           <Text class="text-xs text-muted-foreground">
-            {health().checkedAtIso ?? 'Not yet inspected'}
+            {tr('settings.memory.redesign.processWideDescription')}
           </Text>
+          <If when={Boolean(health().checkedAtIso)}>
+            <Text class="text-xs text-muted-foreground">{health().checkedAtIso}</Text>
+          </If>
         </View>
       </SettingsSectionCard>
 

@@ -38,12 +38,26 @@ test('opens multi-window settings and toggles workspace panel and command palett
   expect(app.windowIds().includes('main')).toBe(true)
 })
 
-test('opens @ mention suggestions popover in composer', async () => {
+test('opens @ mention suggestions popover and supports keyboard navigation (ArrowDown, Tab, Escape)', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
+  // Click selection still works
   await app.type('id:chat-composer-input', '@work')
   await app.waitUntil(() => app.shows('id:composer-suggestion-popover'))
   await app.press('id:suggestion-item-mention-workspace')
+  await app.waitUntil(() => !app.shows('id:composer-suggestion-popover'))
+
+  // Escape dismisses slash/mention popover without dropping typed input
+  await app.type('id:chat-composer-input', ' /')
+  await app.waitUntil(() => app.shows('id:composer-suggestion-popover'))
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:composer-suggestion-popover'))
+
+  // ArrowDown + Tab navigates and accepts a suggestion cleanly
+  await app.type('id:chat-composer-input', ' @')
+  await app.waitUntil(() => app.shows('id:composer-suggestion-popover'))
+  await app.keyboard.press('ArrowDown')
+  await app.keyboard.press('Tab')
   await app.waitUntil(() => !app.shows('id:composer-suggestion-popover'))
 })
 

@@ -15,6 +15,7 @@ export const tapeInspectorOpen = signal(false)
 export const traceDialogOpen = signal(false)
 export const freefallGuideOpen = signal(false)
 export const cliApprovalOpen = signal(false)
+export const pendingClearSessionRequest = signal<{ sessionId: string; nonce: number } | null>(null)
 export const composerQuoteText = signal<string | null>(null)
 export const activeWorkspacePath = signal<string | null>(null)
 
@@ -56,6 +57,13 @@ export function toggleSidePanel(mode?: SidePanelMode): void {
     sidePanelMode.set(mode)
   }
   sidePanelOpen.update((v) => !v)
+}
+
+let clearConfirmNonce = 0
+
+export function requestClearSessionConfirm(sessionId: string): void {
+  clearConfirmNonce += 1
+  pendingClearSessionRequest.set({ sessionId, nonce: clearConfirmNonce })
 }
 
 export function quoteToComposer(text: string): void {

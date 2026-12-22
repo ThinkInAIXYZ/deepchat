@@ -131,7 +131,7 @@ export function WorkspacePanel() {
               variant="ghost"
               size="icon"
               icon="folder-open"
-              accessibilityLabel="Select workspace folder"
+              accessibilityLabel={tr('chat.workspace.files.noWorkspace.button')}
               onPress={() => void handleChooseDirectory()}
             />
             <Button
@@ -145,7 +145,7 @@ export function WorkspacePanel() {
               variant="ghost"
               size="icon"
               icon="refresh-cw"
-              accessibilityLabel="Refresh workspace"
+              accessibilityLabel={tr('mcp.tools.refresh')}
               onPress={() => {
                 const root = activeSessionWorkspacePath()
                 if (root) {
@@ -162,7 +162,7 @@ export function WorkspacePanel() {
         <Input
           testID="workspace-search-input"
           value={workspaceSearchQuery()}
-          placeholder="Filter workspace files..."
+          placeholder={tr('chat.sidebar.searchCommand')}
           onChange={(v) => void searchWorkspaceFiles(v)}
         />
       </View>
@@ -197,9 +197,9 @@ export function WorkspacePanel() {
       >
         <EmptyState
           icon="folder-open"
-          title={tr('chat.workspace.title')}
-          description={tr('common.project.openFolder')}
-          actionLabel={tr('common.project.openFolder')}
+          title={tr('chat.workspace.files.noWorkspace.title')}
+          description={tr('chat.workspace.files.noWorkspace.description')}
+          actionLabel={tr('chat.workspace.files.noWorkspace.button')}
           onAction={() => void handleChooseDirectory()}
         />
       </If>
@@ -222,6 +222,11 @@ export function WorkspacePanel() {
             </If>
             <If when={showGitOnly()}>
               <View class="flex-1 p-2 gap-1">
+                <If when={(workspaceGitState()?.changes ?? []).length === 0}>
+                  <Text class="text-xs text-muted-foreground p-2">
+                    {tr('chat.workspace.git.clean')}
+                  </Text>
+                </If>
                 <Each of={workspaceGitState()?.changes ?? []}>
                   {(ch) => (
                     <Button
