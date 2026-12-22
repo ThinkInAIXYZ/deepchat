@@ -3040,7 +3040,8 @@
     "personaEvolutionDescription": "讓反思以草稿形式提出更新後的自我模型，交由你審核。獨立於記憶開關，預設關閉。",
     "personaEvolutionWarning": "蒸餾出的人格可能產生漂移或放大既往對話中的偏差。每次變更都需你明確核准，絕不會靜默更新。",
     "memoryManageLink": "在記憶設定中管理 →",
-    "memoryManageLinkHint": "記憶的檢索、模型、注入預算與人格演化等進階設定都集中在記憶設定頁。"
+    "memoryManageLinkHint": "記憶的檢索、模型、注入預算與人格演化等進階設定都集中在記憶設定頁。",
+    "modelIncompatibleHint": "目前選擇的模型不可用或與此角色不相容，請選擇相容模型或清除。"
   },
   "plugins": {
     "title": "插件",

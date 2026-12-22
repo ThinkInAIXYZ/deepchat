@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Viste del prompt (%{count})"
       },
       "memoryTitle": "Memoria a lungo termine",
+      "modelIncompatibleHint": "Il modello selezionato non è disponibile o non è compatibile con questo ruolo. Scegli un modello compatibile o cancellalo.",
       "modelsTitle": "Predefiniti modello",
       "monogramPlaceholder": "Es.: WR / 研",
       "monogramText": "Avatar testuale",

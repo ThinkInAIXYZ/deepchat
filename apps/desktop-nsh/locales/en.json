@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Prompt views (%{count})"
       },
       "memoryTitle": "Long-term Memory",
+      "modelIncompatibleHint": "Currently selected model is unavailable or incompatible with this role. Choose a compatible model or clear it.",
       "modelsTitle": "Model Defaults",
       "monogramPlaceholder": "For example: WR / 研",
       "monogramText": "Monogram",

@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "让反思以草稿形式提出更新后的自我模型，交由你审批。独立于记忆开关，默认关闭。",
     "personaEvolutionWarning": "蒸馏出的人格可能产生漂移或放大既往对话中的偏差。每次变更都需你显式批准，绝不会静默更新。",
     "memoryManageLink": "在 Memory 设置中管理 →",
-    "memoryManageLinkHint": "记忆的检索、模型、注入预算与人格演化等富配置都集中在 Memory 设置页。"
+    "memoryManageLinkHint": "记忆的检索、模型、注入预算与人格演化等富配置都集中在 Memory 设置页。",
+    "modelIncompatibleHint": "当前已选模型不可用或与该角色不兼容，请选择兼容模型或清空。"
   },
   "notificationsHooks": {
     "title": "Hooks",

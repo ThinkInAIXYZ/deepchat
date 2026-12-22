@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Paparan prompt (%{count})"
       },
       "memoryTitle": "Memori jangka panjang",
+      "modelIncompatibleHint": "Model yang dipilih tidak tersedia atau tidak serasi dengan peranan ini. Pilih model yang serasi atau kosongkannya.",
       "modelsTitle": "model lalai",
       "monogramPlaceholder": "Contohnya WR / Yan",
       "monogramText": "Avatar teks",

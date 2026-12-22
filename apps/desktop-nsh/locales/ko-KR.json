@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "프롬프트 보기(%{count})"
       },
       "memoryTitle": "장기 메모리",
+      "modelIncompatibleHint": "선택된 모델은 이 역할에서 사용할 수 없거나 호환되지 않습니다. 호환되는 모델을 선택하거나 지워주세요.",
       "modelsTitle": "모델 기본값",
       "monogramPlaceholder": "예: WR / 研",
       "monogramText": "문자 아바타",

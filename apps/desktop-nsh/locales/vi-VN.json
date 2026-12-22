@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Chế độ xem prompt (%{count})"
       },
       "memoryTitle": "Bộ nhớ dài hạn",
+      "modelIncompatibleHint": "Mô hình đã chọn không khả dụng hoặc không tương thích với vai trò này. Hãy chọn mô hình tương thích hoặc xóa.",
       "modelsTitle": "Mặc định của mô hình",
       "monogramPlaceholder": "Ví dụ: WR/研",
       "monogramText": "Chữ lồng",

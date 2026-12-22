@@ -3040,7 +3040,8 @@
     "personaEvolutionDescription": "Permita que a reflexão proponha modelos de si atualizados como rascunhos para sua aprovação. Independente da memória; desativado por padrão.",
     "personaEvolutionWarning": "Personas destiladas podem desviar ou amplificar vieses de conversas anteriores. Toda mudança exige sua aprovação explícita — nunca é atualizada silenciosamente.",
     "memoryManageLink": "Gerenciar nas configurações de Memória →",
-    "memoryManageLinkHint": "Recuperação, modelos, orçamento de injeção e evolução da persona ficam todos na página de configurações de Memória."
+    "memoryManageLinkHint": "Recuperação, modelos, orçamento de injeção e evolução da persona ficam todos na página de configurações de Memória.",
+    "modelIncompatibleHint": "O modelo selecionado não está disponível ou é incompatível com esta função. Escolha um modelo compatível ou limpe a seleção."
   },
   "plugins": {
     "title": "Plugins",

@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Let reflection propose updated self-models as drafts for your approval. Independent of memory; off by default.",
     "personaEvolutionWarning": "Distilled personas can drift or amplify biases from past chats. Every change needs your explicit approval — it never updates silently.",
     "memoryManageLink": "Manage in Memory settings →",
-    "memoryManageLinkHint": "Recall, models, injection budget, and persona evolution all live in the Memory settings page."
+    "memoryManageLinkHint": "Recall, models, injection budget, and persona evolution all live in the Memory settings page.",
+    "modelIncompatibleHint": "Currently selected model is unavailable or incompatible with this role. Choose a compatible model or clear it."
   },
   "notificationsHooks": {
     "title": "Hooks",

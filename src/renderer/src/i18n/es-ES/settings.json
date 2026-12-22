@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Permite que la reflexión proponga modelos de sí mismo actualizados como borradores para tu aprobación. Independiente de la memoria; desactivado por defecto.",
     "personaEvolutionWarning": "Las personas destiladas pueden desviarse o amplificar sesgos de conversaciones anteriores. Cada cambio requiere tu aprobación explícita: nunca se actualiza en silencio.",
     "memoryManageLink": "Gestionar en Ajustes de memoria →",
-    "memoryManageLinkHint": "La recuperación, los modelos, el presupuesto de inyección y la evolución de la persona están en la página de Ajustes de memoria."
+    "memoryManageLinkHint": "La recuperación, los modelos, el presupuesto de inyección y la evolución de la persona están en la página de Ajustes de memoria.",
+    "modelIncompatibleHint": "El modelo seleccionado no está disponible o es incompatible con este rol. Elige un modelo compatible o bórralo."
   },
   "notificationsHooks": {
     "title": "Hooks",

@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "İstem görünümleri (%{count})"
       },
       "memoryTitle": "Uzun süreli bellek",
+      "modelIncompatibleHint": "Seçili model kullanılamıyor veya bu rolle uyumlu değil. Uyumlu bir model seçin veya temizleyin.",
       "modelsTitle": "Model Varsayılanları",
       "monogramPlaceholder": "Örneğin: WR / TR",
       "monogramText": "Monogram",

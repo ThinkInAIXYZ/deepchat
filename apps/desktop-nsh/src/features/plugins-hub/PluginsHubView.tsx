@@ -1,20 +1,22 @@
-import { effect, platform, Scroll, signal, Text, View } from 'nsh'
+import { cleanup, effect, platform, Scroll, signal, Text, View } from 'nsh'
+import { FREEFALL_PLUGIN_ID } from '@shared/types/plugin'
 import { coreStatus, createPluginClient, createSkillClient, offlinePreviewMode } from '../../api'
 import { activeSessionId } from '../../stores/sessionStore'
 import {
   Badge,
   Button,
-  ConfirmDialog,
-  Dialog,
   EmptyState,
   InlineError,
-  Input,
   pushToast,
   StatusPill,
   Switch,
-  Tabs
+  Tabs,
+  tr
 } from '../../ui'
+import { openFreefallPermissionGuide } from '../computer-use/FreefallPermissionGuideDialog'
+import { ImportExternalSkillsDialog } from './ImportExternalSkillsDialog'
 import { PluginSettingsDialog } from './PluginSettingsDialog'
+import { UserPluginInstallDialog } from './UserPluginInstallDialog'
 
 interface PluginRow {
   id: string
@@ -22,7 +24,6 @@ interface PluginRow {
   kind: 'official' | 'user'
   enabled: boolean
   summary: string
-  source?: string
   platformGate?: 'macos' | 'windows-linux' | 'all'
 }
 
@@ -77,14 +78,25 @@ export function PluginsHubView() {
 
   const plugins = signal<PluginRow[]>(offlinePreviewMode() ? OFFLINE_DEMO_PLUGINS : [])
   const skills = signal<SkillLayerRow[]>(offlinePreviewMode() ? OFFLINE_DEMO_SKILLS : [])
+  const sessionActiveSkills = signal<string[]>([])
+  const sessionSkillsLoaded = signal(false)
   const hubLoading = signal(false)
   const hubError = signal<string | null>(null)
 
   const installDialogOpen = signal(false)
-  const installSourceUrl = signal('')
-  const installReviewAccepted = signal(false)
-  const overwriteConfirmOpen = signal(false)
+  const importSkillsOpen = signal(false)
   const settingsPlugin = signal<PluginRow | null>(null)
+
+  let activeSkillsSeq = 0
+  let offSessionSkills: (() => void) | null = null
+  let offSkillCatalog: (() => void) | null = null
+
+  cleanup(() => {
+    offSessionSkills?.()
+    offSessionSkills = null
+    offSkillCatalog?.()
+    offSkillCatalog = null
+  })
 
   const visiblePlugins = () =>
     plugins().filter((p) => {
@@ -93,21 +105,57 @@ export function PluginsHubView() {
       return true
     })
 
+  const applyActiveSkillList = (activeNames: string[]) => {
+    const activeSet = new Set(activeNames)
+    sessionActiveSkills.set(activeNames)
+    skills.update((list) =>
+      list.map((s) => ({
+        ...s,
+        activeInSession: activeSet.has(s.name)
+      }))
+    )
+  }
+
+  const refreshActiveSkillsForSession = async (sid: string | null) => {
+    const seq = ++activeSkillsSeq
+    if (!sid || coreStatus().state !== 'ready') {
+      sessionSkillsLoaded.set(!sid)
+      if (!sid) applyActiveSkillList([])
+      return
+    }
+    try {
+      const active = await createSkillClient().getActiveSkills(sid)
+      if (seq !== activeSkillsSeq || activeSessionId() !== sid) return
+      applyActiveSkillList(Array.isArray(active) ? active : [])
+      sessionSkillsLoaded.set(true)
+    } catch (err) {
+      if (seq !== activeSkillsSeq) return
+      sessionSkillsLoaded.set(false)
+      hubError.set(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const refreshHub = async () => {
     if (coreStatus().state !== 'ready') {
       if (!offlinePreviewMode()) {
         plugins.set([])
         skills.set([])
-        hubError.set('Core runtime is unavailable. Start or reconnect Core to manage plugins.')
+        sessionActiveSkills.set([])
+        sessionSkillsLoaded.set(false)
+        hubError.set(tr('settings.plugins.loadFailed'))
       }
       return
     }
     hubLoading.set(true)
     hubError.set(null)
+    const sid = activeSessionId()
+    const seq = ++activeSkillsSeq
     try {
-      const [pluginList, skillList] = await Promise.all([
+      const skillClient = createSkillClient()
+      const [pluginList, skillList, activeList] = await Promise.all([
         createPluginClient().listPlugins(),
-        createSkillClient().getAllSkills()
+        skillClient.getAllSkills(),
+        sid ? skillClient.getActiveSkills(sid).catch(() => null) : Promise.resolve<string[]>([])
       ])
       plugins.set(
         Array.isArray(pluginList)
@@ -116,11 +164,20 @@ export function PluginsHubView() {
               name: p.name || p.id,
               kind: p.official ? 'official' : 'user',
               enabled: Boolean(p.enabled),
-              summary: `${p.publisher} · v${p.version}`,
+              summary:
+                p.id === FREEFALL_PLUGIN_ID
+                  ? tr('settings.pluginsHub.freefallDescription')
+                  : `${p.publisher} · v${p.version}`,
               platformGate: 'all'
             }))
           : []
       )
+      const resolvedActive = Array.isArray(activeList) ? activeList : sessionActiveSkills()
+      const activeSet = new Set(resolvedActive)
+      if (seq === activeSkillsSeq && activeSessionId() === sid) {
+        sessionActiveSkills.set(resolvedActive)
+        sessionSkillsLoaded.set(activeList !== null)
+      }
       skills.set(
         Array.isArray(skillList)
           ? skillList.map((s) => ({
@@ -128,7 +185,7 @@ export function PluginsHubView() {
               description: s.description || '',
               installedGlobally: true,
               boundToAgent: !s.disabled,
-              activeInSession: false
+              activeInSession: activeSet.has(s.name)
             }))
           : []
       )
@@ -144,48 +201,147 @@ export function PluginsHubView() {
     const ready = coreStatus().state === 'ready'
     if (ready && !hydrated) {
       hydrated = true
-      queueMicrotask(() => void refreshHub())
+      queueMicrotask(() => {
+        void refreshHub()
+        if (!offSessionSkills) {
+          try {
+            const sc = createSkillClient()
+            offSessionSkills = sc.onSessionChanged((ev) => {
+              if (ev.conversationId === activeSessionId()) {
+                applyActiveSkillList(ev.skills)
+                sessionSkillsLoaded.set(true)
+              }
+            })
+            offSkillCatalog = sc.onCatalogChanged(() => {
+              void refreshHub()
+            })
+          } catch {
+            // standalone mode
+          }
+        }
+      })
     } else if (!ready) {
       hydrated = false
       if (!offlinePreviewMode()) {
-        queueMicrotask(() => hubError.set('Core runtime is unavailable.'))
+        queueMicrotask(() => hubError.set(tr('settings.plugins.loadFailed')))
       }
     }
   })
 
-  const installUserPlugin = () => {
-    const src = installSourceUrl().trim()
-    if (!src || !installReviewAccepted()) return
-    if (coreStatus().state !== 'ready' && !offlinePreviewMode()) {
-      pushToast({
-        title: 'Core runtime is unavailable',
-        description: 'Cannot install plugin while DeepChat Core is disconnected.',
-        tone: 'error'
-      })
+  // Keep activeInSession synchronized whenever user switches conversations (F04)
+  let lastSyncedSessionId: string | null = null
+  effect(() => {
+    const sid = activeSessionId()
+    const ready = coreStatus().state === 'ready'
+    if (!ready || sid === lastSyncedSessionId) return
+    lastSyncedSessionId = sid
+    queueMicrotask(() => void refreshActiveSkillsForSession(sid))
+  })
+
+  const togglePluginEnabled = async (row: PluginRow, nextEnabled: boolean) => {
+    if (coreStatus().state !== 'ready') {
+      if (offlinePreviewMode()) {
+        plugins.update((list) =>
+          list.map((p) => (p.id === row.id ? { ...p, enabled: nextEnabled } : p))
+        )
+        return
+      }
+      pushToast({ title: tr('settings.plugins.actionFailed'), tone: 'error' })
       return
     }
-    // Security invariant: newly installed user plugins ALWAYS start DISABLED until explicitly enabled!
-    plugins.update((list) => [
-      ...list,
-      {
-        id: `user-${Date.now()}`,
-        name: src.split('/').pop() || 'user-plugin',
-        kind: 'user',
-        enabled: false,
-        summary: `Installed from ${src} (disabled by default until reviewed and enabled).`,
-        source: src,
-        platformGate: 'all'
+    const prev = row.enabled
+    plugins.update((list) =>
+      list.map((p) => (p.id === row.id ? { ...p, enabled: nextEnabled } : p))
+    )
+    try {
+      const client = createPluginClient()
+      const res = nextEnabled
+        ? await client.enablePlugin(row.id)
+        : await client.disablePlugin(row.id)
+      if (!res.ok) {
+        throw new Error(res.error || tr('settings.plugins.actionFailed'))
       }
-    ])
-    installSourceUrl.set('')
-    installReviewAccepted.set(false)
-    installDialogOpen.set(false)
-    pushToast({
-      title: 'Plugin installed (disabled by default)',
-      tone: 'info',
-      durationMs: 2500
-    })
+    } catch (err) {
+      plugins.update((list) => list.map((p) => (p.id === row.id ? { ...p, enabled: prev } : p)))
+      pushToast({
+        title: tr('settings.plugins.actionFailed'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error'
+      })
+    }
   }
+
+  const toggleSkillAgentBinding = async (row: SkillLayerRow, nextBound: boolean) => {
+    const prev = row.boundToAgent
+    if (coreStatus().state !== 'ready') {
+      if (offlinePreviewMode()) {
+        skills.update((list) =>
+          list.map((s) => (s.name === row.name ? { ...s, boundToAgent: nextBound } : s))
+        )
+        return
+      }
+      pushToast({ title: tr('settings.skills.detail.agentUpdateFailed'), tone: 'error' })
+      return
+    }
+    skills.update((list) =>
+      list.map((s) => (s.name === row.name ? { ...s, boundToAgent: nextBound } : s))
+    )
+    try {
+      await createSkillClient().setSkillAssigned(row.name, nextBound)
+    } catch (err) {
+      skills.update((list) =>
+        list.map((s) => (s.name === row.name ? { ...s, boundToAgent: prev } : s))
+      )
+      pushToast({
+        title: tr('settings.skills.detail.agentUpdateFailed'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error'
+      })
+    }
+  }
+
+  const toggleSkillInSession = async (row: SkillLayerRow, nextActive: boolean) => {
+    const sid = activeSessionId()
+    if (!sid) return
+    if (coreStatus().state !== 'ready') {
+      if (offlinePreviewMode()) {
+        const nextSet = new Set(sessionActiveSkills())
+        if (nextActive) nextSet.add(row.name)
+        else nextSet.delete(row.name)
+        applyActiveSkillList(Array.from(nextSet))
+        return
+      }
+      pushToast({ title: tr('common.error.operationFailed'), tone: 'error' })
+      return
+    }
+
+    const prevActiveList = [...sessionActiveSkills()]
+    try {
+      const client = createSkillClient()
+      // Always merge against current server state if not yet loaded, so prior active skills are never wiped (F04)
+      const baseline = sessionSkillsLoaded() ? prevActiveList : await client.getActiveSkills(sid)
+      const nextSet = new Set(baseline)
+      if (nextActive) nextSet.add(row.name)
+      else nextSet.delete(row.name)
+      const desired = Array.from(nextSet)
+      applyActiveSkillList(desired)
+
+      const committed = nextActive
+        ? await client.setActiveSkills(sid, desired)
+        : await client.removeActiveSkill(sid, row.name)
+      applyActiveSkillList(committed)
+      sessionSkillsLoaded.set(true)
+    } catch (err) {
+      applyActiveSkillList(prevActiveList)
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error'
+      })
+    }
+  }
+
+  const isFreefallRow = (id: string) => id === FREEFALL_PLUGIN_ID || id === 'official-freefall'
 
   return (
     <View testID="plugins-hub-view" class="gap-4" style={{ height: 520 }}>
@@ -194,8 +350,8 @@ export function PluginsHubView() {
           value={tab()}
           onChange={(id) => tab.set(id as 'plugins' | 'skills')}
           items={[
-            { id: 'plugins', label: 'Plugins', icon: 'puzzle' },
-            { id: 'skills', label: 'Skills (3-Layer Auth)', icon: 'sparkles' }
+            { id: 'plugins', label: tr('routes.plugins'), icon: 'puzzle' },
+            { id: 'skills', label: tr('settings.skills.title'), icon: 'sparkles' }
           ]}
         />
         <View class="flex-row gap-1.5">
@@ -204,7 +360,7 @@ export function PluginsHubView() {
             size="sm"
             icon="refresh-cw"
             loading={hubLoading()}
-            accessibilityLabel="Refresh plugins and skills"
+            accessibilityLabel={tr('settings.environments.actions.refresh')}
             onPress={() => void refreshHub()}
           />
           <If when={tab() === 'plugins'}>
@@ -213,17 +369,18 @@ export function PluginsHubView() {
               variant="primary"
               size="sm"
               icon="plus"
-              label="Install Git / ZIP"
+              label={tr('settings.userPlugins.install')}
               onPress={() => installDialogOpen.set(true)}
             />
           </If>
           <If when={tab() === 'skills'}>
             <Button
+              testID="skills-import-external-btn"
               variant="outline"
               size="sm"
               icon="download"
-              label="Import External Skills"
-              onPress={() => overwriteConfirmOpen.set(true)}
+              label={tr('settings.skills.agentImport.menuItem')}
+              onPress={() => importSkillsOpen.set(true)}
             />
           </If>
         </View>
@@ -236,8 +393,8 @@ export function PluginsHubView() {
           <If when={visiblePlugins().length === 0 && !hubLoading()}>
             <EmptyState
               icon="puzzle"
-              title="No plugins installed"
-              description="Install a plugin from a Git repository or ZIP archive, or refresh once Core is connected."
+              title={tr('settings.plugins.empty')}
+              description={tr('settings.userPlugins.installDescription')}
             />
           </If>
           <View class="gap-2.5">
@@ -245,38 +402,45 @@ export function PluginsHubView() {
               {(item) => (
                 <View class="rounded-lg border border-border bg-card p-3 gap-2">
                   <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-row items-center gap-2 flex-1">
-                      <Text class="text-sm font-medium text-foreground">{item().name}</Text>
+                    <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                      <Text class="text-sm font-medium text-foreground truncate">
+                        {item().name}
+                      </Text>
                       <Badge
-                        label={item().kind === 'official' ? 'Official' : 'User'}
+                        label={
+                          item().kind === 'official'
+                            ? tr('settings.pluginsHub.builtinCapability')
+                            : tr('settings.userPlugins.userPlugin')
+                        }
                         variant={item().kind === 'official' ? 'info' : 'outline'}
                       />
                       <StatusPill
                         status={item().enabled ? 'connected' : 'idle'}
-                        label={item().enabled ? 'Enabled' : 'Disabled'}
+                        label={item().enabled ? tr('common.enabled') : tr('common.disabled')}
                       />
                     </View>
-                    <View class="flex-row items-center gap-1.5">
+                    <View class="flex-row items-center gap-1.5 shrink-0">
+                      <If when={isMac && isFreefallRow(item().id)}>
+                        <Button
+                          testID="plugins-freefall-permissions-btn"
+                          variant="outline"
+                          size="sm"
+                          icon="shield-check"
+                          label={tr('settings.plugins.freefallPermissions.title')}
+                          onPress={() => openFreefallPermissionGuide()}
+                        />
+                      </If>
                       <Button
+                        testID={`plugin-settings-btn-${item().id}`}
                         variant="ghost"
                         size="icon"
                         icon="settings"
-                        accessibilityLabel={`Configure ${item().name}`}
+                        accessibilityLabel={`${tr('settings.pluginsHub.manage')} ${item().name}`}
                         onPress={() => settingsPlugin.set(item())}
                       />
                       <Switch
                         checked={item().enabled}
-                        onChange={(v) => {
-                          plugins.update((list) =>
-                            list.map((p) => (p.id === item().id ? { ...p, enabled: v } : p))
-                          )
-                          if (coreStatus().state === 'ready') {
-                            const client = createPluginClient()
-                            void (
-                              v ? client.enablePlugin(item().id) : client.disablePlugin(item().id)
-                            ).catch(() => {})
-                          }
-                        }}
+                        onChange={(v) => void togglePluginEnabled(item(), v)}
                       />
                     </View>
                   </View>
@@ -289,67 +453,44 @@ export function PluginsHubView() {
 
         <If when={tab() === 'skills'}>
           <View class="gap-2.5">
-            <Text class="text-xs text-muted-foreground">
-              Three-layer skill authorization: 1) Global Install → 2) Agent Binding → 3) Active in
-              Current Session. External imports never implicitly enable an Agent.
-            </Text>
+            <Text class="text-xs text-muted-foreground">{tr('settings.skills.description')}</Text>
             <If when={skills().length === 0 && !hubLoading()}>
               <EmptyState
                 icon="sparkles"
-                title="No skills installed"
-                description="Import external skills or install a skill plugin to bind skills to agents."
+                title={tr('settings.skills.agentImport.emptyPreview')}
+                description={tr('settings.skills.agentImport.description')}
               />
             </If>
             <Each of={skills()}>
               {(sk) => (
                 <View class="rounded-lg border border-border bg-card p-3 gap-2">
                   <View class="flex-row items-center justify-between gap-2">
-                    <View class="gap-0.5 flex-1">
-                      <Text class="text-sm font-medium text-foreground">{sk().name}</Text>
-                      <Text class="text-xs text-muted-foreground">{sk().description}</Text>
+                    <View class="gap-0.5 flex-1 min-w-0">
+                      <Text class="text-sm font-medium text-foreground truncate">{sk().name}</Text>
+                      <Text class="text-xs text-muted-foreground">
+                        {sk().description || tr('settings.skills.detail.noDescription')}
+                      </Text>
                     </View>
-                    <Badge label="Global" variant="outline" />
+                    <Badge label={tr('settings.skills.title')} variant="outline" />
                   </View>
-                  <View class="flex-row items-center gap-4 pt-1 border-t border-border/60">
+                  <View class="flex-row items-center gap-4 pt-1 border-t border-border/60 flex-wrap">
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-xs text-foreground">Agent Bound</Text>
+                      <Text class="text-xs text-foreground">
+                        {tr('settings.skills.detail.enabledAgents')}
+                      </Text>
                       <Switch
                         checked={sk().boundToAgent}
-                        onChange={(v) => {
-                          skills.update((list) =>
-                            list.map((item) =>
-                              item.name === sk().name ? { ...item, boundToAgent: v } : item
-                            )
-                          )
-                          if (coreStatus().state === 'ready') {
-                            void createSkillClient()
-                              .setSkillAssigned(sk().name, v)
-                              .catch(() => {})
-                          }
-                        }}
+                        onChange={(v) => void toggleSkillAgentBinding(sk(), v)}
                       />
                     </View>
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-xs text-foreground">Active in Session</Text>
+                      <Text class="text-xs text-foreground">
+                        {tr('settings.skills.detail.enabled')}
+                      </Text>
                       <Switch
                         checked={sk().activeInSession}
-                        disabled={!sk().boundToAgent}
-                        onChange={(v) => {
-                          skills.update((list) =>
-                            list.map((item) =>
-                              item.name === sk().name ? { ...item, activeInSession: v } : item
-                            )
-                          )
-                          const sid = activeSessionId()
-                          if (sid && coreStatus().state === 'ready') {
-                            const nextActive = skills()
-                              .filter((s) => s.activeInSession)
-                              .map((s) => s.name)
-                            void createSkillClient()
-                              .setActiveSkills(sid, nextActive)
-                              .catch(() => {})
-                          }
-                        }}
+                        disabled={!sk().boundToAgent || !activeSessionId()}
+                        onChange={(v) => void toggleSkillInSession(sk(), v)}
                       />
                     </View>
                   </View>
@@ -360,55 +501,16 @@ export function PluginsHubView() {
         </If>
       </Scroll>
 
-      <Dialog
+      <UserPluginInstallDialog
         open={installDialogOpen()}
-        title="Install User Plugin (Security Review)"
-        description="Review source URL, executable commands, endpoints, and env requirements before installation. Installed plugins start disabled."
         onClose={() => installDialogOpen.set(false)}
-        footer={
-          <>
-            <Button variant="outline" label="Cancel" onPress={() => installDialogOpen.set(false)} />
-            <Button
-              variant="primary"
-              label="Install (Disabled)"
-              disabled={!installSourceUrl().trim() || !installReviewAccepted()}
-              onPress={installUserPlugin}
-            />
-          </>
-        }
-      >
-        <View class="gap-3">
-          <Input
-            label="Git Repo URL or Local ZIP Path"
-            value={installSourceUrl()}
-            placeholder="https://github.com/org/deepchat-plugin.git"
-            onChange={(v) => installSourceUrl.set(v)}
-          />
-          <View class="flex-row items-center justify-between">
-            <Text class="text-xs text-foreground">
-              I reviewed the plugin manifest, commands, and env scope.
-            </Text>
-            <Switch
-              checked={installReviewAccepted()}
-              onChange={(v) => installReviewAccepted.set(v)}
-            />
-          </View>
-        </View>
-      </Dialog>
+        onInstalled={() => void refreshHub()}
+      />
 
-      <ConfirmDialog
-        open={overwriteConfirmOpen()}
-        title="Import External Skills?"
-        description="Conflicting skill names will only be overwritten after confirmation. Imported skills stay unbound from agents until you explicitly assign them."
-        confirmLabel="Preview & Import"
-        onConfirm={() => {
-          overwriteConfirmOpen.set(false)
-          pushToast({
-            title: 'External skill import queued (agents stay unbound)',
-            tone: 'info'
-          })
-        }}
-        onCancel={() => overwriteConfirmOpen.set(false)}
+      <ImportExternalSkillsDialog
+        open={importSkillsOpen()}
+        onClose={() => importSkillsOpen.set(false)}
+        onImported={() => void refreshHub()}
       />
 
       <PluginSettingsDialog
@@ -416,6 +518,7 @@ export function PluginsHubView() {
         pluginId={settingsPlugin()?.id ?? null}
         pluginName={settingsPlugin()?.name ?? ''}
         onClose={() => settingsPlugin.set(null)}
+        onChanged={() => void refreshHub()}
       />
     </View>
   )

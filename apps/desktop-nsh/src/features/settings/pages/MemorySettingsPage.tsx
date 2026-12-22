@@ -1,21 +1,30 @@
 import { effect, signal, Text, View } from 'nsh'
+import type { MemoryDirectiveItem, MemoryStatusDto } from '@shared/contracts/routes'
+import type { NowledgePluginState } from '@shared/types/nowledgeMemPlugin'
 import {
   coreStatus,
   createConfigClient,
   createMemoryClient,
-  createNowledgeMemClient
+  createNowledgeMemClient,
+  offlinePreviewMode
 } from '../../../api'
 import {
   Badge,
   Button,
   ConfirmDialog,
+  InlineError,
   Input,
   pushToast,
   Select,
   StatusPill,
   Switch,
+  Tabs,
   tr
 } from '../../../ui'
+import {
+  MemoryListBrowserSection,
+  MemoryPersonaReviewSection
+} from '../components/MemoryBrowserDialogs'
 import {
   SettingsFieldRow,
   SettingsPageShell,
@@ -37,11 +46,8 @@ interface ContentFreeMemoryHealth {
   checkedAtIso: string | null
 }
 
-interface DirectiveRow {
-  id: string
-  content: string
-  status: string
-}
+const DEFAULT_NOWLEDGE_URL = 'http://127.0.0.1:14242'
+const DEFAULT_NOWLEDGE_TIMEOUT = 30000
 
 export function MemorySettingsPage() {
   const agentOptions = signal<Array<{ value: string; title: string }>>([
@@ -49,11 +55,21 @@ export function MemorySettingsPage() {
   ])
   const agentId = signal('deepchat')
   const memoryEnabled = signal(true)
-  const activeCount = signal(0)
-  const archivedCount = signal(0)
-  const directives = signal<DirectiveRow[]>([])
+  const personaEvolutionEnabled = signal(false)
+  const memoryStatus = signal<MemoryStatusDto | null>(null)
+  const statusError = signal<string | null>(null)
+  const activeManagerTab = signal<'memories' | 'persona' | 'directives'>('memories')
+  const refreshTick = signal(0)
+
+  const directives = signal<MemoryDirectiveItem[]>([])
+  const newDirectiveKind = signal<'instruction' | 'suppress_topic'>('instruction')
+  const newDirectiveTopic = signal('')
   const newDirectiveText = signal('')
+  const directiveError = signal<string | null>(null)
+  const directiveBusy = signal(false)
+
   const clearConfirmOpen = signal(false)
+  const clearingMemory = signal(false)
   const health = signal<ContentFreeMemoryHealth>({
     status: 'unknown',
     degradeReason: 'none',
@@ -63,40 +79,82 @@ export function MemorySettingsPage() {
     vectorReady: null,
     checkedAtIso: null
   })
-  const nowledgeEnabled = signal(false)
-  const nowledgeBaseUrl = signal('http://127.0.0.1:14242')
+
+  // NowledgeMem explicit connection state (I10 & I11)
+  const nowledgeState = signal<NowledgePluginState | null>(null)
+  const nowledgeLoadError = signal<string | null>(null)
+  const nowledgeActionError = signal<string | null>(null)
+  const nowledgeActionMessage = signal<string | null>(null)
+  const nowledgeDraftUrl = signal(DEFAULT_NOWLEDGE_URL)
+  const nowledgeDraftApiKey = signal('')
+  const nowledgeBusy = signal(false)
+  const nowledgeReplaceConfirmOpen = signal(false)
+  const nowledgeClearConfirmOpen = signal(false)
+
   const loading = signal(false)
+  let memoryRefreshSeq = 0
+
+  const syncNowledgeDraftFromState = (state: NowledgePluginState | null) => {
+    nowledgeDraftUrl.set(state?.connection?.baseUrl ?? DEFAULT_NOWLEDGE_URL)
+    nowledgeDraftApiKey.set('')
+  }
+
+  const refreshNowledge = async () => {
+    if (coreStatus().state !== 'ready') return
+    nowledgeLoadError.set(null)
+    try {
+      const state = await createNowledgeMemClient().getConnections()
+      nowledgeState.set(state)
+      syncNowledgeDraftFromState(state)
+    } catch (error) {
+      nowledgeState.set(null)
+      nowledgeLoadError.set(
+        error instanceof Error ? error.message : tr('settings.nowledgePlugin.loadFailed')
+      )
+    }
+  }
 
   const refreshMemory = async (targetAgentId = agentId()) => {
     if (coreStatus().state !== 'ready') return
+    const seq = ++memoryRefreshSeq
     loading.set(true)
+    statusError.set(null)
     try {
       const cfg = createConfigClient()
       const client = createMemoryClient()
-      const [agents, resolvedCfg, status, h, dirList, nm] = await Promise.all([
-        cfg.listAgents({ agentType: 'deepchat' }).catch(() => []),
-        cfg.resolveDeepChatAgentConfig(targetAgentId).catch(() => null),
-        client.getStatus(targetAgentId).catch(() => null),
-        client.getHealth(targetAgentId).catch(() => null),
-        client.listDirectives(targetAgentId).catch(() => []),
-        createNowledgeMemClient()
-          .getConfig()
-          .catch(() => null)
+      const [agentsRes, resolvedRes, statusRes, healthRes, dirRes] = await Promise.allSettled([
+        cfg.listAgents({ agentType: 'deepchat' }),
+        cfg.resolveDeepChatAgentConfig(targetAgentId),
+        client.getStatus(targetAgentId),
+        client.getHealth(targetAgentId),
+        client.listDirectives(targetAgentId)
       ])
 
-      if (agents.length > 0) {
-        agentOptions.set(agents.map((a) => ({ value: a.id, title: a.name || a.id })))
+      if (seq !== memoryRefreshSeq || agentId() !== targetAgentId) return
+
+      if (agentsRes.status === 'fulfilled' && agentsRes.value.length > 0) {
+        agentOptions.set(agentsRes.value.map((a) => ({ value: a.id, title: a.name || a.id })))
       }
-      if (resolvedCfg) {
-        memoryEnabled.set(Boolean(resolvedCfg.memoryEnabled))
+
+      let resolvedEnabled = memoryEnabled()
+      if (resolvedRes.status === 'fulfilled' && resolvedRes.value) {
+        resolvedEnabled = Boolean(resolvedRes.value.memoryEnabled)
+        memoryEnabled.set(resolvedEnabled)
+        personaEvolutionEnabled.set(Boolean(resolvedRes.value.personaEvolutionEnabled))
       }
-      if (status) {
-        const st = status as unknown as Record<string, unknown>
-        activeCount.set(
-          typeof st.active === 'number' ? st.active : typeof st.total === 'number' ? st.total : 0
-        )
-        archivedCount.set(typeof st.archived === 'number' ? st.archived : 0)
+
+      // I05: Read exact activeMemoryCount & archivedMemoryCount from MemoryStatusDto;
+      // NEVER fake zero counts when getStatus fails!
+      if (statusRes.status === 'fulfilled') {
+        memoryStatus.set(statusRes.value)
+        statusError.set(null)
+      } else {
+        memoryStatus.set(null)
+        const err = statusRes.reason
+        statusError.set(err instanceof Error ? err.message : tr('common.error.requestFailed'))
       }
+
+      const h = healthRes.status === 'fulfilled' ? healthRes.value : null
       if (h) {
         const circuitState = h.runtime?.agent?.queryEmbeddingCircuit?.state ?? 'closed'
         const embedErrors = h.embeddings?.error ?? 0
@@ -124,15 +182,14 @@ export function MemorySettingsPage() {
           degradeReason = 'vector_rebuilding'
         }
 
-        const isEnabled = resolvedCfg ? Boolean(resolvedCfg.memoryEnabled) : memoryEnabled()
-        const status: ContentFreeMemoryHealth['status'] = !isEnabled
+        const statusVal: ContentFreeMemoryHealth['status'] = !resolvedEnabled
           ? 'disabled'
           : degradeReason !== 'none' || (h.maintenance?.failed ?? 0) > 0
             ? 'degraded'
             : 'healthy'
 
         health.set({
-          status,
+          status: statusVal,
           degradeReason,
           queueDepth,
           embeddingPending: embedPending,
@@ -142,7 +199,7 @@ export function MemorySettingsPage() {
         })
       } else {
         health.set({
-          status: memoryEnabled() ? 'unknown' : 'disabled',
+          status: resolvedEnabled ? 'unknown' : 'disabled',
           degradeReason: 'none',
           queueDepth: null,
           embeddingPending: null,
@@ -151,39 +208,273 @@ export function MemorySettingsPage() {
           checkedAtIso: null
         })
       }
-      directives.set(
-        dirList.map((d) => {
-          const rec = d as unknown as Record<string, unknown>
-          return {
-            id: String(rec.id ?? ''),
-            content: String(rec.text ?? rec.content ?? rec.rule ?? ''),
-            status: String(rec.status ?? 'active')
-          }
-        })
-      )
-      if (nm) {
-        nowledgeEnabled.set(Boolean(nm.baseUrl))
-        if (nm.baseUrl) nowledgeBaseUrl.set(nm.baseUrl)
+
+      if (dirRes.status === 'fulfilled') {
+        directives.set(dirRes.value)
       }
+      refreshTick.update((n) => n + 1)
     } finally {
-      loading.set(false)
+      if (seq === memoryRefreshSeq) loading.set(false)
     }
   }
 
   effect(() => {
     const aid = agentId()
     if (coreStatus().state !== 'ready') return
-    queueMicrotask(() => void refreshMemory(aid))
+    queueMicrotask(() => {
+      void refreshMemory(aid)
+      void refreshNowledge()
+    })
   })
 
   const toggleMemoryEnabled = async (enabled: boolean) => {
+    const previous = memoryEnabled()
+    if (coreStatus().state !== 'ready') {
+      if (offlinePreviewMode()) {
+        memoryEnabled.set(enabled)
+      } else {
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: 'Core runtime is unavailable.',
+          tone: 'error'
+        })
+      }
+      return
+    }
     memoryEnabled.set(enabled)
-    if (coreStatus().state === 'ready') {
-      await createConfigClient()
-        .updateDeepChatAgent(agentId(), { config: { memoryEnabled: enabled } })
-        .catch(() => {})
+    try {
+      await createConfigClient().updateDeepChatAgent(agentId(), {
+        config: { memoryEnabled: enabled }
+      })
+      await refreshMemory(agentId())
+    } catch (error) {
+      memoryEnabled.set(previous)
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
     }
   }
+
+  const addDirective = async () => {
+    const content = newDirectiveText().trim()
+    const kind = newDirectiveKind()
+    const topic = newDirectiveTopic().trim()
+    if (!content || directiveBusy()) return
+    if (kind === 'suppress_topic' && !topic) {
+      directiveError.set('Topic is required for suppress_topic directives.')
+      return
+    }
+    if (coreStatus().state !== 'ready') {
+      directiveError.set('Core runtime is unavailable.')
+      return
+    }
+    directiveBusy.set(true)
+    directiveError.set(null)
+    try {
+      const payload =
+        kind === 'suppress_topic'
+          ? { kind: 'suppress_topic' as const, content, topic }
+          : { kind: 'instruction' as const, content }
+      const res = await createMemoryClient().createDirective(agentId(), payload)
+      if (res.action === 'rejected') {
+        directiveError.set(`Directive rejected: ${res.reason}`)
+        return
+      }
+      newDirectiveText.set('')
+      newDirectiveTopic.set('')
+      await refreshMemory(agentId())
+      pushToast({ title: tr('common.saved'), tone: 'success', durationMs: 1800 })
+    } catch (error) {
+      directiveError.set(
+        error instanceof Error ? error.message : tr('common.error.operationFailed')
+      )
+    } finally {
+      directiveBusy.set(false)
+    }
+  }
+
+  const reviewDirective = async (directiveId: string, action: 'approve' | 'reject' | 'delete') => {
+    if (directiveBusy() || coreStatus().state !== 'ready') return
+    directiveBusy.set(true)
+    directiveError.set(null)
+    try {
+      const client = createMemoryClient()
+      const res =
+        action === 'approve'
+          ? await client.approveDirective(agentId(), directiveId)
+          : action === 'reject'
+            ? await client.rejectDirective(agentId(), directiveId)
+            : await client.deleteDirective(agentId(), directiveId)
+      if (res.action === 'rejected') {
+        directiveError.set(`Directive action rejected: ${res.reason}`)
+      }
+      await refreshMemory(agentId())
+    } catch (error) {
+      directiveError.set(
+        error instanceof Error ? error.message : tr('common.error.operationFailed')
+      )
+    } finally {
+      directiveBusy.set(false)
+    }
+  }
+
+  // NowledgeMem helpers (I10 & I11)
+  const savedNowledgeConnection = () => nowledgeState()?.connection ?? null
+  const nowledgeDestinationChanged = () => {
+    const saved = savedNowledgeConnection()
+    if (!saved) return false
+    return nowledgeDraftUrl().trim() !== saved.baseUrl.trim()
+  }
+  const nowledgeDraftDirty = () => {
+    const saved = savedNowledgeConnection()
+    const baselineUrl = saved?.baseUrl ?? DEFAULT_NOWLEDGE_URL
+    return nowledgeDraftUrl().trim() !== baselineUrl.trim() || nowledgeDraftApiKey().length > 0
+  }
+
+  const saveNowledgeConnection = async (confirmedReplace = false) => {
+    if (nowledgeBusy()) return
+    const baseUrl = nowledgeDraftUrl().trim()
+    if (!baseUrl) {
+      nowledgeActionError.set('Server URL is required.')
+      return
+    }
+    if (coreStatus().state !== 'ready') {
+      nowledgeActionError.set('Core runtime is unavailable.')
+      return
+    }
+    // I11: Changing destination must prompt explicitly and NEVER silently reuse old credentials
+    if (nowledgeDestinationChanged() && !confirmedReplace) {
+      nowledgeActionError.set(null)
+      nowledgeReplaceConfirmOpen.set(true)
+      return
+    }
+
+    nowledgeBusy.set(true)
+    nowledgeActionError.set(null)
+    nowledgeActionMessage.set(null)
+    try {
+      const saved = savedNowledgeConnection()
+      const nextState = await createNowledgeMemClient().saveConnection({
+        baseUrl,
+        timeout: saved?.timeout ?? DEFAULT_NOWLEDGE_TIMEOUT,
+        ...(nowledgeDraftApiKey() ? { apiKey: nowledgeDraftApiKey() } : {}),
+        replace: confirmedReplace
+      })
+      nowledgeState.set(nextState)
+      nowledgeReplaceConfirmOpen.set(false)
+      syncNowledgeDraftFromState(nextState)
+      if (!nextState.activationFailed) {
+        nowledgeActionMessage.set(tr('settings.nowledgePlugin.verified'))
+        pushToast({
+          title: tr('settings.nowledgePlugin.verified'),
+          description: nextState.connection?.baseUrl,
+          tone: 'success'
+        })
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : tr('settings.nowledgePlugin.saveFailed')
+      nowledgeActionError.set(msg)
+      pushToast({
+        title: tr('settings.nowledgePlugin.saveFailed'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      nowledgeBusy.set(false)
+    }
+  }
+
+  const clearNowledgeConnections = async () => {
+    if (nowledgeBusy()) return
+    if (coreStatus().state !== 'ready') {
+      nowledgeActionError.set('Core runtime is unavailable.')
+      return
+    }
+    nowledgeBusy.set(true)
+    nowledgeActionError.set(null)
+    nowledgeActionMessage.set(null)
+    try {
+      const nextState = await createNowledgeMemClient().clearConnections()
+      nowledgeState.set(nextState)
+      syncNowledgeDraftFromState(nextState)
+      nowledgeClearConfirmOpen.set(false)
+      pushToast({
+        title: tr('settings.nowledgePlugin.clearConnections'),
+        tone: 'success',
+        durationMs: 2000
+      })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : tr('settings.nowledgePlugin.saveFailed')
+      nowledgeActionError.set(msg)
+      // Restore true persisted state on failure
+      await refreshNowledge()
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      nowledgeBusy.set(false)
+    }
+  }
+
+  const testSavedNowledgeConnection = async () => {
+    if (nowledgeBusy() || !savedNowledgeConnection() || nowledgeDraftDirty()) return
+    if (coreStatus().state !== 'ready') return
+    nowledgeBusy.set(true)
+    nowledgeActionError.set(null)
+    nowledgeActionMessage.set(null)
+    try {
+      const res = await createNowledgeMemClient().testConnection()
+      if (res.success) {
+        nowledgeActionMessage.set(res.message || tr('settings.nowledgePlugin.verified'))
+        pushToast({
+          title: tr('settings.data.cloudSync.testSuccessTitle'),
+          description: savedNowledgeConnection()?.baseUrl,
+          tone: 'success',
+          durationMs: 2200
+        })
+      } else {
+        const errText = res.error || tr('settings.data.cloudSync.testFailedTitle')
+        nowledgeActionError.set(errText)
+        pushToast({
+          title: tr('settings.data.cloudSync.testFailedTitle'),
+          description: errText,
+          tone: 'error'
+        })
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      nowledgeActionError.set(msg)
+      pushToast({
+        title: tr('settings.data.cloudSync.testFailedTitle'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      nowledgeBusy.set(false)
+    }
+  }
+
+  const memoryCountSummary = () => {
+    if (statusError()) {
+      return 'Memory counts unavailable (failed to load status)'
+    }
+    const st = memoryStatus()
+    if (!st) {
+      return coreStatus().state === 'ready' ? tr('common.loading') : '—'
+    }
+    return tr('settings.memory.redesign.memoryCount', {
+      active: st.activeMemoryCount,
+      archived: st.archivedMemoryCount
+    })
+  }
+
+  const personaDraftCount = () => memoryStatus()?.personaDraftCount ?? 0
+  const directiveDraftCount = () => memoryStatus()?.directiveDraftCount ?? 0
+  const conflictCount = () => memoryStatus()?.conflictCount ?? 0
 
   return (
     <SettingsPageShell
@@ -206,22 +497,25 @@ export function MemorySettingsPage() {
             icon="refresh-cw"
             label={tr('mcp.tools.refresh')}
             loading={loading()}
-            onPress={() => void refreshMemory()}
+            onPress={() => {
+              void refreshMemory()
+              void refreshNowledge()
+            }}
           />
         </View>
       }
     >
       <SettingsSectionCard title={tr('settings.memory.tabConfig')}>
+        <If when={Boolean(statusError())}>
+          <InlineError message={statusError()!} onRetry={() => void refreshMemory()} />
+        </If>
         <SettingsFieldRow
           label={
             memoryEnabled()
               ? tr('settings.memory.redesign.statusEnabled')
               : tr('settings.memory.redesign.statusDisabled')
           }
-          description={tr('settings.memory.redesign.memoryCount', {
-            active: activeCount(),
-            archived: archivedCount()
-          })}
+          description={memoryCountSummary()}
           control={
             <Switch
               testID="memory-enable-switch"
@@ -231,19 +525,36 @@ export function MemorySettingsPage() {
           }
         />
         <View class="flex-row items-center gap-2 flex-wrap">
+          <If when={personaDraftCount() > 0}>
+            <Badge label={`Persona drafts: ${personaDraftCount()}`} variant="warning" />
+          </If>
+          <If when={conflictCount() > 0}>
+            <Badge label={`Conflicts: ${conflictCount()}`} variant="destructive" />
+          </If>
+          <If when={directiveDraftCount() > 0}>
+            <Badge label={`Directive drafts: ${directiveDraftCount()}`} variant="info" />
+          </If>
+        </View>
+        <View class="flex-row items-center gap-2 flex-wrap">
           <Button
             variant="outline"
             size="sm"
             icon="refresh-cw"
             label="Rebuild Vector Index"
             onPress={() => {
-              if (coreStatus().state === 'ready') {
-                void createMemoryClient()
-                  .reindex(agentId())
-                  .then(() =>
-                    pushToast({ title: 'Memory reindex started', tone: 'info', durationMs: 2000 })
-                  )
-              }
+              if (coreStatus().state !== 'ready') return
+              void createMemoryClient()
+                .reindex(agentId())
+                .then(() =>
+                  pushToast({ title: 'Memory reindex started', tone: 'info', durationMs: 2000 })
+                )
+                .catch((err) =>
+                  pushToast({
+                    title: tr('common.error.operationFailed'),
+                    description: err instanceof Error ? err.message : String(err),
+                    tone: 'error'
+                  })
+                )
             }}
           />
           <Button
@@ -256,6 +567,7 @@ export function MemorySettingsPage() {
         </View>
       </SettingsSectionCard>
 
+      {/* Diagnostics card ALWAYS mounted and visible for Wave 1 I06 + App.test.tsx */}
       <SettingsSectionCard title={tr('settings.memory.redesign.tabDiagnostics')}>
         <View testID="memory-health-panel" class="gap-2">
           <View class="flex-row flex-wrap items-center gap-2">
@@ -298,105 +610,306 @@ export function MemorySettingsPage() {
         </View>
       </SettingsSectionCard>
 
-      <SettingsSectionCard
-        title={`${tr('settings.memory.redesign.tabDirectives')} (${directives().length})`}
-      >
-        <View class="flex-row items-end gap-2">
-          <Input
-            value={newDirectiveText()}
-            placeholder={tr('settings.memory.redesign.tabDirectives')}
-            class="flex-1"
-            onChange={(v) => newDirectiveText.set(v)}
+      {/* Single-memory browsing, lineage, lifecycle (I07) + Persona drafts (I08) + Directives */}
+      <SettingsSectionCard title={tr('settings.memory.redesign.tabMemories')}>
+        <Tabs
+          value={activeManagerTab()}
+          items={[
+            {
+              id: 'memories',
+              label: tr('settings.memory.redesign.tabMemories'),
+              icon: 'list'
+            },
+            {
+              id: 'persona',
+              label:
+                personaDraftCount() > 0 || conflictCount() > 0
+                  ? `${tr('settings.memory.redesign.tabPersona')} (${personaDraftCount() + conflictCount()})`
+                  : tr('settings.memory.redesign.tabPersona'),
+              icon: 'user'
+            },
+            {
+              id: 'directives',
+              label: `${tr('settings.memory.redesign.tabDirectives')} (${directives().length})`,
+              icon: 'shield'
+            }
+          ]}
+          onChange={(id) => {
+            if (id === 'memories' || id === 'persona' || id === 'directives') {
+              activeManagerTab.set(id)
+            }
+          }}
+        />
+
+        <If when={activeManagerTab() === 'memories'}>
+          <MemoryListBrowserSection
+            agentId={() => agentId()}
+            memoryEnabled={() => memoryEnabled()}
+            refreshTick={() => refreshTick()}
+            onMutated={() => void refreshMemory(agentId())}
           />
-          <Button
-            variant="outline"
-            size="md"
-            icon="plus"
-            label={tr('common.add')}
-            onPress={() => {
-              const text = newDirectiveText().trim()
-              if (!text || coreStatus().state !== 'ready') return
-              void createMemoryClient()
-                .createDirective(agentId(), { content: text } as never)
-                .then(() => {
-                  newDirectiveText.set('')
-                  return refreshMemory()
-                })
-                .catch(() => {})
+        </If>
+
+        <If when={activeManagerTab() === 'persona'}>
+          <MemoryPersonaReviewSection
+            agentId={() => agentId()}
+            personaEvolutionEnabled={() => personaEvolutionEnabled()}
+            expectedDraftCount={() => personaDraftCount()}
+            refreshTick={() => refreshTick()}
+            onMutated={() => void refreshMemory(agentId())}
+          />
+        </If>
+
+        <If when={activeManagerTab() === 'directives'}>
+          <View class="gap-3">
+            <If when={Boolean(directiveError())}>
+              <InlineError message={directiveError()!} />
+            </If>
+            <View class="flex-row flex-wrap items-end gap-2">
+              <View class="w-40">
+                <Select
+                  value={newDirectiveKind()}
+                  items={[
+                    {
+                      value: 'instruction',
+                      title: tr('settings.memory.redesign.directiveKind.instruction')
+                    },
+                    {
+                      value: 'suppress_topic',
+                      title: tr('settings.memory.redesign.directiveKind.suppress_topic')
+                    }
+                  ]}
+                  onChange={(v) => {
+                    if (v === 'instruction' || v === 'suppress_topic') newDirectiveKind.set(v)
+                  }}
+                />
+              </View>
+              <If when={newDirectiveKind() === 'suppress_topic'}>
+                <View class="w-40">
+                  <Input
+                    value={newDirectiveTopic()}
+                    placeholder="Topic"
+                    onChange={(v) => newDirectiveTopic.set(v)}
+                  />
+                </View>
+              </If>
+              <View class="flex-1 min-w-44">
+                <Input
+                  value={newDirectiveText()}
+                  placeholder={tr('settings.memory.redesign.tabDirectives')}
+                  onChange={(v) => newDirectiveText.set(v)}
+                />
+              </View>
+              <Button
+                variant="outline"
+                size="md"
+                icon="plus"
+                loading={directiveBusy()}
+                label={tr('common.add')}
+                onPress={() => void addDirective()}
+              />
+            </View>
+            <If when={directives().length === 0}>
+              <Text class="text-xs text-muted-foreground">No directives configured.</Text>
+            </If>
+            <Each of={directives()}>
+              {(dir) => (
+                <View class="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
+                  <View class="flex-1 min-w-0 gap-1">
+                    <Text class="text-xs text-foreground">{dir().content}</Text>
+                    <View class="flex-row flex-wrap gap-1.5">
+                      <Badge
+                        label={tr(`settings.memory.redesign.directiveKind.${dir().kind}`)}
+                        variant="outline"
+                      />
+                      <Badge
+                        label={dir().status}
+                        variant={dir().status === 'draft' ? 'warning' : 'secondary'}
+                      />
+                      <If when={Boolean(dir().topic)}>
+                        <Badge label={`Topic: ${dir().topic}`} variant="outline" />
+                      </If>
+                    </View>
+                  </View>
+                  <View class="flex-row items-center gap-1 shrink-0">
+                    <If when={dir().status === 'draft'}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={directiveBusy()}
+                        label={tr('settings.deepchatAgents.memoryManager.approve')}
+                        onPress={() => void reviewDirective(dir().id, 'approve')}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={directiveBusy()}
+                        label={tr('settings.deepchatAgents.memoryManager.reject')}
+                        onPress={() => void reviewDirective(dir().id, 'reject')}
+                      />
+                    </If>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      icon="trash-2"
+                      disabled={directiveBusy()}
+                      accessibilityLabel="Delete directive"
+                      onPress={() => void reviewDirective(dir().id, 'delete')}
+                    />
+                  </View>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+      </SettingsSectionCard>
+
+      {/* NowledgeMem explicit connection management (I10 & I11) */}
+      <SettingsSectionCard
+        title={tr('settings.nowledgePlugin.title')}
+        description={tr('settings.nowledgePlugin.description')}
+        action={
+          <StatusPill
+            status={
+              nowledgeLoadError()
+                ? 'error'
+                : savedNowledgeConnection()
+                  ? nowledgeState()?.activationFailed
+                    ? 'warning'
+                    : 'connected'
+                  : 'idle'
+            }
+            label={
+              nowledgeLoadError()
+                ? 'Unavailable'
+                : savedNowledgeConnection()
+                  ? tr('common.enabled')
+                  : tr('common.disabled')
+            }
+          />
+        }
+      >
+        <If when={Boolean(nowledgeLoadError())}>
+          <InlineError message={nowledgeLoadError()!} onRetry={() => void refreshNowledge()} />
+        </If>
+
+        <If when={Boolean(nowledgeState()?.activationFailed)}>
+          <InlineError message={tr('settings.nowledgePlugin.activationFailed')} />
+        </If>
+
+        <If when={Boolean(nowledgeActionError())}>
+          <InlineError message={nowledgeActionError()!} />
+        </If>
+
+        <If when={Boolean(nowledgeActionMessage())}>
+          <Text class="text-xs text-foreground">{nowledgeActionMessage()}</Text>
+        </If>
+
+        <If when={Boolean(savedNowledgeConnection())}>
+          <View class="rounded-md border border-border bg-background p-2.5 gap-1">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-xs font-medium text-foreground">
+                Saved connection: {savedNowledgeConnection()!.baseUrl}
+              </Text>
+              <Badge
+                label={savedNowledgeConnection()!.hasApiKey ? 'API Key saved' : 'No API Key'}
+                variant="outline"
+              />
+            </View>
+            <If when={Boolean(savedNowledgeConnection()!.verifiedAt)}>
+              <Text class="text-xs text-muted-foreground">
+                Verified: {new Date(savedNowledgeConnection()!.verifiedAt).toLocaleString()}
+              </Text>
+            </If>
+          </View>
+        </If>
+
+        <View class="gap-2.5">
+          <Input
+            testID="nowledge-mem-base-url-input"
+            label={tr('settings.nowledgePlugin.serverUrl')}
+            value={nowledgeDraftUrl()}
+            placeholder={DEFAULT_NOWLEDGE_URL}
+            onChange={(v) => {
+              nowledgeDraftUrl.set(v)
+              nowledgeActionError.set(null)
+              nowledgeActionMessage.set(null)
+            }}
+          />
+          <Input
+            testID="nowledge-mem-api-key-input"
+            label={tr('settings.nowledgePlugin.apiKey')}
+            masked
+            value={nowledgeDraftApiKey()}
+            placeholder={
+              savedNowledgeConnection()?.hasApiKey && !nowledgeDestinationChanged()
+                ? tr('settings.nowledgePlugin.savedKey')
+                : tr('settings.nowledgePlugin.enterKey')
+            }
+            description={
+              nowledgeDestinationChanged()
+                ? 'Destination URL changed — existing API key will not be reused automatically. Enter credentials for the new server if required.'
+                : undefined
+            }
+            onChange={(v) => {
+              nowledgeDraftApiKey.set(v)
+              nowledgeActionError.set(null)
+              nowledgeActionMessage.set(null)
             }}
           />
         </View>
-        <Each of={directives()}>
-          {(dir) => (
-            <View class="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-xs text-foreground">{dir().content}</Text>
-                <Badge label={dir().status} variant="outline" />
-              </View>
-              <Button
-                variant="ghost"
-                size="icon"
-                icon="trash-2"
-                accessibilityLabel="Delete directive"
-                onPress={() => {
-                  if (coreStatus().state === 'ready') {
-                    void createMemoryClient()
-                      .deleteDirective(agentId(), dir().id)
-                      .then(() => refreshMemory())
-                      .catch(() => {})
-                  }
-                }}
-              />
-            </View>
-          )}
-        </Each>
-      </SettingsSectionCard>
 
-      <SettingsSectionCard title="NowledgeMem">
-        <SettingsFieldRow
-          label="NowledgeMem"
-          control={
-            <Switch
-              checked={nowledgeEnabled()}
-              onChange={(v) => {
-                nowledgeEnabled.set(v)
-                if (coreStatus().state === 'ready' && v) {
-                  void createNowledgeMemClient()
-                    .updateConfig({ baseUrl: nowledgeBaseUrl() })
-                    .catch(() => {})
-                }
+        <View class="flex-row flex-wrap items-center gap-2 pt-1">
+          <Button
+            testID="nowledge-mem-save-button"
+            variant="primary"
+            size="sm"
+            icon="save"
+            loading={nowledgeBusy()}
+            disabled={!nowledgeDraftUrl().trim() || Boolean(nowledgeLoadError())}
+            label={
+              nowledgeBusy()
+                ? tr('settings.nowledgePlugin.verifying')
+                : tr('settings.nowledgePlugin.verifySave')
+            }
+            onPress={() => void saveNowledgeConnection(false)}
+          />
+          <If when={nowledgeDraftDirty()}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={nowledgeBusy()}
+              label={tr('common.cancel')}
+              onPress={() => {
+                syncNowledgeDraftFromState(nowledgeState())
+                nowledgeActionError.set(null)
+                nowledgeActionMessage.set(null)
               }}
             />
-          }
-        />
-        <View class="flex-row items-end gap-2">
-          <View class="flex-1">
-            <Input
-              label="Endpoint"
-              value={nowledgeBaseUrl()}
-              onChange={(v) => nowledgeBaseUrl.set(v)}
-            />
-          </View>
-          <Button
-            variant="outline"
-            size="md"
-            label={tr('settings.data.cloudSync.test')}
-            onPress={() => {
-              if (coreStatus().state === 'ready') {
-                void createNowledgeMemClient()
-                  .testConnection()
-                  .then((res) =>
-                    pushToast({
-                      title: res.success
-                        ? tr('settings.data.cloudSync.testSuccessTitle')
-                        : tr('settings.data.cloudSync.testFailedTitle'),
-                      tone: res.success ? 'success' : 'error',
-                      durationMs: 2200
-                    })
-                  )
+          </If>
+          <If when={Boolean(savedNowledgeConnection())}>
+            <Button
+              testID="nowledge-mem-test-saved-button"
+              variant="outline"
+              size="sm"
+              disabled={nowledgeBusy() || nowledgeDraftDirty()}
+              label={
+                nowledgeDraftDirty()
+                  ? `${tr('settings.data.cloudSync.test')} (Save draft first)`
+                  : tr('settings.data.cloudSync.test')
               }
-            }}
-          />
+              onPress={() => void testSavedNowledgeConnection()}
+            />
+            <Button
+              testID="nowledge-mem-clear-button"
+              variant="destructive"
+              size="sm"
+              icon="trash-2"
+              disabled={nowledgeBusy()}
+              label={tr('settings.nowledgePlugin.clearConnections')}
+              onPress={() => nowledgeClearConfirmOpen.set(true)}
+            />
+          </If>
         </View>
       </SettingsSectionCard>
 
@@ -407,15 +920,59 @@ export function MemorySettingsPage() {
         confirmLabel={tr('common.confirm')}
         cancelLabel={tr('common.cancel')}
         destructive
+        loading={clearingMemory()}
         onConfirm={() => {
-          clearConfirmOpen.set(false)
-          if (coreStatus().state === 'ready') {
-            void createMemoryClient()
-              .clear(agentId())
-              .then(() => refreshMemory())
+          if (clearingMemory()) return
+          if (coreStatus().state !== 'ready') {
+            clearConfirmOpen.set(false)
+            return
           }
+          clearingMemory.set(true)
+          void createMemoryClient()
+            .clear(agentId())
+            .then(() => {
+              clearConfirmOpen.set(false)
+              return refreshMemory()
+            })
+            .catch((err) =>
+              pushToast({
+                title: tr('common.error.operationFailed'),
+                description: err instanceof Error ? err.message : String(err),
+                tone: 'error'
+              })
+            )
+            .finally(() => clearingMemory.set(false))
         }}
-        onCancel={() => clearConfirmOpen.set(false)}
+        onCancel={() => {
+          if (!clearingMemory()) clearConfirmOpen.set(false)
+        }}
+      />
+
+      <ConfirmDialog
+        open={nowledgeReplaceConfirmOpen()}
+        title={tr('settings.nowledgePlugin.replaceTitle')}
+        description={`${tr('settings.nowledgePlugin.replace')} (${nowledgeDraftUrl().trim()})`}
+        confirmLabel={tr('settings.nowledgePlugin.verifySave')}
+        cancelLabel={tr('common.cancel')}
+        loading={nowledgeBusy()}
+        onConfirm={() => void saveNowledgeConnection(true)}
+        onCancel={() => {
+          if (!nowledgeBusy()) nowledgeReplaceConfirmOpen.set(false)
+        }}
+      />
+
+      <ConfirmDialog
+        open={nowledgeClearConfirmOpen()}
+        title={tr('settings.nowledgePlugin.clearConnections')}
+        description={tr('settings.nowledgePlugin.clearConfirm')}
+        confirmLabel={tr('common.confirm')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={nowledgeBusy()}
+        onConfirm={() => void clearNowledgeConnections()}
+        onCancel={() => {
+          if (!nowledgeBusy()) nowledgeClearConfirmOpen.set(false)
+        }}
       />
     </SettingsPageShell>
   )

@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Pozwól, aby refleksja proponowała zaktualizowane modele siebie jako wersje robocze do zatwierdzenia. Niezależna od pamięci; domyślnie wyłączona.",
     "personaEvolutionWarning": "Wydestylowane persony mogą dryfować lub wzmacniać uprzedzenia z poprzednich rozmów. Każda zmiana wymaga Twojego wyraźnego zatwierdzenia — nigdy nie aktualizuje się po cichu.",
     "memoryManageLink": "Zarządzaj w ustawieniach Pamięci →",
-    "memoryManageLinkHint": "Pobieranie, modele, budżet wstrzyknięcia i ewolucja persony znajdują się na stronie ustawień Pamięci."
+    "memoryManageLinkHint": "Pobieranie, modele, budżet wstrzyknięcia i ewolucja persony znajdują się na stronie ustawień Pamięci.",
+    "modelIncompatibleHint": "Wybrany model jest niedostępny lub niezgodny z tą rolą. Wybierz zgodny model lub wyczyść wybór."
   },
   "notificationsHooks": {
     "title": "Haczyki",

@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Prompt-Ansichten (%{count})"
       },
       "memoryTitle": "Langzeitgedächtnis",
+      "modelIncompatibleHint": "Das ausgewählte Modell ist nicht verfügbar oder mit dieser Rolle inkompatibel. Wählen Sie ein kompatibles Modell oder leeren Sie die Auswahl.",
       "modelsTitle": "Modell-Standardwerte",
       "monogramPlaceholder": "Z. B. WR / 研",
       "monogramText": "Textavatar",

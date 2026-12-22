@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Visualizações de prompt (%{count})"
       },
       "memoryTitle": "Memória de longo prazo",
+      "modelIncompatibleHint": "O modelo selecionado não está disponível ou é incompatível com esta função. Escolha um modelo compatível ou limpe a seleção.",
       "modelsTitle": "Padrões do modelo",
       "monogramPlaceholder": "Por exemplo: WR / 研",
       "monogramText": "Monograma",

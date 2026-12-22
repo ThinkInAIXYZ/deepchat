@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Vues de prompt (%{count})"
       },
       "memoryTitle": "Mémoire à long terme",
+      "modelIncompatibleHint": "Le modèle sélectionné est indisponible ou incompatible avec ce rôle. Choisissez un modèle compatible ou effacez la sélection.",
       "modelsTitle": "Valeurs par défaut du modèle",
       "monogramPlaceholder": "Par exemple : WR / 研",
       "monogramText": "Monogramme",

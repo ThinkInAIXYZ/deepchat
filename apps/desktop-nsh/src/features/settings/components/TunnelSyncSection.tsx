@@ -1,0 +1,820 @@
+import { Clipboard, effect, signal, Text, View } from 'nsh'
+import type { SyncHostDeviceView } from '@shared/contracts/syncHost'
+import type { SyncTunnelConfig } from '@shared/contracts/routes/syncHost.routes'
+import type { SyncPeerStatus } from '@shared/contracts/routes/syncPeer.routes'
+import type { ToolchainKindStatus } from '@shared/types/toolchains'
+import { coreStatus, createToolchainClient, createTunnelSyncClient } from '../../../api'
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  InlineError,
+  Input,
+  pushToast,
+  StatusPill,
+  Switch,
+  Tabs,
+  TextArea,
+  tr
+} from '../../../ui'
+import { SettingsSectionCard } from './SettingsPrimitives'
+
+type HostStatusResponse = Awaited<
+  ReturnType<ReturnType<typeof createTunnelSyncClient>['hostStatus']>
+>
+
+function formatMib(bytes: number): string {
+  return `${(Math.max(0, bytes) / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+function resolveTunnelText(raw: string | null | undefined): string {
+  if (!raw) return ''
+  if (/^sync\.[a-zA-Z0-9_.-]+$/.test(raw)) {
+    return tr(raw)
+  }
+  return raw
+}
+
+export function TunnelSyncSection() {
+  const hostData = signal<HostStatusResponse | null>(null)
+  const peerStatus = signal<SyncPeerStatus | null>(null)
+  const devices = signal<SyncHostDeviceView[]>([])
+  const cloudflaredStatus = signal<ToolchainKindStatus | null>(null)
+  const busy = signal(false)
+  const errorMsg = signal<string | null>(null)
+
+  // Host configuration draft
+  const tunnelMode = signal<SyncTunnelConfig['mode']>('quick')
+  const hostPort = signal('48632')
+  const hostPublicUrl = signal('')
+  const hostTunnelToken = signal('')
+  const enableConsentOpen = signal(false)
+
+  // Device management
+  const renamingDeviceId = signal<string | null>(null)
+  const renameDraft = signal('')
+  const pendingRevokeDevice = signal<SyncHostDeviceView | null>(null)
+
+  // Peer pairing & transfer
+  const pairFormOpen = signal(false)
+  const pairingPayload = signal('')
+  const peerDeviceName = signal('')
+  const peerRequestWrite = signal(false)
+  const peerIncrementOpen = signal(false)
+  const peerOverwriteOpen = signal(false)
+  const peerForgetOpen = signal(false)
+
+  let hydrated = false
+  let hostDraftHydrated = false
+  let stopChanged: (() => void) | null = null
+  let stopToolchain: (() => void) | null = null
+
+  const refresh = async () => {
+    if (coreStatus().state !== 'ready') return
+    try {
+      const client = createTunnelSyncClient()
+      const [hStatus, pStatus, devRes, tcRes] = await Promise.all([
+        client.hostStatus().catch(() => null),
+        client.peerStatus().catch(() => null),
+        client.devices().catch(() => ({ devices: [] as SyncHostDeviceView[] })),
+        createToolchainClient()
+          .getStatus()
+          .catch(() => null)
+      ])
+      if (hStatus) {
+        hostData.set(hStatus)
+        if (!hostDraftHydrated) {
+          hostDraftHydrated = true
+          if (hStatus.status.configuredPort) {
+            hostPort.set(String(hStatus.status.configuredPort))
+          }
+          if (hStatus.status.configuredPort || hStatus.status.enabled) {
+            tunnelMode.set(hStatus.status.tunnelConfig.mode)
+            hostPublicUrl.set(hStatus.status.tunnelConfig.publicUrl)
+          }
+        }
+      }
+      if (pStatus) peerStatus.set(pStatus)
+      devices.set(devRes.devices ?? [])
+      cloudflaredStatus.set(tcRes?.cloudflared ?? null)
+    } catch (err) {
+      errorMsg.set(err instanceof Error ? err.message : tr('common.error.requestFailed'))
+    }
+  }
+
+  effect(() => {
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydrated) {
+      hydrated = true
+      queueMicrotask(() => {
+        stopChanged?.()
+        stopToolchain?.()
+        stopChanged = createTunnelSyncClient().onChanged(() => void refresh())
+        stopToolchain = createToolchainClient().onChanged(() => void refresh())
+        void refresh()
+      })
+    } else if (!ready) {
+      hydrated = false
+      stopChanged?.()
+      stopChanged = null
+      stopToolchain?.()
+      stopToolchain = null
+    }
+  })
+
+  const runAction = async (fn: () => Promise<unknown>): Promise<boolean> => {
+    if (busy() || coreStatus().state !== 'ready') return false
+    busy.set(true)
+    errorMsg.set(null)
+    try {
+      await fn()
+      await refresh()
+      return true
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('common.error.operationFailed')
+      errorMsg.set(resolveTunnelText(msg))
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: resolveTunnelText(msg),
+        tone: 'error'
+      })
+      return false
+    } finally {
+      busy.set(false)
+    }
+  }
+
+  const hostRunning = () => Boolean(hostData()?.status.enabled)
+  const tunnelState = () => hostData()?.status.tunnel ?? null
+  const connectionUrl = () => tunnelState()?.publicUrl ?? ''
+  const canShareConnection = () =>
+    hostRunning() &&
+    Boolean(connectionUrl()) &&
+    (tunnelState()?.phase === 'connected' || tunnelState()?.phase === 'external')
+
+  const activePairing = () => {
+    const p = hostData()?.pairing ?? null
+    return p && p.expiresAt > Date.now() ? p : null
+  }
+
+  const peerTransferring = () => {
+    const phase = peerStatus()?.phase
+    return (
+      phase === 'pairing' ||
+      phase === 'preparing' ||
+      phase === 'downloading' ||
+      phase === 'verifying' ||
+      phase === 'importing'
+    )
+  }
+
+  const confirmEnableHost = async () => {
+    const parsedPort = Number(hostPort().trim())
+    if (
+      !hostPort().trim() ||
+      !Number.isInteger(parsedPort) ||
+      parsedPort < 1 ||
+      parsedPort > 65535
+    ) {
+      errorMsg.set('Port must be an integer between 1 and 65535.')
+      return
+    }
+    const mode = tunnelMode()
+    const ok = await runAction(() =>
+      createTunnelSyncClient().setEnabled(
+        true,
+        parsedPort,
+        true,
+        {
+          mode,
+          publicUrl: mode === 'quick' ? '' : hostPublicUrl().trim(),
+          token: mode === 'named' ? hostTunnelToken().trim() || undefined : undefined
+        },
+        true
+      )
+    )
+    if (ok) {
+      enableConsentOpen.set(false)
+      hostTunnelToken.set('')
+      pushToast({ title: tr('sync.tunnel.enable'), tone: 'success' })
+    }
+  }
+
+  const copyPairingJson = () => {
+    const pairing = activePairing()
+    if (!pairing || !canShareConnection()) return
+    const payload = JSON.stringify({ hostUrl: connectionUrl(), ...pairing })
+    void Clipboard.writeText(payload)
+    pushToast({ title: tr('sync.tunnel.copied'), tone: 'success', durationMs: 1800 })
+  }
+
+  const submitPairPeer = async () => {
+    const raw = pairingPayload().trim()
+    const name = peerDeviceName().trim()
+    if (!raw || !name) {
+      errorMsg.set('Pairing payload JSON and device name are required.')
+      return
+    }
+    let parsed: { hostUrl?: unknown; hostId?: unknown; code?: unknown }
+    try {
+      parsed = JSON.parse(raw) as { hostUrl?: unknown; hostId?: unknown; code?: unknown }
+    } catch {
+      errorMsg.set('Invalid pairing payload JSON.')
+      return
+    }
+    if (
+      typeof parsed.hostUrl !== 'string' ||
+      typeof parsed.hostId !== 'string' ||
+      typeof parsed.code !== 'string'
+    ) {
+      errorMsg.set('Pairing payload must include hostUrl, hostId, and code.')
+      return
+    }
+    const ok = await runAction(() =>
+      createTunnelSyncClient().pair({
+        hostUrl: parsed.hostUrl as string,
+        hostId: parsed.hostId as string,
+        code: parsed.code as string,
+        deviceName: name,
+        bidirectional: peerRequestWrite()
+      })
+    )
+    if (ok) {
+      pairingPayload.set('')
+      peerRequestWrite.set(false)
+      pairFormOpen.set(false)
+      pushToast({ title: tr('sync.tunnel.pair'), tone: 'success' })
+    }
+  }
+
+  const activeDeviceCount = () => devices().filter((d) => !d.revoked).length
+
+  return (
+    <SettingsSectionCard
+      title={tr('sync.tunnel.title')}
+      description="Direct device-to-device synchronization via Tunnel Sync (host pairing, authorized devices, and transfer status)."
+      action={
+        <View class="flex-row items-center gap-2">
+          <Badge
+            label={`cloudflared: ${tr(`settings.toolchains.availability.${cloudflaredStatus()?.availability ?? 'unconfigured'}`)}`}
+            variant={cloudflaredStatus()?.availability === 'ready' ? 'success' : 'outline'}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            icon="refresh-cw"
+            loading={busy()}
+            label={tr('mcp.tools.refresh')}
+            onPress={() => void refresh()}
+          />
+        </View>
+      }
+    >
+      <If when={Boolean(errorMsg())}>
+        <InlineError message={errorMsg()!} />
+      </If>
+
+      {/* Host Role */}
+      <View
+        testID="tunnel-sync-host-section"
+        class="rounded-lg border border-border bg-background p-3 gap-3"
+      >
+        <View class="flex-row items-center justify-between gap-2 flex-wrap">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <View class="flex-row items-center gap-2 flex-wrap">
+              <Text class="text-sm font-medium text-foreground">{tr('sync.tunnel.host')}</Text>
+              <StatusPill
+                status={
+                  hostRunning()
+                    ? tunnelState()?.phase === 'connected' || tunnelState()?.phase === 'external'
+                      ? 'connected'
+                      : tunnelState()?.phase === 'failed'
+                        ? 'error'
+                        : 'connecting'
+                    : 'idle'
+                }
+                label={tr(`sync.tunnel.connector.${tunnelState()?.phase ?? 'stopped'}`)}
+              />
+              <Badge
+                label={`${tr('sync.tunnel.devices')}: ${activeDeviceCount()}`}
+                variant="secondary"
+              />
+            </View>
+            <If when={canShareConnection()}>
+              <Text class="text-xs font-mono text-muted-foreground truncate">
+                {connectionUrl()}
+              </Text>
+            </If>
+          </View>
+          <View class="flex-row items-center gap-1.5 shrink-0">
+            <If when={hostRunning()}>
+              <Button
+                variant="outline"
+                size="sm"
+                icon="refresh-cw"
+                disabled={busy()}
+                label="Publish Snapshot"
+                onPress={() => void runAction(() => createTunnelSyncClient().publish())}
+              />
+              <Button
+                testID="tunnel-host-disable-btn"
+                variant="outline"
+                size="sm"
+                disabled={busy()}
+                label={tr('sync.tunnel.disable')}
+                onPress={() => void runAction(() => createTunnelSyncClient().setEnabled(false))}
+              />
+            </If>
+            <If when={!hostRunning()}>
+              <Button
+                testID="tunnel-host-enable-btn"
+                variant="primary"
+                size="sm"
+                disabled={
+                  busy() ||
+                  (tunnelMode() !== 'external' && cloudflaredStatus()?.availability !== 'ready')
+                }
+                label={tr('sync.tunnel.enable')}
+                onPress={() => {
+                  errorMsg.set(null)
+                  enableConsentOpen.set(true)
+                }}
+              />
+            </If>
+          </View>
+        </View>
+
+        <If when={!hostRunning()}>
+          <View class="gap-2.5 pt-2 border-t border-border/60">
+            <Tabs
+              value={tunnelMode()}
+              items={[
+                { id: 'quick', label: tr('sync.tunnel.modes.quick') },
+                { id: 'named', label: tr('sync.tunnel.modes.named') },
+                { id: 'external', label: tr('sync.tunnel.modes.external') }
+              ]}
+              onChange={(id) => {
+                if (id === 'quick' || id === 'named' || id === 'external') tunnelMode.set(id)
+              }}
+            />
+            <If when={tunnelMode() !== 'quick'}>
+              <View class="flex-row gap-2 flex-wrap">
+                <Input
+                  label={tr('sync.tunnel.publicUrl')}
+                  value={hostPublicUrl()}
+                  placeholder="https://sync.example.com"
+                  class="flex-1 min-w-44"
+                  onChange={(v) => hostPublicUrl.set(v)}
+                />
+                <If when={tunnelMode() === 'named'}>
+                  <Input
+                    label={tr('sync.tunnel.tunnelToken')}
+                    masked
+                    value={hostTunnelToken()}
+                    placeholder={
+                      hostData()?.status.hasTunnelToken ? tr('sync.tunnel.tokenSaved') : ''
+                    }
+                    class="flex-1 min-w-44"
+                    onChange={(v) => hostTunnelToken.set(v)}
+                  />
+                </If>
+              </View>
+            </If>
+            <View class="w-36">
+              <Input
+                label={tr('sync.tunnel.port')}
+                value={hostPort()}
+                onChange={(v) => hostPort.set(v)}
+              />
+            </View>
+          </View>
+        </If>
+
+        <If when={hostRunning()}>
+          <If when={Boolean(tunnelState()?.error)}>
+            <InlineError message={resolveTunnelText(tunnelState()!.error)} />
+          </If>
+
+          <View class="gap-2 pt-2 border-t border-border/60">
+            <View class="flex-row items-center justify-between gap-2 flex-wrap">
+              <Text class="text-xs font-medium text-foreground">
+                {tr('sync.tunnel.pairingCode')}
+              </Text>
+              <Button
+                testID="tunnel-create-code-btn"
+                variant="outline"
+                size="sm"
+                icon="key"
+                disabled={busy() || !canShareConnection()}
+                label={
+                  activePairing()
+                    ? tr('sync.tunnel.newConnection')
+                    : tr('sync.tunnel.createConnection')
+                }
+                onPress={() => void runAction(() => createTunnelSyncClient().createCode())}
+              />
+            </View>
+
+            <If when={Boolean(activePairing()) && canShareConnection()}>
+              <View class="rounded-md border border-border bg-card p-2.5 gap-1.5">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-sm font-mono font-semibold text-foreground">
+                    {activePairing()!.code}
+                  </Text>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    icon="copy"
+                    label={tr('sync.tunnel.copyConnection')}
+                    onPress={copyPairingJson}
+                  />
+                </View>
+                <Text class="text-xs font-mono text-muted-foreground">
+                  {connectionUrl()} · expires{' '}
+                  {new Date(activePairing()!.expiresAt).toLocaleTimeString()}
+                </Text>
+              </View>
+            </If>
+          </View>
+
+          {/* Paired Devices List */}
+          <View class="gap-2 pt-2 border-t border-border/60">
+            <Text class="text-xs font-medium text-foreground">
+              {tr('sync.tunnel.devices')} ({activeDeviceCount()})
+            </Text>
+            <If when={devices().length === 0}>
+              <Text class="text-xs text-muted-foreground">No paired devices yet.</Text>
+            </If>
+            <Each of={devices()}>
+              {(dev) => (
+                <View
+                  testID={`tunnel-device-${dev().deviceId}`}
+                  class="rounded-md border border-border bg-card p-2.5 gap-2"
+                >
+                  <If when={renamingDeviceId() === dev().deviceId}>
+                    <View class="flex-row items-center gap-2">
+                      <Input
+                        value={renameDraft()}
+                        class="flex-1"
+                        onChange={(v) => renameDraft.set(v)}
+                      />
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={busy() || !renameDraft().trim()}
+                        label={tr('common.save')}
+                        onPress={() =>
+                          void runAction(async () => {
+                            await createTunnelSyncClient().rename(
+                              dev().deviceId,
+                              renameDraft().trim()
+                            )
+                            renamingDeviceId.set(null)
+                          })
+                        }
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        label={tr('common.cancel')}
+                        onPress={() => renamingDeviceId.set(null)}
+                      />
+                    </View>
+                  </If>
+                  <If when={renamingDeviceId() !== dev().deviceId}>
+                    <View class="flex-row items-center justify-between gap-2 flex-wrap">
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <View class="flex-row items-center gap-1.5 flex-wrap">
+                          <Text class="text-xs font-medium text-foreground">{dev().name}</Text>
+                          <If when={dev().revoked}>
+                            <Badge label={tr('sync.tunnel.revoked')} variant="destructive" />
+                          </If>
+                          <If when={!dev().revoked}>
+                            <Badge
+                              label={
+                                dev().writable
+                                  ? tr('sync.tunnel.writeAllowed')
+                                  : tr('sync.tunnel.readOnly')
+                              }
+                              variant={dev().writable ? 'info' : 'outline'}
+                            />
+                          </If>
+                        </View>
+                        <Text class="text-xs text-muted-foreground">
+                          {dev().lastSeenAt
+                            ? `Last seen: ${new Date(dev().lastSeenAt!).toLocaleString()}`
+                            : 'Never seen'}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-1 shrink-0">
+                        <If when={!dev().revoked && dev().requestedWrite}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={busy() || !hostData()?.status.allowWrites}
+                            label={
+                              dev().writable
+                                ? tr('sync.tunnel.removeWrite')
+                                : tr('sync.tunnel.allowWrite')
+                            }
+                            onPress={() =>
+                              void runAction(() =>
+                                createTunnelSyncClient().setDeviceWritable(
+                                  dev().deviceId,
+                                  !dev().writable
+                                )
+                              )
+                            }
+                          />
+                        </If>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy()}
+                          label={tr('sync.tunnel.rename')}
+                          onPress={() => {
+                            renamingDeviceId.set(dev().deviceId)
+                            renameDraft.set(dev().name)
+                          }}
+                        />
+                        <If when={!dev().revoked}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy()}
+                            label={tr('sync.tunnel.revoke')}
+                            onPress={() => pendingRevokeDevice.set(dev())}
+                          />
+                        </If>
+                      </View>
+                    </View>
+                  </If>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+      </View>
+
+      {/* Peer / Client Role */}
+      <View
+        testID="tunnel-sync-peer-section"
+        class="rounded-lg border border-border bg-background p-3 gap-3"
+      >
+        <View class="flex-row items-center justify-between gap-2 flex-wrap">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <View class="flex-row items-center gap-2 flex-wrap">
+              <Text class="text-sm font-medium text-foreground">{tr('sync.tunnel.peer')}</Text>
+              <StatusPill
+                status={
+                  peerStatus()?.paired
+                    ? peerStatus()?.phase === 'failed'
+                      ? 'error'
+                      : peerTransferring()
+                        ? 'connecting'
+                        : 'connected'
+                    : 'idle'
+                }
+                label={
+                  peerStatus()?.paired
+                    ? tr(`sync.tunnel.phase.${peerStatus()!.phase}`)
+                    : 'Not paired'
+                }
+              />
+            </View>
+            <If when={Boolean(peerStatus()?.paired)}>
+              <Text class="text-xs font-mono text-muted-foreground truncate">
+                {peerStatus()!.hostUrl} ({peerStatus()!.deviceName})
+              </Text>
+            </If>
+          </View>
+
+          <View class="flex-row items-center gap-1.5 shrink-0">
+            <If when={!peerStatus()?.paired}>
+              <Button
+                testID="tunnel-peer-pair-toggle-btn"
+                variant="outline"
+                size="sm"
+                icon="link"
+                disabled={busy() || peerTransferring()}
+                label={tr('sync.tunnel.pair')}
+                onPress={() => pairFormOpen.update((v) => !v)}
+              />
+            </If>
+            <If when={Boolean(peerStatus()?.paired)}>
+              <Button
+                testID="tunnel-peer-sync-now-btn"
+                variant="primary"
+                size="sm"
+                icon="refresh-cw"
+                disabled={busy() || peerTransferring()}
+                label={tr('sync.tunnel.pull')}
+                onPress={() => void runAction(() => createTunnelSyncClient().syncNow())}
+              />
+              <If when={peerTransferring()}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={peerStatus()?.phase === 'importing'}
+                  label={tr('common.cancel')}
+                  onPress={() => void runAction(() => createTunnelSyncClient().cancel())}
+                />
+              </If>
+            </If>
+          </View>
+        </View>
+
+        <If when={!peerStatus()?.paired && pairFormOpen()}>
+          <View class="gap-2.5 pt-2 border-t border-border/60">
+            <TextArea
+              label={tr('sync.tunnel.pairingPayload')}
+              value={pairingPayload()}
+              placeholder='{"hostUrl":"https://...","hostId":"...","code":"..."}'
+              minHeight={68}
+              onChange={(v) => pairingPayload.set(v)}
+            />
+            <View class="flex-row items-end gap-2">
+              <Input
+                label={tr('sync.tunnel.deviceName')}
+                value={peerDeviceName()}
+                placeholder="My MacBook"
+                class="flex-1"
+                onChange={(v) => peerDeviceName.set(v)}
+              />
+              <Button
+                variant="primary"
+                size="md"
+                loading={busy()}
+                disabled={!pairingPayload().trim() || !peerDeviceName().trim()}
+                label={tr('sync.tunnel.confirmConnect')}
+                onPress={() => void submitPairPeer()}
+              />
+            </View>
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-xs text-muted-foreground">{tr('sync.tunnel.requestWrite')}</Text>
+              <Switch
+                checked={peerRequestWrite()}
+                disabled={busy()}
+                onChange={(v) => peerRequestWrite.set(v)}
+              />
+            </View>
+          </View>
+        </If>
+
+        <If when={Boolean(peerStatus()?.paired)}>
+          <View class="gap-2 pt-2 border-t border-border/60">
+            <If when={Boolean(peerStatus()?.requestedWrite)}>
+              <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-1">
+                  <Text class="text-xs font-medium text-foreground">
+                    {tr('sync.tunnel.automatic')}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {tr('sync.tunnel.automaticHelp')}
+                  </Text>
+                </View>
+                <Switch
+                  checked={Boolean(peerStatus()?.automatic?.enabled)}
+                  disabled={busy() || peerTransferring()}
+                  onChange={(enabled) =>
+                    void runAction(() => createTunnelSyncClient().setAutomatic(enabled))
+                  }
+                />
+              </View>
+            </If>
+
+            <If when={peerTransferring() && (peerStatus()?.total ?? 0) > 0}>
+              <Text class="text-xs text-muted-foreground">
+                Transferring: {formatMib(peerStatus()!.received)} / {formatMib(peerStatus()!.total)}
+              </Text>
+            </If>
+
+            <If when={Boolean(peerStatus()?.lastSuccessAt)}>
+              <Text class="text-xs text-muted-foreground">
+                Last sync: {new Date(peerStatus()!.lastSuccessAt!).toLocaleString()}
+              </Text>
+            </If>
+
+            <If when={Boolean(peerStatus()?.error)}>
+              <InlineError message={resolveTunnelText(peerStatus()!.error)} />
+            </If>
+
+            <View class="flex-row items-center gap-2 flex-wrap pt-1">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy() || peerTransferring()}
+                label={tr('sync.tunnel.importFullBackup')}
+                onPress={() => peerIncrementOpen.set(true)}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy() || peerTransferring()}
+                label={tr('sync.tunnel.overwrite')}
+                onPress={() => peerOverwriteOpen.set(true)}
+              />
+              <Button
+                testID="tunnel-peer-forget-btn"
+                variant="destructive"
+                size="sm"
+                icon="trash-2"
+                disabled={busy() || peerTransferring()}
+                label={tr('sync.tunnel.forget')}
+                onPress={() => peerForgetOpen.set(true)}
+              />
+            </View>
+          </View>
+        </If>
+      </View>
+
+      <ConfirmDialog
+        open={enableConsentOpen()}
+        title={tr('sync.tunnel.enable')}
+        description={tr('sync.tunnel.consent')}
+        confirmLabel={tr('sync.tunnel.enable')}
+        cancelLabel={tr('common.cancel')}
+        loading={busy()}
+        onConfirm={() => void confirmEnableHost()}
+        onCancel={() => {
+          if (!busy()) enableConsentOpen.set(false)
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingRevokeDevice())}
+        title={tr('sync.tunnel.revoke')}
+        description={
+          pendingRevokeDevice() ? `Revoke sync access for "${pendingRevokeDevice()!.name}"?` : ''
+        }
+        confirmLabel={tr('sync.tunnel.revoke')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={busy()}
+        onConfirm={() => {
+          const dev = pendingRevokeDevice()
+          if (!dev) return
+          void runAction(() => createTunnelSyncClient().revoke(dev.deviceId)).then((ok) => {
+            if (ok) pendingRevokeDevice.set(null)
+          })
+        }}
+        onCancel={() => {
+          if (!busy()) pendingRevokeDevice.set(null)
+        }}
+      />
+
+      <ConfirmDialog
+        open={peerIncrementOpen()}
+        title={tr('sync.tunnel.importFullBackup')}
+        description={tr('sync.tunnel.fullBackupWarning')}
+        confirmLabel={tr('common.confirm')}
+        cancelLabel={tr('common.cancel')}
+        loading={busy()}
+        onConfirm={() =>
+          void runAction(() => createTunnelSyncClient().pull('increment')).then((ok) => {
+            if (ok) peerIncrementOpen.set(false)
+          })
+        }
+        onCancel={() => {
+          if (!busy()) peerIncrementOpen.set(false)
+        }}
+      />
+
+      <ConfirmDialog
+        open={peerOverwriteOpen()}
+        title={tr('sync.tunnel.overwrite')}
+        description={tr('sync.tunnel.overwriteWarning')}
+        confirmLabel={tr('sync.tunnel.overwrite')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={busy()}
+        onConfirm={() =>
+          void runAction(() => createTunnelSyncClient().pull('overwrite', true)).then((ok) => {
+            if (ok) peerOverwriteOpen.set(false)
+          })
+        }
+        onCancel={() => {
+          if (!busy()) peerOverwriteOpen.set(false)
+        }}
+      />
+
+      <ConfirmDialog
+        open={peerForgetOpen()}
+        title={tr('sync.tunnel.forget')}
+        description="Unpair from this remote sync host? You can re-pair later with a new code."
+        confirmLabel={tr('sync.tunnel.forget')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={busy()}
+        onConfirm={() =>
+          void runAction(() => createTunnelSyncClient().forget()).then((ok) => {
+            if (ok) peerForgetOpen.set(false)
+          })
+        }
+        onCancel={() => {
+          if (!busy()) peerForgetOpen.set(false)
+        }}
+      />
+    </SettingsSectionCard>
+  )
+}

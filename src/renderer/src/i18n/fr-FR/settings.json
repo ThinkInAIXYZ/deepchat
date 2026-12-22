@@ -3040,7 +3040,8 @@
     "personaEvolutionDescription": "Laissez la réflexion proposer des modèles de soi mis à jour sous forme de brouillons à approuver. Indépendant de la mémoire ; désactivé par défaut.",
     "personaEvolutionWarning": "Les personas distillées peuvent dériver ou amplifier les biais des conversations passées. Chaque changement nécessite votre approbation explicite — jamais de mise à jour silencieuse.",
     "memoryManageLink": "Gérer dans les paramètres Mémoire →",
-    "memoryManageLinkHint": "La récupération, les modèles, le budget d’injection et l’évolution de la persona se trouvent tous sur la page des paramètres Mémoire."
+    "memoryManageLinkHint": "La récupération, les modèles, le budget d’injection et l’évolution de la persona se trouvent tous sur la page des paramètres Mémoire.",
+    "modelIncompatibleHint": "Le modèle sélectionné est indisponible ou incompatible avec ce rôle. Choisissez un modèle compatible ou effacez la sélection."
   },
   "plugins": {
     "title": "Plugins",

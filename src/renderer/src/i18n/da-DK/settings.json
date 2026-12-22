@@ -3040,7 +3040,8 @@
     "personaEvolutionDescription": "Lad refleksion foreslå opdaterede selvmodeller som kladder til din godkendelse. Uafhængig af hukommelse; slået fra som standard.",
     "personaEvolutionWarning": "Destillerede personaer kan drive eller forstærke bias fra tidligere chats. Hver ændring kræver din udtrykkelige godkendelse — den opdateres aldrig i stilhed.",
     "memoryManageLink": "Administrer i Hukommelse-indstillinger →",
-    "memoryManageLinkHint": "Genfinding, modeller, injektionsbudget og persona-udvikling findes alle på siden Hukommelse-indstillinger."
+    "memoryManageLinkHint": "Genfinding, modeller, injektionsbudget og persona-udvikling findes alle på siden Hukommelse-indstillinger.",
+    "modelIncompatibleHint": "Den valgte model er utilgængelig eller inkompatibel med denne rolle. Vælg en kompatibel model eller ryd den."
   },
   "plugins": {
     "title": "Plugins",

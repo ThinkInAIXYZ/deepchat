@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Lascia che la riflessione proponga modelli di sé aggiornati come bozze da approvare. Indipendente dalla memoria; disattivata per impostazione predefinita.",
     "personaEvolutionWarning": "Le persone distillate possono andare alla deriva o amplificare i bias delle chat passate. Ogni modifica richiede la tua approvazione esplicita — non si aggiorna mai in silenzio.",
     "memoryManageLink": "Gestisci nelle impostazioni Memoria →",
-    "memoryManageLinkHint": "Recupero, modelli, budget di iniezione ed evoluzione della persona si trovano tutti nella pagina delle impostazioni Memoria."
+    "memoryManageLinkHint": "Recupero, modelli, budget di iniezione ed evoluzione della persona si trovano tutti nella pagina delle impostazioni Memoria.",
+    "modelIncompatibleHint": "Il modello selezionato non è disponibile o non è compatibile con questo ruolo. Scegli un modello compatibile o cancellalo."
   },
   "notificationsHooks": {
     "title": "Hooks",

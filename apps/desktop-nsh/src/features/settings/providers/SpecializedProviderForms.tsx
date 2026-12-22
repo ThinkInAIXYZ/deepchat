@@ -5,11 +5,13 @@ import {
   createOAuthClient,
   createProviderClient
 } from '../../../api'
-import { Badge, Button, Input, pushToast, Select, StatusPill, tr } from '../../../ui'
+import { loadModelCatalog } from '../../../stores/modelCatalogStore'
+import { Badge, Button, InlineError, Input, pushToast, Select, StatusPill, tr } from '../../../ui'
 
 export interface SpecializedProviderFormProps {
   providerId: string
   apiType: string
+  onAuthChanged?: () => void
 }
 
 export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
@@ -28,7 +30,16 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
 
   const chatGptConnected = signal(false)
   const chatGptAccount = signal<string | null>(null)
+  const chatGptBusy = signal(false)
   const grokConnected = signal(false)
+  const grokBusy = signal(false)
+
+  // GitHub Copilot OAuth state (H10)
+  const copilotConnected = signal(false)
+  const copilotLoggingIn = signal(false)
+  const copilotDisconnecting = signal(false)
+  const copilotClientId = signal('')
+  const copilotFeedback = signal<{ ok: boolean; message: string } | null>(null)
 
   const isOllama = () => props.apiType === 'ollama' || props.providerId === 'ollama'
   const isAzure = () => props.apiType === 'azure' || props.providerId.includes('azure')
@@ -52,6 +63,19 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
     offPull = null
   })
 
+  const refreshCopilotStatus = async (pid: string) => {
+    if (coreStatus().state !== 'ready') return
+    try {
+      const providers = await createProviderClient().getProviders()
+      if (props.providerId !== pid) return
+      const current = providers.find((p) => p.id === pid)
+      copilotConnected.set(Boolean(current?.apiKey?.trim()))
+      copilotClientId.set(current?.copilotClientId ?? '')
+    } catch {
+      // ignore
+    }
+  }
+
   effect(() => {
     const pid = props.providerId
     if (coreStatus().state !== 'ready') return
@@ -69,6 +93,10 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
             chatGptAccount.set(st.email ?? null)
           })
           .catch(() => {})
+      }
+      if (pid === 'github-copilot') {
+        copilotFeedback.set(null)
+        void refreshCopilotStatus(pid)
       }
       if (pid === 'grok' || pid === 'xai') {
         void createOAuthClient()
@@ -114,6 +142,85 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
     }
   }
 
+  const startCopilotDeviceFlow = async () => {
+    if (copilotLoggingIn() || copilotDisconnecting()) return
+    if (coreStatus().state !== 'ready') {
+      copilotFeedback.set({ ok: false, message: tr('common.error.requestFailed') })
+      return
+    }
+    const pid = props.providerId
+    copilotLoggingIn.set(true)
+    copilotFeedback.set(null)
+    try {
+      const success = await createOAuthClient().startGitHubCopilotDeviceFlowLogin(pid)
+      await refreshCopilotStatus(pid)
+      if (success) {
+        copilotConnected.set(true)
+        copilotFeedback.set({
+          ok: true,
+          message: tr('settings.provider.loginSuccess')
+        })
+        pushToast({
+          title: tr('settings.provider.loginSuccess'),
+          tone: 'success',
+          durationMs: 2200
+        })
+        void loadModelCatalog()
+        props.onAuthChanged?.()
+      } else {
+        // Explicit cancellation or incomplete flow: never report false success
+        copilotFeedback.set({
+          ok: false,
+          message: tr('settings.provider.loginFailed')
+        })
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('settings.provider.loginFailed')
+      await refreshCopilotStatus(pid)
+      copilotFeedback.set({ ok: false, message: msg })
+      pushToast({
+        title: tr('settings.provider.loginFailed'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      copilotLoggingIn.set(false)
+    }
+  }
+
+  const disconnectCopilot = async () => {
+    if (copilotLoggingIn() || copilotDisconnecting() || coreStatus().state !== 'ready') return
+    const pid = props.providerId
+    copilotDisconnecting.set(true)
+    copilotFeedback.set(null)
+    try {
+      await createProviderClient().updateProviderAtomic(pid, { apiKey: '' })
+      copilotConnected.set(false)
+      void loadModelCatalog()
+      props.onAuthChanged?.()
+      pushToast({ title: tr('common.saved'), tone: 'success', durationMs: 1800 })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('common.error.operationFailed')
+      copilotFeedback.set({ ok: false, message: msg })
+      pushToast({ title: tr('common.error.operationFailed'), description: msg, tone: 'error' })
+    } finally {
+      copilotDisconnecting.set(false)
+    }
+  }
+
+  const saveCopilotClientId = async () => {
+    if (coreStatus().state !== 'ready') return
+    try {
+      await createProviderClient().updateProviderAtomic(props.providerId, {
+        copilotClientId: copilotClientId().trim()
+      })
+      pushToast({ title: tr('common.saved'), tone: 'success', durationMs: 1600 })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('common.error.operationFailed')
+      copilotFeedback.set({ ok: false, message: msg })
+    }
+  }
+
   return (
     <View class="gap-3">
       <If when={isOllama()}>
@@ -150,6 +257,13 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
                     .pullOllamaModels(props.providerId, name)
                     .then(() =>
                       pushToast({ title: `Pulled ${name}`, tone: 'success', durationMs: 2200 })
+                    )
+                    .catch((err) =>
+                      pushToast({
+                        title: tr('common.error.operationFailed'),
+                        description: err instanceof Error ? err.message : String(err),
+                        tone: 'error'
+                      })
                     )
                 }
               }}
@@ -189,10 +303,19 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
               size="md"
               label={tr('common.save')}
               onPress={() => {
-                if (coreStatus().state === 'ready') {
-                  void createConfigClient().setAzureApiVersion(azureApiVersion())
-                }
-                pushToast({ title: tr('common.save'), tone: 'success', durationMs: 1800 })
+                if (coreStatus().state !== 'ready') return
+                void createConfigClient()
+                  .setAzureApiVersion(azureApiVersion())
+                  .then(() =>
+                    pushToast({ title: tr('common.saved'), tone: 'success', durationMs: 1800 })
+                  )
+                  .catch((err) =>
+                    pushToast({
+                      title: tr('common.error.operationFailed'),
+                      description: err instanceof Error ? err.message : String(err),
+                      tone: 'error'
+                    })
+                  )
               }}
             />
           </View>
@@ -227,16 +350,25 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
               size="sm"
               label={tr('common.save')}
               onPress={() => {
-                if (coreStatus().state === 'ready') {
-                  void createConfigClient().setAwsBedrockCredential({
+                if (coreStatus().state !== 'ready') return
+                void createConfigClient()
+                  .setAwsBedrockCredential({
                     region: bedrockRegion(),
                     accessKeyId: bedrockAccessKey(),
                     secretAccessKey: bedrockSecretKey()
                   })
-                }
-                bedrockAccessKey.set('')
-                bedrockSecretKey.set('')
-                pushToast({ title: tr('common.save'), tone: 'success', durationMs: 2000 })
+                  .then(() => {
+                    bedrockAccessKey.set('')
+                    bedrockSecretKey.set('')
+                    pushToast({ title: tr('common.saved'), tone: 'success', durationMs: 2000 })
+                  })
+                  .catch((err) =>
+                    pushToast({
+                      title: tr('common.error.operationFailed'),
+                      description: err instanceof Error ? err.message : String(err),
+                      tone: 'error'
+                    })
+                  )
               }}
             />
           </View>
@@ -259,14 +391,16 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
               if (!val) return
               geminiHarassment.set(val)
               if (coreStatus().state === 'ready') {
-                void createConfigClient().setGeminiSafety(
-                  'HARM_CATEGORY_HARASSMENT',
-                  val as
-                    | 'BLOCK_NONE'
-                    | 'BLOCK_ONLY_HIGH'
-                    | 'BLOCK_MEDIUM_AND_ABOVE'
-                    | 'BLOCK_LOW_AND_ABOVE'
-                )
+                void createConfigClient()
+                  .setGeminiSafety(
+                    'HARM_CATEGORY_HARASSMENT',
+                    val as
+                      | 'BLOCK_NONE'
+                      | 'BLOCK_ONLY_HIGH'
+                      | 'BLOCK_MEDIUM_AND_ABOVE'
+                      | 'BLOCK_LOW_AND_ABOVE'
+                  )
+                  .catch(() => {})
               }
             }}
           />
@@ -298,12 +432,22 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
               size="sm"
               label={tr('common.save')}
               onPress={() => {
-                if (coreStatus().state === 'ready') {
-                  void createConfigClient().updateVoiceAIConfig({
+                if (coreStatus().state !== 'ready') return
+                void createConfigClient()
+                  .updateVoiceAIConfig({
                     audioFormat: voiceAiFormat(),
                     language: voiceAiLanguage()
                   })
-                }
+                  .then(() =>
+                    pushToast({ title: tr('common.saved'), tone: 'success', durationMs: 1800 })
+                  )
+                  .catch((err) =>
+                    pushToast({
+                      title: tr('common.error.operationFailed'),
+                      description: err instanceof Error ? err.message : String(err),
+                      tone: 'error'
+                    })
+                  )
               }}
             />
           </View>
@@ -329,26 +473,50 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
                 variant="outline"
                 size="sm"
                 icon="external-link"
+                loading={chatGptBusy()}
                 label={tr('settings.mcp.enterpriseProfiles.signIn')}
                 onPress={() => {
-                  if (coreStatus().state === 'ready') {
-                    void createOAuthClient()
-                      .startChatGPTLogin({ requestPlanConsent: true })
-                      .then((st) => chatGptConnected.set(st.state === 'authenticated'))
-                  }
+                  if (chatGptBusy() || coreStatus().state !== 'ready') return
+                  chatGptBusy.set(true)
+                  void createOAuthClient()
+                    .startChatGPTLogin({ requestPlanConsent: true })
+                    .then((st) => {
+                      chatGptConnected.set(st.state === 'authenticated')
+                      chatGptAccount.set(st.email ?? null)
+                    })
+                    .catch((err) =>
+                      pushToast({
+                        title: tr('settings.provider.loginFailed'),
+                        description: err instanceof Error ? err.message : String(err),
+                        tone: 'error'
+                      })
+                    )
+                    .finally(() => chatGptBusy.set(false))
                 }}
               />
               <If when={chatGptConnected()}>
                 <Button
                   variant="ghost"
                   size="sm"
+                  disabled={chatGptBusy()}
                   label={tr('settings.mcp.enterpriseProfiles.signOut')}
                   onPress={() => {
-                    if (coreStatus().state === 'ready') {
-                      void createOAuthClient()
-                        .logoutChatGPT()
-                        .then(() => chatGptConnected.set(false))
-                    }
+                    if (chatGptBusy() || coreStatus().state !== 'ready') return
+                    chatGptBusy.set(true)
+                    void createOAuthClient()
+                      .logoutChatGPT()
+                      .then(() => {
+                        chatGptConnected.set(false)
+                        chatGptAccount.set(null)
+                      })
+                      .catch((err) =>
+                        pushToast({
+                          title: tr('common.error.operationFailed'),
+                          description: err instanceof Error ? err.message : String(err),
+                          tone: 'error'
+                        })
+                      )
+                      .finally(() => chatGptBusy.set(false))
                   }}
                 />
               </If>
@@ -358,19 +526,73 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
       </If>
 
       <If when={isCopilotOAuth()}>
-        <View class="rounded-lg border border-border bg-card p-4 flex-row items-center justify-between gap-2">
-          <Text class="text-xs font-semibold text-foreground">GitHub Copilot OAuth</Text>
-          <Button
-            variant="outline"
-            size="sm"
-            icon="external-link"
-            label={tr('settings.mcp.enterpriseProfiles.signIn')}
-            onPress={() => {
-              if (coreStatus().state === 'ready') {
-                void createOAuthClient().startGitHubCopilotDeviceFlowLogin(props.providerId)
-              }
-            }}
-          />
+        <View testID="copilot-oauth-card" class="rounded-lg border border-border bg-card p-4 gap-3">
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="gap-1">
+              <Text class="text-xs font-semibold text-foreground">GitHub Copilot OAuth</Text>
+              <StatusPill
+                status={copilotConnected() ? 'connected' : 'idle'}
+                label={
+                  copilotConnected()
+                    ? tr('settings.provider.enabled')
+                    : tr('settings.provider.disabled')
+                }
+              />
+            </View>
+            <View class="flex-row items-center gap-1.5">
+              <Button
+                testID="copilot-device-login-btn"
+                variant="outline"
+                size="sm"
+                icon="external-link"
+                loading={copilotLoggingIn()}
+                disabled={copilotLoggingIn() || copilotDisconnecting()}
+                label={tr('settings.mcp.enterpriseProfiles.signIn')}
+                onPress={() => void startCopilotDeviceFlow()}
+              />
+              <If when={copilotConnected()}>
+                <Button
+                  testID="copilot-disconnect-btn"
+                  variant="ghost"
+                  size="sm"
+                  loading={copilotDisconnecting()}
+                  disabled={copilotLoggingIn() || copilotDisconnecting()}
+                  label={tr('settings.mcp.enterpriseProfiles.signOut')}
+                  onPress={() => void disconnectCopilot()}
+                />
+              </If>
+            </View>
+          </View>
+
+          <View class="flex-row items-end gap-2">
+            <Input
+              label="Client ID"
+              value={copilotClientId()}
+              placeholder="GitHub OAuth App Client ID"
+              class="flex-1"
+              onChange={(v) => copilotClientId.set(v)}
+            />
+            <Button
+              variant="outline"
+              size="md"
+              label={tr('common.save')}
+              disabled={copilotLoggingIn() || copilotDisconnecting()}
+              onPress={() => void saveCopilotClientId()}
+            />
+          </View>
+
+          <If when={copilotFeedback()}>
+            {(fb) => (
+              <View testID="copilot-oauth-feedback">
+                <If when={fb().ok}>
+                  <Badge label={fb().message} variant="success" />
+                </If>
+                <If when={!fb().ok}>
+                  <InlineError message={fb().message} />
+                </If>
+              </View>
+            )}
+          </If>
         </View>
       </If>
 
@@ -389,21 +611,28 @@ export function SpecializedProviderForms(props: SpecializedProviderFormProps) {
             variant="outline"
             size="sm"
             icon="external-link"
+            loading={grokBusy()}
             label={
               grokConnected()
                 ? tr('settings.mcp.enterpriseProfiles.signOut')
                 : tr('settings.mcp.enterpriseProfiles.signIn')
             }
             onPress={() => {
-              if (coreStatus().state !== 'ready') return
+              if (grokBusy() || coreStatus().state !== 'ready') return
+              grokBusy.set(true)
               const oauth = createOAuthClient()
-              if (grokConnected()) {
-                void oauth.logoutXaiGrok().then(() => grokConnected.set(false))
-              } else {
-                void oauth
-                  .startXaiGrokDeviceLogin()
-                  .then((st) => grokConnected.set(st.authenticated))
-              }
+              const task = grokConnected()
+                ? oauth.logoutXaiGrok().then(() => grokConnected.set(false))
+                : oauth.startXaiGrokDeviceLogin().then((st) => grokConnected.set(st.authenticated))
+              void task
+                .catch((err) =>
+                  pushToast({
+                    title: tr('settings.provider.loginFailed'),
+                    description: err instanceof Error ? err.message : String(err),
+                    tone: 'error'
+                  })
+                )
+                .finally(() => grokBusy.set(false))
             }}
           />
         </View>

@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "عروض الموجّه (%{count})"
       },
       "memoryTitle": "الذاكرة طويلة المدى",
+      "modelIncompatibleHint": "النموذج المحدد غير متاح أو غير متوافق مع هذا الدور. اختر نموذجًا متوافقًا أو امسحه.",
       "modelsTitle": "الإعدادات الافتراضية للنماذج",
       "monogramPlaceholder": "مثال: WR / 研",
       "monogramText": "الأحرف المختصرة",

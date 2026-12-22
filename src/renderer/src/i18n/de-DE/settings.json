@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Lassen Sie die Reflexion aktualisierte Selbstmodelle als Entwürfe zur Freigabe vorschlagen. Unabhängig vom Speicher; standardmäßig deaktiviert.",
     "personaEvolutionWarning": "Destillierte Personas können driften oder Verzerrungen aus früheren Chats verstärken. Jede Änderung erfordert Ihre ausdrückliche Freigabe – sie wird nie still aktualisiert.",
     "memoryManageLink": "In den Gedächtnis-Einstellungen verwalten →",
-    "memoryManageLinkHint": "Abruf, Modelle, Injektionsbudget und Persona-Entwicklung befinden sich alle auf der Gedächtnis-Einstellungsseite."
+    "memoryManageLinkHint": "Abruf, Modelle, Injektionsbudget und Persona-Entwicklung befinden sich alle auf der Gedächtnis-Einstellungsseite.",
+    "modelIncompatibleHint": "Das ausgewählte Modell ist nicht verfügbar oder mit dieser Rolle inkompatibel. Wählen Sie ein kompatibles Modell oder leeren Sie die Auswahl."
   },
   "notificationsHooks": {
     "title": "Hooks",

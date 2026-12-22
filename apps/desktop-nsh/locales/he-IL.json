@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "תצוגות פרומפט (%{count})"
       },
       "memoryTitle": "זיכרון לטווח ארוך",
+      "modelIncompatibleHint": "המודל שנבחר אינו זמין או אינו תואם לתפקיד זה. בחר מודל תואם או נקה את הבחירה.",
       "modelsTitle": "ברירות מחדל למודל",
       "monogramPlaceholder": "לדוגמה: WR / 研",
       "monogramText": "מונוגרמה",

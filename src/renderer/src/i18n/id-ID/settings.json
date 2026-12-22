@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Biarkan refleksi mengusulkan model diri yang diperbarui sebagai draf untuk persetujuan Anda. Independen dari memori; nonaktif secara default.",
     "personaEvolutionWarning": "Persona hasil distilasi dapat melenceng atau memperkuat bias dari percakapan sebelumnya. Setiap perubahan memerlukan persetujuan eksplisit Anda — tidak pernah diperbarui secara diam-diam.",
     "memoryManageLink": "Kelola di pengaturan Memori →",
-    "memoryManageLinkHint": "Pengambilan, model, anggaran injeksi, dan evolusi persona semuanya ada di halaman pengaturan Memori."
+    "memoryManageLinkHint": "Pengambilan, model, anggaran injeksi, dan evolusi persona semuanya ada di halaman pengaturan Memori.",
+    "modelIncompatibleHint": "Model yang dipilih tidak tersedia atau tidak kompatibel dengan peran ini. Pilih model yang kompatibel atau kosongkan."
   },
   "notificationsHooks": {
     "title": "Kait",

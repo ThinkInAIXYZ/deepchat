@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "نماهای پرامپت (%{count})"
       },
       "memoryTitle": "حافظهٔ بلندمدت",
+      "modelIncompatibleHint": "مدل انتخاب‌شده در دسترس نیست یا با این نقش سازگار نیست. یک مدل سازگار انتخاب کنید یا آن را پاک کنید.",
       "modelsTitle": "پیش‌فرض‌های مدل",
       "monogramPlaceholder": "مثلاً: WR / 研",
       "monogramText": "حروف نشان",

@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Yansımanın güncellenmiş benlik modellerini onayınız için taslak olarak önermesine izin verin. Bellekten bağımsızdır; varsayılan olarak kapalıdır.",
     "personaEvolutionWarning": "Damıtılmış kişilikler geçmiş sohbetlerdeki önyargıları kaydırabilir veya artırabilir. Her değişiklik açık onayınızı gerektirir — asla sessizce güncellenmez.",
     "memoryManageLink": "Bellek ayarlarında yönet →",
-    "memoryManageLinkHint": "Getirme, modeller, enjeksiyon bütçesi ve persona evrimi tümü Bellek ayarları sayfasında bulunur."
+    "memoryManageLinkHint": "Getirme, modeller, enjeksiyon bütçesi ve persona evrimi tümü Bellek ayarları sayfasında bulunur.",
+    "modelIncompatibleHint": "Seçili model kullanılamıyor veya bu rolle uyumlu değil. Uyumlu bir model seçin veya temizleyin."
   },
   "notificationsHooks": {
     "title": "Kancalar",

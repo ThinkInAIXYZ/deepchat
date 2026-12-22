@@ -3040,7 +3040,8 @@
     "personaEvolutionDescription": "리플렉션이 업데이트된 자기 모델을 초안으로 제안하여 승인을 받도록 합니다. 메모리와 독립적이며 기본값은 꺼짐입니다.",
     "personaEvolutionWarning": "증류된 페르소나는 과거 대화의 편향을 표류시키거나 증폭할 수 있습니다. 모든 변경에는 명시적 승인이 필요하며 조용히 업데이트되지 않습니다.",
     "memoryManageLink": "메모리 설정에서 관리 →",
-    "memoryManageLinkHint": "검색, 모델, 주입 예산, 페르소나 진화가 모두 메모리 설정 페이지에 있습니다."
+    "memoryManageLinkHint": "검색, 모델, 주입 예산, 페르소나 진화가 모두 메모리 설정 페이지에 있습니다.",
+    "modelIncompatibleHint": "선택된 모델은 이 역할에서 사용할 수 없거나 호환되지 않습니다. 호환되는 모델을 선택하거나 지워주세요."
   },
   "plugins": {
     "title": "Plugins",

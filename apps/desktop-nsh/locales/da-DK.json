@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Promptvisninger (%{count})"
       },
       "memoryTitle": "Langtidshukommelse",
+      "modelIncompatibleHint": "Den valgte model er utilgængelig eller inkompatibel med denne rolle. Vælg en kompatibel model eller ryd den.",
       "modelsTitle": "Modelstandarder",
       "monogramPlaceholder": "For eksempel: WR / 研",
       "monogramText": "Monogram",

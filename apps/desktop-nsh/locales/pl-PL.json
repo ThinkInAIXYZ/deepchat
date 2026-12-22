@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Widoki promptu (%{count})"
       },
       "memoryTitle": "Pamięć długotrwała",
+      "modelIncompatibleHint": "Wybrany model jest niedostępny lub niezgodny z tą rolą. Wybierz zgodny model lub wyczyść wybór.",
       "modelsTitle": "Domyślne ustawienia modelu",
       "monogramPlaceholder": "Na przykład: WR / 研",
       "monogramText": "Monogram",

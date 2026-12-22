@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "プロンプトビュー（%{count}）"
       },
       "memoryTitle": "長期メモリ",
+      "modelIncompatibleHint": "選択中のモデルはこの役割で利用できないか互換性がありません。互換性のあるモデルを選択するかクリアしてください。",
       "modelsTitle": "モデルの既定値",
       "monogramPlaceholder": "例: WR / 研",
       "monogramText": "文字アバター",

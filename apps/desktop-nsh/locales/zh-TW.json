@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "提示視圖（%{count}）"
       },
       "memoryTitle": "長期記憶",
+      "modelIncompatibleHint": "目前選擇的模型不可用或與此角色不相容，請選擇相容模型或清除。",
       "modelsTitle": "模型預設值",
       "monogramPlaceholder": "例如：WR / 研",
       "monogramText": "文字頭像",

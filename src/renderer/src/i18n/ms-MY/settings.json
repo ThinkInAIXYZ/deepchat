@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Benarkan refleksi mencadangkan model diri yang dikemas kini sebagai draf untuk kelulusan anda. Bebas daripada memori; dimatikan secara lalai.",
     "personaEvolutionWarning": "Persona yang disuling boleh menyimpang atau membesarkan berat sebelah daripada perbualan lalu. Setiap perubahan memerlukan kelulusan jelas anda — ia tidak pernah dikemas kini secara senyap.",
     "memoryManageLink": "Urus dalam tetapan Memori →",
-    "memoryManageLinkHint": "Perolehan, model, bajet suntikan dan evolusi persona semuanya berada di halaman tetapan Memori."
+    "memoryManageLinkHint": "Perolehan, model, bajet suntikan dan evolusi persona semuanya berada di halaman tetapan Memori.",
+    "modelIncompatibleHint": "Model yang dipilih tidak tersedia atau tidak serasi dengan peranan ini. Pilih model yang serasi atau kosongkannya."
   },
   "notificationsHooks": {
     "title": "Hooks",

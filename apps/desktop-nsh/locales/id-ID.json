@@ -2907,6 +2907,7 @@
         "viewManifestsTitle": "Tampilan prompt (%{count})"
       },
       "memoryTitle": "Memori jangka panjang",
+      "modelIncompatibleHint": "Model yang dipilih tidak tersedia atau tidak kompatibel dengan peran ini. Pilih model yang kompatibel atau kosongkan.",
       "modelsTitle": "bawaan model",
       "monogramPlaceholder": "Misalnya WR / giling",
       "monogramText": "Avatar teks",

@@ -1,19 +1,72 @@
-import { effect, signal, Text, View } from 'nsh'
+import { effect, Scroll, signal, Text, View } from 'nsh'
+import { Button as BaseButton } from 'nsh/base'
 import {
   coreStatus,
   createConfigClient,
   createDatabaseSecurityClient,
   createDeviceClient,
   createSyncClient,
-  SecretMigration
+  SecretMigration,
+  showNativeOpenDialog
 } from '../../../api'
-import { Badge, Button, Input, pushToast, Select, StatusPill, Switch, tr } from '../../../ui'
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  InlineError,
+  Input,
+  pushToast,
+  RadioGroup,
+  Select,
+  StatusPill,
+  Switch,
+  tr
+} from '../../../ui'
 import { SettingsPageShell, SettingsSectionCard } from '../components/SettingsPrimitives'
+import { TunnelSyncSection } from '../components/TunnelSyncSection'
 
 interface BackupEntry {
   fileName: string
   createdAt?: number
   size?: number
+}
+
+function formatBackupSize(bytes?: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${Math.round(bytes)} B`
+}
+
+function formatBackupLabel(entry: BackupEntry): string {
+  const parts = [entry.fileName]
+  if (typeof entry.createdAt === 'number' && entry.createdAt > 0) {
+    parts.push(new Date(entry.createdAt).toLocaleString())
+  }
+  const sz = formatBackupSize(entry.size)
+  if (sz) parts.push(sz)
+  return parts.join(' · ')
+}
+
+/**
+ * Strips any credentials, bearer tokens, basic auth userinfo, or AWS signatures from error strings
+ * before rendering to UI or toasts (J08 security requirement).
+ */
+function sanitizeErrorMessage(raw: unknown): string {
+  const text = raw instanceof Error ? raw.message : String(raw ?? '')
+  if (!text) return tr('common.error.operationFailed')
+  if (/^sync\.[a-zA-Z0-9_.-]+$/.test(text.trim())) {
+    return tr(text.trim())
+  }
+  return text
+    .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1***:***@')
+    .replace(
+      /(authorization\s*[:=]\s*)(bearer\s+|basic\s+|aws4-hmac-sha256\s+)?[^\s,;]+/gi,
+      '$1[redacted]'
+    )
+    .replace(/((?:secret|password|token|access_?key|api_?key)[\s:=]+)[^\s,;'"&]+/gi, '$1[redacted]')
+    .slice(0, 300)
 }
 
 export function DataAndSyncPage() {
@@ -23,9 +76,21 @@ export function DataAndSyncPage() {
   const dbStatusLabel = signal('SQLite')
   const migrationSummary = signal<string>('')
   const backups = signal<BackupEntry[]>([])
-  const busy = signal(false)
+  const backupSearch = signal('')
+  const selectedBackupFile = signal<string>('')
+  const backingUp = signal(false)
+  const backupError = signal<string | null>(null)
 
-  // Cloud Sync (S3 / R2 / WebDAV)
+  // Local restore dialog state (J04, J05, J06)
+  const restoreDialogOpen = signal(false)
+  const restoreMode = signal<'increment' | 'overwrite'>('increment')
+  const legacyPassword = signal('')
+  const restoring = signal(false)
+  const restoreError = signal<string | null>(null)
+  const restorePasswordNeeded = signal(false)
+  const localOverwriteConfirmOpen = signal(false)
+
+  // Cloud Sync (S3 / R2 / WebDAV) (J05, J08)
   const cloudProvider = signal<'s3' | 'webdav'>('s3')
   const cloudEndpoint = signal('')
   const cloudBucket = signal('')
@@ -37,6 +102,15 @@ export function DataAndSyncPage() {
   const cloudWebdavUser = signal('')
   const cloudWebdavPass = signal('')
   const cloudWebdavFolder = signal('')
+  const cloudSaving = signal(false)
+  const cloudTesting = signal(false)
+  const cloudPullMode = signal<'increment' | 'overwrite'>('increment')
+  const cloudOverwriteConfirmOpen = signal(false)
+  const cloudUploadState = signal<'idle' | 'running' | 'success' | 'error'>('idle')
+  const cloudPullState = signal<'idle' | 'running' | 'success' | 'error'>('idle')
+  const cloudStatusText = signal<string | null>(null)
+  const cloudErrorText = signal<string | null>(null)
+  const cloudLastFailedAction = signal<'upload' | 'pull' | null>(null)
   let hydrated = false
 
   const refresh = async () => {
@@ -73,16 +147,18 @@ export function DataAndSyncPage() {
         dbEncrypted.set(Boolean(dbStatus.enabled))
         dbStatusLabel.set(dbStatus.enabled ? 'SQLCipher' : 'SQLite')
       }
-      backups.set(
-        (backupList ?? []).map((b) => {
-          const rec = b as unknown as Record<string, unknown>
-          return {
-            fileName: String(rec.fileName ?? rec.name ?? ''),
-            createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : undefined,
-            size: typeof rec.size === 'number' ? rec.size : undefined
-          }
-        })
-      )
+      const mappedBackups = (backupList ?? []).map((b) => {
+        const rec = b as unknown as Record<string, unknown>
+        return {
+          fileName: String(rec.fileName ?? rec.name ?? ''),
+          createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : undefined,
+          size: typeof rec.size === 'number' ? rec.size : undefined
+        }
+      })
+      backups.set(mappedBackups)
+      if (selectedBackupFile() && !mappedBackups.some((b) => b.fileName === selectedBackupFile())) {
+        selectedBackupFile.set('')
+      }
       if (cloudCfg) {
         const rec = cloudCfg as unknown as Record<string, unknown>
         cloudProvider.set(rec.provider === 'webdav' ? 'webdav' : 's3')
@@ -110,9 +186,149 @@ export function DataAndSyncPage() {
     }
   })
 
-  const saveCloudConfig = async () => {
+  const filteredBackups = () => {
+    const q = backupSearch().trim().toLowerCase()
+    if (!q) return backups()
+    return backups().filter((b) => formatBackupLabel(b).toLowerCase().includes(q))
+  }
+
+  const backupSelectItems = () =>
+    backups().map((b) => ({
+      value: b.fileName,
+      title: formatBackupLabel(b)
+    }))
+
+  const openRestoreDialog = (preselectedFile?: string, passwordRequired = false) => {
+    if (preselectedFile) {
+      selectedBackupFile.set(preselectedFile)
+    }
+    restoreError.set(null)
+    restorePasswordNeeded.set(passwordRequired)
+    restoreDialogOpen.set(true)
+  }
+
+  const closeRestoreDialog = () => {
+    if (restoring()) return
+    restoreDialogOpen.set(false)
+    localOverwriteConfirmOpen.set(false)
+    // J06: Clear password from memory on close, never log plaintext
+    legacyPassword.set('')
+    restoreError.set(null)
+    restorePasswordNeeded.set(false)
+  }
+
+  const executeLocalRestore = async (confirmedOverwrite = false) => {
+    const targetFile = selectedBackupFile().trim()
+    if (!targetFile) {
+      restoreError.set('Select a target backup before restoring.')
+      return
+    }
+    if (restoreMode() === 'overwrite' && !confirmedOverwrite) {
+      localOverwriteConfirmOpen.set(true)
+      return
+    }
+    if (restoring() || coreStatus().state !== 'ready') return
+
+    restoring.set(true)
+    restoreError.set(null)
+    try {
+      const pwd = legacyPassword()
+      const res = await createSyncClient().importFromSync(
+        targetFile,
+        restoreMode(),
+        pwd.length > 0 ? pwd : undefined
+      )
+      if (!res?.success) {
+        const rawMsg = res?.message || 'sync.error.importFailed'
+        const needsPwd =
+          rawMsg === 'sync.error.encryptedBackupPasswordMissing' ||
+          /password|decrypt|cipher|encrypted/i.test(rawMsg)
+        restorePasswordNeeded.set(needsPwd)
+        localOverwriteConfirmOpen.set(false)
+        restoreError.set(sanitizeErrorMessage(rawMsg))
+        pushToast({
+          title: tr('settings.data.importErrorTitle'),
+          description: sanitizeErrorMessage(rawMsg),
+          tone: 'error'
+        })
+        return
+      }
+      legacyPassword.set('')
+      localOverwriteConfirmOpen.set(false)
+      restoreDialogOpen.set(false)
+      restorePasswordNeeded.set(false)
+      pushToast({
+        title: tr('settings.data.importData'),
+        description: sanitizeErrorMessage(res.message),
+        tone: 'success'
+      })
+      await refresh()
+    } catch (err) {
+      const msg = sanitizeErrorMessage(err)
+      const needsPwd = /password|decrypt|cipher|encrypted/i.test(msg)
+      restorePasswordNeeded.set(needsPwd)
+      localOverwriteConfirmOpen.set(false)
+      restoreError.set(msg)
+      pushToast({
+        title: tr('settings.data.importErrorTitle'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      restoring.set(false)
+    }
+  }
+
+  const pickSyncFolder = async () => {
     if (coreStatus().state !== 'ready') return
-    busy.set(true)
+    try {
+      let picked = await showNativeOpenDialog({
+        title: tr('settings.data.syncFolder'),
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (picked.canceled && picked.filePaths.length === 0) {
+        picked = await createDeviceClient().selectDirectory()
+      }
+      if (!picked.canceled && picked.filePaths.length > 0) {
+        const folder = picked.filePaths[0]
+        await createConfigClient().setSyncFolderPath(folder)
+        syncFolderPath.set(folder)
+        await refresh()
+      }
+    } catch (err) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: sanitizeErrorMessage(err),
+        tone: 'error'
+      })
+    }
+  }
+
+  const runLocalBackup = async () => {
+    if (backingUp() || coreStatus().state !== 'ready') return
+    backingUp.set(true)
+    backupError.set(null)
+    try {
+      await createSyncClient().startBackup()
+      await refresh()
+      pushToast({ title: tr('settings.data.startBackup'), tone: 'success' })
+    } catch (err) {
+      const msg = sanitizeErrorMessage(err)
+      backupError.set(msg)
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      backingUp.set(false)
+    }
+  }
+
+  const saveCloudConfig = async () => {
+    if (cloudSaving() || coreStatus().state !== 'ready') return
+    cloudSaving.set(true)
+    cloudErrorText.set(null)
     try {
       await createSyncClient().setCloudConfig({
         enabled: true,
@@ -132,15 +348,169 @@ export function DataAndSyncPage() {
       cloudWebdavPass.set('')
       pushToast({ title: tr('settings.data.cloudSync.savedTitle'), tone: 'success' })
     } catch (err) {
+      const msg = sanitizeErrorMessage(err)
+      cloudErrorText.set(msg)
       pushToast({
         title: tr('common.error.operationFailed'),
-        description: err instanceof Error ? err.message : String(err),
+        description: msg,
         tone: 'error'
       })
     } finally {
-      busy.set(false)
+      cloudSaving.set(false)
     }
   }
+
+  const testCloudConnection = async () => {
+    if (cloudTesting() || coreStatus().state !== 'ready') return
+    cloudTesting.set(true)
+    cloudErrorText.set(null)
+    try {
+      const res = await createSyncClient().testCloudConnection()
+      const desc = res.message ? sanitizeErrorMessage(res.message) : undefined
+      if (!res.success) {
+        cloudErrorText.set(desc || tr('settings.data.cloudSync.testFailedTitle'))
+      }
+      pushToast({
+        title: res.success
+          ? tr('settings.data.cloudSync.testSuccessTitle')
+          : tr('settings.data.cloudSync.testFailedTitle'),
+        description: desc,
+        tone: res.success ? 'success' : 'error'
+      })
+    } catch (err) {
+      const msg = sanitizeErrorMessage(err)
+      cloudErrorText.set(msg)
+      pushToast({
+        title: tr('settings.data.cloudSync.testFailedTitle'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      cloudTesting.set(false)
+    }
+  }
+
+  // J08: Explicit upload status & sanitized error feedback
+  const runCloudUpload = async () => {
+    if (cloudUploadState() === 'running' || cloudPullState() === 'running') return
+    if (coreStatus().state !== 'ready') {
+      cloudUploadState.set('error')
+      cloudLastFailedAction.set('upload')
+      cloudErrorText.set('Core runtime is unavailable.')
+      return
+    }
+    cloudUploadState.set('running')
+    cloudErrorText.set(null)
+    cloudStatusText.set('Uploading backup to cloud storage...')
+    cloudLastFailedAction.set(null)
+    try {
+      const res = await createSyncClient().uploadToCloud()
+      if (!res?.success) {
+        const msg = sanitizeErrorMessage(
+          res?.message || tr('settings.data.cloudSync.uploadFailedTitle')
+        )
+        cloudUploadState.set('error')
+        cloudLastFailedAction.set('upload')
+        cloudStatusText.set(null)
+        cloudErrorText.set(msg)
+        pushToast({
+          title: tr('settings.data.cloudSync.uploadFailedTitle'),
+          description: msg,
+          tone: 'error'
+        })
+        return
+      }
+      cloudUploadState.set('success')
+      cloudStatusText.set(tr('settings.data.cloudSync.uploadSuccessTitle'))
+      pushToast({
+        title: tr('settings.data.cloudSync.uploadSuccessTitle'),
+        tone: 'success'
+      })
+    } catch (err) {
+      const msg = sanitizeErrorMessage(err)
+      cloudUploadState.set('error')
+      cloudLastFailedAction.set('upload')
+      cloudStatusText.set(null)
+      cloudErrorText.set(msg)
+      pushToast({
+        title: tr('settings.data.cloudSync.uploadFailedTitle'),
+        description: msg,
+        tone: 'error'
+      })
+    }
+  }
+
+  // J05 + J06 + J08: Mode-aware cloud pull with overwrite confirmation, password redirect, and error feedback
+  const executeCloudPull = async (confirmedOverwrite = false) => {
+    const mode = cloudPullMode()
+    if (mode === 'overwrite' && !confirmedOverwrite) {
+      cloudOverwriteConfirmOpen.set(true)
+      return
+    }
+    if (cloudPullState() === 'running' || cloudUploadState() === 'running') return
+    if (coreStatus().state !== 'ready') {
+      cloudPullState.set('error')
+      cloudLastFailedAction.set('pull')
+      cloudErrorText.set('Core runtime is unavailable.')
+      return
+    }
+
+    cloudOverwriteConfirmOpen.set(false)
+    cloudPullState.set('running')
+    cloudErrorText.set(null)
+    cloudStatusText.set(`Pulling cloud backup (${mode})...`)
+    cloudLastFailedAction.set(null)
+    try {
+      const res = await createSyncClient().pullFromCloud(mode)
+      if (!res?.success) {
+        if (res?.fileName && res.message === 'sync.error.encryptedBackupPasswordMissing') {
+          cloudPullState.set('idle')
+          cloudStatusText.set(null)
+          restoreMode.set(mode)
+          await refresh()
+          openRestoreDialog(res.fileName, true)
+          restoreError.set(tr('sync.error.encryptedBackupPasswordMissing'))
+          return
+        }
+        const msg = sanitizeErrorMessage(res?.message || tr('settings.data.importErrorTitle'))
+        cloudPullState.set('error')
+        cloudLastFailedAction.set('pull')
+        cloudStatusText.set(null)
+        cloudErrorText.set(msg)
+        pushToast({
+          title: tr('settings.data.importErrorTitle'),
+          description: msg,
+          tone: 'error'
+        })
+        return
+      }
+      cloudPullState.set('success')
+      cloudStatusText.set(tr('settings.data.cloudSync.pullSuccessTitle'))
+      pushToast({
+        title: tr('settings.data.cloudSync.pullSuccessTitle'),
+        description: res.message ? sanitizeErrorMessage(res.message) : undefined,
+        tone: 'success'
+      })
+      await refresh()
+    } catch (err) {
+      const msg = sanitizeErrorMessage(err)
+      cloudPullState.set('error')
+      cloudLastFailedAction.set('pull')
+      cloudStatusText.set(null)
+      cloudErrorText.set(msg)
+      pushToast({
+        title: tr('settings.data.importErrorTitle'),
+        description: msg,
+        tone: 'error'
+      })
+    }
+  }
+
+  const cloudBusy = () =>
+    cloudSaving() ||
+    cloudTesting() ||
+    cloudUploadState() === 'running' ||
+    cloudPullState() === 'running'
 
   return (
     <SettingsPageShell
@@ -155,6 +525,7 @@ export function DataAndSyncPage() {
         />
       }
     >
+      {/* Local Folder Backup & Restore (J04, J05, J06) */}
       <SettingsSectionCard
         title={tr('settings.data.syncEnable')}
         action={
@@ -163,7 +534,16 @@ export function DataAndSyncPage() {
             onChange={(v) => {
               syncEnabled.set(v)
               if (coreStatus().state === 'ready') {
-                void createConfigClient().setSyncEnabled(v)
+                void createConfigClient()
+                  .setSyncEnabled(v)
+                  .catch((err) => {
+                    syncEnabled.set(!v)
+                    pushToast({
+                      title: tr('common.error.operationFailed'),
+                      description: sanitizeErrorMessage(err),
+                      tone: 'error'
+                    })
+                  })
               }
             }}
           />
@@ -185,7 +565,13 @@ export function DataAndSyncPage() {
               if (coreStatus().state === 'ready') {
                 void createSyncClient()
                   .openSyncFolder()
-                  .catch(() => {})
+                  .catch((err) =>
+                    pushToast({
+                      title: tr('common.error.operationFailed'),
+                      description: sanitizeErrorMessage(err),
+                      tone: 'error'
+                    })
+                  )
               }
             }}
           />
@@ -194,76 +580,96 @@ export function DataAndSyncPage() {
             size="md"
             icon="folder-plus"
             label={tr('common.open')}
-            onPress={() => {
-              if (coreStatus().state !== 'ready') return
-              void createDeviceClient()
-                .selectDirectory()
-                .then((res) => {
-                  if (!res.canceled && res.filePaths.length > 0) {
-                    const folder = res.filePaths[0]
-                    syncFolderPath.set(folder)
-                    void createConfigClient().setSyncFolderPath(folder)
-                  }
-                })
-                .catch(() => {})
-            }}
+            onPress={() => void pickSyncFolder()}
           />
         </View>
+
+        <If when={Boolean(backupError())}>
+          <InlineError message={backupError()!} onRetry={() => void runLocalBackup()} />
+        </If>
 
         <View class="flex-row items-center gap-2 flex-wrap pt-1">
           <Button
             variant="primary"
             size="sm"
             icon="download"
-            label={busy() ? tr('settings.data.backingUp') : tr('settings.data.startBackup')}
-            loading={busy()}
-            onPress={() => {
-              if (coreStatus().state !== 'ready') return
-              busy.set(true)
-              void createSyncClient()
-                .startBackup()
-                .then(() => refresh())
-                .finally(() => busy.set(false))
-            }}
+            label={backingUp() ? tr('settings.data.backingUp') : tr('settings.data.startBackup')}
+            loading={backingUp()}
+            onPress={() => void runLocalBackup()}
+          />
+          <Button
+            testID="data-open-restore-dialog-btn"
+            variant="outline"
+            size="sm"
+            icon="upload"
+            disabled={backups().length === 0 || !selectedBackupFile()}
+            label={tr('settings.data.importData')}
+            onPress={() => openRestoreDialog()}
           />
           <Badge label={`${backups().length} backups`} variant="secondary" />
+          <If when={Boolean(selectedBackupFile())}>
+            <Badge label={`Selected: ${selectedBackupFile()}`} variant="info" />
+          </If>
         </View>
 
+        {/* J04: Show ALL available backups (never slice(0, 6)), searchable & selectable */}
+        <If when={backups().length === 0}>
+          <Text class="text-xs text-muted-foreground">
+            {tr('settings.data.noBackupsAvailable')}
+          </Text>
+        </If>
+
         <If when={backups().length > 0}>
-          <View class="gap-1.5 pt-2 border-t border-border/60">
-            <Each of={backups().slice(0, 6)}>
-              {(b) => (
-                <View class="flex-row items-center justify-between gap-2 py-1">
-                  <Text class="text-xs font-mono text-foreground flex-1 truncate">
-                    {b().fileName}
-                  </Text>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    label={tr('settings.data.incrementImport')}
-                    onPress={() => {
-                      if (coreStatus().state !== 'ready') return
-                      void createSyncClient()
-                        .importFromSync(b().fileName, 'increment')
-                        .then(() =>
-                          pushToast({ title: tr('settings.data.importData'), tone: 'success' })
-                        )
-                        .catch((err) =>
-                          pushToast({
-                            title: tr('sync.error.importFailed'),
-                            description: err instanceof Error ? err.message : String(err),
-                            tone: 'error'
-                          })
-                        )
-                    }}
-                  />
-                </View>
-              )}
-            </Each>
+          <View class="gap-2 pt-2 border-t border-border/60">
+            <Input
+              testID="data-backup-search-input"
+              value={backupSearch()}
+              placeholder="Filter backups by file name or date..."
+              onChange={(v) => backupSearch.set(v)}
+            />
+            <Scroll class="max-h-72">
+              <View class="gap-1.5">
+                <Each of={filteredBackups()}>
+                  {(b) => {
+                    const isSelected = () => selectedBackupFile() === b().fileName
+                    return (
+                      <BaseButton
+                        testID={`backup-row-${b().fileName}`}
+                        onPress={() => selectedBackupFile.set(b().fileName)}
+                        class={
+                          isSelected()
+                            ? 'w-full flex-row items-center justify-between gap-2 rounded-md border border-primary bg-accent/40 px-3 py-2'
+                            : 'w-full flex-row items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 hover:bg-accent/25'
+                        }
+                      >
+                        <View class="flex-1 min-w-0 gap-0.5">
+                          <Text class="text-xs font-mono text-foreground truncate">
+                            {b().fileName}
+                          </Text>
+                          <Text class="text-xs text-muted-foreground">
+                            {typeof b().createdAt === 'number'
+                              ? new Date(b().createdAt!).toLocaleString()
+                              : ''}
+                            {formatBackupSize(b().size) ? ` · ${formatBackupSize(b().size)}` : ''}
+                          </Text>
+                        </View>
+                        <If when={isSelected()}>
+                          <Badge label="Selected" variant="info" />
+                        </If>
+                      </BaseButton>
+                    )
+                  }}
+                </Each>
+              </View>
+            </Scroll>
+            <If when={filteredBackups().length === 0}>
+              <Text class="text-xs text-muted-foreground">No backups match your filter.</Text>
+            </If>
           </View>
         </If>
       </SettingsSectionCard>
 
+      {/* Cloud Sync (S3 / R2 / WebDAV) (J05, J08) */}
       <SettingsSectionCard
         title={tr('settings.data.cloudSync.title')}
         description={tr('settings.data.cloudSync.description')}
@@ -348,6 +754,55 @@ export function DataAndSyncPage() {
               onChange={(v) => cloudWebdavPass.set(v)}
             />
           </View>
+          <Input
+            label="Remote Folder"
+            value={cloudWebdavFolder()}
+            placeholder="deepchat-backups"
+            onChange={(v) => cloudWebdavFolder.set(v)}
+          />
+        </If>
+
+        <View class="rounded-md border border-border bg-background p-2.5 gap-2">
+          <Text class="text-xs font-medium text-foreground">
+            {tr('settings.data.cloudSync.pull')} Mode
+          </Text>
+          <RadioGroup
+            value={cloudPullMode()}
+            axis="vertical"
+            options={[
+              {
+                value: 'increment',
+                label: tr('settings.data.incrementImport'),
+                description: 'Merge remote snapshot records without erasing local history.'
+              },
+              {
+                value: 'overwrite',
+                label: tr('settings.data.overwriteImport'),
+                description:
+                  'Replace local database with the cloud snapshot (requires confirmation).'
+              }
+            ]}
+            onChange={(v) => {
+              if (v === 'increment' || v === 'overwrite') cloudPullMode.set(v)
+            }}
+          />
+        </View>
+
+        <If when={Boolean(cloudStatusText())}>
+          <Text class="text-xs text-muted-foreground">{cloudStatusText()}</Text>
+        </If>
+
+        <If when={Boolean(cloudErrorText())}>
+          <InlineError
+            message={cloudErrorText()!}
+            onRetry={
+              cloudLastFailedAction() === 'upload'
+                ? () => void runCloudUpload()
+                : cloudLastFailedAction() === 'pull'
+                  ? () => void executeCloudPull(false)
+                  : undefined
+            }
+          />
         </If>
 
         <View class="flex-row flex-wrap gap-2 pt-1">
@@ -356,67 +811,45 @@ export function DataAndSyncPage() {
             size="sm"
             icon="save"
             label={tr('settings.data.cloudSync.save')}
-            loading={busy()}
+            loading={cloudSaving()}
+            disabled={cloudBusy()}
             onPress={() => void saveCloudConfig()}
           />
           <Button
             variant="outline"
             size="sm"
             label={tr('settings.data.cloudSync.test')}
-            onPress={() => {
-              if (coreStatus().state !== 'ready') return
-              void createSyncClient()
-                .testCloudConnection()
-                .then((res) =>
-                  pushToast({
-                    title: res.success
-                      ? tr('settings.data.cloudSync.testSuccessTitle')
-                      : tr('settings.data.cloudSync.testFailedTitle'),
-                    description: res.message,
-                    tone: res.success ? 'success' : 'error'
-                  })
-                )
-            }}
+            loading={cloudTesting()}
+            disabled={cloudBusy()}
+            onPress={() => void testCloudConnection()}
           />
           <Button
+            testID="cloud-upload-btn"
             variant="outline"
             size="sm"
             icon="upload"
             label={tr('settings.data.cloudSync.upload')}
-            onPress={() => {
-              if (coreStatus().state !== 'ready') return
-              void createSyncClient()
-                .uploadToCloud()
-                .then(() =>
-                  pushToast({
-                    title: tr('settings.data.cloudSync.uploadSuccessTitle'),
-                    tone: 'success'
-                  })
-                )
-                .catch(() => {})
-            }}
+            loading={cloudUploadState() === 'running'}
+            disabled={cloudBusy()}
+            onPress={() => void runCloudUpload()}
           />
           <Button
+            testID="cloud-pull-btn"
             variant="outline"
             size="sm"
             icon="download"
             label={tr('settings.data.cloudSync.pull')}
-            onPress={() => {
-              if (coreStatus().state !== 'ready') return
-              void createSyncClient()
-                .pullFromCloud('increment')
-                .then(() =>
-                  pushToast({
-                    title: tr('settings.data.cloudSync.pullSuccessTitle'),
-                    tone: 'success'
-                  })
-                )
-                .catch(() => {})
-            }}
+            loading={cloudPullState() === 'running'}
+            disabled={cloudBusy()}
+            onPress={() => void executeCloudPull(false)}
           />
         </View>
       </SettingsSectionCard>
 
+      {/* Device-to-Device Tunnel Sync (J07) */}
+      <TunnelSyncSection />
+
+      {/* Database Security */}
       <SettingsSectionCard title="Database Security (SQLCipher)">
         <View class="flex-row items-center justify-between gap-2">
           <StatusPill status={dbEncrypted() ? 'connected' : 'idle'} label={dbStatusLabel()} />
@@ -430,6 +863,13 @@ export function DataAndSyncPage() {
                 void createDatabaseSecurityClient()
                   .repairSchema()
                   .then(() => pushToast({ title: 'OK', tone: 'success' }))
+                  .catch((err) =>
+                    pushToast({
+                      title: tr('common.error.operationFailed'),
+                      description: sanitizeErrorMessage(err),
+                      tone: 'error'
+                    })
+                  )
               }
             }}
           />
@@ -438,6 +878,116 @@ export function DataAndSyncPage() {
           <Text class="text-xs text-muted-foreground">{migrationSummary()}</Text>
         </If>
       </SettingsSectionCard>
+
+      {/* Local Restore Dialog (J04, J05, J06) */}
+      <Dialog
+        open={restoreDialogOpen()}
+        width={520}
+        title={tr('settings.data.importConfirmTitle')}
+        description={tr('settings.data.importConfirmDescription')}
+        onClose={closeRestoreDialog}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              label={tr('common.cancel')}
+              disabled={restoring()}
+              onPress={closeRestoreDialog}
+            />
+            <Button
+              testID="data-restore-confirm-btn"
+              variant={restoreMode() === 'overwrite' ? 'destructive' : 'primary'}
+              label={
+                restoring() ? tr('settings.data.importing') : tr('settings.data.confirmImport')
+              }
+              loading={restoring()}
+              disabled={!selectedBackupFile()}
+              onPress={() => void executeLocalRestore(false)}
+            />
+          </>
+        }
+      >
+        <View class="gap-3">
+          <If when={Boolean(restoreError())}>
+            <InlineError message={restoreError()!} />
+          </If>
+
+          <Select
+            testID="data-restore-backup-select"
+            label={tr('settings.data.backupSelectLabel')}
+            value={selectedBackupFile()}
+            items={backupSelectItems()}
+            placeholder={tr('settings.data.selectBackupPlaceholder')}
+            onChange={(val) => {
+              if (val) selectedBackupFile.set(val)
+              restoreError.set(null)
+            }}
+          />
+
+          <Input
+            testID="legacy-backup-password-input"
+            label={tr('settings.data.legacyBackupPassword')}
+            masked
+            value={legacyPassword()}
+            error={
+              restorePasswordNeeded() && !legacyPassword()
+                ? 'This legacy encrypted backup requires a password.'
+                : null
+            }
+            description="Required only for encrypted legacy backups. Never logged or stored."
+            onChange={(v) => {
+              legacyPassword.set(v)
+              restoreError.set(null)
+            }}
+          />
+
+          <RadioGroup
+            value={restoreMode()}
+            options={[
+              {
+                value: 'increment',
+                label: tr('settings.data.incrementImport'),
+                description:
+                  'Merge sessions and data from the selected backup without deleting current local records.'
+              },
+              {
+                value: 'overwrite',
+                label: tr('settings.data.overwriteImport'),
+                description: 'Replace existing local data completely with this backup snapshot.'
+              }
+            ]}
+            onChange={(v) => {
+              if (v === 'increment' || v === 'overwrite') restoreMode.set(v)
+            }}
+          />
+        </View>
+      </Dialog>
+
+      <ConfirmDialog
+        open={localOverwriteConfirmOpen()}
+        title={tr('settings.data.overwriteImport')}
+        description={`Overwrite all current local data using "${selectedBackupFile()}"? This cannot be undone.`}
+        confirmLabel={tr('settings.data.overwriteImport')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={restoring()}
+        onConfirm={() => void executeLocalRestore(true)}
+        onCancel={() => {
+          if (!restoring()) localOverwriteConfirmOpen.set(false)
+        }}
+      />
+
+      <ConfirmDialog
+        open={cloudOverwriteConfirmOpen()}
+        title={tr('settings.data.overwriteImport')}
+        description="Pulling from cloud in Overwrite mode will replace all current local data with the remote backup. Continue?"
+        confirmLabel={tr('settings.data.overwriteImport')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={cloudPullState() === 'running'}
+        onConfirm={() => void executeCloudPull(true)}
+        onCancel={() => cloudOverwriteConfirmOpen.set(false)}
+      />
     </SettingsPageShell>
   )
 }

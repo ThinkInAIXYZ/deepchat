@@ -482,7 +482,8 @@
     "personaEvolutionDescription": "Cho phép quá trình phản tư đề xuất các mô hình bản thân cập nhật dưới dạng bản nháp để bạn phê duyệt. Độc lập với bộ nhớ; mặc định tắt.",
     "personaEvolutionWarning": "Tính cách được chưng cất có thể trôi dạt hoặc khuếch đại thành kiến từ các cuộc trò chuyện trước. Mọi thay đổi đều cần bạn phê duyệt rõ ràng — không bao giờ cập nhật âm thầm.",
     "memoryManageLink": "Quản lý trong cài đặt Bộ nhớ →",
-    "memoryManageLinkHint": "Truy hồi, mô hình, ngân sách chèn và tiến hóa nhân cách đều nằm trong trang cài đặt Bộ nhớ."
+    "memoryManageLinkHint": "Truy hồi, mô hình, ngân sách chèn và tiến hóa nhân cách đều nằm trong trang cài đặt Bộ nhớ.",
+    "modelIncompatibleHint": "Mô hình đã chọn không khả dụng hoặc không tương thích với vai trò này. Hãy chọn mô hình tương thích hoặc xóa."
   },
   "notificationsHooks": {
     "title": "móc",
