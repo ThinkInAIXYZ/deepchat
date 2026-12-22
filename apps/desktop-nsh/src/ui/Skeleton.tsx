@@ -10,10 +10,10 @@ export interface SkeletonProps {
 export function Skeleton(props: SkeletonProps) {
   return (
     <View
-      class={`rounded-md bg-muted ${props.class ?? ''}`}
+      class={`rounded-md bg-foreground/10 animate-pulse ${props.class ?? ''}`}
       style={[
         {
-          height: props.height ?? 16,
+          height: props.height ?? 14,
           ...(props.width !== undefined ? { width: props.width as number } : {})
         },
         props.style

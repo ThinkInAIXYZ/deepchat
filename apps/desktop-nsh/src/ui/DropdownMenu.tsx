@@ -30,7 +30,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
     <BaseMenu
       placement={props.placement ?? 'bottom'}
       align={props.align ?? 'end'}
-      popupClass="min-w-44 rounded-lg border border-border bg-popover p-1"
+      popupClass="min-w-44 rounded-lg border border-border bg-popover p-1 transition-[opacity,transform] duration-150 ease-out"
+      popupStartingClass="opacity-0 scale-95"
+      popupEndingClass="opacity-0 scale-95"
       trigger={props.trigger}
     >
       <View class="gap-0.5">

@@ -1,5 +1,5 @@
 import { Scroll, signal, Text, token, View } from 'nsh'
-import { Button as BaseButton } from 'nsh/base'
+import { Button as BaseButton, Collapsible } from 'nsh/base'
 import { cycleThemePreference, openSettingsSection, themePreference } from '../../stores/app'
 import { loadSessionMessages } from '../../stores/chatStreamStore'
 import {
@@ -7,7 +7,9 @@ import {
   enabledAgents,
   filterAgentId,
   openWorkspaceDirectory,
-  pickWorkspaceFolder
+  pickWorkspaceFolder,
+  projectsLoaded,
+  projectsLoading
 } from '../../stores/projectStore'
 import {
   activeSessionId,
@@ -137,8 +139,8 @@ export function Sidebar() {
           onPress={() => handleSelectSession(getSession())}
           class={
             isActive()
-              ? 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-sidebar-border bg-card mb-0.5'
-              : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-transparent hover:bg-sidebar-accent mb-0.5'
+              ? 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-sidebar-border bg-card transition-colors duration-150 mb-0.5'
+              : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-transparent transition-colors duration-150 hover:bg-sidebar-accent mb-0.5'
           }
         >
           <Text
@@ -154,7 +156,12 @@ export function Sidebar() {
             <Icon name="circle-alert" size={15} color={token('destructive')} />
           </If>
           <If when={getSession().status !== 'error' && Boolean(getSession().isGenerating)}>
-            <Icon name="loader-2" size={14} color={token('muted-foreground')} />
+            <Icon
+              name="loader-2"
+              size={14}
+              color={token('muted-foreground')}
+              class="animate-spin"
+            />
           </If>
         </BaseButton>
       </ContextMenu>
@@ -290,11 +297,22 @@ export function Sidebar() {
                 </View>
 
                 <If when={!sessionsLoaded() || (sessionsLoading() && sessions().length === 0)}>
-                  <View testID="sidebar-sessions-loading" class="gap-1.5 px-1 py-1">
-                    <Skeleton class="h-7 rounded-lg" />
-                    <Skeleton class="h-7 rounded-lg" />
-                    <Skeleton class="h-7 rounded-lg" />
-                    <Skeleton class="h-7 rounded-lg" />
+                  <View testID="sidebar-sessions-loading" class="gap-1 py-0.5">
+                    <View class="px-2.5 py-2">
+                      <Skeleton width="82%" height={13} class="rounded-full" />
+                    </View>
+                    <View class="px-2.5 py-2">
+                      <Skeleton width="66%" height={13} class="rounded-full" />
+                    </View>
+                    <View class="px-2.5 py-2">
+                      <Skeleton width="90%" height={13} class="rounded-full" />
+                    </View>
+                    <View class="px-2.5 py-2">
+                      <Skeleton width="56%" height={13} class="rounded-full" />
+                    </View>
+                    <View class="px-2.5 py-2">
+                      <Skeleton width="74%" height={13} class="rounded-full" />
+                    </View>
                   </View>
                 </If>
 
@@ -356,71 +374,95 @@ export function Sidebar() {
                   </View>
                 </View>
 
+                <If
+                  when={!projectsLoaded() || (projectsLoading() && workspaceGroups().length === 0)}
+                >
+                  <View testID="sidebar-workspaces-loading" class="gap-1 py-0.5">
+                    <View class="flex-row items-center gap-2 px-2.5 py-2">
+                      <Skeleton width={14} height={14} class="rounded" />
+                      <Skeleton width="60%" height={12} class="rounded-full" />
+                    </View>
+                    <View class="flex-row items-center gap-2 px-2.5 py-2">
+                      <Skeleton width={14} height={14} class="rounded" />
+                      <Skeleton width="46%" height={12} class="rounded-full" />
+                    </View>
+                    <View class="flex-row items-center gap-2 px-2.5 py-2">
+                      <Skeleton width={14} height={14} class="rounded" />
+                      <Skeleton width="72%" height={12} class="rounded-full" />
+                    </View>
+                  </View>
+                </If>
+
                 <Each of={workspaceGroups()}>
                   {(group) => {
                     const isOpen = () => Boolean(expandedWorkspaces()[group().path])
                     return (
                       <View class="mt-1">
-                        <View class="flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md hover:bg-sidebar-accent">
-                          <BaseButton
-                            onPress={() =>
-                              expandedWorkspaces.update((map) => ({
-                                ...map,
-                                [group().path]: !map[group().path]
-                              }))
-                            }
-                            class="flex-1 flex-row items-center gap-2 py-0.5 px-1"
-                          >
-                            <Icon name="folder" size={15} color={token('muted-foreground')} />
-                            <Text class="text-xs font-medium text-muted-foreground flex-1 truncate">
-                              {group().name}
-                            </Text>
-                            <If when={!group().exists}>
-                              <Icon name="circle-alert" size={13} color={token('warning')} />
-                            </If>
-                          </BaseButton>
-                          <DropdownMenu
-                            align="end"
-                            items={[
-                              {
-                                id: 'new-in-workspace',
-                                label: tr('common.newChat'),
-                                icon: 'plus',
-                                onSelect: () => startNewThread(group().path)
-                              },
-                              {
-                                id: 'open-folder',
-                                label: tr('chat.sidebar.openWorkspaceFolder'),
-                                icon: 'folder-open',
-                                onSelect: () => void openWorkspaceDirectory(group().path)
-                              },
-                              {
-                                id: 'manage',
-                                label: tr('chat.sidebar.manageWorkspaces'),
-                                icon: 'settings',
-                                separatorBefore: true,
-                                onSelect: () => openSettingsSection('common')
+                        <Collapsible
+                          open={isOpen() && group().sessions.length > 0}
+                          reveal
+                          content={
+                            <View class="pl-2 pt-0.5">
+                              <Each of={group().sessions}>{(s) => renderSessionRow(s)}</Each>
+                            </View>
+                          }
+                        >
+                          <View class="flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent">
+                            <BaseButton
+                              onPress={() =>
+                                expandedWorkspaces.update((map) => ({
+                                  ...map,
+                                  [group().path]: !map[group().path]
+                                }))
                               }
-                            ]}
-                            trigger={
-                              <View
-                                accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
-                                class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
-                              >
-                                <Icon
-                                  name="more-horizontal"
-                                  size={14}
-                                  color={token('muted-foreground')}
-                                />
-                              </View>
-                            }
-                          />
-                        </View>
-                        <If when={isOpen() && group().sessions.length > 0}>
-                          <View class="pl-2 pt-0.5">
-                            <Each of={group().sessions}>{(s) => renderSessionRow(s)}</Each>
+                              class="flex-1 flex-row items-center gap-2 py-0.5 px-1"
+                            >
+                              <Icon name="folder" size={15} color={token('muted-foreground')} />
+                              <Text class="text-xs font-medium text-muted-foreground flex-1 truncate">
+                                {group().name}
+                              </Text>
+                              <If when={!group().exists}>
+                                <Icon name="circle-alert" size={13} color={token('warning')} />
+                              </If>
+                            </BaseButton>
+                            <DropdownMenu
+                              align="end"
+                              items={[
+                                {
+                                  id: 'new-in-workspace',
+                                  label: tr('common.newChat'),
+                                  icon: 'plus',
+                                  onSelect: () => startNewThread(group().path)
+                                },
+                                {
+                                  id: 'open-folder',
+                                  label: tr('chat.sidebar.openWorkspaceFolder'),
+                                  icon: 'folder-open',
+                                  onSelect: () => void openWorkspaceDirectory(group().path)
+                                },
+                                {
+                                  id: 'manage',
+                                  label: tr('chat.sidebar.manageWorkspaces'),
+                                  icon: 'settings',
+                                  separatorBefore: true,
+                                  onSelect: () => openSettingsSection('common')
+                                }
+                              ]}
+                              trigger={
+                                <View
+                                  accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
+                                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                                >
+                                  <Icon
+                                    name="more-horizontal"
+                                    size={14}
+                                    color={token('muted-foreground')}
+                                  />
+                                </View>
+                              }
+                            />
                           </View>
-                        </If>
+                        </Collapsible>
                       </View>
                     )
                   }}

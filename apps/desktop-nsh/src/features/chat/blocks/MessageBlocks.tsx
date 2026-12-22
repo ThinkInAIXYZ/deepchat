@@ -1,5 +1,5 @@
 import { Clipboard, Image, openUrl, signal, Text, token, View } from 'nsh'
-import { Button as BaseButton, TextView } from 'nsh/base'
+import { Button as BaseButton, Collapsible, TextView } from 'nsh/base'
 import { MediaBridge } from '../../../api'
 import {
   mermaidCustomRenderer,
@@ -131,28 +131,34 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
 
   return (
     <View class="w-full items-start">
-      <BaseButton
-        onPress={() => expanded.update((v) => !v)}
-        class="h-7 flex-row items-center gap-2 px-1.5 rounded-md hover:bg-accent"
+      <Collapsible
+        open={expanded()}
+        reveal
+        class="w-full"
+        content={
+          <View class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border">
+            <TextView
+              markdown={props.block.content}
+              options={{ streaming: props.block.status === 'streaming', math: true }}
+              selectable
+              class="text-xs text-muted-foreground"
+            />
+          </View>
+        }
       >
-        <Icon name="brain" size={14} color={token('muted-foreground')} />
-        <Text class="text-xs text-muted-foreground">{headerText()}</Text>
-        <Icon
-          name={expanded() ? 'chevron-down' : 'chevron-right'}
-          size={13}
-          color={token('muted-foreground')}
-        />
-      </BaseButton>
-      <If when={expanded()}>
-        <View class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border">
-          <TextView
-            markdown={props.block.content}
-            options={{ streaming: props.block.status === 'streaming', math: true }}
-            selectable
-            class="text-xs text-muted-foreground"
+        <BaseButton
+          onPress={() => expanded.update((v) => !v)}
+          class="h-7 flex-row items-center gap-2 px-1.5 rounded-md transition-colors duration-150 hover:bg-accent self-start"
+        >
+          <Icon name="brain" size={14} color={token('muted-foreground')} />
+          <Text class="text-xs text-muted-foreground">{headerText()}</Text>
+          <Icon
+            name={expanded() ? 'chevron-down' : 'chevron-right'}
+            size={13}
+            color={token('muted-foreground')}
           />
-        </View>
-      </If>
+        </BaseButton>
+      </Collapsible>
     </View>
   )
 }
@@ -165,61 +171,70 @@ export function ToolCallBlock(props: { block: ChatMessageBlock }) {
 
   return (
     <View class="w-full items-start">
-      <BaseButton
-        testID={`tool-call-trigger-${props.block.id}`}
-        onPress={() => expanded.update((v) => !v)}
-        class="h-7 flex-row items-center gap-2 rounded-md border border-border bg-card px-2.5 hover:bg-accent"
-        style={{ maxWidth: 680 }}
+      <Collapsible
+        open={expanded()}
+        reveal
+        class="w-full"
+        content={
+          <View class="w-full mt-1 mb-1 rounded-md border border-border bg-card p-2.5 gap-2">
+            <If when={Boolean(props.block.toolArgs)}>
+              <View class="gap-1">
+                <Text class="text-xs font-medium text-muted-foreground">
+                  {tr('toolCall.params')}
+                </Text>
+                <Text class="text-xs font-mono text-foreground">{props.block.toolArgs}</Text>
+              </View>
+            </If>
+            <If when={Boolean(props.block.toolResponse)}>
+              <View class="gap-1 pt-1.5 border-t border-border">
+                <Text class="text-xs font-medium text-muted-foreground">
+                  {tr('toolCall.responseData')}
+                </Text>
+                <Text class="text-xs font-mono text-muted-foreground">
+                  {props.block.toolResponse}
+                </Text>
+              </View>
+            </If>
+          </View>
+        }
       >
-        <Icon
-          name={isError() ? 'circle-alert' : resolveToolIcon(props.block.toolName)}
-          size={14}
-          color={isError() ? token('destructive') : token('muted-foreground')}
-        />
-        <Text class="text-xs font-medium text-card-foreground truncate" style={{ maxWidth: 280 }}>
-          {formatToolDisplayName(props.block.toolName)}
-        </Text>
-        <If when={summary().length > 0}>
-          <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 200 }}>
-            {summary()}
+        <BaseButton
+          testID={`tool-call-trigger-${props.block.id}`}
+          onPress={() => expanded.update((v) => !v)}
+          class="h-7 flex-row items-center gap-2 rounded-md border border-border bg-card px-2.5 transition-colors duration-150 hover:bg-accent self-start"
+          style={{ maxWidth: 680 }}
+        >
+          <Icon
+            name={isError() ? 'circle-alert' : resolveToolIcon(props.block.toolName)}
+            size={14}
+            color={isError() ? token('destructive') : token('muted-foreground')}
+          />
+          <Text class="text-xs font-medium text-card-foreground truncate" style={{ maxWidth: 280 }}>
+            {formatToolDisplayName(props.block.toolName)}
           </Text>
-        </If>
-        <If when={isError()}>
-          <Text class="text-xs text-destructive">{tr('toolCall.failed')}</Text>
-        </If>
-        <If when={!isError() && isRunning()}>
-          <Text class="text-xs text-muted-foreground">{tr('toolCall.response')}</Text>
-        </If>
-        <If when={!isError() && !isRunning()}>
-          <Text class="text-xs text-muted-foreground">{tr('toolCall.end')}</Text>
-        </If>
-        <Icon
-          name={expanded() ? 'chevron-down' : 'chevron-right'}
-          size={13}
-          color={token('muted-foreground')}
-        />
-      </BaseButton>
-
-      <If when={expanded()}>
-        <View class="w-full mt-1 mb-1 rounded-md border border-border bg-card p-2.5 gap-2">
-          <If when={Boolean(props.block.toolArgs)}>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">{tr('toolCall.params')}</Text>
-              <Text class="text-xs font-mono text-foreground">{props.block.toolArgs}</Text>
-            </View>
+          <If when={summary().length > 0}>
+            <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 200 }}>
+              {summary()}
+            </Text>
           </If>
-          <If when={Boolean(props.block.toolResponse)}>
-            <View class="gap-1 pt-1.5 border-t border-border">
-              <Text class="text-xs font-medium text-muted-foreground">
-                {tr('toolCall.responseData')}
-              </Text>
-              <Text class="text-xs font-mono text-muted-foreground">
-                {props.block.toolResponse}
-              </Text>
-            </View>
+          <If when={isError()}>
+            <Text class="text-xs text-destructive">{tr('toolCall.failed')}</Text>
           </If>
-        </View>
-      </If>
+          <If when={!isError() && isRunning()}>
+            <Text class="text-xs text-muted-foreground animate-pulse">
+              {tr('toolCall.response')}
+            </Text>
+          </If>
+          <If when={!isError() && !isRunning()}>
+            <Text class="text-xs text-muted-foreground">{tr('toolCall.end')}</Text>
+          </If>
+          <Icon
+            name={expanded() ? 'chevron-down' : 'chevron-right'}
+            size={13}
+            color={token('muted-foreground')}
+          />
+        </BaseButton>
+      </Collapsible>
     </View>
   )
 }
@@ -254,36 +269,41 @@ function ActivityGroupDisclosure(props: { group: ActivityGroupData }) {
 
   return (
     <View testID={`activity-group-${props.group.key}`} class="w-full items-start">
-      <BaseButton
-        testID="activity-group-toggle"
-        onPress={() => expanded.update((v) => !v)}
-        class="h-7 flex-row items-center gap-2 px-1 rounded-md hover:bg-accent"
+      <Collapsible
+        open={expanded()}
+        reveal
+        class="w-full"
+        content={
+          <View class="w-full mt-1 mb-1 pl-2 border-l border-border gap-1">
+            <Each of={props.group.blocks}>
+              {(blk) => (
+                <View class="w-full">
+                  <If when={blk().type === 'reasoning'}>
+                    <ThinkBlock block={blk()} />
+                  </If>
+                  <If when={blk().type === 'tool_call'}>
+                    <ToolCallBlock block={blk()} />
+                  </If>
+                </View>
+              )}
+            </Each>
+          </View>
+        }
       >
-        <Icon name="activity" size={14} color={token('muted-foreground')} />
-        <Text class="text-xs text-muted-foreground">{titleText()}</Text>
-        <Icon
-          name={expanded() ? 'chevron-down' : 'chevron-right'}
-          size={13}
-          color={token('muted-foreground')}
-        />
-      </BaseButton>
-
-      <If when={expanded()}>
-        <View class="w-full mt-1 mb-1 pl-2 border-l border-border gap-1">
-          <Each of={props.group.blocks}>
-            {(blk) => (
-              <View class="w-full">
-                <If when={blk().type === 'reasoning'}>
-                  <ThinkBlock block={blk()} />
-                </If>
-                <If when={blk().type === 'tool_call'}>
-                  <ToolCallBlock block={blk()} />
-                </If>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
+        <BaseButton
+          testID="activity-group-toggle"
+          onPress={() => expanded.update((v) => !v)}
+          class="h-7 flex-row items-center gap-2 px-1 rounded-md transition-colors duration-150 hover:bg-accent self-start"
+        >
+          <Icon name="activity" size={14} color={token('muted-foreground')} />
+          <Text class="text-xs text-muted-foreground">{titleText()}</Text>
+          <Icon
+            name={expanded() ? 'chevron-down' : 'chevron-right'}
+            size={13}
+            color={token('muted-foreground')}
+          />
+        </BaseButton>
+      </Collapsible>
     </View>
   )
 }
@@ -604,10 +624,20 @@ export function MessageCard(props: { message: ChatMessageItem }) {
           </Each>
 
           <If when={Boolean(props.message.isStreaming)}>
-            <View testID="message-streaming-indicator" class="flex-row items-center gap-1.5 py-0.5">
-              <Icon name="loader-2" size={13} color={token('muted-foreground')} />
+            <View testID="message-streaming-indicator" class="flex-row items-center gap-2 py-1">
               <If when={!hasVisibleAssistantOutput()}>
-                <Text class="text-xs text-muted-foreground">{tr('chat.messages.thinking')}</Text>
+                <Icon
+                  name="loader-2"
+                  size={13}
+                  color={token('muted-foreground')}
+                  class="animate-spin"
+                />
+                <Text class="text-xs text-muted-foreground animate-pulse">
+                  {tr('chat.messages.thinking')}
+                </Text>
+              </If>
+              <If when={hasVisibleAssistantOutput()}>
+                <View class="h-1 w-10 rounded-full bg-foreground/15 animate-pulse" />
               </If>
             </View>
           </If>
@@ -625,14 +655,14 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                   durationMs: 1600
                 })
               }}
-              class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+              class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
             >
               <Icon name="copy" size={13} color={token('muted-foreground')} />
             </BaseButton>
             <BaseButton
               accessibilityLabel="Quote"
               onPress={() => quoteToComposer(`> ${fullPlainText().slice(0, 200)}\n\n`)}
-              class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+              class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
             >
               <Icon name="corner-up-left" size={13} color={token('muted-foreground')} />
             </BaseButton>

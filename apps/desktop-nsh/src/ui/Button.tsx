@@ -74,12 +74,17 @@ export function Button(props: ButtonProps) {
           props.onPress?.()
         }
       }}
-      class={`flex-row items-center justify-center disabled:opacity-45 ${VARIANT_CLASSES[variant()]} ${SIZE_CLASSES[size()]} ${props.class ?? ''}`}
+      class={`flex-row items-center justify-center transition-colors duration-150 ease-out disabled:opacity-45 ${VARIANT_CLASSES[variant()]} ${SIZE_CLASSES[size()]} ${props.class ?? ''}`}
       style={props.style}
     >
       <View class="flex-row items-center justify-center gap-1.5">
         <If when={Boolean(props.loading)}>
-          <Icon name="loader-2" size={14} color={resolveIconColor(variant())} />
+          <Icon
+            name="loader-2"
+            size={14}
+            color={resolveIconColor(variant())}
+            class="animate-spin"
+          />
         </If>
         <If when={!props.loading && Boolean(props.icon)}>
           <Icon name={props.icon!} size={14} color={resolveIconColor(variant())} />

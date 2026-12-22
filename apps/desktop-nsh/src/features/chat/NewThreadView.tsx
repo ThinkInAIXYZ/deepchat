@@ -14,7 +14,7 @@ import {
   selectProject
 } from '../../stores/projectStore'
 import { sidePanelOpen, toggleSidePanel } from '../../stores/uiLayoutStore'
-import { DropdownMenu, Icon, tr, type DropdownItem, type IconName } from '../../ui'
+import { DropdownMenu, Icon, Skeleton, tr, type DropdownItem, type IconName } from '../../ui'
 import { ChatComposer } from '../composer/ChatComposer'
 
 /**
@@ -91,20 +91,27 @@ export function NewThreadView() {
                 trigger={
                   <View
                     testID="new-thread-project-trigger"
-                    class="h-7 px-2 rounded-md flex-row items-center gap-1.5 hover:bg-accent"
+                    class="h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent"
                   >
                     <Icon
-                      name={projectsLoaded() ? 'folder' : 'loader-2'}
+                      name="folder"
                       size={14}
                       color={token('muted-foreground')}
+                      class={projectsLoaded() ? undefined : 'opacity-45'}
                     />
-                    <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 200 }}>
-                      {projectsLoaded()
-                        ? (selectedProject()?.name ?? tr('chat.sidebar.chats'))
-                        : tr('common.loading')}
-                    </Text>
-                    <If when={projectsLoaded() && isSelectedProjectUnavailable()}>
-                      <Icon name="circle-alert" size={14} color={token('warning')} />
+                    <If when={!projectsLoaded()}>
+                      <Skeleton width={56} height={11} class="rounded-full" />
+                    </If>
+                    <If when={projectsLoaded()}>
+                      <Text
+                        class="text-xs text-muted-foreground truncate"
+                        style={{ maxWidth: 200 }}
+                      >
+                        {selectedProject()?.name ?? tr('chat.sidebar.chats')}
+                      </Text>
+                      <If when={isSelectedProjectUnavailable()}>
+                        <Icon name="circle-alert" size={14} color={token('warning')} />
+                      </If>
                     </If>
                     <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
                   </View>
@@ -118,12 +125,24 @@ export function NewThreadView() {
                 trigger={
                   <View
                     testID="new-thread-agent-selector"
-                    class="h-7 px-2 rounded-md flex-row items-center gap-1.5 hover:bg-accent"
+                    class="h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent"
                   >
-                    <Image src={logoDark} style={{ width: 14, height: 14 }} class="rounded-sm" />
-                    <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 160 }}>
-                      {projectsLoaded() ? selectedAgent().name : tr('common.loading')}
-                    </Text>
+                    <Image
+                      src={logoDark}
+                      style={{ width: 14, height: 14 }}
+                      class={projectsLoaded() ? 'rounded-sm' : 'rounded-sm opacity-55'}
+                    />
+                    <If when={!projectsLoaded()}>
+                      <Skeleton width={52} height={11} class="rounded-full" />
+                    </If>
+                    <If when={projectsLoaded()}>
+                      <Text
+                        class="text-xs text-muted-foreground truncate"
+                        style={{ maxWidth: 160 }}
+                      >
+                        {selectedAgent().name}
+                      </Text>
+                    </If>
                     <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
                   </View>
                 }

@@ -944,6 +944,7 @@ export function McpSettingsPage() {
                             </Text>
                             <View class="flex-row items-center gap-1.5">
                               <View
+                                class={busyState() ? 'animate-pulse' : undefined}
                                 style={{
                                   width: 6,
                                   height: 6,

@@ -16,7 +16,17 @@ import {
   thinkingEffort
 } from '../../stores/modelCatalogStore'
 import { activeSessionId, sessions } from '../../stores/sessionStore'
-import { DropdownMenu, Icon, Input, Popover, ProviderIcon, Slider, TextArea, tr } from '../../ui'
+import {
+  DropdownMenu,
+  Icon,
+  Input,
+  Popover,
+  ProviderIcon,
+  Skeleton,
+  Slider,
+  TextArea,
+  tr
+} from '../../ui'
 
 export interface ComposerToolbarProps {
   canSend: boolean
@@ -107,7 +117,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
           testID="composer-attach-btn"
           accessibilityLabel={tr('chat.input.attach')}
           onPress={props.onAttachFile}
-          class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+          class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
         >
           <Icon name="plus" size={16} color={token('muted-foreground')} />
         </BaseButton>
@@ -124,10 +134,13 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             <View
               testID="composer-model-select"
               accessibilityLabel={modelTriggerLabel()}
-              class="h-7 px-2 rounded-md flex-row items-center gap-1.5 hover:bg-accent"
+              class="h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent"
             >
               <If when={!catalogLoaded()}>
-                <Icon name="loader-2" size={13} color={token('muted-foreground')} />
+                <View testID="composer-model-loading" class="flex-row items-center gap-1.5">
+                  <Skeleton width={14} height={14} class="rounded-full" />
+                  <Skeleton width={76} height={11} class="rounded-full" />
+                </View>
               </If>
               <If when={catalogLoaded()}>
                 <ProviderIcon
@@ -135,13 +148,13 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   modelId={selectedModelId()}
                   size={14}
                 />
+                <Text
+                  class="text-xs font-medium text-muted-foreground truncate"
+                  style={{ maxWidth: 220 }}
+                >
+                  {selectedModelInfo()?.name ?? tr('chat.modelPicker.empty')}
+                </Text>
               </If>
-              <Text
-                class="text-xs font-medium text-muted-foreground truncate"
-                style={{ maxWidth: 220 }}
-              >
-                {modelTriggerLabel()}
-              </Text>
               <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
             </View>
           }
@@ -155,9 +168,11 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             />
             <Scroll style={{ maxHeight: 280 }}>
               <If when={!catalogLoaded()}>
-                <View class="py-5 flex-row items-center justify-center gap-2">
-                  <Icon name="loader-2" size={14} color={token('muted-foreground')} />
-                  <Text class="text-xs text-muted-foreground">{tr('common.loading')}</Text>
+                <View class="py-2 px-2 gap-2">
+                  <Skeleton width="42%" height={11} class="rounded-full" />
+                  <Skeleton width="86%" height={24} class="rounded-md" />
+                  <Skeleton width="74%" height={24} class="rounded-md" />
+                  <Skeleton width="80%" height={24} class="rounded-md" />
                 </View>
               </If>
               <If when={catalogLoaded() && filteredGroups().length === 0}>
@@ -216,8 +231,8 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               accessibilityLabel={tr('settings.model.modelConfig.reasoningEffort.label')}
               class={
                 thinkingEffort() === 'off'
-                  ? 'h-7 w-7 rounded-md items-center justify-center opacity-50 hover:bg-accent'
-                  : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
+                  ? 'h-7 w-7 rounded-md items-center justify-center opacity-50 transition-colors duration-150 hover:bg-accent'
+                  : 'h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent'
               }
             >
               <Icon
@@ -266,7 +281,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             <View
               testID="composer-config-btn"
               accessibilityLabel={tr('chat.advancedSettings.title')}
-              class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+              class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
             >
               <Icon name="sliders-horizontal" size={15} color={token('muted-foreground')} />
             </View>
@@ -353,7 +368,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   ? tr('chat.permissionMode.fullAccess')
                   : tr('chat.permissionMode.default')
               }
-              class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+              class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
             >
               <Icon
                 name={permissionMode() === 'full_access' ? 'shield-alert' : 'shield-check'}

@@ -12,20 +12,29 @@ export function MessageList() {
     <View class="flex-1 relative">
       <If when={isActiveMessagesLoading() && activeMessages().length === 0}>
         <View testID="chat-messages-loading" class="flex-1 items-center px-6 pt-8">
-          <View class="w-full gap-4" style={{ maxWidth: 780 }}>
+          <View class="w-full gap-6" style={{ maxWidth: 780 }}>
             <View class="w-full items-end">
-              <Skeleton class="h-10 w-64 rounded-xl" />
+              <Skeleton width={220} height={38} class="rounded-xl" />
             </View>
-            <View class="w-full gap-2">
-              <Skeleton class="h-4 w-32 rounded" />
-              <Skeleton class="h-20 w-full rounded-xl" />
+            <View class="w-full flex-row items-start gap-2.5">
+              <Skeleton width={18} height={18} class="rounded-sm mt-0.5" />
+              <View class="flex-1 gap-2">
+                <Skeleton width={96} height={12} class="rounded-full" />
+                <Skeleton width="92%" height={13} class="rounded-full" />
+                <Skeleton width="78%" height={13} class="rounded-full" />
+                <Skeleton width="54%" height={13} class="rounded-full" />
+              </View>
             </View>
             <View class="w-full items-end">
-              <Skeleton class="h-10 w-48 rounded-xl" />
+              <Skeleton width={160} height={36} class="rounded-xl" />
             </View>
-            <View class="w-full gap-2">
-              <Skeleton class="h-4 w-28 rounded" />
-              <Skeleton class="h-16 w-4/5 rounded-xl" />
+            <View class="w-full flex-row items-start gap-2.5">
+              <Skeleton width={18} height={18} class="rounded-sm mt-0.5" />
+              <View class="flex-1 gap-2">
+                <Skeleton width={88} height={12} class="rounded-full" />
+                <Skeleton width="84%" height={13} class="rounded-full" />
+                <Skeleton width="62%" height={13} class="rounded-full" />
+              </View>
             </View>
           </View>
         </View>

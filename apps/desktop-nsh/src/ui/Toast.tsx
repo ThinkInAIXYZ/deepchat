@@ -79,7 +79,11 @@ export function ToastViewport() {
           <View class="gap-2">
             <Each of={toasts()}>
               {(item) => (
-                <BaseToast class="w-80 rounded-lg border border-border bg-card p-3">
+                <BaseToast
+                  class="w-80 rounded-lg border border-border bg-card p-3 transition-[opacity,transform] duration-200 ease-out"
+                  startingClass="opacity-0 translate-y-2"
+                  endingClass="opacity-0 translate-y-1"
+                >
                   <View class="flex-row items-start gap-2.5">
                     <Icon name={toneIcon(item().tone)} size={16} color={toneColor(item().tone)} />
                     <View class="flex-1 gap-0.5">

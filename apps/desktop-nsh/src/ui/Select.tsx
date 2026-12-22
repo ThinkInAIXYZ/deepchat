@@ -41,9 +41,11 @@ export function Select(props: SelectProps) {
         disabled={props.disabled}
         searchable={props.searchable}
         testID={props.testID}
-        popupClass="min-w-44 rounded-lg border border-border bg-popover p-1"
+        popupClass="min-w-44 rounded-lg border border-border bg-popover p-1 transition-[opacity,transform] duration-150 ease-out"
+        popupStartingClass="opacity-0 scale-95"
+        popupEndingClass="opacity-0 scale-95"
         listClass="max-h-64"
-        itemClass="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-sm text-popover-foreground hover:bg-accent focus:bg-accent selected:bg-accent"
+        itemClass="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-sm text-popover-foreground transition-colors duration-150 hover:bg-accent focus:bg-accent selected:bg-accent"
         trigger={
           <View class="h-8 w-full px-2.5 rounded-md border border-border bg-background flex-row items-center justify-between gap-2 hover:bg-accent/40">
             <Text
