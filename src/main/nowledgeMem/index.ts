@@ -377,6 +377,7 @@ export class NowledgeMemConnections {
       do {
         const page = await client.listTools(cursor ? { cursor } : {}, { timeout, signal: deadline })
         for (const tool of page.tools) toolNames.add(tool.name)
+        if (toolNames.has('read_context_bundle')) break
         cursor = page.nextCursor
         if (cursor && seenCursors.has(cursor)) break
         if (cursor) seenCursors.add(cursor)

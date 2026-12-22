@@ -14,6 +14,9 @@ let contextFails: boolean
 let rejectKey: string
 let legacyOnly: boolean
 let paginateTools: boolean
+let failNextToolsPage = false
+let toolsCursors: (string | undefined)[] = []
+let calledTools: string[] = []
 
 beforeEach(async () => {
   requests = []
@@ -22,6 +25,9 @@ beforeEach(async () => {
   rejectKey = 'wrong-key'
   legacyOnly = false
   paginateTools = false
+  failNextToolsPage = false
+  toolsCursors = []
+  calledTools = []
   server = createServer(async (req, res) => {
     const pathname = new URL(req.url!, 'http://localhost').pathname
     const key = req.headers['x-nmem-api-key'] as string | undefined
@@ -54,6 +60,12 @@ beforeEach(async () => {
       res.writeHead(202).end()
       return
     }
+    if (message.method === 'tools/list') toolsCursors.push(message.params?.cursor)
+    if (message.method === 'tools/call') calledTools.push(message.params.name)
+    if (failNextToolsPage && message.method === 'tools/list' && message.params?.cursor) {
+      res.writeHead(503).end('{}')
+      return
+    }
     const result =
       message.method === 'initialize'
         ? {
@@ -64,7 +76,10 @@ beforeEach(async () => {
         : message.method === 'tools/list'
           ? paginateTools && !message.params?.cursor
             ? { tools: [], nextCursor: 'page-2' }
-            : { tools: [{ name: 'read_context_bundle', inputSchema: { type: 'object' } }] }
+            : {
+                tools: [{ name: 'read_context_bundle', inputSchema: { type: 'object' } }],
+                ...(failNextToolsPage ? { nextCursor: 'page-2' } : {})
+              }
           : { content: [{ type: 'text', text: '{}' }], ...(contextFails ? { isError: true } : {}) }
     res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
   })
@@ -295,6 +310,15 @@ describe('Nowledge connection contract', () => {
     const { service } = setup()
     const state = await service.save(local())
     expect(state.connection?.baseUrl).toBe(baseUrl)
+  })
+
+  it('stops listing MCP tools once the preferred context tool is found', async () => {
+    failNextToolsPage = true
+    const { service } = setup()
+    const state = await service.save(local())
+    expect(state.connection?.baseUrl).toBe(baseUrl)
+    expect(toolsCursors).toEqual([undefined])
+    expect(calledTools).toEqual(['read_context_bundle'])
   })
 
   it('rejects cross-origin endpoints and credentials in URLs before network access', () => {
