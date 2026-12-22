@@ -533,6 +533,20 @@ const DEFAULT_MCP_SERVERS = {
       icons: '🧠',
       disable: false,
       type: 'stdio' as MCPServerType
+    },
+    'magic-hour': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Magic Hour MCP: create and edit images, video and audio, including text to video, image to video, lip sync and voice generation. Requires a Magic Hour API key from https://magichour.ai/developer. Set the Authorization header to Bearer YOUR_MAGIC_HOUR_API_KEY. Creating media uses your Magic Hour credits. Docs: https://docs.magichour.ai/integration/model-context-protocol',
+      icons: '🎬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.magichour.ai/?profile=core',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_MAGIC_HOUR_API_KEY'
+      }
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
