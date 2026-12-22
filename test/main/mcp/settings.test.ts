@@ -269,6 +269,24 @@ describe('McpSettings', () => {
     expect(servers.transcriptfetch.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers['claude-mem']).toMatchObject({
+      type: 'stdio',
+      command: 'npx',
+      args: ['-y', 'claude-mem@17.18.1', 'mcp'],
+      env: {},
+      enabled: false
+    })
+  })
+
   it('adds the disabled Revenue Scout preset with only read permissions', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

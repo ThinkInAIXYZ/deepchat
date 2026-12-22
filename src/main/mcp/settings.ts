@@ -513,6 +513,16 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://transcriptfetch.com/mcp'
+    },
+    'claude-mem': {
+      command: 'npx',
+      args: ['-y', 'claude-mem@17.18.1', 'mcp'],
+      env: {},
+      descriptions:
+        'Claude-Mem MCP: local-first persistent memory stored on your machine (no cloud account or API key); requires the local worker from npx claude-mem install. Search, browse timeline context, fetch observations and save memories across sessions (search, timeline, get_observations, save_memory). Runs locally via npx. Docs: https://github.com/thedotmack/claude-mem#readme',
+      icons: '🧠',
+      disable: false,
+      type: 'stdio' as MCPServerType
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
