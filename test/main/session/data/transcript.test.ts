@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { SessionTranscript } from '@/session/data/transcript'
+import { createSessionRoutes, recoverPendingSessionBeforeRestore } from '@/session/routes'
 import { SessionTape } from '@/tape/application/sessionTape'
 import { cloneBlocksForRenderer } from '@/session/clientMessageProjection'
 import type { UserMessageContent } from '@shared/types/agent-interface'
+import { sessionsRestoreRoute } from '@shared/contracts/routes'
 
 vi.mock('nanoid', () => ({ nanoid: vi.fn(() => 'mock-msg-id') }))
 
@@ -901,6 +903,462 @@ describe('SessionTranscript', () => {
         })
       ).toBe(0)
       expect(sqlitePresenter.deepchatMessagesTable.upsert).not.toHaveBeenCalled()
+    })
+
+    it('recovers only the targeted session when scoped via forceRecoverMessagesBySession without touching another session stream', () => {
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockReturnValue(
+        ['A', 'B'].map((id) => ({
+          id: `m${id}`,
+          session_id: id,
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            { type: 'content', status: 'pending', timestamp: 1, content: 'streaming' }
+          ])
+        }))
+      )
+
+      const recovered = store.recoverPendingMessages({
+        forceRecoverMessagesBySession: new Map([['A', new Set(['mA'])]])
+      })
+
+      expect(recovered).toBe(1)
+      expect(sqlitePresenter.deepchatMessagesTable.upsert).toHaveBeenCalledTimes(1)
+      const [written] = sqlitePresenter.deepchatMessagesTable.upsert.mock.calls[0]
+      expect(written.id).toBe('mA')
+      expect(written.sessionId).toBe('A')
+      expect(written.status).toBe('error')
+      expect(JSON.parse(written.content)).toEqual([
+        {
+          type: 'content',
+          status: 'error',
+          timestamp: 1,
+          content: 'streaming'
+        },
+        {
+          type: 'error',
+          content: 'common.error.sessionInterrupted',
+          status: 'error',
+          timestamp: expect.any(Number)
+        }
+      ])
+    })
+
+    it('scopes recovery by sessionId and sessionIds while preserving waiting interactions and completed rows', () => {
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockReturnValue([
+        {
+          id: 'mA-stream',
+          session_id: 'A',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            { type: 'content', status: 'pending', timestamp: 1, content: 'partial A' }
+          ])
+        },
+        {
+          id: 'mA-permission',
+          session_id: 'A',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            {
+              type: 'action',
+              action_type: 'tool_call_permission',
+              status: 'pending',
+              timestamp: 1,
+              tool_call: { id: 'tc-perm' },
+              extra: { needsUserAction: true }
+            }
+          ])
+        },
+        {
+          id: 'mA-question',
+          session_id: 'A',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            {
+              type: 'action',
+              action_type: 'question_request',
+              status: 'pending',
+              timestamp: 1,
+              tool_call: { id: 'tc-question' },
+              extra: { needsUserAction: true }
+            }
+          ])
+        },
+        {
+          id: 'mA-sent',
+          session_id: 'A',
+          role: 'assistant',
+          status: 'sent',
+          content: JSON.stringify([
+            { type: 'content', status: 'success', timestamp: 1, content: 'done' }
+          ])
+        },
+        {
+          id: 'mB-stream',
+          session_id: 'B',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            { type: 'content', status: 'pending', timestamp: 1, content: 'streaming B' }
+          ])
+        },
+        {
+          id: 'mC-stream',
+          session_id: 'C',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            { type: 'content', status: 'pending', timestamp: 1, content: 'streaming C' }
+          ])
+        }
+      ])
+
+      expect(store.recoverPendingMessages({ sessionId: 'A' })).toBe(1)
+      expect(
+        sqlitePresenter.deepchatMessagesTable.upsert.mock.calls.map(([row]) => row.id)
+      ).toEqual(['mA-stream'])
+
+      sqlitePresenter.deepchatMessagesTable.upsert.mockClear()
+      expect(store.recoverPendingMessages({ sessionIds: new Set(['A', 'C']) })).toBe(2)
+      expect(
+        sqlitePresenter.deepchatMessagesTable.upsert.mock.calls.map(([row]) => row.id)
+      ).toEqual(['mA-stream', 'mC-stream'])
+    })
+
+    it('recovers ordinary streaming messages across all sessions during unscoped startup cleanup', () => {
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockReturnValue([
+        {
+          id: 'mA',
+          session_id: 'A',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            { type: 'content', status: 'pending', timestamp: 1, content: 'streaming A' }
+          ])
+        },
+        {
+          id: 'mB',
+          session_id: 'B',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            { type: 'content', status: 'pending', timestamp: 1, content: 'streaming B' }
+          ])
+        },
+        {
+          id: 'mC-perm',
+          session_id: 'C',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            {
+              type: 'action',
+              action_type: 'tool_call_permission',
+              status: 'pending',
+              timestamp: 1,
+              tool_call: { id: 'tc1' },
+              extra: { needsUserAction: true }
+            }
+          ])
+        },
+        {
+          id: 'mD-sent',
+          session_id: 'D',
+          role: 'assistant',
+          status: 'sent',
+          content: JSON.stringify([
+            { type: 'content', status: 'success', timestamp: 1, content: 'already finished' }
+          ])
+        }
+      ])
+
+      expect(store.recoverPendingMessages()).toBe(2)
+      expect(
+        sqlitePresenter.deepchatMessagesTable.upsert.mock.calls.map(([row]) => [
+          row.id,
+          row.sessionId,
+          row.status
+        ])
+      ).toEqual([
+        ['mA', 'A', 'error'],
+        ['mB', 'B', 'error']
+      ])
+    })
+  })
+
+  describe('recoverPendingSessionBeforeRestore', () => {
+    it('does not interrupt a pending row when the session has a live in-flight generation', async () => {
+      const pendingRows = [
+        {
+          id: 'm-acp-live',
+          session_id: 'acp-session',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([])
+        }
+      ]
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockReturnValue(pendingRows)
+      const openDimSession = vi.fn().mockResolvedValue(undefined)
+
+      const recovered = await recoverPendingSessionBeforeRestore('acp-session', {
+        getDimBinding: () => null,
+        openDimSession,
+        listPendingRows: (id) => pendingRows.filter((row) => row.session_id === id),
+        hasLiveInFlightGeneration: async () => true,
+        recoverPendingMessages: (options) => store.recoverPendingMessages(options)
+      })
+
+      expect(recovered).toBe(false)
+      expect(openDimSession).not.toHaveBeenCalled()
+      expect(sqlitePresenter.deepchatMessagesTable.upsert).not.toHaveBeenCalled()
+    })
+
+    it('recovers orphaned pending rows after restart when no live run exists without touching other sessions', async () => {
+      const pendingRows = [
+        {
+          id: 'm-acp-orphaned',
+          session_id: 'acp-orphaned',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            {
+              type: 'action',
+              action_type: 'tool_call_permission',
+              status: 'pending',
+              timestamp: 1,
+              tool_call: { id: 'tc-orphan' },
+              extra: { needsUserAction: true }
+            }
+          ])
+        },
+        {
+          id: 'm-other-live',
+          session_id: 'acp-live-other',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([
+            { type: 'content', status: 'pending', timestamp: 1, content: 'still streaming' }
+          ])
+        }
+      ]
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockReturnValue(pendingRows)
+
+      const recovered = await recoverPendingSessionBeforeRestore('acp-orphaned', {
+        getDimBinding: () => null,
+        openDimSession: vi.fn(),
+        listPendingRows: (id) => pendingRows.filter((row) => row.session_id === id),
+        hasLiveInFlightGeneration: async () => false,
+        recoverPendingMessages: (options) => store.recoverPendingMessages(options)
+      })
+
+      expect(recovered).toBe(true)
+      expect(sqlitePresenter.deepchatMessagesTable.upsert).toHaveBeenCalledTimes(1)
+      const [written] = sqlitePresenter.deepchatMessagesTable.upsert.mock.calls[0]
+      expect(written.id).toBe('m-acp-orphaned')
+      expect(written.sessionId).toBe('acp-orphaned')
+      expect(written.status).toBe('error')
+      expect(JSON.parse(written.content)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'error',
+            content: 'common.error.sessionInterrupted',
+            status: 'error'
+          })
+        ])
+      )
+    })
+
+    it('skips recovery if the pending row finishes while checking live generation state', async () => {
+      let pendingRows = [
+        {
+          id: 'm-finishing',
+          session_id: 'acp-session',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([])
+        }
+      ]
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockImplementation(() => pendingRows)
+
+      const recovered = await recoverPendingSessionBeforeRestore('acp-session', {
+        getDimBinding: () => null,
+        openDimSession: vi.fn(),
+        listPendingRows: (id) => pendingRows.filter((row) => row.session_id === id),
+        hasLiveInFlightGeneration: async () => {
+          pendingRows = []
+          return false
+        },
+        recoverPendingMessages: (options) => store.recoverPendingMessages(options)
+      })
+
+      expect(recovered).toBe(false)
+      expect(sqlitePresenter.deepchatMessagesTable.upsert).not.toHaveBeenCalled()
+    })
+
+    it('delegates dim-bound sessions to openDimSession without force-recovering transcript rows', async () => {
+      const pendingRows = [
+        {
+          id: 'm-dim',
+          session_id: 'dim-session',
+          role: 'assistant',
+          status: 'pending',
+          content: JSON.stringify([])
+        }
+      ]
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockReturnValue(pendingRows)
+      const openDimSession = vi.fn().mockResolvedValue(undefined)
+      const hasLiveInFlightGeneration = vi.fn().mockResolvedValue(false)
+
+      const recovered = await recoverPendingSessionBeforeRestore('dim-session', {
+        getDimBinding: () => ({ status: 'generating' }),
+        openDimSession,
+        listPendingRows: (id) => pendingRows.filter((row) => row.session_id === id),
+        hasLiveInFlightGeneration,
+        recoverPendingMessages: (options) => store.recoverPendingMessages(options)
+      })
+
+      expect(recovered).toBe(false)
+      expect(openDimSession).toHaveBeenCalledWith('dim-session')
+      expect(hasLiveInFlightGeneration).not.toHaveBeenCalled()
+      expect(sqlitePresenter.deepchatMessagesTable.upsert).not.toHaveBeenCalled()
+    })
+
+    it('keeps sessions.restore pending while live and recovers orphaned pending rows after restart', async () => {
+      let live = true
+      const persistedMessages: Array<{
+        id: string
+        session_id: string
+        order_seq: number
+        role: 'assistant'
+        content: string
+        status: 'pending' | 'sent' | 'error'
+        is_context_edge: number
+        metadata: string
+        created_at: number
+        updated_at: number
+      }> = [
+        {
+          id: 'm-acp',
+          session_id: 's-acp',
+          order_seq: 1,
+          role: 'assistant',
+          content: JSON.stringify([]),
+          status: 'pending',
+          is_context_edge: 0,
+          metadata: '{}',
+          created_at: 1,
+          updated_at: 1
+        }
+      ]
+      sqlitePresenter.deepchatMessagesTable.getByStatus.mockImplementation((status: string) =>
+        persistedMessages.filter((row) => row.status === status)
+      )
+      sqlitePresenter.deepchatMessagesTable.upsert.mockImplementation(
+        (record: { id: string; content: string; status: 'pending' | 'sent' | 'error' }) => {
+          const target = persistedMessages.find((row) => row.id === record.id)
+          if (target) {
+            target.content = record.content
+            target.status = record.status
+          }
+        }
+      )
+
+      const routes = createSessionRoutes({
+        lifecycle: {} as never,
+        projection: {
+          getSession: vi.fn(async (sessionId: string) => ({
+            id: sessionId,
+            agentId: 'delay-acp',
+            title: 'Slow ACP',
+            projectDir: '/tmp',
+            isPinned: false,
+            isDraft: false,
+            sessionKind: 'regular' as const,
+            parentSessionId: null,
+            subagentEnabled: false,
+            subagentMeta: null,
+            orchestrationPolicy: 'explicit' as const,
+            createdAt: 1,
+            updatedAt: 1,
+            status: live ? ('generating' as const) : ('idle' as const),
+            providerId: 'acp',
+            modelId: 'delay-acp'
+          })),
+          listSessions: vi.fn(),
+          listMessagesPage: vi.fn(async () => ({
+            messages: persistedMessages.map((row) => ({
+              id: row.id,
+              sessionId: row.session_id,
+              orderSeq: row.order_seq,
+              role: row.role,
+              content: row.content,
+              status: row.status,
+              isContextEdge: row.is_context_edge,
+              metadata: row.metadata,
+              traceCount: 0,
+              createdAt: row.created_at,
+              updatedAt: row.updated_at
+            })),
+            nextCursor: null,
+            hasMore: false
+          }))
+        } as never,
+        desktop: {} as never,
+        turn: {} as never,
+        assignment: {} as never,
+        permission: {} as never,
+        agentSettings: {} as never,
+        scheduler: {
+          sleep: vi.fn(),
+          timeout: vi.fn(async ({ task }: { task: Promise<unknown> }) => await task),
+          retry: vi.fn(async ({ task }: { task: () => Promise<unknown> }) => await task())
+        },
+        historySearch: {} as never,
+        exportService: {} as never,
+        translation: {} as never,
+        usageStats: {} as never,
+        tapeInspectorHeadWatcher: {} as never,
+        sessionReferences: {} as never,
+        onBeforeRestoreSession: async (sessionId) => {
+          await recoverPendingSessionBeforeRestore(sessionId, {
+            getDimBinding: () => null,
+            openDimSession: vi.fn(),
+            listPendingRows: (id) =>
+              persistedMessages.filter((row) => row.session_id === id && row.status === 'pending'),
+            hasLiveInFlightGeneration: async () => live,
+            recoverPendingMessages: (options) => store.recoverPendingMessages(options)
+          })
+        }
+      })
+
+      const restoreHandler = routes.get(sessionsRestoreRoute.name)!
+      const liveRestore = (await restoreHandler({ sessionId: 's-acp' }, {} as never)) as {
+        session: { status: string } | null
+        messages: Array<{ id: string; status: string; content: string }>
+      }
+      expect(liveRestore.session?.status).toBe('generating')
+      expect(liveRestore.messages).toHaveLength(1)
+      expect(liveRestore.messages[0].status).toBe('pending')
+      expect(liveRestore.messages[0].content).toBe('[]')
+
+      live = false
+      const restartRestore = (await restoreHandler({ sessionId: 's-acp' }, {} as never)) as {
+        session: { status: string } | null
+        messages: Array<{ id: string; status: string; content: string }>
+      }
+      expect(restartRestore.session?.status).toBe('idle')
+      expect(restartRestore.messages).toHaveLength(1)
+      expect(restartRestore.messages[0].status).toBe('error')
+      expect(JSON.parse(restartRestore.messages[0].content)).toEqual([
+        expect.objectContaining({
+          type: 'error',
+          content: 'common.error.sessionInterrupted',
+          status: 'error'
+        })
+      ])
     })
   })
 })

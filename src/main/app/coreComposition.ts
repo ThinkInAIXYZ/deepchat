@@ -290,7 +290,7 @@ import { UsageStatsService } from '../session/usageStatsService'
 import type { SessionDataMigrationSQLitePort } from './startupMigrations/sessionDataMigrations'
 import { SessionHistorySearch } from '@/session/sessionHistorySearch'
 import { SessionTranslation } from '@/session/sessionTranslation'
-import { createSessionRoutes } from '@/session/routes'
+import { createSessionRoutes, recoverPendingSessionBeforeRestore } from '@/session/routes'
 import { createAgentRoutes } from '@/agent/routes'
 import { createPromptRoutes } from '@/agent/promptRoutes'
 import { createSkillExecutionAuthorityTapePort } from '@/tape/application/capabilityAdapters'
@@ -3815,23 +3815,35 @@ export async function createCoreComposition(dependencies: {
       tapeInspectorHeadWatcher,
       sessionReferences: sessionData.sessionReferences,
       onBeforeRestoreSession: async (sessionId: string) => {
-        const binding = sessionData.database.dimSessionBindingsTable.get(sessionId)
-        const pendingRows = sessionData.database.deepchatMessagesTable
-          .getByStatus('pending')
-          .filter((row) => row.session_id === sessionId)
-        if (binding) {
-          if (binding.status === 'generating' || pendingRows.length > 0) {
-            await dimAgent.runtime.open(sessionId)
-          }
-          return
-        }
-        if (pendingRows.length > 0) {
-          sessionData.transcript.recoverPendingMessages({
-            forceRecoverMessagesBySession: new Map([
-              [sessionId, new Set(pendingRows.map((r) => r.id))]
-            ])
-          })
-        }
+        await recoverPendingSessionBeforeRestore(sessionId, {
+          getDimBinding: (id) => sessionData.database.dimSessionBindingsTable.get(id),
+          openDimSession: (id) => dimAgent.runtime.open(id),
+          listPendingRows: (id) =>
+            sessionData.database.deepchatMessagesTable
+              .getByStatus('pending')
+              .filter((row) => row.session_id === id),
+          hasLiveInFlightGeneration: async (id) => {
+            const localId = toAppSessionId(id)
+            const acpInstance = acpAgentRuntime.getHydrated(localId)
+            if (acpInstance) {
+              if (acpInstance.getActiveGeneration()) return true
+              const acpSnapshot = await acpInstance.snapshot()
+              if (acpSnapshot.active || acpSnapshot.status === 'generating') {
+                return true
+              }
+            }
+            try {
+              if (agentManager.getActiveGeneration(localId)) return true
+              const hydratedState = await agentManager.snapshotIfHydrated(localId)
+              if (hydratedState?.status === 'generating') return true
+            } catch {
+              // Session or agent descriptor may no longer exist; allow orphaned pending recovery.
+            }
+            return false
+          },
+          recoverPendingMessages: (options) =>
+            sessionData.transcript.recoverPendingMessages(options)
+        })
       }
     })
     const agentRoutes = createAgentRoutes({

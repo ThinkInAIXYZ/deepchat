@@ -79,6 +79,25 @@ function summaryUpdatedAtFromCompactionAnchor(row: DeepChatTapeEntryRow): number
   return typeof generatedSummary === 'string' && generatedSummary.trim() ? row.created_at : null
 }
 
+function resolveScopedRecoverySessionIds(options?: {
+  sessionId?: string
+  sessionIds?: ReadonlySet<string>
+  forceRecoverMessagesBySession?: ReadonlyMap<string, ReadonlySet<string>>
+}): ReadonlySet<string> | null {
+  if (!options) return null
+  if (options.sessionId !== undefined || options.sessionIds !== undefined) {
+    const scoped = new Set<string>(options.sessionIds ?? [])
+    if (options.sessionId !== undefined) {
+      scoped.add(options.sessionId)
+    }
+    return scoped
+  }
+  if (options.forceRecoverMessagesBySession !== undefined) {
+    return new Set<string>(options.forceRecoverMessagesBySession.keys())
+  }
+  return null
+}
+
 type StructuredMessageMaps = {
   userRows: Map<string, DeepChatUserMessageRow>
   fileRows: Map<string, DeepChatUserMessageFileRow[]>
@@ -781,9 +800,20 @@ export class SessionTranscript implements SessionTranscriptPort, TapeTranscriptP
   }
 
   recoverPendingMessages(options?: {
+    sessionId?: string
+    sessionIds?: ReadonlySet<string>
     forceRecoverMessagesBySession?: ReadonlyMap<string, ReadonlySet<string>>
   }): number {
-    const pendingRows = this.database.deepchatMessagesTable.getByStatus('pending')
+    const scopedSessionIds = resolveScopedRecoverySessionIds(options)
+    const pendingRows = this.database.deepchatMessagesTable.getByStatus('pending').filter((row) => {
+      if (row.status !== undefined && row.status !== 'pending') {
+        return false
+      }
+      return scopedSessionIds === null || scopedSessionIds.has(row.session_id)
+    })
+    if (pendingRows.length === 0) {
+      return 0
+    }
     const pendingRecords = new Map(this.toRecords(pendingRows).map((record) => [record.id, record]))
     let recoveredCount = 0
     for (const row of pendingRows) {

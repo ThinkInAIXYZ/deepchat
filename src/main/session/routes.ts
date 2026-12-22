@@ -120,6 +120,53 @@ export type SessionRouteProjectionPort = SessionServiceProjectionPort &
     | 'toggleSessionPinned'
   >
 
+export interface PendingSessionRestoreRecoveryDependencies {
+  getDimBinding(sessionId: string): { status?: string } | null | undefined
+  openDimSession(sessionId: string): Promise<unknown>
+  listPendingRows(sessionId: string): ReadonlyArray<{ id: string }>
+  hasLiveInFlightGeneration(sessionId: string): boolean | Promise<boolean>
+  recoverPendingMessages(options: {
+    sessionId: string
+    forceRecoverMessagesBySession: ReadonlyMap<string, ReadonlySet<string>>
+  }): number
+}
+
+export async function recoverPendingSessionBeforeRestore(
+  sessionId: string,
+  deps: PendingSessionRestoreRecoveryDependencies
+): Promise<boolean> {
+  const binding = deps.getDimBinding(sessionId)
+  const pendingRows = deps.listPendingRows(sessionId)
+  if (binding) {
+    if (binding.status === 'generating' || pendingRows.length > 0) {
+      await deps.openDimSession(sessionId)
+    }
+    return false
+  }
+  if (pendingRows.length === 0) {
+    return false
+  }
+  if (await deps.hasLiveInFlightGeneration(sessionId)) {
+    return false
+  }
+  const initialPendingIds = new Set(pendingRows.map((row) => row.id))
+  const remainingPendingIds = new Set(
+    deps
+      .listPendingRows(sessionId)
+      .map((row) => row.id)
+      .filter((id) => initialPendingIds.has(id))
+  )
+  if (remainingPendingIds.size === 0) {
+    return false
+  }
+  return (
+    deps.recoverPendingMessages({
+      sessionId,
+      forceRecoverMessagesBySession: new Map([[sessionId, remainingPendingIds]])
+    }) > 0
+  )
+}
+
 export function createSessionRoutes(deps: {
   lifecycle: SessionLifecyclePort
   projection: SessionRouteProjectionPort
