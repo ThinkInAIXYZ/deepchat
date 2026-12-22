@@ -138,7 +138,12 @@ export async function loadModelCatalog(): Promise<void> {
     const modelClient = createModelClient()
     const configClient = createConfigClient()
 
-    const rawSummaries = await providerClient.getProviderSummaries()
+    const [rawSummaries, agentCfgRes, preferredRes, defaultRes] = await Promise.all([
+      providerClient.getProviderSummaries(),
+      configClient.resolveDeepChatAgentConfig('deepchat').catch(() => undefined),
+      configClient.getSetting('preferredModel').catch(() => undefined),
+      configClient.getSetting('defaultModel').catch(() => undefined)
+    ])
     // Match original DeepChat ModelProviderSettings.vue: ACP is managed separately on ACP Agent page.
     const summaries = rawSummaries.filter((p) => !isAcpProvider(p))
     const enabled = summaries.filter((p) => p.enable)
@@ -166,39 +171,43 @@ export async function loadModelCatalog(): Promise<void> {
       }
     }
 
-    const nextList: ProviderSummaryItem[] = []
-    for (const p of summaries) {
-      let models: ModelSummary[] = []
-      if (p.enable) {
-        const fromCatalog = catalogByProvider.get(p.id)
-        if (fromCatalog && fromCatalog.length > 0) {
-          models = fromCatalog
-        } else {
+    const missingEnabledIds = enabled
+      .filter((p) => !catalogByProvider.get(p.id)?.length)
+      .map((p) => p.id)
+
+    if (missingEnabledIds.length > 0) {
+      const fallbackEntries = await Promise.all(
+        missingEnabledIds.map(async (providerId) => {
           try {
-            const raw = await modelClient.getDbProviderModels(p.id)
-            models = raw
+            const raw = await modelClient.getDbProviderModels(providerId)
+            const models = raw
               .filter((m) => isSelectableChatModel(m))
               .map((m) => ({
                 id: m.id,
                 name: m.name || m.id,
-                providerId: p.id,
+                providerId,
                 reasoning: Boolean(m.reasoning),
                 vision: Boolean(m.vision),
                 functionCall: Boolean(m.functionCall)
               }))
+            return [providerId, models] as const
           } catch {
-            models = []
+            return [providerId, [] as ModelSummary[]] as const
           }
-        }
+        })
+      )
+      for (const [providerId, models] of fallbackEntries) {
+        catalogByProvider.set(providerId, models)
       }
-      nextList.push({
-        id: p.id,
-        name: p.name,
-        apiType: p.apiType,
-        enable: p.enable,
-        models
-      })
     }
+
+    const nextList: ProviderSummaryItem[] = summaries.map((p) => ({
+      id: p.id,
+      name: p.name,
+      apiType: p.apiType,
+      enable: p.enable,
+      models: p.enable ? (catalogByProvider.get(p.id) ?? []) : []
+    }))
 
     providerSummaries.set(nextList)
     onboardingRequired.set(enabled.length === 0)
@@ -209,26 +218,15 @@ export async function loadModelCatalog(): Promise<void> {
         ? allEnabledModels.find((m) => m.providerId === sel.providerId && m.id === sel.modelId)
         : undefined
 
-    const [agentCfgRes, preferredRes, defaultRes] = await Promise.allSettled([
-      configClient.resolveDeepChatAgentConfig('deepchat'),
-      configClient.getSetting('preferredModel'),
-      configClient.getSetting('defaultModel')
-    ])
-    const agentCfg = agentCfgRes.status === 'fulfilled' ? agentCfgRes.value : undefined
+    const agentCfg = agentCfgRes
     if (agentCfg?.permissionMode === 'default' || agentCfg?.permissionMode === 'full_access') {
       permissionMode.set(agentCfg.permissionMode)
     }
     const agentPreset = agentCfg?.defaultModelPreset as
       | { providerId?: string; modelId?: string }
       | undefined
-    const preferred =
-      preferredRes.status === 'fulfilled'
-        ? (preferredRes.value as { providerId?: string; modelId?: string } | undefined)
-        : undefined
-    const defModel =
-      defaultRes.status === 'fulfilled'
-        ? (defaultRes.value as { providerId?: string; modelId?: string } | undefined)
-        : undefined
+    const preferred = preferredRes as { providerId?: string; modelId?: string } | undefined
+    const defModel = defaultRes as { providerId?: string; modelId?: string } | undefined
 
     const currentValid = findModel({
       providerId: selectedProviderId(),

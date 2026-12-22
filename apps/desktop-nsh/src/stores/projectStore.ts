@@ -6,6 +6,7 @@ export interface UIProject {
   path: string
   icon: string | null
   exists: boolean
+  sessionCount?: number
 }
 
 export interface UIAgent {
@@ -104,9 +105,10 @@ export async function loadProjectsAndAgents(): Promise<void> {
     const projectClient = createProjectClient()
     const sessionClient = createSessionClient()
 
-    const [snapshotRes, agentsRes] = await Promise.allSettled([
+    const [snapshotRes, agentsRes, agentCfgRes] = await Promise.allSettled([
       projectClient.getSnapshot(),
-      sessionClient.getAgents()
+      sessionClient.getAgents(),
+      createConfigClient().resolveDeepChatAgentConfig(selectedAgentId())
     ])
 
     if (snapshotRes.status === 'fulfilled' && snapshotRes.value) {
@@ -123,11 +125,14 @@ export async function loadProjectsAndAgents(): Promise<void> {
         const p = env.path?.trim()
         if (!p || seen.has(p)) continue
         seen.add(p)
+        const envExtra = env as { sessionCount?: number }
         const item: UIProject = {
           name: env.name || basenameOfPath(p),
           path: p,
           icon: null,
-          exists: env.exists !== false
+          exists: env.exists !== false,
+          sessionCount:
+            typeof envExtra.sessionCount === 'number' ? envExtra.sessionCount : undefined
         }
         mappedEnvs.push(item)
         mappedProjects.push(item)
@@ -151,15 +156,8 @@ export async function loadProjectsAndAgents(): Promise<void> {
           .filter((p): p is string => Boolean(p))
       )
 
-      let resolvedDefaultPath = defPath
-      try {
-        const agentCfg = await createConfigClient().resolveDeepChatAgentConfig(selectedAgentId())
-        if (agentCfg?.defaultProjectPath?.trim()) {
-          resolvedDefaultPath = agentCfg.defaultProjectPath.trim()
-        }
-      } catch {
-        // Agent config optional
-      }
+      const agentCfg = agentCfgRes.status === 'fulfilled' ? agentCfgRes.value : undefined
+      const resolvedDefaultPath = agentCfg?.defaultProjectPath?.trim() || defPath
 
       if (!selectedProjectPath() && resolvedDefaultPath) {
         selectProject(resolvedDefaultPath)

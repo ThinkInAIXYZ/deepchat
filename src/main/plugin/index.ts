@@ -1775,7 +1775,7 @@ export class PluginService implements PluginServicePort {
   }
 
   private async loadOfficialPlugins(): Promise<void> {
-    this.officialPlugins.clear()
+    const discovered = new Map<string, ResolvedOfficialPlugin>()
     const packages = this.resolveOfficialPluginPackages()
     const directories = this.resolveOfficialPluginDirectories()
     const installRoot = path.resolve(this.getPluginInstallRoot())
@@ -1809,7 +1809,7 @@ export class PluginService implements PluginServicePort {
     }
 
     for (const plugin of plugins) {
-      if (this.officialPlugins.has(plugin.manifest.id)) {
+      if (discovered.has(plugin.manifest.id)) {
         continue
       }
       if (!this.isPluginPlatformSupported(plugin.manifest)) {
@@ -1829,8 +1829,9 @@ export class PluginService implements PluginServicePort {
         continue
       }
       console.info(`[PluginHost] Discovered plugin: ${plugin.manifest.id} at ${plugin.root}`)
-      this.officialPlugins.set(plugin.manifest.id, plugin)
+      discovered.set(plugin.manifest.id, plugin)
     }
+    this.officialPlugins = discovered
   }
 
   private resolveOfficialPluginDirectories(): ResolvedOfficialPlugin[] {

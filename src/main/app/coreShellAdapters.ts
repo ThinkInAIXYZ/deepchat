@@ -157,6 +157,7 @@ export interface CoreShellAdapterFactory {
     routeDispatcher: RouteDispatcher,
     pluginSettingsWindow: PluginSettingsWindowPort
   ): void
+  onCoreRoutesReady?(routeDispatcher: RouteDispatcher): void
   setupShellLifecycle?(hooks: {
     isRunning: () => boolean
     isStopping: () => boolean
@@ -209,6 +210,7 @@ export function createHeadlessShellAdapterFactory(options: {
   host: HostPorts
   sink: HeadlessEventSink
   browserAutomation?: IYoBrowserPresenter
+  onRoutesReady?: (routeDispatcher: RouteDispatcher) => void
 }): CoreShellAdapterFactory {
   let pendingProviderInstall: unknown = null
   let activeBrowserAutomation: IYoBrowserPresenter =
@@ -370,6 +372,9 @@ export function createHeadlessShellAdapterFactory(options: {
       getPluginIdForWebContents: () => null
     }),
     createFreefallPermissionGuideWindow: () => null,
+    onCoreRoutesReady: (routeDispatcher) => {
+      options.onRoutesReady?.(routeDispatcher)
+    },
     createSplashDebug: () => ({
       showDebugScenario: async () => {},
       closeDebugScenario: async () => false

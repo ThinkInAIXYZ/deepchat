@@ -13,14 +13,27 @@ import {
 } from '../../stores/projectStore'
 import {
   activeSessionId,
+  CHAT_SECTION_GROUP_ID,
   chatSectionSessions,
   deleteSession,
+  ensureGroupSessions,
+  getGroupBatch,
+  hasMoreForGroup,
+  loadMoreSessions,
   pinnedSessions,
+  regularSessions,
   renameSession,
+  resetGroupBatchLimit,
   selectSession,
+  SESSION_BATCH_SIZE,
   sessions,
+  sessionsError,
+  sessionsHasMore,
   sessionsLoaded,
   sessionsLoading,
+  sessionsLoadingMore,
+  setAgentFilterAndReload,
+  showMoreGroupSessions,
   sidebarGroupMode,
   startNewThread,
   togglePinSession,
@@ -47,13 +60,37 @@ import {
   type IconName
 } from '../../ui'
 
-const INITIAL_CHAT_VISIBLE_COUNT = 5
+interface DateSessionGroup {
+  id: string
+  labelKey: string
+  sessions: SessionSummary[]
+}
+
+function groupSessionsByDate(list: SessionSummary[]): DateSessionGroup[] {
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const yesterdayStart = todayStart - 86_400_000
+  const lastWeekStart = todayStart - 7 * 86_400_000
+
+  const buckets: DateSessionGroup[] = [
+    { id: 'today', labelKey: 'common.time.today', sessions: [] },
+    { id: 'yesterday', labelKey: 'common.time.yesterday', sessions: [] },
+    { id: 'lastWeek', labelKey: 'common.time.lastWeek', sessions: [] },
+    { id: 'older', labelKey: 'common.time.older', sessions: [] }
+  ]
+  for (const s of list) {
+    if (s.updatedAt >= todayStart) buckets[0].sessions.push(s)
+    else if (s.updatedAt >= yesterdayStart) buckets[1].sessions.push(s)
+    else if (s.updatedAt >= lastWeekStart) buckets[2].sessions.push(s)
+    else buckets[3].sessions.push(s)
+  }
+  return buckets.filter((b) => b.sessions.length > 0)
+}
 
 export function Sidebar() {
   const renameTarget = signal<SessionSummary | null>(null)
   const renameDraft = signal('')
   const deleteTarget = signal<SessionSummary | null>(null)
-  const chatExpanded = signal(false)
   const expandedWorkspaces = signal<Record<string, boolean>>({})
 
   const handleSelectSession = (session: SessionSummary) => {
@@ -72,13 +109,17 @@ export function Sidebar() {
       id: '__all__',
       label: tr('chat.sidebar.allAgents'),
       icon: filterAgentId() === null ? 'check' : 'layers',
-      onSelect: () => filterAgentId.set(null)
+      onSelect: () => {
+        void setAgentFilterAndReload(null)
+      }
     },
     ...enabledAgents().map((agent) => ({
       id: agent.id,
       label: agent.name,
       icon: (filterAgentId() === agent.id ? 'check' : 'bot') as IconName,
-      onSelect: () => filterAgentId.set(agent.id)
+      onSelect: () => {
+        void setAgentFilterAndReload(agent.id)
+      }
     }))
   ]
 
@@ -96,9 +137,38 @@ export function Sidebar() {
     return tr('settings.common.themeSystem')
   }
 
+  const chatBatch = () => getGroupBatch(CHAT_SECTION_GROUP_ID)
+
   const visibleChatSessions = () => {
     const all = chatSectionSessions()
-    return chatExpanded() ? all : all.slice(0, INITIAL_CHAT_VISIBLE_COUNT)
+    const limit = chatBatch().visibleLimit
+    const slice = all.slice(0, limit)
+    const activeId = activeSessionId()
+    if (activeId && !slice.some((s) => s.id === activeId)) {
+      const activeInChat = all.find((s) => s.id === activeId)
+      if (activeInChat) return [...slice, activeInChat]
+    }
+    return slice
+  }
+
+  const dateGroups = () => groupSessionsByDate(regularSessions())
+
+  const toggleWorkspaceGroup = (
+    path: string,
+    loadedSessionsCount: number,
+    knownSessionCount?: number
+  ) => {
+    if (knownSessionCount === 0 && loadedSessionsCount === 0) {
+      startNewThread(path)
+      return
+    }
+    const willOpen = !expandedWorkspaces()[path]
+    expandedWorkspaces.update((map) => ({ ...map, [path]: willOpen }))
+    if (willOpen) {
+      void ensureGroupSessions(path)
+    } else {
+      resetGroupBatchLimit(path)
+    }
   }
 
   const renderSessionRow = (getSession: () => SessionSummary) => {
@@ -270,7 +340,20 @@ export function Sidebar() {
             </BaseButton>
           </View>
 
-          <Scroll class="flex-1 px-2.5">
+          <Scroll
+            class="flex-1 px-2.5"
+            onScroll={(ev) => {
+              const distanceToBottom = ev.contentSize.height - (ev.offset.y + ev.size.height)
+              if (
+                sidebarGroupMode() === 'date' &&
+                distanceToBottom <= 120 &&
+                sessionsHasMore() &&
+                !sessionsLoadingMore()
+              ) {
+                void loadMoreSessions()
+              }
+            }}
+          >
             <View class="pb-3">
               <If when={pinnedSessions().length > 0}>
                 <View class="mt-2">
@@ -281,193 +364,321 @@ export function Sidebar() {
                 </View>
               </If>
 
-              <View class="mt-2">
-                <View class="flex-row items-center justify-between px-2 py-1.5">
-                  <Text class="text-xs font-semibold text-muted-foreground">
-                    {tr('chat.sidebar.chatSection')}
-                  </Text>
-                  <BaseButton
-                    testID="sidebar-chat-new-btn"
-                    accessibilityLabel={tr('common.newChat')}
-                    onPress={() => startNewThread(defaultChatWorkspacePath() || null)}
-                    class="h-6 w-6 rounded-md items-center justify-center hover:bg-sidebar-accent"
+              <If when={sidebarGroupMode() === 'project'}>
+                <View class="mt-2">
+                  <View class="flex-row items-center justify-between px-2 py-1.5">
+                    <Text class="text-xs font-semibold text-muted-foreground">
+                      {tr('chat.sidebar.chatSection')}
+                    </Text>
+                    <BaseButton
+                      testID="sidebar-chat-new-btn"
+                      accessibilityLabel={tr('common.newChat')}
+                      onPress={() => startNewThread(defaultChatWorkspacePath() || null)}
+                      class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-sidebar-accent"
+                    >
+                      <Icon name="plus" size={14} color={token('muted-foreground')} />
+                    </BaseButton>
+                  </View>
+
+                  <If when={!sessionsLoaded() || (sessionsLoading() && sessions().length === 0)}>
+                    <View testID="sidebar-sessions-loading" class="gap-1 py-0.5">
+                      <View class="px-2.5 py-2">
+                        <Skeleton width="82%" height={13} class="rounded-full" />
+                      </View>
+                      <View class="px-2.5 py-2">
+                        <Skeleton width="66%" height={13} class="rounded-full" />
+                      </View>
+                      <View class="px-2.5 py-2">
+                        <Skeleton width="90%" height={13} class="rounded-full" />
+                      </View>
+                      <View class="px-2.5 py-2">
+                        <Skeleton width="56%" height={13} class="rounded-full" />
+                      </View>
+                      <View class="px-2.5 py-2">
+                        <Skeleton width="74%" height={13} class="rounded-full" />
+                      </View>
+                    </View>
+                  </If>
+
+                  <Each of={visibleChatSessions()}>{(item) => renderSessionRow(item)}</Each>
+
+                  <If when={hasMoreForGroup(CHAT_SECTION_GROUP_ID, chatSectionSessions().length)}>
+                    <BaseButton
+                      testID="sidebar-chat-show-more"
+                      disabled={chatBatch().loading}
+                      onPress={() => void showMoreGroupSessions(CHAT_SECTION_GROUP_ID)}
+                      class="w-full flex-row items-center gap-1.5 px-2.5 py-2 rounded-md transition-colors duration-150 hover:bg-sidebar-accent disabled:opacity-60"
+                    >
+                      <If when={chatBatch().loading}>
+                        <Icon
+                          name="loader-2"
+                          size={12}
+                          color={token('muted-foreground')}
+                          class="animate-spin"
+                        />
+                      </If>
+                      <Text
+                        class={
+                          chatBatch().error
+                            ? 'text-xs text-destructive'
+                            : 'text-xs text-muted-foreground'
+                        }
+                      >
+                        {chatBatch().loading
+                          ? tr('common.loading')
+                          : chatBatch().error
+                            ? tr('chat.sidebar.loadMoreFailed')
+                            : tr('chat.sidebar.showMore')}
+                      </Text>
+                    </BaseButton>
+                  </If>
+
+                  <If
+                    when={
+                      !hasMoreForGroup(CHAT_SECTION_GROUP_ID, chatSectionSessions().length) &&
+                      chatBatch().visibleLimit > SESSION_BATCH_SIZE &&
+                      chatSectionSessions().length > SESSION_BATCH_SIZE
+                    }
                   >
-                    <Icon name="plus" size={14} color={token('muted-foreground')} />
-                  </BaseButton>
+                    <BaseButton
+                      testID="sidebar-chat-collapse"
+                      onPress={() => resetGroupBatchLimit(CHAT_SECTION_GROUP_ID)}
+                      class="w-full px-2.5 py-2 rounded-md transition-colors duration-150 hover:bg-sidebar-accent"
+                    >
+                      <Text class="text-xs text-muted-foreground">{tr('common.collapse')}</Text>
+                    </BaseButton>
+                  </If>
                 </View>
 
-                <If when={!sessionsLoaded() || (sessionsLoading() && sessions().length === 0)}>
-                  <View testID="sidebar-sessions-loading" class="gap-1 py-0.5">
-                    <View class="px-2.5 py-2">
-                      <Skeleton width="82%" height={13} class="rounded-full" />
-                    </View>
-                    <View class="px-2.5 py-2">
-                      <Skeleton width="66%" height={13} class="rounded-full" />
-                    </View>
-                    <View class="px-2.5 py-2">
-                      <Skeleton width="90%" height={13} class="rounded-full" />
-                    </View>
-                    <View class="px-2.5 py-2">
-                      <Skeleton width="56%" height={13} class="rounded-full" />
-                    </View>
-                    <View class="px-2.5 py-2">
-                      <Skeleton width="74%" height={13} class="rounded-full" />
+                <View class="mt-3 pt-3 border-t border-sidebar-border/70">
+                  <View class="flex-row items-center justify-between px-2 pb-1.5">
+                    <Text class="text-xs font-semibold text-muted-foreground">
+                      {tr('chat.sidebar.workspace')}
+                    </Text>
+                    <View class="flex-row items-center gap-0.5">
+                      <BaseButton
+                        testID="sidebar-add-workspace-btn"
+                        accessibilityLabel={tr('chat.sidebar.addWorkspace')}
+                        onPress={() => void pickWorkspaceFolder()}
+                        class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-sidebar-accent"
+                      >
+                        <Icon name="folder-plus" size={15} color={token('muted-foreground')} />
+                      </BaseButton>
+                      <BaseButton
+                        testID="sidebar-group-mode-btn"
+                        accessibilityLabel={tr('chat.sidebar.groupByDate')}
+                        onPress={() => sidebarGroupMode.set('date')}
+                        class="h-7 w-7 rounded-md items-center justify-center bg-sidebar-accent transition-colors duration-150"
+                      >
+                        <Icon name="folder-kanban" size={15} color={token('foreground')} />
+                      </BaseButton>
                     </View>
                   </View>
-                </If>
 
-                <Each of={visibleChatSessions()}>{(item) => renderSessionRow(item)}</Each>
-
-                <If when={chatSectionSessions().length > INITIAL_CHAT_VISIBLE_COUNT}>
-                  <BaseButton
-                    testID="sidebar-chat-show-more"
-                    onPress={() => chatExpanded.update((v) => !v)}
-                    class="w-full px-2.5 py-2 rounded-md hover:bg-sidebar-accent"
+                  <If
+                    when={
+                      !projectsLoaded() || (projectsLoading() && workspaceGroups().length === 0)
+                    }
                   >
-                    <Text class="text-xs text-muted-foreground">
-                      {chatExpanded() ? tr('common.collapse') : tr('chat.sidebar.showMore')}
-                    </Text>
-                  </BaseButton>
-                </If>
-              </View>
+                    <View testID="sidebar-workspaces-loading" class="gap-1 py-0.5">
+                      <View class="flex-row items-center gap-2 px-2.5 py-2">
+                        <Skeleton width={14} height={14} class="rounded" />
+                        <Skeleton width="60%" height={12} class="rounded-full" />
+                      </View>
+                      <View class="flex-row items-center gap-2 px-2.5 py-2">
+                        <Skeleton width={14} height={14} class="rounded" />
+                        <Skeleton width="46%" height={12} class="rounded-full" />
+                      </View>
+                      <View class="flex-row items-center gap-2 px-2.5 py-2">
+                        <Skeleton width={14} height={14} class="rounded" />
+                        <Skeleton width="72%" height={12} class="rounded-full" />
+                      </View>
+                    </View>
+                  </If>
 
-              <View class="mt-3 pt-3 border-t border-sidebar-border/70">
-                <View class="flex-row items-center justify-between px-2 pb-1.5">
-                  <Text class="text-xs font-semibold text-muted-foreground">
-                    {tr('chat.sidebar.workspace')}
-                  </Text>
-                  <View class="flex-row items-center gap-0.5">
-                    <BaseButton
-                      testID="sidebar-add-workspace-btn"
-                      accessibilityLabel={tr('chat.sidebar.addWorkspace')}
-                      onPress={() => void pickWorkspaceFolder()}
-                      class="h-7 w-7 rounded-md items-center justify-center hover:bg-sidebar-accent"
-                    >
-                      <Icon name="folder-plus" size={15} color={token('muted-foreground')} />
-                    </BaseButton>
+                  <Each of={workspaceGroups()}>
+                    {(group) => {
+                      const isOpen = () => Boolean(expandedWorkspaces()[group().path])
+                      const batch = () => getGroupBatch(group().path)
+                      const visibleGroupSessions = () =>
+                        group().sessions.slice(0, batch().visibleLimit)
+                      const showGroupMore = () =>
+                        hasMoreForGroup(group().path, group().sessions.length, group().sessionCount)
+                      const hasExpandedContent = () =>
+                        batch().loading || group().sessions.length > 0 || showGroupMore()
+                      return (
+                        <View class="mt-1">
+                          <Collapsible
+                            open={isOpen() && hasExpandedContent()}
+                            reveal
+                            content={
+                              <View class="pl-2 pt-0.5">
+                                <If when={batch().loading && group().sessions.length === 0}>
+                                  <View class="gap-1 py-1 px-2">
+                                    <Skeleton width="78%" height={12} class="rounded-full" />
+                                    <Skeleton width="56%" height={12} class="rounded-full" />
+                                  </View>
+                                </If>
+                                <Each of={visibleGroupSessions()}>
+                                  {(s) => renderSessionRow(s)}
+                                </Each>
+                                <If when={showGroupMore()}>
+                                  <BaseButton
+                                    testID={`sidebar-group-show-more-${group().name}`}
+                                    disabled={batch().loading}
+                                    onPress={() => void showMoreGroupSessions(group().path)}
+                                    class="w-full flex-row items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors duration-150 hover:bg-sidebar-accent disabled:opacity-60"
+                                  >
+                                    <If when={batch().loading}>
+                                      <Icon
+                                        name="loader-2"
+                                        size={12}
+                                        color={token('muted-foreground')}
+                                        class="animate-spin"
+                                      />
+                                    </If>
+                                    <Text
+                                      class={
+                                        batch().error
+                                          ? 'text-xs text-destructive'
+                                          : 'text-xs text-muted-foreground'
+                                      }
+                                    >
+                                      {batch().loading
+                                        ? tr('common.loading')
+                                        : batch().error
+                                          ? tr('chat.sidebar.loadMoreFailed')
+                                          : tr('chat.sidebar.showMore')}
+                                    </Text>
+                                  </BaseButton>
+                                </If>
+                              </View>
+                            }
+                          >
+                            <View class="flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent">
+                              <BaseButton
+                                testID={`sidebar-workspace-row-${group().name}`}
+                                onPress={() =>
+                                  toggleWorkspaceGroup(
+                                    group().path,
+                                    group().sessions.length,
+                                    group().sessionCount
+                                  )
+                                }
+                                class="flex-1 flex-row items-center gap-2 py-0.5 px-1"
+                              >
+                                <Icon name="folder" size={15} color={token('muted-foreground')} />
+                                <Text class="text-xs font-medium text-muted-foreground flex-1 truncate">
+                                  {group().name}
+                                </Text>
+                                <If when={!group().exists}>
+                                  <Icon name="circle-alert" size={13} color={token('warning')} />
+                                </If>
+                              </BaseButton>
+                              <DropdownMenu
+                                align="end"
+                                items={[
+                                  {
+                                    id: 'new-in-workspace',
+                                    label: tr('common.newChat'),
+                                    icon: 'plus',
+                                    onSelect: () => startNewThread(group().path)
+                                  },
+                                  {
+                                    id: 'open-folder',
+                                    label: tr('chat.sidebar.openWorkspaceFolder'),
+                                    icon: 'folder-open',
+                                    onSelect: () => void openWorkspaceDirectory(group().path)
+                                  },
+                                  {
+                                    id: 'manage',
+                                    label: tr('chat.sidebar.manageWorkspaces'),
+                                    icon: 'settings',
+                                    separatorBefore: true,
+                                    onSelect: () => openSettingsSection('common')
+                                  }
+                                ]}
+                                trigger={
+                                  <View
+                                    accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
+                                    class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                                  >
+                                    <Icon
+                                      name="more-horizontal"
+                                      size={14}
+                                      color={token('muted-foreground')}
+                                    />
+                                  </View>
+                                }
+                              />
+                            </View>
+                          </Collapsible>
+                        </View>
+                      )
+                    }}
+                  </Each>
+                </View>
+              </If>
+
+              <If when={sidebarGroupMode() === 'date'}>
+                <View class="mt-2">
+                  <View class="flex-row items-center justify-between px-2 pb-1.5">
+                    <Text class="text-xs font-semibold text-muted-foreground">
+                      {tr('chat.sidebar.chatSection')}
+                    </Text>
                     <BaseButton
                       testID="sidebar-group-mode-btn"
-                      accessibilityLabel={
-                        sidebarGroupMode() === 'project'
-                          ? tr('chat.sidebar.groupByDate')
-                          : tr('chat.sidebar.groupByProject')
-                      }
-                      onPress={() =>
-                        sidebarGroupMode.update((m) => (m === 'project' ? 'date' : 'project'))
-                      }
-                      class={
-                        sidebarGroupMode() === 'project'
-                          ? 'h-7 w-7 rounded-md items-center justify-center bg-sidebar-accent'
-                          : 'h-7 w-7 rounded-md items-center justify-center hover:bg-sidebar-accent'
-                      }
+                      accessibilityLabel={tr('chat.sidebar.groupByProject')}
+                      onPress={() => sidebarGroupMode.set('project')}
+                      class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-sidebar-accent"
                     >
-                      <Icon
-                        name="folder-kanban"
-                        size={15}
-                        color={
-                          sidebarGroupMode() === 'project'
-                            ? token('foreground')
-                            : token('muted-foreground')
-                        }
-                      />
+                      <Icon name="folder-kanban" size={15} color={token('muted-foreground')} />
                     </BaseButton>
                   </View>
-                </View>
 
-                <If
-                  when={!projectsLoaded() || (projectsLoading() && workspaceGroups().length === 0)}
-                >
-                  <View testID="sidebar-workspaces-loading" class="gap-1 py-0.5">
-                    <View class="flex-row items-center gap-2 px-2.5 py-2">
-                      <Skeleton width={14} height={14} class="rounded" />
-                      <Skeleton width="60%" height={12} class="rounded-full" />
-                    </View>
-                    <View class="flex-row items-center gap-2 px-2.5 py-2">
-                      <Skeleton width={14} height={14} class="rounded" />
-                      <Skeleton width="46%" height={12} class="rounded-full" />
-                    </View>
-                    <View class="flex-row items-center gap-2 px-2.5 py-2">
-                      <Skeleton width={14} height={14} class="rounded" />
-                      <Skeleton width="72%" height={12} class="rounded-full" />
-                    </View>
-                  </View>
-                </If>
-
-                <Each of={workspaceGroups()}>
-                  {(group) => {
-                    const isOpen = () => Boolean(expandedWorkspaces()[group().path])
-                    return (
-                      <View class="mt-1">
-                        <Collapsible
-                          open={isOpen() && group().sessions.length > 0}
-                          reveal
-                          content={
-                            <View class="pl-2 pt-0.5">
-                              <Each of={group().sessions}>{(s) => renderSessionRow(s)}</Each>
-                            </View>
-                          }
-                        >
-                          <View class="flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent">
-                            <BaseButton
-                              onPress={() =>
-                                expandedWorkspaces.update((map) => ({
-                                  ...map,
-                                  [group().path]: !map[group().path]
-                                }))
-                              }
-                              class="flex-1 flex-row items-center gap-2 py-0.5 px-1"
-                            >
-                              <Icon name="folder" size={15} color={token('muted-foreground')} />
-                              <Text class="text-xs font-medium text-muted-foreground flex-1 truncate">
-                                {group().name}
-                              </Text>
-                              <If when={!group().exists}>
-                                <Icon name="circle-alert" size={13} color={token('warning')} />
-                              </If>
-                            </BaseButton>
-                            <DropdownMenu
-                              align="end"
-                              items={[
-                                {
-                                  id: 'new-in-workspace',
-                                  label: tr('common.newChat'),
-                                  icon: 'plus',
-                                  onSelect: () => startNewThread(group().path)
-                                },
-                                {
-                                  id: 'open-folder',
-                                  label: tr('chat.sidebar.openWorkspaceFolder'),
-                                  icon: 'folder-open',
-                                  onSelect: () => void openWorkspaceDirectory(group().path)
-                                },
-                                {
-                                  id: 'manage',
-                                  label: tr('chat.sidebar.manageWorkspaces'),
-                                  icon: 'settings',
-                                  separatorBefore: true,
-                                  onSelect: () => openSettingsSection('common')
-                                }
-                              ]}
-                              trigger={
-                                <View
-                                  accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
-                                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
-                                >
-                                  <Icon
-                                    name="more-horizontal"
-                                    size={14}
-                                    color={token('muted-foreground')}
-                                  />
-                                </View>
-                              }
-                            />
-                          </View>
-                        </Collapsible>
+                  <Each of={dateGroups()}>
+                    {(group) => (
+                      <View class="mt-1.5">
+                        <Text class="px-2 py-1 text-xs font-medium text-muted-foreground">
+                          {tr(group().labelKey)}
+                        </Text>
+                        <Each of={group().sessions}>{(s) => renderSessionRow(s)}</Each>
                       </View>
-                    )
-                  }}
-                </Each>
-              </View>
+                    )}
+                  </Each>
+
+                  <If when={sessionsHasMore() || sessionsLoadingMore() || Boolean(sessionsError())}>
+                    <BaseButton
+                      testID="sidebar-date-load-more"
+                      disabled={sessionsLoadingMore()}
+                      onPress={() => void loadMoreSessions()}
+                      class="w-full flex-row items-center justify-center gap-1.5 px-2.5 py-2 mt-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent disabled:opacity-60"
+                    >
+                      <If when={sessionsLoadingMore()}>
+                        <Icon
+                          name="loader-2"
+                          size={12}
+                          color={token('muted-foreground')}
+                          class="animate-spin"
+                        />
+                      </If>
+                      <Text
+                        class={
+                          sessionsError()
+                            ? 'text-xs text-destructive'
+                            : 'text-xs text-muted-foreground'
+                        }
+                      >
+                        {sessionsLoadingMore()
+                          ? tr('common.loading')
+                          : sessionsError()
+                            ? tr('chat.sidebar.loadMoreFailed')
+                            : tr('chat.sidebar.showMore')}
+                      </Text>
+                    </BaseButton>
+                  </If>
+                </View>
+              </If>
             </View>
           </Scroll>
 

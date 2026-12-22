@@ -11,6 +11,15 @@ import {
   selectProject
 } from './projectStore'
 
+export const INITIAL_SESSION_PAGE_SIZE = 30
+export const SESSION_BATCH_SIZE = 5
+export const CHAT_SECTION_GROUP_ID = '__chat__'
+
+export interface SessionPageCursor {
+  updatedAt: number
+  id: string
+}
+
 export interface SessionSummary {
   id: string
   title: string
@@ -28,7 +37,17 @@ export interface WorkspaceSessionGroup {
   path: string
   name: string
   exists: boolean
+  sessionCount?: number
   sessions: SessionSummary[]
+}
+
+export interface SessionGroupBatch {
+  visibleLimit: number
+  cursor: SessionPageCursor | null
+  initialized: boolean
+  hasMore: boolean
+  loading: boolean
+  error: boolean
 }
 
 export const sessions = signal<SessionSummary[]>([])
@@ -36,8 +55,88 @@ export const activeSessionId = signal<string | null>(null)
 export const sessionSearchQuery = signal('')
 export const sessionsLoading = signal(false)
 export const sessionsLoaded = signal(false)
+export const sessionsLoadingMore = signal(false)
+export const sessionsHasMore = signal(false)
+export const sessionsNextCursor = signal<SessionPageCursor | null>(null)
+export const sessionsError = signal<string | null>(null)
+export const groupBatches = signal<Record<string, SessionGroupBatch>>({})
 export const sidebarGroupMode = signal<'project' | 'date'>('project')
 export const draftBySession = signal<Record<string, string>>({})
+
+let sessionListEpoch = 0
+
+function createDefaultGroupBatch(): SessionGroupBatch {
+  return {
+    visibleLimit: SESSION_BATCH_SIZE,
+    cursor: null,
+    initialized: false,
+    hasMore: true,
+    loading: false,
+    error: false
+  }
+}
+
+export function getGroupBatch(groupId: string): SessionGroupBatch {
+  return groupBatches()[groupId] ?? createDefaultGroupBatch()
+}
+
+function updateGroupBatch(
+  groupId: string,
+  updater: (prev: SessionGroupBatch) => SessionGroupBatch
+): void {
+  groupBatches.update((map) => ({
+    ...map,
+    [groupId]: updater(map[groupId] ?? createDefaultGroupBatch())
+  }))
+}
+
+function mapRawSessionItem(item: {
+  id: string
+  title?: string | null
+  agentId?: string | null
+  projectDir?: string | null
+  isPinned?: boolean
+  updatedAt?: number
+  status?: string
+  providerId?: string | null
+  modelId?: string | null
+}): SessionSummary {
+  const rawStatus = item.status
+  const status: SessionSummary['status'] =
+    rawStatus === 'error' ? 'error' : rawStatus === 'generating' ? 'generating' : 'idle'
+  return {
+    id: item.id,
+    title: item.title || 'New Chat',
+    agentId: item.agentId ?? 'deepchat',
+    projectDir: item.projectDir ?? null,
+    providerId: item.providerId ?? null,
+    modelId: item.modelId ?? null,
+    isPinned: Boolean(item.isPinned),
+    updatedAt: item.updatedAt ?? Date.now(),
+    status,
+    isGenerating: status === 'generating'
+  }
+}
+
+function mergeSessionSummaries(
+  existing: SessionSummary[],
+  incoming: SessionSummary[]
+): SessionSummary[] {
+  const map = new Map<string, SessionSummary>()
+  for (const s of existing) map.set(s.id, s)
+  for (const next of incoming) {
+    const prev = map.get(next.id)
+    map.set(next.id, {
+      ...next,
+      providerId: next.providerId ?? prev?.providerId ?? null,
+      modelId: next.modelId ?? prev?.modelId ?? null
+    })
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+}
 
 export const filteredSessions = computed(() => {
   const q = sessionSearchQuery().trim().toLowerCase()
@@ -72,6 +171,7 @@ export const workspaceGroups = computed<WorkspaceSessionGroup[]>(() => {
       path: env.path,
       name: env.name || basenameOfPath(env.path),
       exists: env.exists,
+      sessionCount: env.sessionCount,
       sessions: []
     })
   }
@@ -115,43 +215,226 @@ export function startNewThread(projectDir?: string | null): void {
   }
 }
 
+export function hasMoreForGroup(
+  groupId: string,
+  loadedCount: number,
+  knownSessionCount?: number
+): boolean {
+  const batch = getGroupBatch(groupId)
+  if (batch.loading || batch.error) return true
+  if (loadedCount > batch.visibleLimit) return true
+  if (!sessionsHasMore()) return false
+  if (batch.initialized) return batch.hasMore
+  if (typeof knownSessionCount === 'number') {
+    return knownSessionCount > loadedCount
+  }
+  return batch.hasMore
+}
+
+export function resetGroupBatchLimit(groupId: string): void {
+  updateGroupBatch(groupId, (prev) => ({
+    ...prev,
+    visibleLimit: SESSION_BATCH_SIZE
+  }))
+}
+
+/**
+ * Loads the initial lightweight page of sessions (30 items matching original DeepChat)
+ * instead of eagerly fetching every historical session at startup.
+ */
 export async function loadSessions(): Promise<void> {
   if (coreStatus().state !== 'ready') {
     return
   }
+  const epoch = ++sessionListEpoch
   sessionsLoading.set(true)
+  sessionsError.set(null)
   try {
     const client = createSessionClient()
-    const res = await client.listLightweight({ limit: 100, includeDrafts: false })
-    const items = (res.items ?? []).map((item) => {
-      const itemExtra = item as {
-        status?: string
-        providerId?: string | null
-        modelId?: string | null
-      }
-      const rawStatus = itemExtra.status
-      const status: SessionSummary['status'] =
-        rawStatus === 'error' ? 'error' : rawStatus === 'generating' ? 'generating' : 'idle'
-      return {
-        id: item.id,
-        title: item.title || 'New Chat',
-        agentId: item.agentId ?? 'deepchat',
-        projectDir: item.projectDir ?? null,
-        providerId: itemExtra.providerId ?? null,
-        modelId: itemExtra.modelId ?? null,
-        isPinned: Boolean(item.isPinned),
-        updatedAt: item.updatedAt ?? Date.now(),
-        status,
-        isGenerating: status === 'generating'
-      }
+    const agentId = filterAgentId() ?? undefined
+    const res = await client.listLightweight({
+      limit: INITIAL_SESSION_PAGE_SIZE,
+      cursor: null,
+      includeDrafts: false,
+      includeSubagents: false,
+      agentId,
+      prioritizeSessionId: activeSessionId() ?? undefined
     })
+    if (epoch !== sessionListEpoch) return
+    const items = (res.items ?? []).map((item) => mapRawSessionItem(item))
     sessions.set(items)
+    sessionsHasMore.set(Boolean(res.hasMore))
+    sessionsNextCursor.set(res.nextCursor ?? null)
+    groupBatches.set({})
   } catch (error) {
+    if (epoch === sessionListEpoch) {
+      sessionsError.set(error instanceof Error ? error.message : String(error))
+    }
     console.warn('[SessionStore] failed to load sessions:', error)
   } finally {
-    sessionsLoading.set(false)
-    sessionsLoaded.set(true)
+    if (epoch === sessionListEpoch) {
+      sessionsLoading.set(false)
+      sessionsLoaded.set(true)
+    }
   }
+}
+
+/**
+ * Switches sidebar agent filter and reloads the initial paginated slice for that agent.
+ */
+export async function setAgentFilterAndReload(agentId: string | null): Promise<void> {
+  filterAgentId.set(agentId)
+  groupBatches.set({})
+  if (coreStatus().state === 'ready') {
+    await loadSessions()
+  }
+}
+
+/**
+ * Cursor-paginated next page for global / date-grouped session list.
+ */
+export async function loadMoreSessions(): Promise<void> {
+  if (
+    coreStatus().state !== 'ready' ||
+    sessionsLoading() ||
+    sessionsLoadingMore() ||
+    !sessionsHasMore() ||
+    !sessionsNextCursor()
+  ) {
+    return
+  }
+  const epoch = sessionListEpoch
+  const cursor = sessionsNextCursor()
+  if (!cursor) return
+  sessionsLoadingMore.set(true)
+  sessionsError.set(null)
+  try {
+    const res = await createSessionClient().listLightweight({
+      limit: INITIAL_SESSION_PAGE_SIZE,
+      cursor: { updatedAt: cursor.updatedAt, id: cursor.id },
+      includeDrafts: false,
+      includeSubagents: false,
+      agentId: filterAgentId() ?? undefined
+    })
+    if (epoch !== sessionListEpoch) return
+    const incoming = (res.items ?? []).map((item) => mapRawSessionItem(item))
+    sessions.update((prev) => mergeSessionSummaries(prev, incoming))
+    sessionsHasMore.set(Boolean(res.hasMore))
+    sessionsNextCursor.set(res.nextCursor ?? null)
+  } catch (error) {
+    if (epoch === sessionListEpoch) {
+      sessionsError.set(error instanceof Error ? error.message : String(error))
+    }
+    console.warn('[SessionStore] loadMoreSessions failed:', error)
+  } finally {
+    if (epoch === sessionListEpoch) {
+      sessionsLoadingMore.set(false)
+    }
+  }
+}
+
+function getLoadedCountForGroup(groupId: string): number {
+  if (groupId === CHAT_SECTION_GROUP_ID) {
+    return chatSectionSessions().length
+  }
+  return workspaceGroups().find((g) => g.path === groupId)?.sessions.length ?? 0
+}
+
+/**
+ * Lazily fetches sessions for a specific group (Chat or an expanded Workspace folder)
+ * only when needed and only if additional sessions remain on the server.
+ */
+export async function ensureGroupSessions(groupId: string): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  const currentBatch = getGroupBatch(groupId)
+  if (currentBatch.loading || currentBatch.error) return
+  if (!sessionsHasMore()) {
+    updateGroupBatch(groupId, (prev) => ({ ...prev, initialized: true, hasMore: false }))
+    return
+  }
+  const loadedBefore = getLoadedCountForGroup(groupId)
+  if (
+    currentBatch.initialized &&
+    (loadedBefore >= currentBatch.visibleLimit || !currentBatch.hasMore)
+  ) {
+    return
+  }
+
+  const epoch = sessionListEpoch
+  const defaultChatPath = defaultChatWorkspacePath()
+  const projectDirs: Array<string | null> =
+    groupId === CHAT_SECTION_GROUP_ID
+      ? [null, '', ...(defaultChatPath ? [defaultChatPath] : [])]
+      : [groupId]
+
+  updateGroupBatch(groupId, (prev) => ({ ...prev, loading: true, error: false }))
+  try {
+    let batch = getGroupBatch(groupId)
+    while (epoch === sessionListEpoch && batch.hasMore) {
+      const loadedCount = batch.initialized ? getLoadedCountForGroup(groupId) : 0
+      if (batch.initialized && loadedCount >= batch.visibleLimit) break
+
+      const prevCursor = batch.cursor
+      const limit = Math.min(50, Math.max(SESSION_BATCH_SIZE, batch.visibleLimit - loadedCount))
+      const page = await createSessionClient().listLightweight({
+        projectDirs,
+        agentId: filterAgentId() ?? undefined,
+        isPinned: false,
+        includeDrafts: false,
+        includeSubagents: false,
+        limit,
+        cursor: prevCursor ? { updatedAt: prevCursor.updatedAt, id: prevCursor.id } : null
+      })
+      if (epoch !== sessionListEpoch) return
+
+      const incoming = (page.items ?? []).map((item) => mapRawSessionItem(item))
+      if (incoming.length > 0) {
+        sessions.update((prev) => mergeSessionSummaries(prev, incoming))
+      }
+
+      const nextCursor = page.nextCursor ?? null
+      const cursorStuck =
+        Boolean(page.hasMore) &&
+        (!nextCursor ||
+          (prevCursor !== null &&
+            nextCursor.id === prevCursor.id &&
+            nextCursor.updatedAt === prevCursor.updatedAt))
+      if (cursorStuck) {
+        throw new Error('Session group cursor did not advance')
+      }
+
+      updateGroupBatch(groupId, (prev) => ({
+        ...prev,
+        cursor: nextCursor,
+        hasMore: Boolean(page.hasMore),
+        initialized: true
+      }))
+      batch = getGroupBatch(groupId)
+    }
+  } catch (error) {
+    if (epoch === sessionListEpoch) {
+      updateGroupBatch(groupId, (prev) => ({ ...prev, error: true }))
+      console.warn('[SessionStore] ensureGroupSessions failed:', groupId, error)
+    }
+  } finally {
+    if (epoch === sessionListEpoch) {
+      updateGroupBatch(groupId, (prev) => ({ ...prev, loading: false }))
+    }
+  }
+}
+
+export async function showMoreGroupSessions(groupId: string): Promise<void> {
+  const batch = getGroupBatch(groupId)
+  if (batch.loading) return
+  if (batch.error) {
+    updateGroupBatch(groupId, (prev) => ({ ...prev, error: false }))
+  } else {
+    updateGroupBatch(groupId, (prev) => ({
+      ...prev,
+      visibleLimit: prev.visibleLimit + SESSION_BATCH_SIZE
+    }))
+  }
+  await ensureGroupSessions(groupId)
 }
 
 export async function createNewSession(options?: {

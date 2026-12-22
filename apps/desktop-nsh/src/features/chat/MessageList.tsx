@@ -1,13 +1,29 @@
-import { List, View } from 'nsh'
-import { activeMessages, autoFollow, isActiveMessagesLoading } from '../../stores/chatStreamStore'
-import { Button, EmptyState, Skeleton, tr } from '../../ui'
+import { List, Text, token, View } from 'nsh'
+import { Button as BaseButton } from 'nsh/base'
+import {
+  activeMessages,
+  activeMessagesHasMore,
+  activeOlderMessagesError,
+  autoFollow,
+  isActiveLoadingOlderMessages,
+  isActiveMessagesLoading,
+  loadOlderMessages
+} from '../../stores/chatStreamStore'
+import { activeSessionId } from '../../stores/sessionStore'
+import { Button, EmptyState, Icon, Skeleton, tr } from '../../ui'
 import { MessageCard } from './blocks/MessageBlocks'
 
 /**
  * Single scroll owner for the chat conversation view.
- * User scrolling up disables autoFollow and surfaces ScrollToLatestPill without ever stealing reading position.
+ * Loads the latest 40 messages first and paginates older history lazily when scrolling near top.
  */
 export function MessageList() {
+  const triggerLoadOlder = () => {
+    const sid = activeSessionId()
+    if (!sid || !activeMessagesHasMore() || isActiveLoadingOlderMessages()) return
+    void loadOlderMessages(sid)
+  }
+
   return (
     <View class="flex-1 relative">
       <If when={isActiveMessagesLoading() && activeMessages().length === 0}>
@@ -55,12 +71,54 @@ export function MessageList() {
           keyExtractor={(item) => item.id}
           initialScrollAtEnd
           class="flex-1"
+          header={
+            <If when={activeMessagesHasMore() || isActiveLoadingOlderMessages()}>
+              <View class="w-full items-center py-3">
+                <BaseButton
+                  testID="chat-load-older-btn"
+                  disabled={isActiveLoadingOlderMessages()}
+                  onPress={triggerLoadOlder}
+                  class="flex-row items-center gap-1.5 px-3 py-1 rounded-full transition-colors duration-150 hover:bg-accent disabled:opacity-60"
+                >
+                  <If when={isActiveLoadingOlderMessages()}>
+                    <Icon
+                      name="loader-2"
+                      size={12}
+                      color={token('muted-foreground')}
+                      class="animate-spin"
+                    />
+                  </If>
+                  <Text
+                    class={
+                      activeOlderMessagesError()
+                        ? 'text-xs text-destructive'
+                        : 'text-xs text-muted-foreground'
+                    }
+                  >
+                    {isActiveLoadingOlderMessages()
+                      ? tr('common.loading')
+                      : activeOlderMessagesError()
+                        ? tr('chat.sidebar.loadMoreFailed')
+                        : tr('chat.sidebar.showMore')}
+                  </Text>
+                </BaseButton>
+              </View>
+            </If>
+          }
           onScroll={(ev) => {
             const distanceFromBottom = ev.contentSize.height - (ev.offset.y + ev.size.height)
             if (distanceFromBottom > 80 && autoFollow()) {
               autoFollow.set(false)
             } else if (distanceFromBottom <= 24 && !autoFollow()) {
               autoFollow.set(true)
+            }
+            if (
+              ev.offset.y <= 96 &&
+              activeMessagesHasMore() &&
+              !isActiveLoadingOlderMessages() &&
+              !activeOlderMessagesError()
+            ) {
+              triggerLoadOlder()
             }
           }}
         >

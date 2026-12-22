@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { RouteDispatcher } from '@/routes'
 import { createHeadlessShellAdapterFactory } from '@/app/coreShellAdapters'
 import { createCoreComposition, type CoreCompositionControl } from '@/app/coreComposition'
 import { DatabaseSecurityService } from '@/app/databaseSecurity'
@@ -317,10 +318,26 @@ export async function startHeadlessCoreDaemon(
     const startupWorkloadCoordinator = new StartupWorkloadCoordinator()
     const startupRunId = `headless-${randomUUID().slice(0, 8)}`
     const browserAdapter = createExternalCdpBrowserAdapter({ userDataPath })
+    let emittedReady = false
+    const markRoutesReady = (dispatcher: RouteDispatcher): void => {
+      if (emittedReady) {
+        return
+      }
+      emittedReady = true
+      ipcServer.bindRouteDispatcher(dispatcher)
+      resolveReady()
+      emitStdoutNotice(emitStdout, {
+        type: 'ready',
+        socket: options.socketPath,
+        pid: process.pid,
+        version: appVersion
+      })
+    }
     const shellAdapters = createHeadlessShellAdapterFactory({
       host: hostController.ports,
       sink: fanout,
-      browserAutomation: browserAdapter
+      browserAutomation: browserAdapter,
+      onRoutesReady: markRoutesReady
     })
 
     coreControl = await createCoreComposition({
@@ -349,14 +366,7 @@ export async function startHeadlessCoreDaemon(
       }
     })
 
-    ipcServer.bindRouteDispatcher(coreControl.routeDispatcher)
-    resolveReady()
-    emitStdoutNotice(emitStdout, {
-      type: 'ready',
-      socket: options.socketPath,
-      pid: process.pid,
-      version: appVersion
-    })
+    markRoutesReady(coreControl.routeDispatcher)
 
     return {
       socketPath: options.socketPath,
@@ -366,6 +376,19 @@ export async function startHeadlessCoreDaemon(
       shutdown: performShutdown
     }
   } catch (error) {
+    if (
+      coreControl &&
+      (coreControl.getCoreStatus().lifecycleState === 'stopping' ||
+        coreControl.getCoreStatus().lifecycleState === 'stopped')
+    ) {
+      return {
+        socketPath: options.socketPath,
+        core: coreControl,
+        ipcServer,
+        fanout,
+        shutdown: performShutdown
+      }
+    }
     rejectReady(error instanceof Error ? error : new Error(String(error)))
     watchdog.stop()
     await ipcServer.close()

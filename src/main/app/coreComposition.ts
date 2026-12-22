@@ -4355,7 +4355,8 @@ export async function createCoreComposition(dependencies: {
   }
 
   function refreshDimTools(): void {
-    if (!dimAgent || databaseMaintenanceState !== 'running') return
+    if (!dimAgent || databaseMaintenanceState !== 'running' || appLifecycleState !== 'running')
+      return
     for (const session of appSessionService.list({ includeSubagents: true })) {
       const binding = sessionData.database.dimSessionBindingsTable.get(session.id)
       if (!binding) continue
@@ -4553,14 +4554,38 @@ export async function createCoreComposition(dependencies: {
     agentSettings,
     untracked: (write) => syncReplica!.untracked(write)
   })
-  await initializeSkills()
+  const isLifecycleStopping = (): boolean =>
+    appLifecycleState === 'stopping' || appLifecycleState === 'stopped'
+  if (routeDispatcher) {
+    shellAdapters.onCoreRoutesReady?.(routeDispatcher)
+  }
+  if (isLifecycleStopping()) {
+    return control
+  }
+  try {
+    await initializeSkills()
+  } catch (error) {
+    if (isLifecycleStopping()) {
+      return control
+    }
+    throw error
+  }
+  if (isLifecycleStopping()) {
+    return control
+  }
   await agentSettings.retryPendingDeletedAgentSkillCleanup()
+  if (isLifecycleStopping()) {
+    return control
+  }
 
   if (shellAdapters.shouldCreateInitialWindow && windowPresenter.getAllWindows().length === 0) {
     const windowId = await windowPresenter.createAppWindow({ initialRoute: 'chat' })
     if (!windowId) {
       throw new Error('Failed to create initial app window')
     }
+  }
+  if (isLifecycleStopping()) {
+    return control
   }
 
   shortcutPresenter.registerShortcuts()
@@ -4575,16 +4600,25 @@ export async function createCoreComposition(dependencies: {
     reportMainStartupComponentFailure(dependencies.startupRunId, 'cli_control', 'unknown')
     logger.error('[CLI] Failed to start local control server', error)
   }
+  if (isLifecycleStopping()) {
+    return control
+  }
   try {
     await syncHostService.startIfEnabled()
   } catch (error) {
     reportMainStartupComponentFailure(dependencies.startupRunId, 'sync_host', 'unknown')
     logger.error('[SyncHost] Failed to start host mode', error)
   }
+  if (isLifecycleStopping()) {
+    return control
+  }
   try {
     await automaticSync?.start()
   } catch (error) {
     logger.error('[SyncReplica] Failed to start automatic sync', error)
+  }
+  if (isLifecycleStopping()) {
+    return control
   }
   if (cliServer.getStatus().running) {
     try {
@@ -4593,6 +4627,9 @@ export async function createCoreComposition(dependencies: {
       reportMainStartupComponentFailure(dependencies.startupRunId, 'cli_launcher', 'unknown')
       logger.warn('[CLI] Failed to install or refresh the command launcher', error)
     }
+  }
+  if (isLifecycleStopping()) {
+    return control
   }
   init(dependencies.startupRunId)
   scheduleBackgroundWork(dependencies.startupRunId)

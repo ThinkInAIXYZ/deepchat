@@ -85,8 +85,19 @@ export type MermaidRendererFn = (code: string, blockId: string) => JSX.Element
 
 const OPTIMISTIC_USER_PREFIX = '__optimistic_user_'
 const OPTIMISTIC_ASSISTANT_PREFIX = '__optimistic_assistant_'
+const INITIAL_MESSAGE_PAGE_SIZE = 40
+const OLDER_MESSAGE_PAGE_SIZE = 40
+const MAX_CACHED_MESSAGE_SESSIONS = 20
+
+export interface MessagePaginationState {
+  nextCursor: { orderSeq: number; id: string } | null
+  hasMore: boolean
+  loadingOlder: boolean
+  error: boolean
+}
 
 export const messagesBySession = signal<Record<string, ChatMessageItem[]>>({})
+export const messagePaginationBySession = signal<Record<string, MessagePaginationState>>({})
 export const loadingMessagesBySession = signal<Record<string, boolean>>({})
 export const streamingSessionIds = signal<Record<string, boolean>>({})
 export const autoFollow = signal(true)
@@ -94,6 +105,30 @@ export const chatSearchQuery = signal('')
 export const pendingQueue = signal<string[]>([])
 export const pendingApprovals = signal<PendingApprovalItem[]>([])
 export const mermaidCustomRenderer = signal<MermaidRendererFn | null>(null)
+
+const cachedSessionTouchOrder: string[] = []
+
+function touchCachedSession(sessionId: string): void {
+  const idx = cachedSessionTouchOrder.indexOf(sessionId)
+  if (idx !== -1) cachedSessionTouchOrder.splice(idx, 1)
+  cachedSessionTouchOrder.push(sessionId)
+  while (cachedSessionTouchOrder.length > MAX_CACHED_MESSAGE_SESSIONS) {
+    const oldest = cachedSessionTouchOrder.shift()
+    if (!oldest || oldest === activeSessionId() || streamingSessionIds()[oldest]) continue
+    messagesBySession.update((map) => {
+      if (!(oldest in map)) return map
+      const next = { ...map }
+      delete next[oldest]
+      return next
+    })
+    messagePaginationBySession.update((map) => {
+      if (!(oldest in map)) return map
+      const next = { ...map }
+      delete next[oldest]
+      return next
+    })
+  }
+}
 
 export const activeMessages = computed<ChatMessageItem[]>(() => {
   const sid = activeSessionId()
@@ -104,6 +139,21 @@ export const activeMessages = computed<ChatMessageItem[]>(() => {
 export const isActiveMessagesLoading = computed<boolean>(() => {
   const sid = activeSessionId()
   return sid ? Boolean(loadingMessagesBySession()[sid]) : false
+})
+
+export const activeMessagesHasMore = computed<boolean>(() => {
+  const sid = activeSessionId()
+  return sid ? Boolean(messagePaginationBySession()[sid]?.hasMore) : false
+})
+
+export const isActiveLoadingOlderMessages = computed<boolean>(() => {
+  const sid = activeSessionId()
+  return sid ? Boolean(messagePaginationBySession()[sid]?.loadingOlder) : false
+})
+
+export const activeOlderMessagesError = computed<boolean>(() => {
+  const sid = activeSessionId()
+  return sid ? Boolean(messagePaginationBySession()[sid]?.error) : false
 })
 
 export const isActiveStreaming = computed<boolean>(() => {
@@ -299,10 +349,15 @@ function mapPersistedMessageRecord(
 
 export async function loadSessionMessages(sessionId: string): Promise<void> {
   if (coreStatus().state !== 'ready') return
-  loadingMessagesBySession.update((m) => ({ ...m, [sessionId]: true }))
+  const hasCached = (messagesBySession()[sessionId]?.length ?? 0) > 0
+  if (!hasCached) {
+    loadingMessagesBySession.update((m) => ({ ...m, [sessionId]: true }))
+  }
   try {
     const client = createSessionClient()
     let rawMessages: RawMessageLike[] = []
+    let nextCursor: { orderSeq: number; id: string } | null = null
+    let hasMore = false
     let restoredSession: {
       providerId?: string | null
       modelId?: string | null
@@ -310,12 +365,16 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
     } | null = null
 
     try {
-      const restored = await client.restore(sessionId, 100)
+      const restored = await client.restore(sessionId, INITIAL_MESSAGE_PAGE_SIZE)
       rawMessages = (restored.messages ?? []) as RawMessageLike[]
+      nextCursor = restored.nextCursor ?? null
+      hasMore = Boolean(restored.hasMore)
       restoredSession = restored.session ?? null
     } catch {
-      const page = await client.listMessagesPage(sessionId, { limit: 100 })
+      const page = await client.listMessagesPage(sessionId, { limit: INITIAL_MESSAGE_PAGE_SIZE })
       rawMessages = (page.messages ?? []) as RawMessageLike[]
+      nextCursor = page.nextCursor ?? null
+      hasMore = Boolean(page.hasMore)
     }
 
     const existingSession = sessions().find((s) => s.id === sessionId)
@@ -360,10 +419,84 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
       )
     )
     messagesBySession.update((map) => ({ ...map, [sessionId]: mapped }))
+    messagePaginationBySession.update((map) => ({
+      ...map,
+      [sessionId]: {
+        nextCursor,
+        hasMore,
+        loadingOlder: false,
+        error: false
+      }
+    }))
+    touchCachedSession(sessionId)
   } catch (error) {
     console.warn('[ChatStreamStore] getMessages failed:', error)
   } finally {
     loadingMessagesBySession.update((m) => ({ ...m, [sessionId]: false }))
+  }
+}
+
+export async function loadOlderMessages(sessionId: string): Promise<number> {
+  if (coreStatus().state !== 'ready') return 0
+  const pageState = messagePaginationBySession()[sessionId]
+  if (!pageState || !pageState.hasMore || !pageState.nextCursor || pageState.loadingOlder) {
+    return 0
+  }
+  const cursor = pageState.nextCursor
+  messagePaginationBySession.update((map) => ({
+    ...map,
+    [sessionId]: { ...pageState, loadingOlder: true, error: false }
+  }))
+  try {
+    const page = await createSessionClient().listMessagesPage(sessionId, {
+      cursor,
+      limit: OLDER_MESSAGE_PAGE_SIZE
+    })
+    const sessionMeta = sessions().find((s) => s.id === sessionId)
+    const incoming = ((page.messages ?? []) as RawMessageLike[]).map((raw) =>
+      mapPersistedMessageRecord(raw, sessionId, {
+        providerId: sessionMeta?.providerId,
+        modelId: sessionMeta?.modelId
+      })
+    )
+    let added = 0
+    messagesBySession.update((map) => {
+      const existing = map[sessionId] ?? []
+      const byId = new Map<string, ChatMessageItem>()
+      for (const item of existing) byId.set(item.id, item)
+      for (const item of incoming) {
+        if (!byId.has(item.id)) {
+          added += 1
+        }
+        byId.set(item.id, item)
+      }
+      return {
+        ...map,
+        [sessionId]: sortChatMessages(Array.from(byId.values()))
+      }
+    })
+    messagePaginationBySession.update((map) => ({
+      ...map,
+      [sessionId]: {
+        nextCursor: page.nextCursor ?? null,
+        hasMore: Boolean(page.hasMore),
+        loadingOlder: false,
+        error: false
+      }
+    }))
+    touchCachedSession(sessionId)
+    return added
+  } catch (error) {
+    console.warn('[ChatStreamStore] loadOlderMessages failed:', error)
+    messagePaginationBySession.update((map) => {
+      const current = map[sessionId]
+      if (!current) return map
+      return {
+        ...map,
+        [sessionId]: { ...current, loadingOlder: false, error: true }
+      }
+    })
+    return 0
   }
 }
 
