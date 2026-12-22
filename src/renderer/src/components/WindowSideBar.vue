@@ -90,7 +90,7 @@
             variant="outline"
             icon="lucide:square-pen"
             :label="t('common.newChat')"
-            :tooltip="t('common.newChat')"
+            :tooltip="collapsed ? t('common.newChat') : undefined"
             :tooltip-delay-duration="200"
             tooltip-side="right"
             class="h-8 justify-start bg-card px-2 text-sm font-medium has-[>svg]:px-2"
@@ -103,7 +103,7 @@
             variant="ghost"
             icon="lucide:search"
             :label="t('chat.sidebar.searchCommand')"
-            :tooltip="t('chat.sidebar.searchCommand')"
+            :tooltip="collapsed ? t('chat.sidebar.searchCommand') : undefined"
             :tooltip-delay-duration="200"
             :title="t('chat.spotlight.placeholder')"
             tooltip-side="right"
@@ -582,7 +582,7 @@
           variant="ghost"
           icon="lucide:blocks"
           :label="t('routes.plugins')"
-          :tooltip="t('routes.plugins')"
+          :tooltip="collapsed ? t('routes.plugins') : undefined"
           :tooltip-delay-duration="200"
           tooltip-side="right"
           :active="pluginsRouteActive"
@@ -613,7 +613,7 @@
           variant="ghost"
           :icon="themeIcon"
           :label="`${t('settings.common.theme')} · ${themeModeLabel}`"
-          :tooltip="`${t('chat.sidebar.themeToggle')} · ${themeModeLabel}`"
+          :tooltip="collapsed ? `${t('chat.sidebar.themeToggle')} · ${themeModeLabel}` : undefined"
           :tooltip-delay-duration="200"
           tooltip-side="right"
           class="h-8 w-full justify-start px-2 has-[>svg]:px-2 text-sm font-normal text-muted-foreground"
@@ -624,22 +624,22 @@
             <span class="ml-auto truncate text-xs">{{ themeModeLabel }}</span>
           </template>
         </DcButton>
-        <div class="flex items-center gap-1">
+        <div class="flex items-center justify-between gap-1">
           <DcButton
             data-testid="window-sidebar-toggle"
             variant="ghost"
             :icon="collapsed ? 'lucide:panel-left-open' : 'lucide:panel-left-close'"
+            :label="collapsed ? t('chat.sidebar.expandSidebar') : t('chat.sidebar.collapseSidebar')"
             :aria-expanded="!collapsed"
             aria-controls="sidebar-sessions"
-            :tooltip="
-              collapsed ? t('chat.sidebar.expandSidebar') : t('chat.sidebar.collapseSidebar')
-            "
+            :tooltip="collapsed ? t('chat.sidebar.expandSidebar') : undefined"
             :tooltip-delay-duration="200"
             tooltip-side="right"
-            class="h-8 min-w-0 flex-1 justify-start px-2 has-[>svg]:px-2 text-sm font-normal text-muted-foreground"
+            class="h-8 min-w-0 shrink justify-start px-2 has-[>svg]:px-2 text-sm font-normal text-muted-foreground"
+            :class="collapsed ? 'w-full' : 'w-fit'"
             @click="sidebarStore.toggleSidebar()"
           >
-            <span v-if="!collapsed">{{ t('chat.sidebar.collapseSidebar') }}</span>
+            <span v-if="!collapsed" class="truncate">{{ t('chat.sidebar.collapseSidebar') }}</span>
           </DcButton>
           <DcButton
             v-if="!collapsed"
