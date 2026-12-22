@@ -110,12 +110,13 @@ export function ChatView() {
                 }
               ]}
               trigger={
-                <BaseButton
+                <View
+                  testID="chat-more-btn"
                   accessibilityLabel={tr('chat.topbar.more')}
                   class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
                 >
                   <Icon name="more-horizontal" size={15} color={token('muted-foreground')} />
-                </BaseButton>
+                </View>
               }
             />
           </If>

@@ -101,6 +101,8 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
   await app.waitUntil(() => app.shows('id:mcp-global-switch'))
   expect(app.shows('id:mcp-add-server-btn')).toBe(true)
   expect(app.shows('id:mcp-server-detail-panel')).toBe(true)
+  expect(app.shows('id:mcp-server-detail-switch')).toBe(true)
+  expect(app.shows('id:mcp-server-toggle-run-btn')).toBe(false)
   expect(app.shows('id:mcp-detail-command-input')).toBe(true)
 
   // Verify M08 advanced settings pages (Memory content-free diagnostics + Dashboard Plot)
@@ -139,4 +141,32 @@ test('opens Plugins & Skills Hub with platform gating and Tape Inspector timelin
   await app.waitUntil(() => app.shows('id:tape-inspector-panel'))
   await app.press('id:tape-entry-2')
   expect(app.texts().some((line) => line.includes('context.assembly'))).toBe(true)
+})
+
+test('opens composer model picker, thinking effort, advanced config, and permission menus on press', async () => {
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
+
+  // Model picker popover opens and switches selected model
+  await app.press('id:composer-model-select')
+  await app.waitUntil(() => app.shows('id:composer-model-popover'))
+  await app.press('id:model-option-anthropic-claude-sonnet-4-5')
+  await app.waitUntil(() => !app.shows('id:composer-model-popover'))
+  expect(app.texts().some((line) => line.includes('Claude Sonnet 4.5'))).toBe(true)
+
+  // Thinking effort popover opens and updates selection
+  await app.press('id:composer-thinking-btn')
+  await app.waitUntil(() => app.shows('id:composer-thinking-popover'))
+  await app.press('id:thinking-option-high')
+  await app.waitUntil(() => !app.shows('id:composer-thinking-popover'))
+
+  // Advanced config popover opens and closes on Escape
+  await app.press('id:composer-config-btn')
+  await app.waitUntil(() => app.shows('id:composer-config-popover'))
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:composer-config-popover'))
+
+  // Permission mode dropdown opens and selects Default
+  await app.press('id:composer-permission-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Default')))
+  await app.keyboard.press('Escape')
 })

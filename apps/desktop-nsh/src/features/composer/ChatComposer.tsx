@@ -2,7 +2,7 @@ import { Picker, signal, View } from 'nsh'
 import { Input as BaseInput } from 'nsh/base'
 import { activeSessionId, getSessionDraft, setSessionDraft } from '../../stores/sessionStore'
 import { sendChatMessage, type PendingAttachment } from '../../stores/chatStreamStore'
-import { tr } from '../../ui'
+import { pushToast, tr } from '../../ui'
 import { AttachmentShelf } from './AttachmentShelf'
 import { ComposerToolbar } from './ComposerToolbar'
 import { detectComposerTrigger, filterSuggestions, type ComposerSuggestionItem } from './extensions'
@@ -60,18 +60,39 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     try {
       const picked = await Picker.pickFiles({ multiple: true })
       if (!picked || picked.length === 0) return
-      attachments.update((prev) => [
-        ...prev,
-        ...picked.map((file, idx) => ({
+      const next: PendingAttachment[] = []
+      for (const [idx, file] of picked.entries()) {
+        if (file.status === 'tooLarge') {
+          pushToast({
+            title: file.name || 'File too large',
+            tone: 'error',
+            durationMs: 2400
+          })
+          continue
+        }
+        const rel = typeof file.relativePath === 'string' ? file.relativePath : ''
+        const resolvedName = file.name || (rel ? rel.split('/').pop() : '') || 'file'
+        next.push({
           id: `att-${Date.now()}-${idx}`,
-          name: file.name || file.relativePath.split('/').pop() || 'file',
-          path: file.relativePath || file.name,
+          name: resolvedName,
+          path: rel || resolvedName,
           mimeType: file.type || 'application/octet-stream',
           size: file.size
-        }))
-      ])
-    } catch {
-      // Picker cancelled or unavailable
+        })
+      }
+      if (next.length > 0) {
+        attachments.update((prev) => [...prev, ...next])
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (!/cancel/i.test(msg)) {
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: msg,
+          tone: 'error',
+          durationMs: 2400
+        })
+      }
     }
   }
 

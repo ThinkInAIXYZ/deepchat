@@ -2,6 +2,9 @@ import { effect, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { coreStatus, createModelClient, createProviderClient } from '../../../api'
 import {
+  catalogLoaded,
+  catalogLoading,
+  llmProviders,
   loadModelCatalog,
   providerSummaries,
   type ModelSummary,
@@ -12,8 +15,10 @@ import {
   Button,
   Dialog,
   Input,
+  ProviderIcon,
   pushToast,
   Select,
+  Skeleton,
   StatusPill,
   Switch,
   TextArea,
@@ -36,7 +41,7 @@ interface ProviderModelRow {
 }
 
 export function ProvidersPage() {
-  const selectedId = signal<string>(providerSummaries()[0]?.id ?? 'openai')
+  const selectedId = signal<string>(llmProviders()[0]?.id ?? '')
   const providerSearch = signal('')
   const modelSearch = signal('')
   const baseUrlDraft = signal('')
@@ -45,6 +50,8 @@ export function ProvidersPage() {
   const rateLimitEnabled = signal(false)
   const rateLimitQps = signal('5')
   const providerModels = signal<ProviderModelRow[]>([])
+  const detailLoading = signal(false)
+  const saving = signal(false)
   const refreshingModels = signal(false)
   const testing = signal(false)
   const testResult = signal<string | null>(null)
@@ -59,12 +66,13 @@ export function ProvidersPage() {
   const importSummary = signal<string>('')
 
   const activeProvider = (): ProviderSummaryItem | null =>
-    providerSummaries().find((p) => p.id === selectedId()) ?? providerSummaries()[0] ?? null
+    llmProviders().find((p) => p.id === selectedId()) ?? llmProviders()[0] ?? null
 
   const filteredProviders = () => {
     const q = providerSearch().trim().toLowerCase()
-    if (!q) return providerSummaries()
-    return providerSummaries().filter(
+    const list = llmProviders()
+    if (!q) return list
+    return list.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.id.toLowerCase().includes(q) ||
@@ -93,6 +101,7 @@ export function ProvidersPage() {
       return
     }
 
+    detailLoading.set(true)
     try {
       const [allProviders, dbModels] = await Promise.all([
         createProviderClient()
@@ -130,6 +139,10 @@ export function ProvidersPage() {
       }
     } catch {
       providerModels.set(fallbackModels)
+    } finally {
+      if (activeProvider()?.id === provider.id) {
+        detailLoading.set(false)
+      }
     }
   }
 
@@ -199,8 +212,9 @@ export function ProvidersPage() {
     if (!provider) return
     const keyToSubmit = apiKeyInput().trim()
     apiKeyInput.set('')
-    if (coreStatus().state === 'ready') {
-      try {
+    saving.set(true)
+    try {
+      if (coreStatus().state === 'ready') {
         const client = createProviderClient()
         const updates: Record<string, unknown> = {}
         if (baseUrlDraft().trim()) updates.baseUrl = baseUrlDraft().trim()
@@ -222,21 +236,22 @@ export function ProvidersPage() {
           rateLimitEnabled(),
           Math.max(1, Number(rateLimitQps()) || 5)
         )
-      } catch (err) {
-        pushToast({
-          title: tr('common.error.operationFailed'),
-          description: err instanceof Error ? err.message : String(err),
-          tone: 'error'
-        })
-        return
       }
+      markSettingsDirty(false)
+      pushToast({
+        title: `${tr('common.save')}: ${provider.name}`,
+        tone: 'success',
+        durationMs: 2200
+      })
+    } catch (err) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error'
+      })
+    } finally {
+      saving.set(false)
     }
-    markSettingsDirty(false)
-    pushToast({
-      title: `${tr('common.save')}: ${provider.name}`,
-      tone: 'success',
-      durationMs: 2200
-    })
   }
 
   const handleTestConnection = async () => {
@@ -361,11 +376,22 @@ export function ProvidersPage() {
 
         <Scroll class="flex-1">
           <View class="p-2 gap-1">
+            <If when={!catalogLoaded() || (catalogLoading() && llmProviders().length === 0)}>
+              <View class="gap-1.5 p-1">
+                <Skeleton class="h-9 rounded-lg" />
+                <Skeleton class="h-9 rounded-lg" />
+                <Skeleton class="h-9 rounded-lg" />
+                <Skeleton class="h-9 rounded-lg" />
+                <Skeleton class="h-9 rounded-lg" />
+              </View>
+            </If>
             <Each of={filteredProviders()}>
               {(item, idx) => (
                 <View
                   class={`flex-row items-center justify-between gap-1 px-2 py-1.5 rounded-lg ${
-                    selectedId() === item().id ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent/60'
+                    activeProvider()?.id === item().id
+                      ? 'bg-sidebar-accent'
+                      : 'hover:bg-sidebar-accent/60'
                   }`}
                 >
                   <BaseButton
@@ -378,6 +404,7 @@ export function ProvidersPage() {
                     }}
                     class="flex-1 min-w-0 flex-row items-center gap-2 pr-1"
                   >
+                    <ProviderIcon providerId={item().id} size={16} />
                     <Text class="text-xs font-medium text-sidebar-foreground flex-1 truncate">
                       {item().name}
                     </Text>
@@ -404,24 +431,34 @@ export function ProvidersPage() {
       </View>
 
       <Scroll class="flex-1">
+        <If when={!catalogLoaded() && !activeProvider()}>
+          <View class="p-6 gap-4 max-w-3xl">
+            <Skeleton class="h-10 w-64 rounded-lg" />
+            <Skeleton class="h-44 rounded-xl" />
+            <Skeleton class="h-52 rounded-xl" />
+          </View>
+        </If>
         <If when={activeProvider()}>
           {(provider) => (
             <View class="p-6 gap-4 max-w-3xl">
               <View class="flex-row items-center justify-between gap-3">
-                <View class="gap-1 flex-1 min-w-0">
-                  <Text class="text-lg font-semibold text-foreground truncate">
-                    {provider().name}
-                  </Text>
-                  <View class="flex-row items-center gap-2">
-                    <Badge label={provider().apiType} variant="outline" />
-                    <StatusPill
-                      status={provider().enable ? 'connected' : 'idle'}
-                      label={
-                        provider().enable
-                          ? tr('settings.provider.enabled')
-                          : tr('settings.provider.disabled')
-                      }
-                    />
+                <View class="flex-row items-center gap-3 flex-1 min-w-0">
+                  <ProviderIcon providerId={provider().id} size={24} />
+                  <View class="gap-1 flex-1 min-w-0">
+                    <Text class="text-lg font-semibold text-foreground truncate">
+                      {provider().name}
+                    </Text>
+                    <View class="flex-row items-center gap-2">
+                      <Badge label={provider().apiType} variant="outline" />
+                      <StatusPill
+                        status={provider().enable ? 'connected' : 'idle'}
+                        label={
+                          provider().enable
+                            ? tr('settings.provider.enabled')
+                            : tr('settings.provider.disabled')
+                        }
+                      />
+                    </View>
                   </View>
                 </View>
                 <View class="flex-row items-center gap-2 shrink-0">
@@ -440,6 +477,7 @@ export function ProvidersPage() {
                     size="sm"
                     icon="save"
                     label={tr('common.save')}
+                    loading={saving()}
                     onPress={() => void saveProviderConfig()}
                   />
                 </View>
@@ -538,6 +576,13 @@ export function ProvidersPage() {
                 </If>
                 <Scroll style={{ maxHeight: 340 }}>
                   <View class="gap-1">
+                    <If when={detailLoading() && providerModels().length === 0}>
+                      <View class="gap-1.5 py-2">
+                        <Skeleton class="h-10 rounded-md" />
+                        <Skeleton class="h-10 rounded-md" />
+                        <Skeleton class="h-10 rounded-md" />
+                      </View>
+                    </If>
                     <Each of={filteredModels()}>
                       {(model) => (
                         <View class="flex-row items-center justify-between gap-2 py-1.5 border-b border-border/60">

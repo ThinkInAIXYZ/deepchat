@@ -1,6 +1,5 @@
 import { Clipboard, Image, openUrl, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, TextView } from 'nsh/base'
-import logoDark from '../../../../assets/logo-dark.png'
 import { MediaBridge } from '../../../api'
 import {
   mermaidCustomRenderer,
@@ -8,8 +7,18 @@ import {
   type ChatMessageBlock,
   type ChatMessageItem
 } from '../../../stores/chatStreamStore'
+import { resolveModelDisplayName } from '../../../stores/modelCatalogStore'
 import { quoteToComposer } from '../../../stores/uiLayoutStore'
-import { Badge, Button, Icon, InlineError, pushToast, tr, type IconName } from '../../../ui'
+import {
+  Badge,
+  Button,
+  Icon,
+  InlineError,
+  ProviderIcon,
+  pushToast,
+  tr,
+  type IconName
+} from '../../../ui'
 
 function resolveSafeImageSrc(uri?: string): string | null {
   if (!uri) return null
@@ -511,6 +520,27 @@ export function MessageCard(props: { message: ChatMessageItem }) {
       Boolean(props.message.isStreaming)
     )
 
+  const hasVisibleAssistantOutput = () =>
+    props.message.blocks.some(
+      (b) =>
+        b.type === 'tool_call' ||
+        b.type === 'activity_group' ||
+        b.type === 'approval' ||
+        b.type === 'question' ||
+        b.type === 'image' ||
+        b.type === 'audio' ||
+        b.type === 'video' ||
+        b.type === 'error' ||
+        b.type === 'guard_stop' ||
+        b.content.trim().length > 0
+    )
+
+  const resolvedAssistantName = () =>
+    props.message.modelName ||
+    resolveModelDisplayName(props.message.modelId, props.message.providerId) ||
+    props.message.modelId ||
+    'DeepChat'
+
   if (props.message.role === 'user') {
     return (
       <View
@@ -539,13 +569,16 @@ export function MessageCard(props: { message: ChatMessageItem }) {
       testID={`message-${props.message.id}`}
       class="w-full flex-row items-start gap-2.5 pt-4 pb-2"
     >
-      <Image src={logoDark} style={{ width: 18, height: 18 }} class="rounded-sm shrink-0 mt-0.5" />
+      <ProviderIcon
+        providerId={props.message.providerId}
+        modelId={props.message.modelId}
+        size={18}
+        class="rounded-sm shrink-0 mt-0.5"
+      />
 
       <View class="flex-1 gap-1.5">
         <View class="flex-row items-center gap-2">
-          <Text class="text-xs font-semibold text-foreground">
-            {props.message.modelName || props.message.modelId || 'DeepChat'}
-          </Text>
+          <Text class="text-xs font-semibold text-foreground">{resolvedAssistantName()}</Text>
           <Text class="text-xs text-muted-foreground">
             {formatMessageTime(props.message.createdAt)}
           </Text>
@@ -569,6 +602,15 @@ export function MessageCard(props: { message: ChatMessageItem }) {
               </View>
             )}
           </Each>
+
+          <If when={Boolean(props.message.isStreaming)}>
+            <View testID="message-streaming-indicator" class="flex-row items-center gap-1.5 py-0.5">
+              <Icon name="loader-2" size={13} color={token('muted-foreground')} />
+              <If when={!hasVisibleAssistantOutput()}>
+                <Text class="text-xs text-muted-foreground">{tr('chat.messages.thinking')}</Text>
+              </If>
+            </View>
+          </If>
         </View>
 
         <If when={!props.message.isStreaming && fullPlainText().length > 0}>

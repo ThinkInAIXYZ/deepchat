@@ -35,6 +35,7 @@ export const sessions = signal<SessionSummary[]>([])
 export const activeSessionId = signal<string | null>(null)
 export const sessionSearchQuery = signal('')
 export const sessionsLoading = signal(false)
+export const sessionsLoaded = signal(false)
 export const sidebarGroupMode = signal<'project' | 'date'>('project')
 export const draftBySession = signal<Record<string, string>>({})
 
@@ -149,6 +150,7 @@ export async function loadSessions(): Promise<void> {
     console.warn('[SessionStore] failed to load sessions:', error)
   } finally {
     sessionsLoading.set(false)
+    sessionsLoaded.set(true)
   }
 }
 

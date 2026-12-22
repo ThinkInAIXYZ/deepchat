@@ -8,10 +8,11 @@ import {
   type SessionSummary
 } from './sessionStore'
 import {
-  availableModels,
   permissionMode,
+  resolveModelDisplayName,
   selectedModelId,
-  selectedProviderId
+  selectedProviderId,
+  selectModel
 } from './modelCatalogStore'
 import { selectedAgentId, selectedProjectPath } from './projectStore'
 
@@ -53,6 +54,7 @@ export interface ChatMessageItem {
   id: string
   sessionId: string
   role: 'user' | 'assistant'
+  orderSeq?: number
   createdAt: number
   updatedAt?: number
   isStreaming?: boolean
@@ -81,7 +83,11 @@ export interface PendingApprovalItem {
 
 export type MermaidRendererFn = (code: string, blockId: string) => JSX.Element
 
+const OPTIMISTIC_USER_PREFIX = '__optimistic_user_'
+const OPTIMISTIC_ASSISTANT_PREFIX = '__optimistic_assistant_'
+
 export const messagesBySession = signal<Record<string, ChatMessageItem[]>>({})
+export const loadingMessagesBySession = signal<Record<string, boolean>>({})
 export const streamingSessionIds = signal<Record<string, boolean>>({})
 export const autoFollow = signal(true)
 export const chatSearchQuery = signal('')
@@ -95,16 +101,46 @@ export const activeMessages = computed<ChatMessageItem[]>(() => {
   return messagesBySession()[sid] ?? []
 })
 
+export const isActiveMessagesLoading = computed<boolean>(() => {
+  const sid = activeSessionId()
+  return sid ? Boolean(loadingMessagesBySession()[sid]) : false
+})
+
 export const isActiveStreaming = computed<boolean>(() => {
   const sid = activeSessionId()
   return sid ? Boolean(streamingSessionIds()[sid]) : false
 })
 
+function sortChatMessages(list: ChatMessageItem[]): ChatMessageItem[] {
+  return [...list].sort((a, b) => {
+    const aSeq = typeof a.orderSeq === 'number' ? a.orderSeq : Number.MAX_SAFE_INTEGER
+    const bSeq = typeof b.orderSeq === 'number' ? b.orderSeq : Number.MAX_SAFE_INTEGER
+    if (aSeq !== bSeq) return aSeq - bSeq
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+}
+
+function nextOrderSeqFor(list: ChatMessageItem[]): number {
+  let max = 0
+  for (const item of list) {
+    if (typeof item.orderSeq === 'number' && Number.isFinite(item.orderSeq)) {
+      max = Math.max(max, item.orderSeq)
+    }
+  }
+  return max + 1
+}
+
 export function appendMessage(sessionId: string, msg: ChatMessageItem): void {
-  messagesBySession.update((map) => ({
-    ...map,
-    [sessionId]: [...(map[sessionId] ?? []), msg]
-  }))
+  messagesBySession.update((map) => {
+    const current = map[sessionId] ?? []
+    const withSeq: ChatMessageItem =
+      typeof msg.orderSeq === 'number' ? msg : { ...msg, orderSeq: nextOrderSeqFor(current) }
+    return {
+      ...map,
+      [sessionId]: sortChatMessages([...current, withSeq])
+    }
+  })
 }
 
 export function updateAssistantMessage(
@@ -147,114 +183,187 @@ function normalizeBlockStatus(raw: unknown): ChatMessageBlock['status'] {
   return 'success'
 }
 
+interface RawMessageLike {
+  id: string
+  role: string
+  content: unknown
+  status?: string
+  orderSeq?: number
+  createdAt?: number
+  updatedAt?: number
+  metadata?: unknown
+}
+
+function mapPersistedMessageRecord(
+  raw: RawMessageLike,
+  sessionId: string,
+  fallbackMeta?: { providerId?: string | null; modelId?: string | null }
+): ChatMessageItem {
+  const role: 'user' | 'assistant' = raw.role === 'user' ? 'user' : 'assistant'
+  const meta = parseJsonRecord(raw.metadata)
+  const metaModelId =
+    (typeof meta.model === 'string' && meta.model) ||
+    (typeof meta.modelId === 'string' && meta.modelId) ||
+    (typeof meta.model_id === 'string' && meta.model_id) ||
+    fallbackMeta?.modelId ||
+    undefined
+  const metaProviderId =
+    (typeof meta.provider === 'string' && meta.provider) ||
+    (typeof meta.providerId === 'string' && meta.providerId) ||
+    fallbackMeta?.providerId ||
+    undefined
+  const modelName =
+    role === 'assistant'
+      ? (resolveModelDisplayName(metaModelId, metaProviderId) ?? 'DeepChat')
+      : undefined
+
+  let blocks: ChatMessageBlock[] = []
+  try {
+    const parsed = typeof raw.content === 'string' ? JSON.parse(raw.content) : raw.content
+    if (Array.isArray(parsed)) {
+      for (let idx = 0; idx < parsed.length; idx += 1) {
+        const b = parsed[idx] as Record<string, unknown>
+        const rawType = typeof b.type === 'string' ? b.type : 'content'
+        const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
+        const contentStr =
+          typeof b.content === 'string' ? b.content : b.content ? JSON.stringify(b.content) : ''
+        if (isReasoning && contentStr.trim().length === 0) {
+          continue
+        }
+        const toolCall = (b.tool_call as Record<string, unknown> | undefined) ?? undefined
+        const reasoningTime = b.reasoning_time as { start?: number; end?: number } | undefined
+        const durationMs =
+          reasoningTime &&
+          typeof reasoningTime.start === 'number' &&
+          typeof reasoningTime.end === 'number' &&
+          reasoningTime.end >= reasoningTime.start
+            ? reasoningTime.end - reasoningTime.start
+            : undefined
+        blocks.push({
+          id: typeof b.id === 'string' ? b.id : `${raw.id}-b-${idx}`,
+          type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
+          content: contentStr,
+          status: normalizeBlockStatus(b.status),
+          timestamp: typeof b.timestamp === 'number' ? b.timestamp : raw.createdAt,
+          durationMs,
+          toolId: typeof toolCall?.id === 'string' ? toolCall.id : undefined,
+          toolName: typeof toolCall?.name === 'string' ? toolCall.name : undefined,
+          toolServer: typeof toolCall?.server_name === 'string' ? toolCall.server_name : undefined,
+          toolArgs: typeof toolCall?.params === 'string' ? toolCall.params : undefined,
+          toolResponse: typeof toolCall?.response === 'string' ? toolCall.response : undefined
+        })
+      }
+    } else if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof (parsed as { text?: unknown }).text === 'string'
+    ) {
+      const userPayload = parsed as {
+        text: string
+        files?: Array<{ name?: string; path?: string; mimeType?: string }>
+      }
+      if (userPayload.text.trim().length > 0) {
+        blocks.push({ id: `${raw.id}-text`, type: 'content', content: userPayload.text })
+      }
+      for (const [idx, f] of (userPayload.files ?? []).entries()) {
+        const isImg = typeof f.mimeType === 'string' && f.mimeType.startsWith('image/')
+        blocks.push({
+          id: `${raw.id}-file-${idx}`,
+          type: isImg ? 'image' : 'content',
+          content: f.name || f.path || 'attachment',
+          mediaUri: f.path,
+          mediaMime: f.mimeType
+        })
+      }
+    } else if (typeof raw.content === 'string' && raw.content.trim().length > 0) {
+      blocks = [{ id: `${raw.id}-raw`, type: 'content', content: raw.content }]
+    }
+  } catch {
+    blocks = [{ id: `${raw.id}-raw`, type: 'content', content: String(raw.content ?? '') }]
+  }
+
+  return {
+    id: raw.id,
+    sessionId,
+    role,
+    orderSeq: typeof raw.orderSeq === 'number' ? raw.orderSeq : undefined,
+    createdAt: raw.createdAt ?? Date.now(),
+    updatedAt: raw.updatedAt ?? raw.createdAt ?? Date.now(),
+    isStreaming: raw.status === 'pending',
+    modelId: metaModelId,
+    modelName,
+    providerId: metaProviderId,
+    blocks
+  }
+}
+
 export async function loadSessionMessages(sessionId: string): Promise<void> {
   if (coreStatus().state !== 'ready') return
+  loadingMessagesBySession.update((m) => ({ ...m, [sessionId]: true }))
   try {
-    const res = await createSessionClient().listMessagesPage(sessionId, { limit: 100 })
-    const sessionMeta = sessions().find((s) => s.id === sessionId)
-    const models = availableModels()
-    const mapped: ChatMessageItem[] = (res.messages ?? []).map((raw) => {
-      const role: 'user' | 'assistant' = raw.role === 'user' ? 'user' : 'assistant'
-      const meta = parseJsonRecord((raw as { metadata?: unknown }).metadata)
-      const metaModelId =
-        (typeof meta.model === 'string' && meta.model) ||
-        (typeof meta.modelId === 'string' && meta.modelId) ||
-        (typeof meta.model_id === 'string' && meta.model_id) ||
-        sessionMeta?.modelId ||
-        undefined
-      const metaProviderId =
-        (typeof meta.provider === 'string' && meta.provider) ||
-        (typeof meta.providerId === 'string' && meta.providerId) ||
-        sessionMeta?.providerId ||
-        undefined
-      const matchedModel = metaModelId
-        ? models.find(
-            (m) => m.id === metaModelId && (!metaProviderId || m.providerId === metaProviderId)
-          )
-        : undefined
-      const modelName = matchedModel?.name ?? metaModelId
+    const client = createSessionClient()
+    let rawMessages: RawMessageLike[] = []
+    let restoredSession: {
+      providerId?: string | null
+      modelId?: string | null
+      status?: string
+    } | null = null
 
-      let blocks: ChatMessageBlock[] = []
-      try {
-        const parsed = typeof raw.content === 'string' ? JSON.parse(raw.content) : raw.content
-        if (Array.isArray(parsed)) {
-          for (let idx = 0; idx < parsed.length; idx += 1) {
-            const b = parsed[idx] as Record<string, unknown>
-            const rawType = typeof b.type === 'string' ? b.type : 'content'
-            const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
-            const contentStr =
-              typeof b.content === 'string' ? b.content : b.content ? JSON.stringify(b.content) : ''
-            if (isReasoning && contentStr.trim().length === 0) {
-              continue
-            }
-            const toolCall = (b.tool_call as Record<string, unknown> | undefined) ?? undefined
-            const reasoningTime = b.reasoning_time as { start?: number; end?: number } | undefined
-            const durationMs =
-              reasoningTime &&
-              typeof reasoningTime.start === 'number' &&
-              typeof reasoningTime.end === 'number' &&
-              reasoningTime.end >= reasoningTime.start
-                ? reasoningTime.end - reasoningTime.start
-                : undefined
-            blocks.push({
-              id: typeof b.id === 'string' ? b.id : `${raw.id}-b-${idx}`,
-              type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
-              content: contentStr,
-              status: normalizeBlockStatus(b.status),
-              timestamp: typeof b.timestamp === 'number' ? b.timestamp : raw.createdAt,
-              durationMs,
-              toolId: typeof toolCall?.id === 'string' ? toolCall.id : undefined,
-              toolName: typeof toolCall?.name === 'string' ? toolCall.name : undefined,
-              toolServer:
-                typeof toolCall?.server_name === 'string' ? toolCall.server_name : undefined,
-              toolArgs: typeof toolCall?.params === 'string' ? toolCall.params : undefined,
-              toolResponse: typeof toolCall?.response === 'string' ? toolCall.response : undefined
-            })
-          }
-        } else if (
-          parsed &&
-          typeof parsed === 'object' &&
-          typeof (parsed as { text?: unknown }).text === 'string'
-        ) {
-          const userPayload = parsed as {
-            text: string
-            files?: Array<{ name?: string; path?: string; mimeType?: string }>
-          }
-          if (userPayload.text.trim().length > 0) {
-            blocks.push({ id: `${raw.id}-text`, type: 'content', content: userPayload.text })
-          }
-          for (const [idx, f] of (userPayload.files ?? []).entries()) {
-            const isImg = typeof f.mimeType === 'string' && f.mimeType.startsWith('image/')
-            blocks.push({
-              id: `${raw.id}-file-${idx}`,
-              type: isImg ? 'image' : 'content',
-              content: f.name || f.path || 'attachment',
-              mediaUri: f.path,
-              mediaMime: f.mimeType
-            })
-          }
-        } else if (typeof raw.content === 'string' && raw.content.trim().length > 0) {
-          blocks = [{ id: `${raw.id}-raw`, type: 'content', content: raw.content }]
-        }
-      } catch {
-        blocks = [{ id: `${raw.id}-raw`, type: 'content', content: String(raw.content ?? '') }]
+    try {
+      const restored = await client.restore(sessionId, 100)
+      rawMessages = (restored.messages ?? []) as RawMessageLike[]
+      restoredSession = restored.session ?? null
+    } catch {
+      const page = await client.listMessagesPage(sessionId, { limit: 100 })
+      rawMessages = (page.messages ?? []) as RawMessageLike[]
+    }
+
+    const existingSession = sessions().find((s) => s.id === sessionId)
+    const sessionProviderId = restoredSession?.providerId ?? existingSession?.providerId ?? null
+    const sessionModelId = restoredSession?.modelId ?? existingSession?.modelId ?? null
+
+    if (restoredSession) {
+      const normalizedStatus: SessionSummary['status'] =
+        restoredSession.status === 'error'
+          ? 'error'
+          : restoredSession.status === 'generating'
+            ? 'generating'
+            : 'idle'
+      sessions.update((list) =>
+        list.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                providerId: sessionProviderId,
+                modelId: sessionModelId,
+                status: normalizedStatus,
+                isGenerating: normalizedStatus === 'generating'
+              }
+            : s
+        )
+      )
+      streamingSessionIds.update((m) => ({
+        ...m,
+        [sessionId]: normalizedStatus === 'generating'
+      }))
+      if (sessionId === activeSessionId() && sessionProviderId && sessionModelId) {
+        selectModel(sessionProviderId, sessionModelId, false)
       }
-      return {
-        id: raw.id,
-        sessionId,
-        role,
-        createdAt: raw.createdAt ?? Date.now(),
-        updatedAt: (raw as { updatedAt?: number }).updatedAt ?? raw.createdAt ?? Date.now(),
-        isStreaming: raw.status === 'pending',
-        modelId: metaModelId,
-        modelName,
-        providerId: metaProviderId,
-        blocks
-      }
-    })
+    }
+
+    const mapped = sortChatMessages(
+      rawMessages.map((raw) =>
+        mapPersistedMessageRecord(raw, sessionId, {
+          providerId: sessionProviderId,
+          modelId: sessionModelId
+        })
+      )
+    )
     messagesBySession.update((map) => ({ ...map, [sessionId]: mapped }))
   } catch (error) {
     console.warn('[ChatStreamStore] getMessages failed:', error)
+  } finally {
+    loadingMessagesBySession.update((m) => ({ ...m, [sessionId]: false }))
   }
 }
 
@@ -267,6 +376,9 @@ export async function sendChatMessage(
 
   let sessionId = activeSessionId()
   let createdViaSessionsCreate = false
+  const chosenProviderId = selectedProviderId() || undefined
+  const chosenModelId = selectedModelId() || undefined
+
   if (!sessionId) {
     if (coreStatus().state === 'ready') {
       try {
@@ -274,8 +386,8 @@ export async function sendChatMessage(
           agentId: selectedAgentId() || 'deepchat',
           message: trimmed,
           projectDir: selectedProjectPath() ?? undefined,
-          providerId: selectedProviderId() || undefined,
-          modelId: selectedModelId() || undefined,
+          providerId: chosenProviderId,
+          modelId: chosenModelId,
           permissionMode: permissionMode()
         })
         const created: SessionSummary = {
@@ -283,6 +395,8 @@ export async function sendChatMessage(
           title: res.session.title || trimmed.slice(0, 36) || 'New Chat',
           agentId: res.session.agentId ?? (selectedAgentId() || 'deepchat'),
           projectDir: res.session.projectDir ?? selectedProjectPath() ?? null,
+          providerId: res.session.providerId ?? chosenProviderId ?? null,
+          modelId: res.session.modelId ?? chosenModelId ?? null,
           isPinned: Boolean(res.session.isPinned),
           updatedAt: res.session.updatedAt ?? Date.now(),
           status: 'generating',
@@ -308,15 +422,27 @@ export async function sendChatMessage(
   setSessionDraft('__new__', '')
   setSessionDraft(sessionId, '')
 
+  const sessionMeta = sessions().find((s) => s.id === sessionId)
+  const effectiveProviderId = chosenProviderId ?? sessionMeta?.providerId ?? undefined
+  const effectiveModelId = chosenModelId ?? sessionMeta?.modelId ?? undefined
+  const effectiveModelName =
+    resolveModelDisplayName(effectiveModelId, effectiveProviderId) ?? 'DeepChat'
+
+  const now = Date.now()
+  const baseSeq = nextOrderSeqFor(messagesBySession()[sessionId] ?? [])
+  const userId = `${OPTIMISTIC_USER_PREFIX}${now}`
+  const assistantId = `${OPTIMISTIC_ASSISTANT_PREFIX}${now}`
+
   const userMsg: ChatMessageItem = {
-    id: `msg-u-${Date.now()}`,
+    id: userId,
     sessionId,
     role: 'user',
-    createdAt: Date.now(),
+    orderSeq: baseSeq,
+    createdAt: now,
     blocks: [
-      { id: `blk-u-${Date.now()}`, type: 'content', content: trimmed },
+      { id: `blk-u-${now}`, type: 'content', content: trimmed },
       ...attachments.map((att, idx) => ({
-        id: `blk-att-${Date.now()}-${idx}`,
+        id: `blk-att-${now}-${idx}`,
         type: (att.mimeType.startsWith('image/') ? 'image' : 'content') as MessageBlockType,
         content: att.name,
         mediaUri: att.path,
@@ -324,18 +450,23 @@ export async function sendChatMessage(
       }))
     ]
   }
-  appendMessage(sessionId, userMsg)
-
-  const assistantId = `msg-a-${Date.now() + 1}`
-  appendMessage(sessionId, {
+  const assistantMsg: ChatMessageItem = {
     id: assistantId,
     sessionId,
     role: 'assistant',
-    createdAt: Date.now(),
+    orderSeq: baseSeq + 1,
+    createdAt: now + 1,
     isStreaming: true,
-    modelId: selectedModelId(),
-    blocks: [{ id: `${assistantId}-c`, type: 'content', content: '', status: 'streaming' }]
-  })
+    providerId: effectiveProviderId,
+    modelId: effectiveModelId,
+    modelName: effectiveModelName,
+    blocks: []
+  }
+
+  messagesBySession.update((map) => ({
+    ...map,
+    [sessionId!]: sortChatMessages([...(map[sessionId!] ?? []), userMsg, assistantMsg])
+  }))
   streamingSessionIds.update((m) => ({ ...m, [sessionId!]: true }))
 
   if (coreStatus().state === 'ready') {
@@ -417,52 +548,167 @@ export async function resolveApprovalDecision(
   }
 }
 
+function findStreamingAssistantIndex(list: ChatMessageItem[], messageId?: string | null): number {
+  if (messageId) {
+    const exactIdx = list.findIndex((m) => m.id === messageId)
+    if (exactIdx !== -1) return exactIdx
+  }
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)) {
+      return i
+    }
+  }
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].role === 'assistant' && list[i].isStreaming) {
+      return i
+    }
+  }
+  return -1
+}
+
 export function subscribeChatStreamEvents(): () => void {
   const unsubs: Array<() => void> = []
   try {
     const chatClient = createChatClient()
+    const sessionClient = createSessionClient()
+
     unsubs.push(
-      chatClient.onStreamUpdated((payload) => {
+      sessionClient.onMessagesChanged((payload) => {
         const sid = payload.sessionId
         if (!sid) return
-        const blocks: ChatMessageBlock[] = (payload.blocks ?? []).map((b, idx) => ({
-          id: `${payload.requestId ?? 'stream'}-${idx}`,
-          type:
-            b.type === 'reasoning_content'
-              ? 'reasoning'
-              : (b.type as MessageBlockType) || 'content',
-          content: typeof b.content === 'string' ? b.content : '',
-          status: (b.status as ChatMessageBlock['status']) ?? 'streaming',
-          toolName: b.tool_call?.name,
-          toolArgs: b.tool_call?.params,
-          toolResponse: b.tool_call?.response
-        }))
+        const sessionMeta = sessions().find((s) => s.id === sid)
+        const removed = new Set(payload.removedMessageIds ?? [])
+        const incoming = ((payload.messages ?? []) as RawMessageLike[]).map((raw) =>
+          mapPersistedMessageRecord(raw, sid, {
+            providerId: sessionMeta?.providerId,
+            modelId: sessionMeta?.modelId
+          })
+        )
+        const hasPersistedUser = incoming.some((m) => m.role === 'user')
+        const hasPersistedAssistant = incoming.some((m) => m.role === 'assistant')
+
         messagesBySession.update((map) => {
-          const list = map[sid] ?? []
-          const last = list[list.length - 1]
-          if (last && last.role === 'assistant' && last.isStreaming) {
-            return {
-              ...map,
-              [sid]: [...list.slice(0, -1), { ...last, blocks }]
+          const existing = (map[sid] ?? []).filter((m) => {
+            if (removed.has(m.id)) return false
+            if (hasPersistedUser && m.id.startsWith(OPTIMISTIC_USER_PREFIX)) return false
+            if (hasPersistedAssistant && m.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)) return false
+            return true
+          })
+          const byId = new Map<string, ChatMessageItem>()
+          for (const item of existing) byId.set(item.id, item)
+          for (const item of incoming) {
+            const prev = byId.get(item.id)
+            // Keep richer live streaming blocks if persisted message is still pending with empty blocks
+            if (
+              prev &&
+              prev.isStreaming &&
+              item.isStreaming &&
+              item.blocks.length === 0 &&
+              prev.blocks.length > 0
+            ) {
+              byId.set(item.id, { ...item, blocks: prev.blocks })
+            } else {
+              byId.set(item.id, item)
             }
           }
           return {
             ...map,
-            [sid]: [
-              ...list,
-              {
-                id: payload.messageId ?? `stream-${Date.now()}`,
-                sessionId: sid,
-                role: 'assistant',
-                createdAt: Date.now(),
-                isStreaming: true,
-                blocks
-              }
-            ]
+            [sid]: sortChatMessages(Array.from(byId.values()))
           }
         })
       })
     )
+
+    unsubs.push(
+      sessionClient.onStatusChanged((payload) => {
+        const sid = payload.sessionId
+        if (!sid) return
+        const isGenerating = payload.status === 'generating'
+        streamingSessionIds.update((m) => ({ ...m, [sid]: isGenerating }))
+        sessions.update((list) =>
+          list.map((s) =>
+            s.id === sid
+              ? {
+                  ...s,
+                  status: payload.status,
+                  isGenerating
+                }
+              : s
+          )
+        )
+      })
+    )
+
+    unsubs.push(
+      chatClient.onStreamUpdated((payload) => {
+        const sid = payload.sessionId
+        if (!sid) return
+        const sessionMeta = sessions().find((s) => s.id === sid)
+        const providerId =
+          payload.providerId || sessionMeta?.providerId || selectedProviderId() || undefined
+        const modelId = payload.modelId || sessionMeta?.modelId || selectedModelId() || undefined
+        const modelName = resolveModelDisplayName(modelId, providerId) ?? 'DeepChat'
+        const blocks: ChatMessageBlock[] = (payload.blocks ?? []).map((b, idx) => {
+          const rawType: string = typeof b.type === 'string' ? b.type : 'content'
+          const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
+          return {
+            id: `${payload.messageId ?? payload.requestId ?? 'stream'}-${idx}`,
+            type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
+            content: typeof b.content === 'string' ? b.content : '',
+            status: normalizeBlockStatus(b.status ?? 'streaming'),
+            timestamp: typeof b.timestamp === 'number' ? b.timestamp : Date.now(),
+            toolId: b.tool_call?.id,
+            toolName: b.tool_call?.name,
+            toolServer: b.tool_call?.server_name,
+            toolArgs: b.tool_call?.params,
+            toolResponse: b.tool_call?.response
+          }
+        })
+
+        streamingSessionIds.update((m) => ({ ...m, [sid]: true }))
+        messagesBySession.update((map) => {
+          const list = map[sid] ?? []
+          const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
+          if (targetIdx !== -1) {
+            const target = list[targetIdx]
+            const updated: ChatMessageItem = {
+              ...target,
+              id:
+                payload.messageId && !payload.messageId.startsWith('__rate_limit__:')
+                  ? payload.messageId
+                  : target.id,
+              updatedAt: payload.updatedAt ?? Date.now(),
+              isStreaming: true,
+              providerId: providerId ?? target.providerId,
+              modelId: modelId ?? target.modelId,
+              modelName: modelName || target.modelName,
+              blocks
+            }
+            const next = [...list]
+            next[targetIdx] = updated
+            return { ...map, [sid]: sortChatMessages(next) }
+          }
+          const created: ChatMessageItem = {
+            id: payload.messageId ?? `stream-${Date.now()}`,
+            sessionId: sid,
+            role: 'assistant',
+            orderSeq: nextOrderSeqFor(list),
+            createdAt: payload.updatedAt ?? Date.now(),
+            updatedAt: payload.updatedAt ?? Date.now(),
+            isStreaming: true,
+            providerId,
+            modelId,
+            modelName,
+            blocks
+          }
+          return {
+            ...map,
+            [sid]: sortChatMessages([...list, created])
+          }
+        })
+      })
+    )
+
     unsubs.push(
       chatClient.onStreamCompleted((payload) => {
         const sid = payload.sessionId
@@ -470,36 +716,90 @@ export function subscribeChatStreamEvents(): () => void {
         streamingSessionIds.update((m) => ({ ...m, [sid]: false }))
         messagesBySession.update((map) => {
           const list = map[sid] ?? []
-          return {
-            ...map,
-            [sid]: list.map((m, idx) =>
-              idx === list.length - 1 && m.role === 'assistant' ? { ...m, isStreaming: false } : m
-            )
-          }
+          const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
+          if (targetIdx === -1) return map
+          const next = [...list]
+          next[targetIdx] = { ...next[targetIdx], isStreaming: false }
+          return { ...map, [sid]: next }
         })
+        if (sid === activeSessionId()) {
+          void loadSessionMessages(sid)
+        }
       })
     )
+
     unsubs.push(
       chatClient.onStreamFailed((payload) => {
         const sid = payload.sessionId
         if (!sid) return
         streamingSessionIds.update((m) => ({ ...m, [sid]: false }))
-        appendMessage(sid, {
-          id: `err-${Date.now()}`,
-          sessionId: sid,
-          role: 'assistant',
-          createdAt: Date.now(),
-          blocks: [
-            {
-              id: `err-blk-${Date.now()}`,
-              type: 'error',
-              content: payload.error ?? 'Generation failed',
-              status: 'error'
+        const errText = payload.error ?? 'Generation failed'
+        const sessionMeta = sessions().find((s) => s.id === sid)
+        const providerId = sessionMeta?.providerId || selectedProviderId() || undefined
+        const modelId = sessionMeta?.modelId || selectedModelId() || undefined
+        const modelName = resolveModelDisplayName(modelId, providerId) ?? 'DeepChat'
+
+        messagesBySession.update((map) => {
+          const list = map[sid] ?? []
+          const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
+          if (targetIdx !== -1) {
+            const target = list[targetIdx]
+            const alreadyHasError = target.blocks.some((b) => b.type === 'error')
+            const next = [...list]
+            next[targetIdx] = {
+              ...target,
+              isStreaming: false,
+              providerId: target.providerId ?? providerId,
+              modelId: target.modelId ?? modelId,
+              modelName: target.modelName ?? modelName,
+              blocks: alreadyHasError
+                ? target.blocks
+                : [
+                    ...target.blocks.filter(
+                      (b) => !(b.type === 'content' && b.content.trim().length === 0)
+                    ),
+                    {
+                      id: `${target.id}-err`,
+                      type: 'error',
+                      content: errText,
+                      status: 'error'
+                    }
+                  ]
             }
-          ]
+            return { ...map, [sid]: next }
+          }
+          return {
+            ...map,
+            [sid]: sortChatMessages([
+              ...list,
+              {
+                id: payload.messageId ?? `err-${Date.now()}`,
+                sessionId: sid,
+                role: 'assistant',
+                orderSeq: nextOrderSeqFor(list),
+                createdAt: Date.now(),
+                isStreaming: false,
+                providerId,
+                modelId,
+                modelName,
+                blocks: [
+                  {
+                    id: `err-blk-${Date.now()}`,
+                    type: 'error',
+                    content: errText,
+                    status: 'error'
+                  }
+                ]
+              }
+            ])
+          }
         })
+        if (sid === activeSessionId()) {
+          void loadSessionMessages(sid)
+        }
       })
     )
+
     const approvalClient = createApprovalClient()
     unsubs.push(
       approvalClient.onRequested((req) => {

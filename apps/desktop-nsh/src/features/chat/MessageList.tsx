@@ -1,6 +1,6 @@
 import { List, View } from 'nsh'
-import { activeMessages, autoFollow } from '../../stores/chatStreamStore'
-import { Button, EmptyState } from '../../ui'
+import { activeMessages, autoFollow, isActiveMessagesLoading } from '../../stores/chatStreamStore'
+import { Button, EmptyState, Skeleton, tr } from '../../ui'
 import { MessageCard } from './blocks/MessageBlocks'
 
 /**
@@ -10,11 +10,32 @@ import { MessageCard } from './blocks/MessageBlocks'
 export function MessageList() {
   return (
     <View class="flex-1 relative">
-      <If when={activeMessages().length === 0}>
+      <If when={isActiveMessagesLoading() && activeMessages().length === 0}>
+        <View testID="chat-messages-loading" class="flex-1 items-center px-6 pt-8">
+          <View class="w-full gap-4" style={{ maxWidth: 780 }}>
+            <View class="w-full items-end">
+              <Skeleton class="h-10 w-64 rounded-xl" />
+            </View>
+            <View class="w-full gap-2">
+              <Skeleton class="h-4 w-32 rounded" />
+              <Skeleton class="h-20 w-full rounded-xl" />
+            </View>
+            <View class="w-full items-end">
+              <Skeleton class="h-10 w-48 rounded-xl" />
+            </View>
+            <View class="w-full gap-2">
+              <Skeleton class="h-4 w-28 rounded" />
+              <Skeleton class="h-16 w-4/5 rounded-xl" />
+            </View>
+          </View>
+        </View>
+      </If>
+
+      <If when={!isActiveMessagesLoading() && activeMessages().length === 0}>
         <EmptyState
           icon="sparkles"
-          title="Start a conversation"
-          description="Type a prompt below, attach files, or type @ to mention skills, sessions, and workspace files."
+          title={tr('chat.newThread.title')}
+          description={tr('chat.input.placeholder')}
         />
       </If>
 
@@ -51,7 +72,7 @@ export function MessageList() {
             variant="secondary"
             size="sm"
             icon="arrow-down"
-            label="Latest"
+            label={tr('common.scrollToBottom')}
             onPress={() => autoFollow.set(true)}
           />
         </View>

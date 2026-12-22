@@ -6,6 +6,7 @@ import {
   isSelectedProjectUnavailable,
   pickWorkspaceFolder,
   projects,
+  projectsLoaded,
   selectedAgent,
   selectedAgentId,
   selectedProject,
@@ -88,19 +89,25 @@ export function NewThreadView() {
                 align="start"
                 items={workspaceMenuItems()}
                 trigger={
-                  <BaseButton
+                  <View
                     testID="new-thread-project-trigger"
                     class="h-7 px-2 rounded-md flex-row items-center gap-1.5 hover:bg-accent"
                   >
-                    <Icon name="folder" size={14} color={token('muted-foreground')} />
+                    <Icon
+                      name={projectsLoaded() ? 'folder' : 'loader-2'}
+                      size={14}
+                      color={token('muted-foreground')}
+                    />
                     <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 200 }}>
-                      {selectedProject()?.name ?? tr('chat.sidebar.chats')}
+                      {projectsLoaded()
+                        ? (selectedProject()?.name ?? tr('chat.sidebar.chats'))
+                        : tr('common.loading')}
                     </Text>
-                    <If when={isSelectedProjectUnavailable()}>
+                    <If when={projectsLoaded() && isSelectedProjectUnavailable()}>
                       <Icon name="circle-alert" size={14} color={token('warning')} />
                     </If>
                     <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
-                  </BaseButton>
+                  </View>
                 }
               />
 
@@ -109,16 +116,16 @@ export function NewThreadView() {
                 align="start"
                 items={agentMenuItems()}
                 trigger={
-                  <BaseButton
+                  <View
                     testID="new-thread-agent-selector"
                     class="h-7 px-2 rounded-md flex-row items-center gap-1.5 hover:bg-accent"
                   >
                     <Image src={logoDark} style={{ width: 14, height: 14 }} class="rounded-sm" />
                     <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 160 }}>
-                      {selectedAgent().name}
+                      {projectsLoaded() ? selectedAgent().name : tr('common.loading')}
                     </Text>
                     <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
-                  </BaseButton>
+                  </View>
                 }
               />
             </View>

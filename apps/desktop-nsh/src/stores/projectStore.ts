@@ -22,6 +22,8 @@ export const defaultProjectPath = signal<string | null>(null)
 export const defaultChatWorkspacePath = signal<string | null>(null)
 export const selectedProjectPath = signal<string | null>(null)
 export const selectedProjectExists = signal<boolean>(true)
+export const projectsLoading = signal<boolean>(false)
+export const projectsLoaded = signal<boolean>(false)
 
 export const agents = signal<UIAgent[]>([
   { id: 'deepchat', name: 'DeepChat', type: 'deepchat', enabled: true }
@@ -97,86 +99,92 @@ export async function loadProjectsAndAgents(): Promise<void> {
   if (coreStatus().state !== 'ready') {
     return
   }
-  const projectClient = createProjectClient()
-  const sessionClient = createSessionClient()
+  projectsLoading.set(true)
+  try {
+    const projectClient = createProjectClient()
+    const sessionClient = createSessionClient()
 
-  const [snapshotRes, agentsRes] = await Promise.allSettled([
-    projectClient.getSnapshot(),
-    sessionClient.getAgents()
-  ])
+    const [snapshotRes, agentsRes] = await Promise.allSettled([
+      projectClient.getSnapshot(),
+      sessionClient.getAgents()
+    ])
 
-  if (snapshotRes.status === 'fulfilled' && snapshotRes.value) {
-    const snap = snapshotRes.value
-    const defPath = snap.defaultProjectPath?.trim() || null
-    const defChatPath = snap.defaultChatWorkspacePath?.trim() || null
-    defaultProjectPath.set(defPath)
-    defaultChatWorkspacePath.set(defChatPath)
+    if (snapshotRes.status === 'fulfilled' && snapshotRes.value) {
+      const snap = snapshotRes.value
+      const defPath = snap.defaultProjectPath?.trim() || null
+      const defChatPath = snap.defaultChatWorkspacePath?.trim() || null
+      defaultProjectPath.set(defPath)
+      defaultChatWorkspacePath.set(defChatPath)
 
-    const mappedEnvs: UIProject[] = []
-    const mappedProjects: UIProject[] = []
-    const seen = new Set<string>()
-    for (const env of snap.environments ?? []) {
-      const p = env.path?.trim()
-      if (!p || seen.has(p)) continue
-      seen.add(p)
-      const item: UIProject = {
-        name: env.name || basenameOfPath(p),
-        path: p,
-        icon: null,
-        exists: env.exists !== false
+      const mappedEnvs: UIProject[] = []
+      const mappedProjects: UIProject[] = []
+      const seen = new Set<string>()
+      for (const env of snap.environments ?? []) {
+        const p = env.path?.trim()
+        if (!p || seen.has(p)) continue
+        seen.add(p)
+        const item: UIProject = {
+          name: env.name || basenameOfPath(p),
+          path: p,
+          icon: null,
+          exists: env.exists !== false
+        }
+        mappedEnvs.push(item)
+        mappedProjects.push(item)
       }
-      mappedEnvs.push(item)
-      mappedProjects.push(item)
-    }
-    for (const proj of snap.projects ?? []) {
-      const p = proj.path?.trim()
-      if (!p || seen.has(p)) continue
-      seen.add(p)
-      mappedProjects.push({
-        name: proj.name || basenameOfPath(p),
-        path: p,
-        icon: proj.icon ?? null,
-        exists: proj.exists !== false
-      })
-    }
-    environments.set(mappedEnvs)
-    projects.set(mappedProjects)
-    archivedProjectPaths.set(
-      [...(snap.archivedEnvironments ?? []), ...(snap.removedEnvironments ?? [])]
-        .map((e) => e.path?.trim())
-        .filter((p): p is string => Boolean(p))
-    )
-
-    let resolvedDefaultPath = defPath
-    try {
-      const agentCfg = await createConfigClient().resolveDeepChatAgentConfig(selectedAgentId())
-      if (agentCfg?.defaultProjectPath?.trim()) {
-        resolvedDefaultPath = agentCfg.defaultProjectPath.trim()
+      for (const proj of snap.projects ?? []) {
+        const p = proj.path?.trim()
+        if (!p || seen.has(p)) continue
+        seen.add(p)
+        mappedProjects.push({
+          name: proj.name || basenameOfPath(p),
+          path: p,
+          icon: proj.icon ?? null,
+          exists: proj.exists !== false
+        })
       }
-    } catch {
-      // Agent config optional
-    }
+      environments.set(mappedEnvs)
+      projects.set(mappedProjects)
+      archivedProjectPaths.set(
+        [...(snap.archivedEnvironments ?? []), ...(snap.removedEnvironments ?? [])]
+          .map((e) => e.path?.trim())
+          .filter((p): p is string => Boolean(p))
+      )
 
-    if (!selectedProjectPath() && resolvedDefaultPath) {
-      selectProject(resolvedDefaultPath)
-    } else if (selectedProjectPath()) {
-      selectProject(selectedProjectPath())
-    }
-  }
+      let resolvedDefaultPath = defPath
+      try {
+        const agentCfg = await createConfigClient().resolveDeepChatAgentConfig(selectedAgentId())
+        if (agentCfg?.defaultProjectPath?.trim()) {
+          resolvedDefaultPath = agentCfg.defaultProjectPath.trim()
+        }
+      } catch {
+        // Agent config optional
+      }
 
-  if (agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value)) {
-    const mapped: UIAgent[] = agentsRes.value.map((a) => ({
-      id: a.id,
-      name: a.name || a.id,
-      type: a.type === 'acp' ? 'acp' : 'deepchat',
-      enabled: a.enabled !== false
-    }))
-    if (mapped.length > 0) {
-      agents.set(mapped)
-      if (!mapped.some((a) => a.enabled && a.id === selectedAgentId())) {
-        selectedAgentId.set(mapped.find((a) => a.enabled)?.id ?? 'deepchat')
+      if (!selectedProjectPath() && resolvedDefaultPath) {
+        selectProject(resolvedDefaultPath)
+      } else if (selectedProjectPath()) {
+        selectProject(selectedProjectPath())
       }
     }
+
+    if (agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value)) {
+      const mapped: UIAgent[] = agentsRes.value.map((a) => ({
+        id: a.id,
+        name: a.name || a.id,
+        type: a.type === 'acp' ? 'acp' : 'deepchat',
+        enabled: a.enabled !== false
+      }))
+      if (mapped.length > 0) {
+        agents.set(mapped)
+        if (!mapped.some((a) => a.enabled && a.id === selectedAgentId())) {
+          selectedAgentId.set(mapped.find((a) => a.enabled)?.id ?? 'deepchat')
+        }
+      }
+    }
+  } finally {
+    projectsLoading.set(false)
+    projectsLoaded.set(true)
   }
 }
 

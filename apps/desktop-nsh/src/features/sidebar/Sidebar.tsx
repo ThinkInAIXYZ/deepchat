@@ -16,6 +16,9 @@ import {
   pinnedSessions,
   renameSession,
   selectSession,
+  sessions,
+  sessionsLoaded,
+  sessionsLoading,
   sidebarGroupMode,
   startNewThread,
   togglePinSession,
@@ -36,6 +39,7 @@ import {
   DropdownMenu,
   Icon,
   Input,
+  Skeleton,
   tr,
   type DropdownItem,
   type IconName
@@ -222,8 +226,9 @@ export function Sidebar() {
               align="start"
               items={agentFilterItems()}
               trigger={
-                <BaseButton
+                <View
                   testID="sidebar-agent-filter"
+                  accessibilityLabel={activeFilterLabel()}
                   class="h-8 w-full flex-row items-center justify-between px-2 rounded-lg hover:bg-sidebar-accent"
                 >
                   <View class="flex-row items-center gap-2 flex-1">
@@ -233,7 +238,7 @@ export function Sidebar() {
                     </Text>
                   </View>
                   <Icon name="chevron-down" size={13} color={token('muted-foreground')} />
-                </BaseButton>
+                </View>
               }
             />
 
@@ -283,6 +288,15 @@ export function Sidebar() {
                     <Icon name="plus" size={14} color={token('muted-foreground')} />
                   </BaseButton>
                 </View>
+
+                <If when={!sessionsLoaded() || (sessionsLoading() && sessions().length === 0)}>
+                  <View testID="sidebar-sessions-loading" class="gap-1.5 px-1 py-1">
+                    <Skeleton class="h-7 rounded-lg" />
+                    <Skeleton class="h-7 rounded-lg" />
+                    <Skeleton class="h-7 rounded-lg" />
+                    <Skeleton class="h-7 rounded-lg" />
+                  </View>
+                </If>
 
                 <Each of={visibleChatSessions()}>{(item) => renderSessionRow(item)}</Each>
 
@@ -389,7 +403,7 @@ export function Sidebar() {
                               }
                             ]}
                             trigger={
-                              <BaseButton
+                              <View
                                 accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
                                 class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
                               >
@@ -398,7 +412,7 @@ export function Sidebar() {
                                   size={14}
                                   color={token('muted-foreground')}
                                 />
-                              </BaseButton>
+                              </View>
                             }
                           />
                         </View>

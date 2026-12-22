@@ -26,36 +26,16 @@ export interface ProviderSummaryItem {
 
 export type PermissionModeOption = 'full_access' | 'default'
 
-export const providerSummaries = signal<ProviderSummaryItem[]>([
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    apiType: 'openai',
-    enable: true,
-    models: [
-      { id: 'gpt-5', name: 'GPT-5', providerId: 'openai', reasoning: true, vision: true },
-      { id: 'gpt-4.1', name: 'GPT-4.1', providerId: 'openai', vision: true }
-    ]
-  },
-  {
-    id: 'anthropic',
-    name: 'Anthropic',
-    apiType: 'anthropic',
-    enable: true,
-    models: [
-      {
-        id: 'claude-sonnet-4-5',
-        name: 'Claude Sonnet 4.5',
-        providerId: 'anthropic',
-        reasoning: true,
-        vision: true
-      }
-    ]
-  }
-])
+export function isAcpProvider(provider: { id?: string | null; apiType?: string | null }): boolean {
+  return provider.id === 'acp' || provider.apiType === 'acp'
+}
 
-export const selectedProviderId = signal<string>('openai')
-export const selectedModelId = signal<string>('gpt-5')
+export const providerSummaries = signal<ProviderSummaryItem[]>([])
+export const catalogLoading = signal<boolean>(false)
+export const catalogLoaded = signal<boolean>(false)
+
+export const selectedProviderId = signal<string>('')
+export const selectedModelId = signal<string>('')
 export const thinkingEffort = signal<'off' | 'low' | 'medium' | 'high'>('medium')
 export const permissionMode = signal<PermissionModeOption>('full_access')
 export const temperatureSetting = signal<number>(0.7)
@@ -63,7 +43,8 @@ export const maxTokensSetting = signal<number>(4096)
 export const systemPromptSetting = signal<string>('')
 export const onboardingRequired = signal<boolean>(false)
 
-export const enabledProviders = computed(() => providerSummaries().filter((p) => p.enable))
+export const llmProviders = computed(() => providerSummaries().filter((p) => !isAcpProvider(p)))
+export const enabledProviders = computed(() => llmProviders().filter((p) => p.enable))
 export const enabledProviderGroups = computed(() =>
   enabledProviders().filter((p) => p.models.length > 0)
 )
@@ -78,6 +59,45 @@ export const selectedModelInfo = computed(
     null
 )
 
+/**
+ * Seeds deterministic offline fixture models for headless UI tests when Headless Core is disabled.
+ * Never called during normal desktop startup so real users never see fake placeholder models.
+ */
+export function seedOfflinePreviewCatalog(): void {
+  if (providerSummaries().length > 0) return
+  providerSummaries.set([
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      apiType: 'openai',
+      enable: true,
+      models: [
+        { id: 'gpt-5', name: 'GPT-5', providerId: 'openai', reasoning: true, vision: true },
+        { id: 'gpt-4.1', name: 'GPT-4.1', providerId: 'openai', vision: true }
+      ]
+    },
+    {
+      id: 'anthropic',
+      name: 'Anthropic',
+      apiType: 'anthropic',
+      enable: true,
+      models: [
+        {
+          id: 'claude-sonnet-4-5',
+          name: 'Claude Sonnet 4.5',
+          providerId: 'anthropic',
+          reasoning: true,
+          vision: true
+        }
+      ]
+    }
+  ])
+  selectedProviderId.set('openai')
+  selectedModelId.set('gpt-5')
+  catalogLoaded.set(true)
+  catalogLoading.set(false)
+}
+
 export function selectModel(providerId: string, modelId: string, persist = false): void {
   selectedProviderId.set(providerId)
   selectedModelId.set(modelId)
@@ -86,6 +106,19 @@ export function selectModel(providerId: string, modelId: string, persist = false
       .setSetting('preferredModel', { providerId, modelId } as never)
       .catch(() => {})
   }
+}
+
+export function resolveModelDisplayName(
+  modelId?: string | null,
+  providerId?: string | null
+): string | null {
+  const trimmed = modelId?.trim()
+  if (!trimmed) return null
+  const all = providerSummaries().flatMap((p) => p.models)
+  const exact = all.find((m) => m.id === trimmed && (!providerId || m.providerId === providerId))
+  if (exact) return exact.name
+  const byId = all.find((m) => m.id === trimmed)
+  return byId?.name ?? trimmed
 }
 
 function isSelectableChatModel(model: { type?: string; enabled?: boolean }): boolean {
@@ -98,13 +131,16 @@ export async function loadModelCatalog(): Promise<void> {
   if (coreStatus().state !== 'ready') {
     return
   }
+  catalogLoading.set(true)
   try {
     const providerClient = createProviderClient()
     const catalogClient = createProviderCatalogClient()
     const modelClient = createModelClient()
     const configClient = createConfigClient()
 
-    const summaries = await providerClient.getProviderSummaries()
+    const rawSummaries = await providerClient.getProviderSummaries()
+    // Match original DeepChat ModelProviderSettings.vue: ACP is managed separately on ACP Agent page.
+    const summaries = rawSummaries.filter((p) => !isAcpProvider(p))
     const enabled = summaries.filter((p) => p.enable)
     const enabledIds = enabled.map((p) => p.id)
 
@@ -164,9 +200,7 @@ export async function loadModelCatalog(): Promise<void> {
       })
     }
 
-    if (nextList.length > 0) {
-      providerSummaries.set(nextList)
-    }
+    providerSummaries.set(nextList)
     onboardingRequired.set(enabled.length === 0)
 
     const allEnabledModels = nextList.filter((p) => p.enable).flatMap((p) => p.models)
@@ -196,12 +230,23 @@ export async function loadModelCatalog(): Promise<void> {
         ? (defaultRes.value as { providerId?: string; modelId?: string } | undefined)
         : undefined
 
+    const currentValid = findModel({
+      providerId: selectedProviderId(),
+      modelId: selectedModelId()
+    })
     const chosen =
-      findModel(agentPreset) ?? findModel(preferred) ?? findModel(defModel) ?? allEnabledModels[0]
+      currentValid ??
+      findModel(agentPreset) ??
+      findModel(preferred) ??
+      findModel(defModel) ??
+      allEnabledModels[0]
     if (chosen) {
       selectModel(chosen.providerId, chosen.id, false)
     }
   } catch (error) {
     console.warn('[ModelCatalogStore] failed to load catalog:', error)
+  } finally {
+    catalogLoading.set(false)
+    catalogLoaded.set(true)
   }
 }
