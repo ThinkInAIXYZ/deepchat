@@ -277,7 +277,8 @@ const openActivity = (activity: SettingsActivityRecord) => {
   })
 }
 
-const openFirstSearchResult = () => {
+const openFirstSearchResult = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
   const first = searchResults.value[0]
   if (first) {
     openRoute(first.routeName)
