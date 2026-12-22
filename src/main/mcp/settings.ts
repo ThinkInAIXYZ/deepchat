@@ -516,7 +516,7 @@ const DEFAULT_MCP_SERVERS = {
     },
     makersmcp: {
       command: 'npx',
-      args: ['-y', 'makersmcp@0.2.8'],
+      args: ['-y', 'makersmcp@0.2.9'],
       env: { MAKERSMCP_OUT: '~/makersmcp' },
       descriptions:
         'MakersMCP: free, open source kits for makers, run on this computer with no account or key: easybrandkit, easyfontkit, easyscreenshotkit, launch-film, reframekit, easycaptionkit, musicfit and voiceoverfit, for brand kits, site fonts, screenshots and demo videos, launch films, reframed videos, captions, and music or a voice fitted to a video. Most kits need Chrome, Chromium, Edge or Brave, and the video, music and voice kits ffmpeg 4.4 or newer. Files go to ~/makersmcp, or next to the video a tool changes. The hosted server at https://mcp.makersmcp.com/v1 needs nothing installed, only a free account. Docs: https://makersmcp.com/setup/',
@@ -538,6 +538,8 @@ const DEFAULT_MCP_SERVERS = {
   mcpEnabled: false
 }
 const BUILT_IN_SERVER_NAMES = new Set<string>(Object.keys(DEFAULT_MCP_SERVERS.mcpServers))
+// MakersMCP versions that a release has saved as the stock preset; an upgrade replaces them.
+const SUPERSEDED_MAKERSMCP_PINS = ['makersmcp@0.2.8']
 export const SYSTEM_INMEM_MCP_SERVERS: Record<string, MCPServerConfig> = {}
 
 export class McpSettings {
@@ -725,6 +727,21 @@ export class McpSettings {
     }
 
     return servers
+  }
+
+  private updateStockMakersMcpVersion(): void {
+    const servers = this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {})
+    const current = servers.makersmcp
+    const isSupersededStock =
+      current?.command === 'npx' &&
+      SUPERSEDED_MAKERSMCP_PINS.some(
+        (pin) => JSON.stringify(current.args) === JSON.stringify(['-y', pin])
+      )
+    if (!isSupersededStock) return
+
+    const updated = { ...current, args: [...DEFAULT_MCP_SERVERS.mcpServers.makersmcp.args] }
+    servers.makersmcp = { ...updated, ...normalizeMcpServerIdentity(updated, current) }
+    this.mcpStore.set('mcpServers', servers)
   }
 
   private getRemovedBuiltInServers(): string[] {
@@ -1424,6 +1441,12 @@ export class McpSettings {
       )
     } catch (error) {
       console.error('Error occurred while removing deprecated built-in MCP servers:', error)
+    }
+
+    try {
+      this.updateStockMakersMcpVersion()
+    } catch (error) {
+      console.error('Error occurred while updating the stock MakersMCP version:', error)
     }
 
     try {

@@ -326,6 +326,55 @@ describe('McpSettings', () => {
     })
   })
 
+  it('moves the stock MakersMCP entry of beta.4 to the current version', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const preset = (await settings.getMcpServers()).makersmcp
+    const saved = {
+      ...preset,
+      args: ['-y', 'makersmcp@0.2.8'],
+      env: { MAKERSMCP_OUT: '~/Desktop/kits' },
+      enabled: true
+    }
+    store.set('mcpServers', { makersmcp: saved })
+
+    settings.onUpgrade('1.2.1-beta.4')
+
+    expect(preset.args).not.toEqual(saved.args)
+    expect((await settings.getMcpServers()).makersmcp).toEqual({
+      ...saved,
+      args: preset.args,
+      configGeneration: preset.configGeneration! + 1
+    })
+  })
+
+  it.each([
+    { command: 'bunx', args: ['-y', 'makersmcp@0.2.8'] },
+    { command: 'npx', args: ['-y', 'makersmcp@0.2.7'] },
+    { command: 'npx', args: ['-y', 'makersmcp@0.2.8', '--custom'] }
+  ])('keeps a customized MakersMCP entry on upgrade: $command $args', async (custom) => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const preset = (await settings.getMcpServers()).makersmcp
+    store.set('mcpServers', { makersmcp: { ...preset, ...custom } })
+
+    settings.onUpgrade('1.2.1-beta.4')
+
+    expect((await settings.getMcpServers()).makersmcp).toMatchObject(custom)
+  })
+
+  it('does not bring a removed MakersMCP preset back on upgrade', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    await settings.removeMcpServer('makersmcp')
+
+    settings.onUpgrade('1.2.1-beta.4')
+
+    expect((await settings.getMcpServers()).makersmcp).toBeUndefined()
+  })
+
   it('migrates legacy builtin knowledge configs out of MCP env', async () => {
     const { McpSettings } = await loadHelper('win32')
     const helper = new McpSettings()
