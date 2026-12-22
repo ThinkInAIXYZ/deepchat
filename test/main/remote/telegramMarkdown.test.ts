@@ -38,4 +38,25 @@ describe('convertMarkdownToTelegramHtml', () => {
       `${literal} <a href="https://example.org">a ${literal}</a>`
     )
   })
+
+  it('renders a fenced block nested in a list item as code', () => {
+    const input =
+      '1. Run it:\n\n   ```python\n   def __init__(self):\n     return a * b * c\n   ```\n2. Done'
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      '1. Run it:\n\n<pre><code class="language-python">def __init__(self):\n  return a * b * c</code></pre>\n2. Done'
+    )
+  })
+
+  it('keeps shorter fences inside a longer fence as code', () => {
+    const input = '````markdown\n# Title\n```sh\nls\n```\n````\nafter'
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      '<pre><code class="language-markdown"># Title\n```sh\nls\n```</code></pre>\nafter'
+    )
+  })
+
+  it('renders an indented block that is still streaming as code', () => {
+    expect(convertMarkdownToTelegramHtml('- Step\n  ```js\n  const __a__ = 1')).toBe(
+      '• Step\n<pre><code class="language-js">const __a__ = 1</code></pre>'
+    )
+  })
 })

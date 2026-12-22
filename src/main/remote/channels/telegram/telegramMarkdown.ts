@@ -127,25 +127,29 @@ const convertMarkdownTablesToCodeBlocks = (text: string): string => {
   return output.join('\n')
 }
 
+// A fence nested in a list item is indented; that indentation is not part of the code.
+const removeFenceIndent = (body: string, indent: string): string =>
+  indent ? body.replace(new RegExp(`^[ \\t]{1,${indent.length}}`, 'gm'), '') : body
+
 const extractFencedCodeBlocks = (
   text: string,
   store: Array<{ lang: string; body: string }>
 ): string => {
+  const storeBlock = (prefix: string, indent: string, lang: string, body: string): string => {
+    const index = store.push({ lang: lang.trim(), body: removeFenceIndent(body, indent) }) - 1
+    return `${prefix}${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`
+  }
+
   let result = text.replace(
-    /(^|\n)```([^\n`]*)\n([\s\S]*?)\n```(?=\n|$)/g,
-    (_match, prefix: string, lang: string, body: string) => {
-      const index = store.push({ lang: lang.trim(), body }) - 1
-      return `${prefix}${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`
-    }
+    /(^|\n)([ \t]*)(`{3,})([^\n`]*)\n([\s\S]*?)\n[ \t]*\3`*[ \t]*(?=\n|$)/g,
+    (_match, prefix: string, indent: string, _fence: string, lang: string, body: string) =>
+      storeBlock(prefix, indent, lang, body)
   )
 
-  const dangling = result.match(/(^|\n)```([^\n`]*)\n([\s\S]*)$/)
+  const dangling = result.match(/(^|\n)([ \t]*)`{3,}([^\n`]*)\n([\s\S]*)$/)
   if (dangling) {
-    const [, prefix = '', lang = '', body = ''] = dangling
-    const index = store.push({ lang: lang.trim(), body }) - 1
-    result =
-      result.slice(0, dangling.index ?? 0) +
-      `${prefix}${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`
+    const [, prefix = '', indent = '', lang = '', body = ''] = dangling
+    result = result.slice(0, dangling.index ?? 0) + storeBlock(prefix, indent, lang, body)
   }
 
   return result
