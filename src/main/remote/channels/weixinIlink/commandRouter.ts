@@ -1,3 +1,4 @@
+import { buildFeishuPendingInteractionText } from '../feishu/feishuInteractionPrompt'
 import type { ToolInteractionResponse, SessionWithState } from '@shared/types/agent-interface'
 import type {
   RemotePendingInteraction,
@@ -221,11 +222,7 @@ export class WeixinIlinkCommandRouter extends TextCommandRouter<WeixinIlinkComma
 
   private formatPendingInteraction(interaction: RemotePendingInteraction): string {
     if (interaction.type === 'permission') {
-      const permission = interaction.permission
-      return [
-        `Pending permission: ${permission?.description || interaction.toolName}`,
-        'Reply with "allow" or "deny".'
-      ].join('\n')
+      return buildFeishuPendingInteractionText(interaction)
     }
 
     const question = interaction.question

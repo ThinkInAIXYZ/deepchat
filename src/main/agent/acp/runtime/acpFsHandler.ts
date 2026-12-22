@@ -81,7 +81,13 @@ export class AcpFsHandler {
       const dir = path.dirname(filePath)
       await fs.mkdir(dir, { recursive: true })
 
-      await fs.writeFile(filePath, params.content, 'utf-8')
+      const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants
+      const file = await fs.open(filePath, O_WRONLY | O_CREAT | O_TRUNC | (O_NOFOLLOW ?? 0))
+      try {
+        await file.writeFile(params.content, 'utf-8')
+      } finally {
+        await file.close()
+      }
 
       if (this.onFileChange) {
         this.onFileChange(filePath)

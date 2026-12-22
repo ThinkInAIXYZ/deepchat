@@ -179,13 +179,13 @@ describe('WorkspaceService watchers', () => {
         _options: unknown,
         callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void
       ) => {
-        if (args[1] === '--show-toplevel') {
+        if (args.includes('--show-toplevel')) {
           callback(null, { stdout: `${workspacePath}\n`, stderr: '' })
           return
         }
 
-        if (args[1] === '--git-path') {
-          const key = args[2]
+        if (args.includes('--git-path')) {
+          const key = args.at(-1)!
           callback(null, { stdout: `.git/${key}\n`, stderr: '' })
           return
         }
@@ -278,12 +278,11 @@ describe('WorkspaceService watchers', () => {
         _options: unknown,
         callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void
       ) => {
-        const stdout =
-          args[1] === '--show-toplevel'
-            ? workspacePath
-            : args[1] === '--git-path'
-              ? gitPaths[args[2]]
-              : ''
+        const stdout = args.includes('--show-toplevel')
+          ? workspacePath
+          : args.includes('--git-path')
+            ? gitPaths[args.at(-1)!]
+            : ''
         callback(null, { stdout: `${stdout}\n`, stderr: '' })
       }
     )
@@ -347,6 +346,14 @@ describe('WorkspaceService git status', () => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
   })
 
+  it('skips worktree inspection when a local Git filter would run', async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    execFileSync('git', ['config', 'filter.custom.clean', 'unused'], { cwd: workspacePath })
+    expect(await service.getGitStatus(workspacePath)).toBeNull()
+    expect(await service.getGitDiff(workspacePath)).toBeNull()
+  })
+
   it('reports and diffs files with non-ASCII names', async () => {
     const filePath = path.join(workspacePath, '文档.md')
     fs.writeFileSync(filePath, 'hello\n')
@@ -359,6 +366,11 @@ describe('WorkspaceService git status', () => {
     const diff = await service.getGitDiff(workspacePath, filePath)
     expect(diff?.unstaged).toContain('+hello')
     expect(diff?.unstaged).toContain('b/文档.md')
+    for (const [, args] of execFileMock.mock.calls) {
+      expect(args).toContain('core.fsmonitor=false')
+      if (args.includes('diff'))
+        expect(args).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']))
+    }
   })
 })
 
@@ -371,6 +383,28 @@ describe('WorkspaceService readFilePreview', () => {
 
   afterEach(() => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
+  })
+
+  it('blocks sensitive files before parsing and when serving preview assets', async () => {
+    const prepareFileCompletely = vi.fn()
+    const service = createWorkspaceService({ prepareFileCompletely })
+    await service.registerWorkspace(workspacePath)
+    const file = path.join(workspacePath, '.env.local')
+    fs.writeFileSync(file, 'private')
+    const alias = path.join(workspacePath, 'public.txt')
+    fs.symlinkSync(file, alias)
+    expect(await service.readFilePreview(alias)).toBeNull()
+    expect(prepareFileCompletely).not.toHaveBeenCalled()
+    expect(resolveWorkspacePreviewRequest(createWorkspacePreviewFileUrl(file))).toBeNull()
+    const url = createWorkspacePreviewUrl(workspacePath, file)!
+    expect(resolveWorkspacePreviewRequest(url)).toBeNull()
+    expect(resolveWorkspacePreviewRequest(new URL('public.txt', url).href)).toBeNull()
+    const sample = path.join(workspacePath, '.env.example')
+    fs.writeFileSync(sample, 'example')
+    expect(resolveWorkspacePreviewRequest(new URL('.env.example', url).href)).toBe(
+      fs.realpathSync(sample)
+    )
+    await service.destroy()
   })
 
   it('classifies html, pdf, and svg files with workspace preview URLs', async () => {

@@ -8,26 +8,31 @@ export class AcpPathGuard {
   async resolveReadPath(filePath: string): Promise<string> {
     const resolved = path.resolve(filePath)
     await this.assertInsideWorkspace(resolved, filePath)
-    await this.assertInsideWorkspace(await this.realpath(resolved), filePath, true)
-    return resolved
+    const target = await fs.realpath(resolved)
+    await this.assertInsideWorkspace(target, filePath, true)
+    return target
   }
 
   async resolveWritePath(filePath: string): Promise<string> {
     const resolved = path.resolve(filePath)
     await this.assertInsideWorkspace(resolved, filePath)
 
-    try {
-      await this.assertInsideWorkspace(await this.realpath(resolved), filePath, true)
-      return resolved
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error
+    // A dangling link exists even when realpath reports ENOENT. Only append
+    // components that lstat confirmed are absent to a verified real ancestor.
+    let ancestor = resolved
+    while (true) {
+      try {
+        await fs.lstat(ancestor)
+        break
+      } catch (error) {
+        const parent = path.dirname(ancestor)
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === ancestor) throw error
+        ancestor = parent
       }
     }
-
-    const parent = await this.findExistingParent(path.dirname(resolved))
-    await this.assertInsideWorkspace(await this.realpath(parent), filePath, true)
-    return resolved
+    const realAncestor = await fs.realpath(ancestor)
+    await this.assertInsideWorkspace(realAncestor, filePath, true)
+    return path.join(realAncestor, path.relative(ancestor, resolved))
   }
 
   private async assertInsideWorkspace(
@@ -38,7 +43,7 @@ export class AcpPathGuard {
     if (!this.workspaceRoot) return
 
     const workspaceRoot = useRealWorkspaceRoot
-      ? await this.realpath(this.workspaceRoot)
+      ? await fs.realpath(this.workspaceRoot)
       : path.resolve(this.workspaceRoot)
     const relative = path.relative(workspaceRoot, path.resolve(targetPath))
     if (relative.startsWith('..') || path.isAbsolute(relative)) {
@@ -46,33 +51,6 @@ export class AcpPathGuard {
         { path: originalPath },
         `Path escapes workspace: ${originalPath}`
       )
-    }
-  }
-
-  private async findExistingParent(dir: string): Promise<string> {
-    let current = path.resolve(dir)
-    while (current && current !== path.dirname(current)) {
-      try {
-        const stat = await fs.stat(current)
-        if (stat.isDirectory()) return current
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw error
-        }
-      }
-      current = path.dirname(current)
-    }
-    return current
-  }
-
-  private async realpath(targetPath: string): Promise<string> {
-    try {
-      return await fs.realpath(targetPath)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw error
-      }
-      return path.resolve(targetPath)
     }
   }
 }

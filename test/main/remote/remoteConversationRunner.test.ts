@@ -752,41 +752,44 @@ describe('RemoteConversationRunner', () => {
         }
       ])
     })
+    const pendingMessages = [
+      {
+        id: 'assistant-2',
+        role: 'assistant',
+        orderSeq: 5,
+        content: JSON.stringify([
+          {
+            type: 'action',
+            action_type: 'tool_call_permission',
+            content: 'Permission requested',
+            status: 'pending',
+            timestamp: 1,
+            tool_call: {
+              id: 'tool-2',
+              name: 'shell_command',
+              params: '{"command":"git push"}'
+            },
+            extra: {
+              needsUserAction: true,
+              permissionType: 'command',
+              permissionRequest: JSON.stringify({
+                permissionType: 'command',
+                description: 'Run git push',
+                command: 'git push'
+              })
+            }
+          }
+        ])
+      }
+    ]
     const sessionPorts = createRemoteSessionPorts({
       projection: {
         getSession: vi.fn().mockResolvedValue(createSession()),
         getMessages: vi
           .fn()
-          .mockResolvedValueOnce([
-            {
-              id: 'assistant-2',
-              role: 'assistant',
-              orderSeq: 5,
-              content: JSON.stringify([
-                {
-                  type: 'action',
-                  action_type: 'tool_call_permission',
-                  content: 'Permission requested',
-                  status: 'pending',
-                  timestamp: 1,
-                  tool_call: {
-                    id: 'tool-2',
-                    name: 'shell_command',
-                    params: '{"command":"git push"}'
-                  },
-                  extra: {
-                    needsUserAction: true,
-                    permissionType: 'command',
-                    permissionRequest: JSON.stringify({
-                      permissionType: 'command',
-                      description: 'Run git push',
-                      command: 'git push'
-                    })
-                  }
-                }
-              ])
-            }
-          ])
+          .mockResolvedValueOnce(pendingMessages)
+          .mockResolvedValueOnce(pendingMessages)
+          .mockResolvedValueOnce(pendingMessages)
           .mockResolvedValue([
             {
               id: 'assistant-2',
@@ -830,10 +833,17 @@ describe('RemoteConversationRunner', () => {
       bindingStore as any
     )
 
-    const response = await runner.respondToPendingInteraction('telegram:100:0', {
-      kind: 'permission',
-      granted: true
-    })
+    const pending = await runner.getPendingInteraction('telegram:100:0')
+    if (!pending) throw new Error('Missing pending interaction')
+    const decision = { kind: 'permission', granted: true } as const
+    await expect(
+      runner.respondToPendingInteraction('telegram:100:0', decision, {
+        ...pending,
+        toolCallId: 'expired'
+      })
+    ).rejects.toThrow(/changed/)
+    expect(sessionPorts.turn.respondToolInteraction).not.toHaveBeenCalled()
+    const response = await runner.respondToPendingInteraction('telegram:100:0', decision, pending)
 
     expect(sessionPorts.turn.respondToolInteraction).toHaveBeenCalledWith(
       'session-1',

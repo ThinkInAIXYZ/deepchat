@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { AssistantMessageBlock, QuestionOption } from '@shared/types/agent-interface'
 import { projectPendingInteraction } from '@shared/chat/pendingInteraction'
 import type {
@@ -6,6 +7,26 @@ import type {
   RemotePermissionCommandInfo
 } from '../types'
 import { CommandShellProfileSchema } from '@shared/commandShell'
+
+export function permissionReplyCode(interaction: RemotePendingInteraction): string {
+  const { messageId, toolCallId, toolName, toolArgs, permission } = interaction
+  return createHash('sha256')
+    .update(JSON.stringify([messageId, toolCallId, toolName, toolArgs, permission]))
+    .digest('hex')
+    .slice(0, 10)
+    .toUpperCase()
+}
+
+export function permissionReplyHint(interaction: RemotePendingInteraction): string {
+  const code = permissionReplyCode(interaction)
+  return `Reply with ALLOW ${code} or DENY ${code}.`
+}
+
+export function parsePermissionReply(text: string, interaction: RemotePendingInteraction) {
+  const match = /^(allow|deny)\s+([a-f0-9]{10})$/i.exec(text.trim())
+  if (!match || match[2].toUpperCase() !== permissionReplyCode(interaction)) return null
+  return { kind: 'permission' as const, granted: match[1].toLowerCase() === 'allow' }
+}
 
 type RemotePendingInteractionWithOrder = RemotePendingInteraction & {
   messageOrderSeq: number

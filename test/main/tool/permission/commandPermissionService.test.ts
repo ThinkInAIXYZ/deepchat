@@ -34,7 +34,7 @@ describe('CommandPermissionService', () => {
     const command = 'git status'
     service.approve('conv', checkGitBash(service, 'conv', command).signature, true)
     const next = service.checkPermission('conv', command, wsl)
-    expect(next).toMatchObject({ signature: 'wsl:git status', allowed: false })
+    expect(next).toMatchObject({ signature: expect.stringMatching(/^wsl:shell:/), allowed: false })
     expect(checkGitBash(service, 'conv', command).allowed).toBe(true)
   })
 
@@ -72,11 +72,13 @@ describe('CommandPermissionService', () => {
     expect(result.risk.level).toBe('critical')
   })
 
-  it('builds namespaced command signatures', () => {
-    expect(buildCommandPermissionSignature('git pull origin main', POSIX_COMMAND_SHELL)).toBe(
-      'posix:git pull'
-    )
-    expect(buildCommandPermissionSignature('rm -rf /', POSIX_COMMAND_SHELL)).toBe('posix:rm -rf /')
+  it('does not reuse consent when arguments or environment assignments change', () => {
+    const service = new CommandPermissionService()
+    const signature = checkPosix(service, 'conv', 'find . -name notes').signature
+    service.approve('conv', signature, true)
+    expect(checkPosix(service, 'conv', 'find . -name notes').allowed).toBe(true)
+    expect(checkPosix(service, 'conv', 'find . -delete').allowed).toBe(false)
+    expect(checkPosix(service, 'conv', 'LANG=C find . -name notes').allowed).toBe(false)
   })
 
   it('keeps deepchat outside the implicit safe-command set', () => {
@@ -85,7 +87,6 @@ describe('CommandPermissionService', () => {
 
     expect(result.allowed).toBe(false)
     expect(result.reason).toBe('permission')
-    expect(result.signature).toBe('posix:deepchat model')
   })
 
   it.each([
@@ -117,10 +118,9 @@ describe('CommandPermissionService', () => {
     const service = new CommandPermissionService()
     const result = checkPosix(service, 'conv-1', command)
 
-    expect(result.allowed).toBe(true)
-    expect(result.reason).toBe('whitelist')
-    expect(result.risk.level).toBe('low')
-    expect(result.signature).not.toMatch(/^posix:shell:/)
+    expect(result.allowed).toBe(false)
+    expect(result.risk.level).toBe('medium')
+    expect(service.hasShellControlSyntax(command, 'posix')).toBe(false)
   })
 
   it('detects command substitution inside double quotes', () => {
@@ -141,7 +141,11 @@ describe('CommandPermissionService', () => {
 
   it('does not let a broad command approval authorize a redirected command', () => {
     const service = new CommandPermissionService()
-    const grantId = service.approve('conv-1', 'posix:deepchat model', false)
+    const grantId = service.approve(
+      'conv-1',
+      buildCommandPermissionSignature('deepchat model invoke --prompt hello', POSIX_COMMAND_SHELL),
+      false
+    )
     if (!grantId) throw new Error('Expected one-shot grant')
 
     const redirected = service.checkPermission(
@@ -188,8 +192,7 @@ describe('CommandPermissionService', () => {
     const posixSignature = checkPosix(service, 'conv-1', command).signature
     const gitBashSignature = checkGitBash(service, 'conv-1', command).signature
 
-    expect(posixSignature).toBe('posix:npm install')
-    expect(gitBashSignature).toBe('git-bash:npm install')
+    expect(posixSignature).not.toBe(gitBashSignature)
 
     const posixGrantId = service.approve('conv-1', posixSignature, false)
     if (!posixGrantId) throw new Error('Expected POSIX one-shot grant')
@@ -213,7 +216,7 @@ describe('CommandPermissionService', () => {
         "Write-Output '; $(Get-Item secret)'",
         WINDOWS_POWERSHELL_COMMAND_SHELL
       ).risk.level
-    ).toBe('low')
+    ).toBe('medium')
     expect(
       service.checkPermission(
         'conv-1',
@@ -276,6 +279,8 @@ describe('CommandPermissionService', () => {
   })
 
   it.each([
+    'cat ../private.txt',
+    'ls /tmp',
     'diff --output=secrets.patch before.txt after.txt',
     'find . -delete',
     'find . -exec rm {} +',
@@ -284,19 +289,13 @@ describe('CommandPermissionService', () => {
     'sort --out=secrets.txt input.txt',
     "sort --co''mpress-program=arbitrary-program input.txt",
     'uniq input.txt secrets.txt'
-  ])('requires approval for Git Bash utilities with side-effecting modes in %j', (command) => {
+  ])('requires approval for file access or side effects in %j', (command) => {
     const service = new CommandPermissionService()
+    expect(checkPosix(service, 'conv-1', command).allowed).toBe(false)
     const result = checkGitBash(service, 'conv-1', command)
 
     expect(result.allowed).toBe(false)
     expect(result.reason).toBe('permission')
-  })
-
-  it('keeps Git Bash hardening isolated from the legacy POSIX profile', () => {
-    const service = new CommandPermissionService()
-
-    expect(checkGitBash(service, 'conv-1', 'ls -la').allowed).toBe(true)
-    expect(checkPosix(service, 'conv-1', 'find . -delete').allowed).toBe(true)
   })
 
   it('requires approval when a Git Bash safe command has environment assignments', () => {
@@ -304,7 +303,7 @@ describe('CommandPermissionService', () => {
 
     expect(checkGitBash(service, 'conv-1', 'PATH=/attacker ls').allowed).toBe(false)
     expect(checkGitBash(service, 'conv-1', "LC_ALL='C UTF-8' ls").allowed).toBe(false)
-    expect(checkPosix(service, 'conv-1', 'PATH=/attacker ls').allowed).toBe(true)
+    expect(checkPosix(service, 'conv-1', 'PATH=/attacker ls').allowed).toBe(false)
   })
 })
 

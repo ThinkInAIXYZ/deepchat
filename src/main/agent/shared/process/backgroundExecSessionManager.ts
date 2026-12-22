@@ -13,7 +13,7 @@ import {
   prepareProcessEnvForUtf8Output,
   prepareShellCommandForUtf8Output
 } from './shellOutputEncoding'
-import { describeSpawnFailure, resolveUsableSpawnCwd } from './spawnGuard'
+import { describeSpawnFailure, resolveUsableSpawnCwd, resolveWindowsProgram } from './spawnGuard'
 import { terminateProcessTree } from './processTree'
 import { childProcessRegistry } from './childProcessRegistry'
 import { resolveSessionDir } from '@/agent/shared/storage/sessionPaths'
@@ -280,7 +280,8 @@ export class BackgroundExecSessionManager {
     const directInvocation = options.directInvocation
       ? DirectInvocationSchema.parse(options.directInvocation)
       : null
-    const executable = directInvocation?.executable ?? commandShell.executable
+    const program = directInvocation?.executable ?? commandShell.executable
+    const executable = process.platform === 'win32' ? resolveWindowsProgram(program) : program
     const args = directInvocation
       ? directInvocation.args
       : [...commandShell.args, prepareShellCommandForUtf8Output(commandShell.dialect, command)]

@@ -1,3 +1,4 @@
+import { parsePermissionReply, permissionReplyCode } from './interaction'
 import type { ToolInteractionResponse } from '@shared/types/agent-interface'
 import type {
   RemotePendingInteraction,
@@ -488,7 +489,9 @@ export class RemoteCommandRouter {
       !state ||
       state.endpointKey !== endpointKey ||
       state.messageId !== interaction.messageId ||
-      state.toolCallId !== interaction.toolCallId
+      state.toolCallId !== interaction.toolCallId ||
+      state.permissionCode !==
+        (interaction.type === 'permission' ? permissionReplyCode(interaction) : undefined)
     ) {
       return await this.buildExpiredPendingInteractionResult(event.messageId, endpointKey)
     }
@@ -539,7 +542,11 @@ export class RemoteCommandRouter {
       }
     }
 
-    const result = await this.deps.runner.respondToPendingInteraction(endpointKey, response)
+    const result = await this.deps.runner.respondToPendingInteraction(
+      endpointKey,
+      response,
+      interaction
+    )
     return {
       replies: [
         result.waitingForUserMessage
@@ -808,7 +815,11 @@ export class RemoteCommandRouter {
     response: ToolInteractionResponse
   ): Promise<RemoteCommandRouteContinuation> {
     try {
-      const result = await this.deps.runner.respondToPendingInteraction(endpointKey, response)
+      const result = await this.deps.runner.respondToPendingInteraction(
+        endpointKey,
+        response,
+        interaction
+      )
 
       if (result.waitingForUserMessage) {
         if (response.kind === 'question_other') {
@@ -882,14 +893,7 @@ export class RemoteCommandRouter {
     }
 
     if (interaction.type === 'permission') {
-      const lowered = normalized.toLowerCase()
-      if (lowered === 'allow') {
-        return { kind: 'permission', granted: true }
-      }
-      if (lowered === 'deny') {
-        return { kind: 'permission', granted: false }
-      }
-      return null
+      return parsePermissionReply(normalized, interaction)
     }
 
     const question = interaction.question
@@ -953,7 +957,7 @@ export class RemoteCommandRouter {
 
   private formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
     if (interaction.type === 'permission') {
-      return 'Reply with ALLOW or DENY, or use /pending to show the buttons again.'
+      return 'Use /pending to review the current request and its reply code.'
     }
 
     if (interaction.question?.multiple) {

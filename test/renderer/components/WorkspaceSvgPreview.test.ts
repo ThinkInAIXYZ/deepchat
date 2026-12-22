@@ -26,6 +26,8 @@ describe('WorkspaceSvgPreview', () => {
     })
 
     await flushPromises()
+    expect(wrapper.find('svg').exists()).toBe(false)
+    expect(wrapper.get('img').attributes('src')).toMatch(/^data:image\/svg\+xml/)
 
     expect(wrapper.get('[data-testid="svg-artifact-root"]').classes()).toEqual(
       expect.arrayContaining([

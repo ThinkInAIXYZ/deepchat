@@ -1,3 +1,4 @@
+import { permissionReplyCode } from '../conversation/interaction'
 import type { PairableRemoteChannel, RemoteChannel } from '@shared/types/remote'
 import type { SettingsStore } from '@/config/settingsStore'
 import {
@@ -851,13 +852,15 @@ export class RemoteBindingStore {
 
   createPendingInteractionState(
     endpointKey: string,
-    interaction: Pick<RemotePendingInteraction, 'messageId' | 'toolCallId'>
+    interaction: RemotePendingInteraction
   ): string {
     return this.pendingInteractionStates.create(endpointKey, () => ({
       endpointKey,
       createdAt: Date.now(),
       messageId: interaction.messageId,
-      toolCallId: interaction.toolCallId
+      toolCallId: interaction.toolCallId,
+      permissionCode:
+        interaction.type === 'permission' ? permissionReplyCode(interaction) : undefined
     }))
   }
 

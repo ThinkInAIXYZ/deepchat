@@ -1,6 +1,27 @@
 import fs from 'fs'
 import path from 'path'
 
+// Windows checks the child working directory before PATH for bare executable names.
+export function resolveWindowsProgram(name: string, env = process.env): string {
+  if (/^[a-z]:[\\/]/i.test(name)) return name
+  const root = env.SystemRoot || env.windir || 'C:\\Windows'
+  if (!/^[a-z]:[\\/]/i.test(root)) throw new Error('Invalid Windows system directory')
+  if (name === 'cmd.exe') return path.win32.join(root, 'System32', name)
+  if (name === 'powershell.exe') {
+    return path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', name)
+  }
+
+  if (!/^[\w.-]+$/.test(name)) throw new Error('Expected an executable name or absolute path')
+  const file = name.toLowerCase().endsWith('.exe') ? name : name + '.exe'
+  for (const entry of (env.Path || env.PATH || '').split(';')) {
+    const directory = entry.trim().replace(/^"(.*)"$/, '$1')
+    if (!/^[a-z]:[\\/]/i.test(directory)) continue
+    const candidate = path.win32.join(directory, file)
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate
+  }
+  throw new Error(`Executable not found on the Windows PATH: ${name}`)
+}
+
 const cwdErrorHint =
   'Update the session workspace to an existing folder before running shell tools. Node may report this as "spawn <shell> ENOENT" even when the shell exists.'
 

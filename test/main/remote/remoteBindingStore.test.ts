@@ -311,6 +311,9 @@ describe('RemoteBindingStore', () => {
     const store = new RemoteBindingStore(providerSettings as any)
 
     const token = store.createPendingInteractionState('telegram:100:0', {
+      type: 'permission',
+      toolName: 'exec',
+      toolArgs: '{}',
       messageId: 'assistant-1',
       toolCallId: 'tool-1'
     })

@@ -1,3 +1,4 @@
+import { permissionReplyCode } from '@/remote/conversation/interaction'
 import { describe, expect, it, vi } from 'vitest'
 import { RemoteCommandRouter } from '@/remote/conversation/commandRouter'
 
@@ -301,16 +302,25 @@ describe('RemoteCommandRouter', () => {
       getPollerStatus: vi.fn()
     })
 
+    const pending = await runner.getPendingInteraction()
+    const oldCode = permissionReplyCode({ ...pending, toolCallId: 'previous' })
+    for (const text of ['ALLOW', `ALLOW ${oldCode}`]) {
+      await router.handleMessage(createMessage({ text }))
+      expect(runner.respondToPendingInteraction).not.toHaveBeenCalled()
+    }
+
     const result = await router.handleMessage(
-      createMessage({
-        text: 'ALLOW'
-      })
+      createMessage({ text: `ALLOW ${permissionReplyCode(pending)}` })
     )
 
-    expect(runner.respondToPendingInteraction).toHaveBeenCalledWith('telegram:100:0', {
-      kind: 'permission',
-      granted: true
-    })
+    expect(runner.respondToPendingInteraction).toHaveBeenCalledWith(
+      'telegram:100:0',
+      {
+        kind: 'permission',
+        granted: true
+      },
+      pending
+    )
     expect(result.replies).toEqual(['Approved. Continuing...'])
     expect(result.conversation).toEqual(
       expect.objectContaining({
@@ -455,12 +465,6 @@ describe('RemoteCommandRouter', () => {
 
   it('returns pending callback edits immediately before continuation completes', async () => {
     const bindingStore = createBindingStore()
-    bindingStore.getPendingInteractionState.mockReturnValue({
-      endpointKey: 'telegram:100:0',
-      createdAt: Date.now(),
-      messageId: 'assistant-4',
-      toolCallId: 'tool-4'
-    })
     const deferred = createDeferred<{
       waitingForUserMessage: boolean
       execution: null
@@ -480,6 +484,14 @@ describe('RemoteCommandRouter', () => {
       }),
       respondToPendingInteraction: vi.fn().mockReturnValue(deferred.promise)
     }
+    const pending = await runner.getPendingInteraction()
+    bindingStore.getPendingInteractionState.mockReturnValue({
+      endpointKey: 'telegram:100:0',
+      createdAt: Date.now(),
+      messageId: 'assistant-4',
+      toolCallId: 'tool-4',
+      permissionCode: permissionReplyCode(pending)
+    })
     const router = new RemoteCommandRouter({
       authGuard: {
         ensureAuthorized: vi.fn().mockReturnValue({
@@ -503,10 +515,14 @@ describe('RemoteCommandRouter', () => {
     ])
 
     expect(result).not.toBe('timeout')
-    expect(runner.respondToPendingInteraction).toHaveBeenCalledWith('telegram:100:0', {
-      kind: 'permission',
-      granted: true
-    })
+    expect(runner.respondToPendingInteraction).toHaveBeenCalledWith(
+      'telegram:100:0',
+      {
+        kind: 'permission',
+        granted: true
+      },
+      pending
+    )
     expect(result).toEqual(
       expect.objectContaining({
         callbackAnswer: {

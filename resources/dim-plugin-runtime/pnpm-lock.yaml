@@ -219,8 +219,8 @@ packages:
     engines: {node: '>=14.17'}
     hasBin: true
 
-  ws@8.22.2:
-    resolution: {integrity: sha512-/rEZ2ejown2N5gxVTHUu9bVVC7ttu0/Tgzf5hbTOixR3Fs7mbbXgn2DbdbcKgJOmpQMtrIUWivtYuVMnp/W/yA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -238,7 +238,7 @@ snapshots:
       '@deepseek-ai/cordis': 4.0.4
       tsx: 4.23.15
       typescript: 6.0.3
-      ws: 8.22.2
+      ws: 8.23.4
     transitivePeerDependencies:
       - '@deepseek-ai/cordis-plugin-include'
       - '@deepseek-ai/cordis-plugin-loader'
@@ -374,4 +374,4 @@ snapshots:
 
   typescript@6.0.3: {}
 
-  ws@8.22.2: {}
+  ws@8.23.4: {}

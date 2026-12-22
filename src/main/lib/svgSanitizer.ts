@@ -344,6 +344,7 @@ export class SVGSanitizer {
     const decodedContent = this.decodeHtmlEntities(content)
     const dangerousPatterns = [
       /<script/i,
+      /<(?:[\w.-]+:)?(?:animate(?:Color|Motion|Transform)?|set|discard)\b/i,
       /javascript:/i,
       /vbscript:/i,
       /on\w+\s*=/i,

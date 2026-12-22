@@ -35,6 +35,44 @@ describe('WeixinIlinkRuntime', () => {
     ...overrides
   })
 
+  it('delivers the pending command with its reply code when a turn pauses', async () => {
+    const sendTextMessage = vi.fn()
+    const runtime = createRuntime({
+      client: { sendTextMessage } as any,
+      bindingStore: {
+        getRemoteDeliveryState: () => null,
+        clearRemoteDeliveryState: vi.fn()
+      } as any
+    })
+    ;(runtime as any).started = true
+    await (runtime as any).deliverConversation(
+      createInboundMessage(),
+      { userId: 'wx-user-1', contextToken: 'ctx-1' },
+      {
+        getSnapshot: async () => ({
+          completed: true,
+          messageId: 'assistant-message',
+          deliverySegments: [],
+          finalText: '',
+          pendingInteraction: {
+            type: 'permission',
+            messageId: 'assistant-message',
+            toolCallId: 'call',
+            toolName: 'exec',
+            toolArgs: '{}',
+            permission: { command: 'git status' }
+          }
+        })
+      },
+      0
+    )
+    expect(sendTextMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringMatching(/Command: git status[\s\S]+ALLOW ([A-F0-9]{10}) or DENY \1/)
+      })
+    )
+  })
+
   it('skips terminal delivery when the final text matches the last answer segment', () => {
     const runtime = createRuntime()
     const segments = [

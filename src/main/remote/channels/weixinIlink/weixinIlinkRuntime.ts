@@ -1,3 +1,4 @@
+import { buildFeishuPendingInteractionText } from '../feishu/feishuInteractionPrompt'
 import {
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   buildWeixinIlinkEndpointKey,
@@ -395,6 +396,11 @@ export class WeixinIlinkRuntime {
         }
 
         if (snapshot.pendingInteraction) {
+          await this.sendText(
+            sendContext,
+            buildFeishuPendingInteractionText(snapshot.pendingInteraction),
+            'pending'
+          )
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
           return
         }

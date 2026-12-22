@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { protocol } from 'electron'
+import { checkSensitiveFile } from './fileSecurity'
 
 export const WORKSPACE_PREVIEW_PROTOCOL = 'workspace-preview'
 
@@ -183,6 +184,7 @@ export function resolveWorkspacePreviewRequest(requestUrl: string): string | nul
     }
 
     try {
+      checkSensitiveFile(previewFilePath)
       return fs.realpathSync(previewFilePath) === previewFilePath ? previewFilePath : null
     } catch {
       return null
@@ -207,12 +209,14 @@ export function resolveWorkspacePreviewRequest(requestUrl: string): string | nul
     return null
   }
 
-  const resolvedPath = normalizePathForAccess(path.resolve(workspaceRoot, relativePath))
-  if (!isPathInsideRoot(workspaceRoot, resolvedPath)) {
+  try {
+    const resolvedPath = fs.realpathSync(path.resolve(workspaceRoot, relativePath))
+    if (!isPathInsideRoot(workspaceRoot, resolvedPath)) return null
+    checkSensitiveFile(resolvedPath)
+    return resolvedPath
+  } catch {
     return null
   }
-
-  return resolvedPath
 }
 
 export function resetWorkspacePreviewProtocolState(): void {

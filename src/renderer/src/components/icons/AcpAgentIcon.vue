@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { svgImageUrl } from '@/lib/svgImageUrl'
 import { createConfigClient } from '@api/ConfigClient'
 
 const ACP_REGISTRY_ICON_PREFIX = 'https://cdn.agentclientprotocol.com/registry/'
@@ -25,7 +26,7 @@ const props = withDefaults(
   }
 )
 
-const svgMarkup = ref('')
+const maskUrl = ref('')
 const imageLoadFailed = ref(false)
 const requestSeq = ref(0)
 
@@ -43,12 +44,12 @@ const toneClass = computed(() =>
   props.tone === 'muted' ? 'text-muted-foreground' : 'text-foreground'
 )
 
-const shouldRenderInlineSvg = computed(
-  () => Boolean(svgMarkup.value) && isThemeableRegistryIcon.value
-)
+const maskImage = computed(() => `url("${maskUrl.value}")`)
+
+const shouldRenderMask = computed(() => Boolean(maskUrl.value) && isThemeableRegistryIcon.value)
 
 const shouldRenderImage = computed(
-  () => Boolean(props.icon.trim()) && !shouldRenderInlineSvg.value && !isThemeableRegistryIcon.value
+  () => Boolean(props.icon.trim()) && !shouldRenderMask.value && !isThemeableRegistryIcon.value
 )
 
 const normalizeSvgMarkup = (markup: string): string => {
@@ -56,7 +57,7 @@ const normalizeSvgMarkup = (markup: string): string => {
   if (!trimmed.startsWith('<svg')) {
     throw new Error('Invalid ACP registry icon markup')
   }
-  return trimmed
+  return svgImageUrl(trimmed)
 }
 
 const resolveIconMarkup = async (agentId: string, iconUrl: string): Promise<string> => {
@@ -79,7 +80,7 @@ const loadSvgMarkup = async () => {
   const icon = props.icon.trim()
   const agentId = props.agentId.trim()
   const seq = ++requestSeq.value
-  svgMarkup.value = ''
+  maskUrl.value = ''
   imageLoadFailed.value = false
 
   if (!icon || !agentId || !isThemeableRegistryIcon.value) {
@@ -91,7 +92,7 @@ const loadSvgMarkup = async () => {
     const cached = iconMarkupCache.get(cacheKey)
     if (typeof cached === 'string') {
       if (seq === requestSeq.value) {
-        svgMarkup.value = cached
+        maskUrl.value = cached
       }
       return
     }
@@ -120,13 +121,13 @@ const loadSvgMarkup = async () => {
     if (seq !== requestSeq.value) {
       return
     }
-    svgMarkup.value = markup
+    maskUrl.value = markup
   } catch (error) {
     if (seq !== requestSeq.value) {
       return
     }
     console.warn('[ACP] Failed to load themed registry icon:', error)
-    svgMarkup.value = ''
+    maskUrl.value = ''
   }
 }
 
@@ -151,7 +152,7 @@ watch(
       toneClass
     ]"
   >
-    <span v-if="shouldRenderInlineSvg" class="h-full w-full acp-registry-icon" v-html="svgMarkup" />
+    <span v-if="shouldRenderMask" class="h-full w-full acp-registry-icon" :style="{ maskImage }" />
     <img
       v-else-if="shouldRenderImage && !imageLoadFailed"
       :src="icon"
@@ -171,17 +172,9 @@ watch(
 <style scoped>
 .acp-registry-icon {
   display: block;
-  color: inherit;
-}
-
-.acp-registry-icon :deep(svg) {
-  width: 100%;
-  height: 100%;
-  display: block;
-  color: inherit;
-}
-
-.acp-registry-icon :deep(*) {
-  color: inherit;
+  background-color: currentColor;
+  mask-size: contain;
+  mask-position: center;
+  mask-repeat: no-repeat;
 }
 </style>
