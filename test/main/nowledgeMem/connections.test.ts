@@ -13,6 +13,7 @@ let healthStatus: number
 let contextFails: boolean
 let rejectKey: string
 let legacyOnly: boolean
+let paginateTools: boolean
 
 beforeEach(async () => {
   requests = []
@@ -20,6 +21,7 @@ beforeEach(async () => {
   contextFails = false
   rejectKey = 'wrong-key'
   legacyOnly = false
+  paginateTools = false
   server = createServer(async (req, res) => {
     const pathname = new URL(req.url!, 'http://localhost').pathname
     const key = req.headers['x-nmem-api-key'] as string | undefined
@@ -60,7 +62,9 @@ beforeEach(async () => {
             serverInfo: { name: 'Mem fixture', version: '1' }
           }
         : message.method === 'tools/list'
-          ? { tools: [{ name: 'read_context_bundle', inputSchema: { type: 'object' } }] }
+          ? paginateTools && !message.params?.cursor
+            ? { tools: [], nextCursor: 'page-2' }
+            : { tools: [{ name: 'read_context_bundle', inputSchema: { type: 'object' } }] }
           : { content: [{ type: 'text', text: '{}' }], ...(contextFails ? { isError: true } : {}) }
     res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
   })
@@ -284,6 +288,13 @@ describe('Nowledge connection contract', () => {
     )
     expect(requests.map((request) => request.path)).toEqual(['/health'])
     expect(await service.getState()).toEqual(before)
+  })
+
+  it('finds the context tool on a later page of the MCP tool list', async () => {
+    paginateTools = true
+    const { service } = setup()
+    const state = await service.save(local())
+    expect(state.connection?.baseUrl).toBe(baseUrl)
   })
 
   it('rejects cross-origin endpoints and credentials in URLs before network access', () => {

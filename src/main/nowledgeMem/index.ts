@@ -371,9 +371,18 @@ export class NowledgeMemConnections {
     })
     try {
       await client.connect(transport, { timeout, signal: deadline })
-      const catalog = await client.listTools({}, { timeout, signal: deadline })
+      const toolNames = new Set<string>()
+      const seenCursors = new Set<string>()
+      let cursor: string | undefined
+      do {
+        const page = await client.listTools(cursor ? { cursor } : {}, { timeout, signal: deadline })
+        for (const tool of page.tools) toolNames.add(tool.name)
+        cursor = page.nextCursor
+        if (cursor && seenCursors.has(cursor)) break
+        if (cursor) seenCursors.add(cursor)
+      } while (cursor)
       const name = ['read_context_bundle', 'read_working_memory'].find((candidate) =>
-        catalog.tools.some((tool) => tool.name === candidate)
+        toolNames.has(candidate)
       )
       if (!name) throw new Error('Missing context tool')
       const result = await client.callTool(
