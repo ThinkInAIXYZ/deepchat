@@ -3,6 +3,7 @@ import {
   applyModelRequestPolicy,
   isKimiK3ModelId,
   isMiniMaxM3AdaptiveThinkingModel,
+  resolveAnthropicThinking,
   resolveCapabilityAwareRequestParameterPolicy,
   resolveModelRequestPolicy
 } from '../../../src/shared/modelRequestPolicy'
@@ -160,4 +161,43 @@ describe('MiniMax-M3 thinking temperature policy', () => {
       topP: 0.8
     })
   })
+})
+
+describe('Anthropic MiniMax thinking identity', () => {
+  const adaptiveThinking = { thinking: { type: 'adaptive' as const }, effort: undefined }
+
+  it.each(['MiniMax-M3', 'minimax-m3', 'MiniMaxAI/MiniMax-M3', 'vendor/minimax-m3-preview'])(
+    'enables adaptive thinking for MiniMax-M3 identity %s',
+    (modelId) => {
+      expect(resolveAnthropicThinking(modelId, null, {})).toEqual(adaptiveThinking)
+    }
+  )
+
+  it.each(['minimax-m3.1-flash', 'MiniMax-M3.1-Flash', 'minimax/minimax-m3.1-flash'])(
+    'keeps adaptive thinking for MiniMax-M3.1 Flash identity %s',
+    (modelId) => {
+      expect(resolveAnthropicThinking(modelId, null, {})).toEqual(adaptiveThinking)
+    }
+  )
+
+  it.each([
+    'minimax-m3-free',
+    'MiniMax-M3-Free',
+    'opencode/minimax-m3-free',
+    'minimax-m3.1-flash-free',
+    'minimax-m3:thinking',
+    'minimax-m30'
+  ])('does not treat %s as MiniMax-M3 adaptive thinking', (modelId) => {
+    expect(resolveAnthropicThinking(modelId, null, {})).toEqual({ effort: undefined })
+  })
+
+  it.each(['minimax-m4', 'MiniMax-M4-Highspeed', 'minimax/minimax-m4-highspeed'])(
+    'keeps MiniMax-M4 family %s adaptive without reasoning metadata',
+    (modelId) => {
+      expect(resolveAnthropicThinking(modelId, null, { reasoningEffort: 'none' })).toEqual({
+        thinking: { type: 'adaptive' },
+        effort: undefined
+      })
+    }
+  )
 })

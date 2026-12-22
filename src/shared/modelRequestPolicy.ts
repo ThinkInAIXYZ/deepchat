@@ -100,6 +100,14 @@ export const isMiniMaxM3AdaptiveThinkingModel = (
   return getUnqualifiedModelId(modelId) === 'minimax-m3'
 }
 
+// Gateway `-free` SKUs share the MiniMax-M3 prefix but are distinct models.
+// Keep official M3 family IDs such as MiniMax-M3, M3 Preview, and M3.1 Flash.
+const isMiniMaxM3FamilyAdaptiveThinkingModelId = (modelId: string): boolean =>
+  !modelId.endsWith('-free') && /^minimax-m3(?:[.-]|$)/.test(modelId)
+
+const isMiniMaxM4AdaptiveThinkingModelId = (modelId: string): boolean =>
+  modelId === 'minimax-m4' || modelId === 'minimax-m4-highspeed'
+
 export function resolveAnthropicThinking(
   modelId: string | undefined,
   portrait: ReasoningPortrait | null | undefined,
@@ -113,12 +121,12 @@ export function resolveAnthropicThinking(
 } {
   const { reasoningEffort: effort, thinkingBudget: budget, reasoningVisibility } = settings
   const id = getUnqualifiedModelId(modelId)
-  // M4 requires adaptive thinking even when a gateway has no reasoning metadata.
-  if (id === 'minimax-m4') {
+  // M4 and M4-Highspeed require adaptive thinking even when a gateway has no reasoning metadata.
+  if (isMiniMaxM4AdaptiveThinkingModelId(id)) {
     return { thinking: { type: 'adaptive' }, effort: effort === 'none' ? undefined : effort }
   }
 
-  const adaptiveByDefault = /^minimax-m3(?:[.-]|$)/.test(id)
+  const adaptiveByDefault = isMiniMaxM3FamilyAdaptiveThinkingModelId(id)
   const adaptive = adaptiveByDefault || portrait?.mode === 'effort'
   const alwaysOn =
     adaptive &&
