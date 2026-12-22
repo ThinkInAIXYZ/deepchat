@@ -528,6 +528,8 @@ const DEFAULT_MCP_SERVERS = {
   mcpEnabled: false
 }
 const BUILT_IN_SERVER_NAMES = new Set<string>(Object.keys(DEFAULT_MCP_SERVERS.mcpServers))
+// MakersMCP versions that a release has saved as the stock preset; an upgrade replaces them.
+const SUPERSEDED_MAKERSMCP_PINS = ['makersmcp@0.2.8']
 export const SYSTEM_INMEM_MCP_SERVERS: Record<string, MCPServerConfig> = {}
 
 export class McpSettings {
@@ -715,6 +717,21 @@ export class McpSettings {
     }
 
     return servers
+  }
+
+  private updateStockMakersMcpVersion(): void {
+    const servers = this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {})
+    const current = servers.makersmcp
+    const isSupersededStock =
+      current?.command === 'npx' &&
+      SUPERSEDED_MAKERSMCP_PINS.some(
+        (pin) => JSON.stringify(current.args) === JSON.stringify(['-y', pin])
+      )
+    if (!isSupersededStock) return
+
+    const updated = { ...current, args: [...DEFAULT_MCP_SERVERS.mcpServers.makersmcp.args] }
+    servers.makersmcp = { ...updated, ...normalizeMcpServerIdentity(updated, current) }
+    this.mcpStore.set('mcpServers', servers)
   }
 
   private getRemovedBuiltInServers(): string[] {
@@ -1414,6 +1431,12 @@ export class McpSettings {
       )
     } catch (error) {
       console.error('Error occurred while removing deprecated built-in MCP servers:', error)
+    }
+
+    try {
+      this.updateStockMakersMcpVersion()
+    } catch (error) {
+      console.error('Error occurred while updating the stock MakersMCP version:', error)
     }
 
     try {
