@@ -60,6 +60,7 @@ if (import.meta.env.DEV && !accessibleName.value && isIconOnly.value && !slots.d
       v-if="tooltip"
       :delay-duration="tooltipDelayDuration"
       :ignore-non-keyboard-focus="tooltipIgnoreNonKeyboardFocus"
+      disable-hoverable-content
     >
       <TooltipTrigger as-child>
         <Primitive
@@ -80,7 +81,7 @@ if (import.meta.env.DEV && !accessibleName.value && isIconOnly.value && !slots.d
       <TooltipContent
         :side="tooltipSide"
         :side-offset="tooltipSideOffset"
-        :class="tooltipContentClass"
+        :class="cn('pointer-events-none', tooltipContentClass)"
       >
         {{ tooltip }}
       </TooltipContent>
