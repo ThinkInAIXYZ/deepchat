@@ -999,8 +999,13 @@ describe('WindowSideBar agent switch', () => {
     const { wrapper, settingsClient } = await setup()
     const toggle = wrapper.get('[data-testid="window-sidebar-toggle"]')
     const settings = wrapper.get('[data-testid="app-settings-button"]')
+    const plugins = wrapper.get('[data-testid="app-plugins-button"]')
 
     expect(settings.element.parentElement).toBe(toggle.element.parentElement)
+    expect(toggle.attributes('tooltip')).toBeUndefined()
+    expect(toggle.attributes('label')).toBe('chat.sidebar.collapseSidebar')
+    expect(plugins.attributes('tooltip')).toBeUndefined()
+    expect(settings.attributes('tooltip')).toBe('routes.settings')
     expect(wrapper.find('[data-testid="app-scheduled-tasks-button"]').exists()).toBe(false)
     expect(wrapper.find('input[type="search"]').exists()).toBe(false)
     await settings.trigger('click')
@@ -1008,12 +1013,20 @@ describe('WindowSideBar agent switch', () => {
 
     await toggle.trigger('click')
     expect(wrapper.find('[data-testid="app-settings-button"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="app-plugins-button"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="app-plugins-button"]').attributes('tooltip')).toBe(
+      'routes.plugins'
+    )
+    expect(wrapper.get('[data-testid="window-sidebar-toggle"]').attributes('tooltip')).toBe(
+      'chat.sidebar.expandSidebar'
+    )
     expect(wrapper.get('[data-testid="window-sidebar-toggle"]').attributes('aria-expanded')).toBe(
       'false'
     )
     await wrapper.get('[data-testid="window-sidebar-toggle"]').trigger('click')
     expect(wrapper.find('[data-testid="app-settings-button"]').exists()).toBe(true)
+    expect(
+      wrapper.get('[data-testid="window-sidebar-toggle"]').attributes('tooltip')
+    ).toBeUndefined()
   })
 
   it('disables ineligible workspace shortcuts for missing and default directories', async () => {
