@@ -185,6 +185,9 @@ describe('Anthropic MiniMax thinking identity', () => {
     'MiniMax-M3-Free',
     'opencode/minimax-m3-free',
     'minimax-m3.1-flash-free',
+    'minimax-m3.1-flash:free',
+    'minimax/minimax-m3.1-flash:free',
+    'minimax-m3-preview:free',
     'minimax-m3:thinking',
     'minimax-m30'
   ])('does not treat %s as MiniMax-M3 adaptive thinking', (modelId) => {

@@ -111,14 +111,18 @@ it.each(['MiniMax-M3', 'vendor/minimax-m3-preview', 'minimax-m3.1-flash'])(
   }
 )
 
-it.each(['minimax-m3-free', 'MiniMax-M3-Free', 'minimax-m3.1-flash-free'])(
-  'does not enable MiniMax adaptive thinking for free SKU %s',
-  (modelId) => {
-    expect(
-      dimModelParameters(base, { providerKind: 'anthropic', providerId: 'opencode', modelId })
-    ).toEqual(baseParameters)
-  }
-)
+it.each([
+  'minimax-m3-free',
+  'MiniMax-M3-Free',
+  'minimax-m3.1-flash-free',
+  'minimax-m3.1-flash:free',
+  'minimax/minimax-m3.1-flash:free',
+  'minimax-m3-preview:free'
+])('does not enable MiniMax adaptive thinking for free SKU %s', (modelId) => {
+  expect(
+    dimModelParameters(base, { providerKind: 'anthropic', providerId: 'opencode', modelId })
+  ).toEqual(baseParameters)
+})
 
 it.each(['minimax/MiniMax-M4', 'MiniMax-M4-Highspeed'])(
   'keeps %s adaptive when reasoning metadata is unavailable',

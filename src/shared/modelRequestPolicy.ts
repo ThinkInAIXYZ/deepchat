@@ -100,10 +100,10 @@ export const isMiniMaxM3AdaptiveThinkingModel = (
   return getUnqualifiedModelId(modelId) === 'minimax-m3'
 }
 
-// Gateway `-free` SKUs share the MiniMax-M3 prefix but are distinct models.
+// Gateway `-free` / `:free` SKUs share the MiniMax-M3 prefix but are distinct models.
 // Keep official M3 family IDs such as MiniMax-M3, M3 Preview, and M3.1 Flash.
 const isMiniMaxM3FamilyAdaptiveThinkingModelId = (modelId: string): boolean =>
-  !modelId.endsWith('-free') && /^minimax-m3(?:[.-]|$)/.test(modelId)
+  !modelId.endsWith('-free') && !modelId.endsWith(':free') && /^minimax-m3(?:[.-]|$)/.test(modelId)
 
 const isMiniMaxM4AdaptiveThinkingModelId = (modelId: string): boolean =>
   modelId === 'minimax-m4' || modelId === 'minimax-m4-highspeed'
