@@ -57,10 +57,9 @@ if (import.meta.env.DEV && !accessibleName.value && isIconOnly.value && !slots.d
 <template>
   <TooltipProvider :delay-duration="200">
     <Tooltip
-      v-if="tooltip"
+      :disabled="!tooltip"
       :delay-duration="tooltipDelayDuration"
       :ignore-non-keyboard-focus="tooltipIgnoreNonKeyboardFocus"
-      disable-hoverable-content
     >
       <TooltipTrigger as-child>
         <Primitive
@@ -79,27 +78,13 @@ if (import.meta.env.DEV && !accessibleName.value && isIconOnly.value && !slots.d
         </Primitive>
       </TooltipTrigger>
       <TooltipContent
+        v-if="tooltip"
         :side="tooltipSide"
         :side-offset="tooltipSideOffset"
-        :class="cn('pointer-events-none', tooltipContentClass)"
+        :class="tooltipContentClass"
       >
         {{ tooltip }}
       </TooltipContent>
     </Tooltip>
-    <Primitive
-      v-else
-      data-slot="dc-button"
-      :aria-busy="loading || undefined"
-      v-bind="$attrs"
-      :as="as"
-      :as-child="asChild"
-      :disabled="disabled"
-      :aria-label="$attrs['aria-label'] ?? (accessibleName || undefined)"
-      :class="buttonClass"
-    >
-      <Spinner v-if="loading" data-icon="inline-start" :class="iconSizeClass" />
-      <Icon v-else-if="icon" :key="icon" :icon="icon" :class="cn(iconSizeClass, iconClass)" />
-      <slot />
-    </Primitive>
   </TooltipProvider>
 </template>

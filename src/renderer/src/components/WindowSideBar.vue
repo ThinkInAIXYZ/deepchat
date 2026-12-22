@@ -15,7 +15,7 @@
                 :data-selected-agent-id="sidebarSelectedAgentId ?? '__all__'"
                 variant="ghost"
                 :label="selectedAgentName"
-                :tooltip="collapsed ? selectedAgentName : undefined"
+                :tooltip="selectedAgentName"
                 :tooltip-delay-duration="200"
                 tooltip-side="right"
                 class="h-8 min-w-0 flex-1 justify-start gap-2 px-2 has-[>svg]:px-2"
