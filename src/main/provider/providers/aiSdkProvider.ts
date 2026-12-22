@@ -446,6 +446,19 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
       }
 
+      // The Fluence catalog lists the protocols each model accepts, and also has an image
+      // generation model that advertises chat/completions.
+      if (this.provider.id === 'fluence') {
+        const protocols = model.protocols
+        if (
+          !Array.isArray(protocols) ||
+          !protocols.includes('chat/completions') ||
+          /image|video|embed/i.test(model.id)
+        ) {
+          continue
+        }
+      }
+
       if (
         this.provider.id === 'infer' &&
         (!/^infer\/gpt-\d/i.test(model.id) ||

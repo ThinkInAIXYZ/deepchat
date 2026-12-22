@@ -77,6 +77,7 @@ import brocodingIcon from '@/assets/llm-icons/brocoding.svg?url'
 import ruapiIcon from '@/assets/llm-icons/ruapi.png?url'
 import airubIcon from '@/assets/llm-icons/airub.svg?url'
 import xiuaiIcon from '@/assets/llm-icons/xiuai.svg?url'
+import fluenceIcon from '@/assets/llm-icons/fluence.svg?url'
 import heabsyIcon from '@/assets/llm-icons/heabsy.svg?url'
 import hopscotchIcon from '@/assets/llm-icons/hopscotch.svg?url'
 import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
@@ -272,6 +273,7 @@ export const modelIcons = {
   ruapi: ruapiIcon,
   airub: airubIcon,
   xiuai: xiuaiIcon,
+  fluence: fluenceIcon,
   heabsy: heabsyIcon,
   hopscotch: hopscotchIcon,
   amuxai: amuxaiIcon,

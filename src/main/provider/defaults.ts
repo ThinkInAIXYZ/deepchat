@@ -8,6 +8,7 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
+export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
 export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
@@ -821,6 +822,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://router.xiu.ai/console/token',
       docs: 'https://docs.xiu.ai/en/router/integrations/',
       models: 'https://xiu.ai/pricing'
+    }
+  },
+  {
+    id: 'fluence',
+    name: 'Fluence',
+    baseUrl: FLUENCE_BASE_URL,
+    websites: {
+      official: 'https://inference.fluence.cloud',
+      apiKey: 'https://inference.fluence.cloud/app/keys',
+      docs: 'https://inference.fluence.cloud/docs',
+      models: 'https://inference.fluence.cloud/docs#models'
     }
   },
   {
